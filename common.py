@@ -448,7 +448,8 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
 
     ``sidecar`` is the BASENAME of the file a sidecar delivery left beside the video (<stem><OUTPUT_SUFFIX>.<ass|srt>). It is
     how a later run finds that file again whatever OUTPUT_SUFFIX is by then: to park it when the video is replaced or the
-    episode is rebuilt, and to remove it when the episode is re-delivered with another extension or muxed (delivered_sidecar_paths).
+    episode is rebuilt, and to remove it when the episode is re-delivered with another extension or muxed
+    (delivered_sidecar_paths).
 
     ``mode`` records HOW the episode was delivered ("sidecar" or "mux"); a caller that does not say gets the current
     OUTPUT_MODE. A stamp without one, as every stamp written before OUTPUT_MODE existed, reads as "mux" (stamp_mode): it

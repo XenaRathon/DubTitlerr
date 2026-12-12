@@ -489,7 +489,6 @@ def park_stale_sidecars(stem, suffixes=None):
     # built for a video that has been replaced, and is as stale as the pipeline's own copy. Never narrowed by ``suffixes``.
     delivered = common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX))
     for p in [stem + s for s in suffixes or SIDECAR_SUFFIXES] + delivered:
-        suff = p[len(stem) :]
         try:
             if os.path.getmtime(p) > stamp_mtime:
                 continue  # newer than the stamp -> this run's work
