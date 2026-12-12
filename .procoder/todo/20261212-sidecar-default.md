@@ -53,3 +53,64 @@ Out of scope: `MUX_KEEP_ALL_SUBS`, the fork's publish gate (`60ab8fd`), force re
 ## Evidence
 
 ## Result
+
+**Outcome:** all 12 items are done, one commit each, on `feat/sidecar-default`. The gate reports 0 blocking and the full suite passes (5004 tests). Items 7 and 6 share one mechanism, so they share a commit. One case of item 7 stays open (escalation 1). Criteria boxes are left for the lead.
+
+### What changed
+
+| Item | Commit | Files, one line each |
+|---|---|---|
+| 2 `OUTPUT_MODE` | 956d92b | `common.py` `output_mode()`/`sidecar_target()`; `mux.py` `deliver_sidecar()`, fatal on a bad mode in `main()`; `merge_pass.sh` fatal `case` before any stage; `settings_registry.py` row; `tests/test_sidecar_output.py` (new) |
+| 3 `OUTPUT_SUFFIX` | b04fc80 | `common.py` `DEFAULT_OUTPUT_SUFFIX` (one constant) and `[.A-Za-z0-9_-]{0,64}` check; `merge_pass.sh` POSIX `case` + length check; registry row; tests |
+| 4 mode in the stamp | 6a317d3 | `common.py` `stamp_mode()`, mode check in `stale_tiers`; `review_status.py` shows the other mode as stale; `conftest.py` starts old suites in mux mode; tests |
+| 5a `fd2b980` | c19db9e | `common.delivery_state()`; `merge_pass.sh` skips delivered stems (and a stem it cannot check) |
+| 5b `c2ae25f` | f512cbb | `mux.py` `_keep_foreign_subtitle()`: `os.replace(dest, dest+".bak")`, "ours" = sidecar stamp with matching size+mtime |
+| 5c `8588d94` + bump | a16a2e3 | `dub_signs_merge.py` `if not kept: return "no-signs", 0, 0`; `common.py` `TEXT_VERSION` 11 → 12 with a v12 history entry |
+| 6 + 7 | 3964afc | `common.superseded_stamp()`, `delivery_state()` "awaiting-regeneration"; `mux.process` and `merge_pass.sh` refuse it; `generate.py` parks leftovers of a replaced video and re-parks the old `.ass` in the text replay (`park_stale_sidecars(stem, suffixes)`) |
+| 8 backup | b341a73 | `mux.py` `make_backup()` (link, else copy if `has_room`, else `refused`/`backup-failed`), `prune_backups()`, `--prune-backups`; `merge_pass.sh` prunes first; `tests/test_mux_backup.py` (new) |
+| 9, 10 | 030fb55 | `KEEP_LANGS` default `eng,en,und,` in `mux.py` and the registry; `REVIEW_GATE_SHOWS` help |
+| 11 fonts | 6605ab1 | `dub_signs_merge.resolve_dialogue_font`: sidecar mode skips the attachment check |
+| 12 #39 | 9e5399c | `merge_pass.sh` `APP` default and 3-script check; `tests/test_merge_pass_app_dir.py` (PR #67's 2 tests) |
+| gate | 1956900 | `ruff format` on `common.py` and `tests/test_settings_registry.py`; a `# shellcheck source=/dev/null` for the run-time `lib.sh` |
+
+Ported code is credited in its commit body and trailer: fork `fd2b980`, `c2ae25f`, `8588d94`, `0ac5f0b` (design) and `26ba24a` (delivery step) with the SaxxyToo trailer; PR #67 `3af34f0` with the `shashikiran797` author's trailer (name and email from `git log up/pr/67`). No AI-attribution trailer anywhere.
+
+### Evidence
+
+All commands from `/home/xena/work/code/DubTitlerr-sidecar`, `.venv/bin` first on PATH.
+
+- **Suite:** `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5004 passed in 220.88s`, rc=0.
+- **Gate:** `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `procoder gate: 12 clean, 5 unformatted, 0 unchecked, 0 out of scope, 274 hygiene finding(s) (0 blocking)`. The 5 unformatted files (`dub_signs_merge.py`, `mux.py`, `review_status.py`, `tests/test_dub_signs_merge.py`, `tests/test_mux.py`) were already unformatted at 7318697 (`ruff format --check` on the base blobs); I did not reformat them, to keep the diff reviewable. The 274 are the usual C901 / complexity infos.
+- **Default sidecar, real `merge_pass.sh`, stub repair/signs, real `mux.py`:** `tests/test_sidecar_output.py::test_with_no_settings_a_pass_delivers_a_sidecar_beside_an_untouched_video` (video sha256 and mtime unchanged, `.eng.dubtitles.srt` beside it, stamp `"mode": "sidecar"`), `::test_a_second_pass_runs_no_stage_for_a_delivered_episode`, `::test_a_delivered_ass_is_not_assembled_again_either`. `::test_sidecar_delivery_never_opens_the_video_and_stamps_the_mode` also makes `subprocess.run` raise.
+- **Mux backup:** `tests/test_mux_backup.py` (14 tests): same inode and bytes after a mux; mp4 original; one slot; link failure → copy; link failure + no room → `refused`/`backup-failed`, original byte-identical, no stamp, no `.muxtmp`; failed copy leaves no partial backup; sidecar mode makes none; prune keeps ≤14 days and removes older with one `pruned backup` line each, through the real `merge_pass.sh` with a faked clock.
+- **Fatal config:** `test_an_unknown_output_mode_stops_the_pass_before_any_stage`, `test_a_bad_output_suffix_stops_the_pass_before_any_stage` (7 bad values incl. 65 chars, `é`, `x/y`), `test_mux_main_is_fatal_on_a_bad_mode_before_any_episode`; valid values incl. `""` and 64 chars accepted.
+- **Each fix shown failing without it** (code reverted, tests kept):
+  - 5a `fd2b980`: reverting the `merge_pass.sh` skip → 3 failed (`test_a_second_pass_runs_no_stage_for_a_delivered_episode`, `test_dropping_the_stamp_reopens_a_delivered_episode_exactly_once`, `test_a_check_that_cannot_run_skips_the_stem_instead_of_assembling_blind`).
+  - 5b `c2ae25f`: `_keep_foreign_subtitle` stubbed out → 3 failed (`test_a_foreign_subtitle_at_the_destination_is_moved_to_bak`, `test_the_bak_slot_is_replaced_only_by_the_next_foreign_file`, `test_a_foreign_file_that_cannot_be_kept_blocks_the_delivery`).
+  - 5c `8588d94`: reverting `dub_signs_merge.py` → 2 failed (`test_a_loaded_track_with_no_kept_signs_builds_no_ass`, `test_process_one_keeps_the_srt_when_the_track_had_no_kept_signs`). `TEXT_VERSION` is pinned by `tests/test_common.py::test_adoption_constants_do_not_retranscribe_the_library` (== 12, `TRANSCRIBE_VERSION` still 4).
+  - 4, 6, 7: before the code, 6 of the new tests failed (replaced video ×3, older-version stamp, the `.ass` rule, generate re-park ×2) and now pass. The item 7 test is `test_an_episode_built_under_an_older_text_version_is_never_stamped_current`; items 4: `test_a_stamp_counts_as_done_only_in_the_mode_that_wrote_it`, `test_a_stamp_without_a_mode_reads_as_mux`.
+  - 8: `make_backup` stubbed to a no-op → 6 failed in `tests/test_mux_backup.py`.
+  - 9, 10: reverting `mux.py` + registry → `test_keep_langs_default_drops_dutch_in_the_registry_and_in_mux` and `test_review_gate_shows_help_says_it_holds_unreviewed_repairs_not_every_episode` fail.
+  - 11: reverting `dub_signs_merge.py` → `test_sidecar_mode_ignores_an_attached_font_the_sidecar_cannot_carry` and `test_sidecar_mode_does_not_even_look_at_the_attachments` fail; `test_mux_mode_still_keeps_an_attached_font` guards mux.
+  - 12: restoring the old `merge_pass.sh` → both `tests/test_merge_pass_app_dir.py` tests fail (`WARNING: backup pruning failed (rc=2)`, `skip mux: repair failed (crashed)`).
+- **Diff scope:** `git diff --stat origin/main...HEAD` also lists the season-ranges work (`review_requests.py`, `web/…`, `tests/test_season_regex.py`, its task file), because this branch was cut from `feat/season-ranges` (7318697). Against that base, `git diff --stat 7318697...HEAD` lists 17 files, all in Owns except `conftest.py` and `tests/test_common.py` (escalation 3).
+
+### Upgrade note: an existing muxed library moving to 0.4.0 (from the code)
+
+1. **Easiest path: set `OUTPUT_MODE=mux` before upgrading.** A stamp with no `mode` reads as mux (`common.stamp_mode`), so nothing is stale and nothing re-delivers (`test_a_legacy_mux_stamp_is_not_done_in_the_default_sidecar_mode`). The only change is the new backup file beside each newly muxed video.
+2. **With the new default (sidecar), every stamped episode becomes text-stale**, because its recorded mode (absent = mux) differs from the current one. `TEXT_VERSION` 12 makes them stale anyway. The video file is never touched.
+3. **Does re-delivery rerun repair, signs and the LLM? Yes, all three, per episode.** Mux deletes `.eng.dubtitles.ass`, `.srt` and `.ass.part` after stamping (`mux.process`, the cleanup loop). `delivery_state` then reads the stamp as "awaiting-regeneration", so `merge_pass.sh` skips it until `generate.py` writes a fresh `.srt`. After that, `merge_pass.sh` runs `repair.py` (an Ollama call per low-confidence card; a card a human has ruled on is applied from the verdict store without a call; I found no per-card result cache in `repair.py`), then `dub_signs_merge.py` (one ffprobe/ffmpeg extraction per episode), then delivery.
+   - **GPU:** the text tier replays from `words.json` (`process_text`: no GPU, no punctuation LLM). Mux does not delete `words.json`. An episode without a usable `words.json` goes to the transcribe queue instead (`_tier_for_file`), which costs GPU time. The only count in the repo is the v10-era note in `common.py` ("only 366 of those stamps carry a words.json" out of 860), so for a library that old, more than half would need the decoder. **Unverified for the live library**: count `*.dubtitles.words.json` before upgrading.
+4. **Both the embedded track and a new sidecar? Yes.** Sidecar mode never opens the video, so the old embedded "Dubtitles" track stays in every already-muxed file, and the new `.eng.dubtitles.srt/.ass` appears beside it. A player can list both (the embedded one has the older text). Removing the embedded track would need a mux, which is the thing sidecar mode avoids; nothing here does it.
+5. **Would extracting the embedded track be a cheaper re-delivery? Yes, clearly, and it avoids the version trap.** It would need no `words.json`, no GPU, no repair/LLM, and no signs run: one ffmpeg `-map 0:s` per file, written as the sidecar (`.ass` when the track is ASS). Stamp it with the versions already in the stamp and only flip `"mode"`, so a later `TEXT_VERSION` bump still re-derives it. Cost: it delivers the already-shipped text (with the old `KEEP_LANGS`/font choices), and a mux track carries fonts the sidecar cannot. Not built, as instructed; I'd build it as the migration path, then let normal version bumps do the re-derivation.
+6. **Switching back (sidecar → mux)** works the same way in reverse: the stamp's mode differs, so the episode waits for generate's text replay, then muxes with a backup. With a custom `OUTPUT_SUFFIX`, the old sidecar file is left beside the muxed video (nothing deletes it).
+
+### Escalations
+
+1. **Item 7 is only partly closed.** I used the merge-pass refusal (PR #65 style), not the fork's text-build marker, because the marker is written by the text stage in `generate.py` (outside Owns). It stops a stale stamp's leftover subtitle from being re-stamped current. It cannot see an episode that was never stamped and whose artifacts were built under an older `TEXT_VERSION` (generated before the upgrade, delivered after). That one still gets stamped 12. Closing it takes the marker (`write_conf` side + `write_stamp` reading it), about 15 lines in `generate.py`/`common.py`; the lead decides whether to widen Owns.
+2. **`gen_loop.sh` is outside Owns**, so a bad `OUTPUT_MODE` is not fatal in the generate loop: `common.current_output_mode()` warns once and skips the mode check (generate never delivers). The merge pass and `mux.py` are fatal as required.
+3. **Two files outside the Owns list had to change:** `conftest.py` (an autouse fixture starts every test in mux mode, since sidecar is now the default and many old suites hand-build mode-less stamps) and `tests/test_common.py` (the `TEXT_VERSION == 11` pin, which its own docstring says to update on a bump). Say if you want the first narrowed to per-file fixtures.
+4. **Judgement call, backup slot (brief §2):** a re-mux replaces the backup, so re-muxing an already-muxed file overwrites the true original bytes with the previously muxed file. I followed the brief ("one slot per video") and tested it (`test_a_remux_replaces_the_backup_so_there_is_one_slot_per_video`). Keeping the first backup instead is a 3-line change if you prefer it.
+5. **`docs/wiki/Reference.md:341` still lists the old `KEEP_LANGS` default** and the docs don't mention sidecar/mux; docs are out of scope here.
+6. **Cost of the delivered-stem check (unverified):** `merge_pass.sh` starts one `python3` per stem that has a subtitle beside it, every pass (at the default suffix every delivered episode keeps its file). I did not measure it on a large library; if it matters it can be batched into one call.
+7. **Lint:** the gate flagged SC1091 on the pre-existing `. "$APP/shell/lib.sh"` (blocking, and it raised an `ask`). I added `# shellcheck source=/dev/null` because the path is only known at run time; this is a judgement call on a possible false positive. The 5 pre-existing unformatted files are left as they were.
