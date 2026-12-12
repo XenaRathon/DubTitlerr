@@ -196,3 +196,31 @@ def test_library_sweep_is_an_editable_bool_read_by_the_builder_and_the_merge_pas
     assert entry["label"] == "Sweep the whole library"
     assert "only runs queued requests" in entry["help"]
     assert reg.from_env("LIBRARY_SWEEP", "off") == (False, True)
+
+
+def test_keep_langs_default_drops_dutch_in_the_registry_and_in_mux():
+    """One default, two places (mux.py reads the env itself, the registry documents it): they must agree, and neither keeps
+    Dutch, which a muxed file only needs when its original language is Dutch (detected per file and added anyway)."""
+    import subprocess
+    import sys
+
+    env = {k: v for k, v in os.environ.items() if k != "KEEP_LANGS"}
+    out = subprocess.run(
+        [sys.executable, "-c", "import mux; print(','.join(sorted(mux.KEEP_LANGS)))"],
+        env=env,
+        cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    registry_default = reg.REGISTRY["KEEP_LANGS"]["default"]
+    assert registry_default == "eng,en,und,"
+    assert set(out.split(",")) == set(registry_default.split(","))
+    assert not {"dut", "nld", "nl"} & set(out.split(","))
+
+
+def test_review_gate_shows_help_says_it_holds_unreviewed_repairs_not_every_episode():
+    help_text = reg.REGISTRY["REVIEW_GATE_SHOWS"]["help"]
+    assert "repair" in help_text
+    assert "every other episode" in help_text
+    assert "wait for review before muxing" not in help_text, "the old text promised every episode of the show waits"

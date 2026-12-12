@@ -98,7 +98,7 @@ _shows_seen: set = set()
 # per-file (the default audio track's language — Japanese for anime, but whatever it
 # actually is for other content) and added to this set. Everything else (fre, spa,
 # ger, …) is dropped. Video + the new Dubtitles track + all font attachments always kept.
-KEEP_LANGS = set(os.environ.get("KEEP_LANGS", "eng,en,dut,nld,nl,und,").split(","))
+KEEP_LANGS = set(os.environ.get("KEEP_LANGS", "eng,en,und,").split(","))
 _val = os.environ.get("HARDLINK_ROOTS")
 HL_ROOTS = _val.split(":") if _val else ROOTS
 DUR_TOL = float(os.environ.get("DUR_TOL", "2"))
