@@ -318,3 +318,40 @@ R4 (lead decision): `OUTPUT_SUFFIX` must be empty or start with a dot. `_en` is 
 - Gate: `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `13 clean, 6 unformatted, 2 unchecked, 0 out of scope, 284 hygiene finding(s) (0 blocking)`. Three E501 line-length findings on my new lines were fixed in 118906a; the 2 unchecked and 6 unformatted are as in round 3.
 
 **Escalation:** none. A stored `OUTPUT_SUFFIX` that was valid before (no leading dot) now makes the pass fatal with a message naming the value; nothing has shipped, so none are expected.
+
+
+b763a57 critic @ critic: REJECT, verdict file reviews/20261212-sidecar-default/critic-b763a57.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b763a57d…), and the criteria hash matches.
+- **Suite (critic run):** `python -m pytest -q -p no:cacheprovider -o addopts=""` → **5048 passed in 221.00s**, rc 0. The worktree is clean afterwards.
+- **Reviewer findings:**
+  - R1–R3 are confirmed fixed for dot suffixes.
+  - R4 is fixed: a non-dot `OUTPUT_SUFFIX` is fatal.
+- **Criteria 1, 3, 4 and 5 are met.** Criterion 2 is not, on the mergerfs path (S1).
+
+**Should-fix findings.** I probed each with the real functions in a scratch directory.
+- **S1 (`mux.py:678`, `_finalize`): the backup holds the muxed bytes on the EXDEV path.**
+  - The backup is a hardlink to the original's inode. When the final rename fails cross-device, `shutil.move` copies into `dst` with `open(dst, 'wb')`, which rewrites that shared inode.
+  - Probe, with EXDEV injected on that move: the backup's sha256 went from the original's to the muxed file's. If the copy fails partway, the original and the backup are both damaged.
+  - Fix: unlink `dst` before the cross-device copy, and test it with EXDEV injected. Also don't prune a backup while its stem has a `.dubtitles.mux-recovery` marker.
+- **S2 (`mux.py:583`, `_keep_foreign_subtitle` / `_remove_old_deliveries`): a user's subtitle at our recorded name is overwritten or deleted.**
+  - Ownership is decided only by the name recorded in the stamp. Probe at `OUTPUT_SUFFIX=.en`:
+    1. we deliver `Show - S01E01.en.srt`;
+    2. Bazarr writes its own sub to the same name;
+    3. the next re-delivery overwrites it, with no `.bak`;
+    4. after a suffix change to `.eng`, it is deleted.
+  - A sidecar → mux switch deletes it the same way. Generate's park is safe, because of its mtime rule.
+  - It can't happen at the default name, but the planned Plex/Jellyfin name is the Bazarr name space.
+  - Fix: record the delivered file's size and mtime in the stamp, and count the file as ours only while they still match.
+
+**Nit:**
+- S3 (`mux.py:590`): `os.replace(dest, dest + ".bak")` clobbers an earlier `.bak`, which destroys a first foreign file's backup. Use a free name.
+
+**For the release-docs pass (S4, info):** after a 0.3.x upgrade at the default mode, the whole library re-delivers. Each episode runs a text replay (or a transcribe, where `words.json` is missing), repair (the LLM), signs and a sidecar, and the old embedded track stays. It converges with no loop. The notes must open with "set `OUTPUT_MODE=mux` before upgrading" for a muxed library.
+
+**Checked and holding:**
+- sidecar mode never opens the video (stat and rename only);
+- the merge pass skips delivered stems, and holds `awaiting-regeneration` until generate writes a newer subtitle, so there is no re-delivery loop;
+- the prune touches only `.*.dubtitlerr-orig` files, by ctime;
+- the copy-fallback backup is unaffected by S1;
+- a legacy stamp stays valid in mux mode.
