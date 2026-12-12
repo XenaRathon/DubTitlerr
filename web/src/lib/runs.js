@@ -236,7 +236,7 @@ export function commonZones() {
  */
 export function formatSeason(req) {
   const from = req.season_from ?? req.season ?? null;
-  if (from == null) return '—';
+  if (from === null) return '—';
   const to = req.season_to ?? from;
   return to === from ? `S${from}` : `S${from}–S${to}`;
 }
