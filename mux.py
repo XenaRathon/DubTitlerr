@@ -25,6 +25,11 @@ signs/songs, else ``.eng.dubtitles.srt`` for an mp4 dialogue-only episode):
 DRY-RUN by default (prints the plan); pass --apply to do it. Run as root.
 Env: MUX_ROOTS (colon list), KEEP_LANGS, MIN_FREE_GB (skip threshold, default 5),
 DUR_TOL (seconds, default 2), MEDIA_UID/GID.
+  OUTPUT_MODE            sidecar (default) or mux. Sidecar leaves the assembled subtitle beside the
+                         video as <stem><OUTPUT_SUFFIX>.<ass|srt> and never opens the video for
+                         writing; mux does everything described above. Any other value is fatal
+                         (main() exits 2 before the first episode): the fallback would be the
+                         mode that rewrites videos.
   REVIEW_GATE_SHOWS      colon list of show DIRECTORY names (e.g. "Cowboy Bebop (1998)
                          {tvdb-76885}", not "Cowboy Bebop" -- the same identity the
                          decision store uses). EMPTY by default. [S-6]: an episode of a listed show
@@ -47,6 +52,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 
 import unresolved
@@ -55,10 +61,17 @@ from common import (
     MEDIA_UID,
     STAMP_SUFFIX,
     TRACK_NAME,
+    delivered_sidecar_paths,
+    delivery_state,
     is_our_track,
     log,
+    output_mode,
+    output_suffix,
     read_stages,
     read_stamp,
+    recorded_sidecar_path,
+    sidecar_target,
+    stamp_mode,
     stamp_valid,
     write_stage,
     write_stamp,
@@ -87,7 +100,7 @@ _shows_seen: set = set()
 # per-file (the default audio track's language — Japanese for anime, but whatever it
 # actually is for other content) and added to this set. Everything else (fre, spa,
 # ger, …) is dropped. Video + the new Dubtitles track + all font attachments always kept.
-KEEP_LANGS = set(os.environ.get("KEEP_LANGS", "eng,en,dut,nld,nl,und,").split(","))
+KEEP_LANGS = set(os.environ.get("KEEP_LANGS", "eng,en,und,").split(","))
 _val = os.environ.get("HARDLINK_ROOTS")
 HL_ROOTS = _val.split(":") if _val else ROOTS
 DUR_TOL = float(os.environ.get("DUR_TOL", "2"))
@@ -102,6 +115,90 @@ SIGNS_RE = re.compile(r"sign|song|karaoke|lyric|caption|title|credit|insert", re
 def has_room(free_bytes: float, src_size: int) -> bool:
     """True if there's room for a full-size temp plus the MIN_FREE_GB safety margin."""
     return free_bytes >= src_size * SIZE_FACTOR + MIN_FREE_GB * (1 << 30)
+
+
+# The original bytes survive a mux: a hardlink beside the video, made right before the replace. One slot per video (a re-mux
+# replaces it). Pruned after BACKUP_KEEP_DAYS by every merge pass; a constant rather than a setting, and every prune is logged.
+BACKUP_SUFFIX = ".dubtitlerr-orig"
+BACKUP_KEEP_DAYS = 14
+
+
+def backup_path(orig: str) -> str:
+    d, b = os.path.split(orig)
+    return os.path.join(d, f".{b}{BACKUP_SUFFIX}")
+
+
+def make_backup(orig: str) -> str | None:
+    """Keep the original's bytes at backup_path(orig): "link" (a hardlink, no extra space until the replace), "copy" (when
+    the filesystem will not link and there is room for a second full size) or None (neither: the caller refuses the mux).
+    Built under a private name and moved into place, so a crash never leaves a half-written backup in the slot. The private
+    name ends in BACKUP_SUFFIX too, so a stray one is pruned like any other."""
+    dest = backup_path(orig)
+    d, b = os.path.split(orig)
+    tmp = os.path.join(d, f".{b}.{os.getpid()}{BACKUP_SUFFIX}")
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    try:
+        os.link(orig, tmp)
+        if os.path.exists(dest) and os.path.samefile(tmp, dest):
+            os.remove(tmp)  # the slot already links this inode (a retry): rename(2) of one link onto another is a no-op
+        else:
+            os.replace(tmp, dest)
+        return "link"
+    except OSError as e:
+        log(f"  backup: hardlink failed ({e})")
+    if not has_room(_free_bytes(orig), os.path.getsize(orig)):
+        log("  backup: no room for a copy")
+        return None
+    try:
+        shutil.copy2(orig, tmp)
+        st = os.stat(orig)
+        try:
+            os.chown(tmp, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)
+        except OSError:
+            pass
+        os.replace(tmp, dest)
+        return "copy"
+    except OSError as e:
+        log(f"  backup: copy failed ({e})")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return None
+
+
+def prune_backups(roots, now=None) -> int:
+    """Delete .<name>.dubtitlerr-orig files older than BACKUP_KEEP_DAYS under ``roots``; one log line each. Returns how many.
+
+    Age is the ctime, not the mtime: a hardlinked backup IS the original video's inode, so its mtime is whenever the video was
+    downloaded (often years ago) and would read as expired at once. link() and a copy both set ctime to the moment of the
+    backup. (Any later change to the inode also moves it, which only lengthens a backup's life.)"""
+    now = time.time() if now is None else now
+    limit = BACKUP_KEEP_DAYS * 86400
+    removed = 0
+    for root in roots:
+        for dp, _, files in os.walk(root):
+            for f in files:
+                if not (f.startswith(".") and f.endswith(BACKUP_SUFFIX)):
+                    continue
+                p = os.path.join(dp, f)
+                # a failed cross-device finalize may leave this backup as the only good original: hold it until a human
+                # has resolved the episode (the marker is deleted then)
+                if os.path.exists(os.path.join(dp, os.path.splitext(f[1 : -len(BACKUP_SUFFIX)])[0] + RECOVERY_SUFFIX)):
+                    log(f"  kept backup {p}: a mux-recovery marker is pending for it")
+                    continue
+                try:
+                    age = now - os.stat(p).st_ctime
+                    if age > limit:
+                        os.remove(p)
+                        removed += 1
+                        log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {BACKUP_KEEP_DAYS})")
+                except OSError as e:
+                    log(f"  WARNING: could not prune {p} ({e})")
+    return removed
 
 
 def keep_sub(track: dict, keep_langs: set) -> bool:
@@ -478,6 +575,97 @@ def sub_source(stem):
     return None
 
 
+def _keep_foreign_subtitle(dest, stamp, video_stat):
+    """A file already at the sidecar destination that no stamp of ours accounts for is somebody else's subtitle (a Bazarr or
+    Scryer download, another pipeline): move it to <dest>.bak instead of silently overwriting it. One backup slot, replaced
+    only by the next foreign file. A file our own earlier sidecar delivery wrote is recognised by its stamp (mode sidecar,
+    describing this very video); a stamp that is stale in a version tier still counts, so a re-delivery after a version bump
+    leaves no .bak behind. So does a file the stamp NAMES as its delivery (``sidecar``), whatever video it described."""
+    if not os.path.exists(dest):
+        return
+    prev = read_stamp(stamp)
+    ours = False
+    if isinstance(prev, dict) and stamp_mode(prev) == "sidecar":
+        stem = stamp[: -len(STAMP_SUFFIX)]
+        if recorded_sidecar_path(stem, prev):
+            # the stamp says exactly which file it delivered, and what it was: ours only while it still is that file
+            ours = os.path.abspath(dest) in [os.path.abspath(p) for p in delivered_sidecar_paths(stem, prev)]
+        else:  # a stamp that names none: fall back to "describes this very video"
+            ours = prev.get("size") == video_stat.st_size and prev.get("mtime") == video_stat.st_mtime
+    if ours:
+        return
+    try:
+        bak = dest + ".bak"  # never replace an existing backup: the first free of .bak, .bak.1, .bak.2, ...
+        n = 0
+        while os.path.lexists(bak):
+            n += 1
+            bak = f"{dest}.bak.{n}"
+        os.rename(dest, bak)
+        log(f"  NOTE: kept the existing {os.path.basename(dest)} as {os.path.basename(bak)}")
+    except OSError as e:
+        # not overwriting is the whole point: let the delivery fail, and retry next pass
+        raise OSError(f"could not keep the existing {os.path.basename(dest)} ({e})") from e
+
+
+def _remove_old_deliveries(stem, previous, keep=None):
+    """Remove the file(s) a previous sidecar delivery recorded in its stamp, except ``keep``. Failures are logged, not raised:
+    the new delivery already stands, and a leftover is harmless to the stamp (it only costs a duplicate subtitle)."""
+    for p in delivered_sidecar_paths(stem, previous):
+        if keep is not None and os.path.abspath(p) == os.path.abspath(keep):
+            continue
+        try:
+            os.remove(p)
+            log(f"  removed the previous sidecar {os.path.basename(p)}")
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log(f"  WARNING: could not remove the previous sidecar {os.path.basename(p)} ({e})")
+
+
+def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
+    """OUTPUT_MODE=sidecar: leave the assembled subtitle beside the video and touch no video.
+
+    The artifact is renamed to <stem><OUTPUT_SUFFIX>.<ass|srt> (a no-op at the default suffix, which is the artifact's own
+    name), then the stamp is written against the UNTOUCHED video with "mode": "sidecar". The stamp is the only "done" signal,
+    so it is written last: a failure before it leaves the artifact where the merge pass finds it and the episode is retried."""
+    dest = sidecar_target(stem, src)
+    if not apply:
+        log(f"  PLAN sidecar {os.path.basename(src)} -> {os.path.basename(dest)} (video untouched)")
+        return "plan"
+    stages = _stages_ran(stem, src)  # before any rename: it keys off the source suffix
+    previous = read_stamp(stamp)  # which file the last sidecar delivery left, for the clean-up below
+    renamed = os.path.abspath(dest) != os.path.abspath(src)
+    try:
+        st = os.stat(orig)
+        if renamed:
+            _keep_foreign_subtitle(dest, stamp, st)
+            try:
+                os.chown(src, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)
+            except OSError as e:
+                log(f"  WARNING: could not set ownership on {os.path.basename(src)} ({e})")
+            os.replace(src, dest)  # same directory, so the swap is atomic
+        write_stamp(stamp, orig, stages=stages, mode="sidecar", sidecar=os.path.basename(dest))
+        # One English sidecar, never two: what the last delivery left under another name or extension (.ass -> .srt, a changed
+        # OUTPUT_SUFFIX) is out of date now.
+        _remove_old_deliveries(stem, previous, keep=dest)
+        write_stage(stem, "mux", "ok", "sidecar")
+        log(f"  sidecar kept: {os.path.basename(dest)} (video untouched)")
+        return "sidecar"
+    except OSError as e:
+        if renamed:
+            try:
+                if os.path.exists(dest) and not os.path.exists(src):
+                    os.replace(dest, src)
+            except OSError:
+                pass
+        log(f"  ERROR: sidecar delivery failed ({e}); video untouched, retried next pass")
+        try:
+            write_stage(stem, "mux", "unwritable", str(e))
+        except OSError:
+            pass
+        return "sidecar-write-failed"
+
+
 def _free_bytes(path):
     try:
         s = os.statvfs(os.path.dirname(path) or ".")
@@ -492,15 +680,35 @@ class FinalizeCopyError(OSError):
     failure happens before dst is touched."""
 
 
-def _finalize(tmp, dst):
-    """Move tmp -> dst atomically; fall back to a cross-branch copy on mergerfs EXDEV."""
+def _finalize(tmp, dst, keep=None):
+    """Move tmp -> dst atomically; fall back to a cross-branch copy on mergerfs EXDEV.
+
+    The copy must never write INTO dst's inode: the mux backup is a hardlink to it, so an in-place copy would put the muxed
+    bytes in the backup too. dst is unlinked first (its inode lives on in the backup) and the copy creates a new one. If the
+    copy fails, ``keep`` (the backup) is linked back into place, so dst is the original again, and tmp still holds the only
+    complete new copy (FinalizeCopyError, as before)."""
     try:
         os.replace(tmp, dst)
     except OSError as e:
         if getattr(e, "errno", None) == errno.EXDEV:
             try:
+                if os.path.lexists(dst):
+                    os.unlink(dst)
                 shutil.move(tmp, dst)
             except OSError as ce:
+                restored = False
+                try:
+                    if os.path.lexists(dst):
+                        os.unlink(dst)  # a partial copy, in a new inode
+                    if keep and os.path.exists(keep):
+                        os.link(keep, dst)
+                        restored = True
+                except OSError:
+                    pass
+                log(
+                    f"  finalize copy failed ({ce}); "
+                    + ("the original is back in place" if restored else "the original may be missing")
+                )
                 raise FinalizeCopyError(str(ce)) from ce
         else:
             raise
@@ -532,10 +740,7 @@ def _source_unchanged(orig: str, st: os.stat_result) -> bool:
         curr = os.stat(orig)
     except OSError:
         return False
-    return (
-        curr.st_size == st.st_size
-        and abs(curr.st_mtime - st.st_mtime) <= 1.0
-    )
+    return curr.st_size == st.st_size and abs(curr.st_mtime - st.st_mtime) <= 1.0
 
 
 def cleanup_old_temps(stem: str, now: float | None = None) -> None:
@@ -602,14 +807,23 @@ def process(orig, apply):
         if signs_outcome not in (None, "ok"):
             write_stage(stem, "mux", "build-error", "signs-regression-refused")
             return "signs-regression-refused"
+    mode = output_mode()
     if stamp_valid(read_stamp(stamp), orig):
-        return "already-muxed"  # stat-only, version-aware stamp is the ONLY guard
+        return "already-muxed" if mode == "mux" else "already-sidecar"  # stat-only, version-aware stamp is the ONLY guard
     # AFTER the stamp check, not before it (the plan sketched the reverse). An episode that
     # already shipped cannot be held back -- reporting a hold for it would inflate the
     # backlog count with episodes no review can affect, and hide "already-muxed" behind a
     # status the operator is meant to act on.
+    if delivery_state(stem) == "awaiting-regeneration":
+        # What is beside the video is what an earlier delivery left behind, under a stamp that is no longer current: a version
+        # bump, a mode switch, or a video that was replaced. generate.py replaces it. Delivering it now would stamp last
+        # version's subtitle (or one built for the old video) as current. See common.delivery_state.
+        log(f"  {os.path.basename(orig)}: awaiting regeneration (the subtitle beside it predates a stale stamp)")
+        return "awaiting-regeneration"
     if held_for_review(stem):
         return "held-for-review"
+    if mode == "sidecar":
+        return deliver_sidecar(orig, stem, src, stamp, apply)
     if not has_room(_free_bytes(orig), os.path.getsize(orig)):
         log("  skip (low disk):", os.path.basename(orig))
         return "skip-no-room"
@@ -649,7 +863,8 @@ def process(orig, apply):
             # the rename would leave no copy to roll back to; failing before it leaves the
             # original untouched. If _finalize fails, the handler below removes this stamp
             # (existence-only readers must not see "done") and keeps `out`.
-            write_stamp(stamp, out, stages=_stages_ran(stem, src))
+            previous = read_stamp(stamp)  # a sidecar delivery's file is removed below: the embedded track replaces it
+            write_stamp(stamp, out, stages=_stages_ran(stem, src), mode="mux")
             stamped = True
         except OSError as e:
             # The stamp is the ONLY record that a file is done (the ffprobe backstop is
@@ -681,7 +896,23 @@ def process(orig, apply):
             log(f"  ERROR: {os.path.basename(orig)} changed during mux — aborting replace")
             write_stage(stem, "mux", "refused", "source-changed")
             return "refused"
-        _finalize(out, final)  # write the muxed mkv
+        # The original's bytes survive the replace. Right before it, so a mux that fails earlier leaves no backup behind. If
+        # neither a link nor a copy is possible the mux is refused: opt-in mux must not be the only copy of the episode.
+        if make_backup(orig) is None:
+            if stamped and not stamp_valid(read_stamp(stamp), orig):
+                try:
+                    os.remove(stamp)
+                except OSError:
+                    pass
+            if os.path.exists(out):
+                try:
+                    os.remove(out)
+                except OSError:
+                    pass
+            log(f"  ERROR: could not back up {os.path.basename(orig)} — mux refused, the original is untouched")
+            write_stage(stem, "mux", "refused", "backup-failed")
+            return "refused"
+        _finalize(out, final, keep=backup_path(orig))  # write the muxed mkv
         stamped = False  # renamed: the stamp is now valid, keep it whatever follows
         # The stamp is written: the episode IS done. Cleanup failures from here on must not
         # reach the crashed path below — the next sweep returns already-muxed at the stamp
@@ -693,6 +924,7 @@ def process(orig, apply):
                 except OSError as e:
                     log(f"  WARNING: muxed and stamped, but removing {os.path.basename(orig)} failed ({e})")
             # ASS_SUFFIX + ".part": left by a SIGKILL during dub_signs_merge's install
+            _remove_old_deliveries(stem, previous)
             for suff in (ASS_SUFFIX, SRT_SUFFIX, ASS_SUFFIX + ".part"):
                 try:
                     os.remove(stem + suff)
@@ -735,8 +967,7 @@ def process(orig, apply):
             except OSError:
                 kept = out
             damaged = (
-                f"the partial new {os.path.basename(final)} may be damaged and the original "
-                f"{os.path.basename(orig)} is intact"
+                f"the partial new {os.path.basename(final)} may be damaged and the original {os.path.basename(orig)} is intact"
                 if os.path.abspath(orig) != os.path.abspath(final)
                 else "the original may be damaged"
             )
@@ -755,9 +986,26 @@ def process(orig, apply):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
+    ap.add_argument(
+        "--prune-backups",
+        action="store_true",
+        help=f"delete .*{BACKUP_SUFFIX} files older than {BACKUP_KEEP_DAYS} days under the given paths (or MUX_ROOTS), then exit",
+    )
     ap.add_argument("paths", nargs="*", help="explicit video paths; else walk MUX_ROOTS")
     a = ap.parse_args(argv)
-    if a.apply and os.geteuid() != 0:
+    if a.prune_backups:
+        roots = a.paths or ROOTS
+        n = prune_backups([r for r in roots if os.path.isdir(r)])
+        log(f"pruned {n} backup(s) older than {BACKUP_KEEP_DAYS} days under {len(roots)} root(s)")
+        return 0
+    try:
+        mode, suffix = output_mode(), output_suffix()
+    except ValueError as e:
+        # before the walk, not per episode: a bad setting is a configuration error, and the fallback would be mux
+        log(f"FATAL: {e} — nothing delivered, nothing stamped")
+        return 2
+    log(f"OUTPUT_MODE={mode}" + (f" OUTPUT_SUFFIX={suffix}" if mode == "sidecar" else ""))
+    if a.apply and mode == "mux" and os.geteuid() != 0:
         log("WARNING: not root — atomic replace may fail (mergerfs perms).")
     vids = list(a.paths)
     if not vids:
@@ -770,7 +1018,7 @@ def main(argv=None):
     for v in vids:
         res = process(v, a.apply)
         counts[res] = counts.get(res, 0) + 1
-        if res not in ("no-sub", "already-muxed"):
+        if res not in ("no-sub", "already-muxed", "already-sidecar", "awaiting-regeneration"):
             log(f"{res}: {os.path.basename(v)}")
     # A listed name that matched nothing is almost always the display name where the
     # DIRECTORY BASENAME was wanted ("Cowboy Bebop" vs "Cowboy Bebop (1998) {tvdb-76885}").
@@ -783,7 +1031,8 @@ def main(argv=None):
                 f"it must be the show's DIRECTORY name. Saw: {sorted(_shows_seen) or 'none'}"
             )
     log("SUMMARY", counts)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

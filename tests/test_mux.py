@@ -291,8 +291,14 @@ def test_process_remuxes_a_file_whose_stamp_is_from_an_older_pipeline_version(tm
     import common
 
     v = _muxable(tmp_path, monkeypatch, [aud(0, "eng"), subt(1, "eng", mux.TRACK_NAME)])
-    mux.write_stamp(str(tmp_path / ("ep" + mux.STAMP_SUFFIX)), v)
+    stamp = str(tmp_path / ("ep" + mux.STAMP_SUFFIX))
+    mux.write_stamp(stamp, v)
     monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
+    # The subtitle beside it is the same age as the stamp: last version's leftover, not generate's replacement. mux must not
+    # stamp it current (that makes the bump a silent no-op); it waits for generate.py.
+    assert mux.process(v, apply=False) == "awaiting-regeneration"
+    # Once generate has written the replacement (newer than the stamp), the file is re-muxed in place.
+    os.utime(stamp, (1_700_000_000, 1_700_000_000))
     assert mux.process(v, apply=False) == "plan"
 
 
@@ -1281,7 +1287,7 @@ def test_process_post_stamp_cleanup_failure_still_records_ok(tmp_path, monkeypat
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(mux, "_finalize", lambda out, final: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
     monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
     real_open = open
 
@@ -1314,7 +1320,7 @@ def test_process_orig_removal_failure_still_removes_sidecars(tmp_path, monkeypat
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(mux, "_finalize", lambda out, final: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
     monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
     real_remove = os.remove
 
@@ -1347,7 +1353,7 @@ def test_process_post_stamp_cleanup_removes_a_stale_ass_part(tmp_path, monkeypat
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(mux, "_finalize", lambda out, final: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
     monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
 
     assert mux.process(str(v), apply=True) == "muxed"
@@ -1484,6 +1490,7 @@ def test_race_interleaving_second_check_keeps_winner_stamp(tmp_path, monkeypatch
     import common
 
     v, stem = _real_stamp_setup(tmp_path, monkeypatch)
+    stem_b, stamp_path_b = stem, stem + mux.STAMP_SUFFIX
     real_write_stamp = mux.write_stamp
     calls = {"count": 0}
 
@@ -1492,6 +1499,10 @@ def test_race_interleaving_second_check_keeps_winner_stamp(tmp_path, monkeypatch
         res = real_write_stamp(stamp_path, out_path, **kw)
         if calls["count"] == 1:
             mux._IDENTIFY_CACHE.clear()
+            # B's pre-rename stamp describes B's temp output, not the original, and is the newest file here. Run A is a
+            # separate pass that arrived with fresh work, so give it a subtitle newer than that stamp.
+            later = os.path.getmtime(stamp_path_b) + 10
+            os.utime(stem_b + mux.SRT_SUFFIX, (later, later))
             # Run A to completion while B is inside write_stamp
             outcome_a = mux.process(str(v), apply=True)
             assert outcome_a == "muxed"

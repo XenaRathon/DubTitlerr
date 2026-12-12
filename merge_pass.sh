@@ -3,15 +3,20 @@
 # For every episode with a dubtitle sidecar that isn't muxed yet:
 #   1. assemble: repair low-confidence lines + merge signs/songs into a .ass (mkv);
 #      mp4 episodes have no embedded signs so they stay a dialogue-only .srt,
-#   2. mux: embed the .ass (mkv) / .srt (mp4) into the video as a default "Dubtitles"
-#      track WITH the embedded fonts (mp4 is remuxed to mkv) -> signs render correctly,
-#      a .dubtitles.done stamp is written, sidecars removed.
-# Idempotent: a muxed episode has the stamp + embedded track, so it's skipped next pass.
-# Per-episode availability; refreshes Plex when this pass muxed anything new.
-# Env: MERGE_ROOTS, OLLAMA_URL, REPAIR_MODEL, GLOSSARY_DIR, PLEX_URL, PLEX_TOKEN, PLEX_SECTION,
-#      MIN_FREE_GB, KEEP_LANGS.
+#   2. deliver (OUTPUT_MODE, default sidecar):
+#      sidecar: the .ass / .srt stays beside the video as <stem><OUTPUT_SUFFIX>.<ass|srt>; the video is never
+#               rewritten; a .dubtitles.done stamp ("mode": "sidecar") is written.
+#      mux:     embed the .ass (mkv) / .srt (mp4) into the video as a default "Dubtitles"
+#               track WITH the embedded fonts (mp4 is remuxed to mkv) -> signs render correctly,
+#               a backup of the original is kept, a .dubtitles.done stamp is written, sidecars removed.
+# Idempotent: a delivered episode has the stamp, so it's skipped next pass.
+# Per-episode availability; refreshes Plex when this pass delivered anything new.
+# Env: MERGE_ROOTS, OUTPUT_MODE, OUTPUT_SUFFIX, OLLAMA_URL, REPAIR_MODEL, GLOSSARY_DIR, PLEX_URL, PLEX_TOKEN,
+#      PLEX_SECTION, MIN_FREE_GB, KEEP_LANGS.
 ROOT="${MERGE_ROOTS:-/media/Anime Library}"
-APP="${APP_DIR:-/scripts}"
+# Default: the directory this script lives in (/app in the published image), so a manual
+# `sh /app/merge_pass.sh` finds its stages without APP_DIR. container_run.sh still exports it.
+APP="${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" # so inline `python3 -c "import common"` snippets resolve
 # Stored settings (settings.json / secrets.json, written by the web UI): applied at the start of EVERY pass, so a change takes
 # effect at the next pass boundary and never mid-episode. NOT `source`d: review_settings_write.py parses and re-validates the
@@ -26,6 +31,52 @@ fi
 # Written on every pass (also after a reset), but only where a config directory exists.
 if [ -d "${CONFIG_DIR:-/config}" ] && [ -f "$APP/review_requests.py" ]; then
 	python3 "$APP/review_requests.py" write-effective-env "${CONFIG_DIR:-/config}/merge-effective.env" || true
+fi
+# A wrong APP_DIR is a configuration error, not a stage failure: without this check the first episode records a
+# repair "crashed" stage (python3 cannot open repair.py) that keeps every later pass INCOMPLETE until cleared by hand.
+for _stage in repair.py dub_signs_merge.py mux.py; do
+	[ -f "$APP/$_stage" ] || {
+		echo "FATAL: $APP/$_stage not found — set APP_DIR to the directory that holds the pipeline scripts"
+		exit 1
+	}
+done
+# OUTPUT_MODE: where the finished subtitle goes. Checked here, after the stored settings are applied and before any stage
+# runs. An unknown value stops the pass; it never falls back, because the fallback would be mux, the mode that rewrites videos.
+case "${OUTPUT_MODE:-sidecar}" in
+sidecar | mux) ;;
+*)
+	echo "FATAL: configuration error — OUTPUT_MODE='${OUTPUT_MODE}' is not sidecar or mux. Nothing assembled, nothing delivered."
+	exit 1
+	;;
+esac
+if [ -n "${OUTPUT_MODE:-}" ]; then
+	echo "merge_pass: OUTPUT_MODE=$OUTPUT_MODE"
+else
+	echo "merge_pass: OUTPUT_MODE unset, using the default: sidecar"
+fi
+# OUTPUT_SUFFIX names the sidecar file. Unset means the default (kept in one place, common.DEFAULT_OUTPUT_SUFFIX, and used by
+# the Python stages); a value that is set must be empty or start with a dot, then up to 63 of [.A-Za-z0-9_-], or the pass stops before any stage.
+if [ -n "${OUTPUT_SUFFIX+set}" ]; then
+	case "$OUTPUT_SUFFIX" in
+	*[!.A-Za-z0-9_-]*)
+		echo "FATAL: configuration error — OUTPUT_SUFFIX='${OUTPUT_SUFFIX}' may only contain letters, digits, dots, dashes and underscores. Nothing assembled, nothing delivered."
+		exit 1
+		;;
+	esac
+	case "$OUTPUT_SUFFIX" in
+	"" | .*) ;;
+	*)
+		echo "FATAL: configuration error — OUTPUT_SUFFIX='${OUTPUT_SUFFIX}' must be empty or start with a dot (for example .eng.dubtitles). Nothing assembled, nothing delivered."
+		exit 1
+		;;
+	esac
+	if [ "${#OUTPUT_SUFFIX}" -gt 64 ]; then
+		echo "FATAL: configuration error — OUTPUT_SUFFIX is longer than 64 characters. Nothing assembled, nothing delivered."
+		exit 1
+	fi
+	echo "merge_pass: OUTPUT_SUFFIX=$OUTPUT_SUFFIX"
+else
+	echo "merge_pass: OUTPUT_SUFFIX unset, using the default"
 fi
 command -v ffmpeg >/dev/null 2>&1 || {
 	echo "FATAL: ffmpeg not found — image is misbuilt"
@@ -46,13 +97,14 @@ cd "$ROOT" || {
 
 # EXTRA_DIRS single source of truth (B7/B9): data/extras.txt via shell/lib.sh, with an
 # inline fallback (the pre-consolidation regex) if the lib or data file isn't present
-# (e.g. run under the deprecated $APP=/scripts flow, which doesn't ship these files).
+# (e.g. an APP_DIR checkout that doesn't ship these files).
 #
 # The file test is load-bearing, NOT belt-and-braces: `.` is a POSIX special builtin, so
 # sourcing a missing file is a fatal error that terminates a non-interactive shell BEFORE
 # the `|| true` is ever considered. Written as `. file || true`, this whole script exited
 # silently -- no output, status 2, nothing assembled -- whenever APP_DIR was not /app,
 # which is exactly the fallback case the comment above claims to support.
+# shellcheck source=/dev/null # the path is $APP/shell/lib.sh: resolved at run time, nothing shellcheck can follow
 [ -f "$APP/shell/lib.sh" ] && . "$APP/shell/lib.sh"
 # Soft stop: stop_requested comes from lib.sh; without it nothing ever stops.
 command -v stop_requested >/dev/null 2>&1 || stop_requested() { return 1; }
@@ -89,6 +141,16 @@ has_record() {
 	python3 -c "import common,sys; sys.exit(0 if sys.argv[2] in common.read_stages(sys.argv[1]) else 1)" "$1" "$2" </dev/null >/dev/null 2>&1
 }
 
+# What to do with a stem that has a subtitle beside it: "delivered" (its stamp is current for the video and the running
+# OUTPUT_MODE: skip it), or "work". Fails CLOSED like stage_failure: "gate-error" when the check itself cannot run.
+delivery_state() {
+	python3 -c "import common,sys; print(common.delivery_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "gate-error"
+}
+
+# Backups a mux left (.<video>.dubtitlerr-orig, see mux.py) expire after 14 days: pruned at the start of every pass, under this
+# pass's roots, one log line each. A failure here must not stop the pass.
+python3 "$APP/mux.py" --prune-backups "$@" </dev/null || echo "WARNING: backup pruning failed (rc=$?); continuing"
+
 before=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
 find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \) |
@@ -101,6 +163,24 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		break
 	fi
 	[ -f "$stem.dubtitles.fail" ] && continue # generate crashed on it -> skip
+	# Sidecar mode leaves the delivered subtitle beside the video for good (at the default OUTPUT_SUFFIX under the pipeline's own
+	# name), so finding one proves nothing about work waiting. The stamp says which it is. A stem that is already delivered
+	# is skipped without a word; a check that cannot run skips the stem too: assembling and stamping blind is the worse error.
+	state=$(delivery_state "$stem")
+	case "$state" in
+	delivered) continue ;;
+	awaiting-regeneration)
+		# the subtitle beside the video is what an earlier delivery left under a stamp that is no longer current (a version
+		# bump, a mode switch, a replaced video): generate.py replaces it; assembling it now would stamp it current
+		echo "skip: $stem is awaiting regeneration"
+		continue
+		;;
+	work) ;;
+	*)
+		echo "skip: cannot tell whether $stem is delivered ($state)"
+		continue
+		;;
+	esac
 	if [ ! -f "$stem.eng.dubtitles.ass" ] && [ -f "$stem.eng.dubtitles.srt" ]; then
 		echo "### assemble $stem"
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see

@@ -44,7 +44,7 @@ from collections import Counter
 
 import pysubs2
 
-from common import MEDIA_GID, MEDIA_UID, find_video, log, out_for, signs_sub_streams, write_stage
+from common import MEDIA_GID, MEDIA_UID, find_video, log, out_for, output_mode, signs_sub_streams, write_stage
 from common import extract_sub as extract
 
 SAFE_FONTS = {
@@ -186,23 +186,31 @@ def resolve_dialogue_font(video, loaded_tracks, primary_track):
     if not candidate_font:
         return DEFAULT_DUB_FONT
 
-    attachments = list_attachment_filenames(video)
-    norm_font = _normalize_font_token(candidate_font)
-    font_attached = False
-    if norm_font:
-        for att in attachments:
-            norm_att = _normalize_font_token(att)
-            if norm_att and (norm_font in norm_att):
-                font_attached = True
-                break
+    # A sidecar is read from beside the video by whichever player opens it. mux ships the video's attached fonts with the track
+    # it embeds; a sidecar ships none, so "this font is attached to the mkv" says nothing about what the viewer's player can
+    # draw. In sidecar mode only a font every player has is kept. Signs and songs keep their source's styles either way.
+    sidecar = output_mode() == "sidecar"
+    if not sidecar:
+        attachments = list_attachment_filenames(video)
+        norm_font = _normalize_font_token(candidate_font)
+        font_attached = False
+        if norm_font:
+            for att in attachments:
+                norm_att = _normalize_font_token(att)
+                if norm_att and (norm_font in norm_att):
+                    font_attached = True
+                    break
 
-    if font_attached:
-        return candidate_font
+        if font_attached:
+            return candidate_font
 
     if candidate_font.lower() in SAFE_FONTS_LOWER:
         return candidate_font
 
-    log(f"  font '{candidate_font}' not attached and not in safe set — falling back to {DEFAULT_DUB_FONT}")
+    if sidecar:
+        log(f"  sidecar output: font '{candidate_font}' not in safe set — falling back to {DEFAULT_DUB_FONT}")
+    else:
+        log(f"  font '{candidate_font}' not attached and not in safe set — falling back to {DEFAULT_DUB_FONT}")
     return DEFAULT_DUB_FONT
 
 ROOTS = os.environ.get("MERGE_ROOTS", "/data/Media/Anime Library").split(":")
@@ -585,6 +593,13 @@ def build(video, dub_srt, out_ass):
                             log(f"  style conflict: '{sname}' — font/size differ, using first definition")
                     else:
                         base.styles[sname] = sty
+    if not kept:
+        # Every loaded track kept nothing: the ordinary signs-free episode (a mixed JA+EN dialogue track whose spoken lines
+        # keep_event() rejects). Writing an .ass now would deliver a script holding only the Dubtitles, which as a sidecar
+        # forces a burn-in transcode on clients that would direct-play the .srt, and as a mux embeds a dialogue-only track
+        # under the signs name. Report it like "no stream loaded", and let process_one keep the .srt.
+        log("  no sign events kept — leaving the dialogue-only .srt")
+        return "no-signs", 0, 0
     # bottom dub dialogue style
     #
     # PlayResY is NOT a font scalar: it is the coordinate space every value in the script is

@@ -126,6 +126,44 @@ EXTRA_DIRS = load_extras()
 
 STAMP_SUFFIX = ".dubtitles.done"
 
+# OUTPUT_MODE: how a finished episode is DELIVERED. "sidecar" (the default) leaves the assembled subtitle beside the video as
+# <stem><OUTPUT_SUFFIX>.<ass|srt> and never opens the video for writing. "mux" embeds it as the Dubtitles track (the video is
+# rewritten, so mux.py keeps a backup of the original). Any other spelling is a configuration error, not a fallback: the
+# fallback would be the mode that rewrites videos. OUTPUT_SUFFIX names the sidecar file; the extension follows the artifact.
+# Written beside conf.json by the text stage: the TEXT_VERSION in force when those cards were built. write_stamp records THIS
+# version, not the code's current one, so delivering an older build after a bump leaves the stamp text-stale and the bump's
+# re-derive is not silently swallowed (fork 0ac5f0b, issue #160: 206 episodes delivered from pre-bump builds read "current").
+TEXT_BUILD_SUFFIX = ".dubtitles.text-build"
+OUTPUT_MODES = ("sidecar", "mux")
+DEFAULT_OUTPUT_MODE = "sidecar"
+DEFAULT_OUTPUT_SUFFIX = ".eng.dubtitles"  # the one place the default name lives; the homelab test may change it
+# empty, or a dot first: the delivered name <stem><suffix>.<ext> must read as "<stem>." + more, which is how a recorded
+# delivery is recognised as this episode's (delivered_sidecar_paths); "_en" would give "ep_en.srt", which no reader ties to "ep"
+OUTPUT_SUFFIX_RE = re.compile(r"(?:\.[.A-Za-z0-9_-]{0,63})?")
+
+
+def output_mode() -> str:
+    """OUTPUT_MODE, read when called so a stage sees what its pass exported. Unset or empty is the default (sidecar).
+    Raises ValueError for anything else."""
+    mode = os.environ.get("OUTPUT_MODE", "") or DEFAULT_OUTPUT_MODE
+    if mode not in OUTPUT_MODES:
+        raise ValueError(f"OUTPUT_MODE={mode!r} is not one of: {', '.join(OUTPUT_MODES)}")
+    return mode
+
+
+def output_suffix() -> str:
+    """OUTPUT_SUFFIX: unset gives the default; anything but empty or a dot plus up to 63 of [.A-Za-z0-9_-] raises ValueError."""
+    suffix = os.environ.get("OUTPUT_SUFFIX", DEFAULT_OUTPUT_SUFFIX)
+    if not OUTPUT_SUFFIX_RE.fullmatch(suffix):
+        raise ValueError(f"OUTPUT_SUFFIX={suffix!r} is not empty or a dot followed by up to 63 characters from [.A-Za-z0-9_-]")
+    return suffix
+
+
+def sidecar_target(stem: str, src: str) -> str:
+    """Where sidecar mode leaves the subtitle built at ``src``: <stem><OUTPUT_SUFFIX>.ass or .srt, following src."""
+    return stem + output_suffix() + (".ass" if src.endswith(".ass") else ".srt")
+
+
 # TRACK_NAME: the mkv subtitle-track name mux.py stamps on our own generated dubtitle.
 # It is self-authored and used nowhere else, so it doubles as the marker that keeps the
 # pipeline from reading its OWN previous output as if it were the human fansub -- every
@@ -222,8 +260,12 @@ TRACK_NAME = "Dubtitles"
 # Adoption is 4/11, NOT 11/11. The 576 stamps live at v4 were produced by the current
 # decoder, so they are transcribe-fresh and only text-stale: they migrate at
 # watch-gated pace instead of burning ~2 GPU-days to record a bookkeeping change.
+#
+# v12 (2026-12-12): a signs track that loads but keeps no sign event no longer becomes an .ass holding only the
+# Dubtitles. build() reports "no-signs" and the episode delivers its dialogue-only .srt. Output changes for every episode
+# that keeps no sign, so the stamped ones re-derive. Text tier only: re-derives from words.json where one exists, no GPU.
 TRANSCRIBE_VERSION = 4
-TEXT_VERSION = 11
+TEXT_VERSION = 12
 # GRANDFATHER_VERSION: fixed constant, never changes. The version assumed for a stamp
 # written before versioning existed (no "version" key). At introduction it equalled
 # the pipeline version, so that rollout regenerated nothing.
@@ -372,8 +414,23 @@ def atomic_write(path, render, mode=SIDECAR_MODE, newline=None):
                 pass
 
 
-def write_stamp(path: str, video: str, stages: dict | None = None) -> None:
-    """Write the .dubtitles.done idempotency stamp recording the muxed file's size+mtime
+def write_text_build(stem: str) -> None:
+    """Record, beside the conf the text stage just wrote, which TEXT_VERSION built it."""
+    atomic_write(
+        out_for(stem + TEXT_BUILD_SUFFIX), lambda f: json.dump({"text_version": TEXT_VERSION, "at": round(time.time(), 3)}, f)
+    )
+
+
+def read_text_build_version(stem: str) -> int | None:
+    """The TEXT_VERSION that built this episode's cards, or None when no marker exists (every build before the marker) or it is
+    unreadable. Never raises: a marker must not block a delivery."""
+    doc = read_stamp(stem + TEXT_BUILD_SUFFIX)
+    v = doc.get("text_version") if isinstance(doc, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION else None
+
+
+def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | None = None, sidecar: str | None = None) -> None:
+    """Write the .dubtitles.done idempotency stamp recording the delivered video's size+mtime
     and the tier versions that produced it (stamp_valid rejects a stamp behind either
     tier, so a version bump marks every prior-version file stale).
 
@@ -386,7 +443,24 @@ def write_stamp(path: str, video: str, stages: dict | None = None) -> None:
     ADDITIVE AND OPTIONAL, and stamp_valid ignores it. That is the whole constraint: if an
     older stamp stopped validating, every episode in the library would read as unprocessed
     and be fully re-transcribed -- roughly 12 GPU-hours to add a bookkeeping field. Omitted
-    entirely when the caller does not know, rather than guessed."""
+    entirely when the caller does not know, rather than guessed.
+
+    ``text_version`` (and ``version``) record the version of the BUILD this stamp delivers: the text stage's marker
+    (write_text_build) when it left one, else the current TEXT_VERSION.
+
+    ``sidecar`` is the BASENAME of the file a sidecar delivery left beside the video (<stem><OUTPUT_SUFFIX>.<ass|srt>). It is
+    how a later run finds that file again whatever OUTPUT_SUFFIX is by then: to park it when the video is replaced or the
+    episode is rebuilt, and to remove it when the episode is re-delivered with another extension or muxed
+    (delivered_sidecar_paths).
+
+    ``mode`` records HOW the episode was delivered ("sidecar" or "mux"); a caller that does not say gets the current
+    OUTPUT_MODE. A stamp without one, as every stamp written before OUTPUT_MODE existed, reads as "mux" (stamp_mode): it
+    meant an embedded track. "muxed" stays True for a sidecar too: it is the key older readers take to mean "done"."""
+    build_version = read_text_build_version(path[: -len(STAMP_SUFFIX)]) if path.endswith(STAMP_SUFFIX) else None
+    if build_version is None:
+        build_version = TEXT_VERSION  # no marker: a build from before the marker existed keeps the old behaviour
+    elif build_version != TEXT_VERSION:
+        log(f"  stamp records text version {build_version}, the version that built these cards (current is {TEXT_VERSION})")
     st = os.stat(video)
     doc = {
         "size": st.st_size,
@@ -397,13 +471,52 @@ def write_stamp(path: str, video: str, stages: dict | None = None) -> None:
         # reads to them as pre-versioning (GRANDFATHER_VERSION) and therefore stale,
         # which would re-transcribe the library. TEXT_VERSION is the right value: it is
         # the version of the OUTPUT, which is what those readers are asking about.
-        "version": TEXT_VERSION,
+        "version": build_version,
         "transcribe_version": TRANSCRIBE_VERSION,
-        "text_version": TEXT_VERSION,
+        "text_version": build_version,
     }
     if stages:
         doc["stages"] = stages
+    mode = mode or current_output_mode()
+    if mode:
+        doc["mode"] = mode
+    if sidecar:
+        doc["sidecar"] = sidecar
+        # What the file was when we delivered it. A file at this name that no longer matches was rewritten by somebody else
+        # (Bazarr writes the same names), and is not ours to overwrite or delete (delivered_sidecar_paths).
+        try:
+            sst = os.stat(os.path.join(os.path.dirname(path), sidecar))
+            doc["sidecar_size"], doc["sidecar_mtime"] = sst.st_size, sst.st_mtime
+        except OSError:
+            pass
     atomic_write(path, lambda f: json.dump(doc, f))
+
+
+def recorded_sidecar_path(stem: str, stamp: dict | None) -> str | None:
+    """The path of the file this stamp says a sidecar delivery left beside the video, whatever that file is now. None when the
+    stamp records none, or the name has a path part or is not this episode's."""
+    name = stamp.get("sidecar") if isinstance(stamp, dict) and stamp_mode(stamp) == "sidecar" else None
+    if not isinstance(name, str) or os.path.basename(name) != name or not name.startswith(os.path.basename(stem) + "."):
+        return None
+    return os.path.join(os.path.dirname(stem), name)
+
+
+def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
+    """The file this stamp's sidecar delivery left beside the video, as a list: empty when there is none to find, or when the
+    file at the recorded name is no longer the one we delivered. Ownership is the name AND the size and mtime the stamp
+    recorded: a file that merely has the CURRENT suffix may be somebody else's (Bazarr, a hand-made .srt), and so may a file
+    Bazarr has since rewritten at our recorded name. The recorded name stays right after OUTPUT_SUFFIX is changed. A stamp
+    from before size and mtime were recorded names a file we cannot vouch for: it is not ours."""
+    path = recorded_sidecar_path(stem, stamp)
+    if path is None or not isinstance(stamp, dict):
+        return []
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
+        return []
+    return [path]
 
 
 def read_stamp(path: str) -> dict | None:
@@ -411,6 +524,29 @@ def read_stamp(path: str) -> dict | None:
         with open(path) as f:
             return json.load(f)
     except (OSError, ValueError):
+        return None
+
+
+def stamp_mode(stamp: dict | None) -> str:
+    """How a stamped episode was delivered. A missing or blank mode reads as "mux": every stamp written before OUTPUT_MODE
+    existed meant an embedded track. Never raises on a malformed stamp; the value is compared, not trusted."""
+    mode = (stamp or {}).get("mode") if isinstance(stamp, dict) else None
+    return (mode.strip().lower() if isinstance(mode, str) else "") or "mux"
+
+
+_warned_bad_mode = False
+
+
+def current_output_mode() -> str | None:
+    """OUTPUT_MODE for a reader of stamps. Delivery stages refuse an invalid value; a reader (generate's census, the review
+    server) must not crash on one, so it skips the mode check and says so once."""
+    global _warned_bad_mode
+    try:
+        return output_mode()
+    except ValueError as e:
+        if not _warned_bad_mode:
+            _warned_bad_mode = True
+            log(f"WARNING: {e}; stamps are read without the mode check")
         return None
 
 
@@ -441,6 +577,11 @@ def stale_tiers(stamp: dict | None, video: str) -> set[str]:
     if not stamp or not stamp.get("muxed") or not _stamp_matches_file(stamp, video):
         return {"transcribe", "text"}
     stale = set()
+    # A stamp written for the other delivery mode does not count as done: the episode is delivered again in this mode. It is
+    # the text tier that is stale, because that is where the subtitle is rebuilt; the words are still good.
+    mode = current_output_mode()
+    if mode is not None and stamp_mode(stamp) != mode:
+        stale.add("text")
     tv = _tier_version(stamp, "transcribe_version")
     if tv is None or tv < TRANSCRIBE_VERSION:
         stale.add("transcribe")
@@ -598,6 +739,45 @@ def stale_version_stamp(stamp: dict | None, video: str) -> bool:
     if not stamp or not stamp.get("muxed") or not _stamp_matches_file(stamp, video):
         return False
     return bool(stale_tiers(stamp, video))
+
+
+def superseded_stamp(stamp: dict | None, video: str) -> bool:
+    """Our stamp for this episode that no longer describes it: the video was replaced (size or mtime moved), or a version tier
+    or the delivery mode is behind. Superset of stale_version_stamp, which needs the stamp to still match the file."""
+    return bool(stamp and stamp.get("muxed")) and not stamp_valid(stamp, video)
+
+
+def delivery_state(stem: str) -> str:
+    """What the merge pass should do with an episode whose subtitle sits beside it.
+
+    "delivered": a stamp that is current for the video, in both tiers and in the running OUTPUT_MODE. Nothing to do. Sidecar
+    mode makes this the common case: the delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the
+    finder sees it on every pass, and without this answer each pass would run repair (LLM calls), signs and mux over it
+    again. Dropping the stamp (a review verdict, tools/reapply_glossary.py, tools/reopen_for_signs.py) makes it "work" again.
+
+    "awaiting-regeneration": a stamp that is no longer current (a version bump, a mode switch, or the video was replaced) and
+    the subtitle the next delivery would pick (the .ass, else the .srt) is not newer than that stamp. It is what an earlier
+    delivery left behind, and generate.py is about to replace it: park_stale_sidecars' rule, for its reason. Assembling it
+    again would deliver last version's subtitle, or one built for the OLD video, and stamp it current, which makes the
+    version bump (or the new release) a silent no-op. Not an error, and not a fallback: the episode waits for generate.
+
+    "work": anything else (no stamp yet, or a subtitle newer than the stamp, which is generate's replacement)."""
+    video = find_video(stem)
+    if video is None:
+        return "work"
+    stamp_path = stem + STAMP_SUFFIX
+    stamp = read_stamp(stamp_path)
+    if stamp_valid(stamp, video):
+        return "delivered"
+    if not superseded_stamp(stamp, video):
+        return "work"
+    artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
+    try:
+        if artifact is not None and os.path.getmtime(artifact) <= os.path.getmtime(stamp_path):
+            return "awaiting-regeneration"
+    except OSError:
+        pass
+    return "work"
 
 
 def find_video(stem):

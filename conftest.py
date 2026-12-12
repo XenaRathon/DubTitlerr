@@ -40,3 +40,11 @@ def _accounts_are_installed_by_default(request, monkeypatch, tmp_path_factory):
 
     monkeypatch.setattr(review_auth, "setup_required", lambda: False)
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path_factory.mktemp("auth_config")))  # even when the shell or CI already set one
+
+
+@pytest.fixture(autouse=True)
+def _suites_that_predate_output_mode_run_in_mux_mode(monkeypatch):
+    """OUTPUT_MODE defaults to sidecar, and a stamp with no "mode" reads as mux, so under the default a stamp built by hand in
+    a suite written before OUTPUT_MODE existed is not done. Those suites mean the embedded-track flow: start every test in mux
+    mode. tests/test_sidecar_output.py (and any test of the default itself) sets or removes OUTPUT_MODE as it needs."""
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
