@@ -46,6 +46,19 @@ apply_runtime_env() {
 		eval "$_exp_out" || true
 		python3 "$APP_DIR"/review_requests.py write-effective-env "$EFFECTIVE_ENV_FILE" </dev/null 2>&1 || echo "  effective.env write failed (continuing)"
 	fi
+	check_output_mode
+}
+# OUTPUT_MODE decides how a finished subtitle is delivered, and the stamps read by this loop are mode-aware (a stamp for the
+# other mode is stale), so a bad value would send the loop regenerating the wrong set of episodes. Fatal, like merge_pass.sh,
+# and run after every apply_runtime_env, i.e. before any work for the sweep, show or request that value would govern.
+check_output_mode() {
+	case "${OUTPUT_MODE:-sidecar}" in
+		sidecar | mux) ;;
+		*)
+			echo "FATAL: gen_loop: configuration error — OUTPUT_MODE='${OUTPUT_MODE}' is not sidecar or mux. Nothing generated."
+			exit 1
+			;;
+	esac
 }
 if [ -f "$APP_DIR/shell/lib.sh" ]; then
 	# shellcheck disable=SC1091
