@@ -1503,3 +1503,48 @@ def test_process_one_keeps_the_srt_when_the_track_had_no_kept_signs(tmp_path, mo
     assert not os.path.exists(stem + ".eng.dubtitles.ass.part")
     rec = common.read_stages(stem)["signs"]
     assert (rec["outcome"], rec["detail"]) == ("ok", "no-signs"), rec
+
+
+# --- sidecar output keeps only fonts every player has (the fonts ride inside the mkv, not beside a sidecar) --------------
+
+
+def _dialogue_font_after_build(tmp_path, monkeypatch, fontname, attachments):
+    track = _track_with_dialogue(fontname=fontname, style_name="Default")
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(dsm, "extract", lambda video, idx, out: track.save(out) or True)
+    monkeypatch.setattr(dsm, "list_attachment_filenames", lambda video: attachments)
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nDub line\n\n", encoding="utf-8")
+    out_ass = str(tmp_path / "out.ass")
+    status, _signs, _dub = dsm.build("fake.mkv", str(dub_srt), out_ass)
+    assert status == "ok"
+    return pysubs2.load(out_ass).styles["Dubtitles"].fontname
+
+
+def test_sidecar_mode_ignores_an_attached_font_the_sidecar_cannot_carry(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "WildWords", ["wildwords-regular.ttf"]) == "Trebuchet MS"
+    assert "sidecar output: font 'WildWords' not in safe set" in capsys.readouterr().out
+
+
+def test_sidecar_mode_keeps_a_safe_set_font(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Verdana", []) == "Verdana"
+
+
+def test_sidecar_mode_does_not_even_look_at_the_attachments(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    calls = []
+    track = _track_with_dialogue(fontname="WildWords", style_name="Default")
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(dsm, "extract", lambda video, idx, out: track.save(out) or True)
+    monkeypatch.setattr(dsm, "list_attachment_filenames", lambda video: calls.append(video) or ["wildwords.ttf"])
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nDub line\n\n", encoding="utf-8")
+    assert dsm.build("fake.mkv", str(dub_srt), str(tmp_path / "out.ass"))[0] == "ok"
+    assert calls == [], "a sidecar has no use for the attachment list (it costs an ffprobe per episode)"
+
+
+def test_mux_mode_still_keeps_an_attached_font(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "WildWords", ["wildwords-regular.ttf"]) == "WildWords"
