@@ -45,3 +45,32 @@ Out of scope: force/re-run, removing requests, run status, and everything not in
 ## Evidence
 
 ## Result
+
+Outcome: all five spec points done on `feat/season-ranges` (commits bdcf6f0, 1278b60), nothing pushed. Gate: 0 BLOCKING; full suite and web suite pass.
+
+### What changed
+- `common.py`: new `season_episode_re(season_from, season_to, episode_re)`. from == to (or `to` omitted) emits today's string; a range emits `[Ss]0*(?:1|2|3)` followed by the same bound, so S1–3 never matches S10/S13.
+- `review_requests.py`: `derive_generate_only_re` now delegates to the helper (new optional 4th arg `season_to`). `validate` accepts `season` as null, a positive int or `{"from","to"}`, and returns `season_from`/`season_to` (plus `season`, set only for a single season). `create` stores `season_from`/`season_to`, and the duplicate check compares show, range, `episode_re` and `force`. New `_season_range` reads an old document with only `season` as from == to.
+- `web/src/lib/runs.js`: `buildRequestBody` sends `{from, to}` for a larger "to season"; `validateForm` mirrors the server; new `formatSeason` and `MAX_SEASON_SPAN`.
+- `web/src/pages/Runs.svelte`: "To season (blank = one season)" field; the table cell uses `formatSeason` ("S1–S3").
+- Tests: new `tests/test_season_regex.py`; additions to `tests/test_review_requests.py` and `web/tests/runs.test.mjs`.
+
+### Evidence per criterion
+- Helper in `common.py`, `derive_generate_only_re` on it, from == to byte-identical: `tests/test_season_regex.py::test_single_season_is_byte_identical_to_origin_main`. It pins 8 outputs of the 98ad3d5 `derive_generate_only_re` as literals, so the check survives the merge. The existing `test_derive_generate_only_re*` tests still pass.
+- Range validates, stores, matches exactly: `test_create_range_request_stores_range_and_regex`, `test_validate_season_range_stores_from_and_to`, `test_range_matches_exactly_the_seasons_in_range`, `test_range_spanning_double_digits_is_bounded` (S10/S11/S13, S1–3 and S9–11). Padding and `episode_re` are covered, as is the 50-season span.
+- Invalid ranges get a 400 naming the field: `test_validate_rejects_bad_season_ranges_naming_the_field` (18 cases, e.g. `season.to` for from > to or span 51, `season.from` for 0 or negative).
+- Duplicate check and old documents: `test_dedup_considers_the_whole_season_range`, `test_dedup_matches_old_documents_that_only_carry_season`.
+- Form and client validation: `runs.test.mjs` (`buildRequestBody` range, `validateForm` mirror incl. span 50/51, `formatSeason`). In `web/`: `npx prettier --check src/lib/runs.js src/pages/Runs.svelte tests/runs.test.mjs` clean; `npm run check` 0 errors 0 warnings; `npm test` 113 pass, 0 fail; `npm run build` OK.
+- `python -m pytest -q` (worktree `.venv/bin` first on PATH): full suite passes (3m28s).
+- `procoder check --paths-from <branch diff>`: 0 blocking (it found one `eqeqeq` in my `formatSeason`, fixed in 1278b60). Remaining output is info-level and `unformatted`: `review_requests.py` and `tests/test_review_requests.py` were already unformatted at origin/main (192 diff lines there), so I left them; two web files read UNCHECKED because the gate can't find `prettier-plugin-svelte` (I ran prettier from `web/` instead).
+- `git diff --stat origin/main...HEAD`: only Owns files plus the task file (8 files).
+- A bug I hit and fixed: a top-level `from common import ...` in `review_requests.py` broke `gen_loop.sh`, which runs that file under a bare `python3` without pysubs2 (`test_gen_loop_runtime_env.py` failed). The import is now inside `derive_generate_only_re`. `test_review_requests_imports_without_pysubs2` covers it.
+
+### Copies left alone (point 1)
+`ordering.py:24` (`_SE`), `review_webhooks.py:97` (`_path_episodes`) and `glossary_verify.py:1344` (`_MULTI_EPISODE`) parse an `SxxEyy` tag out of a filename and don't build a filter. `review_webhooks._episode_re` builds an episode-only branch with no season token (and a `[Ss]0*0[Ee]` specials anchor), which differs in meaning. None of them touch the new helper. `test_generate_only_re.py` needed no change.
+
+### Escalations
+- Outside Owns: `web/tests/browser/runs.spec.ts` finds the field with `getByLabel('Season (optional)')`, which matches by substring. I named the new label "To season (blank = one season)" so the existing spec is not ambiguous. I did not run the Playwright specs, and the spec has no range case. unverified.
+- No stub was needed in `web/tests/fixture_server.py`: it serves the real `review_server`, so the range body goes through the real `create`.
+- `force`: nothing in this codebase has a `force` field yet, so the duplicate check's `existing.get("force") == clean.get("force")` is None == None today. It will matter once force exists.
+- Decision for the lead: a range request stores `season: null` (only a single season keeps `season`), and consumers must read `season_from`/`season_to`. The only reader I found is the Runs table; the gen loop uses `generate_only_re`.
