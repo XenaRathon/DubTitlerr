@@ -373,3 +373,54 @@ def test_generate_sends_a_mode_switch_to_the_text_tier_when_the_words_are_kept(t
     assert generate._tier_for_file(video) == "text", "words.json is kept: a CPU replay, no GPU"
     monkeypatch.setattr(generate, "read_words", lambda *a, **k: None)
     assert generate._tier_for_file(video) == "transcribe", "no words.json: the decoder has to run once"
+
+
+# --- a delivered episode is never re-assembled (fork fd2b980) -----------------------------------------------------------
+
+
+def test_a_second_pass_runs_no_stage_for_a_delivered_episode(tmp_path):
+    root, stem, video = _library(tmp_path)
+    res, calls = _pass(tmp_path, root)
+    assert calls == ["repair ep01", "signs ep01"]
+    assert "new=1" in res.stdout
+
+    res2, calls2 = _pass(tmp_path, root)
+    assert calls2 == ["repair ep01", "signs ep01"], "the second pass must run no stage:\n" + res2.stdout
+    assert "new=0" in res2.stdout and "MERGE PASS COMPLETE" in res2.stdout
+
+
+def test_a_delivered_ass_is_not_assembled_again_either(tmp_path):
+    root, stem, video = _library(tmp_path)
+    res, calls = _pass(tmp_path, root, STUB_SIGNS_BUILDS_ASS="1")
+    assert os.path.exists(stem + ASS)
+    res2, calls2 = _pass(tmp_path, root, STUB_SIGNS_BUILDS_ASS="1")
+    assert calls2 == calls
+
+
+def test_a_stamp_for_the_other_mode_does_not_skip_the_episode(tmp_path):
+    root, stem, video = _library(tmp_path)
+    _pass(tmp_path, root)  # sidecar
+    res, calls = _pass(tmp_path, root, OUTPUT_MODE="mux")
+    # the real mux runs and finds nothing it can mux (the stub mkvmerge does nothing); what matters is that it was asked
+    assert calls.count("repair ep01") == 2, (calls, res.stdout)
+
+
+def test_dropping_the_stamp_reopens_a_delivered_episode_exactly_once(tmp_path):
+    """Review verdicts, tools/reapply_glossary.py and tools/reopen_for_signs.py reopen an episode by dropping its stamp."""
+    root, stem, video = _library(tmp_path)
+    _pass(tmp_path, root)
+    os.remove(stem + STAMP)
+    _res, calls = _pass(tmp_path, root)
+    assert calls == ["repair ep01", "signs ep01"] * 2
+    _res, calls = _pass(tmp_path, root)
+    assert calls == ["repair ep01", "signs ep01"] * 2, "and once it is delivered again it stays skipped"
+
+
+def test_a_check_that_cannot_run_skips_the_stem_instead_of_assembling_blind(tmp_path):
+    root, stem, video = _library(tmp_path)
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "common.py").write_text("raise ImportError('boom')\n")
+    res, calls = _pass(tmp_path, root, PYTHONPATH=f"{broken}")
+    assert calls == [], (calls, res.stdout)
+    assert "cannot tell whether" in res.stdout

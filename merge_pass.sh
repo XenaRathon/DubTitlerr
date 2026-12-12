@@ -123,6 +123,12 @@ has_record() {
 	python3 -c "import common,sys; sys.exit(0 if sys.argv[2] in common.read_stages(sys.argv[1]) else 1)" "$1" "$2" </dev/null >/dev/null 2>&1
 }
 
+# What to do with a stem that has a subtitle beside it: "delivered" (its stamp is current for the video and the running
+# OUTPUT_MODE: skip it), or "work". Fails CLOSED like stage_failure: "gate-error" when the check itself cannot run.
+delivery_state() {
+	python3 -c "import common,sys; print(common.delivery_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "gate-error"
+}
+
 before=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
 find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \) |
@@ -135,6 +141,18 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		break
 	fi
 	[ -f "$stem.dubtitles.fail" ] && continue # generate crashed on it -> skip
+	# Sidecar mode leaves the delivered subtitle beside the video for good (at the default OUTPUT_SUFFIX under the pipeline's own
+	# name), so finding one proves nothing about work waiting. The stamp says which it is. A stem that is already delivered
+	# is skipped without a word; a check that cannot run skips the stem too: assembling and stamping blind is the worse error.
+	state=$(delivery_state "$stem")
+	case "$state" in
+	delivered) continue ;;
+	work) ;;
+	*)
+		echo "skip: cannot tell whether $stem is delivered ($state)"
+		continue
+		;;
+	esac
 	if [ ! -f "$stem.eng.dubtitles.ass" ] && [ -f "$stem.eng.dubtitles.srt" ]; then
 		echo "### assemble $stem"
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see

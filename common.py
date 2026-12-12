@@ -666,6 +666,20 @@ def stale_version_stamp(stamp: dict | None, video: str) -> bool:
     return bool(stale_tiers(stamp, video))
 
 
+def delivery_state(stem: str) -> str:
+    """What the merge pass should do with an episode whose subtitle sits beside it.
+
+    "delivered": a stamp that is current for the video, in both tiers and in the running OUTPUT_MODE. Nothing to do. Sidecar
+    mode makes this the common case: the delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the
+    finder sees it on every pass, and without this answer each pass would run repair (LLM calls), signs and mux over it
+    again. Dropping the stamp (a review verdict, tools/reapply_glossary.py, tools/reopen_for_signs.py) makes it "work" again.
+    "work": anything else."""
+    video = find_video(stem)
+    if video is not None and stamp_valid(read_stamp(stem + STAMP_SUFFIX), video):
+        return "delivered"
+    return "work"
+
+
 def find_video(stem):
     for e in VIDEO_EXTS:
         if os.path.exists(stem + e):
