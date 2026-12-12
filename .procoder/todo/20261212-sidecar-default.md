@@ -237,3 +237,28 @@ The "ours" test requires the stamp's size and mtime to match the current video, 
    - Gate: `procoder check --paths-from <the 17 non-task files of git diff --name-only origin/main...HEAD>` → `11 clean, 6 unformatted, 0 unchecked, 0 out of scope, 280 hygiene finding(s) (0 blocking)`.
    - Scope: `git diff --stat origin/main...HEAD` → 18 files, all in the widened Owns.
    - The Result has the upgrade note. Its claims match the code: a legacy stamp reads as mux, the text tier replays from `words.json`, and sidecar mode never opens the video, so the old embedded track stays.
+
+### Round 3
+
+Reviewer rejection at 89ce093: R1 and R2 fixed, R3 covered by R1. Code commit: (`fix(output): a delivered sidecar at any OUTPUT_SUFFIX is parked, replaced and removed; no stray backup link`), gate fix `2a15b82`.
+
+**What changed**
+
+- **Stamp records its delivery** (`common.py`): `write_stamp(..., sidecar=<basename>)` stores `"sidecar": "ep.en.ass"`; `delivered_sidecar_paths(stem, stamp)` returns that one file (only for a sidecar-mode stamp, only a plain basename belonging to this episode). Only the recorded name counts as ours: a file that merely has the current suffix may be Bazarr's, and the recorded name stays right after `OUTPUT_SUFFIX` changes.
+- **R1, parking** (`generate.py`): `park_stale_sidecars` also parks the recorded file (same "not newer than the stamp" rule, never narrowed by `suffixes`, so the text replay parks it too), and `drop_parked_sidecars` clears its `.stale` copy. A replaced video or a rebuild therefore no longer leaves the old video's `.en.ass` beside the new file. This is the same behaviour the default suffix already had.
+- **R1, never both** (`mux.py`): after a sidecar delivery succeeds, `_remove_old_deliveries` removes the previously recorded file when it is a different name (`.ass` → `.srt`, or a changed `OUTPUT_SUFFIX`). A mux removes it too, which covers the sidecar → mux switch the reviewer noted (upgrade note 6 no longer applies: nothing is left behind).
+- **R3** (`mux.py`): `_keep_foreign_subtitle` trusts the recorded name when the stamp has one, so our own file for a replaced video is replaced in place, not moved to `.bak`. A stamp with no recorded name still uses the old size+mtime rule. R1's parking removes the file first anyway; this is the belt for the case where nothing parked it.
+- **R2** (`mux.py`): `make_backup` removes its temp link when `os.path.samefile(tmp, dest)` (a retry after a failed finalize), so one slot, no stray file per retry.
+
+**Evidence**
+
+- **Reviewer's reproduction, as a test:** `test_a_replaced_video_parks_the_custom_suffix_sidecar_and_the_new_build_leaves_one_sidecar` — `OUTPUT_SUFFIX=.en`, deliver `.ass`, replace the video: `generate.process` parks `ep.en.ass` → `ep.en.ass.stale`; the new no-signs `.srt` is delivered; only `ep.en.srt` remains (no `.en.ass`, no `.bak`), and the stamp says `"sidecar": "ep.en.srt"`.
+- Other new tests: `test_the_stamp_records_which_file_it_delivered`; `test_drop_parked_clears_the_parked_custom_suffix_file`; `test_an_extension_change_at_redelivery_removes_the_old_one_even_when_nothing_parked_it` (same video, `.ass` → `.srt`); `test_a_changed_output_suffix_does_not_strand_the_previous_delivery` (`.en` → `.eng`); `test_somebody_elses_file_at_the_current_suffix_is_never_taken_for_ours` (a foreign `.en.srt` is kept as `.bak`, not deleted or overwritten); `test_our_own_sidecar_for_a_replaced_video_is_not_treated_as_foreign` (R3); in `tests/test_mux_backup.py`: `test_a_retry_leaves_no_stray_temp_link_when_the_slot_already_holds_this_inode` (R2) and `test_muxing_removes_the_sidecar_a_previous_sidecar_delivery_left`.
+- **Fail without the fix:** reverting `common.py`, `generate.py` and `mux.py` → 9 failed (the 7 above in `tests/test_sidecar_output.py` plus the 2 in `tests/test_mux_backup.py`); with the fix 295 pass in the touched files.
+- **Suite:** `python -m pytest -p no:cacheprovider -o addopts="" -q` at the R1/R2 commit → `5028 passed in 221.09s`, rc=0. After the gate-fix commit (an unused variable, a docstring line wrap) I reran `test_sidecar_output.py`, `test_mux_backup.py`, `test_generate.py`, `test_common.py` → `295 passed`.
+- **Gate:** `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `13 clean, 6 unformatted, 2 unchecked, 0 out of scope, 282 hygiene finding(s) (0 blocking)`. It first found an unused variable (`generate.py:492`, left by my edit) and a 132-char docstring line (`common.py:451`); both fixed in `2a15b82`. The 2 unchecked are `web/tests/browser/accounts.spec.ts` and `helpers.ts` from the origin/main merge (prettier cannot find `prettier-plugin-svelte` in this checkout), not files I touched. The 6 unformatted are the files unformatted at the base plus `gen_loop.sh` (round 2).
+
+**Escalations**
+
+1. A sidecar delivered before this round has no recorded name (none exist outside this branch's tests, since nothing has shipped). Such a stamp falls back to the old size+mtime rule and its file is not parked or removed. If the lead has already delivered sidecars on the homelab with a custom suffix from an earlier build of this branch, those need removing by hand.
+2. Parking a custom-suffix sidecar on a version bump (as the default-suffix one is) means the player has no subtitle between the park and the re-delivery. I kept it consistent with the default behaviour, as the reviewer suggested; say if you prefer to park only for a replaced video.
