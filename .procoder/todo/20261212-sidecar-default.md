@@ -400,3 +400,37 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f14c7fa5…), and the criteria ha
 - T3 (`common.py:489`): `sidecar_mtime` is compared exactly. Network-mount jitter would make our own file read as foreign. That fails safe (a `.bak`, never lost); the 1 s tolerance `_source_unchanged` uses would be consistent.
 
 **S4** (release-notes item) stands as before.
+
+e439d1c reviewer @ code-coder2 (Claude Opus, final pass after rounds 4 and 5): PASS, verdict file reviews/20261212-sidecar-default/reviewer-e439d1c.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → e439d1c8…). I read the full code diff `f135084..HEAD`: `common.py`, `generate.py`, `merge_pass.sh`, `mux.py` and `settings_registry.py`, plus the test changes.
+
+### Rounds 4 and 5 (verified by reading the code; one probe)
+
+- **Round 4: `OUTPUT_SUFFIX` must be empty or start with a dot. This closes my R4.**
+  - `common.OUTPUT_SUFFIX_RE` is `(?:\.[.A-Za-z0-9_-]{0,63})?`, and the registry pattern is identical.
+  - `merge_pass.sh` adds an empty-or-`.*` case next to the existing character check and 64-character limit.
+  - All three agree on the total length (at most 64), and the dot rule now matches the `<stem>.` guard in `recorded_sidecar_path`.
+- **S1: EXDEV.** `_finalize` unlinks `dst` before the cross-device copy, so the copy makes a new inode and never writes into the backup's. If the copy fails, it unlinks the partial file and links the backup back. For an `.mkv` source this restores the original: my probe shows `Ep.mkv` back on the backup's inode with its original bytes. See R5 for an mp4 source.
+- **S2: ownership.** `write_stamp` records `sidecar_size` and `sidecar_mtime` after the rename (`os.replace` keeps the mtime). `delivered_sidecar_paths` claims the file only while both still match, so a stamp from before round 5 claims nothing. That fails safe: the file goes to `.bak` and is never deleted. `drop_parked_sidecars` correctly goes by the recorded name only.
+- **S3: free `.bak` names.** The `.bak`, `.bak.1`, … loop never replaces an existing backup, and no lock is added (AGENTS.md).
+- **Prune hold.** A backup whose `<stem>.dubtitles.mux-recovery` marker exists is kept and logged. The marker name is derived correctly for `.mkv`, `.mp4` and dotted stems.
+
+### Findings
+
+**R5, nit: `mux.py:933` (`_finalize(out, final, keep=backup_path(orig))`). For an mp4 source, a failed cross-device copy creates a second video.**
+
+For an mp4, `final` is `<stem>.mkv` and `orig` is `<stem>.mp4`. If the EXDEV copy fails, the restore links the mp4's backup in as `<stem>.mkv`, and the log says "the original is back in place".
+
+Reproduced with the real `make_backup` and `_finalize`, `os.replace` faked to EXDEV and the copy faked to ENOSPC: the result is `Epmp4.mp4` and `Epmp4.mkv` sharing one inode, both holding the mp4's bytes.
+
+Before round 5, the same failure left a partial `.mkv` there, so this is no worse. But the library now holds two copies of the episode, one with the wrong extension, and the recovery log tells the human resolving the marker the wrong thing.
+
+It needs two failures in a row (EXDEV, then a failed copy) on an mp4 under opt-in mux, so I rate it a nit. The fix is one line: pass `keep` only when `final == orig`. A test for it would cover the mp4 branch. The critic's T1 to T4 overlap this area: T1 (a copy backup can't be relinked) and T2 (the video is missing during the copy).
+
+### Criteria and gate
+
+All five criteria stay met.
+- **Suite** (my run at `e439d1c`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5057 passed in 225.31s`, rc 0. `git status --short` was empty afterwards.
+- **Gate:** `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `12 clean, 5 unformatted, 0 unchecked, 0 out of scope, 292 hygiene finding(s) (0 blocking)`.
+- **Scope:** `git diff --stat origin/main...HEAD` → 18 files, the same set, all in Owns.
