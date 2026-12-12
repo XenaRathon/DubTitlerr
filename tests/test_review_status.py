@@ -435,3 +435,21 @@ def test_status_stages_file_with_a_non_dict_stage_value_is_just_an_unknown_stage
     ep = payload["episodes"][0]
     assert (ep["stage"], ep["last_outcome"]) == ("transcribed", "unknown")
     json.dumps(payload, allow_nan=False)
+
+
+def test_an_episode_delivered_in_the_other_mode_shows_as_stale_until_it_is_delivered_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    stem = _create_episode(tmp_path, "One Pace", "S01", "E01")
+    current = {"muxed": True, "text_version": common.TEXT_VERSION, "transcribe_version": common.TRANSCRIBE_VERSION}
+    with open(stem + ".dubtitles.done", "w") as f:
+        json.dump({**current, "mode": "sidecar"}, f)
+
+    def stage_of(mode):
+        monkeypatch.setenv("OUTPUT_MODE", mode)
+        _, payload = review_status.handle(
+            "GET", "/api/status", {"limit": 50}, stems_cache=(300.0, [stem], 100.0), open_entries=lambda s: [], now=110.0
+        )
+        return payload["episodes"][0]["stage"]
+
+    assert stage_of("sidecar") == "muxed"
+    assert stage_of("mux") == "stale"

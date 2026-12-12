@@ -11,12 +11,6 @@ import pytest
 import mux
 
 
-@pytest.fixture(autouse=True)
-def _mux_mode(monkeypatch):
-    """These tests are about the mux path; sidecar is the default mode, so ask for mux. tests/test_sidecar_output.py covers sidecar."""
-    monkeypatch.setenv("OUTPUT_MODE", "mux")
-
-
 def sub(lang="", name=""):
     return {"type": "subtitles", "properties": {"language": lang, "track_name": name}}
 

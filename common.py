@@ -419,9 +419,9 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
     and be fully re-transcribed -- roughly 12 GPU-hours to add a bookkeeping field. Omitted
     entirely when the caller does not know, rather than guessed.
 
-    ``mode`` records HOW the episode was delivered ("sidecar" or "mux"). A stamp without one reads as "mux" (stamp_mode):
-    every stamp written before OUTPUT_MODE existed meant an embedded track. "muxed" stays True for a sidecar too: it is the
-    key older readers take to mean "done"."""
+    ``mode`` records HOW the episode was delivered ("sidecar" or "mux"); a caller that does not say gets the current
+    OUTPUT_MODE. A stamp without one, as every stamp written before OUTPUT_MODE existed, reads as "mux" (stamp_mode): it
+    meant an embedded track. "muxed" stays True for a sidecar too: it is the key older readers take to mean "done"."""
     st = os.stat(video)
     doc = {
         "size": st.st_size,
@@ -438,6 +438,7 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
     }
     if stages:
         doc["stages"] = stages
+    mode = mode or current_output_mode()
     if mode:
         doc["mode"] = mode
     atomic_write(path, lambda f: json.dump(doc, f))
@@ -448,6 +449,29 @@ def read_stamp(path: str) -> dict | None:
         with open(path) as f:
             return json.load(f)
     except (OSError, ValueError):
+        return None
+
+
+def stamp_mode(stamp: dict | None) -> str:
+    """How a stamped episode was delivered. A missing or blank mode reads as "mux": every stamp written before OUTPUT_MODE
+    existed meant an embedded track. Never raises on a malformed stamp; the value is compared, not trusted."""
+    mode = (stamp or {}).get("mode") if isinstance(stamp, dict) else None
+    return (mode.strip().lower() if isinstance(mode, str) else "") or "mux"
+
+
+_warned_bad_mode = False
+
+
+def current_output_mode() -> str | None:
+    """OUTPUT_MODE for a reader of stamps. Delivery stages refuse an invalid value; a reader (generate's census, the review
+    server) must not crash on one, so it skips the mode check and says so once."""
+    global _warned_bad_mode
+    try:
+        return output_mode()
+    except ValueError as e:
+        if not _warned_bad_mode:
+            _warned_bad_mode = True
+            log(f"WARNING: {e}; stamps are read without the mode check")
         return None
 
 
@@ -478,6 +502,11 @@ def stale_tiers(stamp: dict | None, video: str) -> set[str]:
     if not stamp or not stamp.get("muxed") or not _stamp_matches_file(stamp, video):
         return {"transcribe", "text"}
     stale = set()
+    # A stamp written for the other delivery mode does not count as done: the episode is delivered again in this mode. It is
+    # the text tier that is stale, because that is where the subtitle is rebuilt; the words are still good.
+    mode = current_output_mode()
+    if mode is not None and stamp_mode(stamp) != mode:
+        stale.add("text")
     tv = _tier_version(stamp, "transcribe_version")
     if tv is None or tv < TRANSCRIBE_VERSION:
         stale.add("transcribe")

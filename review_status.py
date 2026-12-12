@@ -134,11 +134,14 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
         tv = common._tier_version(stamp, "transcribe_version")
         xv = common._tier_version(stamp, "text_version")
         text_version = xv
+        mode = common.current_output_mode()
         is_stale = (
             tv is None
             or tv < common.TRANSCRIBE_VERSION
             or xv is None
             or xv < common.TEXT_VERSION
+            # delivered in the other mode: it is delivered again, so it shows as stale until then
+            or (mode is not None and common.stamp_mode(stamp) != mode)
         )
         mtime = _num(stamp.get("mtime"))
         is_muxed = bool(stamp.get("muxed"))

@@ -36,6 +36,15 @@ def _sha(path):
     return hashlib.sha256(open(path, "rb").read()).hexdigest()
 
 
+def _legacy_stamp(stem, video):
+    """A stamp as written before OUTPUT_MODE existed: no "mode" key."""
+    common.write_stamp(stem + STAMP, video, mode="mux")
+    doc = common.read_stamp(stem + STAMP)
+    del doc["mode"]
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+
+
 def _episode(tmp_path, artifact=SRT, name="ep", ext=".mkv"):
     """A video with one built subtitle artifact beside it, no stamp. Returns (video, stem)."""
     video = tmp_path / (name + ext)
@@ -277,3 +286,90 @@ def test_the_pass_delivers_to_the_configured_suffix_and_the_extension_follows_th
     res, calls = _pass(tmp_path, root2, OUTPUT_SUFFIX=".dub.en", STUB_SIGNS_BUILDS_ASS="1")
     assert os.path.exists(str(root2 / "Show" / "ep02.dub.en.ass")), res.stdout
     assert not os.path.exists(str(root2 / "Show" / "ep02.dub.en.srt"))
+
+
+# --- switching mode re-delivers -----------------------------------------------------------------------------------------
+
+
+def test_a_stamp_without_a_mode_reads_as_mux(tmp_path):
+    video, stem = _episode(tmp_path)
+    _legacy_stamp(stem, video)
+    stamp = common.read_stamp(stem + STAMP)
+    assert "mode" not in stamp
+    assert common.stamp_mode(stamp) == "mux"
+    assert common.stamp_mode(None) == "mux"
+    assert common.stamp_mode({"mode": ""}) == "mux"
+
+
+def test_a_stamp_counts_as_done_only_in_the_mode_that_wrote_it(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    common.write_stamp(stem + STAMP, video, mode="sidecar")
+    stamp = common.read_stamp(stem + STAMP)
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    assert common.stamp_valid(stamp, video) and common.stale_tiers(stamp, video) == set()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert not common.stamp_valid(stamp, video)
+    assert common.stale_tiers(stamp, video) == {"text"}, "a mode switch re-derives the text tier, never the decoder"
+
+
+def test_a_legacy_mux_stamp_is_not_done_in_the_default_sidecar_mode(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    _legacy_stamp(stem, video)
+    stamp = common.read_stamp(stem + STAMP)
+    assert not common.stamp_valid(stamp, video)  # the default mode is sidecar
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert common.stamp_valid(stamp, video)
+
+
+def test_an_unreadable_mode_never_crashes_a_stamp_reader(tmp_path, monkeypatch, capsys):
+    """The stages that deliver are fatal on a bad OUTPUT_MODE; a reader (the web UI, a census) just skips the mode check."""
+    video, stem = _episode(tmp_path)
+    _legacy_stamp(stem, video)
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    stamp = common.read_stamp(stem + STAMP)
+    monkeypatch.setenv("OUTPUT_MODE", "bogus")
+    assert common.stamp_valid(stamp, video)
+    video, stem = _episode(tmp_path, name="other")
+    common.write_stamp(stem + STAMP, video)
+    assert "mode" not in common.read_stamp(stem + STAMP), "an unreadable mode is not guessed into a stamp"
+
+
+def test_mux_redelivers_a_legacy_stamp_in_sidecar_mode_and_a_sidecar_stamp_in_mux_mode(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    _legacy_stamp(stem, video)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert common.stamp_mode(common.read_stamp(stem + STAMP)) == "sidecar"
+    assert mux.process(video, apply=True) == "already-sidecar"
+
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    ran = []
+    monkeypatch.setattr(mux, "has_room", lambda *a: ran.append("room") or False)
+    assert mux.process(video, apply=True) == "skip-no-room", "mux mode no longer treats the sidecar stamp as done"
+    assert ran == ["room"]
+
+
+def _generate():
+    """generate.py imports faster_whisper at module scope; the CUDA stack is not in the dev venv."""
+    import types
+
+    if "faster_whisper" not in sys.modules:
+        fake = types.ModuleType("faster_whisper")
+        fake.WhisperModel = object
+        sys.modules["faster_whisper"] = fake
+    import generate
+
+    return generate
+
+
+def test_generate_sends_a_mode_switch_to_the_text_tier_when_the_words_are_kept(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    _legacy_stamp(stem, video)  # delivered by mux
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert generate._tier_for_file(video) is None, "same mode: nothing to do"
+
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: {"words": []})
+    assert generate._tier_for_file(video) == "text", "words.json is kept: a CPU replay, no GPU"
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: None)
+    assert generate._tier_for_file(video) == "transcribe", "no words.json: the decoder has to run once"
