@@ -300,3 +300,21 @@ All five criteria stay met, as at `89ce093`. R1 was the gap in criterion 3, and 
 - **Gate:** `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `12 clean, 5 unformatted, 0 unchecked, 0 out of scope, 282 hygiene finding(s) (0 blocking)`.
 - **Scope:** `git diff --stat origin/main...HEAD` → 18 files, the same set as before, all in Owns.
 - **Fail without the fix:** the coder reports 9 new tests failing on revert. I didn't redo the revert; my own reproduction is the independent check.
+
+### Round 4
+
+R4 (lead decision): `OUTPUT_SUFFIX` must be empty or start with a dot. `_en` is fatal like the other bad values.
+
+**What changed**
+- `common.py`: `OUTPUT_SUFFIX_RE` is now `(?:\.[.A-Za-z0-9_-]{0,63})?` (empty, or a dot plus up to 63 more, 64 in all); `output_suffix()` message and docstring updated. This also makes `mux.main` fatal on it.
+- `merge_pass.sh`: a second `case` after the character check refuses a non-empty value that does not start with `.` (FATAL before any stage); comment updated.
+- `settings_registry.py`: the `OUTPUT_SUFFIX` pattern, `pattern_help` and help text say the same.
+- `gen_loop.sh` does not read `OUTPUT_SUFFIX` (grep: no match), so it needed nothing.
+- Tests: `_en`, `en`, `-x`, 64 chars with no dot, and a dot plus 64 chars added to both bad-value tests in `tests/test_sidecar_output.py` (`mux.main` and the real `merge_pass.sh`); the good list now has `.`+63 chars and `._a-b.C9`; two registry tests in `tests/test_settings_registry.py` (accepts, refuses).
+
+**Evidence**
+- Fail without it: reverting `common.py`, `merge_pass.sh` and `settings_registry.py` → 11 failed, 114 passed in those two files; with the change `206 passed` across `test_sidecar_output.py`, `test_settings_registry.py`, `test_settings_registry_scan.py`, `test_common.py`.
+- Suite: `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5048 passed in 219.80s`, rc=0 (run before the final commit, which only wrapped two comment/docstring lines; the touched tests above were rerun after it).
+- Gate: `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `13 clean, 6 unformatted, 2 unchecked, 0 out of scope, 284 hygiene finding(s) (0 blocking)`. Three E501 line-length findings on my new lines were fixed in 118906a; the 2 unchecked and 6 unformatted are as in round 3.
+
+**Escalation:** none. A stored `OUTPUT_SUFFIX` that was valid before (no leading dot) now makes the pass fatal with a message naming the value; nothing has shipped, so none are expected.
