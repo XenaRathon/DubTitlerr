@@ -262,3 +262,41 @@ Reviewer rejection at 89ce093: R1 and R2 fixed, R3 covered by R1. Code commit: (
 
 1. A sidecar delivered before this round has no recorded name (none exist outside this branch's tests, since nothing has shipped). Such a stamp falls back to the old size+mtime rule and its file is not parked or removed. If the lead has already delivered sidecars on the homelab with a custom suffix from an earlier build of this branch, those need removing by hand.
 2. Parking a custom-suffix sidecar on a version bump (as the default-suffix one is) means the player has no subtitle between the park and the re-delivery. I kept it consistent with the default behaviour, as the reviewer suggested; say if you prefer to park only for a replaced video.
+
+f135084 reviewer @ code-coder2 (Claude Opus, re-review after round 3): PASS, verdict file reviews/20261212-sidecar-default/reviewer-f135084.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f135084b…). I read the full diff `89ce093..HEAD`: `common.py`, `generate.py`, `mux.py` and the two test files. The rest is the round 3 result and my earlier Review.
+
+### R1 to R3 (verified)
+
+**R1 is fixed for suffixes that start with a dot.**
+- The stamp now records the delivered basename (`"sidecar"`), and `delivered_sidecar_paths` returns it only for a sidecar-mode stamp, a plain name and this episode.
+- `park_stale_sidecars` parks that file under the same "not newer than the stamp" rule, and is never narrowed by `suffixes`. At the default suffix the name is also in `SIDECAR_SUFFIXES`; the second visit then fails `getmtime` and is skipped, which is harmless.
+- `drop_parked_sidecars` clears the parked copy. It runs in the same generate run, before the new delivery rewrites the stamp, so it still sees the old name.
+- `deliver_sidecar` reads the previous stamp before writing the new one, then `_remove_old_deliveries(keep=dest)` removes the old file.
+- On mux, `previous` is bound before `write_stamp` (`mux.py:834`) and the old file is removed after the replace, so a sidecar → mux switch leaves nothing behind.
+- **My reproduction, re-run with the real functions at `OUTPUT_SUFFIX=.en`:** I delivered the `.ass` and replaced the video. `park_stale_sidecars` moved `Show - S01E01.en.ass` to `.en.ass.stale`, and the new `.srt` was delivered as `.en.srt`. Nothing is left beside the new video but the `.en.srt` (and a `.stale` copy that the real generate run drops before delivery). No `.bak` either.
+
+**R2 is fixed.** `make_backup` now removes the temporary link when `samefile(tmp, dest)`. Re-running my probe, a second `make_backup` on an unchanged file leaves only `.Ep.mkv.dubtitlerr-orig`.
+
+**R3 is fixed.** When the stamp names a file, only that file counts as ours, so our own file for a replaced video is replaced in place. A stamp without a name keeps the old size+mtime rule, and a foreign file at the current suffix still goes to `.bak` (`test_somebody_elses_file_at_the_current_suffix_is_never_taken_for_ours`).
+
+### Findings
+
+**R4, nit: `common.py:492`. A suffix that doesn't start with a dot still has the R1 behaviour.**
+
+The guard `name.startswith(os.path.basename(stem) + ".")` rejects the recorded name when `OUTPUT_SUFFIX` doesn't begin with a dot. Values like `_en` or `-dub` pass the `[.A-Za-z0-9_-]{0,64}` validation. Re-running my reproduction at `OUTPUT_SUFFIX=_en`: `Show - S01E01_en.ass` is not parked after the video is replaced, and the final directory holds both `_en.ass` (built for the old video) and `_en.srt`.
+
+I rate it a nit, not should-fix, because players want `<name>.<lang>.<ext>`, so a real `OUTPUT_SUFFIX` will almost certainly start with a dot. Two possible fixes, both small:
+- drop the `+ "."` from the guard (the name is the stamp's own, built as stem + suffix + extension);
+- or require a leading dot in the suffix validation, in `common.OUTPUT_SUFFIX_RE`, `merge_pass.sh` and the registry pattern.
+
+**Escalations 1 and 2 of round 3 are the lead's.** On escalation 2: parking a delivered sidecar on a version bump leaves no subtitle until re-delivery. That already happens at the default suffix, so it's consistent.
+
+### Criteria and gate
+
+All five criteria stay met, as at `89ce093`. R1 was the gap in criterion 3, and it's closed for dot suffixes.
+- **Suite** (my run at `f135084`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5028 passed in 222.65s`, rc 0. `git status --short` was empty afterwards.
+- **Gate:** `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `12 clean, 5 unformatted, 0 unchecked, 0 out of scope, 282 hygiene finding(s) (0 blocking)`.
+- **Scope:** `git diff --stat origin/main...HEAD` → 18 files, the same set as before, all in Owns.
+- **Fail without the fix:** the coder reports 9 new tests failing on revert. I didn't redo the revert; my own reproduction is the independent check.
