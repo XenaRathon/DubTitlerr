@@ -355,3 +355,26 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b763a57d…), and the criteria ha
 - the prune touches only `.*.dubtitlerr-orig` files, by ctime;
 - the copy-fallback backup is unaffected by S1;
 - a legacy stamp stays valid in mux mode.
+
+### Round 5
+
+Critic rejection at b763a57: S1, S2, S3 fixed. Code commit `fix(mux): the EXDEV copy never writes into the backup's inode; …`, gate fix `chore(gate): import order`.
+
+**What changed**
+- **S1** (`mux.py`): `_finalize(tmp, dst, keep=None)` unlinks `dst` before the cross-device copy, so the copy lands in a new inode and the hardlinked backup keeps the original bytes. If the copy fails, the partial file is removed and `keep` (the backup) is linked back into place, so `dst` is the original again; it still raises `FinalizeCopyError`, so the recovery marker and the kept complete copy work as before (the existing marker tests are unchanged apart from their `_finalize` stubs accepting `**kw`). `prune_backups` now holds a backup while `<stem>.dubtitles.mux-recovery` exists, with a log line.
+- **S2** (`common.py`, `mux.py`, `generate.py`): `write_stamp` records `sidecar_size` and `sidecar_mtime` of the delivered file. `delivered_sidecar_paths` returns the file only while it still matches them (a stamp without them vouches for nothing). `_keep_foreign_subtitle`: once a stamp names a file, a file at that name that no longer matches is foreign and goes to a backup; `_remove_old_deliveries` (changed suffix, `.ass` → `.srt`, mux) leaves such a file alone; `generate.park_stale_sidecars` also skips it. `drop_parked_sidecars` clears the parked copy by the recorded name.
+- **S3** (`mux.py`): a foreign file goes to the first free `.bak`, `.bak.1`, `.bak.2`, …; none is ever replaced (`os.rename` after a `lexists` check).
+
+**Evidence**
+- S1 tests (`tests/test_mux_backup.py`), EXDEV injected on both `os.replace` and `os.rename` for the `.muxtmp.mkv` (so `shutil.move` really copies): `test_the_exdev_copy_fallback_leaves_the_backup_holding_the_original_bytes` (backup bytes == original, different inode from the new file); `test_a_failed_exdev_copy_leaves_the_original_intact_and_the_backup_too` (video == original bytes, backup == original, the complete new copy and the recovery marker kept); `test_prune_keeps_a_backup_while_a_recovery_marker_is_pending`.
+- S2 tests (`tests/test_sidecar_output.py`), the critic's Bazarr probe: deliver `ep.en.srt`, Bazarr rewrites it → `test_a_redelivery_never_overwrites_a_file_bazarr_wrote_at_our_name` (new build delivered, Bazarr's file in `.bak`), `test_a_changed_suffix_does_not_delete_…`, `test_a_mux_does_not_delete_…`, `test_the_stamp_records_the_size_and_mtime_of_what_it_delivered`, `test_a_stamp_without_a_recorded_size_does_not_vouch_for_the_file`.
+- S3: `test_a_second_foreign_file_never_replaces_the_first_one_s_backup`, `test_backups_never_replace_each_other` (`.bak`, `.bak.1`, `.bak.2`).
+- Fail without the fix: reverting `common.py`, `mux.py`, `generate.py` → 10 failed in `test_mux_backup.py` and `test_sidecar_output.py`, then the 2 S1 success/failure tests re-checked after I added the `os.rename` injection (without it the success test passed for the wrong reason: `shutil.move` renamed instead of copying) → 3 failed in `test_mux_backup.py`.
+- Existing tests changed: `tests/test_sidecar_output.py` helper `_delivered_at` now backdates the artifact before delivery (the stamp records its mtime); the old "bak slot replaced" test now asserts the opposite; the `.bak` refusal test injects on `os.rename`; 3 `_finalize` stubs in `tests/test_mux.py` accept `**kw`.
+- Suite: `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5057 passed in 219.58s`, rc=0. After the import-order commit I reran `test_mux.py`, `test_mux_backup.py`, `test_sidecar_output.py` → `218 passed`.
+- Gate: `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `13 clean, 6 unformatted, 2 unchecked, 0 out of scope, 293 hygiene finding(s) (0 blocking)` (first run flagged an import-sort in `mux.py`, fixed).
+
+**Escalations**
+1. The recovery-marker warning text still says "the original may be damaged" even when `_finalize` restored it from the backup (the log line just above it says so). I did not reword the pre-existing message.
+2. A stamp delivered by an earlier build of this branch has no size/mtime, so its file counts as foreign: it is moved to `.bak` on the next re-delivery and never parked or removed (nothing has shipped, so none are expected).
+3. S4 (info): noted; the 0.4.0 release notes should open with "set `OUTPUT_MODE=mux` before upgrading to keep a muxed library as is" (docs are out of scope here).
