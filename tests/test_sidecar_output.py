@@ -256,7 +256,9 @@ def test_an_unknown_output_mode_stops_the_pass_before_any_stage(tmp_path):
     assert not os.path.exists(stem + STAMP)
 
 
-@pytest.mark.parametrize("bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm", ".a=b", ".x\ty", "_en", "en", "-x", "x" * 64, "." + "x" * 64])
+@pytest.mark.parametrize(
+    "bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm", ".a=b", ".x\ty", "_en", "en", "-x", "x" * 64, "." + "x" * 64]
+)
 def test_a_bad_output_suffix_stops_the_pass_before_any_stage(tmp_path, bad):
     root, stem, video = _library(tmp_path)
     res, calls = _pass(tmp_path, root, OUTPUT_SUFFIX=bad)
