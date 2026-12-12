@@ -64,3 +64,18 @@ Outcome: `uv.lock` now pins `filelock` 4.3.0 on `chore/filelock-4-3` (commit "ch
 2. **Open-PR check unverified.** AGENTS.md asks for `gh pr list` before editing `uv.lock`. Unauthenticated gh gave a 401, and the seat's `with-secret GITHUB_AI_PAT` got a 403 (no grant for this seat). The lead should confirm no open PR touches `uv.lock`.
 3. `uv lock` warns that `av==18.1.0` is yanked (double free when decoding audio with custom channel layouts; fixed in 18.1.1). Out of Owns and unchanged; worth its own bump, since the pipeline decodes audio.
 
+### Round 2
+
+Outcome: both extra bumps are done in one commit ("chore(deps): bump av to 18.1.1 (yanked 18.1.0) and cross-spawn to 7.1.2"); filelock stays at 4.3.0. The gate shows 0 BLOCKING. Nothing is pushed. Two items remain for the lead (below).
+
+- **(a) cross-spawn [verified]:** `npm update cross-spawn --package-lock-only` in `web/` changed one lock entry and nothing else: `7.0.6` → `7.1.2` (version, resolved URL, integrity), `web/package-lock.json | 6 +++---`. 7.1.2 is at or above the 7.1.0 fix. Then in `web/`: `npm ci` → ok; `npm test` → `ℹ pass 109, ℹ fail 0`; `npm run build` → `✓ built in 1.20s`. Only the lock changed; `node_modules` is untracked and ignored (`git status` showed just the lock).
+- **(b) av [verified]:** `uv lock --upgrade-package av==18.1.1` → `Updated av v18.1.0 -> v18.1.1`, and the yank warning is gone. The `uv.lock` diff is a single hunk group inside the `av` package block (version, sdist, wheels; 22 lines out, 22 in). I added `UV_PROJECT_ENVIRONMENT=<scratch> uv sync --frozen --extra dev` into the same scratch venv: `av 18.1.1`, `filelock 4.3.0`. `python -m pytest -o addopts="" -q` → `4876 passed in 207.48s`, rc 0.
+- **OSV [verified]:** `osv-scanner --lockfile uv.lock` → "No issues found". CI's `osv-scan` job scans only `uv.lock` (`ci.yml:90-93`), so CI should go green.
+- **Gate [verified]:** `procoder check --paths-from` on `CHANGELOG.md uv.lock web/package-lock.json` → `(0 blocking)`. The cross-spawn BLOCKING from round 1 is gone. Left over: `CHANGELOG.md` "unformatted" by one blank line (same on origin/main) and `web/package-lock.json` UNCHECKED (the gate can't find `prettier-plugin-svelte`, the same as in the earlier task).
+- **`git diff --stat origin/main...HEAD`:** this task file, `CHANGELOG.md` (2 lines added over both rounds), `uv.lock`, `web/package-lock.json`. All are in the widened Owns line.
+- **CHANGELOG:** one added line for av and cross-spawn under Unreleased / Security.
+
+Escalations:
+1. **`minimatch` 10.2.6 (dev) still has 2 npm findings** (GHSA-g3hv-75wg-m249, 6.9, fixed in 11.0.1; GHSA-c859-jr93-m5j4, 5.4, fixed in 11.0.8). They were already on origin/main and weren't in the round 2 scope. The fix is a major bump (10 → 11), and minimatch is pulled in through `typescript-eslint` and `eslint`, so it needs its own look. Neither CI's osv-scan (uv.lock only) nor the procoder gate (severity cut) flags it today.
+2. The "Lead addendum" text sits inside the House rules bullet "Task file" (it splits the sentence), so that bullet now reads oddly. I didn't touch it, since only `## Result` is mine.
+
