@@ -46,8 +46,16 @@ test('an admin sees Security and Accounts, adds a user, and that user sees neith
   await page.getByRole('button', { name: 'Add account' }).click();
   await expect(page.getByRole('row', { name: new RegExp(name) })).toBeVisible();
   await signOut(page);
+  // signOut only clicks: the workspace (account menu, Accounts table) stays mounted until POST /api/logout answers.
+  // signIn's label locators must not run before the sign-in form replaces it.
+  await expect(page.getByRole('heading', { name: 'Open your review workspace' })).toBeVisible();
   await signIn(page, name, 'pat has a password');
+  // Signed in as the new user, not left on the sign-in form: without this the two toHaveCount(0) checks below would
+  // also pass on the sign-in page.
+  await page.getByRole('button', { name: 'Account menu' }).click();
+  await expect(page.getByRole('region', { name: 'Account' })).toContainText(name);
   await page.goto('/review#/settings/general');
+  await expect(page.getByRole('button', { name: 'Account menu' })).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Security' })).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Accounts' })).toHaveCount(0);
   const refused = await request.get('/api/users', { headers: { 'X-Api-Key': 'wrong' } });
