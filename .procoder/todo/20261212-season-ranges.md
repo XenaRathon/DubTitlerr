@@ -74,3 +74,37 @@ Outcome: all five spec points done on `feat/season-ranges` (commits bdcf6f0, 127
 - No stub was needed in `web/tests/fixture_server.py`: it serves the real `review_server`, so the range body goes through the real `create`.
 - `force`: nothing in this codebase has a `force` field yet, so the duplicate check's `existing.get("force") == clean.get("force")` is None == None today. It will matter once force exists.
 - Decision for the lead: a range request stores `season: null` (only a single season keeps `season`), and consumers must read `season_from`/`season_to`. The only reader I found is the Runs table; the gen loop uses `generate_only_re`.
+
+## Review
+
+f2cffe0 reviewer @ code-coder2 (Claude Opus, standing in for the agy reviewer): PASS, verdict file reviews/20261212-season-ranges/reviewer-f2cffe0.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f2cffe087a32…). Every criterion and every changed hunk checked.
+
+**Criteria:**
+1. **Met.**
+   - `common.season_episode_re` exists (`common.py:1026`), and `derive_generate_only_re` delegates to it (`review_requests.py:399-411`).
+   - I checked independently that the output is byte-identical: origin/main's `derive_generate_only_re` (extracted with `git-ro show`) against the branch's, over 7 seasons (None, 1, 2, 9, 10, 31, 100) × 9 episode filters (None, blank, padded, alternation, trailing `(?!\d)`, a doubled guard): 63 compared, 0 diffs.
+   - The four other copies are left alone, and the reasons given are true. `ordering.py:24`, `review_webhooks.py:97` and `glossary_verify.py:1346` parse `SxxEyy` out of a name and don't build a filter. `review_webhooks._episode_re` (`:147-156`) builds an episode-only/specials branch with no season token.
+2. **Met.**
+   - The range is validated and stored, with `season_from`/`season_to` in the document.
+   - I probed the regex for 1–3: it matches S1, S3, S003E01, s02e03 and a bare `S1`, and does not match S10, S13E01, S0 or S4E1.
+   - Tests cover the S9–11 and S1–50 bounds as well.
+3. **Met.** `_validate_season` (`review_requests.py:272-293`) refuses with 400, naming the field: `season.from` or `season.to` (missing, non-int, bool, ≤0), from > to, a span over 50 (`b-a+1 > 50`, which is the spec's `b-a <= 49`), and unknown keys. 18 parametrized cases.
+4. **Met.**
+   - The Runs form has a "To season" field.
+   - `validateForm` mirrors the server: a positive int, a season required first, from ≤ to, span ≤ 50.
+   - `buildRequestBody` sends `{from, to}` only when to > from.
+   - `formatSeason` renders `S1–S3`, and an old document with only `season` reads as a single season.
+   - Web unit tests: 113 pass, 0 fail.
+5. **Met.**
+   - Full pytest run through review-run: exit 0, no failures.
+   - Targeted tests pass: season_regex, review_requests, generate_only_re, review_webhooks, gen_loop_runtime_env.
+   - `procoder check <changed files>`: 0 blocking.
+   - The "unformatted" findings on `review_requests.py` were already there: I ran `procoder format` on origin/main's copy and got the same 192 diff lines. The two web files read UNCHECKED because `prettier-plugin-svelte` can't be resolved from the repo root.
+   - `git diff --stat origin/main...HEAD` lists only Owns files plus the task file.
+
+**Findings:**
+- **nit** `common.py:1043`: `season_episode_re(3, 1)` (to < from) silently builds `[Ss]0*(?:)(?=…)`. That matches `Show S0E01.mkv`, `Show S.E01.mkv` and `Show_s_extra.mkv` (probed). It can't be reached through the API, because `_validate_season` refuses from > to first. A `ValueError` in the helper would stop a future direct caller from getting a near-match-all filter.
+- **info:** the Runs table now shows `S1` where it used to show `1` for single-season requests. That's intended by the spec; no browser spec asserts the cell.
+- **info, unverified:** I didn't run the Playwright browser specs, and the coder didn't either. `runs.spec.ts:8` uses `getByLabel('Season (optional)')`. The new label "To season (blank = one season)" doesn't contain that string, so the locator should stay unambiguous; I checked this by reading, not by running.
