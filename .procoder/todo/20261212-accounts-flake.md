@@ -1,6 +1,6 @@
 # test(web): the accounts browser test no longer fails on an ambiguous Password label
 
-Status: open
+Status: closed 2026-12-12
 Created: 2026-12-12
 Type: code
 Assigned: coder@claude sonnet (code-coder2)
@@ -28,11 +28,33 @@ Test-only. Don't change app code. If the app itself has two fields with the same
 
 ## Acceptance criteria
 
-- [ ] No ambiguous Password locator remains in the accounts test or the helpers it uses (show the grep).
-- [ ] `--repeat-each=10` on accounts.spec.ts passes on desktop and mobile (paste it); the web gate passes.
-- [ ] Result explains why the test passed on some runs; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] No ambiguous Password locator remains in the accounts test or the helpers it uses (show the grep).
+- [x] `--repeat-each=10` on accounts.spec.ts passes on desktop and mobile (paste it); the web gate passes.
+- [x] Result explains why the test passed on some runs; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=37f3d826be0a4951a678788bd3c49de4b0a370ee999076394c7bb6769c079fb5 -->
+
+Head: aaa24aefed09412980227a14d7f3a71149254b5e
+Criteria sha256: a7033d88749b85664e56eaf3bbba77d4850006ab1594842c40b8d1ece7db5ca3
+
+- reviewer: code-reviewer2; review_sha 1b4e5db047141ef3e83d38fd8fc09ffa02995176; verdict PASS; file /home/xena/work/code/.team/reviews/20261212-accounts-flake/reviewer-1b4e5db.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: code-critic; review_sha 4409ab2458e44b4d14791581c9879181d598b055; verdict PASS; file /home/xena/work/code/.team/reviews/20261212-accounts-flake/critic-4409ab2.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49026298929/job/150799493961 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49026298929/job/150799493918 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49026298929/job/150799493905 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49026298929/job/150799493857 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49026298929/job/150799493681 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -43,10 +65,12 @@ Test-only. Don't change app code. If the app itself has two fields with the same
 **The cause:** at `accounts.spec.ts:48` the test called `signIn` straight after `signOut`, and `signOut` only clicks "Sign out". The app keeps the workspace mounted until `POST /api/logout` answers (`App.svelte:590-610`: `await endSession()`, then `authenticated = false`). Until then the settings page is still on screen, with the account menu open because `signOut` opened it.
 
 **Two locators in `signIn` ran against that page** (`helpers.ts:16-17`):
+
 - `getByLabel('Username')` is a substring match, so it found one element, the Accounts "New username" field, and filled the new user's name into the admin page.
 - `getByLabel('Password')` matched every password field.
 
 **Proof from the unfixed run:** the strict-mode error lists 8 elements:
+
 - the account menu's Current, New and Confirm new password fields;
 - the Accounts "New password" field;
 - the "New password for <user>" fields, one per account.
@@ -92,6 +116,7 @@ web/tests/browser/helpers.ts:17:  await page.getByLabel('Password', { exact: tru
 **Unfixed code, `-g "an admin sees Security" --repeat-each=10`** → `19 failed, 1 passed`, every failure being `locator.fill: Error: strict mode violation: getByLabel('Password') resolved to N elements` at `helpers.ts:17`, called from `accounts.spec.ts:49`.
 
 **Local setup, not committed:**
+
 - I built `web/dist`, which is git-ignored. Without it the fixture server answers 503 and Playwright's `webServer` times out.
 - I put `../.venv/bin` on PATH.
 - I set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to the installed headless shell 1252, because this host lacks `chromium_headless_shell-1248`. The config already honours that variable.
@@ -102,7 +127,6 @@ web/tests/browser/helpers.ts:17:  await page.getByLabel('Password', { exact: tru
 2. **Outside Owns: `helpers.ts:16` `getByLabel('Username')` isn't exact.** It's harmless once callers wait for the sign-in form, as all of them now do, but it would mis-fill again if a caller didn't. Making it `{ exact: true }` is a one-word follow-up.
 3. **Outside Owns:** `nav.spec.ts:7`, `review.spec.ts:24-33,150-155` and `login.spec.ts:12` use a non-exact `getByLabel('Password')`, but only on a page that shows just the sign-in form, so they're not ambiguous today.
 4. **Local environment:** this host's Playwright cache lacks the browsers that `@playwright/test` 1.64 expects (headless shell 1248; 1252 is installed). `npx playwright install chromium` would fix it. Not done, since it's outside the worktree.
-
 
 ## Review
 
