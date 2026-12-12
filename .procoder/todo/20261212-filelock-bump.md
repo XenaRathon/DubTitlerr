@@ -79,3 +79,34 @@ Escalations:
 1. **`minimatch` 10.2.6 (dev) still has 2 npm findings** (GHSA-g3hv-75wg-m249, 6.9, fixed in 11.0.1; GHSA-c859-jr93-m5j4, 5.4, fixed in 11.0.8). They were already on origin/main and weren't in the round 2 scope. The fix is a major bump (10 → 11), and minimatch is pulled in through `typescript-eslint` and `eslint`, so it needs its own look. Neither CI's osv-scan (uv.lock only) nor the procoder gate (severity cut) flags it today.
 2. The "Lead addendum" text sits inside the House rules bullet "Task file" (it splits the sentence), so that bullet now reads oddly. I didn't touch it, since only `## Result` is mine.
 
+
+## Review
+
+3723724 reviewer @ code-coder2 (Claude Opus, standing in for the agy reviewer): PASS, verdict file reviews/20261212-filelock-bump/reviewer-3723724.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 372372480f…). Every criterion and every changed hunk checked.
+
+**The lock diffs touch only the three named packages** (verified):
+- `uv.lock` has two hunks. The `av` block goes 18.1.0 → 18.1.1: version, sdist and 18 wheels, with no dependency lines changed. The `filelock` block goes 4.2.10 → 4.3.0: version, sdist and wheel. Nothing else changes.
+- `web/package-lock.json` has one hunk: `node_modules/cross-spawn` 7.0.6 → 7.1.2 (version, resolved and integrity).
+- `CHANGELOG.md` gains two lines under Unreleased / Security.
+
+**The locks are consistent and match upstream** (my own checks):
+- `uv lock --check` on a scratch copy of `pyproject.toml` + `uv.lock` → "Resolved 36 packages", rc 0.
+- All 19 locked `av` 18.1.1 hashes and both `filelock` 4.3.0 hashes are among PyPI's published sha256 digests for those releases, and neither release is yanked.
+- The cross-spawn 7.1.2 integrity matches the npm registry. Its dependency ranges (`which ^2.0.1`, `path-key ^3.1.0`, `shebang-command ^2.0.0`) match the unchanged lock entry. Its only dependent, `eslint`, asks for `^7.0.6`, which 7.1.2 satisfies.
+
+**Criteria:**
+1. **Met.** filelock is 4.3.0. The only other lock changes are the round-2 `av` and `cross-spawn` bumps that the lead addendum widened Owns for.
+2. **Met, and re-run by me.** A scratch venv from `UV_PROJECT_ENVIRONMENT=<scratch> uv sync --frozen --extra dev` imports `filelock 4.3.0` and `av 18.1.1`. `python -m pytest -q -p no:cacheprovider -o addopts=""` → `4876 passed in 205.66s`. The worktree stayed clean (`git status --short` empty).
+3. **Met.** The changelog check is reported: HF's `WeakFileLock` passes `mode=0o664`, so the 4.3.0 default lock-file mode change doesn't apply, and no other API in use changed. Neither package is imported directly by repo code (grep found nothing), so both are transitive only. I didn't re-read the upstream changelog myself.
+4. **Met.** `git diff --stat origin/main...HEAD` → the task file, `CHANGELOG.md`, `uv.lock` and `web/package-lock.json`, all in the widened Owns.
+
+**Other checks:**
+- `osv-scanner --lockfile uv.lock` → "No issues found". CI's osv-scan job scans `uv.lock` only, so it should go green.
+- `procoder check CHANGELOG.md uv.lock web/package-lock.json` → 0 blocking.
+- The `CHANGELOG.md` "unformatted" finding is already there on origin/main: the formatter gives the same one-blank-line diff on origin/main's copy.
+
+**Findings (none blocking):**
+- **info:** `web/package-lock.json` still has the two pre-existing dev-only `minimatch` 10.2.6 findings (GHSA-g3hv-75wg-m249 at 6.9, GHSA-c859-jr93-m5j4 at 5.4); `osv-scanner` on the web lock confirms both. They're out of scope, already escalated by the coder, and need a 10 → 11 major bump.
+- **info:** filelock is pinned at 4.3.0 on purpose, although 4.5.2 exists. The task says 4.3.0 or later, so this is fine; a later bump can move it.
