@@ -104,6 +104,8 @@ web/tests/browser/helpers.ts:17:  await page.getByLabel('Password', { exact: tru
 4. **Local environment:** this host's Playwright cache lacks the browsers that `@playwright/test` 1.64 expects (headless shell 1248; 1252 is installed). `npx playwright install chromium` would fix it. Not done, since it's outside the worktree.
 
 
+## Review
+
 1b4e5db reviewer @ critic (Claude Opus, standing in for code-reviewer2): PASS, verdict file reviews/20261212-accounts-flake/reviewer-1b4e5db.json
 
 HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 1b4e5db0…), and the criteria hash matches. Every criterion and every changed hunk was checked.
@@ -122,3 +124,13 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 1b4e5db0…), and the criteria ha
   - info: the heading wait after `signOut` matches the existing pattern (`accounts.spec.ts:32`). The new "signed in as the new user" check closes a real false pass, where both `toHaveCount(0)` checks also passed on the sign-in page.
   - info: the coder's escalation 2 is confirmed. `getByLabel('Username')` (`helpers.ts:16`) is still non-exact, but every current caller signs in on a sign-in-only page, so it is harmless today. Outside Owns.
 - **Run setup:** headless shell 1252 through `PLAYWRIGHT_CHROMIUM_EXECUTABLE`, `.venv/bin` on PATH, and the coder's git-ignored `web/dist`. Nothing in the worktree changed.
+
+1b4e5db reviewer @ code-reviewer2: PASS, verdict file reviews/20261212-accounts-flake/reviewer-1b4e5db.json
+
+HEAD is REVIEW_SHA (`git rev-parse HEAD` -> 1b4e5db047141ef3e83d38fd8fc09ffa02995176); the criteria hash recomputes to a7033d88749b85664e56eaf3bbba77d4850006ab1594842c40b8d1ece7db5ca3. Both match the brief. This is the reviewer seat's own pass and it confirms the stand-in's PASS above. Every criterion and every changed hunk was checked.
+
+- Criterion 1: met. `grep -rn "getByLabel('Password'" web/tests/browser/accounts.spec.ts web/tests/browser/helpers.ts` returns only `helpers.ts:17`, with `{ exact: true }`. The spec's New password locators are already exact, and Current password / Confirm new password are unique, so the login page's one exact Password label is the only match.
+- Criterion 2: met. Re-run in `web/` at HEAD: `npx playwright test tests/browser/accounts.spec.ts --repeat-each=5` -> 70 passed (7 tests x 5 repeats x desktop and mobile), 41.9 s, rc 0. `npm test` -> 110 passed, 0 failed; `npm run check` -> 0 errors, 0 warnings; `npx prettier --check` on both changed files clean. The seat's shell rules deny env prefixes, so the run used an out-of-repo scratch config mirroring `playwright.config.ts` (repo `.venv/bin/python3` for the fixture server, headless shell 1252); the suite and projects are unchanged.
+- Criterion 3: met. The race explanation holds: `logout()` awaits `endSession()` before `authenticated = false` (`App.svelte:598,609`), so the workspace and its New password fields stay mounted; the non-exact Username filled the Accounts New username field, and Password matched every password field until the sign-in form replaced the workspace. Pass versus fail is the logout round trip winning or losing that race. The actual `git diff --stat origin/main...HEAD` lists only `accounts.spec.ts`, `helpers.ts` and the task file, all in Owns.
+- Findings, most severe first:
+  - nit: `.procoder/todo/20261212-accounts-flake.md:65` quotes `git diff --stat origin/main...HEAD` as two lines, but that is the 2ceb037 fix-commit stat; the same command at HEAD 1b4e5db also lists the task file (104 lines). Running the quoted command does not reproduce the quoted output. No code consequence, since both are in Owns.
