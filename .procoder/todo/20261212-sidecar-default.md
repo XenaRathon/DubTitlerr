@@ -123,3 +123,35 @@ All commands from `/home/xena/work/code/DubTitlerr-sidecar`, `.venv/bin` first o
 5. **`docs/wiki/Reference.md:341` still lists the old `KEEP_LANGS` default** and the docs don't mention sidecar/mux; docs are out of scope here.
 6. **Cost of the delivered-stem check (unverified):** `merge_pass.sh` starts one `python3` per stem that has a subtitle beside it, every pass (at the default suffix every delivered episode keeps its file). I did not measure it on a large library; if it matters it can be batched into one call.
 7. **Lint:** the gate flagged SC1091 on the pre-existing `. "$APP/shell/lib.sh"` (blocking, and it raised an `ask`). I added `# shellcheck source=/dev/null` because the path is only known at run time; this is a judgement call on a possible false positive. The 5 pre-existing unformatted files are left as they were.
+
+### Round 2
+
+Lead addendum E1, E2, E3 and E7 done; E4 (one slot per video) kept as built. No extraction built.
+
+**What changed**
+
+| Item | Commit | Files |
+|---|---|---|
+| E2 `gen_loop.sh` fatal | 793be9c | `gen_loop.sh`: `check_output_mode`, called at the end of `apply_runtime_env`, so after the stored settings for every sweep, show and request, before the work they govern. Prints `FATAL: gen_loop: configuration error — OUTPUT_MODE=…` and exits 1. |
+| E1 text-build marker | f07c369 | `generate.py`: `text_stages` calls `common.write_text_build(stem)` right after it writes the conf. `common.py`: `TEXT_BUILD_SUFFIX` (`.dubtitles.text-build`), `write_text_build`, `read_text_build_version`; `write_stamp` records the marker's version in `version` and `text_version` instead of the current constant. A missing or unreadable marker (or one claiming a version above the current one) keeps the old behaviour, and a marker that differs from the current version logs one line. |
+| tests | f07c369 | `tests/test_sidecar_output.py`: 9 marker tests and 6 gen_loop tests. |
+| gate | 2b6ba4f | a long docstring; `case` indentation in `gen_loop.sh`. |
+
+E3: `conftest.py` and `tests/test_common.py` needed no change this round. E7: left as is. Ported from fork `0ac5f0b` (marker + `write_stamp`), credited with the SaxxyToo trailer.
+
+**Refusal vs marker (E1's question): I kept the merge-pass refusal, because the marker does not cover its cases.** The marker records which `TEXT_VERSION` built the cards. It says nothing about which video they were built for or in which mode. So the refusal is still the only thing that stops (a) a sidecar built for a replaced video from being delivered against the new file, and (b) a leftover subtitle from the other mode being re-delivered after a mode switch. For the third case, a stale stamp over an old-version leftover, the marker alone would stamp it with the old version (still stale) and the episode would be delivered twice. The refusal avoids that, so it stays.
+
+**Evidence**
+
+- **Suite:** `python -m pytest -p no:cacheprovider -o addopts="" -q` at f07c369 → `5019 passed in 220.25s`, rc=0. After 2b6ba4f (docstring and shell indentation only) I reran `tests/test_sidecar_output.py`, `test_gen_loop_runtime_env.py`, `test_gen_loop_set_e.py` → `101 passed`.
+- **Gate:** `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `procoder gate: 11 clean, 7 unformatted, 0 unchecked, 0 out of scope, 280 hygiene finding(s) (0 blocking)`. An E501 on a new docstring (line 662 of `tests/test_sidecar_output.py`) was fixed in 2b6ba4f. `gen_loop.sh` is newly in the unformatted list: shfmt differs on its pre-existing `case` blocks (lines ~131 and ~211) that I did not touch; my own block is shfmt-clean. I left the rest, as with the 5 Python files unformatted at the base.
+- **E1 fails without it:** reverting `common.py` + `generate.py` (the marker) → 3 failed: `test_the_text_stage_writes_the_marker_beside_the_conf`, `test_a_stamp_records_the_version_that_built_the_cards_not_the_current_one`, `test_an_unstamped_episode_built_before_the_bump_is_not_stamped_current`. The last is the lead's case: marker at `TEXT_VERSION - 1`, no stamp, `mux.process` delivers, and the stamp reads text-stale (`stale_tiers == {"text"}`) and `delivery_state` is "awaiting-regeneration" so generate rebuilds it.
+- **E1 other tests:** a current-version marker stamps current; no marker stamps current as before; six unreadable markers (`"x"`, not JSON, `[]`, `0`, `999`, `true`) never block a delivery. `text_stages` is driven for real on 8 words (no stub) and writes the marker next to the conf.
+- **E2 fails without it:** reverting `gen_loop.sh` → 5 failed (the 4 bad values `Sidecar`, `embed`, `mux `, `0` run the real script and, without the check, it goes on to loop; plus the accepts-both test). With the check: exit 1, `FATAL` printed, and no `####` step line (no MINE/GENERATE) in the output. Unset, empty, `sidecar` and `mux` pass the extracted function.
+- **Diff scope:** `git diff --stat 7318697...HEAD` → 18 files, all in the widened Owns.
+
+**Escalations**
+
+1. A marker written by the text stage is not chowned (the conf next to it is, in `text_stages`); it is a few bytes and readers only read it. Say if you want the chown for consistency.
+2. The marker is not in `SIDECAR_SUFFIXES`, so it is not parked with the other leftovers; the next text stage overwrites it. Between a park and the rebuild there is no deliverable subtitle, so a stale marker cannot be used.
+3. `.procoder/ask/QA.md` is unchanged; no new question was raised this round.
