@@ -68,6 +68,7 @@ from common import (
     read_stages,
     read_stamp,
     sidecar_target,
+    stamp_mode,
     stamp_valid,
     write_stage,
     write_stamp,
@@ -487,6 +488,31 @@ def sub_source(stem):
     return None
 
 
+def _keep_foreign_subtitle(dest, stamp, video_stat):
+    """A file already at the sidecar destination that no stamp of ours accounts for is somebody else's subtitle (a Bazarr or
+    Scryer download, another pipeline): move it to <dest>.bak instead of silently overwriting it. One backup slot, replaced
+    only by the next foreign file. A file our own earlier sidecar delivery wrote is recognised by its stamp (mode sidecar,
+    describing this very video); a stamp that is stale in a version tier still counts, so a re-delivery after a version bump
+    leaves no .bak behind."""
+    if not os.path.exists(dest):
+        return
+    prev = read_stamp(stamp)
+    ours = bool(
+        isinstance(prev, dict)
+        and stamp_mode(prev) == "sidecar"
+        and prev.get("size") == video_stat.st_size
+        and prev.get("mtime") == video_stat.st_mtime
+    )
+    if ours:
+        return
+    try:
+        os.replace(dest, dest + ".bak")
+        log(f"  NOTE: kept the existing {os.path.basename(dest)} as {os.path.basename(dest)}.bak")
+    except OSError as e:
+        # not overwriting is the whole point: let the delivery fail, and retry next pass
+        raise OSError(f"could not keep the existing {os.path.basename(dest)} ({e})") from e
+
+
 def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
     """OUTPUT_MODE=sidecar: leave the assembled subtitle beside the video and touch no video.
 
@@ -502,6 +528,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
     try:
         st = os.stat(orig)
         if renamed:
+            _keep_foreign_subtitle(dest, stamp, st)
             try:
                 os.chown(src, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)
             except OSError as e:

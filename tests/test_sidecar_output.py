@@ -424,3 +424,64 @@ def test_a_check_that_cannot_run_skips_the_stem_instead_of_assembling_blind(tmp_
     res, calls = _pass(tmp_path, root, PYTHONPATH=f"{broken}")
     assert calls == [], (calls, res.stdout)
     assert "cannot tell whether" in res.stdout
+
+
+# --- a foreign subtitle at the destination is kept, never overwritten (fork c2ae25f) ----------------------------------
+
+
+def test_a_foreign_subtitle_at_the_destination_is_moved_to_bak(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
+    with open(stem + ".en.srt", "w") as f:
+        f.write("downloaded by somebody else\n")
+    assert mux.process(video, apply=True) == "sidecar"
+    assert open(stem + ".en.srt.bak").read() == "downloaded by somebody else\n"
+    assert "Hello." in open(stem + ".en.srt").read()
+
+
+def test_our_own_earlier_delivery_is_not_backed_up_again(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
+    assert mux.process(video, apply=True) == "sidecar"
+    # a version bump: the stamp is stale in the text tier but still ours; the next build lands as a fresh artifact
+    doc = common.read_stamp(stem + STAMP)
+    doc["text_version"] = common.TEXT_VERSION - 1
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    with open(stem + SRT, "w") as f:
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nNew text.\n")
+    assert mux.process(video, apply=True) == "sidecar"
+    assert not os.path.exists(stem + ".en.srt.bak")
+    assert "New text." in open(stem + ".en.srt").read()
+
+
+def test_the_bak_slot_is_replaced_only_by_the_next_foreign_file(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
+    for n, text in enumerate(("first", "second")):
+        with open(stem + ".en.srt", "w") as f:
+            f.write(text)
+        if n:
+            os.remove(stem + STAMP)  # a reopened episode: ours is no longer vouched for
+            with open(stem + SRT, "w") as f:
+                f.write("1\n00:00:01,000 --> 00:00:02,000\nAgain.\n")
+        assert mux.process(video, apply=True) == "sidecar"
+    assert open(stem + ".en.srt.bak").read() == "second"
+
+
+def test_a_foreign_file_that_cannot_be_kept_blocks_the_delivery(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
+    with open(stem + ".en.srt", "w") as f:
+        f.write("theirs")
+    real = os.replace
+
+    def refuse_bak(a, b, *rest):
+        if str(b).endswith(".bak"):
+            raise OSError("read-only")
+        return real(a, b, *rest)
+
+    monkeypatch.setattr(mux.os, "replace", refuse_bak)
+    assert mux.process(video, apply=True) == "sidecar-write-failed"
+    assert open(stem + ".en.srt").read() == "theirs", "never overwritten"
+    assert os.path.exists(stem + SRT) and not os.path.exists(stem + STAMP)
