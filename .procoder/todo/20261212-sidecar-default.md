@@ -155,3 +155,85 @@ E3: `conftest.py` and `tests/test_common.py` needed no change this round. E7: le
 1. A marker written by the text stage is not chowned (the conf next to it is, in `text_stages`); it is a few bytes and readers only read it. Say if you want the chown for consistency.
 2. The marker is not in `SIDECAR_SUFFIXES`, so it is not parked with the other leftovers; the next text stage overwrites it. Between a park and the rebuild there is no deliverable subtitle, so a stale marker cannot be used.
 3. `.procoder/ask/QA.md` is unchanged; no new question was raised this round.
+
+## Review
+
+89ce093 reviewer @ code-coder2 (Claude Opus): REJECT, verdict file reviews/20261212-sidecar-default/reviewer-89ce093.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 89ce0935…). I read the full diff of all 18 files. I checked each of the 12 items and round 2 against the code, the new fatal paths in `merge_pass.sh` and `gen_loop.sh`, and two edge cases by running probe scripts (in a scratch directory; the worktree stays clean). One should-fix: it holds at the default `OUTPUT_SUFFIX` but breaks at any other, and the lead plans to change that default.
+
+### Findings
+
+**R1, should-fix: `mux.py:593` (`deliver_sidecar`) and `generate.py:488` (`park_stale_sidecars`). With a non-default `OUTPUT_SUFFIX`, a delivered sidecar is never parked or removed, so a stale subtitle stays beside the video.**
+
+Sidecar mode renames the artifact to `<stem><OUTPUT_SUFFIX>.<ass|srt>`, but nothing afterwards knows that name:
+- `park_stale_sidecars` handles only the pipeline names in `SIDECAR_SUFFIXES` (`generate.py:411`).
+- `delivery_state` looks only at `.eng.dubtitles.*`.
+- A new delivery overwrites only the same extension.
+
+Reproduced with `OUTPUT_SUFFIX=.en` and the real `mux.deliver_sidecar`, `common.delivery_state` and `generate.park_stale_sidecars`:
+1. Deliver `.eng.dubtitles.ass`, which becomes `Show - S01E01.en.ass`.
+2. Replace the video with a different file.
+3. `delivery_state` is "work", and `park_stale_sidecars` leaves `.en.ass` in place (nothing parked).
+4. The new release has no signs, so generate writes `.eng.dubtitles.srt`.
+5. Delivery succeeds. The directory ends with both `Show - S01E01.en.ass` (built for the OLD video, so out of sync) and `Show - S01E01.en.srt`.
+
+The effects:
+- From the replacement until the re-delivery, the player gets the old video's subtitle against the new file. Item 6 asks that this never happen, and at the default suffix it doesn't, because the artifact is parked.
+- After any rebuild that changes the extension (`.ass` → `.srt`, e.g. the new v12 no-signs rule, or a release without a fansub track), two English sidecars stay for good, and one of them is stale.
+- A sidecar → mux switch leaves the sidecar beside the muxed video. The Result reports this under upgrade note 6, but nothing handles it.
+
+The tests cover only the default suffix (`test_the_pass_delivers_to_the_configured_suffix…` delivers once and never re-delivers). The Description says the lead will change the default after homelab testing, which would make this the default path.
+
+Suggested fix, inside Owns: when the stamp being superseded says `mode: sidecar`, treat `<stem><OUTPUT_SUFFIX>.ass/.srt` as ours. Park both in `park_stale_sidecars` (the replaced-video and version cases). On delivery, remove our other-extension file, and our file entirely when muxing. Add a test that re-delivers at a custom suffix after a replaced video and after an `.ass` → `.srt` change.
+
+**R2, nit: `mux.py:142-143` (`make_backup`). A second backup of an unchanged original leaves a stray hardlink.**
+
+When the slot already holds a link to the same inode (a backup was made, then `_finalize` failed and the next pass tries again), `os.replace(tmp, dest)` is a no-op under POSIX `rename(2)` and leaves `tmp` behind. Reproduced: a second `make_backup` on the same file leaves `.Ep.mkv.<pid>.dubtitlerr-orig` next to `.Ep.mkv.dubtitlerr-orig`. It's the same inode, so it costs no space and is pruned at the same time. It's still clutter, one per retry. Fix: `os.remove(tmp)` when `os.path.samefile(tmp, dest)`.
+
+**R3, nit: `mux.py:577` (`_keep_foreign_subtitle`). Our own earlier sidecar for a replaced video counts as foreign.**
+
+The "ours" test requires the stamp's size and mtime to match the current video, so after a replacement our own old `<stem><suffix>.ass` is moved to `.ass.bak` rather than overwritten. That's harmless (players ignore `.bak`), but the file is ours and the log line calls it an existing subtitle "kept". It goes away once R1 parks our file first.
+
+### Items and fatal paths (verified by reading the code; the tests named in the Result cover each)
+
+- **2, 3: mode and suffix.**
+  - `common.output_mode/output_suffix` raise on bad values. `mux.main` exits 2 before the walk, and the prune is the only thing that runs before it.
+  - `merge_pass.sh` checks `APP`, then `OUTPUT_MODE`, then `OUTPUT_SUFFIX` (the POSIX `case` and a 64-character limit), all after the stored-settings `eval` (it emits `export` lines, so the children see the same values) and before ffmpeg, the prune and any stage.
+  - Unset values log the default they fall back to.
+  - The suffix default lives in one constant, `common.DEFAULT_OUTPUT_SUFFIX`. The registry repeats the literal as the row default, and `test_the_default_suffix_lives_in_one_constant` pins them together.
+- **4: mode in the stamp.**
+  - `stamp_mode` reads a missing mode as mux, and `stale_tiers` adds "text" on a mismatch. The episode re-delivers through the text tier, as `test_generate_sends_a_mode_switch_to_the_text_tier…` checks.
+  - `review_status` shows a mode mismatch as stale.
+  - `current_output_mode` never crashes a reader and warns once.
+- **5a: `delivery_state`.** "delivered" means `stamp_valid` holds, which includes the mode. "awaiting-regeneration" means a superseded stamp and the artifact is not newer than it. The shell skips both, and fails closed on "gate-error".
+- **5b: foreign file.** It moves to `.bak`, and a failed move blocks delivery. See R3.
+- **5c and the version bump.** A track with no kept signs returns `"no-signs", 0, 0`. `TEXT_VERSION` is 12, with a history entry, and is pinned by `test_common`.
+- **6 and 7: replaced video and old builds.**
+  - `superseded_stamp` drives generate's re-park, both the full re-park and the `.ass`-only one in the text replay.
+  - The text-build marker is written right after the conf in `text_stages` and read by `write_stamp`, which logs when it differs from the current version.
+  - A marker that is unreadable or above the current version falls back to the current version without blocking. Keeping the merge-pass refusal is argued correctly in round 2: the marker carries no video or mode identity.
+  - Correct at the default suffix; see R1 for any other.
+- **8: backup.**
+  - The link, copy and refuse order is right: the backup is made after the source-changed check and right before `_finalize`.
+  - On refusal, the stamp written against `out` is removed and `out` is deleted, so the original is untouched.
+  - The prune uses ctime: correct for hardlinks, where the inode's mtime is the download time. It runs at the start of every pass with one line per file, and sidecar mode never makes a backup.
+  - See R2.
+- **9 to 12.**
+  - The `KEEP_LANGS` default is `eng,en,und,` in both `mux.py` and the registry.
+  - The `REVIEW_GATE_SHOWS` help is rewritten.
+  - In sidecar mode, dialogue fonts skip the attachment check and keep only the safe set; mux is unchanged.
+  - `APP` defaults to the script's own folder, and a missing stage script is fatal before any stage.
+- **E2: `gen_loop.sh`.** `check_output_mode` runs at the end of `apply_runtime_env`. The main loop calls that before any request, mine or generate work (`gen_loop.sh:309`, after the window wait), and the request and show paths call it again.
+
+### Criteria
+
+1. **Met:** the real `merge_pass.sh` tests listed in the Result, and the `sidecar_target` and `deliver_sidecar` code.
+2. **Met:** `tests/test_mux_backup.py` (14 tests), the fatal-config tests, and the code paths above.
+3. **Met as specified and tested, at the default suffix.** R1 is the non-default-suffix gap in "a replaced video re-parks".
+4. **Met:** the registry and `mux.py` defaults, the help text, and `tests/test_merge_pass_app_dir.py`.
+5. **Met:**
+   - Suite (my run at `89ce093`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5019 passed in 223.17s`, rc 0. `git status --short` was empty afterwards.
+   - Gate: `procoder check --paths-from <the 17 non-task files of git diff --name-only origin/main...HEAD>` → `11 clean, 6 unformatted, 0 unchecked, 0 out of scope, 280 hygiene finding(s) (0 blocking)`.
+   - Scope: `git diff --stat origin/main...HEAD` → 18 files, all in the widened Owns.
+   - The Result has the upgrade note. Its claims match the code: a legacy stamp reads as mux, the text tier replays from `words.json`, and sidecar mode never opens the video, so the old embedded track stays.
