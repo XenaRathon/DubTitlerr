@@ -25,6 +25,9 @@ CI's `osv-scan` job now fails on every branch: `uv.lock` pins `filelock` 4.2.10,
 - **Public repo:** nothing private in the task file.
 - **Outside Owns:** escalate in Result; don't fix.
 
+### Lead addendum (round 2, 2026-12-12)
+Open PRs checked by the lead: none touches uv.lock or web/package-lock.json. Round 2 widens this to the dependency findings the coder escalated, so CI and the gate go green in one PR: (a) web/package-lock.json cross-spawn 7.0.6 -> 7.1.0 or later (`npm update cross-spawn` in web/, or the smallest lock change that does it; nothing else in the npm lock changes beyond what that requires, show the diff), then `npm ci && npm test && npm run build` in web/; (b) av 18.1.0 (yanked) -> 18.1.1 in uv.lock via `uv lock --upgrade-package av==18.1.1`, full pytest again on a scratch venv. Keep filelock at 4.3.0.
+
 ## Acceptance criteria
 
 - [ ] `uv.lock` pins filelock 4.3.0 or later, and nothing else in the lock changed (diff shown)
@@ -33,9 +36,6 @@ CI's `osv-scan` job now fails on every branch: `uv.lock` pins `filelock` 4.2.10,
 - [ ] `git diff --stat origin/main...HEAD` lists only Owns files
 
 ## Evidence
-
-### Lead addendum (round 2, 2026-12-12)
-Open PRs checked by the lead: none touches uv.lock or web/package-lock.json. Round 2 widens this to the dependency findings the coder escalated, so CI and the gate go green in one PR: (a) web/package-lock.json cross-spawn 7.0.6 -> 7.1.0 or later (`npm update cross-spawn` in web/, or the smallest lock change that does it; nothing else in the npm lock changes beyond what that requires, show the diff), then `npm ci && npm test && npm run build` in web/; (b) av 18.1.0 (yanked) -> 18.1.1 in uv.lock via `uv lock --upgrade-package av==18.1.1`, full pytest again on a scratch venv. Keep filelock at 4.3.0.
 
 ## Result
 
