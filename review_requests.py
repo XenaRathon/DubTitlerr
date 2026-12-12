@@ -262,6 +262,37 @@ def _validate_episode_re_grammar(pattern: str) -> None:
 
 
 
+MAX_SEASON_SPAN = 50  # a range covers at most this many seasons
+
+
+def _positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _validate_season(season: Any) -> tuple[int | None, int | None]:
+    """(season_from, season_to) from the body's `season`: null, a positive int, or {"from": a, "to": b}."""
+    if season is None:
+        return None, None
+    if isinstance(season, dict):
+        unknown = set(season) - {"from", "to"}
+        if unknown:
+            raise Refused(400, f"season has unknown keys: {', '.join(sorted(map(str, unknown)))}")
+        for key in ("from", "to"):
+            if key not in season:
+                raise Refused(400, f"season.{key} is required in a season range")
+            if not _positive_int(season[key]):
+                raise Refused(400, f"season.{key} must be a positive integer")
+        a, b = season["from"], season["to"]
+        if a > b:
+            raise Refused(400, "season.to must not be less than season.from")
+        if b - a + 1 > MAX_SEASON_SPAN:
+            raise Refused(400, f"season.to: a range covers at most {MAX_SEASON_SPAN} seasons")
+        return a, b
+    if not _positive_int(season):
+        raise Refused(400, "season must be a positive integer, a {from, to} range, or null")
+    return season, season
+
+
 def validate(body: dict, anime_root: str | None = None) -> dict:
     """Validate request body.
 
@@ -304,10 +335,7 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
                 raise Refused(400, f"show directory not found: {show}")
             raise Refused(400, "show path escapes anime root")
 
-    season = body.get("season")
-    if season is not None:
-        if isinstance(season, bool) or not isinstance(season, int) or season <= 0:
-            raise Refused(400, "season must be a positive integer or null")
+    season_from, season_to = _validate_season(body.get("season"))
 
     episode_re = body.get("episode_re")
     if episode_re is not None:
@@ -330,7 +358,9 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
 
     return {
         "show": show,
-        "season": season,
+        "season": season_from if season_from == season_to else None,
+        "season_from": season_from,
+        "season_to": season_to,
         "episode_re": episode_re,
         "require_eng": require_eng,
         "webhook": webhook,
@@ -366,29 +396,26 @@ def list_shows(anime_root: str | None = None) -> list[str]:
     return sorted(out)
 
 
-def derive_generate_only_re(show: str, season: int | None = None, episode_re: str | None = None) -> str:
-    r"""Derive GENERATE_ONLY_RE regex for filename matching with season/episode branches."""
-    ep = normalize_episode_re(episode_re)
-    if season is None and not ep:
-        return ""
+def derive_generate_only_re(
+    show: str,
+    season: int | None = None,
+    episode_re: str | None = None,
+    season_to: int | None = None,
+) -> str:
+    r"""GENERATE_ONLY_RE for a request: season (or season..season_to) and episode filter, via common.season_episode_re."""
+    # Imported here, not at module top: gen_loop.sh runs this file under a bare python3 for its next/start/finish
+    # subcommands, and common.py pulls in pysubs2, which that interpreter may not have. Only create() needs the helper.
+    from common import season_episode_re
 
-    if season is not None and ep:
-        if ep.endswith(r"(?!\d)"):
-            ep = ep[:-len(r"(?!\d)")]
-        branch = f"(?:^|[\\W_])[Ss]0*{season}(?:[\\W_Ee]|(?=[Ee])).*(?:{ep})(?!\\d)"
-    elif season is not None:
-        # Season-only branch: do NOT append (?!\d) because [Ss]0*1(?=[Ee]|[\W_]|$) already bounds the number
-        branch = f"(?:^|[\\W_])[Ss]0*{season}(?=[Ee]|[\\W_]|$)"
-    else:
-        if ep and ep.endswith(r"(?!\d)"):
-            ep = ep[:-len(r"(?!\d)")]
-        branch = f"(?:{ep})(?!\\d)"
+    return season_episode_re(season, season_to, normalize_episode_re(episode_re))
 
-    if not (branch.startswith("(?:") and branch.endswith(")")):
-        branch = f"(?:{branch})"
 
-    return branch
-
+def _season_range(doc: dict) -> tuple[int | None, int | None]:
+    """(from, to) of a stored request; a document with only `season` reads as from == to."""
+    if "season_from" in doc:
+        return doc["season_from"], doc.get("season_to", doc["season_from"])
+    season = doc.get("season")
+    return season, season
 
 
 def create(
@@ -422,8 +449,9 @@ def create(
                         if existing.get("status") == "pending":
                             if (
                                 existing.get("show") == clean["show"]
-                                and existing.get("season") == clean["season"]
+                                and _season_range(existing) == (clean["season_from"], clean["season_to"])
                                 and existing.get("episode_re") == clean["episode_re"]
+                                and existing.get("force") == clean.get("force")
                             ):
                                 return 409, {
                                     "error": "identical request already pending",
@@ -448,7 +476,7 @@ def create(
         hex_id = uuid.uuid4().hex[:8]
         req_id = f"{ts_str}-{hex_id}"
 
-        gen_re = derive_generate_only_re(clean["show"], clean["season"], clean["episode_re"])
+        gen_re = derive_generate_only_re(clean["show"], clean["season_from"], clean["episode_re"], clean["season_to"])
 
         doc = {
             "id": req_id,
@@ -456,6 +484,8 @@ def create(
             "created_at": dt.isoformat(),
             "show": clean["show"],
             "season": clean["season"],
+            "season_from": clean["season_from"],
+            "season_to": clean["season_to"],
             "episode_re": clean["episode_re"],
             "generate_only_re": gen_re,
             "require_eng": clean["require_eng"],

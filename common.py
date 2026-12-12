@@ -1021,3 +1021,34 @@ def within_window(spec: str, hour: int, minute: int) -> bool:
     if start < end:
         return start <= now < end
     return now >= start or now < end
+
+
+def season_episode_re(season_from: int | None = None, season_to: int | None = None, episode_re: str | None = None) -> str:
+    r"""GENERATE_ONLY_RE filename regex for a season range and an optional episode filter ("" when neither is given).
+
+    One season (from == to, or `season_to` omitted) keeps the single-number token `[Ss]0*N`; a range uses
+    `[Ss]0*(?:A|B|C)`. Either way the token is followed by a bound, so S1-3 never matches S10 or S13, and `S01`-style
+    padding is accepted. Season-only branches bound the number with a lookahead; with an episode filter the season is
+    followed by a separator or an E, then `.*` and the filter. A trailing `(?!\d)` on the filter is re-added once."""
+    ep = episode_re.strip() if episode_re is not None else None
+    ep = ep or None
+    if season_from is None and not ep:
+        return ""
+
+    if ep and ep.endswith(r"(?!\d)"):
+        ep = ep[: -len(r"(?!\d)")]
+
+    if season_from is not None:
+        last = season_from if season_to is None else season_to
+        token = str(season_from) if last == season_from else "(?:" + "|".join(str(n) for n in range(season_from, last + 1)) + ")"
+        if ep:
+            branch = f"(?:^|[\\W_])[Ss]0*{token}(?:[\\W_Ee]|(?=[Ee])).*(?:{ep})(?!\\d)"
+        else:
+            # No (?!\d) here: the lookahead already bounds the season number.
+            branch = f"(?:^|[\\W_])[Ss]0*{token}(?=[Ee]|[\\W_]|$)"
+    else:
+        branch = f"(?:{ep})(?!\\d)"
+
+    if not (branch.startswith("(?:") and branch.endswith(")")):
+        branch = f"(?:{branch})"
+    return branch

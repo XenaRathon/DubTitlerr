@@ -6,6 +6,7 @@ import {
   crossesMidnight,
   describeError,
   describeSchedule,
+  formatSeason,
   formatWhen,
   scheduleBody,
   shortId,
@@ -126,4 +127,35 @@ test('checkShowPick requires a listed show when the list is known, and allows fr
   assert.equal(checkShowPick('Anything', []), null);
   // Show directories are case-sensitive on the server: a case-only match is refused, never sent as typed.
   assert.match(checkShowPick('one piece', ['One Piece']), /Pick a show from the list/);
+});
+
+test('buildRequestBody sends a {from, to} range only for a to season beyond the season', () => {
+  const body = (season, seasonTo) => buildRequestBody({ show: 'One Pace', season, seasonTo, episodeRe: '' });
+  assert.deepEqual(body('1', '3'), { show: 'One Pace', season: { from: 1, to: 3 } });
+  assert.deepEqual(body(' 2 ', ' 4 '), { show: 'One Pace', season: { from: 2, to: 4 } });
+  assert.deepEqual(body('3', ''), { show: 'One Pace', season: 3 });
+  assert.deepEqual(body('3', '3'), { show: 'One Pace', season: 3 });
+  assert.deepEqual(body('', '3'), { show: 'One Pace' });
+});
+
+test('validateForm mirrors the server on the to season', () => {
+  const form = (season, seasonTo) => validateForm({ show: 'One Pace', season, seasonTo, episodeRe: '' });
+  assert.equal(form('1', ''), null);
+  assert.equal(form('1', '3'), null);
+  assert.equal(form('2', '2'), null);
+  assert.equal(form('1', '50'), null);
+  assert.ok(form('1', '51'), 'span of 51');
+  assert.ok(form('5', '55'), 'span of 51 from 5');
+  assert.equal(form('5', '54'), null);
+  assert.ok(form('3', '1'), 'to below from');
+  for (const bad of ['0', '-1', '1.5', 'abc']) assert.ok(form('1', bad), bad);
+  assert.ok(form('', '3'), 'to season without a season');
+});
+
+test('formatSeason shows S1\u2013S3 for a range, S3 for one season, a dash for the whole show', () => {
+  assert.equal(formatSeason({ season: null, season_from: 1, season_to: 3 }), 'S1\u2013S3');
+  assert.equal(formatSeason({ season: 3, season_from: 3, season_to: 3 }), 'S3');
+  assert.equal(formatSeason({ season: 2 }), 'S2');
+  assert.equal(formatSeason({ season: null }), '\u2014');
+  assert.equal(formatSeason({ season: null, season_from: null, season_to: null }), '\u2014');
 });

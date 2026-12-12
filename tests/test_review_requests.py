@@ -1,6 +1,7 @@
 import datetime
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -11,6 +12,7 @@ from unittest.mock import patch
 import pytest
 
 import review_requests
+from common import season_episode_re
 from review_requests import (
     Refused,
     create,
@@ -1282,3 +1284,135 @@ def test_shows_cli_prints_one_show_per_line(tmp_path):
         check=True,
     ).stdout
     assert out == "Show A\nShow B\n"
+
+
+# --- season ranges -------------------------------------------------------------------------------------------------
+
+
+def _show_root(tmp_path, name="Frieren"):
+    anime_root = tmp_path / "anime"
+    (anime_root / name).mkdir(parents=True)
+    return anime_root
+
+
+def test_validate_season_range_stores_from_and_to(tmp_path):
+    root = str(_show_root(tmp_path))
+    clean = validate({"show": "Frieren", "season": {"from": 1, "to": 3}}, anime_root=root)
+    assert (clean["season_from"], clean["season_to"]) == (1, 3)
+    # a plain int reads as from == to; no season is None/None
+    assert validate({"show": "Frieren", "season": 2}, anime_root=root)["season_from"] == 2
+    one = validate({"show": "Frieren", "season": 2}, anime_root=root)
+    assert (one["season_from"], one["season_to"]) == (2, 2)
+    none = validate({"show": "Frieren"}, anime_root=root)
+    assert (none["season_from"], none["season_to"]) == (None, None)
+    # span cap: 50 seasons is allowed, 51 is not
+    assert validate({"show": "Frieren", "season": {"from": 1, "to": 50}}, anime_root=root)["season_to"] == 50
+
+
+@pytest.mark.parametrize(
+    ("season", "field"),
+    [
+        ({"from": 3, "to": 1}, "season.to"),
+        ({"from": 1, "to": 51}, "season.to"),
+        ({"from": 5, "to": 55}, "season.to"),
+        ({"from": 0, "to": 2}, "season.from"),
+        ({"from": -1, "to": 2}, "season.from"),
+        ({"from": 1, "to": 0}, "season.to"),
+        ({"from": 1, "to": -2}, "season.to"),
+        ({"from": True, "to": 2}, "season.from"),
+        ({"from": 1, "to": "3"}, "season.to"),
+        ({"from": 1.5, "to": 2}, "season.from"),
+        ({"from": 1}, "season.to"),
+        ({"to": 3}, "season.from"),
+        ({}, "season.from"),
+        ({"from": 1, "to": 2, "step": 1}, "season"),
+        ([1, 3], "season"),
+        (0, "season"),
+        (-1, "season"),
+        ("1", "season"),
+    ],
+)
+def test_validate_rejects_bad_season_ranges_naming_the_field(tmp_path, season, field):
+    root = str(_show_root(tmp_path))
+    with pytest.raises(Refused) as exc:
+        validate({"show": "Frieren", "season": season}, anime_root=root)
+    assert exc.value.status == 400
+    assert field in exc.value.error
+
+
+def test_create_range_request_stores_range_and_regex(tmp_path):
+    root = _show_root(tmp_path)
+    req_dir = tmp_path / "requests"
+    status, resp = create(
+        {"show": "Frieren", "season": {"from": 1, "to": 3}}, anime_root=str(root), requests_dir=str(req_dir)
+    )
+    assert status == 201
+    doc = json.loads((req_dir / f"{resp['id']}.json").read_text())
+    assert (doc["season_from"], doc["season_to"]) == (1, 3)
+    assert doc["generate_only_re"] == season_episode_re(1, 3)
+    rx = re.compile(doc["generate_only_re"])
+    assert all(rx.search(f"Frieren - S{s:02d}E01.mkv") for s in (1, 2, 3))
+    assert not any(rx.search(f"Frieren - S{s:02d}E01.mkv") for s in (4, 10, 13))
+
+
+def test_create_single_season_stores_from_equals_to_and_unchanged_regex(tmp_path):
+    root = _show_root(tmp_path)
+    req_dir = tmp_path / "requests"
+    status, resp = create({"show": "Frieren", "season": 2}, anime_root=str(root), requests_dir=str(req_dir))
+    assert status == 201
+    doc = json.loads((req_dir / f"{resp['id']}.json").read_text())
+    assert doc["season"] == 2
+    assert (doc["season_from"], doc["season_to"]) == (2, 2)
+    assert doc["generate_only_re"] == derive_generate_only_re("Frieren", 2, None)
+
+
+def test_dedup_considers_the_whole_season_range(tmp_path):
+    root = _show_root(tmp_path)
+    req_dir = tmp_path / "requests"
+    args = {"anime_root": str(root), "requests_dir": str(req_dir)}
+    first = {"show": "Frieren", "season": {"from": 1, "to": 3}}
+    status, resp = create(first, **args)
+    assert status == 201
+    status, dup = create(first, **args)
+    assert status == 409 and dup["existing_id"] == resp["id"]
+    # same from, different to / different from / single season / whole show / other episode filter: all new
+    for body in (
+        {"show": "Frieren", "season": {"from": 1, "to": 4}},
+        {"show": "Frieren", "season": {"from": 2, "to": 3}},
+        {"show": "Frieren", "season": 1},
+        {"show": "Frieren"},
+        {"show": "Frieren", "season": {"from": 1, "to": 3}, "episode_re": "E01"},
+    ):
+        assert create(body, **args)[0] == 201, body
+    # a range 2..2 and a plain season 2 are the same request
+    assert create({"show": "Frieren", "season": 2}, **args)[0] == 201
+    assert create({"show": "Frieren", "season": {"from": 2, "to": 2}}, **args)[0] == 409
+
+
+def test_dedup_matches_old_documents_that_only_carry_season(tmp_path):
+    root = _show_root(tmp_path)
+    req_dir = tmp_path / "requests"
+    req_dir.mkdir()
+    old_id = "20261001T000000.000000Z-deadbeef"
+    (req_dir / f"{old_id}.json").write_text(
+        json.dumps({"id": old_id, "status": "pending", "show": "Frieren", "season": 2, "episode_re": None})
+    )
+    args = {"anime_root": str(root), "requests_dir": str(req_dir)}
+    status, resp = create({"show": "Frieren", "season": 2}, **args)
+    assert (status, resp["existing_id"]) == (409, old_id)
+    assert create({"show": "Frieren", "season": {"from": 2, "to": 3}}, **args)[0] == 201
+    # an old whole-show document (season null) still dedups against a whole-show request
+    whole_id = "20261001T000001.000000Z-deadbee2"
+    (req_dir / f"{whole_id}.json").write_text(
+        json.dumps({"id": whole_id, "status": "pending", "show": "Frieren", "season": None, "episode_re": None})
+    )
+    assert create({"show": "Frieren"}, **args)[1]["existing_id"] == whole_id
+
+
+def test_review_requests_imports_without_pysubs2():
+    """gen_loop.sh runs review_requests.py under a bare python3 (next/start/finish); common.py needs pysubs2."""
+    code = "import sys; sys.modules['pysubs2'] = None; import review_requests as r; print(r.next_pending)"
+    out = subprocess.run(
+        [sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True
+    )
+    assert out.returncode == 0, out.stderr
