@@ -232,3 +232,14 @@ def test_review_gate_shows_help_says_it_holds_unreviewed_repairs_not_every_episo
     assert "repair" in help_text
     assert "every other episode" in help_text
     assert "wait for review before muxing" not in help_text, "the old text promised every episode of the show waits"
+
+
+@pytest.mark.parametrize("good", ["", ".en", ".eng.dubtitles", "." + "x" * 63])
+def test_output_suffix_accepts_empty_or_a_leading_dot(good):
+    assert reg.validate("OUTPUT_SUFFIX", good) == good
+
+
+@pytest.mark.parametrize("bad", ["_en", "en", "-x", "." + "x" * 64, "a b", ".a/b"])
+def test_output_suffix_refuses_a_name_without_a_leading_dot_and_the_rest(bad):
+    with pytest.raises(reg.Invalid):
+        reg.validate("OUTPUT_SUFFIX", bad)

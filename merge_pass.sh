@@ -55,11 +55,18 @@ else
 	echo "merge_pass: OUTPUT_MODE unset, using the default: sidecar"
 fi
 # OUTPUT_SUFFIX names the sidecar file. Unset means the default (kept in one place, common.DEFAULT_OUTPUT_SUFFIX, and used by
-# the Python stages); a value that is set must be 0-64 characters of [.A-Za-z0-9_-], or the pass stops before any stage.
+# the Python stages); a value that is set must be empty or start with a dot, then up to 63 of [.A-Za-z0-9_-], or the pass stops before any stage.
 if [ -n "${OUTPUT_SUFFIX+set}" ]; then
 	case "$OUTPUT_SUFFIX" in
 	*[!.A-Za-z0-9_-]*)
 		echo "FATAL: configuration error — OUTPUT_SUFFIX='${OUTPUT_SUFFIX}' may only contain letters, digits, dots, dashes and underscores. Nothing assembled, nothing delivered."
+		exit 1
+		;;
+	esac
+	case "$OUTPUT_SUFFIX" in
+	"" | .*) ;;
+	*)
+		echo "FATAL: configuration error — OUTPUT_SUFFIX='${OUTPUT_SUFFIX}' must be empty or start with a dot (for example .eng.dubtitles). Nothing assembled, nothing delivered."
 		exit 1
 		;;
 	esac

@@ -137,7 +137,9 @@ TEXT_BUILD_SUFFIX = ".dubtitles.text-build"
 OUTPUT_MODES = ("sidecar", "mux")
 DEFAULT_OUTPUT_MODE = "sidecar"
 DEFAULT_OUTPUT_SUFFIX = ".eng.dubtitles"  # the one place the default name lives; the homelab test may change it
-OUTPUT_SUFFIX_RE = re.compile(r"[.A-Za-z0-9_-]{0,64}")
+# empty, or a dot first: the delivered name <stem><suffix>.<ext> must read as "<stem>." + more, which is how a recorded delivery is
+# recognised as this episode's (delivered_sidecar_paths); "_en" would give "ep_en.srt", a different stem to every reader
+OUTPUT_SUFFIX_RE = re.compile(r"(?:\.[.A-Za-z0-9_-]{0,63})?")
 
 
 def output_mode() -> str:
@@ -150,10 +152,10 @@ def output_mode() -> str:
 
 
 def output_suffix() -> str:
-    """OUTPUT_SUFFIX: unset gives the default; a value outside [.A-Za-z0-9_-]{0,64} raises ValueError."""
+    """OUTPUT_SUFFIX: unset gives the default; a value that is not empty or a dot followed by up to 63 of [.A-Za-z0-9_-] raises ValueError."""
     suffix = os.environ.get("OUTPUT_SUFFIX", DEFAULT_OUTPUT_SUFFIX)
     if not OUTPUT_SUFFIX_RE.fullmatch(suffix):
-        raise ValueError(f"OUTPUT_SUFFIX={suffix!r} is not 0-64 characters from [.A-Za-z0-9_-]")
+        raise ValueError(f"OUTPUT_SUFFIX={suffix!r} is not empty or a dot followed by up to 63 characters from [.A-Za-z0-9_-]")
     return suffix
 
 

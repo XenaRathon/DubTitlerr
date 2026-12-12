@@ -156,7 +156,7 @@ def test_mux_main_is_fatal_on_a_bad_mode_before_any_episode(tmp_path, monkeypatc
     assert not os.path.exists(stem + STAMP)
 
 
-@pytest.mark.parametrize("bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm"])
+@pytest.mark.parametrize("bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm", "_en", "en", "-x", "x" * 64, "." + "x" * 64])
 def test_mux_main_is_fatal_on_a_bad_suffix(tmp_path, monkeypatch, capsys, bad):
     video, stem = _episode(tmp_path)
     monkeypatch.setenv("OUTPUT_SUFFIX", bad)
@@ -256,7 +256,7 @@ def test_an_unknown_output_mode_stops_the_pass_before_any_stage(tmp_path):
     assert not os.path.exists(stem + STAMP)
 
 
-@pytest.mark.parametrize("bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm", ".a=b", ".x\ty"])
+@pytest.mark.parametrize("bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm", ".a=b", ".x\ty", "_en", "en", "-x", "x" * 64, "." + "x" * 64])
 def test_a_bad_output_suffix_stops_the_pass_before_any_stage(tmp_path, bad):
     root, stem, video = _library(tmp_path)
     res, calls = _pass(tmp_path, root, OUTPUT_SUFFIX=bad)
@@ -266,7 +266,7 @@ def test_a_bad_output_suffix_stops_the_pass_before_any_stage(tmp_path, bad):
     assert not os.path.exists(stem + STAMP)
 
 
-@pytest.mark.parametrize("good", [".dub.en", ".en", "x" * 64, "", ".eng.dubtitles", "_a-b.C9"])
+@pytest.mark.parametrize("good", [".dub.en", ".en", "." + "x" * 63, "", ".eng.dubtitles", "._a-b.C9"])
 def test_a_valid_output_suffix_is_accepted(tmp_path, good):
     root, stem, video = _library(tmp_path)
     res, calls = _pass(tmp_path, root, OUTPUT_SUFFIX=good)
