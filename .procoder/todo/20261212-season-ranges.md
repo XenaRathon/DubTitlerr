@@ -156,3 +156,16 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → c5d05da1…). The merge parents a
 **Criteria:** all five stay met, as at `f2cffe0`. The merge changed none of the files they rest on, and the suites still pass.
 
 **Findings:** none new. My earlier nit stands: `common.py:1043` (`season_episode_re` with to < from), which the API can't reach.
+
+
+c623fa1 critic @ critic (post-merge): PASS, verdict file reviews/20261212-season-ranges/critic-c623fa1.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → c623fa10…), and the criteria hash matches. c5d05da's parents are fe7e2f3 (my earlier PASS) and 863a334 (origin/main, PR #70). Since the merge, HEAD adds only the task file.
+
+- **The merge carries both patches through unchanged:**
+  - The season-ranges patch survives the merge byte for byte: `git diff 863a334 c5d05da` = `git diff 98ad3d5 fe7e2f3` (cmp). This confirms the reviewer's check.
+  - PR #70's patch lands in the branch byte for byte: `git diff fe7e2f3 c5d05da` = `git diff 98ad3d5 863a334` (cmp). The two patches touch no common file, and nothing was resolved by hand.
+- **CHANGELOG, Unreleased / Security:** three bullets read in order. They are the earlier filelock → 4.2.10 plus setuptools bump, then PR #70's filelock 4.2.10 → 4.3.0 line, then its av 18.1.1 plus cross-spawn 7.1.2 line. Each appears once, and the versions chain correctly.
+  - season-ranges adds no CHANGELOG line, per its docs freeze; the 0.4.0 release-docs pass owns that.
+  - The missing blank line after `### Removed` is on origin/main already.
+- **Not re-run:** the suites after the merge. The only new content is lockfile and CHANGELOG changes, which PR #70's review covered.
