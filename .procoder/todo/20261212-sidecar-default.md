@@ -378,3 +378,25 @@ Critic rejection at b763a57: S1, S2, S3 fixed. Code commit `fix(mux): the EXDEV 
 1. The recovery-marker warning text still says "the original may be damaged" even when `_finalize` restored it from the backup (the log line just above it says so). I did not reword the pre-existing message.
 2. A stamp delivered by an earlier build of this branch has no size/mtime, so its file counts as foreign: it is moved to `.bak` on the next re-delivery and never parked or removed (nothing has shipped, so none are expected).
 3. S4 (info): noted; the 0.4.0 release notes should open with "set `OUTPUT_MODE=mux` before upgrading to keep a muxed library as is" (docs are out of scope here).
+
+
+f14c7fa critic @ critic (round 5): PASS, verdict file reviews/20261212-sidecar-default/critic-f14c7fa.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f14c7fa5…), and the criteria hash matches.
+- **Suite (critic run):** `python -m pytest -q -p no:cacheprovider -o addopts=""` → **5057 passed in 223.48s**, rc 0. The worktree is clean afterwards.
+- **All five criteria are met.**
+
+**S1–S3, re-probed with the real functions:**
+- **S1 fixed.** EXDEV was injected on `os.replace` and `os.rename` for the muxtmp, so `shutil.move` really copies.
+  - (A) Copy succeeds: dst = the muxed bytes, and the backup keeps the original.
+  - (B) Copy fails (ENOSPC in `shutil.copyfile`): `FinalizeCopyError`, the original is linked back at dst, and the backup is intact.
+  - The prune holds a backup while a mux-recovery marker exists.
+- **S2 fixed.** Bazarr probe at `.en`: re-delivery moved Bazarr's rewritten `.en.srt` to `.en.srt.bak` and delivered ours. After Bazarr wrote again and the suffix changed to `.eng`, Bazarr's `.en.srt` was left alone.
+- **S3 fixed:** `.bak`, `.bak.1`, … and none is ever replaced.
+
+**Nits:**
+- T1 (`mux.py:704`): with a copy backup (the filesystem won't hardlink) and a failed EXDEV copy, `os.link(keep, dst)` fails too, so dst is missing at its name. Probe C: the original is safe in the hidden backup, and the marker and prune hold keep it. But the warning says "may be damaged" and doesn't name the backup. Fall back to a copy, or name the backup path.
+- T2 (`mux.py:695`): unlinking dst before a multi-GB cross-device copy leaves the video missing for the length of the copy. Plex (auto-update plus "empty trash after every scan", on by default) or Sonarr can react to that. It is an acceptable price for opt-in mux on mergerfs; mention it in the 0.4.0 notes.
+- T3 (`common.py:489`): `sidecar_mtime` is compared exactly. Network-mount jitter would make our own file read as foreign. That fails safe (a `.bak`, never lost); the 1 s tolerance `_source_unchanged` uses would be consistent.
+
+**S4** (release-notes item) stands as before.
