@@ -138,3 +138,21 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b1a3a363…). The code is the sam
   - C1 (nit, `common.py:1035`): the helper has no guards of its own. `season_episode_re(None, 3)` drops `season_to` and filters the whole show. `(0, 2)` includes specials. A reversed range is R1. The API can't reach any of these; a direct caller could.
   - C2 (info, `review_requests.py:454`): the force clause is dead code and has no test until force exists.
   - C3 (info): `runs.spec.ts` could not run here. All 18 tests fail at launch because `chromium_headless_shell-1248` is not installed. Run it before merge on a host that has the browsers.
+
+c5d05da reviewer @ code-coder2 (Claude Opus, re-review after the merge of origin/main): PASS, verdict file reviews/20261212-season-ranges/reviewer-c5d05da.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → c5d05da1…). The merge parents are `fe7e2f3` (branch) and `863a334` (origin/main, the PR #70 merge). Between my earlier PASS (`f2cffe0`) and `fe7e2f3`, only the task file changed: the reviewer and critic PASS notes, `diff --stat f2cffe0 fe7e2f3` → 1 file.
+
+**The merge adds nothing beyond PR #70, and resolves no conflict** (verified byte for byte):
+- `git diff 863a334 HEAD` equals `git diff 98ad3d5 fe7e2f3` (the season-ranges change as reviewed, task file included), ignoring the `index` lines. It covers 8 files, +543/−36: the task file, `common.py`, `review_requests.py`, the two test files, `runs.js`, `Runs.svelte` and `runs.test.mjs`.
+- `git diff fe7e2f3 HEAD` equals PR #70's own patch, `git diff 98ad3d5 863a334`, again ignoring the `index` lines. That's 4 files: the filelock-bump task file, `CHANGELOG.md`, `uv.lock` and `web/package-lock.json`.
+- The two sides change no file in common (`comm -12` of their name lists is empty), so no hunk could have needed conflict resolution.
+
+**Tests at the merge:**
+- I ran the full suite on a scratch venv built from the merged lock (`filelock 4.3.0`, `av 18.1.1`): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `4916 passed in 204.99s`. That's main's 4,876 plus the branch's 40 new tests. The worktree stayed clean.
+- Web: `npm test` → 113 pass, 0 fail.
+- `procoder check` on the 7 changed source and test files → 0 blocking. The findings are the same as at `f2cffe0`: pre-existing "unformatted" on `review_requests.py` and `tests/test_review_requests.py`, and UNCHECKED on two web files (prettier plugin).
+
+**Criteria:** all five stay met, as at `f2cffe0`. The merge changed none of the files they rest on, and the suites still pass.
+
+**Findings:** none new. My earlier nit stands: `common.py:1043` (`season_episode_re` with to < from), which the API can't reach.
