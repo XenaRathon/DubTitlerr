@@ -115,6 +115,82 @@ def has_room(free_bytes: float, src_size: int) -> bool:
     return free_bytes >= src_size * SIZE_FACTOR + MIN_FREE_GB * (1 << 30)
 
 
+# The original bytes survive a mux: a hardlink beside the video, made right before the replace. One slot per video (a re-mux
+# replaces it). Pruned after BACKUP_KEEP_DAYS by every merge pass; a constant rather than a setting, and every prune is logged.
+BACKUP_SUFFIX = ".dubtitlerr-orig"
+BACKUP_KEEP_DAYS = 14
+
+
+def backup_path(orig: str) -> str:
+    d, b = os.path.split(orig)
+    return os.path.join(d, f".{b}{BACKUP_SUFFIX}")
+
+
+def make_backup(orig: str) -> str | None:
+    """Keep the original's bytes at backup_path(orig): "link" (a hardlink, no extra space until the replace), "copy" (when
+    the filesystem will not link and there is room for a second full size) or None (neither: the caller refuses the mux).
+    Built under a private name and moved into place, so a crash never leaves a half-written backup in the slot. The private
+    name ends in BACKUP_SUFFIX too, so a stray one is pruned like any other."""
+    dest = backup_path(orig)
+    d, b = os.path.split(orig)
+    tmp = os.path.join(d, f".{b}.{os.getpid()}{BACKUP_SUFFIX}")
+    try:
+        os.remove(tmp)
+    except OSError:
+        pass
+    try:
+        os.link(orig, tmp)
+        os.replace(tmp, dest)
+        return "link"
+    except OSError as e:
+        log(f"  backup: hardlink failed ({e})")
+    if not has_room(_free_bytes(orig), os.path.getsize(orig)):
+        log("  backup: no room for a copy")
+        return None
+    try:
+        shutil.copy2(orig, tmp)
+        st = os.stat(orig)
+        try:
+            os.chown(tmp, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)
+        except OSError:
+            pass
+        os.replace(tmp, dest)
+        return "copy"
+    except OSError as e:
+        log(f"  backup: copy failed ({e})")
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return None
+
+
+def prune_backups(roots, now=None) -> int:
+    """Delete .<name>.dubtitlerr-orig files older than BACKUP_KEEP_DAYS under ``roots``; one log line each. Returns how many.
+
+    Age is the ctime, not the mtime: a hardlinked backup IS the original video's inode, so its mtime is whenever the video was
+    downloaded (often years ago) and would read as expired at once. link() and a copy both set ctime to the moment of the
+    backup. (Any later change to the inode also moves it, which only lengthens a backup's life.)"""
+    now = time.time() if now is None else now
+    limit = BACKUP_KEEP_DAYS * 86400
+    removed = 0
+    for root in roots:
+        for dp, _, files in os.walk(root):
+            for f in files:
+                if not (f.startswith(".") and f.endswith(BACKUP_SUFFIX)):
+                    continue
+                p = os.path.join(dp, f)
+                try:
+                    age = now - os.stat(p).st_ctime
+                    if age > limit:
+                        os.remove(p)
+                        removed += 1
+                        log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {BACKUP_KEEP_DAYS})")
+                except OSError as e:
+                    log(f"  WARNING: could not prune {p} ({e})")
+    return removed
+
+
 def keep_sub(track: dict, keep_langs: set) -> bool:
     """Keep an mkvmerge subtitle track if its language is wanted, it's multi-language ('mul'),
     or its name reads as signs/songs (so weird JoJo signs tracks survive).
@@ -766,6 +842,22 @@ def process(orig, apply):
             log(f"  ERROR: {os.path.basename(orig)} changed during mux — aborting replace")
             write_stage(stem, "mux", "refused", "source-changed")
             return "refused"
+        # The original's bytes survive the replace. Right before it, so a mux that fails earlier leaves no backup behind. If
+        # neither a link nor a copy is possible the mux is refused: opt-in mux must not be the only copy of the episode.
+        if make_backup(orig) is None:
+            if stamped and not stamp_valid(read_stamp(stamp), orig):
+                try:
+                    os.remove(stamp)
+                except OSError:
+                    pass
+            if os.path.exists(out):
+                try:
+                    os.remove(out)
+                except OSError:
+                    pass
+            log(f"  ERROR: could not back up {os.path.basename(orig)} — mux refused, the original is untouched")
+            write_stage(stem, "mux", "refused", "backup-failed")
+            return "refused"
         _finalize(out, final)  # write the muxed mkv
         stamped = False  # renamed: the stamp is now valid, keep it whatever follows
         # The stamp is written: the episode IS done. Cleanup failures from here on must not
@@ -840,8 +932,18 @@ def process(orig, apply):
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--apply", action="store_true")
+    ap.add_argument(
+        "--prune-backups",
+        action="store_true",
+        help=f"delete .*{BACKUP_SUFFIX} files older than {BACKUP_KEEP_DAYS} days under the given paths (or MUX_ROOTS), then exit",
+    )
     ap.add_argument("paths", nargs="*", help="explicit video paths; else walk MUX_ROOTS")
     a = ap.parse_args(argv)
+    if a.prune_backups:
+        roots = a.paths or ROOTS
+        n = prune_backups([r for r in roots if os.path.isdir(r)])
+        log(f"pruned {n} backup(s) older than {BACKUP_KEEP_DAYS} days under {len(roots)} root(s)")
+        return 0
     try:
         mode, suffix = output_mode(), output_suffix()
     except ValueError as e:

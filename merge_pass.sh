@@ -129,6 +129,10 @@ delivery_state() {
 	python3 -c "import common,sys; print(common.delivery_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "gate-error"
 }
 
+# Backups a mux left (.<video>.dubtitlerr-orig, see mux.py) expire after 14 days: pruned at the start of every pass, under this
+# pass's roots, one log line each. A failure here must not stop the pass.
+python3 "$APP/mux.py" --prune-backups "$@" </dev/null || echo "WARNING: backup pruning failed (rc=$?); continuing"
+
 before=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
 find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \) |
