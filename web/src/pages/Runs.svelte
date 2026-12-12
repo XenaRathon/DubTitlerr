@@ -7,6 +7,7 @@
     commonZones,
     describeError,
     describeSchedule,
+    formatSeason,
     formatWhen,
     scheduleBody,
     shortId,
@@ -35,6 +36,8 @@
     id: string;
     show: string;
     season: number | null;
+    season_from?: number | null;
+    season_to?: number | null;
     episode_re: string | null;
     require_eng: number | null;
     status: string;
@@ -48,6 +51,7 @@
   let shows = $state.raw<string[]>([]);
   let showsFailed = $state(false);
   let season = $state('');
+  let seasonTo = $state('');
   let episodeRe = $state('');
   let requireEng = $state(false);
   let requests = $state<RunRequest[]>([]);
@@ -104,7 +108,7 @@
     formError = '';
     errorMsg = '';
     statusMsg = '';
-    const problem = validateForm({ show, season, episodeRe }) ?? checkShowPick(show, shows);
+    const problem = validateForm({ show, season, seasonTo, episodeRe }) ?? checkShowPick(show, shows);
     if (problem) {
       formError = problem;
       return;
@@ -112,11 +116,12 @@
     queuing = true;
     try {
       const res = (await api('/api/requests', {
-        body: buildRequestBody({ show, season, episodeRe, requireEng }),
+        body: buildRequestBody({ show, season, seasonTo, episodeRe, requireEng }),
       })) as { id: string };
       statusMsg = `Queued as ${shortId(res.id)}.`;
       show = '';
       season = '';
+      seasonTo = '';
       episodeRe = '';
       requireEng = false;
       await load();
@@ -261,6 +266,14 @@
         placeholder="e.g. 1"
         autocomplete="off"
       />
+      <label for="runs-season-to">To season (blank = one season)</label>
+      <input
+        id="runs-season-to"
+        bind:value={seasonTo}
+        inputmode="numeric"
+        placeholder="e.g. 3"
+        autocomplete="off"
+      />
       <label for="runs-regex">Episode filter (optional)</label>
       <input
         id="runs-regex"
@@ -302,7 +315,7 @@
             <tr>
               <td title={req.id}><code>{shortId(req.id)}</code></td>
               <td>{req.show}</td>
-              <td>{req.season ?? '—'}</td>
+              <td>{formatSeason(req)}</td>
               <td>{req.episode_re ?? '—'}</td>
               <td><StatusBadge status={req.status} /></td>
               <td>{formatWhen(req.created_at)}</td>

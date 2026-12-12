@@ -20,19 +20,27 @@ export function statusClass(status) {
   return known ?? 'muted';
 }
 
+/** Most seasons one request may cover (mirrors review_requests.MAX_SEASON_SPAN). */
+export const MAX_SEASON_SPAN = 50;
+
 /**
  * The POST /api/requests body: trimmed, with blank optionals omitted.
- * A checked require-English box sends 1; anything else leaves the key out.
- * @param {{ show?: unknown, season?: unknown, episodeRe?: unknown, requireEng?: unknown }} form
- * @returns {{ show: string, season?: number, episode_re?: string, require_eng?: number }}
+ * A checked require-English box sends 1; anything else leaves the key out. "to season" blank (or equal to the
+ * season) sends a plain season number; a larger one sends {from, to}.
+ * @param {{ show?: unknown, season?: unknown, seasonTo?: unknown, episodeRe?: unknown, requireEng?: unknown }} form
+ * @returns {{ show: string, season?: number | { from: number, to: number }, episode_re?: string, require_eng?: number }}
  */
 export function buildRequestBody(form) {
-  /** @type {{ show: string, season?: number, episode_re?: string, require_eng?: number }} */
+  /** @type {{ show: string, season?: number | { from: number, to: number }, episode_re?: string, require_eng?: number }} */
   const body = { show: String(form.show ?? '').trim() };
   const seasonText = String(form.season ?? '').trim();
   if (seasonText !== '') {
     const season = Number.parseInt(seasonText, 10);
-    if (!Number.isNaN(season)) body.season = season;
+    if (!Number.isNaN(season)) {
+      const toText = String(form.seasonTo ?? '').trim();
+      const to = toText === '' ? Number.NaN : Number.parseInt(toText, 10);
+      body.season = Number.isNaN(to) || to === season ? season : { from: season, to };
+    }
   }
   const reText = String(form.episodeRe ?? '').trim();
   if (reText !== '') body.episode_re = reText;
@@ -54,7 +62,7 @@ export function checkShowPick(show, shows) {
 
 /**
  * Mirror of the server limits; null when the form may be queued.
- * @param {{ show?: unknown, season?: unknown, episodeRe?: unknown }} form
+ * @param {{ show?: unknown, season?: unknown, seasonTo?: unknown, episodeRe?: unknown }} form
  * @returns {string | null}
  */
 export function validateForm(form) {
@@ -71,6 +79,15 @@ export function validateForm(form) {
   }
   const season = typeof form.season === 'string' ? form.season.trim() : '';
   if (season !== '' && !/^[1-9]\d*$/.test(season)) return 'Season must be a positive integer.';
+  const seasonTo = typeof form.seasonTo === 'string' ? form.seasonTo.trim() : '';
+  if (seasonTo !== '') {
+    if (!/^[1-9]\d*$/.test(seasonTo)) return 'To season must be a positive integer.';
+    if (season === '') return 'Enter a season before the to season.';
+    const from = Number.parseInt(season, 10);
+    const to = Number.parseInt(seasonTo, 10);
+    if (to < from) return 'To season must not be less than season.';
+    if (to - from + 1 > MAX_SEASON_SPAN) return `A request covers at most ${MAX_SEASON_SPAN} seasons.`;
+  }
   const episodeRe = typeof form.episodeRe === 'string' ? form.episodeRe.trim() : '';
   if (episodeRe.length > 200) return 'Episode filter must be 200 characters or fewer.';
   if (episodeRe !== '') {
@@ -209,4 +226,17 @@ export function scheduleBody(form) {
  */
 export function commonZones() {
   return COMMON_ZONES.slice();
+}
+
+/**
+ * The Season cell of a request row: "S3", "S1–S3" for a range, "—" for the whole show. Documents written before
+ * ranges carry only `season`.
+ * @param {{ season?: number | null, season_from?: number | null, season_to?: number | null }} req
+ * @returns {string}
+ */
+export function formatSeason(req) {
+  const from = req.season_from ?? req.season ?? null;
+  if (from == null) return '—';
+  const to = req.season_to ?? from;
+  return to === from ? `S${from}` : `S${from}–S${to}`;
 }
