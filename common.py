@@ -126,6 +126,37 @@ EXTRA_DIRS = load_extras()
 
 STAMP_SUFFIX = ".dubtitles.done"
 
+# OUTPUT_MODE: how a finished episode is DELIVERED. "sidecar" (the default) leaves the assembled subtitle beside the video as
+# <stem><OUTPUT_SUFFIX>.<ass|srt> and never opens the video for writing. "mux" embeds it as the Dubtitles track (the video is
+# rewritten, so mux.py keeps a backup of the original). Any other spelling is a configuration error, not a fallback: the
+# fallback would be the mode that rewrites videos. OUTPUT_SUFFIX names the sidecar file; the extension follows the artifact.
+OUTPUT_MODES = ("sidecar", "mux")
+DEFAULT_OUTPUT_MODE = "sidecar"
+DEFAULT_OUTPUT_SUFFIX = ".eng.dubtitles"  # the one place the default name lives; the homelab test may change it
+OUTPUT_SUFFIX_RE = re.compile(r"[.A-Za-z0-9_-]{0,64}")
+
+
+def output_mode() -> str:
+    """OUTPUT_MODE, read when called so a stage sees what its pass exported. Unset or empty is the default (sidecar).
+    Raises ValueError for anything else."""
+    mode = os.environ.get("OUTPUT_MODE", "") or DEFAULT_OUTPUT_MODE
+    if mode not in OUTPUT_MODES:
+        raise ValueError(f"OUTPUT_MODE={mode!r} is not one of: {', '.join(OUTPUT_MODES)}")
+    return mode
+
+
+def output_suffix() -> str:
+    """OUTPUT_SUFFIX: unset gives the default; a value outside [.A-Za-z0-9_-]{0,64} raises ValueError."""
+    suffix = os.environ.get("OUTPUT_SUFFIX", DEFAULT_OUTPUT_SUFFIX)
+    if not OUTPUT_SUFFIX_RE.fullmatch(suffix):
+        raise ValueError(f"OUTPUT_SUFFIX={suffix!r} is not 0-64 characters from [.A-Za-z0-9_-]")
+    return suffix
+
+
+def sidecar_target(stem: str, src: str) -> str:
+    """Where sidecar mode leaves the subtitle built at ``src``: <stem><OUTPUT_SUFFIX>.ass or .srt, following src."""
+    return stem + output_suffix() + (".ass" if src.endswith(".ass") else ".srt")
+
 # TRACK_NAME: the mkv subtitle-track name mux.py stamps on our own generated dubtitle.
 # It is self-authored and used nowhere else, so it doubles as the marker that keeps the
 # pipeline from reading its OWN previous output as if it were the human fansub -- every
@@ -372,8 +403,8 @@ def atomic_write(path, render, mode=SIDECAR_MODE, newline=None):
                 pass
 
 
-def write_stamp(path: str, video: str, stages: dict | None = None) -> None:
-    """Write the .dubtitles.done idempotency stamp recording the muxed file's size+mtime
+def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | None = None) -> None:
+    """Write the .dubtitles.done idempotency stamp recording the delivered video's size+mtime
     and the tier versions that produced it (stamp_valid rejects a stamp behind either
     tier, so a version bump marks every prior-version file stale).
 
@@ -386,7 +417,11 @@ def write_stamp(path: str, video: str, stages: dict | None = None) -> None:
     ADDITIVE AND OPTIONAL, and stamp_valid ignores it. That is the whole constraint: if an
     older stamp stopped validating, every episode in the library would read as unprocessed
     and be fully re-transcribed -- roughly 12 GPU-hours to add a bookkeeping field. Omitted
-    entirely when the caller does not know, rather than guessed."""
+    entirely when the caller does not know, rather than guessed.
+
+    ``mode`` records HOW the episode was delivered ("sidecar" or "mux"). A stamp without one reads as "mux" (stamp_mode):
+    every stamp written before OUTPUT_MODE existed meant an embedded track. "muxed" stays True for a sidecar too: it is the
+    key older readers take to mean "done"."""
     st = os.stat(video)
     doc = {
         "size": st.st_size,
@@ -403,6 +438,8 @@ def write_stamp(path: str, video: str, stages: dict | None = None) -> None:
     }
     if stages:
         doc["stages"] = stages
+    if mode:
+        doc["mode"] = mode
     atomic_write(path, lambda f: json.dump(doc, f))
 
 

@@ -1,0 +1,246 @@
+"""OUTPUT_MODE=sidecar (the default): the assembled subtitle stays beside the video and the video is never rewritten.
+
+Layers, bottom up:
+
+* common: the mode and suffix settings, and the stamp's "mode".
+* mux.process: delivers (or refuses) one episode.
+* merge_pass.sh end to end, with the REAL mux.py and stub repair / signs stages that log their calls.
+"""
+
+import hashlib
+import json
+import os
+import stat
+import subprocess
+import sys
+
+import pytest
+
+import common
+import mux
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+MERGE_PASS = os.path.join(REPO, "merge_pass.sh")
+SRT, ASS, STAMP = ".eng.dubtitles.srt", ".eng.dubtitles.ass", common.STAMP_SUFFIX
+VIDEO_BYTES = b"original-video-bytes"
+
+
+@pytest.fixture(autouse=True)
+def _clean_env(monkeypatch):
+    for key in ("OUTPUT_MODE", "OUTPUT_SUFFIX"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+
+
+def _sha(path):
+    return hashlib.sha256(open(path, "rb").read()).hexdigest()
+
+
+def _episode(tmp_path, artifact=SRT, name="ep", ext=".mkv"):
+    """A video with one built subtitle artifact beside it, no stamp. Returns (video, stem)."""
+    video = tmp_path / (name + ext)
+    video.write_bytes(VIDEO_BYTES)
+    stem = str(tmp_path / name)
+    with open(stem + artifact, "w") as f:
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+    return str(video), stem
+
+
+# --- the settings ------------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value, expected", [(None, "sidecar"), ("", "sidecar"), ("mux", "mux"), ("sidecar", "sidecar")])
+def test_output_mode_defaults_to_sidecar(monkeypatch, value, expected):
+    if value is not None:
+        monkeypatch.setenv("OUTPUT_MODE", value)
+    assert common.output_mode() == expected
+
+
+@pytest.mark.parametrize("value", ["Sidecar", "SIDECAR", "sidecars", " mux", "embed", "0", "true"])
+def test_an_unknown_output_mode_raises_and_never_falls_back(monkeypatch, value):
+    monkeypatch.setenv("OUTPUT_MODE", value)
+    with pytest.raises(ValueError, match="OUTPUT_MODE"):
+        common.output_mode()
+
+
+def test_the_default_suffix_lives_in_one_constant(monkeypatch):
+    assert common.DEFAULT_OUTPUT_SUFFIX == ".eng.dubtitles"
+    assert common.output_suffix() == common.DEFAULT_OUTPUT_SUFFIX
+    monkeypatch.setattr(common, "DEFAULT_OUTPUT_SUFFIX", ".dub.en")
+    assert common.output_suffix() == ".dub.en"
+    assert common.sidecar_target("/x/ep", "/x/ep" + SRT) == "/x/ep.dub.en.srt"
+
+
+@pytest.mark.parametrize(
+    ("src", "target"),
+    [(SRT, "/x/ep.eng.dubtitles.srt"), (ASS, "/x/ep.eng.dubtitles.ass")],
+)
+def test_the_extension_follows_the_artifact(src, target):
+    assert common.sidecar_target("/x/ep", "/x/ep" + src) == target
+
+
+# --- mux.process in sidecar mode ---------------------------------------------------------------------------------------
+
+
+def test_sidecar_delivery_never_opens_the_video_and_stamps_the_mode(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    before = (_sha(video), os.stat(video).st_mtime_ns, os.stat(video).st_ino)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".en.dubtitles")
+
+    def no_subprocess(*a, **k):
+        raise AssertionError("sidecar delivery must not run mkvmerge or ffprobe")
+
+    monkeypatch.setattr(mux.subprocess, "run", no_subprocess)
+    assert mux.process(video, apply=True) == "sidecar"
+
+    assert (_sha(video), os.stat(video).st_mtime_ns, os.stat(video).st_ino) == before
+    assert os.path.exists(stem + ".en.dubtitles.srt")
+    assert not os.path.exists(stem + SRT), "renamed to the suffix, not copied"
+    stamp = common.read_stamp(stem + STAMP)
+    assert stamp["mode"] == "sidecar" and stamp["muxed"] is True
+    assert common.stamp_valid(stamp, video)
+    assert common.read_stages(stem)["mux"]["outcome"] == "ok"
+
+
+def test_an_ass_artifact_is_delivered_as_an_ass(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path, artifact=ASS)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".dub.en")
+    assert mux.process(video, apply=True) == "sidecar"
+    assert os.path.exists(stem + ".dub.en.ass")
+
+
+def test_the_default_suffix_delivers_in_place(tmp_path):
+    video, stem = _episode(tmp_path)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert os.path.exists(stem + SRT)
+    assert common.read_stamp(stem + STAMP)["mode"] == "sidecar"
+    assert mux.process(video, apply=True) == "already-sidecar"
+
+
+def test_dry_run_changes_nothing(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".dub.en")
+    assert mux.process(video, apply=False) == "plan"
+    assert os.path.exists(stem + SRT) and not os.path.exists(stem + ".dub.en.srt")
+    assert not os.path.exists(stem + STAMP)
+
+
+def test_a_failed_stamp_write_puts_the_artifact_back(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".dub.en")
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(mux, "write_stamp", boom)
+    assert mux.process(video, apply=True) == "sidecar-write-failed"
+    assert os.path.exists(stem + SRT) and not os.path.exists(stem + ".dub.en.srt")
+    assert common.read_stages(stem)["mux"]["outcome"] == "unwritable"
+
+
+def test_mux_main_is_fatal_on_a_bad_mode_before_any_episode(tmp_path, monkeypatch, capsys):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_MODE", "Sidecar")
+    assert mux.main(["--apply", video]) == 2
+    assert "FATAL" in capsys.readouterr().out
+    assert not os.path.exists(stem + STAMP)
+
+
+@pytest.mark.parametrize("bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm"])
+def test_mux_main_is_fatal_on_a_bad_suffix(tmp_path, monkeypatch, capsys, bad):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", bad)
+    assert mux.main(["--apply", video]) == 2
+    assert "OUTPUT_SUFFIX" in capsys.readouterr().out
+    assert os.path.exists(stem + SRT) and not os.path.exists(stem + STAMP)
+
+
+# --- merge_pass.sh end to end ------------------------------------------------------------------------------------------
+
+_STUB = """\
+import os, sys
+sys.path.insert(0, {repo!r})
+import common
+common.OUTPUT_ROOT = ""
+name = {name!r}
+arg = sys.argv[-1]
+for suffix in (".dubtitles.conf.json", ".eng.dubtitles.srt", ".mkv", ".mp4"):
+    if arg.endswith(suffix):
+        stem = arg[: -len(suffix)]
+        break
+with open(os.environ["CALLLOG"], "a") as f:
+    f.write(name + " " + os.path.basename(stem) + "\\n")
+common.write_stage(stem, name, "ok")
+if name == "signs" and os.environ.get("STUB_SIGNS_BUILDS_ASS") == "1":
+    open(stem + ".eng.dubtitles.ass", "w").write("[Script Info]\\n")
+    os.remove(stem + ".eng.dubtitles.srt")
+"""
+
+
+def _app(tmp_path):
+    app = tmp_path / "app"
+    if app.exists():
+        return app
+    app.mkdir()
+    for name, script in (("repair", "repair.py"), ("signs", "dub_signs_merge.py")):
+        (app / script).write_text(_STUB.format(repo=REPO, name=name))
+    (app / "mux.py").symlink_to(os.path.join(REPO, "mux.py"))  # the REAL mux
+    (app / "shell").mkdir()
+    (app / "shell" / "lib.sh").write_text(open(os.path.join(REPO, "shell", "lib.sh")).read())
+    return app
+
+
+def _fake_bin(tmp_path, name):
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    p = bindir / name
+    p.write_text("#!/bin/sh\nexit 0\n")
+    p.chmod(p.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    return str(bindir)
+
+
+def _library(tmp_path, artifact=SRT):
+    root = tmp_path / "library"
+    show = root / "Show"
+    show.mkdir(parents=True)
+    video = show / "ep01.mkv"
+    video.write_bytes(VIDEO_BYTES)
+    (show / ("ep01" + artifact)).write_text("1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+    (tmp_path / "calls.log").write_text("")
+    return root, str(show / "ep01"), str(video)
+
+
+def _pass(tmp_path, root, **env_extra):
+    app = _app(tmp_path)
+    bindir = _fake_bin(tmp_path, "mkvmerge")
+    _fake_bin(tmp_path, "ffmpeg")
+    env = dict(os.environ)
+    env["PATH"] = bindir + os.pathsep + env["PATH"]
+    for key in ("OUTPUT_MODE", "OUTPUT_SUFFIX"):
+        env.pop(key, None)
+    env.update(MERGE_ROOTS=str(root), APP_DIR=str(app), PYTHONPATH=REPO, CALLLOG=str(tmp_path / "calls.log"))
+    env.update({k: str(v) for k, v in env_extra.items()})
+    res = subprocess.run(["/bin/sh", MERGE_PASS], env=env, cwd=str(root), capture_output=True, text=True, timeout=120)
+    return res, (tmp_path / "calls.log").read_text().split("\n")[:-1]
+
+
+def test_with_no_settings_a_pass_delivers_a_sidecar_beside_an_untouched_video(tmp_path):
+    root, stem, video = _library(tmp_path)
+    before = (_sha(video), os.stat(video).st_mtime_ns)
+    res, calls = _pass(tmp_path, root)
+    assert calls == ["repair ep01", "signs ep01"], (calls, res.stdout, res.stderr)
+    assert "OUTPUT_MODE unset, using the default: sidecar" in res.stdout
+    assert (_sha(video), os.stat(video).st_mtime_ns) == before, "the video must not be touched"
+    assert os.path.exists(stem + ".eng.dubtitles.srt")
+    stamp = common.read_stamp(stem + STAMP)
+    assert stamp["mode"] == "sidecar" and common.stamp_valid(stamp, video)
+    assert "MERGE PASS COMPLETE" in res.stdout and "new=1" in res.stdout
+
+
+def test_an_unknown_output_mode_stops_the_pass_before_any_stage(tmp_path):
+    root, stem, video = _library(tmp_path)
+    res, calls = _pass(tmp_path, root, OUTPUT_MODE="Sidecar")
+    assert res.returncode != 0
+    assert "FATAL" in res.stdout and "OUTPUT_MODE" in res.stdout
+    assert calls == []
+    assert not os.path.exists(stem + STAMP)

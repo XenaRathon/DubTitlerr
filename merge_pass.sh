@@ -3,13 +3,16 @@
 # For every episode with a dubtitle sidecar that isn't muxed yet:
 #   1. assemble: repair low-confidence lines + merge signs/songs into a .ass (mkv);
 #      mp4 episodes have no embedded signs so they stay a dialogue-only .srt,
-#   2. mux: embed the .ass (mkv) / .srt (mp4) into the video as a default "Dubtitles"
-#      track WITH the embedded fonts (mp4 is remuxed to mkv) -> signs render correctly,
-#      a .dubtitles.done stamp is written, sidecars removed.
-# Idempotent: a muxed episode has the stamp + embedded track, so it's skipped next pass.
-# Per-episode availability; refreshes Plex when this pass muxed anything new.
-# Env: MERGE_ROOTS, OLLAMA_URL, REPAIR_MODEL, GLOSSARY_DIR, PLEX_URL, PLEX_TOKEN, PLEX_SECTION,
-#      MIN_FREE_GB, KEEP_LANGS.
+#   2. deliver (OUTPUT_MODE, default sidecar):
+#      sidecar: the .ass / .srt stays beside the video as <stem><OUTPUT_SUFFIX>.<ass|srt>; the video is never
+#               rewritten; a .dubtitles.done stamp ("mode": "sidecar") is written.
+#      mux:     embed the .ass (mkv) / .srt (mp4) into the video as a default "Dubtitles"
+#               track WITH the embedded fonts (mp4 is remuxed to mkv) -> signs render correctly,
+#               a backup of the original is kept, a .dubtitles.done stamp is written, sidecars removed.
+# Idempotent: a delivered episode has the stamp, so it's skipped next pass.
+# Per-episode availability; refreshes Plex when this pass delivered anything new.
+# Env: MERGE_ROOTS, OUTPUT_MODE, OUTPUT_SUFFIX, OLLAMA_URL, REPAIR_MODEL, GLOSSARY_DIR, PLEX_URL, PLEX_TOKEN,
+#      PLEX_SECTION, MIN_FREE_GB, KEEP_LANGS.
 ROOT="${MERGE_ROOTS:-/media/Anime Library}"
 APP="${APP_DIR:-/scripts}"
 export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" # so inline `python3 -c "import common"` snippets resolve
@@ -26,6 +29,20 @@ fi
 # Written on every pass (also after a reset), but only where a config directory exists.
 if [ -d "${CONFIG_DIR:-/config}" ] && [ -f "$APP/review_requests.py" ]; then
 	python3 "$APP/review_requests.py" write-effective-env "${CONFIG_DIR:-/config}/merge-effective.env" || true
+fi
+# OUTPUT_MODE: where the finished subtitle goes. Checked here, after the stored settings are applied and before any stage
+# runs. An unknown value stops the pass; it never falls back, because the fallback would be mux, the mode that rewrites videos.
+case "${OUTPUT_MODE:-sidecar}" in
+sidecar | mux) ;;
+*)
+	echo "FATAL: configuration error — OUTPUT_MODE='${OUTPUT_MODE}' is not sidecar or mux. Nothing assembled, nothing delivered."
+	exit 1
+	;;
+esac
+if [ -n "${OUTPUT_MODE:-}" ]; then
+	echo "merge_pass: OUTPUT_MODE=$OUTPUT_MODE"
+else
+	echo "merge_pass: OUTPUT_MODE unset, using the default: sidecar"
 fi
 command -v ffmpeg >/dev/null 2>&1 || {
 	echo "FATAL: ffmpeg not found — image is misbuilt"

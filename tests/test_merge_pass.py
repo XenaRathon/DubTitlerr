@@ -16,7 +16,16 @@ import stat
 import subprocess
 import sys
 
+import pytest
+
 import common
+
+
+@pytest.fixture(autouse=True)
+def _mux_mode(monkeypatch):
+    """The scenarios here are the mux flow (stage records, mux crash fallbacks); sidecar is the default, so ask for mux."""
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+
 
 MERGE_PASS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "merge_pass.sh")
 

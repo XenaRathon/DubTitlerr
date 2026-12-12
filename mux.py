@@ -25,6 +25,11 @@ signs/songs, else ``.eng.dubtitles.srt`` for an mp4 dialogue-only episode):
 DRY-RUN by default (prints the plan); pass --apply to do it. Run as root.
 Env: MUX_ROOTS (colon list), KEEP_LANGS, MIN_FREE_GB (skip threshold, default 5),
 DUR_TOL (seconds, default 2), MEDIA_UID/GID.
+  OUTPUT_MODE            sidecar (default) or mux. Sidecar leaves the assembled subtitle beside the
+                         video as <stem><OUTPUT_SUFFIX>.<ass|srt> and never opens the video for
+                         writing; mux does everything described above. Any other value is fatal
+                         (main() exits 2 before the first episode): the fallback would be the
+                         mode that rewrites videos.
   REVIEW_GATE_SHOWS      colon list of show DIRECTORY names (e.g. "Cowboy Bebop (1998)
                          {tvdb-76885}", not "Cowboy Bebop" -- the same identity the
                          decision store uses). EMPTY by default. [S-6]: an episode of a listed show
@@ -47,6 +52,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import time
 
 import unresolved
@@ -57,8 +63,11 @@ from common import (
     TRACK_NAME,
     is_our_track,
     log,
+    output_mode,
+    output_suffix,
     read_stages,
     read_stamp,
+    sidecar_target,
     stamp_valid,
     write_stage,
     write_stamp,
@@ -478,6 +487,45 @@ def sub_source(stem):
     return None
 
 
+def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
+    """OUTPUT_MODE=sidecar: leave the assembled subtitle beside the video and touch no video.
+
+    The artifact is renamed to <stem><OUTPUT_SUFFIX>.<ass|srt> (a no-op at the default suffix, which is the artifact's own
+    name), then the stamp is written against the UNTOUCHED video with "mode": "sidecar". The stamp is the only "done" signal,
+    so it is written last: a failure before it leaves the artifact where the merge pass finds it and the episode is retried."""
+    dest = sidecar_target(stem, src)
+    if not apply:
+        log(f"  PLAN sidecar {os.path.basename(src)} -> {os.path.basename(dest)} (video untouched)")
+        return "plan"
+    stages = _stages_ran(stem, src)  # before any rename: it keys off the source suffix
+    renamed = os.path.abspath(dest) != os.path.abspath(src)
+    try:
+        st = os.stat(orig)
+        if renamed:
+            try:
+                os.chown(src, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)
+            except OSError as e:
+                log(f"  WARNING: could not set ownership on {os.path.basename(src)} ({e})")
+            os.replace(src, dest)  # same directory, so the swap is atomic
+        write_stamp(stamp, orig, stages=stages, mode="sidecar")
+        write_stage(stem, "mux", "ok", "sidecar")
+        log(f"  sidecar kept: {os.path.basename(dest)} (video untouched)")
+        return "sidecar"
+    except OSError as e:
+        if renamed:
+            try:
+                if os.path.exists(dest) and not os.path.exists(src):
+                    os.replace(dest, src)
+            except OSError:
+                pass
+        log(f"  ERROR: sidecar delivery failed ({e}); video untouched, retried next pass")
+        try:
+            write_stage(stem, "mux", "unwritable", str(e))
+        except OSError:
+            pass
+        return "sidecar-write-failed"
+
+
 def _free_bytes(path):
     try:
         s = os.statvfs(os.path.dirname(path) or ".")
@@ -602,14 +650,17 @@ def process(orig, apply):
         if signs_outcome not in (None, "ok"):
             write_stage(stem, "mux", "build-error", "signs-regression-refused")
             return "signs-regression-refused"
+    mode = output_mode()
     if stamp_valid(read_stamp(stamp), orig):
-        return "already-muxed"  # stat-only, version-aware stamp is the ONLY guard
+        return "already-muxed" if mode == "mux" else "already-sidecar"  # stat-only, version-aware stamp is the ONLY guard
     # AFTER the stamp check, not before it (the plan sketched the reverse). An episode that
     # already shipped cannot be held back -- reporting a hold for it would inflate the
     # backlog count with episodes no review can affect, and hide "already-muxed" behind a
     # status the operator is meant to act on.
     if held_for_review(stem):
         return "held-for-review"
+    if mode == "sidecar":
+        return deliver_sidecar(orig, stem, src, stamp, apply)
     if not has_room(_free_bytes(orig), os.path.getsize(orig)):
         log("  skip (low disk):", os.path.basename(orig))
         return "skip-no-room"
@@ -649,7 +700,7 @@ def process(orig, apply):
             # the rename would leave no copy to roll back to; failing before it leaves the
             # original untouched. If _finalize fails, the handler below removes this stamp
             # (existence-only readers must not see "done") and keeps `out`.
-            write_stamp(stamp, out, stages=_stages_ran(stem, src))
+            write_stamp(stamp, out, stages=_stages_ran(stem, src), mode="mux")
             stamped = True
         except OSError as e:
             # The stamp is the ONLY record that a file is done (the ffprobe backstop is
@@ -757,7 +808,14 @@ def main(argv=None):
     ap.add_argument("--apply", action="store_true")
     ap.add_argument("paths", nargs="*", help="explicit video paths; else walk MUX_ROOTS")
     a = ap.parse_args(argv)
-    if a.apply and os.geteuid() != 0:
+    try:
+        mode, suffix = output_mode(), output_suffix()
+    except ValueError as e:
+        # before the walk, not per episode: a bad setting is a configuration error, and the fallback would be mux
+        log(f"FATAL: {e} — nothing delivered, nothing stamped")
+        return 2
+    log(f"OUTPUT_MODE={mode}" + (f" OUTPUT_SUFFIX={suffix}" if mode == "sidecar" else ""))
+    if a.apply and mode == "mux" and os.geteuid() != 0:
         log("WARNING: not root — atomic replace may fail (mergerfs perms).")
     vids = list(a.paths)
     if not vids:
@@ -770,7 +828,7 @@ def main(argv=None):
     for v in vids:
         res = process(v, a.apply)
         counts[res] = counts.get(res, 0) + 1
-        if res not in ("no-sub", "already-muxed"):
+        if res not in ("no-sub", "already-muxed", "already-sidecar"):
             log(f"{res}: {os.path.basename(v)}")
     # A listed name that matched nothing is almost always the display name where the
     # DIRECTORY BASENAME was wanted ("Cowboy Bebop" vs "Cowboy Bebop (1998) {tvdb-76885}").
@@ -783,7 +841,8 @@ def main(argv=None):
                 f"it must be the show's DIRECTORY name. Saw: {sorted(_shows_seen) or 'none'}"
             )
     log("SUMMARY", counts)
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
