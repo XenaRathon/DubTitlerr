@@ -11,6 +11,7 @@ that shipped since.
 ### Security
 
 - Bump transitive `filelock` 3.32.4 → 4.2.10 and `setuptools` 84.0.0 → 84.2.1 in `uv.lock` to clear the osv-scan advisories.
+- Bump transitive `filelock` 4.2.10 → 4.3.0 in `uv.lock` to clear 30 osv-scan advisories (for example GHSA-22wc-j8c9-7gxg).
 
 ### Changed
 
