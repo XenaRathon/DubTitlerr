@@ -244,3 +244,36 @@ def test_an_unknown_output_mode_stops_the_pass_before_any_stage(tmp_path):
     assert "FATAL" in res.stdout and "OUTPUT_MODE" in res.stdout
     assert calls == []
     assert not os.path.exists(stem + STAMP)
+
+
+@pytest.mark.parametrize("bad", ["a b", "x/y", "é", "x" * 65, ".srt;rm", ".a=b", ".x\ty"])
+def test_a_bad_output_suffix_stops_the_pass_before_any_stage(tmp_path, bad):
+    root, stem, video = _library(tmp_path)
+    res, calls = _pass(tmp_path, root, OUTPUT_SUFFIX=bad)
+    assert res.returncode != 0
+    assert "FATAL" in res.stdout and "OUTPUT_SUFFIX" in res.stdout
+    assert calls == []
+    assert not os.path.exists(stem + STAMP)
+
+
+@pytest.mark.parametrize("good", [".dub.en", ".en", "x" * 64, "", ".eng.dubtitles", "_a-b.C9"])
+def test_a_valid_output_suffix_is_accepted(tmp_path, good):
+    root, stem, video = _library(tmp_path)
+    res, calls = _pass(tmp_path, root, OUTPUT_SUFFIX=good)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls == ["repair ep01", "signs ep01"]
+    assert os.path.exists(stem + good + ".srt")
+
+
+def test_the_pass_delivers_to_the_configured_suffix_and_the_extension_follows_the_artifact(tmp_path):
+    root, stem, video = _library(tmp_path)
+    res, _ = _pass(tmp_path, root, OUTPUT_SUFFIX=".dub.en")
+    assert os.path.exists(stem + ".dub.en.srt") and not os.path.exists(stem + SRT)
+
+    root2 = tmp_path / "second"
+    (root2 / "Show").mkdir(parents=True)
+    (root2 / "Show" / "ep02.mkv").write_bytes(VIDEO_BYTES)
+    (root2 / "Show" / ("ep02" + SRT)).write_text("x")
+    res, calls = _pass(tmp_path, root2, OUTPUT_SUFFIX=".dub.en", STUB_SIGNS_BUILDS_ASS="1")
+    assert os.path.exists(str(root2 / "Show" / "ep02.dub.en.ass")), res.stdout
+    assert not os.path.exists(str(root2 / "Show" / "ep02.dub.en.srt"))

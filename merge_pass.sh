@@ -44,6 +44,23 @@ if [ -n "${OUTPUT_MODE:-}" ]; then
 else
 	echo "merge_pass: OUTPUT_MODE unset, using the default: sidecar"
 fi
+# OUTPUT_SUFFIX names the sidecar file. Unset means the default (kept in one place, common.DEFAULT_OUTPUT_SUFFIX, and used by
+# the Python stages); a value that is set must be 0-64 characters of [.A-Za-z0-9_-], or the pass stops before any stage.
+if [ -n "${OUTPUT_SUFFIX+set}" ]; then
+	case "$OUTPUT_SUFFIX" in
+	*[!.A-Za-z0-9_-]*)
+		echo "FATAL: configuration error — OUTPUT_SUFFIX='${OUTPUT_SUFFIX}' may only contain letters, digits, dots, dashes and underscores. Nothing assembled, nothing delivered."
+		exit 1
+		;;
+	esac
+	if [ "${#OUTPUT_SUFFIX}" -gt 64 ]; then
+		echo "FATAL: configuration error — OUTPUT_SUFFIX is longer than 64 characters. Nothing assembled, nothing delivered."
+		exit 1
+	fi
+	echo "merge_pass: OUTPUT_SUFFIX=$OUTPUT_SUFFIX"
+else
+	echo "merge_pass: OUTPUT_SUFFIX unset, using the default"
+fi
 command -v ffmpeg >/dev/null 2>&1 || {
 	echo "FATAL: ffmpeg not found — image is misbuilt"
 	exit 1
