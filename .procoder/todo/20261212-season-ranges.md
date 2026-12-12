@@ -1,6 +1,6 @@
 # feat(requests): a run request can cover a range of seasons
 
-Status: open
+Status: closed 2026-12-12
 Created: 2026-12-12
 Type: code
 Assigned: coder@claude sonnet (code-coder3)
@@ -36,19 +36,42 @@ Out of scope: force/re-run, removing requests, run status, and everything not in
 
 ## Acceptance criteria
 
-- [ ] The helper exists in `common.py`; `derive_generate_only_re` and the matching copies use it; from == to output is byte-identical to `origin/main` for the existing test cases (show the test).
-- [ ] A range request validates, stores `season_from`/`season_to`, and its regex matches exactly the seasons in range; S1–3 doesn't match S10/S13 (tests).
-- [ ] Invalid ranges (from > to, span > 50, zero or negative) get a 400 naming the field (tests).
-- [ ] The Runs form takes an optional "to season", validates it, and the table shows ranges (web tests).
-- [ ] Gate and suites pass (paste outputs); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] The helper exists in `common.py`; `derive_generate_only_re` and the matching copies use it; from == to output is byte-identical to `origin/main` for the existing test cases (show the test).
+- [x] A range request validates, stores `season_from`/`season_to`, and its regex matches exactly the seasons in range; S1–3 doesn't match S10/S13 (tests).
+- [x] Invalid ranges (from > to, span > 50, zero or negative) get a 400 naming the field (tests).
+- [x] The Runs form takes an optional "to season", validates it, and the table shows ranges (web tests).
+- [x] Gate and suites pass (paste outputs); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=5f05bbb69458ca8c212bebdcd874f8128896d4a39269e02cbccc01b3e7ff5a9b -->
+
+Head: 3a898e505175b1f9e6b35f845fe44e4bc3045956
+Criteria sha256: 5490eeeb78c5a489b462826b3c834bdf86b954b8a665ecbbe007bc0342406e27
+
+- reviewer: code-coder2; review_sha c5d05da14cdfaf00f0e80dd348f58e9ce0a7671f; verdict PASS; file /home/xena/work/code/.team/reviews/20261212-season-ranges/reviewer-c5d05da.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha c623fa10b223a8ca1e967ccdd19be655200298ab; verdict PASS; file /home/xena/work/code/.team/reviews/20261212-season-ranges/critic-c623fa1.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49022362662/job/150786783496 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49022362662/job/150786783566 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49022362662/job/150786783314 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49022362662/job/150786783555 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49022362662/job/150786783570 |
+
+<!-- close-gate:end -->
 
 ## Result
 
 Outcome: all five spec points done on `feat/season-ranges` (commits bdcf6f0, 1278b60), nothing pushed. Gate: 0 BLOCKING; full suite and web suite pass.
 
 ### What changed
+
 - `common.py`: new `season_episode_re(season_from, season_to, episode_re)`. from == to (or `to` omitted) emits today's string; a range emits `[Ss]0*(?:1|2|3)` followed by the same bound, so S1–3 never matches S10/S13.
 - `review_requests.py`: `derive_generate_only_re` now delegates to the helper (new optional 4th arg `season_to`). `validate` accepts `season` as null, a positive int or `{"from","to"}`, and returns `season_from`/`season_to` (plus `season`, set only for a single season). `create` stores `season_from`/`season_to`, and the duplicate check compares show, range, `episode_re` and `force`. New `_season_range` reads an old document with only `season` as from == to.
 - `web/src/lib/runs.js`: `buildRequestBody` sends `{from, to}` for a larger "to season"; `validateForm` mirrors the server; new `formatSeason` and `MAX_SEASON_SPAN`.
@@ -56,6 +79,7 @@ Outcome: all five spec points done on `feat/season-ranges` (commits bdcf6f0, 127
 - Tests: new `tests/test_season_regex.py`; additions to `tests/test_review_requests.py` and `web/tests/runs.test.mjs`.
 
 ### Evidence per criterion
+
 - Helper in `common.py`, `derive_generate_only_re` on it, from == to byte-identical: `tests/test_season_regex.py::test_single_season_is_byte_identical_to_origin_main`. It pins 8 outputs of the 98ad3d5 `derive_generate_only_re` as literals, so the check survives the merge. The existing `test_derive_generate_only_re*` tests still pass.
 - Range validates, stores, matches exactly: `test_create_range_request_stores_range_and_regex`, `test_validate_season_range_stores_from_and_to`, `test_range_matches_exactly_the_seasons_in_range`, `test_range_spanning_double_digits_is_bounded` (S10/S11/S13, S1–3 and S9–11). Padding and `episode_re` are covered, as is the 50-season span.
 - Invalid ranges get a 400 naming the field: `test_validate_rejects_bad_season_ranges_naming_the_field` (18 cases, e.g. `season.to` for from > to or span 51, `season.from` for 0 or negative).
@@ -67,9 +91,11 @@ Outcome: all five spec points done on `feat/season-ranges` (commits bdcf6f0, 127
 - A bug I hit and fixed: a top-level `from common import ...` in `review_requests.py` broke `gen_loop.sh`, which runs that file under a bare `python3` without pysubs2 (`test_gen_loop_runtime_env.py` failed). The import is now inside `derive_generate_only_re`. `test_review_requests_imports_without_pysubs2` covers it.
 
 ### Copies left alone (point 1)
+
 `ordering.py:24` (`_SE`), `review_webhooks.py:97` (`_path_episodes`) and `glossary_verify.py:1344` (`_MULTI_EPISODE`) parse an `SxxEyy` tag out of a filename and don't build a filter. `review_webhooks._episode_re` builds an episode-only branch with no season token (and a `[Ss]0*0[Ee]` specials anchor), which differs in meaning. None of them touch the new helper. `test_generate_only_re.py` needed no change.
 
 ### Escalations
+
 - Outside Owns: `web/tests/browser/runs.spec.ts` finds the field with `getByLabel('Season (optional)')`, which matches by substring. I named the new label "To season (blank = one season)" so the existing spec is not ambiguous. I did not run the Playwright specs, and the spec has no range case. unverified.
 - No stub was needed in `web/tests/fixture_server.py`: it serves the real `review_server`, so the range body goes through the real `create`.
 - `force`: nothing in this codebase has a `force` field yet, so the duplicate check's `existing.get("force") == clean.get("force")` is None == None today. It will matter once force exists.
@@ -82,6 +108,7 @@ f2cffe0 reviewer @ code-coder2 (Claude Opus, standing in for the agy reviewer): 
 HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f2cffe087a32…). Every criterion and every changed hunk checked.
 
 **Criteria:**
+
 1. **Met.**
    - `common.season_episode_re` exists (`common.py:1026`), and `derive_generate_only_re` delegates to it (`review_requests.py:399-411`).
    - I checked independently that the output is byte-identical: origin/main's `derive_generate_only_re` (extracted with `git-ro show`) against the branch's, over 7 seasons (None, 1, 2, 9, 10, 31, 100) × 9 episode filters (None, blank, padded, alternation, trailing `(?!\d)`, a doubled guard): 63 compared, 0 diffs.
@@ -105,10 +132,10 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f2cffe087a32…). Every criterion
    - `git diff --stat origin/main...HEAD` lists only Owns files plus the task file.
 
 **Findings:**
+
 - **nit** `common.py:1043`: `season_episode_re(3, 1)` (to < from) silently builds `[Ss]0*(?:)(?=…)`. That matches `Show S0E01.mkv`, `Show S.E01.mkv` and `Show_s_extra.mkv` (probed). It can't be reached through the API, because `_validate_season` refuses from > to first. A `ValueError` in the helper would stop a future direct caller from getting a near-match-all filter.
 - **info:** the Runs table now shows `S1` where it used to show `1` for single-season requests. That's intended by the spec; no browser spec asserts the cell.
 - **info, unverified:** I didn't run the Playwright browser specs, and the coder didn't either. `runs.spec.ts:8` uses `getByLabel('Season (optional)')`. The new label "To season (blank = one season)" doesn't contain that string, so the locator should stay unambiguous; I checked this by reading, not by running.
-
 
 b1a3a36 critic @ critic: PASS, verdict file reviews/20261212-season-ranges/critic-b1a3a36.json
 
@@ -144,11 +171,13 @@ c5d05da reviewer @ code-coder2 (Claude Opus, re-review after the merge of origin
 HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → c5d05da1…). The merge parents are `fe7e2f3` (branch) and `863a334` (origin/main, the PR #70 merge). Between my earlier PASS (`f2cffe0`) and `fe7e2f3`, only the task file changed: the reviewer and critic PASS notes, `diff --stat f2cffe0 fe7e2f3` → 1 file.
 
 **The merge adds nothing beyond PR #70, and resolves no conflict** (verified byte for byte):
+
 - `git diff 863a334 HEAD` equals `git diff 98ad3d5 fe7e2f3` (the season-ranges change as reviewed, task file included), ignoring the `index` lines. It covers 8 files, +543/−36: the task file, `common.py`, `review_requests.py`, the two test files, `runs.js`, `Runs.svelte` and `runs.test.mjs`.
 - `git diff fe7e2f3 HEAD` equals PR #70's own patch, `git diff 98ad3d5 863a334`, again ignoring the `index` lines. That's 4 files: the filelock-bump task file, `CHANGELOG.md`, `uv.lock` and `web/package-lock.json`.
 - The two sides change no file in common (`comm -12` of their name lists is empty), so no hunk could have needed conflict resolution.
 
 **Tests at the merge:**
+
 - I ran the full suite on a scratch venv built from the merged lock (`filelock 4.3.0`, `av 18.1.1`): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `4916 passed in 204.99s`. That's main's 4,876 plus the branch's 40 new tests. The worktree stayed clean.
 - Web: `npm test` → 113 pass, 0 fail.
 - `procoder check` on the 7 changed source and test files → 0 blocking. The findings are the same as at `f2cffe0`: pre-existing "unformatted" on `review_requests.py` and `tests/test_review_requests.py`, and UNCHECKED on two web files (prettier plugin).
@@ -156,7 +185,6 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → c5d05da1…). The merge parents a
 **Criteria:** all five stay met, as at `f2cffe0`. The merge changed none of the files they rest on, and the suites still pass.
 
 **Findings:** none new. My earlier nit stands: `common.py:1043` (`season_episode_re` with to < from), which the API can't reach.
-
 
 c623fa1 critic @ critic (post-merge): PASS, verdict file reviews/20261212-season-ranges/critic-c623fa1.json
 
