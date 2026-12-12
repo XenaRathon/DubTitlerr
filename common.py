@@ -157,6 +157,7 @@ def sidecar_target(stem: str, src: str) -> str:
     """Where sidecar mode leaves the subtitle built at ``src``: <stem><OUTPUT_SUFFIX>.ass or .srt, following src."""
     return stem + output_suffix() + (".ass" if src.endswith(".ass") else ".srt")
 
+
 # TRACK_NAME: the mkv subtitle-track name mux.py stamps on our own generated dubtitle.
 # It is self-authored and used nowhere else, so it doubles as the marker that keeps the
 # pipeline from reading its OWN previous output as if it were the human fansub -- every

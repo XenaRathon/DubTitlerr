@@ -97,6 +97,7 @@ cd "$ROOT" || {
 # the `|| true` is ever considered. Written as `. file || true`, this whole script exited
 # silently -- no output, status 2, nothing assembled -- whenever APP_DIR was not /app,
 # which is exactly the fallback case the comment above claims to support.
+# shellcheck source=/dev/null # the path is $APP/shell/lib.sh: resolved at run time, nothing shellcheck can follow
 [ -f "$APP/shell/lib.sh" ] && . "$APP/shell/lib.sh"
 # Soft stop: stop_requested comes from lib.sh; without it nothing ever stops.
 command -v stop_requested >/dev/null 2>&1 || stop_requested() { return 1; }
