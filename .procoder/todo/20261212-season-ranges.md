@@ -108,3 +108,33 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f2cffe087a32…). Every criterion
 - **nit** `common.py:1043`: `season_episode_re(3, 1)` (to < from) silently builds `[Ss]0*(?:)(?=…)`. That matches `Show S0E01.mkv`, `Show S.E01.mkv` and `Show_s_extra.mkv` (probed). It can't be reached through the API, because `_validate_season` refuses from > to first. A `ValueError` in the helper would stop a future direct caller from getting a near-match-all filter.
 - **info:** the Runs table now shows `S1` where it used to show `1` for single-season requests. That's intended by the spec; no browser spec asserts the cell.
 - **info, unverified:** I didn't run the Playwright browser specs, and the coder didn't either. `runs.spec.ts:8` uses `getByLabel('Season (optional)')`. The new label "To season (blank = one season)" doesn't contain that string, so the locator should stay unambiguous; I checked this by reading, not by running.
+
+
+b1a3a36 critic @ critic: PASS, verdict file reviews/20261212-season-ranges/critic-b1a3a36.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b1a3a363…). The code is the same as f2cffe0; HEAD adds only the task-file commit.
+
+- **Reviewer findings:**
+  - R1 confirmed, and widened in C1 below.
+  - R2 confirmed.
+  - R3 confirmed by reading only; the Playwright run is blocked (C3).
+- **Regex bounds:** probed with `re.search` on basenames, the way `generate.filter_only_re` uses the regex.
+  - 1–3 matches S1, S01, S001, s2e3, `S03 - 02`, `[S02E01]` and a bare S1. It does not match S10, S13, S12, S0, S00, S4 or S010.
+  - 9–11 matches S9, S09, S10, S11 and S011. It does not match S1, S12, S91 or S110.
+  - 1–12 backtracks correctly: S12 and S2 match, S13, S120 and S21 do not.
+  - With `E0*5`: S1E05 and S03E5 match. S10E05, S13E05, S1E15, S1E050 and S0E05 do not.
+  - A range starts at 1 or higher, so specials (S0) can't be in one.
+  - `gen_loop.sh` passes the regex through `read -r` and a quoted env var, so the `|` a range adds is safe.
+- **Old single-season documents:** I followed every reader.
+  - `next`/`unpack`/the gen loop read only the stored `generate_only_re`.
+  - `prune`, `start`, `finish` and `requeue` don't touch season.
+  - `_season_range` reads an old `season: 2` as (2, 2), and a whole-show `season: null` as (None, None).
+  - `formatSeason` gives `S2` or `—` for old documents.
+  - Webhook requests still go through `create` with an int season.
+- **Dedup without force:** the request side and the old document both give None, so the behaviour is unchanged. The clause is dead code today and has no test (C2, info).
+- **Import moved into `derive_generate_only_re`:** only `create` calls it (grep). None of the gen-loop subcommands (`next`, `unpack`, `start`, `finish`, `requeue`, `prune`, `window-open`, `write-effective-env`) reach it, so a bare `python3` never imports `common`/pysubs2. `review_server` already imports `common`.
+- **Tests:** critic re-run of 7 targeted suites (season_regex, review_requests, generate_only_re, review_webhooks, gen_loop_runtime_env, gen_loop_requests, review_routes_webhooks): rc 0, 186 passed.
+- **New findings:**
+  - C1 (nit, `common.py:1035`): the helper has no guards of its own. `season_episode_re(None, 3)` drops `season_to` and filters the whole show. `(0, 2)` includes specials. A reversed range is R1. The API can't reach any of these; a direct caller could.
+  - C2 (info, `review_requests.py:454`): the force clause is dead code and has no test until force exists.
+  - C3 (info): `runs.spec.ts` could not run here. All 18 tests fail at launch because `chromium_headless_shell-1248` is not installed. Run it before merge on a host that has the browsers.
