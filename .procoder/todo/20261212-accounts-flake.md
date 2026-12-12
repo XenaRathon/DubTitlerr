@@ -35,3 +35,70 @@ Test-only. Don't change app code. If the app itself has two fields with the same
 ## Evidence
 
 ## Result
+
+**Done at `2ceb037`: test-only fix. `accounts.spec.ts` passes 140 of 140 under `--repeat-each=10` on desktop and mobile (it failed 19 of 20 before). The web gate passes.**
+
+### What was wrong and why it sometimes passed (verified)
+
+**The cause:** at `accounts.spec.ts:48` the test called `signIn` straight after `signOut`, and `signOut` only clicks "Sign out". The app keeps the workspace mounted until `POST /api/logout` answers (`App.svelte:590-610`: `await endSession()`, then `authenticated = false`). Until then the settings page is still on screen, with the account menu open because `signOut` opened it.
+
+**Two locators in `signIn` ran against that page** (`helpers.ts:16-17`):
+- `getByLabel('Username')` is a substring match, so it found one element, the Accounts "New username" field, and filled the new user's name into the admin page.
+- `getByLabel('Password')` matched every password field.
+
+**Proof from the unfixed run:** the strict-mode error lists 8 elements:
+- the account menu's Current, New and Confirm new password fields;
+- the Accounts "New password" field;
+- the "New password for <user>" fields, one per account.
+
+The sign-in form's own `#password` is not among them, so the sign-in form wasn't mounted yet. The count grows with each repeat (8 up to 17 in my run) because every repeat adds a user row. That explains CI's 6 on desktop and 8 on mobile.
+
+**Why it passed on some runs:** timing, nothing else. It passes when the logout round trip and the re-render finish before Playwright resolves the locator in `helpers.ts:17`. On CI that was roughly half the runs, 2 failures in 4. On this host it was 1 run in 20, because Playwright resolves locators faster here than the logout completes. I didn't measure the logout latency itself: my direct `POST /api/logout` probe got a 403, presumably the origin check, and I didn't chase it. So "the round trip loses the race" is inferred from the element list, not timed.
+
+**Why `exact: true` alone wasn't enough (verified):** with only the helper's Password locator fixed, all 10 runs (5 repeats on each project) failed at the next step with "wrong username or password". The exact locator waited for the sign-in form, but by then the name had gone into the admin's "New username" field, so the sign-in form's username was empty.
+
+**A related gap:** I added a check that the new user is really signed in. Without it, a failed sign-in still passes the two `toHaveCount(0)` checks, because the sign-in page has neither heading.
+
+### Change (`git diff --stat origin/main...HEAD`)
+
+```
+ web/tests/browser/accounts.spec.ts | 8 ++++++++
+ web/tests/browser/helpers.ts       | 2 +-
+```
+
+The task file changes too, in this section only. Both code files are in Owns, and the `helpers.ts` change is the Password locator only.
+
+- `helpers.ts:17`: `getByLabel('Password', { exact: true })`.
+- `accounts.spec.ts`, after `signOut`: wait for the "Open your review workspace" heading. That's the same wait that `accounts.spec.ts:32`, `login.spec.ts:63` and `review.spec.ts:147` already make after `signOut`.
+- `accounts.spec.ts`, after `signIn`: open the account menu and expect it to name the new user. After `goto`, wait for the account menu before the two `toHaveCount(0)` checks.
+
+### Ambiguous Password locators: grep after the fix
+
+```
+$ grep -rn "getByLabel('Password'" web/tests/browser/accounts.spec.ts web/tests/browser/helpers.ts
+web/tests/browser/helpers.ts:17:  await page.getByLabel('Password', { exact: true }).fill(password);
+```
+
+`accounts.spec.ts` itself has no Password-label locator. Its "New password" locators already use `exact: true` (lines 22, 27, 45), and its "Current password" and "Confirm new password" labels are unique.
+
+### Gate (in `web/`, at `2ceb037`)
+
+- `npx prettier --check tests/browser/accounts.spec.ts tests/browser/helpers.ts` → "All matched files use Prettier code style!", rc 0.
+- `npm run check` → `svelte-check … 0 ERRORS 0 WARNINGS`, rc 0.
+- `npm test` → tests 110, pass 110, fail 0.
+- `npx playwright test tests/browser/accounts.spec.ts --repeat-each=10`, all 7 tests on both projects → **`140 passed (1.3m)`**, rc 0.
+- `procoder check web/tests/browser/accounts.spec.ts web/tests/browser/helpers.ts` → 0 blocking. Both files are UNCHECKED, the same prettier-plugin noise as on other web files.
+
+**Unfixed code, `-g "an admin sees Security" --repeat-each=10`** → `19 failed, 1 passed`, every failure being `locator.fill: Error: strict mode violation: getByLabel('Password') resolved to N elements` at `helpers.ts:17`, called from `accounts.spec.ts:49`.
+
+**Local setup, not committed:**
+- I built `web/dist`, which is git-ignored. Without it the fixture server answers 503 and Playwright's `webServer` times out.
+- I put `../.venv/bin` on PATH.
+- I set `PLAYWRIGHT_CHROMIUM_EXECUTABLE` to the installed headless shell 1252, because this host lacks `chromium_headless_shell-1248`. The config already honours that variable.
+
+### Escalations
+
+1. **Possible accessibility bug, app code, not fixed.** With the account menu open on `#/settings/general`, two fields share the accessible name "New password": the account menu's `#pw-new` (`AccountMenu.svelte:66`) and the Accounts form's `#new-password` (`Accounts.svelte:94`). They're in different named regions ("Account" and "Accounts"), so this may be acceptable, but it's the case the task asks me to escalate. One option is "New account's password" on the Accounts form.
+2. **Outside Owns: `helpers.ts:16` `getByLabel('Username')` isn't exact.** It's harmless once callers wait for the sign-in form, as all of them now do, but it would mis-fill again if a caller didn't. Making it `{ exact: true }` is a one-word follow-up.
+3. **Outside Owns:** `nav.spec.ts:7`, `review.spec.ts:24-33,150-155` and `login.spec.ts:12` use a non-exact `getByLabel('Password')`, but only on a page that shows just the sign-in form, so they're not ambiguous today.
+4. **Local environment:** this host's Playwright cache lacks the browsers that `@playwright/test` 1.64 expects (headless shell 1248; 1252 is installed). `npx playwright install chromium` would fix it. Not done, since it's outside the worktree.
