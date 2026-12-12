@@ -670,6 +670,12 @@ def stale_version_stamp(stamp: dict | None, video: str) -> bool:
     return bool(stale_tiers(stamp, video))
 
 
+def superseded_stamp(stamp: dict | None, video: str) -> bool:
+    """Our stamp for this episode that no longer describes it: the video was replaced (size or mtime moved), or a version tier
+    or the delivery mode is behind. Superset of stale_version_stamp, which needs the stamp to still match the file."""
+    return bool(stamp and stamp.get("muxed")) and not stamp_valid(stamp, video)
+
+
 def delivery_state(stem: str) -> str:
     """What the merge pass should do with an episode whose subtitle sits beside it.
 
@@ -677,10 +683,29 @@ def delivery_state(stem: str) -> str:
     mode makes this the common case: the delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the
     finder sees it on every pass, and without this answer each pass would run repair (LLM calls), signs and mux over it
     again. Dropping the stamp (a review verdict, tools/reapply_glossary.py, tools/reopen_for_signs.py) makes it "work" again.
-    "work": anything else."""
+
+    "awaiting-regeneration": a stamp that is no longer current (a version bump, a mode switch, or the video was replaced) and
+    the subtitle the next delivery would pick (the .ass, else the .srt) is not newer than that stamp. It is what an earlier
+    delivery left behind, and generate.py is about to replace it: park_stale_sidecars' rule, for its reason. Assembling it
+    again would deliver last version's subtitle, or one built for the OLD video, and stamp it current, which makes the
+    version bump (or the new release) a silent no-op. Not an error, and not a fallback: the episode waits for generate.
+
+    "work": anything else (no stamp yet, or a subtitle newer than the stamp, which is generate's replacement)."""
     video = find_video(stem)
-    if video is not None and stamp_valid(read_stamp(stem + STAMP_SUFFIX), video):
+    if video is None:
+        return "work"
+    stamp_path = stem + STAMP_SUFFIX
+    stamp = read_stamp(stamp_path)
+    if stamp_valid(stamp, video):
         return "delivered"
+    if not superseded_stamp(stamp, video):
+        return "work"
+    artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
+    try:
+        if artifact is not None and os.path.getmtime(artifact) <= os.path.getmtime(stamp_path):
+            return "awaiting-regeneration"
+    except OSError:
+        pass
     return "work"
 
 

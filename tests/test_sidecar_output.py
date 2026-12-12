@@ -43,6 +43,7 @@ def _legacy_stamp(stem, video):
     del doc["mode"]
     with open(stem + STAMP, "w") as f:
         json.dump(doc, f)
+    os.utime(stem + STAMP, (1_700_000_000, 1_700_000_000))  # from an earlier delivery: the subtitle beside it is newer work
 
 
 def _episode(tmp_path, artifact=SRT, name="ep", ext=".mkv"):
@@ -342,9 +343,13 @@ def test_mux_redelivers_a_legacy_stamp_in_sidecar_mode_and_a_sidecar_stamp_in_mu
     assert mux.process(video, apply=True) == "already-sidecar"
 
     monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert common.stale_tiers(common.read_stamp(stem + STAMP), video) == {"text"}, "mux mode no longer calls it done"
+    assert mux.process(video, apply=True) == "awaiting-regeneration", "and the old sidecar is generate's to replace"
+    with open(stem + SRT, "w") as f:  # generate's replacement, newer than the stamp
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nRebuilt.\n")
     ran = []
     monkeypatch.setattr(mux, "has_room", lambda *a: ran.append("room") or False)
-    assert mux.process(video, apply=True) == "skip-no-room", "mux mode no longer treats the sidecar stamp as done"
+    assert mux.process(video, apply=True) == "skip-no-room"
     assert ran == ["room"]
 
 
@@ -400,8 +405,14 @@ def test_a_delivered_ass_is_not_assembled_again_either(tmp_path):
 def test_a_stamp_for_the_other_mode_does_not_skip_the_episode(tmp_path):
     root, stem, video = _library(tmp_path)
     _pass(tmp_path, root)  # sidecar
+    for p in (stem + SRT, stem + STAMP):
+        os.utime(p, (1_700_000_000, 1_700_000_000))
     res, calls = _pass(tmp_path, root, OUTPUT_MODE="mux")
-    # the real mux runs and finds nothing it can mux (the stub mkvmerge does nothing); what matters is that it was asked
+    assert calls == ["repair ep01", "signs ep01"], "not done in mux mode, but not for the merge pass to rebuild either"
+    assert "awaiting regeneration" in res.stdout
+    with open(stem + SRT, "w") as f:  # generate's text replay writes a fresh srt, newer than the stamp
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nRebuilt.\n")
+    res, calls = _pass(tmp_path, root, OUTPUT_MODE="mux")
     assert calls.count("repair ep01") == 2, (calls, res.stdout)
 
 
@@ -485,3 +496,108 @@ def test_a_foreign_file_that_cannot_be_kept_blocks_the_delivery(tmp_path, monkey
     assert mux.process(video, apply=True) == "sidecar-write-failed"
     assert open(stem + ".en.srt").read() == "theirs", "never overwritten"
     assert os.path.exists(stem + SRT) and not os.path.exists(stem + STAMP)
+
+
+# --- a replaced video and a version bump leave the old sidecar awaiting regeneration (items 6 and 7) -------------------------
+
+
+def _delivered(tmp_path, monkeypatch=None, artifact=SRT):
+    """An episode delivered as a sidecar, with the subtitle and the stamp dated in the past."""
+    video, stem = _episode(tmp_path, artifact=artifact)
+    assert mux.process(video, apply=True) == "sidecar"
+    old = 1_700_000_000
+    for p in (stem + artifact, stem + STAMP):
+        os.utime(p, (old, old))
+    return video, stem
+
+
+def _replace_video(video):
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES + b"-a-better-release")
+
+
+def test_a_replaced_video_never_gets_the_old_sidecar_assembled_against_it(tmp_path):
+    video, stem = _delivered(tmp_path)
+    before = open(stem + STAMP).read()
+    _replace_video(video)
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    assert open(stem + STAMP).read() == before, "the stamp must not be rewritten for a video it never described"
+    assert os.path.exists(stem + SRT) and not os.path.exists(stem + SRT + ".stale")
+
+
+def test_a_replaced_video_runs_no_stage_in_the_merge_pass(tmp_path):
+    root, stem, video = _library(tmp_path)
+    _pass(tmp_path, root)
+    old = 1_700_000_000
+    for p in (stem + SRT, stem + STAMP):
+        os.utime(p, (old, old))
+    _replace_video(video)
+    res, calls = _pass(tmp_path, root)
+    assert calls == ["repair ep01", "signs ep01"], "no new stage may run:\n" + res.stdout
+    assert "awaiting regeneration" in res.stdout and "new=0" in res.stdout
+
+
+def test_a_subtitle_regenerated_after_the_replacement_is_delivered(tmp_path):
+    video, stem = _delivered(tmp_path)
+    _replace_video(video)
+    with open(stem + SRT, "w") as f:  # generate's replacement: newer than the stamp
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nFresh.\n")
+    assert common.delivery_state(stem) == "work"
+    assert mux.process(video, apply=True) == "sidecar"
+    assert common.stamp_valid(common.read_stamp(stem + STAMP), video)
+
+
+def test_an_episode_built_under_an_older_text_version_is_never_stamped_current(tmp_path):
+    """The stamp-version trap: old output under a stale stamp, re-stamped with today's TEXT_VERSION, makes the version bump a
+    silent no-op (fork 0ac5f0b, PR #65)."""
+    video, stem = _delivered(tmp_path)
+    doc = common.read_stamp(stem + STAMP)
+    doc["text_version"] = doc["version"] = common.TEXT_VERSION - 1
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    os.utime(stem + STAMP, (1_700_000_000, 1_700_000_000))
+    assert common.stale_tiers(common.read_stamp(stem + STAMP), video) == {"text"}
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    assert common.read_stamp(stem + STAMP)["text_version"] == common.TEXT_VERSION - 1
+    assert common.stale_tiers(common.read_stamp(stem + STAMP), video) == {"text"}
+
+
+def test_the_ass_is_the_artifact_that_decides(tmp_path):
+    """mux prefers the .ass: a fresh .srt beside an old .ass is still last version's output until the .ass is replaced."""
+    video, stem = _delivered(tmp_path, artifact=ASS)
+    _replace_video(video)
+    with open(stem + SRT, "w") as f:
+        f.write("new")
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+
+
+def test_generate_parks_a_leftover_sidecar_of_a_replaced_video_and_transcribes_it(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _delivered(tmp_path)
+    _replace_video(video)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: None)
+    assert generate.process(video) == "no-eng-dub"  # got past the already-srt guard, which is the point
+    assert os.path.exists(stem + SRT + ".stale") and not os.path.exists(stem + SRT)
+
+
+def test_generate_text_replay_parks_the_old_ass_so_the_new_srt_can_be_delivered(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _delivered(tmp_path, artifact=ASS)
+    doc = common.read_stamp(stem + STAMP)
+    doc["text_version"] = doc["version"] = common.TEXT_VERSION - 1
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    os.utime(stem + STAMP, (1_700_000_000, 1_700_000_000))
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: {"words": [], "segments": [], "audio_duration": 1.0})
+    monkeypatch.setattr(generate, "decoder_identity", lambda: None)
+
+    def fake_text_stages(stem_, *a, **k):
+        with open(stem_ + SRT, "w") as f:
+            f.write("1\n00:00:01,000 --> 00:00:02,000\nRebuilt.\n")
+        return "ok"
+
+    monkeypatch.setattr(generate, "text_stages", fake_text_stages)
+    assert generate.process_text(video) == "ok"
+    assert os.path.exists(stem + ASS + ".stale") and not os.path.exists(stem + ASS)
+    assert common.delivery_state(stem) == "work", "a fresh .srt and no .ass: deliverable, not deadlocked"

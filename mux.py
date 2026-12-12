@@ -61,6 +61,7 @@ from common import (
     MEDIA_UID,
     STAMP_SUFFIX,
     TRACK_NAME,
+    delivery_state,
     is_our_track,
     log,
     output_mode,
@@ -684,6 +685,12 @@ def process(orig, apply):
     # already shipped cannot be held back -- reporting a hold for it would inflate the
     # backlog count with episodes no review can affect, and hide "already-muxed" behind a
     # status the operator is meant to act on.
+    if delivery_state(stem) == "awaiting-regeneration":
+        # What is beside the video is what an earlier delivery left behind, under a stamp that is no longer current: a version
+        # bump, a mode switch, or a video that was replaced. generate.py replaces it. Delivering it now would stamp last
+        # version's subtitle (or one built for the old video) as current. See common.delivery_state.
+        log(f"  {os.path.basename(orig)}: awaiting regeneration (the subtitle beside it predates a stale stamp)")
+        return "awaiting-regeneration"
     if held_for_review(stem):
         return "held-for-review"
     if mode == "sidecar":
@@ -855,7 +862,7 @@ def main(argv=None):
     for v in vids:
         res = process(v, a.apply)
         counts[res] = counts.get(res, 0) + 1
-        if res not in ("no-sub", "already-muxed", "already-sidecar"):
+        if res not in ("no-sub", "already-muxed", "already-sidecar", "awaiting-regeneration"):
             log(f"{res}: {os.path.basename(v)}")
     # A listed name that matched nothing is almost always the display name where the
     # DIRECTORY BASENAME was wanted ("Cowboy Bebop" vs "Cowboy Bebop (1998) {tvdb-76885}").

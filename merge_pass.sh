@@ -147,6 +147,12 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 	state=$(delivery_state "$stem")
 	case "$state" in
 	delivered) continue ;;
+	awaiting-regeneration)
+		# the subtitle beside the video is what an earlier delivery left under a stamp that is no longer current (a version
+		# bump, a mode switch, a replaced video): generate.py replaces it; assembling it now would stamp it current
+		echo "skip: $stem is awaiting regeneration"
+		continue
+		;;
 	work) ;;
 	*)
 		echo "skip: cannot tell whether $stem is delivered ($state)"

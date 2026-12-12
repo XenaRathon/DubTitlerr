@@ -72,8 +72,8 @@ from common import (
     read_stamp,
     read_words,
     stale_tiers,
-    stale_version_stamp,
     stamp_valid,
+    superseded_stamp,
     ts_srt,
 )
 
@@ -447,7 +447,7 @@ def write_words(stem, words, segments, audio_duration, initial_prompt=""):
     _atomic_write(out_for(stem + WORDS_SUFFIX), lambda f: json.dump(doc, f))
 
 
-def park_stale_sidecars(stem):
+def park_stale_sidecars(stem, suffixes=None):
     """Move the sidecars LEFT BEHIND by a superseded pipeline version (see
     common.stale_version_stamp) out of the way. They are last version's output, not
     pending work: left in place they'd make the skips in process() return
@@ -475,13 +475,17 @@ def park_stale_sidecars(stem):
     resume pass, and since gen_loop.sh's stall detector counts .srt files, the deletions
     would read as "no progress" and abandon the show mid-regeneration.
 
+    ``suffixes`` narrows what is parked (default: all of SIDECAR_SUFFIXES). The text-tier replay passes the .ass alone: it
+    rebuilds the srt and conf itself, but it does not run the signs stage, and an old .ass beside the new srt would be the
+    artifact mux picks (it prefers .ass), so the new srt could never be delivered.
+
     (Raw paths, not out_for(): mux reads these same raw paths, so both already assume
     OUTPUT_ROOT resolves into the same mergerfs pool view.)"""
     try:
         stamp_mtime = os.path.getmtime(stem + STAMP_SUFFIX)
     except OSError:
         return  # no stamp -> nothing is attributable to it
-    for suff in SIDECAR_SUFFIXES:
+    for suff in suffixes or SIDECAR_SUFFIXES:
         p = stem + suff
         try:
             if os.path.getmtime(p) > stamp_mtime:
@@ -941,6 +945,8 @@ def process_text(video):
         _note_words_stats(rec)
         return "no-words"
     _note_words_stats(rec)
+    if superseded_stamp(read_stamp(stem + STAMP_SUFFIX), video):
+        park_stale_sidecars(stem, (".eng.dubtitles.ass",))
     return text_stages(
         stem,
         doc["words"],
@@ -965,7 +971,8 @@ def process(video):
     # poison-marked file: that one is never transcribed, so discarding its sidecars would
     # be pure destruction (mux would then have nothing to embed until the marker is
     # cleared by hand).
-    if stale_version_stamp(stamp, video) and not os.path.exists(fail):
+    # Also when the stamp describes a video that has since been replaced: that sidecar was built for the OLD file.
+    if superseded_stamp(stamp, video) and not os.path.exists(fail):
         park_stale_sidecars(stem)
     if os.path.exists(stem + ".eng.dubtitles.ass"):  # assembled already -> skip (idempotent)
         return "already-ass"
@@ -1158,7 +1165,7 @@ def main():
             return False  # poison marker wins
         # Superseded output: its leftover sidecars are stale, so the checks below must not
         # read them as "done" -- process() discards them and re-transcribes.
-        if stale_version_stamp(stamp, v):
+        if superseded_stamp(stamp, v):
             return True
         if os.path.exists(stem + ".eng.dubtitles.ass"):
             return False
