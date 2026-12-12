@@ -53,11 +53,11 @@ apply_runtime_env() {
 # and run after every apply_runtime_env, i.e. before any work for the sweep, show or request that value would govern.
 check_output_mode() {
 	case "${OUTPUT_MODE:-sidecar}" in
-		sidecar | mux) ;;
-		*)
-			echo "FATAL: gen_loop: configuration error — OUTPUT_MODE='${OUTPUT_MODE}' is not sidecar or mux. Nothing generated."
-			exit 1
-			;;
+	sidecar | mux) ;;
+	*)
+		echo "FATAL: gen_loop: configuration error — OUTPUT_MODE='${OUTPUT_MODE}' is not sidecar or mux. Nothing generated."
+		exit 1
+		;;
 	esac
 }
 if [ -f "$APP_DIR/shell/lib.sh" ]; then

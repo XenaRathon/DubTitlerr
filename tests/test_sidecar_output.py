@@ -659,7 +659,7 @@ def test_an_unreadable_marker_never_blocks_a_delivery(tmp_path, bad):
 
 
 def test_an_unstamped_episode_built_before_the_bump_is_not_stamped_current(tmp_path):
-    """Generated under the old TEXT_VERSION, never stamped, delivered after the bump: the case the merge-pass refusal cannot see."""
+    """Built under the old TEXT_VERSION, never stamped, delivered after the bump: a case the merge-pass refusal cannot see."""
     video, stem = _episode(tmp_path)
     _marker(stem, common.TEXT_VERSION - 1)
     assert common.delivery_state(stem) == "work", "no stamp yet, so the refusal does not apply"
