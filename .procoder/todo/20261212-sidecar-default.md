@@ -1,6 +1,6 @@
 # feat(output): subtitles are delivered as a sidecar by default; mux is opt-in with a backup
 
-Status: open
+Status: closed 2026-12-12
 Created: 2026-12-12
 Type: code
 Assigned: coder@claude sonnet (code-coder3)
@@ -43,23 +43,47 @@ Out of scope: `MUX_KEEP_ALL_SUBS`, the fork's publish gate (`60ab8fd`), force re
 - **Outside Owns:** anything you notice outside `Owns:` goes in Result as an escalation; don't fix it.
 
 ### Lead addendum (round 2, 2026-12-12)
+
 Escalations 1-3 and 7 settled by the lead:
+
 - **E1:** close item 7 fully. Add the fork's text-build marker (written where the text stage writes its outputs in `generate.py`, read by `write_stamp`), so an episode built under an older TEXT_VERSION and never stamped is not stamped current. Keep the merge-pass refusal too only if the marker doesn't already cover its case; otherwise remove it, and say which in Result. Test that fails without it.
 - **E2:** `gen_loop.sh` is fatal on a bad `OUTPUT_MODE` before any work, like `merge_pass.sh` (now in Owns).
 - **E3:** `conftest.py` and `tests/test_common.py` are now in Owns; the autouse mux fixture is fine.
 - **E4:** keep one slot per video, as built.
 - **E7:** the SC1091 suppression is fine.
-Don't build extraction (upgrade note item 5); that's a separate decision.
+  Don't build extraction (upgrade note item 5); that's a separate decision.
 
 ## Acceptance criteria
 
-- [ ] With no settings, a merge pass writes `<video stem>.eng.dubtitles.srt` (or `.ass`) beside the video, never opens or rewrites the video, and stamps `"mode": "sidecar"`; a second pass does nothing for that episode (tests drive the real `merge_pass.sh` with stub tools).
-- [ ] `OUTPUT_MODE=mux` muxes as before and leaves `.<basename>.dubtitlerr-orig` with the original bytes; link failure falls back to a copy or refuses; backups older than 14 days are pruned; an unknown `OUTPUT_MODE` or a bad `OUTPUT_SUFFIX` is fatal before any stage (tests).
-- [ ] A mode switch re-delivers; a stamp without a mode reads as mux; a foreign file at the destination becomes `.bak`; a zero-event signs track keeps the `.srt`; a replaced video re-parks; an older-`TEXT_VERSION` build is never stamped current; `TEXT_VERSION` is bumped (tests, each fix shown failing without it).
-- [ ] `KEEP_LANGS` default has no Dutch in both places; the `REVIEW_GATE_SHOWS` text is fixed; a wrong `APP_DIR` is fatal and no `APP_DIR` uses the script's folder (tests).
-- [ ] Gate and suite pass (paste outputs); `git diff --stat origin/main...HEAD` lists only Owns files; Result has the upgrade note for an existing muxed library.
+- [x] With no settings, a merge pass writes `<video stem>.eng.dubtitles.srt` (or `.ass`) beside the video, never opens or rewrites the video, and stamps `"mode": "sidecar"`; a second pass does nothing for that episode (tests drive the real `merge_pass.sh` with stub tools).
+- [x] `OUTPUT_MODE=mux` muxes as before and leaves `.<basename>.dubtitlerr-orig` with the original bytes; link failure falls back to a copy or refuses; backups older than 14 days are pruned; an unknown `OUTPUT_MODE` or a bad `OUTPUT_SUFFIX` is fatal before any stage (tests).
+- [x] A mode switch re-delivers; a stamp without a mode reads as mux; a foreign file at the destination becomes `.bak`; a zero-event signs track keeps the `.srt`; a replaced video re-parks; an older-`TEXT_VERSION` build is never stamped current; `TEXT_VERSION` is bumped (tests, each fix shown failing without it).
+- [x] `KEEP_LANGS` default has no Dutch in both places; the `REVIEW_GATE_SHOWS` text is fixed; a wrong `APP_DIR` is fatal and no `APP_DIR` uses the script's folder (tests).
+- [x] Gate and suite pass (paste outputs); `git diff --stat origin/main...HEAD` lists only Owns files; Result has the upgrade note for an existing muxed library.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=aca04c19937aeb1b03b6edbb9c43beaa3bfd9f2a074fad9c4a0c05c8ac61aece -->
+
+Head: 5ca1e608824bbff0c6f869762daea88087feee1b
+Criteria sha256: 6d299979cddf9be0245e6e5fece4b14cfedbc3c5b961f7b4067a53aaf7d7fae0
+
+- reviewer: code-coder2; review_sha e439d1c86c9d2652be87e0b48fe432848f6c7407; verdict PASS; file /home/xena/work/code/.team/reviews/20261212-sidecar-default/reviewer-e439d1c.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: critic; review_sha f14c7fa591d1927f996d75ffe98bab28a133c653; verdict PASS; file /home/xena/work/code/.team/reviews/20261212-sidecar-default/critic-f14c7fa.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49040837450/job/150846592519 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49040837450/job/150846592494 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49040837450/job/150846592221 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49040837450/job/150846592501 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49040837450/job/150846592423 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -67,20 +91,20 @@ Don't build extraction (upgrade note item 5); that's a separate decision.
 
 ### What changed
 
-| Item | Commit | Files, one line each |
-|---|---|---|
-| 2 `OUTPUT_MODE` | 956d92b | `common.py` `output_mode()`/`sidecar_target()`; `mux.py` `deliver_sidecar()`, fatal on a bad mode in `main()`; `merge_pass.sh` fatal `case` before any stage; `settings_registry.py` row; `tests/test_sidecar_output.py` (new) |
-| 3 `OUTPUT_SUFFIX` | b04fc80 | `common.py` `DEFAULT_OUTPUT_SUFFIX` (one constant) and `[.A-Za-z0-9_-]{0,64}` check; `merge_pass.sh` POSIX `case` + length check; registry row; tests |
-| 4 mode in the stamp | 6a317d3 | `common.py` `stamp_mode()`, mode check in `stale_tiers`; `review_status.py` shows the other mode as stale; `conftest.py` starts old suites in mux mode; tests |
-| 5a `fd2b980` | c19db9e | `common.delivery_state()`; `merge_pass.sh` skips delivered stems (and a stem it cannot check) |
-| 5b `c2ae25f` | f512cbb | `mux.py` `_keep_foreign_subtitle()`: `os.replace(dest, dest+".bak")`, "ours" = sidecar stamp with matching size+mtime |
-| 5c `8588d94` + bump | a16a2e3 | `dub_signs_merge.py` `if not kept: return "no-signs", 0, 0`; `common.py` `TEXT_VERSION` 11 → 12 with a v12 history entry |
-| 6 + 7 | 3964afc | `common.superseded_stamp()`, `delivery_state()` "awaiting-regeneration"; `mux.process` and `merge_pass.sh` refuse it; `generate.py` parks leftovers of a replaced video and re-parks the old `.ass` in the text replay (`park_stale_sidecars(stem, suffixes)`) |
-| 8 backup | b341a73 | `mux.py` `make_backup()` (link, else copy if `has_room`, else `refused`/`backup-failed`), `prune_backups()`, `--prune-backups`; `merge_pass.sh` prunes first; `tests/test_mux_backup.py` (new) |
-| 9, 10 | 030fb55 | `KEEP_LANGS` default `eng,en,und,` in `mux.py` and the registry; `REVIEW_GATE_SHOWS` help |
-| 11 fonts | 6605ab1 | `dub_signs_merge.resolve_dialogue_font`: sidecar mode skips the attachment check |
-| 12 #39 | 9e5399c | `merge_pass.sh` `APP` default and 3-script check; `tests/test_merge_pass_app_dir.py` (PR #67's 2 tests) |
-| gate | 1956900 | `ruff format` on `common.py` and `tests/test_settings_registry.py`; a `# shellcheck source=/dev/null` for the run-time `lib.sh` |
+| Item                | Commit  | Files, one line each                                                                                                                                                                                                                                           |
+| ------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 2 `OUTPUT_MODE`     | 956d92b | `common.py` `output_mode()`/`sidecar_target()`; `mux.py` `deliver_sidecar()`, fatal on a bad mode in `main()`; `merge_pass.sh` fatal `case` before any stage; `settings_registry.py` row; `tests/test_sidecar_output.py` (new)                                 |
+| 3 `OUTPUT_SUFFIX`   | b04fc80 | `common.py` `DEFAULT_OUTPUT_SUFFIX` (one constant) and `[.A-Za-z0-9_-]{0,64}` check; `merge_pass.sh` POSIX `case` + length check; registry row; tests                                                                                                          |
+| 4 mode in the stamp | 6a317d3 | `common.py` `stamp_mode()`, mode check in `stale_tiers`; `review_status.py` shows the other mode as stale; `conftest.py` starts old suites in mux mode; tests                                                                                                  |
+| 5a `fd2b980`        | c19db9e | `common.delivery_state()`; `merge_pass.sh` skips delivered stems (and a stem it cannot check)                                                                                                                                                                  |
+| 5b `c2ae25f`        | f512cbb | `mux.py` `_keep_foreign_subtitle()`: `os.replace(dest, dest+".bak")`, "ours" = sidecar stamp with matching size+mtime                                                                                                                                          |
+| 5c `8588d94` + bump | a16a2e3 | `dub_signs_merge.py` `if not kept: return "no-signs", 0, 0`; `common.py` `TEXT_VERSION` 11 → 12 with a v12 history entry                                                                                                                                       |
+| 6 + 7               | 3964afc | `common.superseded_stamp()`, `delivery_state()` "awaiting-regeneration"; `mux.process` and `merge_pass.sh` refuse it; `generate.py` parks leftovers of a replaced video and re-parks the old `.ass` in the text replay (`park_stale_sidecars(stem, suffixes)`) |
+| 8 backup            | b341a73 | `mux.py` `make_backup()` (link, else copy if `has_room`, else `refused`/`backup-failed`), `prune_backups()`, `--prune-backups`; `merge_pass.sh` prunes first; `tests/test_mux_backup.py` (new)                                                                 |
+| 9, 10               | 030fb55 | `KEEP_LANGS` default `eng,en,und,` in `mux.py` and the registry; `REVIEW_GATE_SHOWS` help                                                                                                                                                                      |
+| 11 fonts            | 6605ab1 | `dub_signs_merge.resolve_dialogue_font`: sidecar mode skips the attachment check                                                                                                                                                                               |
+| 12 #39              | 9e5399c | `merge_pass.sh` `APP` default and 3-script check; `tests/test_merge_pass_app_dir.py` (PR #67's 2 tests)                                                                                                                                                        |
+| gate                | 1956900 | `ruff format` on `common.py` and `tests/test_settings_registry.py`; a `# shellcheck source=/dev/null` for the run-time `lib.sh`                                                                                                                                |
 
 Ported code is credited in its commit body and trailer: fork `fd2b980`, `c2ae25f`, `8588d94`, `0ac5f0b` (design) and `26ba24a` (delivery step) with the SaxxyToo trailer; PR #67 `3af34f0` with the `shashikiran797` author's trailer (name and email from `git log up/pr/67`). No AI-attribution trailer anywhere.
 
@@ -130,12 +154,12 @@ Lead addendum E1, E2, E3 and E7 done; E4 (one slot per video) kept as built. No 
 
 **What changed**
 
-| Item | Commit | Files |
-|---|---|---|
-| E2 `gen_loop.sh` fatal | 793be9c | `gen_loop.sh`: `check_output_mode`, called at the end of `apply_runtime_env`, so after the stored settings for every sweep, show and request, before the work they govern. Prints `FATAL: gen_loop: configuration error — OUTPUT_MODE=…` and exits 1. |
-| E1 text-build marker | f07c369 | `generate.py`: `text_stages` calls `common.write_text_build(stem)` right after it writes the conf. `common.py`: `TEXT_BUILD_SUFFIX` (`.dubtitles.text-build`), `write_text_build`, `read_text_build_version`; `write_stamp` records the marker's version in `version` and `text_version` instead of the current constant. A missing or unreadable marker (or one claiming a version above the current one) keeps the old behaviour, and a marker that differs from the current version logs one line. |
-| tests | f07c369 | `tests/test_sidecar_output.py`: 9 marker tests and 6 gen_loop tests. |
-| gate | 2b6ba4f | a long docstring; `case` indentation in `gen_loop.sh`. |
+| Item                   | Commit  | Files                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| E2 `gen_loop.sh` fatal | 793be9c | `gen_loop.sh`: `check_output_mode`, called at the end of `apply_runtime_env`, so after the stored settings for every sweep, show and request, before the work they govern. Prints `FATAL: gen_loop: configuration error — OUTPUT_MODE=…` and exits 1.                                                                                                                                                                                                                                                 |
+| E1 text-build marker   | f07c369 | `generate.py`: `text_stages` calls `common.write_text_build(stem)` right after it writes the conf. `common.py`: `TEXT_BUILD_SUFFIX` (`.dubtitles.text-build`), `write_text_build`, `read_text_build_version`; `write_stamp` records the marker's version in `version` and `text_version` instead of the current constant. A missing or unreadable marker (or one claiming a version above the current one) keeps the old behaviour, and a marker that differs from the current version logs one line. |
+| tests                  | f07c369 | `tests/test_sidecar_output.py`: 9 marker tests and 6 gen_loop tests.                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| gate                   | 2b6ba4f | a long docstring; `case` indentation in `gen_loop.sh`.                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 E3: `conftest.py` and `tests/test_common.py` needed no change this round. E7: left as is. Ported from fork `0ac5f0b` (marker + `write_stamp`), credited with the SaxxyToo trailer.
 
@@ -167,11 +191,13 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 89ce0935…). I read the full dif
 **R1, should-fix: `mux.py:593` (`deliver_sidecar`) and `generate.py:488` (`park_stale_sidecars`). With a non-default `OUTPUT_SUFFIX`, a delivered sidecar is never parked or removed, so a stale subtitle stays beside the video.**
 
 Sidecar mode renames the artifact to `<stem><OUTPUT_SUFFIX>.<ass|srt>`, but nothing afterwards knows that name:
+
 - `park_stale_sidecars` handles only the pipeline names in `SIDECAR_SUFFIXES` (`generate.py:411`).
 - `delivery_state` looks only at `.eng.dubtitles.*`.
 - A new delivery overwrites only the same extension.
 
 Reproduced with `OUTPUT_SUFFIX=.en` and the real `mux.deliver_sidecar`, `common.delivery_state` and `generate.park_stale_sidecars`:
+
 1. Deliver `.eng.dubtitles.ass`, which becomes `Show - S01E01.en.ass`.
 2. Replace the video with a different file.
 3. `delivery_state` is "work", and `park_stale_sidecars` leaves `.en.ass` in place (nothing parked).
@@ -179,6 +205,7 @@ Reproduced with `OUTPUT_SUFFIX=.en` and the real `mux.deliver_sidecar`, `common.
 5. Delivery succeeds. The directory ends with both `Show - S01E01.en.ass` (built for the OLD video, so out of sync) and `Show - S01E01.en.srt`.
 
 The effects:
+
 - From the replacement until the re-delivery, the player gets the old video's subtitle against the new file. Item 6 asks that this never happen, and at the default suffix it doesn't, because the artifact is parked.
 - After any rebuild that changes the extension (`.ass` → `.srt`, e.g. the new v12 no-signs rule, or a release without a fansub track), two English sidecars stay for good, and one of them is stale.
 - A sidecar → mux switch leaves the sidecar beside the muxed video. The Result reports this under upgrade note 6, but nothing handles it.
@@ -270,6 +297,7 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f135084b…). I read the full dif
 ### R1 to R3 (verified)
 
 **R1 is fixed for suffixes that start with a dot.**
+
 - The stamp now records the delivered basename (`"sidecar"`), and `delivered_sidecar_paths` returns it only for a sidecar-mode stamp, a plain name and this episode.
 - `park_stale_sidecars` parks that file under the same "not newer than the stamp" rule, and is never narrowed by `suffixes`. At the default suffix the name is also in `SIDECAR_SUFFIXES`; the second visit then fails `getmtime` and is skipped, which is harmless.
 - `drop_parked_sidecars` clears the parked copy. It runs in the same generate run, before the new delivery rewrites the stamp, so it still sees the old name.
@@ -288,6 +316,7 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f135084b…). I read the full dif
 The guard `name.startswith(os.path.basename(stem) + ".")` rejects the recorded name when `OUTPUT_SUFFIX` doesn't begin with a dot. Values like `_en` or `-dub` pass the `[.A-Za-z0-9_-]{0,64}` validation. Re-running my reproduction at `OUTPUT_SUFFIX=_en`: `Show - S01E01_en.ass` is not parked after the video is replaced, and the final directory holds both `_en.ass` (built for the old video) and `_en.srt`.
 
 I rate it a nit, not should-fix, because players want `<name>.<lang>.<ext>`, so a real `OUTPUT_SUFFIX` will almost certainly start with a dot. Two possible fixes, both small:
+
 - drop the `+ "."` from the guard (the name is the stamp's own, built as stem + suffix + extension);
 - or require a leading dot in the suffix validation, in `common.OUTPUT_SUFFIX_RE`, `merge_pass.sh` and the registry pattern.
 
@@ -296,6 +325,7 @@ I rate it a nit, not should-fix, because players want `<name>.<lang>.<ext>`, so 
 ### Criteria and gate
 
 All five criteria stay met, as at `89ce093`. R1 was the gap in criterion 3, and it's closed for dot suffixes.
+
 - **Suite** (my run at `f135084`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5028 passed in 222.65s`, rc 0. `git status --short` was empty afterwards.
 - **Gate:** `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `12 clean, 5 unformatted, 0 unchecked, 0 out of scope, 282 hygiene finding(s) (0 blocking)`.
 - **Scope:** `git diff --stat origin/main...HEAD` → 18 files, the same set as before, all in Owns.
@@ -306,6 +336,7 @@ All five criteria stay met, as at `89ce093`. R1 was the gap in criterion 3, and 
 R4 (lead decision): `OUTPUT_SUFFIX` must be empty or start with a dot. `_en` is fatal like the other bad values.
 
 **What changed**
+
 - `common.py`: `OUTPUT_SUFFIX_RE` is now `(?:\.[.A-Za-z0-9_-]{0,63})?` (empty, or a dot plus up to 63 more, 64 in all); `output_suffix()` message and docstring updated. This also makes `mux.main` fatal on it.
 - `merge_pass.sh`: a second `case` after the character check refuses a non-empty value that does not start with `.` (FATAL before any stage); comment updated.
 - `settings_registry.py`: the `OUTPUT_SUFFIX` pattern, `pattern_help` and help text say the same.
@@ -313,16 +344,17 @@ R4 (lead decision): `OUTPUT_SUFFIX` must be empty or start with a dot. `_en` is 
 - Tests: `_en`, `en`, `-x`, 64 chars with no dot, and a dot plus 64 chars added to both bad-value tests in `tests/test_sidecar_output.py` (`mux.main` and the real `merge_pass.sh`); the good list now has `.`+63 chars and `._a-b.C9`; two registry tests in `tests/test_settings_registry.py` (accepts, refuses).
 
 **Evidence**
+
 - Fail without it: reverting `common.py`, `merge_pass.sh` and `settings_registry.py` → 11 failed, 114 passed in those two files; with the change `206 passed` across `test_sidecar_output.py`, `test_settings_registry.py`, `test_settings_registry_scan.py`, `test_common.py`.
 - Suite: `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5048 passed in 219.80s`, rc=0 (run before the final commit, which only wrapped two comment/docstring lines; the touched tests above were rerun after it).
 - Gate: `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `13 clean, 6 unformatted, 2 unchecked, 0 out of scope, 284 hygiene finding(s) (0 blocking)`. Three E501 line-length findings on my new lines were fixed in 118906a; the 2 unchecked and 6 unformatted are as in round 3.
 
 **Escalation:** none. A stored `OUTPUT_SUFFIX` that was valid before (no leading dot) now makes the pass fatal with a message naming the value; nothing has shipped, so none are expected.
 
-
 b763a57 critic @ critic: REJECT, verdict file reviews/20261212-sidecar-default/critic-b763a57.json
 
 HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b763a57d…), and the criteria hash matches.
+
 - **Suite (critic run):** `python -m pytest -q -p no:cacheprovider -o addopts=""` → **5048 passed in 221.00s**, rc 0. The worktree is clean afterwards.
 - **Reviewer findings:**
   - R1–R3 are confirmed fixed for dot suffixes.
@@ -330,6 +362,7 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b763a57d…), and the criteria ha
 - **Criteria 1, 3, 4 and 5 are met.** Criterion 2 is not, on the mergerfs path (S1).
 
 **Should-fix findings.** I probed each with the real functions in a scratch directory.
+
 - **S1 (`mux.py:678`, `_finalize`): the backup holds the muxed bytes on the EXDEV path.**
   - The backup is a hardlink to the original's inode. When the final rename fails cross-device, `shutil.move` copies into `dst` with `open(dst, 'wb')`, which rewrites that shared inode.
   - Probe, with EXDEV injected on that move: the backup's sha256 went from the original's to the muxed file's. If the copy fails partway, the original and the backup are both damaged.
@@ -345,11 +378,13 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b763a57d…), and the criteria ha
   - Fix: record the delivered file's size and mtime in the stamp, and count the file as ours only while they still match.
 
 **Nit:**
+
 - S3 (`mux.py:590`): `os.replace(dest, dest + ".bak")` clobbers an earlier `.bak`, which destroys a first foreign file's backup. Use a free name.
 
 **For the release-docs pass (S4, info):** after a 0.3.x upgrade at the default mode, the whole library re-delivers. Each episode runs a text replay (or a transcribe, where `words.json` is missing), repair (the LLM), signs and a sidecar, and the old embedded track stays. It converges with no loop. The notes must open with "set `OUTPUT_MODE=mux` before upgrading" for a muxed library.
 
 **Checked and holding:**
+
 - sidecar mode never opens the video (stat and rename only);
 - the merge pass skips delivered stems, and holds `awaiting-regeneration` until generate writes a newer subtitle, so there is no re-delivery loop;
 - the prune touches only `.*.dubtitlerr-orig` files, by ctime;
@@ -361,11 +396,13 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → b763a57d…), and the criteria ha
 Critic rejection at b763a57: S1, S2, S3 fixed. Code commit `fix(mux): the EXDEV copy never writes into the backup's inode; …`, gate fix `chore(gate): import order`.
 
 **What changed**
+
 - **S1** (`mux.py`): `_finalize(tmp, dst, keep=None)` unlinks `dst` before the cross-device copy, so the copy lands in a new inode and the hardlinked backup keeps the original bytes. If the copy fails, the partial file is removed and `keep` (the backup) is linked back into place, so `dst` is the original again; it still raises `FinalizeCopyError`, so the recovery marker and the kept complete copy work as before (the existing marker tests are unchanged apart from their `_finalize` stubs accepting `**kw`). `prune_backups` now holds a backup while `<stem>.dubtitles.mux-recovery` exists, with a log line.
 - **S2** (`common.py`, `mux.py`, `generate.py`): `write_stamp` records `sidecar_size` and `sidecar_mtime` of the delivered file. `delivered_sidecar_paths` returns the file only while it still matches them (a stamp without them vouches for nothing). `_keep_foreign_subtitle`: once a stamp names a file, a file at that name that no longer matches is foreign and goes to a backup; `_remove_old_deliveries` (changed suffix, `.ass` → `.srt`, mux) leaves such a file alone; `generate.park_stale_sidecars` also skips it. `drop_parked_sidecars` clears the parked copy by the recorded name.
 - **S3** (`mux.py`): a foreign file goes to the first free `.bak`, `.bak.1`, `.bak.2`, …; none is ever replaced (`os.rename` after a `lexists` check).
 
 **Evidence**
+
 - S1 tests (`tests/test_mux_backup.py`), EXDEV injected on both `os.replace` and `os.rename` for the `.muxtmp.mkv` (so `shutil.move` really copies): `test_the_exdev_copy_fallback_leaves_the_backup_holding_the_original_bytes` (backup bytes == original, different inode from the new file); `test_a_failed_exdev_copy_leaves_the_original_intact_and_the_backup_too` (video == original bytes, backup == original, the complete new copy and the recovery marker kept); `test_prune_keeps_a_backup_while_a_recovery_marker_is_pending`.
 - S2 tests (`tests/test_sidecar_output.py`), the critic's Bazarr probe: deliver `ep.en.srt`, Bazarr rewrites it → `test_a_redelivery_never_overwrites_a_file_bazarr_wrote_at_our_name` (new build delivered, Bazarr's file in `.bak`), `test_a_changed_suffix_does_not_delete_…`, `test_a_mux_does_not_delete_…`, `test_the_stamp_records_the_size_and_mtime_of_what_it_delivered`, `test_a_stamp_without_a_recorded_size_does_not_vouch_for_the_file`.
 - S3: `test_a_second_foreign_file_never_replaces_the_first_one_s_backup`, `test_backups_never_replace_each_other` (`.bak`, `.bak.1`, `.bak.2`).
@@ -375,18 +412,20 @@ Critic rejection at b763a57: S1, S2, S3 fixed. Code commit `fix(mux): the EXDEV 
 - Gate: `procoder check --paths-from <git diff --name-only 7318697...HEAD>` → `13 clean, 6 unformatted, 2 unchecked, 0 out of scope, 293 hygiene finding(s) (0 blocking)` (first run flagged an import-sort in `mux.py`, fixed).
 
 **Escalations**
+
 1. The recovery-marker warning text still says "the original may be damaged" even when `_finalize` restored it from the backup (the log line just above it says so). I did not reword the pre-existing message.
 2. A stamp delivered by an earlier build of this branch has no size/mtime, so its file counts as foreign: it is moved to `.bak` on the next re-delivery and never parked or removed (nothing has shipped, so none are expected).
 3. S4 (info): noted; the 0.4.0 release notes should open with "set `OUTPUT_MODE=mux` before upgrading to keep a muxed library as is" (docs are out of scope here).
 
-
 f14c7fa critic @ critic (round 5): PASS, verdict file reviews/20261212-sidecar-default/critic-f14c7fa.json
 
 HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f14c7fa5…), and the criteria hash matches.
+
 - **Suite (critic run):** `python -m pytest -q -p no:cacheprovider -o addopts=""` → **5057 passed in 223.48s**, rc 0. The worktree is clean afterwards.
 - **All five criteria are met.**
 
 **S1–S3, re-probed with the real functions:**
+
 - **S1 fixed.** EXDEV was injected on `os.replace` and `os.rename` for the muxtmp, so `shutil.move` really copies.
   - (A) Copy succeeds: dst = the muxed bytes, and the backup keeps the original.
   - (B) Copy fails (ENOSPC in `shutil.copyfile`): `FinalizeCopyError`, the original is linked back at dst, and the backup is intact.
@@ -395,6 +434,7 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → f14c7fa5…), and the criteria ha
 - **S3 fixed:** `.bak`, `.bak.1`, … and none is ever replaced.
 
 **Nits:**
+
 - T1 (`mux.py:704`): with a copy backup (the filesystem won't hardlink) and a failed EXDEV copy, `os.link(keep, dst)` fails too, so dst is missing at its name. Probe C: the original is safe in the hidden backup, and the marker and prune hold keep it. But the warning says "may be damaged" and doesn't name the backup. Fall back to a copy, or name the backup path.
 - T2 (`mux.py:695`): unlinking dst before a multi-GB cross-device copy leaves the video missing for the length of the copy. Plex (auto-update plus "empty trash after every scan", on by default) or Sonarr can react to that. It is an acceptable price for opt-in mux on mergerfs; mention it in the 0.4.0 notes.
 - T3 (`common.py:489`): `sidecar_mtime` is compared exactly. Network-mount jitter would make our own file read as foreign. That fails safe (a `.bak`, never lost); the 1 s tolerance `_source_unchanged` uses would be consistent.
@@ -431,6 +471,7 @@ It needs two failures in a row (EXDEV, then a failed copy) on an mp4 under opt-i
 ### Criteria and gate
 
 All five criteria stay met.
+
 - **Suite** (my run at `e439d1c`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5057 passed in 225.31s`, rc 0. `git status --short` was empty afterwards.
 - **Gate:** `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `12 clean, 5 unformatted, 0 unchecked, 0 out of scope, 292 hygiene finding(s) (0 blocking)`.
 - **Scope:** `git diff --stat origin/main...HEAD` → 18 files, the same set, all in Owns.
