@@ -243,3 +243,29 @@ def test_a_merge_pass_keeps_a_backup_younger_than_14_days(tmp_path):
     res, backup = _merge_pass(tmp_path, days_later=13)
     assert res.returncode == 0, res.stdout + res.stderr
     assert backup.exists() and "pruned backup" not in res.stdout
+
+
+def test_a_retry_leaves_no_stray_temp_link_when_the_slot_already_holds_this_inode(tmp_path):
+    """R2: a failed finalize is retried; the second make_backup finds the slot linked to the same inode."""
+    video, stem = _episode(tmp_path)
+    assert mux.make_backup(video) == "link"
+    assert mux.make_backup(video) == "link"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".dubtitlerr-orig")) == [".ep.mkv.dubtitlerr-orig"]
+    assert _backup(tmp_path).read_bytes() == ORIG
+
+
+def test_muxing_removes_the_sidecar_a_previous_sidecar_delivery_left(tmp_path, monkeypatch):
+    """A sidecar -> mux switch with a custom suffix: the embedded track replaces the sidecar file."""
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
+    video, stem = _episode(tmp_path)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert (tmp_path / "ep.en.srt").exists()
+    old = 1_700_000_000
+    for p in (stem + ".en.srt", stem + common.STAMP_SUFFIX):
+        os.utime(p, (old, old))
+    (tmp_path / "ep.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nnew\n")  # generate's rebuild
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert mux.process(video, apply=True) == "muxed"
+    assert not (tmp_path / "ep.en.srt").exists()
+    assert open(video, "rb").read() == MUXED

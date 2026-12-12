@@ -61,6 +61,7 @@ from common import (
     MEDIA_UID,
     STAMP_SUFFIX,
     TRACK_NAME,
+    delivered_sidecar_paths,
     delivery_state,
     is_our_track,
     log,
@@ -140,7 +141,10 @@ def make_backup(orig: str) -> str | None:
         pass
     try:
         os.link(orig, tmp)
-        os.replace(tmp, dest)
+        if os.path.exists(dest) and os.path.samefile(tmp, dest):
+            os.remove(tmp)  # the slot already links this inode (a retry): rename(2) of one link onto another is a no-op
+        else:
+            os.replace(tmp, dest)
         return "link"
     except OSError as e:
         log(f"  backup: hardlink failed ({e})")
@@ -570,16 +574,17 @@ def _keep_foreign_subtitle(dest, stamp, video_stat):
     Scryer download, another pipeline): move it to <dest>.bak instead of silently overwriting it. One backup slot, replaced
     only by the next foreign file. A file our own earlier sidecar delivery wrote is recognised by its stamp (mode sidecar,
     describing this very video); a stamp that is stale in a version tier still counts, so a re-delivery after a version bump
-    leaves no .bak behind."""
+    leaves no .bak behind. So does a file the stamp NAMES as its delivery (``sidecar``), whatever video it described."""
     if not os.path.exists(dest):
         return
     prev = read_stamp(stamp)
-    ours = bool(
-        isinstance(prev, dict)
-        and stamp_mode(prev) == "sidecar"
-        and prev.get("size") == video_stat.st_size
-        and prev.get("mtime") == video_stat.st_mtime
-    )
+    ours = False
+    if isinstance(prev, dict) and stamp_mode(prev) == "sidecar":
+        named = [os.path.abspath(p) for p in delivered_sidecar_paths(stamp[: -len(STAMP_SUFFIX)], prev)]
+        if named:  # the stamp says exactly which file it delivered: nothing else is ours
+            ours = os.path.abspath(dest) in named
+        else:  # a stamp that names none: fall back to "describes this very video"
+            ours = prev.get("size") == video_stat.st_size and prev.get("mtime") == video_stat.st_mtime
     if ours:
         return
     try:
@@ -588,6 +593,21 @@ def _keep_foreign_subtitle(dest, stamp, video_stat):
     except OSError as e:
         # not overwriting is the whole point: let the delivery fail, and retry next pass
         raise OSError(f"could not keep the existing {os.path.basename(dest)} ({e})") from e
+
+
+def _remove_old_deliveries(stem, previous, keep=None):
+    """Remove the file(s) a previous sidecar delivery recorded in its stamp, except ``keep``. Failures are logged, not raised:
+    the new delivery already stands, and a leftover is harmless to the stamp (it only costs a duplicate subtitle)."""
+    for p in delivered_sidecar_paths(stem, previous):
+        if keep is not None and os.path.abspath(p) == os.path.abspath(keep):
+            continue
+        try:
+            os.remove(p)
+            log(f"  removed the previous sidecar {os.path.basename(p)}")
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            log(f"  WARNING: could not remove the previous sidecar {os.path.basename(p)} ({e})")
 
 
 def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
@@ -601,6 +621,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
         log(f"  PLAN sidecar {os.path.basename(src)} -> {os.path.basename(dest)} (video untouched)")
         return "plan"
     stages = _stages_ran(stem, src)  # before any rename: it keys off the source suffix
+    previous = read_stamp(stamp)  # which file the last sidecar delivery left, for the clean-up below
     renamed = os.path.abspath(dest) != os.path.abspath(src)
     try:
         st = os.stat(orig)
@@ -611,7 +632,10 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
             except OSError as e:
                 log(f"  WARNING: could not set ownership on {os.path.basename(src)} ({e})")
             os.replace(src, dest)  # same directory, so the swap is atomic
-        write_stamp(stamp, orig, stages=stages, mode="sidecar")
+        write_stamp(stamp, orig, stages=stages, mode="sidecar", sidecar=os.path.basename(dest))
+        # One English sidecar, never two: what the last delivery left under another name or extension (.ass -> .srt, a changed
+        # OUTPUT_SUFFIX) is out of date now.
+        _remove_old_deliveries(stem, previous, keep=dest)
         write_stage(stem, "mux", "ok", "sidecar")
         log(f"  sidecar kept: {os.path.basename(dest)} (video untouched)")
         return "sidecar"
@@ -684,10 +708,7 @@ def _source_unchanged(orig: str, st: os.stat_result) -> bool:
         curr = os.stat(orig)
     except OSError:
         return False
-    return (
-        curr.st_size == st.st_size
-        and abs(curr.st_mtime - st.st_mtime) <= 1.0
-    )
+    return curr.st_size == st.st_size and abs(curr.st_mtime - st.st_mtime) <= 1.0
 
 
 def cleanup_old_temps(stem: str, now: float | None = None) -> None:
@@ -810,6 +831,7 @@ def process(orig, apply):
             # the rename would leave no copy to roll back to; failing before it leaves the
             # original untouched. If _finalize fails, the handler below removes this stamp
             # (existence-only readers must not see "done") and keeps `out`.
+            previous = read_stamp(stamp)  # a sidecar delivery's file is removed below: the embedded track replaces it
             write_stamp(stamp, out, stages=_stages_ran(stem, src), mode="mux")
             stamped = True
         except OSError as e:
@@ -870,6 +892,7 @@ def process(orig, apply):
                 except OSError as e:
                     log(f"  WARNING: muxed and stamped, but removing {os.path.basename(orig)} failed ({e})")
             # ASS_SUFFIX + ".part": left by a SIGKILL during dub_signs_merge's install
+            _remove_old_deliveries(stem, previous)
             for suff in (ASS_SUFFIX, SRT_SUFFIX, ASS_SUFFIX + ".part"):
                 try:
                     os.remove(stem + suff)
@@ -912,8 +935,7 @@ def process(orig, apply):
             except OSError:
                 kept = out
             damaged = (
-                f"the partial new {os.path.basename(final)} may be damaged and the original "
-                f"{os.path.basename(orig)} is intact"
+                f"the partial new {os.path.basename(final)} may be damaged and the original {os.path.basename(orig)} is intact"
                 if os.path.abspath(orig) != os.path.abspath(final)
                 else "the original may be damaged"
             )

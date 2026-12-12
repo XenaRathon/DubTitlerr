@@ -485,8 +485,11 @@ def park_stale_sidecars(stem, suffixes=None):
         stamp_mtime = os.path.getmtime(stem + STAMP_SUFFIX)
     except OSError:
         return  # no stamp -> nothing is attributable to it
-    for suff in suffixes or SIDECAR_SUFFIXES:
-        p = stem + suff
+    # Also the file a sidecar delivery left under OUTPUT_SUFFIX (whatever that is by now): it is last version's output, or was
+    # built for a video that has been replaced, and is as stale as the pipeline's own copy. Never narrowed by ``suffixes``.
+    delivered = common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX))
+    for p in [stem + s for s in suffixes or SIDECAR_SUFFIXES] + delivered:
+        suff = p[len(stem) :]
         try:
             if os.path.getmtime(p) > stamp_mtime:
                 continue  # newer than the stamp -> this run's work
@@ -504,9 +507,9 @@ def parked_sidecars(stem):
 def drop_parked_sidecars(stem):
     """Called once this run has written its own srt and conf: the parked copies were
     insurance against a failed replacement, and the replacement landed."""
-    for suff in SIDECAR_SUFFIXES:
+    for p in [stem + s for s in SIDECAR_SUFFIXES] + common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX)):
         try:
-            os.remove(stem + suff + STALE_SUFFIX)
+            os.remove(p + STALE_SUFFIX)
         except OSError:
             pass
 

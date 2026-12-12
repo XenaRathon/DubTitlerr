@@ -706,3 +706,107 @@ def test_gen_loop_accepts_both_modes_and_the_default(tmp_path):
             env["OUTPUT_MODE"] = value
         res = subprocess.run(["sh", "-c", fn + "\ncheck_output_mode; echo ok"], env=env, capture_output=True, text=True)
         assert res.stdout.strip() == "ok", (value, res.stdout)
+
+
+# --- round 3: a delivered sidecar under a custom OUTPUT_SUFFIX is parked, replaced and removed like the default one ----------
+
+OLD = 1_700_000_000
+
+
+def _delivered_at(tmp_path, monkeypatch, suffix=".en", artifact=ASS):
+    monkeypatch.setenv("OUTPUT_SUFFIX", suffix)
+    video, stem = _episode(tmp_path, artifact=artifact)
+    assert mux.process(video, apply=True) == "sidecar"
+    for p in (stem + suffix + artifact[len(".eng.dubtitles") :], stem + STAMP):
+        os.utime(p, (OLD, OLD))
+    return video, stem
+
+
+def _fresh_srt(stem, text="Fresh."):
+    with open(stem + SRT, "w") as f:
+        f.write(f"1\n00:00:01,000 --> 00:00:02,000\n{text}\n")
+
+
+def test_the_stamp_records_which_file_it_delivered(tmp_path, monkeypatch):
+    video, stem = _delivered_at(tmp_path, monkeypatch)
+    assert common.read_stamp(stem + STAMP)["sidecar"] == "ep.en.ass"
+    assert common.delivered_sidecar_paths(stem, common.read_stamp(stem + STAMP)) == [stem + ".en.ass"]
+
+
+def test_a_replaced_video_parks_the_custom_suffix_sidecar_and_the_new_build_leaves_one_sidecar(tmp_path, monkeypatch):
+    """The reviewer's reproduction (R1): OUTPUT_SUFFIX=.en, deliver .ass, replace the video, the new build has no signs."""
+    generate = _generate()
+    video, stem = _delivered_at(tmp_path, monkeypatch)
+    _replace_video(video)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: None)
+    assert generate.process(video) == "no-eng-dub"  # parks, then stops where it would transcribe
+    assert os.path.exists(stem + ".en.ass.stale") and not os.path.exists(stem + ".en.ass"), "old video's subtitle is gone"
+    _fresh_srt(stem)
+    assert common.delivery_state(stem) == "work"
+    assert mux.process(video, apply=True) == "sidecar"
+    assert os.path.exists(stem + ".en.srt")
+    assert not os.path.exists(stem + ".en.ass"), "never both an .ass and an .srt delivered"
+    assert not os.path.exists(stem + ".en.srt.bak") and not os.path.exists(stem + ".en.ass.bak")
+    assert common.read_stamp(stem + STAMP)["sidecar"] == "ep.en.srt"
+
+
+def test_drop_parked_clears_the_parked_custom_suffix_file(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _delivered_at(tmp_path, monkeypatch)
+    _replace_video(video)
+    generate.park_stale_sidecars(stem)
+    assert os.path.exists(stem + ".en.ass.stale")
+    generate.drop_parked_sidecars(stem)
+    assert not os.path.exists(stem + ".en.ass.stale")
+
+
+def test_an_extension_change_at_redelivery_removes_the_old_one_even_when_nothing_parked_it(tmp_path, monkeypatch):
+    """Same video, a rebuild turns the .ass into an .srt (v12's no-signs rule): the old .en.ass must not stay."""
+    video, stem = _delivered_at(tmp_path, monkeypatch)
+    doc = common.read_stamp(stem + STAMP)
+    doc["text_version"] = doc["version"] = common.TEXT_VERSION - 1
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    os.utime(stem + STAMP, (OLD, OLD))
+    _fresh_srt(stem)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert os.path.exists(stem + ".en.srt") and not os.path.exists(stem + ".en.ass")
+
+
+def test_a_changed_output_suffix_does_not_strand_the_previous_delivery(tmp_path, monkeypatch):
+    video, stem = _delivered_at(tmp_path, monkeypatch, suffix=".en", artifact=SRT)
+    doc = common.read_stamp(stem + STAMP)
+    doc["text_version"] = doc["version"] = common.TEXT_VERSION - 1
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    os.utime(stem + STAMP, (OLD, OLD))
+    _fresh_srt(stem)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".eng")
+    assert mux.process(video, apply=True) == "sidecar"
+    assert os.path.exists(stem + ".eng.srt") and not os.path.exists(stem + ".en.srt")
+
+
+def test_somebody_elses_file_at_the_current_suffix_is_never_taken_for_ours(tmp_path, monkeypatch):
+    """Only the recorded name is ours: a Bazarr .srt next to our .ass survives the re-delivery."""
+    video, stem = _delivered_at(tmp_path, monkeypatch)
+    with open(stem + ".en.srt", "w") as f:
+        f.write("downloaded by somebody else\n")
+    doc = common.read_stamp(stem + STAMP)
+    doc["text_version"] = doc["version"] = common.TEXT_VERSION - 1
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    os.utime(stem + STAMP, (OLD, OLD))
+    _fresh_srt(stem)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert not os.path.exists(stem + ".en.ass")
+    assert os.path.exists(stem + ".en.srt.bak"), "the foreign file was kept, as .bak"
+    assert open(stem + ".en.srt.bak").read() == "downloaded by somebody else\n"
+
+
+def test_our_own_sidecar_for_a_replaced_video_is_not_treated_as_foreign(tmp_path, monkeypatch):
+    """R3: even if nothing parked it, the recorded file is ours and is replaced in place, not moved to .bak."""
+    video, stem = _delivered_at(tmp_path, monkeypatch, artifact=SRT)
+    _replace_video(video)
+    _fresh_srt(stem)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert not os.path.exists(stem + ".en.srt.bak")

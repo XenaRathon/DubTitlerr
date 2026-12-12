@@ -427,7 +427,7 @@ def read_text_build_version(stem: str) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION else None
 
 
-def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | None = None) -> None:
+def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | None = None, sidecar: str | None = None) -> None:
     """Write the .dubtitles.done idempotency stamp recording the delivered video's size+mtime
     and the tier versions that produced it (stamp_valid rejects a stamp behind either
     tier, so a version bump marks every prior-version file stale).
@@ -445,6 +445,10 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
 
     ``text_version`` (and ``version``) record the version of the BUILD this stamp delivers: the text stage's marker
     (write_text_build) when it left one, else the current TEXT_VERSION.
+
+    ``sidecar`` is the BASENAME of the file a sidecar delivery left beside the video (<stem><OUTPUT_SUFFIX>.<ass|srt>). It is
+    how a later run finds that file again whatever OUTPUT_SUFFIX is by then: to park it when the video is replaced or the
+    episode is rebuilt, and to remove it when the episode is re-delivered with another extension or muxed (delivered_sidecar_paths).
 
     ``mode`` records HOW the episode was delivered ("sidecar" or "mux"); a caller that does not say gets the current
     OUTPUT_MODE. A stamp without one, as every stamp written before OUTPUT_MODE existed, reads as "mux" (stamp_mode): it
@@ -473,7 +477,20 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
     mode = mode or current_output_mode()
     if mode:
         doc["mode"] = mode
+    if sidecar:
+        doc["sidecar"] = sidecar
     atomic_write(path, lambda f: json.dump(doc, f))
+
+
+def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
+    """The file this stamp's sidecar delivery left beside the video, as a list (empty when there is none to find). Only the name
+    the stamp recorded counts: a file that merely has the CURRENT suffix may be somebody else's (Bazarr, a hand-made .srt),
+    and the recorded name stays right after OUTPUT_SUFFIX is changed. A name with a path part, or one that is not this
+    episode's, is ignored."""
+    name = stamp.get("sidecar") if isinstance(stamp, dict) and stamp_mode(stamp) == "sidecar" else None
+    if not isinstance(name, str) or os.path.basename(name) != name or not name.startswith(os.path.basename(stem) + "."):
+        return []
+    return [os.path.join(os.path.dirname(stem), name)]
 
 
 def read_stamp(path: str) -> dict | None:
