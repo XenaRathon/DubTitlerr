@@ -853,6 +853,7 @@ def text_stages(stem, words, segments, audio_duration, rec, fail):
 
     _atomic_write(srt, _render_srt)  # both atomic: the in-flight marker is
     _atomic_write(confp, lambda f: json.dump(conf, f))  # already gone by here (see helper)
+    common.write_text_build(stem)  # which TEXT_VERSION built these cards; read by write_stamp
     for p in (srt, confp):  # the qc sidecar is chowned in _write_qc, after it
         try:
             os.chown(p, UID, GID)  # exists

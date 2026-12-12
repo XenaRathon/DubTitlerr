@@ -601,3 +601,108 @@ def test_generate_text_replay_parks_the_old_ass_so_the_new_srt_can_be_delivered(
     assert generate.process_text(video) == "ok"
     assert os.path.exists(stem + ASS + ".stale") and not os.path.exists(stem + ASS)
     assert common.delivery_state(stem) == "work", "a fresh .srt and no .ass: deliverable, not deadlocked"
+
+
+# --- round 2: the text-build marker closes the stamp-version trap for a never-stamped build (fork 0ac5f0b) ------------------
+
+BUILD = ".dubtitles.text-build"
+
+
+def _marker(stem, version):
+    with open(stem + BUILD, "w") as f:
+        json.dump({"text_version": version}, f)
+
+
+def test_the_text_stage_writes_the_marker_beside_the_conf(tmp_path, monkeypatch):
+    import qc
+
+    generate = _generate()
+    monkeypatch.setattr(generate.os, "chown", lambda *a, **k: None)
+    stem = str(tmp_path / "ep")
+    words = [
+        {"text": w, "start": i * 0.5, "end": i * 0.5 + 0.4, "prob": 0.95, "seg": 0}
+        for i, w in enumerate("Hello there my friend how are you today".split())
+    ]
+    segs = [{"start": 0, "end": 4.0, "text": "Hello there", "avg_logprob": -0.2, "no_speech_prob": 0.01}]
+    assert generate.text_stages(stem, words, segs, 5.0, qc.Recorder(), stem + ".dubtitles.fail") == "ok"
+    assert json.load(open(stem + BUILD))["text_version"] == common.TEXT_VERSION
+    assert os.path.exists(stem + ".dubtitles.conf.json")
+
+
+def test_a_stamp_records_the_version_that_built_the_cards_not_the_current_one(tmp_path):
+    video, stem = _episode(tmp_path)
+    _marker(stem, common.TEXT_VERSION - 1)
+    common.write_stamp(stem + STAMP, video, mode="sidecar")
+    doc = common.read_stamp(stem + STAMP)
+    assert doc["text_version"] == doc["version"] == common.TEXT_VERSION - 1
+    assert common.stale_tiers(doc, video) == {"text"}, "the bump's re-derive is not swallowed"
+
+
+def test_a_current_build_stamps_current_and_no_marker_keeps_the_old_behaviour(tmp_path):
+    video, stem = _episode(tmp_path)
+    _marker(stem, common.TEXT_VERSION)
+    common.write_stamp(stem + STAMP, video, mode="sidecar")
+    assert common.stale_tiers(common.read_stamp(stem + STAMP), video) == set()
+    os.remove(stem + BUILD)
+    common.write_stamp(stem + STAMP, video, mode="sidecar")
+    assert common.read_stamp(stem + STAMP)["text_version"] == common.TEXT_VERSION
+
+
+@pytest.mark.parametrize(
+    "bad", ['{"text_version": "x"}', "not json", "[]", '{"text_version": 0}', '{"text_version": 999}', '{"text_version": true}']
+)
+def test_an_unreadable_marker_never_blocks_a_delivery(tmp_path, bad):
+    video, stem = _episode(tmp_path)
+    open(stem + BUILD, "w").write(bad)
+    common.write_stamp(stem + STAMP, video, mode="sidecar")
+    assert common.read_stamp(stem + STAMP)["text_version"] == common.TEXT_VERSION
+
+
+def test_an_unstamped_episode_built_before_the_bump_is_not_stamped_current(tmp_path):
+    """Generated under the old TEXT_VERSION, never stamped, delivered after the bump: the case the merge-pass refusal cannot see."""
+    video, stem = _episode(tmp_path)
+    _marker(stem, common.TEXT_VERSION - 1)
+    assert common.delivery_state(stem) == "work", "no stamp yet, so the refusal does not apply"
+    assert mux.process(video, apply=True) == "sidecar"
+    stamp = common.read_stamp(stem + STAMP)
+    assert stamp["text_version"] == common.TEXT_VERSION - 1
+    assert not common.stamp_valid(stamp, video)
+    # and generate is sent to rebuild it, since what was delivered predates the stamp
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+
+
+# --- round 2: gen_loop.sh is fatal on a bad OUTPUT_MODE before any work ---------------------------------------------------
+
+
+def _gen_loop(tmp_path, **env_extra):
+    app = tmp_path / "genapp"
+    (app / "shell").mkdir(parents=True)
+    (app / "shell" / "lib.sh").write_text(open(os.path.join(REPO, "shell", "lib.sh")).read())
+    cfg = tmp_path / "cfg"
+    cfg.mkdir()
+    (cfg / "anime_order.txt").write_text("")
+    env = {k: v for k, v in os.environ.items() if k not in ("OUTPUT_MODE", "STOP_FLAG")}
+    env.update(APP_DIR=str(app), CONFIG_DIR=str(cfg), ANIME_ROOT=str(tmp_path / "anime"), PYTHONPATH=REPO)
+    env.update({k: str(v) for k, v in env_extra.items()})
+    return subprocess.run(
+        ["/bin/sh", os.path.join(REPO, "gen_loop.sh")], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60
+    )
+
+
+@pytest.mark.parametrize("bad", ["Sidecar", "embed", "mux ", "0"])
+def test_gen_loop_is_fatal_on_a_bad_output_mode_before_any_work(tmp_path, bad):
+    res = _gen_loop(tmp_path, OUTPUT_MODE=bad)
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "FATAL" in res.stdout and "OUTPUT_MODE" in res.stdout
+    assert "####" not in res.stdout, "no MINE/GENERATE step may have started:\n" + res.stdout
+
+
+def test_gen_loop_accepts_both_modes_and_the_default(tmp_path):
+    src = open(os.path.join(REPO, "gen_loop.sh")).read()
+    fn = src[src.index("check_output_mode() {") : src.index("\n}\n", src.index("check_output_mode() {")) + 3]
+    for value in (None, "", "sidecar", "mux"):
+        env = {k: v for k, v in os.environ.items() if k != "OUTPUT_MODE"}
+        if value is not None:
+            env["OUTPUT_MODE"] = value
+        res = subprocess.run(["sh", "-c", fn + "\ncheck_output_mode; echo ok"], env=env, capture_output=True, text=True)
+        assert res.stdout.strip() == "ok", (value, res.stdout)

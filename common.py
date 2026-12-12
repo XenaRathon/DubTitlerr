@@ -130,6 +130,10 @@ STAMP_SUFFIX = ".dubtitles.done"
 # <stem><OUTPUT_SUFFIX>.<ass|srt> and never opens the video for writing. "mux" embeds it as the Dubtitles track (the video is
 # rewritten, so mux.py keeps a backup of the original). Any other spelling is a configuration error, not a fallback: the
 # fallback would be the mode that rewrites videos. OUTPUT_SUFFIX names the sidecar file; the extension follows the artifact.
+# Written beside conf.json by the text stage: the TEXT_VERSION in force when those cards were built. write_stamp records THIS
+# version, not the code's current one, so delivering an older build after a bump leaves the stamp text-stale and the bump's
+# re-derive is not silently swallowed (fork 0ac5f0b, issue #160: 206 episodes delivered from pre-bump builds read "current").
+TEXT_BUILD_SUFFIX = ".dubtitles.text-build"
 OUTPUT_MODES = ("sidecar", "mux")
 DEFAULT_OUTPUT_MODE = "sidecar"
 DEFAULT_OUTPUT_SUFFIX = ".eng.dubtitles"  # the one place the default name lives; the homelab test may change it
@@ -408,6 +412,21 @@ def atomic_write(path, render, mode=SIDECAR_MODE, newline=None):
                 pass
 
 
+def write_text_build(stem: str) -> None:
+    """Record, beside the conf the text stage just wrote, which TEXT_VERSION built it."""
+    atomic_write(
+        out_for(stem + TEXT_BUILD_SUFFIX), lambda f: json.dump({"text_version": TEXT_VERSION, "at": round(time.time(), 3)}, f)
+    )
+
+
+def read_text_build_version(stem: str) -> int | None:
+    """The TEXT_VERSION that built this episode's cards, or None when no marker exists (every build before the marker) or it is
+    unreadable. Never raises: a marker must not block a delivery."""
+    doc = read_stamp(stem + TEXT_BUILD_SUFFIX)
+    v = doc.get("text_version") if isinstance(doc, dict) else None
+    return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION else None
+
+
 def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | None = None) -> None:
     """Write the .dubtitles.done idempotency stamp recording the delivered video's size+mtime
     and the tier versions that produced it (stamp_valid rejects a stamp behind either
@@ -424,9 +443,17 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
     and be fully re-transcribed -- roughly 12 GPU-hours to add a bookkeeping field. Omitted
     entirely when the caller does not know, rather than guessed.
 
+    ``text_version`` (and ``version``) record the version of the BUILD this stamp delivers: the text stage's marker
+    (write_text_build) when it left one, else the current TEXT_VERSION.
+
     ``mode`` records HOW the episode was delivered ("sidecar" or "mux"); a caller that does not say gets the current
     OUTPUT_MODE. A stamp without one, as every stamp written before OUTPUT_MODE existed, reads as "mux" (stamp_mode): it
     meant an embedded track. "muxed" stays True for a sidecar too: it is the key older readers take to mean "done"."""
+    build_version = read_text_build_version(path[: -len(STAMP_SUFFIX)]) if path.endswith(STAMP_SUFFIX) else None
+    if build_version is None:
+        build_version = TEXT_VERSION  # no marker: a build from before the marker existed keeps the old behaviour
+    elif build_version != TEXT_VERSION:
+        log(f"  stamp records text version {build_version}, the version that built these cards (current is {TEXT_VERSION})")
     st = os.stat(video)
     doc = {
         "size": st.st_size,
@@ -437,9 +464,9 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
         # reads to them as pre-versioning (GRANDFATHER_VERSION) and therefore stale,
         # which would re-transcribe the library. TEXT_VERSION is the right value: it is
         # the version of the OUTPUT, which is what those readers are asking about.
-        "version": TEXT_VERSION,
+        "version": build_version,
         "transcribe_version": TRANSCRIBE_VERSION,
-        "text_version": TEXT_VERSION,
+        "text_version": build_version,
     }
     if stages:
         doc["stages"] = stages
