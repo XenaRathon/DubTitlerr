@@ -110,3 +110,23 @@ HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 372372480f…). Every criterion a
 **Findings (none blocking):**
 - **info:** `web/package-lock.json` still has the two pre-existing dev-only `minimatch` 10.2.6 findings (GHSA-g3hv-75wg-m249 at 6.9, GHSA-c859-jr93-m5j4 at 5.4); `osv-scanner` on the web lock confirms both. They're out of scope, already escalated by the coder, and need a 10 → 11 major bump.
 - **info:** filelock is pinned at 4.3.0 on purpose, although 4.5.2 exists. The task says 4.3.0 or later, so this is fine; a later bump can move it.
+
+
+0552fd1 critic @ critic: PASS, verdict file reviews/20261212-filelock-bump/critic-0552fd1.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 0552fd1a…), and the criteria hash matches. The reviewer's verdict (3723724) found no findings to confirm or refute beyond its two info notes, and the minimatch note is confirmed.
+
+- **The lock hunks touch only the three packages:** av 18.1.0 → 18.1.1 and filelock 4.2.10 → 4.3.0 in `uv.lock`, and cross-spawn 7.0.6 → 7.1.2 in `web/package-lock.json`. No dependency lines changed.
+- **Hashes, checked by the critic against PyPI's JSON API and the npm registry:**
+  - all 19 av 18.1.1 sha256 digests and both filelock 4.3.0 digests are published on PyPI, and neither release is yanked;
+  - the cross-spawn 7.1.2 integrity equals npm's `dist.integrity`.
+- **Runtime, in a scratch venv from `uv sync --frozen --extra dev`** (av 18.1.1, filelock 4.3.0, huggingface_hub 1.28.0, faster_whisper 1.2.1):
+  - huggingface_hub's `WeakFileLock` passes `mode=0o664` and keeps its `SoftFileLock` branch. Its lock file came out `0o664` under umask 002. A second acquirer blocked while the lock was held and got it after release.
+  - `generate.py` extracts 16 kHz mono WAV with ffmpeg, and faster-whisper's `decode_audio` reads it with av. A 16 kHz mono WAV, a 48 kHz stereo WAV and a 5.1 FLAC each decoded to float32 of the expected length with no crash. 5.1 is a non-default channel layout, the area of 18.1.0's double free.
+- **CI osv-scan:** the job runs osv-scanner-action v2.5.1 on `uv.lock` only (`ci.yml:87-90`). Local osv-scanner 2.5.1 on this lock → "No issues found" (the database is live; as of today).
+- **Break attempts:**
+  - a lock diff that drifts outside the three packages (none);
+  - a hash that isn't on PyPI or npm (none);
+  - an HF lock mode or contention regression (none);
+  - an av decode crash on a non-default channel layout (none).
+- **Not re-run:** the full pytest. I relied on the reviewer's run (4876 passed).
