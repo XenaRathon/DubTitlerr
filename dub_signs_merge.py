@@ -585,6 +585,13 @@ def build(video, dub_srt, out_ass):
                             log(f"  style conflict: '{sname}' — font/size differ, using first definition")
                     else:
                         base.styles[sname] = sty
+    if not kept:
+        # Every loaded track kept nothing: the ordinary signs-free episode (a mixed JA+EN dialogue track whose spoken lines
+        # keep_event() rejects). Writing an .ass now would deliver a script holding only the Dubtitles, which as a sidecar
+        # forces a burn-in transcode on clients that would direct-play the .srt, and as a mux embeds a dialogue-only track
+        # under the signs name. Report it like "no stream loaded", and let process_one keep the .srt.
+        log("  no sign events kept — leaving the dialogue-only .srt")
+        return "no-signs", 0, 0
     # bottom dub dialogue style
     #
     # PlayResY is NOT a font scalar: it is the coordinate space every value in the script is

@@ -253,8 +253,12 @@ TRACK_NAME = "Dubtitles"
 # Adoption is 4/11, NOT 11/11. The 576 stamps live at v4 were produced by the current
 # decoder, so they are transcribe-fresh and only text-stale: they migrate at
 # watch-gated pace instead of burning ~2 GPU-days to record a bookkeeping change.
+#
+# v12 (2026-12-12): a signs track that loads but keeps no sign event no longer becomes an .ass holding only the
+# Dubtitles. build() reports "no-signs" and the episode delivers its dialogue-only .srt. Output changes for every episode
+# that keeps no sign, so the stamped ones re-derive. Text tier only: re-derives from words.json where one exists, no GPU.
 TRANSCRIBE_VERSION = 4
-TEXT_VERSION = 11
+TEXT_VERSION = 12
 # GRANDFATHER_VERSION: fixed constant, never changes. The version assumed for a stamp
 # written before versioning existed (no "version" key). At introduction it equalled
 # the pipeline version, so that rollout regenerated nothing.
