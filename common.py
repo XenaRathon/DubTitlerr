@@ -482,18 +482,41 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
         doc["mode"] = mode
     if sidecar:
         doc["sidecar"] = sidecar
+        # What the file was when we delivered it. A file at this name that no longer matches was rewritten by somebody else
+        # (Bazarr writes the same names), and is not ours to overwrite or delete (delivered_sidecar_paths).
+        try:
+            sst = os.stat(os.path.join(os.path.dirname(path), sidecar))
+            doc["sidecar_size"], doc["sidecar_mtime"] = sst.st_size, sst.st_mtime
+        except OSError:
+            pass
     atomic_write(path, lambda f: json.dump(doc, f))
 
 
-def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
-    """The file this stamp's sidecar delivery left beside the video, as a list (empty when there is none to find). Only the name
-    the stamp recorded counts: a file that merely has the CURRENT suffix may be somebody else's (Bazarr, a hand-made .srt),
-    and the recorded name stays right after OUTPUT_SUFFIX is changed. A name with a path part, or one that is not this
-    episode's, is ignored."""
+def recorded_sidecar_path(stem: str, stamp: dict | None) -> str | None:
+    """The path of the file this stamp says a sidecar delivery left beside the video, whatever that file is now. None when the
+    stamp records none, or the name has a path part or is not this episode's."""
     name = stamp.get("sidecar") if isinstance(stamp, dict) and stamp_mode(stamp) == "sidecar" else None
     if not isinstance(name, str) or os.path.basename(name) != name or not name.startswith(os.path.basename(stem) + "."):
+        return None
+    return os.path.join(os.path.dirname(stem), name)
+
+
+def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
+    """The file this stamp's sidecar delivery left beside the video, as a list: empty when there is none to find, or when the
+    file at the recorded name is no longer the one we delivered. Ownership is the name AND the size and mtime the stamp
+    recorded: a file that merely has the CURRENT suffix may be somebody else's (Bazarr, a hand-made .srt), and so may a file
+    Bazarr has since rewritten at our recorded name. The recorded name stays right after OUTPUT_SUFFIX is changed. A stamp
+    from before size and mtime were recorded names a file we cannot vouch for: it is not ours."""
+    path = recorded_sidecar_path(stem, stamp)
+    if path is None or not isinstance(stamp, dict):
         return []
-    return [os.path.join(os.path.dirname(stem), name)]
+    try:
+        st = os.stat(path)
+    except OSError:
+        return []
+    if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
+        return []
+    return [path]
 
 
 def read_stamp(path: str) -> dict | None:

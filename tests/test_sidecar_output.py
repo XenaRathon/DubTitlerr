@@ -468,7 +468,7 @@ def test_our_own_earlier_delivery_is_not_backed_up_again(tmp_path, monkeypatch):
     assert "New text." in open(stem + ".en.srt").read()
 
 
-def test_the_bak_slot_is_replaced_only_by_the_next_foreign_file(tmp_path, monkeypatch):
+def test_a_second_foreign_file_never_replaces_the_first_one_s_backup(tmp_path, monkeypatch):
     video, stem = _episode(tmp_path)
     monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
     for n, text in enumerate(("first", "second")):
@@ -479,7 +479,8 @@ def test_the_bak_slot_is_replaced_only_by_the_next_foreign_file(tmp_path, monkey
             with open(stem + SRT, "w") as f:
                 f.write("1\n00:00:01,000 --> 00:00:02,000\nAgain.\n")
         assert mux.process(video, apply=True) == "sidecar"
-    assert open(stem + ".en.srt.bak").read() == "second"
+    assert open(stem + ".en.srt.bak").read() == "first", "the first backup is never replaced"
+    assert open(stem + ".en.srt.bak.1").read() == "second"
 
 
 def test_a_foreign_file_that_cannot_be_kept_blocks_the_delivery(tmp_path, monkeypatch):
@@ -487,14 +488,14 @@ def test_a_foreign_file_that_cannot_be_kept_blocks_the_delivery(tmp_path, monkey
     monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
     with open(stem + ".en.srt", "w") as f:
         f.write("theirs")
-    real = os.replace
+    real = os.rename
 
     def refuse_bak(a, b, *rest):
         if str(b).endswith(".bak"):
             raise OSError("read-only")
         return real(a, b, *rest)
 
-    monkeypatch.setattr(mux.os, "replace", refuse_bak)
+    monkeypatch.setattr(mux.os, "rename", refuse_bak)
     assert mux.process(video, apply=True) == "sidecar-write-failed"
     assert open(stem + ".en.srt").read() == "theirs", "never overwritten"
     assert os.path.exists(stem + SRT) and not os.path.exists(stem + STAMP)
@@ -718,9 +719,9 @@ OLD = 1_700_000_000
 def _delivered_at(tmp_path, monkeypatch, suffix=".en", artifact=ASS):
     monkeypatch.setenv("OUTPUT_SUFFIX", suffix)
     video, stem = _episode(tmp_path, artifact=artifact)
+    os.utime(stem + artifact, (OLD, OLD))  # before delivery: the stamp records the file's mtime, and the rename keeps it
     assert mux.process(video, apply=True) == "sidecar"
-    for p in (stem + suffix + artifact[len(".eng.dubtitles") :], stem + STAMP):
-        os.utime(p, (OLD, OLD))
+    os.utime(stem + STAMP, (OLD, OLD))
     return video, stem
 
 
@@ -812,3 +813,81 @@ def test_our_own_sidecar_for_a_replaced_video_is_not_treated_as_foreign(tmp_path
     _fresh_srt(stem)
     assert mux.process(video, apply=True) == "sidecar"
     assert not os.path.exists(stem + ".en.srt.bak")
+
+
+# --- round 5 (S2, S3): a rewritten file at our recorded name is foreign; a .bak is never replaced ---------------------------
+
+
+def _bazarr_rewrites(stem, name="ep.en.srt", text="downloaded by Bazarr\n"):
+    p = os.path.join(os.path.dirname(stem), name)
+    with open(p, "w") as f:
+        f.write(text)
+    os.utime(p, (OLD + 500, OLD + 500))  # a different mtime than the one we delivered
+    return p
+
+
+def _stale(stem):
+    doc = common.read_stamp(stem + STAMP)
+    doc["text_version"] = doc["version"] = common.TEXT_VERSION - 1
+    with open(stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    os.utime(stem + STAMP, (OLD, OLD))
+
+
+def test_the_stamp_records_the_size_and_mtime_of_what_it_delivered(tmp_path, monkeypatch):
+    video, stem = _delivered_at(tmp_path, monkeypatch, artifact=SRT)
+    doc = common.read_stamp(stem + STAMP)
+    st = os.stat(stem + ".en.srt")
+    assert (doc["sidecar_size"], doc["sidecar_mtime"]) == (st.st_size, st.st_mtime)
+    assert common.delivered_sidecar_paths(stem, doc) == [stem + ".en.srt"]
+    _bazarr_rewrites(stem)
+    assert common.delivered_sidecar_paths(stem, doc) == [], "no longer the file we delivered"
+
+
+def test_a_redelivery_never_overwrites_a_file_bazarr_wrote_at_our_name(tmp_path, monkeypatch):
+    """The critic's probe: deliver, Bazarr writes the same name, the next re-delivery must not take it."""
+    video, stem = _delivered_at(tmp_path, monkeypatch, artifact=SRT)
+    _bazarr_rewrites(stem)
+    _stale(stem)
+    _fresh_srt(stem, "OURS v2")
+    assert mux.process(video, apply=True) == "sidecar"
+    assert "OURS v2" in open(stem + ".en.srt").read()
+    assert open(stem + ".en.srt.bak").read() == "downloaded by Bazarr\n"
+
+
+def test_a_changed_suffix_does_not_delete_a_file_bazarr_wrote_at_our_old_name(tmp_path, monkeypatch):
+    video, stem = _delivered_at(tmp_path, monkeypatch, artifact=SRT)
+    _bazarr_rewrites(stem)
+    _stale(stem)
+    _fresh_srt(stem)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".eng")
+    assert mux.process(video, apply=True) == "sidecar"
+    assert open(stem + ".en.srt").read() == "downloaded by Bazarr\n"
+    assert os.path.exists(stem + ".eng.srt")
+
+
+def test_a_mux_does_not_delete_a_file_bazarr_wrote_at_our_old_name(tmp_path, monkeypatch):
+    video, stem = _delivered_at(tmp_path, monkeypatch, artifact=SRT)
+    _bazarr_rewrites(stem)
+    mux._remove_old_deliveries(stem, common.read_stamp(stem + STAMP))
+    assert open(stem + ".en.srt").read() == "downloaded by Bazarr\n"
+
+
+def test_a_stamp_without_a_recorded_size_does_not_vouch_for_the_file(tmp_path, monkeypatch):
+    video, stem = _delivered_at(tmp_path, monkeypatch, artifact=SRT)
+    doc = common.read_stamp(stem + STAMP)
+    del doc["sidecar_size"], doc["sidecar_mtime"]
+    assert common.delivered_sidecar_paths(stem, doc) == []
+
+
+def test_backups_never_replace_each_other(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
+    for n in range(3):
+        with open(stem + ".en.srt", "w") as f:
+            f.write(f"theirs {n}")
+        if n:
+            os.remove(stem + STAMP)
+            _fresh_srt(stem, f"again {n}")
+        assert mux.process(video, apply=True) == "sidecar"
+    assert [open(stem + f".en.srt.bak{x}").read() for x in ("", ".1", ".2")] == ["theirs 0", "theirs 1", "theirs 2"]

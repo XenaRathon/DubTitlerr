@@ -259,13 +259,72 @@ def test_muxing_removes_the_sidecar_a_previous_sidecar_delivery_left(tmp_path, m
     monkeypatch.setenv("OUTPUT_MODE", "sidecar")
     monkeypatch.setenv("OUTPUT_SUFFIX", ".en")
     video, stem = _episode(tmp_path)
+    old = 1_700_000_000
+    os.utime(stem + ".eng.dubtitles.srt", (old, old))  # before delivery: the stamp records the file's mtime
     assert mux.process(video, apply=True) == "sidecar"
     assert (tmp_path / "ep.en.srt").exists()
-    old = 1_700_000_000
-    for p in (stem + ".en.srt", stem + common.STAMP_SUFFIX):
-        os.utime(p, (old, old))
+    os.utime(stem + common.STAMP_SUFFIX, (old, old))
     (tmp_path / "ep.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nnew\n")  # generate's rebuild
     monkeypatch.setenv("OUTPUT_MODE", "mux")
     assert mux.process(video, apply=True) == "muxed"
     assert not (tmp_path / "ep.en.srt").exists()
     assert open(video, "rb").read() == MUXED
+
+
+# --- round 5 (S1): the EXDEV fallback never writes into the inode the backup links ---------------------------------------
+
+
+def _exdev_on_the_final_rename(monkeypatch):
+    real_replace = os.replace
+
+    def replace(src, dst, *a, **kw):
+        if str(src).endswith(".muxtmp.mkv"):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_replace(src, dst, *a, **kw)
+
+    real_rename = os.rename
+
+    def rename(src, dst, *a, **kw):  # shutil.move tries a rename first; on mergerfs that is EXDEV too, so it copies
+        if str(src).endswith(".muxtmp.mkv"):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        return real_rename(src, dst, *a, **kw)
+
+    monkeypatch.setattr(mux.os, "replace", replace)
+    monkeypatch.setattr(mux.os, "rename", rename)
+
+
+def test_the_exdev_copy_fallback_leaves_the_backup_holding_the_original_bytes(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    _exdev_on_the_final_rename(monkeypatch)
+    assert mux.process(video, apply=True) == "muxed"
+    assert open(video, "rb").read() == MUXED
+    assert _backup(tmp_path).read_bytes() == ORIG, "the copy landed in a new inode, not the one the backup links"
+    assert os.stat(video).st_ino != os.stat(_backup(tmp_path)).st_ino
+
+
+def test_a_failed_exdev_copy_leaves_the_original_intact_and_the_backup_too(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    _exdev_on_the_final_rename(monkeypatch)
+
+    def partial_move(src, dst, *a, **kw):
+        with open(dst, "wb") as f:
+            f.write(b"muxed-com")
+        raise OSError(errno.EIO, "input/output error")
+
+    monkeypatch.setattr(mux.shutil, "move", partial_move)
+    assert mux.process(video, apply=True) == "error"
+    assert open(video, "rb").read() == ORIG, "the original is back in place, whole"
+    assert _backup(tmp_path).read_bytes() == ORIG
+    kept = [p for p in tmp_path.iterdir() if "muxtmp" in p.name]
+    assert [p.read_bytes() for p in kept] == [MUXED], "the complete new copy is kept (aside or in place)"
+    assert (tmp_path / "ep.dubtitles.mux-recovery").exists()
+
+
+def test_prune_keeps_a_backup_while_a_recovery_marker_is_pending(tmp_path, capsys):
+    backup = tmp_path / ".ep.mkv.dubtitlerr-orig"
+    backup.write_bytes(b"x")
+    (tmp_path / "ep.dubtitles.mux-recovery").write_text("{}")
+    assert mux.prune_backups([str(tmp_path)], now=os.stat(backup).st_ctime + 30 * 86400) == 0
+    assert backup.exists() and "recovery marker" in capsys.readouterr().out
+    os.remove(tmp_path / "ep.dubtitles.mux-recovery")
+    assert mux.prune_backups([str(tmp_path)], now=os.stat(backup).st_ctime + 30 * 86400) == 1

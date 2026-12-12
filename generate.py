@@ -506,7 +506,9 @@ def parked_sidecars(stem):
 def drop_parked_sidecars(stem):
     """Called once this run has written its own srt and conf: the parked copies were
     insurance against a failed replacement, and the replacement landed."""
-    for p in [stem + s for s in SIDECAR_SUFFIXES] + common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX)):
+    # the delivered file by its recorded NAME: what is parked is no longer the file at that name, so nothing else could match
+    recorded = common.recorded_sidecar_path(stem, read_stamp(stem + STAMP_SUFFIX))
+    for p in [stem + s for s in SIDECAR_SUFFIXES] + ([recorded] if recorded else []):
         try:
             os.remove(p + STALE_SUFFIX)
         except OSError:

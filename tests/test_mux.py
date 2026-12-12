@@ -1287,7 +1287,7 @@ def test_process_post_stamp_cleanup_failure_still_records_ok(tmp_path, monkeypat
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(mux, "_finalize", lambda out, final: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
     monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
     real_open = open
 
@@ -1320,7 +1320,7 @@ def test_process_orig_removal_failure_still_removes_sidecars(tmp_path, monkeypat
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(mux, "_finalize", lambda out, final: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
     monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
     real_remove = os.remove
 
@@ -1353,7 +1353,7 @@ def test_process_post_stamp_cleanup_removes_a_stale_ass_part(tmp_path, monkeypat
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(mux, "_finalize", lambda out, final: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
     monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
 
     assert mux.process(str(v), apply=True) == "muxed"

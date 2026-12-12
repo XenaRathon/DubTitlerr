@@ -62,6 +62,7 @@ from common import (
     STAMP_SUFFIX,
     TRACK_NAME,
     delivered_sidecar_paths,
+    recorded_sidecar_path,
     delivery_state,
     is_our_track,
     log,
@@ -184,6 +185,11 @@ def prune_backups(roots, now=None) -> int:
                 if not (f.startswith(".") and f.endswith(BACKUP_SUFFIX)):
                     continue
                 p = os.path.join(dp, f)
+                # a failed cross-device finalize may leave this backup as the only good original: hold it until a human
+                # has resolved the episode (the marker is deleted then)
+                if os.path.exists(os.path.join(dp, os.path.splitext(f[1 : -len(BACKUP_SUFFIX)])[0] + RECOVERY_SUFFIX)):
+                    log(f"  kept backup {p}: a mux-recovery marker is pending for it")
+                    continue
                 try:
                     age = now - os.stat(p).st_ctime
                     if age > limit:
@@ -580,16 +586,22 @@ def _keep_foreign_subtitle(dest, stamp, video_stat):
     prev = read_stamp(stamp)
     ours = False
     if isinstance(prev, dict) and stamp_mode(prev) == "sidecar":
-        named = [os.path.abspath(p) for p in delivered_sidecar_paths(stamp[: -len(STAMP_SUFFIX)], prev)]
-        if named:  # the stamp says exactly which file it delivered: nothing else is ours
-            ours = os.path.abspath(dest) in named
+        stem = stamp[: -len(STAMP_SUFFIX)]
+        if recorded_sidecar_path(stem, prev):
+            # the stamp says exactly which file it delivered, and what it was: ours only while it still is that file
+            ours = os.path.abspath(dest) in [os.path.abspath(p) for p in delivered_sidecar_paths(stem, prev)]
         else:  # a stamp that names none: fall back to "describes this very video"
             ours = prev.get("size") == video_stat.st_size and prev.get("mtime") == video_stat.st_mtime
     if ours:
         return
     try:
-        os.replace(dest, dest + ".bak")
-        log(f"  NOTE: kept the existing {os.path.basename(dest)} as {os.path.basename(dest)}.bak")
+        bak = dest + ".bak"  # never replace an existing backup: the first free of .bak, .bak.1, .bak.2, ...
+        n = 0
+        while os.path.lexists(bak):
+            n += 1
+            bak = f"{dest}.bak.{n}"
+        os.rename(dest, bak)
+        log(f"  NOTE: kept the existing {os.path.basename(dest)} as {os.path.basename(bak)}")
     except OSError as e:
         # not overwriting is the whole point: let the delivery fail, and retry next pass
         raise OSError(f"could not keep the existing {os.path.basename(dest)} ({e})") from e
@@ -668,15 +680,35 @@ class FinalizeCopyError(OSError):
     failure happens before dst is touched."""
 
 
-def _finalize(tmp, dst):
-    """Move tmp -> dst atomically; fall back to a cross-branch copy on mergerfs EXDEV."""
+def _finalize(tmp, dst, keep=None):
+    """Move tmp -> dst atomically; fall back to a cross-branch copy on mergerfs EXDEV.
+
+    The copy must never write INTO dst's inode: the mux backup is a hardlink to it, so an in-place copy would put the muxed
+    bytes in the backup too. dst is unlinked first (its inode lives on in the backup) and the copy creates a new one. If the
+    copy fails, ``keep`` (the backup) is linked back into place, so dst is the original again, and tmp still holds the only
+    complete new copy (FinalizeCopyError, as before)."""
     try:
         os.replace(tmp, dst)
     except OSError as e:
         if getattr(e, "errno", None) == errno.EXDEV:
             try:
+                if os.path.lexists(dst):
+                    os.unlink(dst)
                 shutil.move(tmp, dst)
             except OSError as ce:
+                restored = False
+                try:
+                    if os.path.lexists(dst):
+                        os.unlink(dst)  # a partial copy, in a new inode
+                    if keep and os.path.exists(keep):
+                        os.link(keep, dst)
+                        restored = True
+                except OSError:
+                    pass
+                log(
+                    f"  finalize copy failed ({ce}); "
+                    + ("the original is back in place" if restored else "the original may be missing")
+                )
                 raise FinalizeCopyError(str(ce)) from ce
         else:
             raise
@@ -880,7 +912,7 @@ def process(orig, apply):
             log(f"  ERROR: could not back up {os.path.basename(orig)} — mux refused, the original is untouched")
             write_stage(stem, "mux", "refused", "backup-failed")
             return "refused"
-        _finalize(out, final)  # write the muxed mkv
+        _finalize(out, final, keep=backup_path(orig))  # write the muxed mkv
         stamped = False  # renamed: the stamp is now valid, keep it whatever follows
         # The stamp is written: the episode IS done. Cleanup failures from here on must not
         # reach the crashed path below — the next sweep returns already-muxed at the stamp
