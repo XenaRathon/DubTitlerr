@@ -5,7 +5,7 @@ Created: 2026-12-12
 Type: code
 Assigned: coder@claude sonnet (code-coder3)
 Reason: built season ranges on the same files (common.py, merge_pass.sh); Claude coder, DeepSeek near its monthly cap.
-Owns: mux.py, common.py (stamp, TEXT_VERSION, sidecar helpers only), merge_pass.sh, generate.py (sidecar re-park only), dub_signs_merge.py (empty-signs return and dialogue font only), settings_registry.py (OUTPUT_MODE, OUTPUT_SUFFIX, KEEP_LANGS, REVIEW_GATE_SHOWS rows only), review_status.py and decisions.py (stamp readers only), tests/test_mux.py, tests/test_dub_signs_merge.py, tests/test_merge_pass.py, tests/test_settings_registry.py, tests/test_settings_registry_scan.py, tests/test_review_status.py, tests/test_reopen_for_signs.py, tests/test_migrate_write_v1_stamps.py, tests/test_sidecar_output.py (new), tests/test_mux_backup.py (new), tests/test_merge_pass_app_dir.py (new), .procoder/todo/20261212-sidecar-default.md (Result only)
+Owns: mux.py, common.py (stamp, TEXT_VERSION, sidecar helpers only), merge_pass.sh, generate.py (sidecar re-park only), dub_signs_merge.py (empty-signs return and dialogue font only), settings_registry.py (OUTPUT_MODE, OUTPUT_SUFFIX, KEEP_LANGS, REVIEW_GATE_SHOWS rows only), review_status.py and decisions.py (stamp readers only), tests/test_mux.py, tests/test_dub_signs_merge.py, tests/test_merge_pass.py, tests/test_settings_registry.py, tests/test_settings_registry_scan.py, tests/test_review_status.py, tests/test_reopen_for_signs.py, tests/test_migrate_write_v1_stamps.py, conftest.py (output-mode fixture), tests/test_common.py (TEXT_VERSION pin), gen_loop.sh (OUTPUT_MODE check only), generate.py (text-build marker, round 2), tests/test_sidecar_output.py (new), tests/test_mux_backup.py (new), tests/test_merge_pass_app_dir.py (new), .procoder/todo/20261212-sidecar-default.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-sidecar, branch `feat/sidecar-default`, from feat/season-ranges 7318697 (PR #69, reviewed and closed, waiting only on a flaky CI test; it merges into main as-is)
 Design brief (read it first, all of it): /home/xena/work/code/.team/master-prompt/dubtitlerr/saxxy.md, parts 1-3. Its line numbers are at 98ad3d5; re-locate them at 7318697. Its questions 1-4 are answered below.
 
@@ -41,6 +41,15 @@ Out of scope: `MUX_KEEP_ALL_SUBS`, the fork's publish gate (`60ab8fd`), force re
 - **No locking:** AGENTS.md:12 says nothing locks across workers. Don't add flock, fcntl or O_EXCL; use rename atomicity and tmp+replace.
 - **Public repo:** write nothing private in the task file (no secrets, host credentials or personal data).
 - **Outside Owns:** anything you notice outside `Owns:` goes in Result as an escalation; don't fix it.
+
+### Lead addendum (round 2, 2026-12-12)
+Escalations 1-3 and 7 settled by the lead:
+- **E1:** close item 7 fully. Add the fork's text-build marker (written where the text stage writes its outputs in `generate.py`, read by `write_stamp`), so an episode built under an older TEXT_VERSION and never stamped is not stamped current. Keep the merge-pass refusal too only if the marker doesn't already cover its case; otherwise remove it, and say which in Result. Test that fails without it.
+- **E2:** `gen_loop.sh` is fatal on a bad `OUTPUT_MODE` before any work, like `merge_pass.sh` (now in Owns).
+- **E3:** `conftest.py` and `tests/test_common.py` are now in Owns; the autouse mux fixture is fine.
+- **E4:** keep one slot per video, as built.
+- **E7:** the SC1091 suppression is fine.
+Don't build extraction (upgrade note item 5); that's a separate decision.
 
 ## Acceptance criteria
 
