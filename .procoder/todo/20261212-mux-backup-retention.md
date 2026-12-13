@@ -329,3 +329,20 @@ All four are met.
 2. **Not met in practice:** the rules (oldest first, never a marker-held backup or the current one, each deletion logged, `0` off) hold in the tests with faked free space. But on btrfs, the deployment's branch filesystem, the floor does not stop at the floor; it deletes every eligible backup (K1).
 3. **Met:** the registry rows and help text (`settings_registry.py:107-108`) and one settings line per pass (test).
 4. **Met:** suite, gate and scope as above.
+
+### Round 5
+
+Critic REJECT at 6e20d09: K1 and K6 fixed; K5 not changed (see below).
+
+**What changed** (`mux.py`, `tests/test_mux_backup.py`)
+- K1: `enforce_free_space_floor` measures each filesystem once (`_fs_space(path)` → free and total bytes, replacing `_fs_free_pct`), computes the deficit in bytes (`total * floor / 100 - free`), and deletes oldest first while subtracting each deleted backup's allocated size (`st_blocks * 512`, taken when the walk stats it) until the deficit is covered. It never re-measures, so a filesystem that releases space late no longer makes it delete every eligible backup. Skips are unchanged (marker, current mux's backup, nlink > 1). The deletion log line now says the bytes freed.
+- K6: when `statvfs` fails for a root, the pass-start call (`report=True`) logs once `WARNING: free-space floor is off for <root>: its free space could not be measured`; the per-backup call stays quiet. Nothing is deleted there.
+
+**Evidence**
+- K1: `test_the_floor_measures_once_and_pays_the_deficit_with_each_deleted_backups_allocated_size`: five backups of 1, 3, 1, 1, 1 blocks and a fake that never shows freed space, 4196 bytes short: exactly the oldest two go (4096 is not enough, 4096 + 12288 is), three stay. The other floor tests now use the same never-freeing fake (`_fake_free(short=…)`), including the real `merge_pass.sh` one.
+- K6: `test_a_filesystem_that_cannot_be_measured_is_reported_once_per_pass_and_nothing_is_deleted` (real `os.statvfs` raising): one line with the path, quiet on the per-backup call, no deletion.
+- Fail without it: with the round-4 `mux.py`, both new tests fail (2 failed).
+- Gate: `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `5 clean, 1 unformatted, 0 unchecked, 0 out of scope, 82 hygiene finding(s) (0 blocking)`.
+- Full suite: `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5127 passed in 225.06s`, rc=0.
+
+**K5 (not changed, your call):** the age prune uses **ctime**, and mtime cannot replace it. A mux backup is a hardlink of the original video's inode, so its mtime is the video's mtime (often years old): every fresh backup would read as expired at once (`test_prune_age_is_ctime_not_mtime` pins this). The mtime cannot be set to the backup time without changing the video's mtime, which the stamp matches. The risk the critic names is real but runs the safe way: an external chown or any inode change moves ctime forward, so a backup lives longer, never shorter (the code comment already says so). A fix needs a separate recorded backup time (for example in the marker-free stamp), which is outside Owns.
