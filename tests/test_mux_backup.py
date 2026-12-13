@@ -8,6 +8,7 @@ import errno
 import os
 import stat
 import subprocess
+import time
 
 import pytest
 
@@ -161,7 +162,7 @@ def test_prune_removes_only_backups_older_than_14_days_and_logs_each(tmp_path, c
     # the age of a hardlinked backup is its ctime (link() sets it); its mtime is the original video's, years ago
     os.utime(old, (1, 1))
     os.utime(new, (1, 1))
-    assert mux.BACKUP_KEEP_DAYS == 14
+    assert mux.DEFAULT_BACKUP_DAYS == mux.backup_days() == 14
     removed = mux.prune_backups([str(tmp_path)], now=ctime + 13 * 86400)
     assert removed == 0 and old.exists() and new.exists()
     os.utime(new, None)  # touching it changes ctime too
@@ -193,7 +194,7 @@ def test_main_prune_backups_flag(tmp_path, monkeypatch, capsys):
 # --- end to end through merge_pass.sh ------------------------------------------------------------------------------------
 
 
-def _merge_pass(tmp_path, days_later):
+def _merge_pass(tmp_path, days_later, **extra_env):
     """One real merge_pass.sh run over a library holding one backup. ``days_later`` fakes the clock the python stages see (a
     sitecustomize on PYTHONPATH, test-only: ctime cannot be set, and production gets no knob for it)."""
     root = tmp_path / "library"
@@ -225,7 +226,11 @@ def _merge_pass(tmp_path, days_later):
         MERGE_ROOTS=str(root),
         APP_DIR=str(app),
         PYTHONPATH=os.pathsep.join((str(clock), REPO)),
+        MUX_BACKUP_MIN_FREE_PCT="0",  # these tests are about age; the floor has its own below
     )
+    for k in ("MUX_BACKUP_DAYS",):
+        env.pop(k, None)
+    env.update(extra_env)
     res = subprocess.run(
         ["/bin/sh", os.path.join(REPO, "merge_pass.sh")], env=env, cwd=str(root), capture_output=True, text=True, timeout=120
     )
@@ -328,3 +333,231 @@ def test_prune_keeps_a_backup_while_a_recovery_marker_is_pending(tmp_path, capsy
     assert backup.exists() and "recovery marker" in capsys.readouterr().out
     os.remove(tmp_path / "ep.dubtitles.mux-recovery")
     assert mux.prune_backups([str(tmp_path)], now=os.stat(backup).st_ctime + 30 * 86400) == 1
+
+
+# --- MUX_BACKUP_DAYS and MUX_BACKUP_MIN_FREE_PCT -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def _clean_backup_env(monkeypatch):
+    for k in ("MUX_BACKUP_DAYS", "MUX_BACKUP_MIN_FREE_PCT", "MERGE_ROOTS"):
+        monkeypatch.delenv(k, raising=False)
+
+
+def test_the_defaults_are_14_days_and_a_10_percent_floor(_clean_backup_env):
+    assert (mux.backup_days(), mux.backup_min_free_pct()) == (14, 10.0)
+    assert "MUX_BACKUP_DAYS=14 (default)" in mux.backup_settings_line()
+    assert "MUX_BACKUP_MIN_FREE_PCT=10 (default)" in mux.backup_settings_line()
+
+
+@pytest.mark.parametrize("value, days", [("0", 0), ("14", 14), ("365", 365), (" 7 ", 7), ("", 14)])
+def test_backup_days_accepts_whole_days_from_0_to_365(monkeypatch, value, days):
+    monkeypatch.setenv("MUX_BACKUP_DAYS", value)
+    assert mux.backup_days() == days
+
+
+@pytest.mark.parametrize("bad", ["-1", "366", "14.5", "abc", "1e2", "nan", "0x10"])
+def test_backup_days_rejects_anything_else(monkeypatch, bad):
+    monkeypatch.setenv("MUX_BACKUP_DAYS", bad)
+    with pytest.raises(ValueError, match="MUX_BACKUP_DAYS"):
+        mux.backup_days()
+
+
+@pytest.mark.parametrize("value, pct", [("0", 0.0), ("10", 10.0), ("12.5", 12.5), ("50", 50.0), ("", 10.0)])
+def test_backup_min_free_pct_accepts_0_to_50(monkeypatch, value, pct):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", value)
+    assert mux.backup_min_free_pct() == pct
+
+
+@pytest.mark.parametrize("bad", ["-0.1", "50.1", "abc", "nan", "inf", "-inf"])
+def test_backup_min_free_pct_rejects_anything_else(monkeypatch, bad):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", bad)
+    with pytest.raises(ValueError, match="MUX_BACKUP_MIN_FREE_PCT"):
+        mux.backup_min_free_pct()
+
+
+@pytest.mark.parametrize("name, bad", [("MUX_BACKUP_DAYS", "400"), ("MUX_BACKUP_MIN_FREE_PCT", "75")])
+def test_a_bad_value_is_fatal_for_mux_main_and_the_prune_call(tmp_path, monkeypatch, capsys, name, bad):
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv(name, bad)
+    assert mux.main(["--apply", video]) == 2
+    out = capsys.readouterr().out
+    assert "FATAL" in out and name in out
+    assert mux.main(["--prune-backups", str(tmp_path)]) == 2
+    assert open(video, "rb").read() == ORIG and not _backup(tmp_path).exists()
+
+
+@pytest.mark.parametrize("name, bad", [("MUX_BACKUP_DAYS", "400"), ("MUX_BACKUP_MIN_FREE_PCT", "75")])
+def test_a_bad_value_stops_the_merge_pass_before_any_stage(tmp_path, name, bad):
+    res, backup = _merge_pass(tmp_path, days_later=0, **{name: bad})
+    assert res.returncode == 1, res.stdout + res.stderr
+    assert "FATAL" in res.stdout and name in res.stdout
+    assert "### assemble" not in res.stdout
+    assert backup.exists()
+
+
+def test_the_pass_logs_the_effective_values_once(tmp_path):
+    res, _ = _merge_pass(tmp_path, days_later=0, MUX_BACKUP_DAYS="30")
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert res.stdout.count("backup retention:") == 1
+    assert "MUX_BACKUP_DAYS=30 MUX_BACKUP_MIN_FREE_PCT=0" in res.stdout
+
+
+def test_days_zero_deletes_the_backup_right_after_a_verified_mux(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUX_BACKUP_DAYS", "0")
+    video, stem = _episode(tmp_path)
+    seen = {}
+    real_finalize = mux._finalize
+
+    def spy(out, final, **kw):
+        seen["backup_during"] = _backup(tmp_path).exists()  # it must exist while the original is being replaced
+        return real_finalize(out, final, **kw)
+
+    monkeypatch.setattr(mux, "_finalize", spy)
+    assert mux.process(video, apply=True) == "muxed"
+    assert seen["backup_during"] is True
+    assert not _backup(tmp_path).exists()
+    assert open(video, "rb").read() == MUXED
+
+
+def test_days_zero_keeps_the_backup_when_the_mux_does_not_succeed(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUX_BACKUP_DAYS", "0")
+    video, stem = _episode(tmp_path)
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "bad")
+    assert mux.process(video, apply=True).startswith("verify-")
+    assert not _backup(tmp_path).exists(), "no backup is made before verification"
+    assert open(video, "rb").read() == ORIG
+
+
+def test_the_default_14_days_keeps_the_backup_after_a_mux(tmp_path, _clean_backup_env):
+    video, stem = _episode(tmp_path)
+    assert mux.process(video, apply=True) == "muxed"
+    assert _backup(tmp_path).read_bytes() == ORIG
+
+
+@pytest.mark.parametrize("days, age, kept", [(30, 20, True), (30, 31, False), (1, 2, False), (0, 0.001, False), (365, 364, True)])
+def test_prune_keeps_backups_younger_than_the_setting(tmp_path, monkeypatch, days, age, kept):
+    monkeypatch.setenv("MUX_BACKUP_DAYS", str(days))
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "0")
+    p = tmp_path / ".a.mkv.dubtitlerr-orig"
+    p.write_bytes(b"x")
+    mux.prune_backups([str(tmp_path)], now=os.stat(p).st_ctime + age * 86400)
+    assert p.exists() is kept
+
+
+# --- the free-space floor ------------------------------------------------------------------------------------------------
+
+
+def _backups(tmp_path, names):
+    """Backup files, oldest first (distinct ctimes), as plain files (nlink 1: the original has been replaced)."""
+    out = []
+    for n in names:
+        p = tmp_path / f".{n}.mkv.dubtitlerr-orig"
+        p.write_bytes(b"x" * 10)
+        out.append(p)
+        time.sleep(0.02)
+    return out
+
+
+def _fake_free(monkeypatch, start, per_deletion, files):
+    """Free space that rises ``per_deletion`` percent for each of ``files`` that is gone."""
+
+    def free(path):
+        return start + per_deletion * sum(1 for f in files if not f.exists())
+
+    monkeypatch.setattr(mux, "_fs_free_pct", free)
+
+
+def test_below_the_floor_the_oldest_backups_go_first_until_it_is_cleared(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    files = _backups(tmp_path, ["a", "b", "c", "d"])
+    _fake_free(monkeypatch, start=4.0, per_deletion=3.0, files=files)  # 4 -> 7 -> 10: two deletions
+    assert mux.enforce_free_space_floor([str(tmp_path)]) == 2
+    assert [f.exists() for f in files] == [False, False, True, True]
+    out = capsys.readouterr().out
+    assert out.count("pruned backup") == 2 and out.count("below free-space floor") == 2
+    assert ".a.mkv" in out.split("pruned backup")[1] and ".b.mkv" in out.split("pruned backup")[2]
+
+
+def test_above_the_floor_nothing_is_deleted(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    files = _backups(tmp_path, ["a", "b"])
+    _fake_free(monkeypatch, start=10.0, per_deletion=3.0, files=files)
+    assert mux.enforce_free_space_floor([str(tmp_path)]) == 0
+    assert all(f.exists() for f in files)
+
+
+def test_floor_zero_turns_it_off(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "0")
+    files = _backups(tmp_path, ["a", "b"])
+    _fake_free(monkeypatch, start=0.5, per_deletion=1.0, files=files)
+    assert mux.enforce_free_space_floor([str(tmp_path)]) == 0
+    assert all(f.exists() for f in files)
+
+
+def test_a_backup_held_by_a_recovery_marker_is_never_deleted(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    files = _backups(tmp_path, ["a", "b", "c"])
+    (tmp_path / "a.dubtitles.mux-recovery").write_text("{}")
+    _fake_free(monkeypatch, start=7.0, per_deletion=3.0, files=files)
+    assert mux.enforce_free_space_floor([str(tmp_path)]) == 1
+    assert files[0].exists() and not files[1].exists() and files[2].exists()
+    assert "recovery marker" in capsys.readouterr().out
+
+
+def test_the_backup_of_the_video_being_muxed_is_protected(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    files = _backups(tmp_path, ["a", "b"])
+    _fake_free(monkeypatch, start=7.0, per_deletion=3.0, files=files)
+    assert mux.enforce_free_space_floor([str(tmp_path)], protect=[str(files[0])]) == 1
+    assert files[0].exists() and not files[1].exists()
+
+
+def test_a_backup_that_still_shares_an_inode_with_a_live_file_frees_nothing_and_is_kept(tmp_path, monkeypatch):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    video = tmp_path / "a.mkv"
+    video.write_bytes(b"x")
+    linked = tmp_path / ".a.mkv.dubtitlerr-orig"
+    os.link(video, linked)
+    time.sleep(0.02)
+    (plain,) = _backups(tmp_path, ["b"])
+    _fake_free(monkeypatch, start=4.0, per_deletion=3.0, files=[linked, plain])
+    assert mux.enforce_free_space_floor([str(tmp_path)]) == 1
+    assert linked.exists() and not plain.exists()
+
+
+def test_an_unreachable_floor_is_reported_once_by_the_pass_and_not_by_the_per_backup_call(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    files = _backups(tmp_path, ["a", "b"])
+    monkeypatch.setattr(mux, "_fs_free_pct", lambda p: 2.0)  # deleting frees nothing in this fake
+    assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 2
+    out = capsys.readouterr().out
+    assert out.count("free-space floor not reached") == 1
+    _backups(tmp_path, ["c"])
+    mux.enforce_free_space_floor([str(tmp_path)])
+    assert "not reached" not in capsys.readouterr().out
+
+
+def test_only_the_filesystem_below_the_floor_is_touched(tmp_path, monkeypatch):
+    """Two roots on 'different filesystems': the one above the floor keeps its backups."""
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    low, high = tmp_path / "low", tmp_path / "high"
+    low.mkdir()
+    high.mkdir()
+    lf, hf = _backups(low, ["a"]), _backups(high, ["a"])
+    monkeypatch.setattr(mux, "_fs_free_pct", lambda path: 20.0 if str(path).startswith(str(high)) else 1.0)
+    assert mux.enforce_free_space_floor([str(low), str(high)]) == 1
+    assert not lf[0].exists() and hf[0].exists()
+
+
+def test_a_new_backup_makes_room_first_without_touching_its_own_slot(tmp_path, monkeypatch, capsys):
+    """process(): below the floor, the oldest OTHER backup goes before the new one is made; this video's own slot is protected."""
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path))
+    video, stem = _episode(tmp_path)
+    own, other = _backups(tmp_path, ["ep", "other"])  # own slot is the OLDER one
+    _fake_free(monkeypatch, start=7.0, per_deletion=3.0, files=[own, other])
+    assert mux.process(video, apply=True) == "muxed"
+    assert not other.exists(), "the other video's backup made room"
+    assert own.exists() and own.read_bytes() == ORIG, "this video's slot was replaced by the new backup, not deleted first"
+    assert "below free-space floor" in capsys.readouterr().out

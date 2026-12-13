@@ -118,9 +118,53 @@ def has_room(free_bytes: float, src_size: int) -> bool:
 
 
 # The original bytes survive a mux: a hardlink beside the video, made right before the replace. One slot per video (a re-mux
-# replaces it). Pruned after BACKUP_KEEP_DAYS by every merge pass; a constant rather than a setting, and every prune is logged.
+# replaces it). Pruned by every merge pass: after MUX_BACKUP_DAYS, and early, oldest first, when the filesystem holding them
+# falls below MUX_BACKUP_MIN_FREE_PCT. Every deletion is logged. A deleted backup can no longer restore the original video.
 BACKUP_SUFFIX = ".dubtitlerr-orig"
-BACKUP_KEEP_DAYS = 14
+DEFAULT_BACKUP_DAYS = 14
+DEFAULT_BACKUP_MIN_FREE_PCT = 10.0
+
+
+def _setting(name):
+    raw = os.environ.get(name)
+    return None if raw is None or raw.strip() == "" else raw.strip()
+
+
+def backup_days() -> int:
+    """MUX_BACKUP_DAYS: whole days a backup is kept, 0-365 (0: deleted as soon as the mux is verified). Unset gives the default;
+    anything outside the range raises ValueError (the stages that mux are fatal on it, as on a bad OUTPUT_MODE)."""
+    raw = _setting("MUX_BACKUP_DAYS")
+    if raw is None:
+        return DEFAULT_BACKUP_DAYS
+    try:
+        n = int(raw)
+    except ValueError:
+        n = -1
+    if not 0 <= n <= 365:
+        raise ValueError(f"MUX_BACKUP_DAYS={raw!r} is not a whole number of days from 0 to 365")
+    return n
+
+
+def backup_min_free_pct() -> float:
+    """MUX_BACKUP_MIN_FREE_PCT: the free-space floor, 0-50 percent (0: off). Unset gives the default; anything outside the
+    range, or not a finite number, raises ValueError."""
+    raw = _setting("MUX_BACKUP_MIN_FREE_PCT")
+    if raw is None:
+        return DEFAULT_BACKUP_MIN_FREE_PCT
+    try:
+        x = float(raw)
+    except ValueError:
+        x = -1.0
+    if not 0 <= x <= 50:  # false for nan too
+        raise ValueError(f"MUX_BACKUP_MIN_FREE_PCT={raw!r} is not a number from 0 to 50")
+    return x
+
+
+def backup_settings_line() -> str:
+    """The effective values, saying which are the defaults (visible defaults)."""
+    d = " (default)" if _setting("MUX_BACKUP_DAYS") is None else ""
+    p = " (default)" if _setting("MUX_BACKUP_MIN_FREE_PCT") is None else ""
+    return f"backup retention: MUX_BACKUP_DAYS={backup_days()}{d} MUX_BACKUP_MIN_FREE_PCT={backup_min_free_pct():g}{p}"
 
 
 def backup_path(orig: str) -> str:
@@ -171,13 +215,14 @@ def make_backup(orig: str) -> str | None:
 
 
 def prune_backups(roots, now=None) -> int:
-    """Delete .<name>.dubtitlerr-orig files older than BACKUP_KEEP_DAYS under ``roots``; one log line each. Returns how many.
+    """Delete .<name>.dubtitlerr-orig files older than MUX_BACKUP_DAYS under ``roots``; one log line each. Returns how many.
 
     Age is the ctime, not the mtime: a hardlinked backup IS the original video's inode, so its mtime is whenever the video was
     downloaded (often years ago) and would read as expired at once. link() and a copy both set ctime to the moment of the
     backup. (Any later change to the inode also moves it, which only lengthens a backup's life.)"""
     now = time.time() if now is None else now
-    limit = BACKUP_KEEP_DAYS * 86400
+    keep_days = backup_days()
+    limit = keep_days * 86400
     removed = 0
     for root in roots:
         for dp, _, files in os.walk(root):
@@ -195,10 +240,78 @@ def prune_backups(roots, now=None) -> int:
                     if age > limit:
                         os.remove(p)
                         removed += 1
-                        log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {BACKUP_KEEP_DAYS})")
+                        log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {keep_days})")
                 except OSError as e:
                     log(f"  WARNING: could not prune {p} ({e})")
     return removed
+
+
+def _fs_free_pct(path: str) -> float:
+    """Percent of the filesystem holding ``path`` that is free to us (100 when it cannot be measured)."""
+    try:
+        s = os.statvfs(path)
+        return 100.0 * s.f_bavail / s.f_blocks if s.f_blocks else 100.0
+    except OSError:
+        return 100.0
+
+
+def enforce_free_space_floor(roots, protect=(), report=False) -> int:
+    """MUX_BACKUP_MIN_FREE_PCT: while a filesystem holding backups has less free space than the floor, delete ITS backups
+    under ``roots``, oldest first, until it is above the floor or none is left. One log line per deletion. Never deletes
+    a backup held by a pending mux-recovery marker, one in ``protect`` (the video being muxed right now), or one that still
+    shares an inode with a live file (st_nlink > 1: the original is still the video, so deleting it frees nothing and
+    loses the only safety copy). Returns how many were deleted. ``report`` logs once per filesystem that the floor could not
+    be reached (the merge pass asks for it; the per-backup call stays quiet, and has_room already pauses muxing)."""
+    floor = backup_min_free_pct()
+    if floor <= 0:
+        return 0
+    protected = {os.path.abspath(p) for p in protect}
+    by_dev: dict = {}
+    for root in roots:
+        # cheap first: the walk is only paid when the root's filesystem is actually below the floor
+        if not os.path.isdir(root) or _fs_free_pct(root) >= floor:
+            continue
+        for dp, _, files in os.walk(root):
+            for f in files:
+                if not (f.startswith(".") and f.endswith(BACKUP_SUFFIX)):
+                    continue
+                p = os.path.join(dp, f)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                by_dev.setdefault(st.st_dev, {})[p] = (st.st_ctime, st.st_nlink)
+    deleted = 0
+    for items in by_dev.values():
+        probe = os.path.dirname(next(iter(items)))
+        for p, (_ctime, nlink) in sorted(items.items(), key=lambda kv: kv[1][0]):
+            if _fs_free_pct(probe) >= floor:
+                break
+            d, f = os.path.split(p)
+            if os.path.abspath(p) in protected or nlink > 1:
+                continue
+            if os.path.exists(os.path.join(d, os.path.splitext(f[1 : -len(BACKUP_SUFFIX)])[0] + RECOVERY_SUFFIX)):
+                log(f"  kept backup {p}: a mux-recovery marker is pending for it")
+                continue
+            before = _fs_free_pct(probe)
+            try:
+                os.remove(p)
+            except OSError as e:
+                log(f"  WARNING: could not prune {p} ({e})")
+                continue
+            deleted += 1
+            log(f"pruned backup {p} (below free-space floor: {before:.1f}% free, floor {floor:g}%)")
+        if report and _fs_free_pct(probe) < floor:
+            log(
+                f"WARNING: free-space floor not reached on {probe}: {_fs_free_pct(probe):.1f}% free, floor {floor:g}%, no backup left to delete"
+            )
+    return deleted
+
+
+def floor_roots():
+    """Where the per-backup floor check looks for backups: the library the merge pass works on (MERGE_ROOTS), else MUX_ROOTS."""
+    mr = os.environ.get("MERGE_ROOTS")
+    return [mr] if mr else ROOTS
 
 
 def keep_sub(track: dict, keep_langs: set) -> bool:
@@ -607,6 +720,17 @@ def _keep_foreign_subtitle(dest, stamp, video_stat):
         raise OSError(f"could not keep the existing {os.path.basename(dest)} ({e})") from e
 
 
+def _drop_backup_if_not_retained(orig):
+    """MUX_BACKUP_DAYS=0: the mux has succeeded and been verified, so the backup is deleted at once. Never raises."""
+    try:
+        if backup_days() != 0:
+            return
+        os.remove(backup_path(orig))
+        log(f"  backup removed ({os.path.basename(backup_path(orig))}: MUX_BACKUP_DAYS=0)")
+    except (OSError, ValueError):
+        pass
+
+
 def _remove_old_deliveries(stem, previous, keep=None):
     """Remove the file(s) a previous sidecar delivery recorded in its stamp, except ``keep``. Failures are logged, not raised:
     the new delivery already stands, and a leftover is harmless to the stamp (it only costs a duplicate subtitle)."""
@@ -898,6 +1022,9 @@ def process(orig, apply):
             return "refused"
         # The original's bytes survive the replace. Right before it, so a mux that fails earlier leaves no backup behind. If
         # neither a link nor a copy is possible the mux is refused: opt-in mux must not be the only copy of the episode.
+        # MUX_BACKUP_MIN_FREE_PCT: make room first if the filesystem is below the floor, oldest backups first, never this
+        # video's own current slot
+        enforce_free_space_floor(floor_roots(), protect=[backup_path(orig)])
         if make_backup(orig) is None:
             if stamped and not stamp_valid(read_stamp(stamp), orig):
                 try:
@@ -925,6 +1052,7 @@ def process(orig, apply):
                     log(f"  WARNING: muxed and stamped, but removing {os.path.basename(orig)} failed ({e})")
             # ASS_SUFFIX + ".part": left by a SIGKILL during dub_signs_merge's install
             _remove_old_deliveries(stem, previous)
+            _drop_backup_if_not_retained(orig)
             for suff in (ASS_SUFFIX, SRT_SUFFIX, ASS_SUFFIX + ".part"):
                 try:
                     os.remove(stem + suff)
@@ -989,17 +1117,28 @@ def main(argv=None):
     ap.add_argument(
         "--prune-backups",
         action="store_true",
-        help=f"delete .*{BACKUP_SUFFIX} files older than {BACKUP_KEEP_DAYS} days under the given paths (or MUX_ROOTS), then exit",
+        help=f"delete .*{BACKUP_SUFFIX} files older than MUX_BACKUP_DAYS, and the oldest ones while below MUX_BACKUP_MIN_FREE_PCT "
+        "free, under the given paths (or MUX_ROOTS), then exit",
     )
     ap.add_argument("paths", nargs="*", help="explicit video paths; else walk MUX_ROOTS")
     a = ap.parse_args(argv)
     if a.prune_backups:
-        roots = a.paths or ROOTS
-        n = prune_backups([r for r in roots if os.path.isdir(r)])
-        log(f"pruned {n} backup(s) older than {BACKUP_KEEP_DAYS} days under {len(roots)} root(s)")
+        try:
+            line = backup_settings_line()
+        except ValueError as e:
+            log(f"FATAL: {e} — nothing pruned, nothing delivered")
+            return 2
+        log(line)
+        roots = [r for r in (a.paths or ROOTS) if os.path.isdir(r)]
+        n = prune_backups(roots)
+        f = enforce_free_space_floor(roots, report=True)
+        log(
+            f"pruned {n} backup(s) older than {backup_days()} days and {f} below the free-space floor, under {len(roots)} root(s)"
+        )
         return 0
     try:
         mode, suffix = output_mode(), output_suffix()
+        backup_days(), backup_min_free_pct()
     except ValueError as e:
         # before the walk, not per episode: a bad setting is a configuration error, and the fallback would be mux
         log(f"FATAL: {e} — nothing delivered, nothing stamped")

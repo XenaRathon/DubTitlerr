@@ -33,6 +33,8 @@ FIRST_WAVE = {
         "SIGNS_CROSS_TRACK_DEDUP",
         "OUTPUT_MODE",
         "OUTPUT_SUFFIX",
+        "MUX_BACKUP_DAYS",
+        "MUX_BACKUP_MIN_FREE_PCT",
         "REVIEW_GATE_SHOWS",
         "REVIEW_GATE_STALE_DAYS",
         "MERGE_INTERVAL",
@@ -243,3 +245,25 @@ def test_output_suffix_accepts_empty_or_a_leading_dot(good):
 def test_output_suffix_refuses_a_name_without_a_leading_dot_and_the_rest(bad):
     with pytest.raises(reg.Invalid):
         reg.validate("OUTPUT_SUFFIX", bad)
+
+
+def test_mux_backup_settings_have_rows_with_honest_help():
+    days, pct = reg.REGISTRY["MUX_BACKUP_DAYS"], reg.REGISTRY["MUX_BACKUP_MIN_FREE_PCT"]
+    assert (days["type"], days["default"], days["scope"], days["applies"]) == ("int", 14, ["merge"], "next_merge_pass")
+    assert (pct["type"], pct["default"], pct["scope"]) == ("float", 10.0, ["merge"])
+    for entry in (days, pct):
+        assert "can no longer restore the original video" in entry["help"]
+    assert "0 deletes it as soon as the mux is verified" in days["help"]
+    assert "0 turns this off" in pct["help"]
+
+
+@pytest.mark.parametrize(
+    "key, good, bad",
+    [("MUX_BACKUP_DAYS", [0, 14, 365], [-1, 366, "x", 1.5]), ("MUX_BACKUP_MIN_FREE_PCT", [0, 10, 12.5, 50], [-1, 50.5, "x"])],
+)
+def test_mux_backup_settings_validate_their_range(key, good, bad):
+    for v in good:
+        reg.validate(key, v)
+    for v in bad:
+        with pytest.raises(reg.Invalid):
+            reg.validate(key, v)
