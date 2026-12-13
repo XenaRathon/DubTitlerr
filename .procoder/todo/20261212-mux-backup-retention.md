@@ -271,7 +271,7 @@ All four are met.
    - Gate: `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 80 hygiene finding(s) (0 blocking)`.
    - Scope: `git diff --stat origin/main...HEAD` → 6 files, all in Owns.
 
-6e20d09 critic @ critic (Claude Opus + Fable advisor): PASS, verdict file reviews/20261212-mux-backup-retention/critic-6e20d09.json
+6e20d09 critic @ critic (Claude Opus + Fable advisor): REJECT, verdict file reviews/20261212-mux-backup-retention/critic-6e20d09.json
 
 ### Checks (verified)
 
@@ -286,7 +286,7 @@ All four are met.
 - **B2 fixed.** `MUX_BACKUP_DAYS=x mux.py --prune-backups` → rc 78, and `mux.py --bogus` → rc 2. `merge_pass.sh:157-162` is fatal only on 78.
 - **B3 fixed.** `backup_days()` raises ValueError for `1_4` and for `٣` (run).
 - **C1 fixed.** By reading the code: the age prune now checks only the marker (`mux.py:229-243`), so a renamed, upgraded or sidecar-redelivered episode's backup ages out after `MUX_BACKUP_DAYS`. `test_a_renamed_or_sidecar_redelivered_episodes_backup_ages_out` passes.
-- **I1 confirmed (info).** After a power loss the unlink can survive while the marker does not. If the video was unlinked and the copy had not started, nothing re-muxes the episode, and the backup (the only original) ages out after `MUX_BACKUP_DAYS=2`. Journaled filesystems normally keep the create-before-unlink order, so the risk is small. `os.fsync` on the marker and its directory before the unlink would close it.
+- **I1 confirmed (info).** After a power loss the unlink can survive while the marker does not. If the video was unlinked and the copy had not started, nothing re-muxes the episode, and the backup (the only original) ages out after `MUX_BACKUP_DAYS=2`. Nothing orders the marker's creation before the unlink on disk: on mergerfs the marker and the video can land on different branches, which are separate filesystems (reasoning, not tested). The window is still small. `os.fsync` on the marker and its directory before the unlink would close it.
 
 ### Break attempts
 
@@ -296,15 +296,20 @@ All four are met.
 
 ### New findings
 
-**K1, nit: `mux.py:283-287`.** The floor checks free space at one directory per `st_dev` group (`probe`, the first backup the walk found), and re-measures it before each deletion.
-- (a) **When freed space shows up late, it deletes too many.** Late reporting happens with btrfs or ZFS deferred frees, and with an old inode a player still holds open. Probe: one deletion would clear the floor, and the report lags by 3 → 4 deleted, 2 left.
+**K1, should-fix: `mux.py:283-287`.** The floor checks free space at one directory per `st_dev` group (`probe`, the first backup the walk found), and re-measures it before each deletion. **It deletes every eligible backup whenever freed space shows up late, and on btrfs it does.**
+- (a) **Late freed space.** btrfs counts the space an unlink frees as free only once the transaction commits, by default within 30 seconds (documented btrfs behaviour; not run here). The loop deletes and re-measures within milliseconds, sees no change, and keeps going until none is left. Probe with a faked reading that lags by 3 deletions: one deletion would clear the floor → 4 deleted, 2 left. With a reading that never moves inside the loop, every backup goes.
 - (b) **Under mergerfs `statfs=full` (or `statfs_ignore`), `probe` sees fewer branches than the root check does.** Probe: the root reads 9.6% against a 10% floor; one show's branch is at 2%, and the first backup the walk found sits on a branch at 40%. Measured `['.', 'show2', 'show2']` → 0 deleted and **no "floor not reached" warning**.
 
-Neither case deletes a marker-held, protected or `nlink > 1` backup, so no last good copy is lost. The cost is rollback copies (a), or a floor that silently does nothing (b). It's a nit because the default `statfs=base` gives one consistent pool reading, and FUSE gives every file one `st_dev` (reasoned; I did not run mergerfs here).
+**The deployment hits (a):** the lead's homelab notes show the library pool's branches are btrfs, and its mount sets no `statfs` option, so it uses `base`. Details are in the verdict JSON, not in this public file. In the 0.4.0 re-mux the floor is likely to trip. When it does, the pass-start prune (or the next per-episode call) deletes every rollback copy on the pool that no marker holds, all at once, instead of the oldest until the pool is back above the floor. That breaks criterion 2 in practice. It never deletes a marker-held, protected or `nlink > 1` backup, so no last good copy is lost. (b) does not apply to the deployment; it is listed for completeness.
 
-Fix, inside Owns: take one reading at the root, turn the shortfall into bytes, and delete oldest first until the `st_blocks*512` of the deleted `nlink == 1` backups covers it.
+**Fix, inside Owns:** take one `statvfs` reading at the root, turn the shortfall below the floor into bytes, and delete oldest first until the `st_blocks*512` of the deleted `nlink == 1` backups covers it. A later re-measure may stop the loop early, but must not be what keeps it going. This fixes (a) and (b). Test: a faked reading that never changes inside the call → only as many backups are deleted as the byte deficit needs.
 
-**K2, info, for the user: `mux.py:248-254`.** On mergerfs the floor is a pool percentage. A hardlink backup stays on its original's branch. With a path-preserving create policy (`epmfs` and similar), the new mux lands on that branch as well, so that branch grows by one original per episode while the pool still reads above 10%. Other services writing to it get ENOSPC, and the floor never fires. `MUX_BACKUP_DAYS=2` limits the growth to two days of re-mux. `has_room` is also pool-level (unchanged code). Measuring per branch needs the branch paths (mergerfs's `user.mergerfs.basepath` xattr, plus access to the branches): a design decision. **Question for the user:** which create policy does the pool use, and is any branch close to full before the 0.4.0 re-mux?
+**K2, info, for the user: `mux.py:248-254`.** On mergerfs the floor is a pool percentage.
+- **Path-preserving create policies:** a hardlink backup stays on its original's branch, and with a policy such as `epmfs` the new mux lands on that branch too, so one branch can fill while the pool still reads above the floor. The deployment's create policy does not preserve paths (checked; JSON), so this is unlikely there.
+- **No-create branches:** with mergerfs's default `statfs_ignore=none`, the pool's free space includes branches that take no new files (`=NC`/`=RO`). The deployment has such branches (JSON), so the floor's 10% can overstate the space new muxes can use. The user might want `statfs_ignore=nc` on the pool, or a higher floor.
+- **Hardlinked library:** if the library videos are hardlinked from a download or seed directory, a backup keeps `nlink > 1` after the replace and the floor skips it. The re-mux then needs the library's full size in new space, whatever the backup settings.
+
+**Questions for the user:** are the anime library's videos hardlinked from elsewhere? Is the NC branches' free space a concern for the floor?
 
 **K3, info, predates this branch: `merge_pass.sh:155`.** The prune and the pass-start floor get `"$@"`. With `LIBRARY_SWEEP` off, that is only the shows with a request in the 7-day window, and with no request the pass exits at line 128, before the prune. So with `MUX_BACKUP_DAYS` over 7, a show's backups outlive its window and are never aged out by the pass. main has the same scoping (`origin/main:merge_pass.sh:152`). It does not apply at `DAYS=2` or with the sweep on (the default). One possible fix is to pass `"$ROOT"` to the prune call. Escalated.
 
@@ -321,6 +326,6 @@ Fix, inside Owns: take one reading at the root, turn the shortfall into bytes, a
 ### Criteria
 
 1. **Met:** 14 behaves as before; `0` deletes only after a verified mux; a bad value exits 78 and stops the pass (rc checked, tests pass).
-2. **Met:** oldest first, never a marker-held backup or the current one, each deletion logged, `0` off (tests). K1 is a measurement nit outside the faked-free-space criterion.
+2. **Not met in practice:** the rules (oldest first, never a marker-held backup or the current one, each deletion logged, `0` off) hold in the tests with faked free space. But on btrfs, the deployment's branch filesystem, the floor does not stop at the floor; it deletes every eligible backup (K1).
 3. **Met:** the registry rows and help text (`settings_registry.py:107-108`) and one settings line per pass (test).
 4. **Met:** suite, gate and scope as above.
