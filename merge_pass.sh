@@ -150,11 +150,11 @@ delivery_state() {
 # Backups a mux left (.<video>.dubtitlerr-orig, see mux.py) expire after MUX_BACKUP_DAYS (default 14), or sooner when space
 # is short (MUX_BACKUP_MIN_FREE_PCT): pruned at the start of every pass, under this
 # pass's roots, one log line each. A failure here must not stop the pass.
-# Also the only check of MUX_BACKUP_DAYS and MUX_BACKUP_MIN_FREE_PCT in the pass: a bad value makes mux.py exit 2, which stops
-# the pass here, before any stage. It logs the effective values once.
+# Also the only check of MUX_BACKUP_DAYS and MUX_BACKUP_MIN_FREE_PCT in the pass: a bad value makes mux.py exit 78 (not 2,
+# which argparse uses for a usage error), which stops the pass here, before any stage. It logs the effective values once.
 python3 "$APP/mux.py" --prune-backups "$@" </dev/null
 _prune_rc=$?
-if [ "$_prune_rc" -eq 2 ]; then
+if [ "$_prune_rc" -eq 78 ]; then
 	echo "FATAL: configuration error — bad MUX_BACKUP_DAYS or MUX_BACKUP_MIN_FREE_PCT. Nothing assembled, nothing delivered."
 	exit 1
 elif [ "$_prune_rc" -ne 0 ]; then

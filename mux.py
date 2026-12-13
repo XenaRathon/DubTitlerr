@@ -61,6 +61,7 @@ from common import (
     MEDIA_UID,
     STAMP_SUFFIX,
     TRACK_NAME,
+    _stamp_matches_file,
     delivered_sidecar_paths,
     delivery_state,
     is_our_track,
@@ -136,10 +137,9 @@ def backup_days() -> int:
     raw = _setting("MUX_BACKUP_DAYS")
     if raw is None:
         return DEFAULT_BACKUP_DAYS
-    try:
-        n = int(raw)
-    except ValueError:
-        n = -1
+    n = (
+        int(raw) if re.fullmatch(r"[0-9]{1,4}", raw) else -1
+    )  # ASCII digits only: int() also takes "1_4" and other scripts' digits
     if not 0 <= n <= 365:
         raise ValueError(f"MUX_BACKUP_DAYS={raw!r} is not a whole number of days from 0 to 365")
     return n
@@ -151,10 +151,7 @@ def backup_min_free_pct() -> float:
     raw = _setting("MUX_BACKUP_MIN_FREE_PCT")
     if raw is None:
         return DEFAULT_BACKUP_MIN_FREE_PCT
-    try:
-        x = float(raw)
-    except ValueError:
-        x = -1.0
+    x = float(raw) if re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", raw) else -1.0  # ASCII only: no "1_0", "nan", "1e1"
     if not 0 <= x <= 50:  # false for nan too
         raise ValueError(f"MUX_BACKUP_MIN_FREE_PCT={raw!r} is not a number from 0 to 50")
     return x
@@ -214,6 +211,32 @@ def make_backup(orig: str) -> str | None:
         return None
 
 
+EXIT_BAD_BACKUP_SETTING = 78  # EX_CONFIG: not 2, which argparse also uses for a usage error
+
+
+def backup_releasable(backup: str) -> bool:
+    """May this backup be deleted? Only when the episode's video exists at its name and is the verified mux result: a stamp
+    that says mux and describes that file's current size and mtime. Anything else (the video unlinked or half-written by a
+    killed cross-device copy, the original still in place, no stamp) means the backup may be the only good copy. That holds
+    for every way of deleting one early or on schedule: age, MUX_BACKUP_DAYS=0 and the free-space floor. Never raises."""
+    d, f = os.path.split(backup)
+    name = f[1 : -len(BACKUP_SUFFIX)]
+    m = re.fullmatch(r"(.+\.(?:mkv|mp4|m4v))\.[0-9]+", name, re.I)  # a stray private temp link (make_backup's .<pid> name)
+    stem = os.path.splitext(m.group(1) if m else name)[0]
+    video = os.path.join(d, stem + ".mkv")  # every muxed episode ends as an mkv
+    try:
+        stamp = read_stamp(os.path.join(d, stem + STAMP_SUFFIX))
+        return bool(
+            isinstance(stamp, dict)
+            and stamp.get("muxed")
+            and stamp_mode(stamp) == "mux"
+            and os.path.isfile(video)
+            and _stamp_matches_file(stamp, video)
+        )
+    except OSError:
+        return False
+
+
 def prune_backups(roots, now=None) -> int:
     """Delete .<name>.dubtitlerr-orig files older than MUX_BACKUP_DAYS under ``roots``; one log line each. Returns how many.
 
@@ -238,6 +261,9 @@ def prune_backups(roots, now=None) -> int:
                 try:
                     age = now - os.stat(p).st_ctime
                     if age > limit:
+                        if not backup_releasable(p):
+                            log(f"  kept backup {p}: the video is not a verified mux result, so this may be the only good copy")
+                            continue
                         os.remove(p)
                         removed += 1
                         log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {keep_days})")
@@ -292,6 +318,9 @@ def enforce_free_space_floor(roots, protect=(), report=False) -> int:
                 continue
             if os.path.exists(os.path.join(d, os.path.splitext(f[1 : -len(BACKUP_SUFFIX)])[0] + RECOVERY_SUFFIX)):
                 log(f"  kept backup {p}: a mux-recovery marker is pending for it")
+                continue
+            if not backup_releasable(p):
+                log(f"  kept backup {p}: the video is not a verified mux result, so this may be the only good copy")
                 continue
             before = _fs_free_pct(probe)
             try:
@@ -726,6 +755,9 @@ def _drop_backup_if_not_retained(orig):
     try:
         if backup_days() != 0:
             return
+        if not backup_releasable(backup_path(orig)):
+            log(f"  kept backup {backup_path(orig)}: the video is not a verified mux result")
+            return
         os.remove(backup_path(orig))
         log(f"  backup removed ({os.path.basename(backup_path(orig))}: MUX_BACKUP_DAYS=0)")
     except (OSError, ValueError):
@@ -1128,7 +1160,7 @@ def main(argv=None):
             line = backup_settings_line()
         except ValueError as e:
             log(f"FATAL: {e} — nothing pruned, nothing delivered")
-            return 2
+            return EXIT_BAD_BACKUP_SETTING
         log(line)
         roots = [r for r in (a.paths or ROOTS) if os.path.isdir(r)]
         n = prune_backups(roots)
@@ -1139,11 +1171,15 @@ def main(argv=None):
         return 0
     try:
         mode, suffix = output_mode(), output_suffix()
-        backup_days(), backup_min_free_pct()
     except ValueError as e:
         # before the walk, not per episode: a bad setting is a configuration error, and the fallback would be mux
         log(f"FATAL: {e} — nothing delivered, nothing stamped")
         return 2
+    try:
+        backup_days(), backup_min_free_pct()
+    except ValueError as e:
+        log(f"FATAL: {e} — nothing delivered, nothing stamped")
+        return EXIT_BAD_BACKUP_SETTING
     log(f"OUTPUT_MODE={mode}" + (f" OUTPUT_SUFFIX={suffix}" if mode == "sidecar" else ""))
     if a.apply and mode == "mux" and os.geteuid() != 0:
         log("WARNING: not root — atomic replace may fail (mergerfs perms).")
