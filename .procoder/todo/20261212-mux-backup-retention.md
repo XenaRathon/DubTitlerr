@@ -212,3 +212,25 @@ Add a test for each of (d) and (e).
    - Scope: the same 6 files, all in Owns.
 
 C1 breaks the Description's "Pruning keeps backups younger than N days, as today" for the renamed, removed and mode-switched cases, so it stands as a should-fix and the verdict is REJECT.
+
+### Round 4
+
+Reviewer REJECT at d0e319f (C1) fixed the lead's way: the dangerous window is explicit (a marker), not inferred.
+
+**What changed**
+- `mux.py` `_finalize(tmp, dst, keep, marker)`: in the cross-device branch it writes the mux-recovery marker BEFORE it unlinks dst, and removes it only after `shutil.move` returned and `dst`'s size equals `tmp`'s. A short copy counts as a failed copy (marker stays, as the failure path already did). A same-device rename writes no marker. `process()` passes the episode's marker.
+- `backup_releasable` and its video/stamp checks are gone. The age prune, `MUX_BACKUP_DAYS=0` (`_drop_backup_if_not_retained`, which now checks the marker) and the floor delete any backup that no pending marker holds; the floor also skips this mux's own backup and nlink > 1, as before. B2 (exit 78) and B3 (ASCII digits) are kept.
+- `tests/test_mux_backup.py`: replaced the round-3 verification tests with the ones below.
+
+**Evidence**
+- SIGKILL: `test_a_sigkill_mid_copy_leaves_a_marker_and_every_delete_path_keeps_the_backup` kills `process()` mid-copy (a `BaseException` from `shutil.move` after a partial write): it asserts the marker existed during the copy, the video is the partial copy, the backup is the only original (nlink 1), then that the age prune, the `DAYS=0` drop and pass-start prune, and the floor all keep it.
+- Marker lifecycle: `test_the_marker_is_gone_once_the_copy_has_succeeded_and_been_verified`, `test_a_short_copy_is_a_failed_copy_and_keeps_the_marker`, `test_a_same_device_rename_writes_no_marker_at_all`.
+- C1 probe: `test_a_renamed_or_sidecar_redelivered_episodes_backup_ages_out` (backup of `old.mkv`, video is `new.mkv` with a sidecar stamp, 30 days on: deleted; also deleted by `DAYS=0` and by the floor).
+- Fail without it: with `mux.py` back at the round-3 commit, 3 of those 5 fail (SIGKILL, short copy, C1); the other 2 hold in both.
+- Gate: `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `5 clean, 1 unformatted, 0 unchecked, 0 out of scope, 80 hygiene finding(s) (0 blocking)`.
+- Full suite: `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5125 passed in 224.09s`, rc=0.
+
+**Escalations / notes**
+1. If the marker cannot be written before the copy, `_finalize` logs a WARNING and copies without it (the failure path in `process()` still reports it). Refusing the copy would be safer, but `tests/test_mux.py::test_unwritable_recovery_marker_log_is_accurate` (outside Owns) pins today's behaviour; your call.
+2. The age prune does not require nlink 1 (it never did): a backup still hardlinked to the live video is deleted when old, which loses nothing. The floor skips it, as it frees no space.
+3. After a SIGKILL the marker's `fallback` is the temp file, which is still whole; a human resolves it as for any marker. Its `kept` name (`<tmp>.recovered`) is only moved to by the existing failure path, not by the kill.
