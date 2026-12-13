@@ -477,19 +477,20 @@ def _backups(tmp_path, names):
     return out
 
 
-def _fake_free(monkeypatch, start, per_deletion, files):
-    """Free space that rises ``per_deletion`` percent for each of ``files`` that is gone."""
+TOTAL = 1_000_000  # bytes of the faked filesystem; a 10% floor is 100_000
+ONE = 4096  # what a small backup file really allocates (st_blocks * 512)
 
-    def free(path):
-        return start + per_deletion * sum(1 for f in files if not f.exists())
 
-    monkeypatch.setattr(mux, "_fs_free_pct", free)
+def _fake_free(monkeypatch, short):
+    """A filesystem ``short`` bytes under a 10% floor (negative: above it) that NEVER shows freed space, as btrfs may not
+    right after a delete: the floor has to count what it deleted, not measure again."""
+    monkeypatch.setattr(mux, "_fs_space", lambda path: (TOTAL // 10 - short, TOTAL))
 
 
 def test_below_the_floor_the_oldest_backups_go_first_until_it_is_cleared(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     files = _backups(tmp_path, ["a", "b", "c", "d"])
-    _fake_free(monkeypatch, start=4.0, per_deletion=3.0, files=files)  # 4 -> 7 -> 10: two deletions
+    _fake_free(monkeypatch, short=2 * ONE)  # two backups cover it
     assert mux.enforce_free_space_floor([str(tmp_path)]) == 2
     assert [f.exists() for f in files] == [False, False, True, True]
     out = capsys.readouterr().out
@@ -500,7 +501,7 @@ def test_below_the_floor_the_oldest_backups_go_first_until_it_is_cleared(tmp_pat
 def test_above_the_floor_nothing_is_deleted(tmp_path, monkeypatch):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     files = _backups(tmp_path, ["a", "b"])
-    _fake_free(monkeypatch, start=10.0, per_deletion=3.0, files=files)
+    _fake_free(monkeypatch, short=0)
     assert mux.enforce_free_space_floor([str(tmp_path)]) == 0
     assert all(f.exists() for f in files)
 
@@ -508,7 +509,7 @@ def test_above_the_floor_nothing_is_deleted(tmp_path, monkeypatch):
 def test_floor_zero_turns_it_off(tmp_path, monkeypatch):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "0")
     files = _backups(tmp_path, ["a", "b"])
-    _fake_free(monkeypatch, start=0.5, per_deletion=1.0, files=files)
+    _fake_free(monkeypatch, short=TOTAL // 10)
     assert mux.enforce_free_space_floor([str(tmp_path)]) == 0
     assert all(f.exists() for f in files)
 
@@ -517,7 +518,7 @@ def test_a_backup_held_by_a_recovery_marker_is_never_deleted(tmp_path, monkeypat
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     files = _backups(tmp_path, ["a", "b", "c"])
     (tmp_path / "a.dubtitles.mux-recovery").write_text("{}")
-    _fake_free(monkeypatch, start=7.0, per_deletion=3.0, files=files)
+    _fake_free(monkeypatch, short=ONE)
     assert mux.enforce_free_space_floor([str(tmp_path)]) == 1
     assert files[0].exists() and not files[1].exists() and files[2].exists()
     assert "recovery marker" in capsys.readouterr().out
@@ -526,7 +527,7 @@ def test_a_backup_held_by_a_recovery_marker_is_never_deleted(tmp_path, monkeypat
 def test_the_backup_of_the_video_being_muxed_is_protected(tmp_path, monkeypatch):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     files = _backups(tmp_path, ["a", "b"])
-    _fake_free(monkeypatch, start=7.0, per_deletion=3.0, files=files)
+    _fake_free(monkeypatch, short=ONE)
     assert mux.enforce_free_space_floor([str(tmp_path)], protect=[str(files[0])]) == 1
     assert files[0].exists() and not files[1].exists()
 
@@ -539,7 +540,7 @@ def test_a_backup_that_still_shares_an_inode_with_a_live_file_frees_nothing_and_
     os.link(video, linked)
     time.sleep(0.02)
     (plain,) = _backups(tmp_path, ["b"])
-    _fake_free(monkeypatch, start=4.0, per_deletion=3.0, files=[linked, plain])
+    _fake_free(monkeypatch, short=ONE)
     assert mux.enforce_free_space_floor([str(tmp_path)]) == 1
     assert linked.exists() and not plain.exists()
 
@@ -547,7 +548,7 @@ def test_a_backup_that_still_shares_an_inode_with_a_live_file_frees_nothing_and_
 def test_an_unreachable_floor_is_reported_once_by_the_pass_and_not_by_the_per_backup_call(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     _backups(tmp_path, ["a", "b"])
-    monkeypatch.setattr(mux, "_fs_free_pct", lambda p: 2.0)  # deleting frees nothing in this fake
+    _fake_free(monkeypatch, short=10 * ONE)  # more than both backups can give
     assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 2
     out = capsys.readouterr().out
     assert out.count("free-space floor not reached") == 1
@@ -563,7 +564,7 @@ def test_only_the_filesystem_below_the_floor_is_touched(tmp_path, monkeypatch):
     low.mkdir()
     high.mkdir()
     lf, hf = _backups(low, ["a"]), _backups(high, ["a"])
-    monkeypatch.setattr(mux, "_fs_free_pct", lambda path: 20.0 if str(path).startswith(str(high)) else 1.0)
+    monkeypatch.setattr(mux, "_fs_space", lambda path: (TOTAL // 2, TOTAL) if str(path).startswith(str(high)) else (0, TOTAL))
     assert mux.enforce_free_space_floor([str(low), str(high)]) == 1
     assert not lf[0].exists() and hf[0].exists()
 
@@ -575,7 +576,7 @@ def test_a_new_backup_makes_room_first_without_touching_its_own_slot(tmp_path, m
     own, other = _backups(tmp_path, ["ep", "other"])  # own slot is the OLDER one
     video, stem = _episode(tmp_path)  # the episode itself, not yet muxed: replaces ep.mkv and leaves its stamp stale
     os.remove(stem + common.STAMP_SUFFIX)
-    _fake_free(monkeypatch, start=7.0, per_deletion=3.0, files=[own, other])
+    _fake_free(monkeypatch, short=ONE)
     assert mux.process(video, apply=True) == "muxed"
     assert not other.exists(), "the other video's backup made room"
     assert own.exists() and own.read_bytes() == ORIG, "this video's slot was replaced by the new backup, not deleted first"
@@ -613,7 +614,7 @@ os.environ.pop("MERGE_ROOTS", None)  # unset where mux.py runs, as when it is on
 import mux
 if "--prune-backups" in sys.argv:
     sys.exit(mux.main())
-mux._fs_free_pct = lambda p: 1.0 if os.path.exists({str(old)!r}) else 50.0  # below the floor until the oldest backup is gone
+mux._fs_space = lambda p: (96000, 1000000)  # 4000 bytes under a 10% floor, and it never shows freed space
 n = mux.enforce_free_space_floor(mux.floor_roots())
 open({str(seen)!r}, 'a').write('mux floor_roots=%r deleted=%d\\n' % (mux.floor_roots(), n))
 """
@@ -683,7 +684,7 @@ def test_a_sigkill_mid_copy_leaves_a_marker_and_every_delete_path_keeps_the_back
     assert mux.prune_backups([str(tmp_path)], now=os.stat(backup).st_ctime + 1) == 0
     # 3. the free-space floor
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
-    monkeypatch.setattr(mux, "_fs_free_pct", lambda p: 1.0)
+    monkeypatch.setattr(mux, "_fs_space", lambda p: (1, TOTAL))
     assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 0
     assert backup.exists() and backup.read_bytes() == ORIG
     assert capsys.readouterr().out.count("mux-recovery marker is pending") >= 3
@@ -734,7 +735,7 @@ def test_a_renamed_or_sidecar_redelivered_episodes_backup_ages_out(tmp_path, mon
         if days == "0":
             mux._drop_backup_if_not_retained(str(tmp_path / "old2.mkv"))
         else:
-            monkeypatch.setattr(mux, "_fs_free_pct", lambda p: 1.0)
+            monkeypatch.setattr(mux, "_fs_space", lambda p: (1, TOTAL))
             assert mux.enforce_free_space_floor([str(tmp_path)]) == 1
         assert not again.exists()
 
@@ -775,3 +776,34 @@ def test_an_argparse_usage_error_is_not_reported_as_a_bad_backup_setting(tmp_pat
         ["/bin/sh", os.path.join(REPO, "merge_pass.sh")], env=env, cwd=str(root), capture_output=True, text=True, timeout=120
     )
     assert "bad MUX_BACKUP_DAYS" not in res.stdout and "WARNING: backup pruning failed (rc=2)" in res.stdout
+
+
+def test_the_floor_measures_once_and_pays_the_deficit_with_each_deleted_backups_allocated_size(tmp_path, monkeypatch, capsys):
+    """K1: the fake never shows freed space (a late-releasing filesystem). Only as many backups go as the deficit needs, counted
+    by st_blocks * 512, oldest first, not every eligible backup."""
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    for name, blocks in (("a", 1), ("b", 3), ("c", 1), ("d", 1), ("e", 1)):
+        (tmp_path / f".{name}.mkv.dubtitlerr-orig").write_bytes(b"x" * (ONE * blocks - 100))
+        time.sleep(0.02)
+    sizes = {n: os.stat(tmp_path / f".{n}.mkv.dubtitlerr-orig").st_blocks * 512 for n in "abcde"}
+    assert sizes["a"] == ONE and sizes["b"] == 3 * ONE
+    _fake_free(monkeypatch, short=sizes["a"] + 100)  # a alone is not enough; a + b is
+    assert mux.enforce_free_space_floor([str(tmp_path)]) == 2
+    assert [(tmp_path / f".{n}.mkv.dubtitlerr-orig").exists() for n in "abcde"] == [False, False, True, True, True]
+    assert capsys.readouterr().out.count("pruned backup") == 2
+
+
+def test_a_filesystem_that_cannot_be_measured_is_reported_once_per_pass_and_nothing_is_deleted(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
+    files = _backups(tmp_path, ["a", "b"])
+
+    def boom(path):
+        raise OSError(errno.EIO, "no statvfs")
+
+    monkeypatch.setattr(mux.os, "statvfs", boom)
+    assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 0
+    out = capsys.readouterr().out
+    assert out.count("free-space floor is off for") == 1 and str(tmp_path) in out
+    assert mux.enforce_free_space_floor([str(tmp_path)]) == 0  # the per-backup call stays quiet
+    assert "floor is off" not in capsys.readouterr().out
+    assert all(f.exists() for f in files)

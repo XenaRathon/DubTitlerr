@@ -245,30 +245,41 @@ def prune_backups(roots, now=None) -> int:
     return removed
 
 
-def _fs_free_pct(path: str) -> float:
-    """Percent of the filesystem holding ``path`` that is free to us (100 when it cannot be measured)."""
+def _fs_space(path: str):
+    """(free bytes available to us, total bytes) of the filesystem holding ``path``, or None when it cannot be measured."""
     try:
         s = os.statvfs(path)
-        return 100.0 * s.f_bavail / s.f_blocks if s.f_blocks else 100.0
     except OSError:
-        return 100.0
+        return None
+    return (s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize) if s.f_blocks else None
 
 
 def enforce_free_space_floor(roots, protect=(), report=False) -> int:
-    """MUX_BACKUP_MIN_FREE_PCT: while a filesystem holding backups has less free space than the floor, delete ITS backups
-    under ``roots``, oldest first, until it is above the floor or none is left. One log line per deletion. Never deletes
-    a backup held by a pending mux-recovery marker, one in ``protect`` (the video being muxed right now), or one that still
-    shares an inode with a live file (st_nlink > 1: the original is still the video, so deleting it frees nothing and
-    loses the only safety copy). Returns how many were deleted. ``report`` logs once per filesystem that the floor could not
-    be reached (the merge pass asks for it; the per-backup call stays quiet, and has_room already pauses muxing)."""
+    """MUX_BACKUP_MIN_FREE_PCT: when a filesystem holding backups has less free space than the floor, delete ITS backups under
+    ``roots``, oldest first, until the deficit is covered or none is left. One log line per deletion. Never deletes a backup
+    held by a pending mux-recovery marker, one in ``protect`` (the video being muxed right now), or one that still shares an
+    inode with a live file (st_nlink > 1: the original is still the video, so deleting it frees nothing).
+
+    The free space is measured ONCE per filesystem. The deficit in bytes is then paid down by each deleted backup's allocated
+    size (st_blocks * 512), not by measuring again: btrfs and some pools release extents late, and a re-measure would read
+    "still below" after every deletion and delete every eligible backup. Returns how many were deleted. ``report`` (the merge
+    pass asks for it; the per-backup call stays quiet, and has_room already pauses muxing) logs once per filesystem when the
+    floor could not be reached, and once per root whose free space could not be measured, where the floor is off."""
     floor = backup_min_free_pct()
     if floor <= 0:
         return 0
     protected = {os.path.abspath(p) for p in protect}
-    by_dev: dict = {}
+    by_dev: dict = {}  # st_dev -> [root, free, total, {backup: (ctime, nlink, allocated bytes)}]
     for root in roots:
-        # cheap first: the walk is only paid when the root's filesystem is actually below the floor
-        if not os.path.isdir(root) or _fs_free_pct(root) >= floor:
+        if not os.path.isdir(root):
+            continue
+        space = _fs_space(root)
+        if space is None:
+            if report:
+                log(f"WARNING: free-space floor is off for {root}: its free space could not be measured")
+            continue
+        free, total = space
+        if free >= total * floor / 100:  # cheap first: the walk is only paid when the filesystem is below the floor
             continue
         for dp, _, files in os.walk(root):
             for f in files:
@@ -279,12 +290,13 @@ def enforce_free_space_floor(roots, protect=(), report=False) -> int:
                     st = os.stat(p)
                 except OSError:
                     continue
-                by_dev.setdefault(st.st_dev, {})[p] = (st.st_ctime, st.st_nlink)
+                by_dev.setdefault(st.st_dev, [root, free, total, {}])[3][p] = (st.st_ctime, st.st_nlink, st.st_blocks * 512)
     deleted = 0
-    for items in by_dev.values():
-        probe = os.path.dirname(next(iter(items)))
-        for p, (_ctime, nlink) in sorted(items.items(), key=lambda kv: kv[1][0]):
-            if _fs_free_pct(probe) >= floor:
+    for root, free, total, items in by_dev.values():
+        deficit = total * floor / 100 - free
+        pct = 100.0 * free / total
+        for p, (_ctime, nlink, size) in sorted(items.items(), key=lambda kv: kv[1][0]):
+            if deficit <= 0:
                 break
             d, f = os.path.split(p)
             if os.path.abspath(p) in protected or nlink > 1:
@@ -292,18 +304,18 @@ def enforce_free_space_floor(roots, protect=(), report=False) -> int:
             if os.path.exists(os.path.join(d, os.path.splitext(f[1 : -len(BACKUP_SUFFIX)])[0] + RECOVERY_SUFFIX)):
                 log(f"  kept backup {p}: a mux-recovery marker is pending for it")
                 continue
-            before = _fs_free_pct(probe)
             try:
                 os.remove(p)
             except OSError as e:
                 log(f"  WARNING: could not prune {p} ({e})")
                 continue
             deleted += 1
-            log(f"pruned backup {p} (below free-space floor: {before:.1f}% free, floor {floor:g}%)")
-        if report and _fs_free_pct(probe) < floor:
+            deficit -= size
+            log(f"pruned backup {p} (below free-space floor: {pct:.1f}% free, floor {floor:g}%, freeing {size} bytes)")
+        if report and deficit > 0:
             log(
-                f"WARNING: free-space floor not reached on {probe}: {_fs_free_pct(probe):.1f}% free, floor {floor:g}%, "
-                "no backup left to delete"
+                f"WARNING: free-space floor not reached on {root}: {pct:.1f}% free, floor {floor:g}%, "
+                f"{int(deficit)} bytes short and no backup left to delete"
             )
     return deleted
 
