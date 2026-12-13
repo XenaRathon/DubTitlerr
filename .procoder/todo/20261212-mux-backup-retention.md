@@ -144,3 +144,25 @@ Suggested fix, within retention and pruning: delete a backup early (at `DAYS=0` 
    - Suite (my run at `6e00117`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5107 passed in 222.15s`. `git status --short` was empty afterwards.
    - Gate: `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 70 hygiene finding(s) (0 blocking)`.
    - Scope: `git diff --stat origin/main...HEAD` → 6 files, all in Owns.
+
+### Round 3
+
+Reviewer REJECT at 6e00117 fixed: B1 at its root, B2 and B3.
+
+**What changed**
+- `mux.py`: new `backup_releasable(backup)`. A backup may be deleted only when the episode's video exists at its name (`<stem>.mkv`; a `.mp4` original's backup maps to the same `.mkv`) and its stamp says `muxed`, mode `mux`, and matches the video's current size and mtime (`_stamp_matches_file`). All three delete paths ask it: `prune_backups` (age), `_drop_backup_if_not_retained` (`MUX_BACKUP_DAYS=0`) and `enforce_free_space_floor`. Otherwise the backup stays with one log line (`kept backup …: the video is not a verified mux result, so this may be the only good copy`). This covers the SIGKILL mid-copy (video unlinked, partial copy, no stamp, no marker) and any other half-finished state: video absent, partial, stamp stale after truncation, or a sidecar-mode stamp.
+- B2: a bad `MUX_BACKUP_*` value now exits `EXIT_BAD_BACKUP_SETTING = 78` (`--prune-backups` and the mux run); `merge_pass.sh` stops the pass only on 78, so argparse's 2 is a normal "pruning failed" warning.
+- B3: `backup_days()` accepts `[0-9]{1,4}` and `backup_min_free_pct()` plain ASCII decimals only (no `1_4`, `１４`, `١٤`, `+14`, `1e1`, `nan`).
+- `tests/test_mux_backup.py`: existing prune/floor tests now set up a verified mux result (`_mux_result`); new tests below.
+
+**Evidence**
+- B1: `test_no_delete_path_removes_the_only_good_copy[partial|absent|stale-stamp|sidecar-stamp]` runs all three paths (age far past retention, `DAYS=0`, floor with free space faked) and asserts the backup survives with its original bytes and the log line; `test_the_same_backup_goes_once_the_video_is_the_verified_mux_result` and `test_a_backup_of_an_mp4_original_is_released_by_the_mkv_result` show the release side.
+- B2: `test_an_argparse_usage_error_is_not_reported_as_a_bad_backup_setting` (real `merge_pass.sh`, `mux.py` exits 2: warning only, no FATAL); the bad-value tests now assert 78 and the pass-stops test still passes.
+- B3: `test_backup_days_takes_ascii_digits_only`, `test_backup_min_free_pct_takes_plain_ascii_numbers_only`.
+- Fail without the change: reverting `mux.py` and `merge_pass.sh` → `15 failed, 5 passed` among the new tests.
+- Gate: `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `5 clean, 1 unformatted, 0 unchecked, 0 out of scope, 76 hygiene finding(s) (0 blocking)` (the unformatted file is the task file).
+- Full suite: `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5126 passed in 223.91s`, rc=0.
+
+**Escalations / notes**
+- A backup whose episode was never stamped as mux by this pipeline (for example a leftover from before stamps, or one whose stamp was deleted) is now kept indefinitely rather than aged out; a human removes it. That is the intended trade for "only good copy stays".
+- With `MUX_BACKUP_DAYS=0`, a mux whose stamp write fails keeps its backup (logged) instead of deleting it.
