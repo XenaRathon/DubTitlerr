@@ -346,3 +346,33 @@ Critic REJECT at 6e20d09: K1 and K6 fixed; K5 not changed (see below).
 - Full suite: `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5127 passed in 225.06s`, rc=0.
 
 **K5 (not changed, your call):** the age prune uses **ctime**, and mtime cannot replace it. A mux backup is a hardlink of the original video's inode, so its mtime is the video's mtime (often years old): every fresh backup would read as expired at once (`test_prune_age_is_ctime_not_mtime` pins this). The mtime cannot be set to the backup time without changing the video's mtime, which the stamp matches. The risk the critic names is real but runs the safe way: an external chown or any inode change moves ctime forward, so a backup lives longer, never shorter (the code comment already says so). A fix needs a separate recorded backup time (for example in the marker-free stamp), which is outside Owns.
+
+2ce4a89 critic @ critic (Claude Opus + Fable advisor, re-critique after round 5): PASS, verdict file reviews/20261212-mux-backup-retention/critic-2ce4a89.json
+
+### Checks (verified)
+
+- **Head:** `git-ro rev-parse HEAD` → `2ce4a894…` = REVIEW_SHA. `git diff --stat 6e20d09..HEAD` → `mux.py`, `tests/test_mux_backup.py` and the task file. `close-gate --criteria-hash` → `03aaa905…a9`, matching the brief.
+- **Suite** (my run at `2ce4a89`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5127 passed in 224.52s`, rc 0. `git status --short` was empty afterwards.
+- **Gate:** `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 82 hygiene finding(s) (0 blocking)`.
+- **Scope:** `git diff --stat origin/main...HEAD` → 6 files, all in Owns.
+- **The new tests fail without the fix:** in a scratch `git archive` of HEAD with `mux.py` taken from `6e20d09`, the two new tests → `2 failed`. With HEAD's `mux.py` → `2 passed`.
+
+### Prior findings
+
+- **K1 fixed.** `enforce_free_space_floor` reads each filesystem once (`_fs_space`, `mux.py:248`) and works out the shortfall in bytes (`mux.py:296`). It subtracts each deleted backup's `st_blocks * 512` and never measures again. I re-ran my lag probe against the real function, with a fake reading that never changes (the worst case for btrfs releasing space late). The fake was 100,000 bytes short of the floor, and the backups were 64 KiB each → **2 deleted, 4 kept**, exactly the deficit. At `6e20d09` every eligible backup went. Statement (b), the `statfs=full` probe mismatch, is gone with the single root reading.
+- **K6 fixed.** With an unmeasurable filesystem (`_fs_space` → None), the pass-start call logs `WARNING: free-space floor is off for <root>…` once and deletes nothing. The per-episode call logs nothing (probe).
+- **K5:** accepted by the lead as built. No change.
+- **K2, K3, K4:** info items for the user, unchanged. They still stand for the lead.
+
+### New findings
+
+**N1, nit: `mux.py:283-315`.** A filesystem below the floor that holds **no** backup under the roots never reaches `by_dev`, so the pass logs no "floor not reached" line. Probe: an empty library below the floor → 0 deleted, no warning. A filesystem holding only `nlink > 1` backups does warn (probe). The task says to log an unreachable floor once per pass. This gap has existed since round 1, and nothing is deleted wrongly because of it. Fix: create the `by_dev` entry at the root's measurement, not at the first backup found.
+
+**N2, info.** On btrfs, deleting a file whose extents a snapshot or a reflink also holds frees less than `st_blocks * 512`. The floor then stops too early. This errs toward keeping backups, and the next pass measures again and continues.
+
+### Criteria
+
+1. **Met:** unchanged since 6e20d09, re-checked by the suite.
+2. **Met:** oldest first, until the deficit in bytes is covered (lag probe above), never a marker-held, protected or `nlink > 1` backup, each deletion logged, `0` off.
+3. **Met:** the registry rows and one settings line per pass.
+4. **Met:** suite, gate and scope as above.
