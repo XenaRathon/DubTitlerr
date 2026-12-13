@@ -71,3 +71,17 @@ Out of scope: sidecar mode (it makes no backups), docs and CHANGELOG (release do
 3. **The floor check only walks a root when its filesystem is already below the floor**, so a healthy pool costs one `statvfs` per episode, not a library walk. A root spanning several mounts is judged by its own mount.
 4. **Hardlink backups free space only after the mux replaces the original.** The floor therefore counts a backup as reclaimable only once it stands alone. During the first re-mux of a large library the free space still falls by one original per episode until the floor starts deleting the oldest; `has_room` remains the hard stop.
 5. `MUX_BACKUP_DAYS=0` also deletes every leftover backup at the next pass start (age is always over 0 days), except those held by a recovery marker.
+
+### Round 2
+
+Lead decision on escalation 2 done; escalations 1, 3, 4, 5 accepted as built.
+
+**What changed:** `merge_pass.sh`: the per-episode call is now `MUX_ROOTS="$ROOT" python3 "$APP/mux.py" --apply "$stem.$ext"`. The variable is set for that one command only; nothing is exported, so `repair.py` and `dub_signs_merge.py` do not see it. (`mux.py`'s `HL_ROOTS`, the only other thing that follows `MUX_ROOTS` by default, is unused elsewhere in the file.) Test: `tests/test_mux_backup.py::test_the_pass_hands_its_root_to_the_per_episode_mux_call_only`.
+
+**Evidence**
+- The test runs the real `merge_pass.sh` over a library holding two backups. The app's `mux.py` is a wrapper that removes `MERGE_ROOTS` from its own environment first (the script itself needs `MERGE_ROOTS` to find its root), runs the real prune call, and for the per-episode call runs the real `floor_roots()` and `enforce_free_space_floor()` with free space faked. Result: `floor_roots=[<the pass's root>] deleted=1`, the oldest backup is gone and the newer one kept; `repair.py` and `dub_signs_merge.py` both record `MUX_ROOTS=None`.
+- Fails without the change: with the `merge_pass.sh` line reverted, `floor_roots=['/data/Media/Anime Library'] deleted=0` (1 failed).
+- Gate: `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `5 clean, 1 unformatted, 0 unchecked, 0 out of scope, 70 hygiene finding(s) (0 blocking)` (the unformatted file is the task file).
+- Touched and neighbouring tests: `tests/test_mux_backup.py tests/test_merge_pass.py tests/test_mux.py tests/test_sidecar_output.py tests/test_merge_pass_app_dir.py` → `294 passed`. I did not rerun the full suite; the change is one environment variable on one command, and the full suite passed (5106) at the previous commit.
+
+**Escalations:** none. A user who sets `MUX_ROOTS` themselves now has it overridden for the per-episode call (per the lead's decision); `mux.py` only reads it there for the floor check, since it is given an explicit video path.
