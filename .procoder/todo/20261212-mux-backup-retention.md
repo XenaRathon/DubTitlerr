@@ -166,3 +166,49 @@ Reviewer REJECT at 6e00117 fixed: B1 at its root, B2 and B3.
 **Escalations / notes**
 - A backup whose episode was never stamped as mux by this pipeline (for example a leftover from before stamps, or one whose stamp was deleted) is now kept indefinitely rather than aged out; a human removes it. That is the intended trade for "only good copy stays".
 - With `MUX_BACKUP_DAYS=0`, a mux whose stamp write fails keeps its backup (logged) instead of deleting it.
+
+d0e319f reviewer @ code-coder2 (Claude Opus, re-review after round 3): REJECT, verdict file reviews/20261212-mux-backup-retention/reviewer-d0e319f.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → d0e319f9…). I read the full diff `6e00117..HEAD` (`backup_releasable`, its three callers, exit 78 and the parsers). Then I ran one scratch probe with the real `mux.process`, `prune_backups`, `enforce_free_space_floor` and `backup_releasable`; only `mkvmerge`, `verify`, `identify` and `chown` were stubbed, as in `tests/test_mux_backup.py`. The worktree stayed clean.
+
+### B1 to B3 and the lead's question (verified)
+
+- **B1 is fixed.** I re-ran the SIGKILL scenario: a link backup, then a stamp written from the pre-finalize file, the video unlinked and a 2-byte partial in a new inode, and no marker. The result: `backup_releasable` returns False, the age prune at `MUX_BACKUP_DAYS=0` deletes 0, and the floor at 5% free (floor 10%) deletes 0. Both log "kept backup … may be the only good copy", and the backup exists.
+- **A normal mux still releases its backup.** These are real `process()` runs at `MUX_BACKUP_DAYS=0` on an episode with a 400-day-old mtime:
+  - **(a) Atomic finalize:** `muxed`, "backup removed", and only `ep.mkv` and the stamp files are left.
+  - **(b) Finalize forced through the EXDEV `shutil.move` copy:** the same result.
+
+  The stamp is written from `out` before the finalize. `os.replace` keeps the inode, and `copy2` keeps the mtime, within `_stamp_matches_file`'s 1-second tolerance. So the stamp describes the final `ep.mkv` and the backup is released. `test_days_zero_deletes_the_backup_right_after_a_verified_mux` covers (a) in the suite.
+- **B2 is fixed:** a bad backup setting now exits 78 (EX_CONFIG) in both `mux.main` paths, and `merge_pass.sh` is fatal only on 78.
+- **B3 is fixed:** the ASCII-only patterns reject `1_4` and `٣` (checked), and still accept `0` and `14`.
+
+### Findings
+
+**C1, should-fix: `mux.py:217` (`backup_releasable`). A backup whose episode was renamed or removed, or re-delivered as a sidecar, is now never deleted: not by age, not by the floor.**
+
+Round 3 makes every deletion require "a mux stamp matching `<stem>.mkv` now". That is right for the early paths, `MUX_BACKUP_DAYS=0` and the floor, where B1 lived. It also stops the ordinary age prune, which before this task (and on main today) deleted every backup after 14 days.
+
+Two common states can never pass the check again:
+- **(d) An upgrade renamed or removed the episode.** Sonarr and Radarr names usually carry the release group and quality, so an upgrade changes the name, and `.ep.mkv.dubtitlerr-orig` has no `ep.mkv` any more. Probe: a standalone backup, the video removed, the age prune at now + 30 days with `DAYS=14`, and the floor at 5% → 0 deleted, the backup still exists.
+- **(e) A switch from mux to sidecar.** The re-delivery writes a `mode: sidecar` stamp for the untouched muxed video, so `stamp_mode == "mux"` fails. Probe: the age prune at now + 30 days → 0 deleted.
+
+Each such backup holds the original's full size (nlink 1). It stays until a human deletes it, which is the disk pressure this task exists to relieve. It also logs a "kept backup" line on every pass, which hides the real case C1 must protect.
+
+Without a marker, state (d) is indistinguishable on disk from the SIGKILL state, where the video is gone and nothing is in flight. So one check can't serve both. Options for the lead:
+1. **The robust fix (needs `_finalize`, outside this task's Owns):** write the `mux-recovery` marker before the EXDEV unlink and remove it on success. Then the marker alone protects an in-flight copy, and a backup that isn't verified but isn't marked can follow the age rule again, as before. The early paths would still require verification.
+2. **Within Owns:** keep the verification requirement for the early paths only (`DAYS=0` and the floor). Let the age prune delete an unverified backup only after `max(MUX_BACKUP_DAYS, 14)` days, so the SIGKILL case keeps the same 14-day window it had before this task.
+3. **For (e):** accept a stamp of either mode that matches the video at `<stem>.mkv`. Sidecar delivery never touches the video, so it is still the verified mux result.
+
+Add a test for each of (d) and (e).
+
+### Criteria
+
+1. **Met:** the default 14 days, `0` after a verified mux (re-checked end to end, both finalize paths), and fatal bad values.
+2. **Met** for the floor's rules, including B1. The C1 leak is in the age path; see below.
+3. **Met.**
+4. **Met:**
+   - Suite (my run at `d0e319f`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5126 passed in 224.09s`, rc 0. `git status --short` was empty afterwards.
+   - Gate: `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 76 hygiene finding(s) (0 blocking)`.
+   - Scope: the same 6 files, all in Owns.
+
+C1 breaks the Description's "Pruning keeps backups younger than N days, as today" for the renamed, removed and mode-switched cases, so it stands as a should-fix and the verdict is REJECT.
