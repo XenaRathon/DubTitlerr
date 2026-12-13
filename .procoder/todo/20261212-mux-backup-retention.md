@@ -234,3 +234,39 @@ Reviewer REJECT at d0e319f (C1) fixed the lead's way: the dangerous window is ex
 1. If the marker cannot be written before the copy, `_finalize` logs a WARNING and copies without it (the failure path in `process()` still reports it). Refusing the copy would be safer, but `tests/test_mux.py::test_unwritable_recovery_marker_log_is_accurate` (outside Owns) pins today's behaviour; your call.
 2. The age prune does not require nlink 1 (it never did): a backup still hardlinked to the live video is deleted when old, which loses nothing. The floor skips it, as it frees no space.
 3. After a SIGKILL the marker's `fallback` is the temp file, which is still whole; a human resolves it as for any marker. Its `kept` name (`<tmp>.recovered`) is only moved to by the existing failure path, not by the kill.
+
+6fd3cdf reviewer @ code-coder2 (Claude Opus, re-review after round 4): PASS, verdict file reviews/20261212-mux-backup-retention/reviewer-6fd3cdf.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 6fd3cdf5…). I read the full diff `d0e319f..HEAD`: `backup_releasable` is removed, the marker is moved into `_finalize`, and the `DAYS=0` drop now checks the marker. I then re-ran my probes with the real `mux.process`, `_finalize`, `prune_backups` and `enforce_free_space_floor`, stubbing only `mkvmerge`, `verify`, `identify` and `chown` as the test module does. The worktree stayed clean.
+
+### What I checked (verified)
+
+- **The design, in the code.** For a cross-device copy, `_finalize` writes `<stem>.dubtitles.mux-recovery` before it unlinks the video. It removes the marker only after `shutil.move` succeeds and the copied size equals the temp file's. `marker` is bound in `process()` (`mux.py:904`) before the call, and an existing marker already makes `process()` return `recovery-pending`. All three delete paths (age prune, floor, `DAYS=0` drop) skip a marker-held backup. The marker is derived from the same stem, so `.ep.mp4.dubtitlerr-orig` maps to `ep.dubtitles.mux-recovery` as well.
+- **SIGKILL scenario, re-run.** I forced the copy path with `os.replace` raising EXDEV, and simulated the kill as a non-`OSError` exception from inside `shutil.move` after a 2-byte partial write, so no handler ran.
+  - Left behind: the backup, the `.muxtmp.mkv`, the marker and the partial `ep.mkv`.
+  - The age prune at `MUX_BACKUP_DAYS=0` deleted 0, and the floor at 5% free deleted 0. Both log "a mux-recovery marker is pending".
+  - The backup still holds the original bytes, and the next `process()` returns `recovery-pending`.
+- **A normal cross-device mux:** `process()` at `DAYS=0` returns `muxed`, the marker is gone and the backup is removed. Only `ep.mkv` and the stamp files are left.
+- **C1 is fixed.** Both cases are re-probed:
+  - (d) a backup whose episode was renamed by an upgrade, 30 days past with `DAYS=14`: pruned ("30 days old, kept 14");
+  - (e) a mux → sidecar re-delivery (sidecar stamp), 30 days past: pruned;
+  - and the floor reclaims an orphan backup at 5% free.
+- **B2 and B3 hold:** exit 78, and the ASCII-only parsers are unchanged.
+- **Escalation 1 (a failed marker write warns and copies anyway)** is accepted by the lead and noted here only.
+
+### Findings
+
+None blocking.
+
+**Info:** the marker is not fsynced before the unlink, so after a power loss (as opposed to a SIGKILL) the filesystem may persist the unlink and lose the marker. The window and the risk are small, it's the same class as escalation 1, and it's noted for the lead only.
+
+### Criteria
+
+All four are met.
+1. **Met:** the default 14 days; `0` after a verified mux, over both the atomic and the cross-device finalize; bad values exit 78 and stop the pass.
+2. **Met:** the floor deletes oldest first and logs each deletion; it never deletes a marker-held backup (including the in-flight copy), the current video's slot or an `nlink > 1` backup; `0` turns it off.
+3. **Met:** the registry rows and the once-per-pass settings line are unchanged.
+4. **Met:**
+   - Suite (my run at `6fd3cdf`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5125 passed in 225.64s`, rc 0. `git status --short` was empty afterwards.
+   - Gate: `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 80 hygiene finding(s) (0 blocking)`.
+   - Scope: `git diff --stat origin/main...HEAD` → 6 files, all in Owns.
