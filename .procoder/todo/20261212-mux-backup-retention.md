@@ -85,3 +85,62 @@ Lead decision on escalation 2 done; escalations 1, 3, 4, 5 accepted as built.
 - Touched and neighbouring tests: `tests/test_mux_backup.py tests/test_merge_pass.py tests/test_mux.py tests/test_sidecar_output.py tests/test_merge_pass_app_dir.py` → `294 passed`. I did not rerun the full suite; the change is one environment variable on one command, and the full suite passed (5106) at the previous commit.
 
 **Escalations:** none. A user who sets `MUX_ROOTS` themselves now has it overridden for the per-episode call (per the lead's decision); `mux.py` only reads it there for the floor check, since it is given an explicit video path.
+
+## Review
+
+6e00117 reviewer @ code-coder2 (Claude Opus): REJECT, verdict file reviews/20261212-mux-backup-retention/reviewer-6e00117.json
+
+HEAD = REVIEW_SHA (`git-ro rev-parse HEAD` → 6e00117e…). I read the full diff of `mux.py`, `merge_pass.sh` and `settings_registry.py`, and the test changes. I probed the delete paths with the real functions in a scratch directory; the worktree stayed clean.
+
+### Findings
+
+**B1, should-fix: `mux.py:240` (age prune at `MUX_BACKUP_DAYS=0`) and `mux.py:258` (`enforce_free_space_floor`). Both delete a backup that is the only good copy of the original after a crash in the middle of a cross-device finalize.**
+
+How it happens:
+- On mergerfs EXDEV, `_finalize` unlinks the video (`mux.py:821`) before a multi-GB `shutil.move`.
+- The `mux-recovery` marker is written only in the exception handler after a failure, so a SIGKILL, OOM or container restart during the copy leaves no marker.
+- What's left is a partial (or missing) video in a new inode, and the backup with `st_nlink == 1` holding the only intact original.
+- The stamp in place was written against `out` before the finalize, so it doesn't match the partial video.
+
+Neither new path can tell this backup from one whose mux finished:
+- **The age prune:** at `MUX_BACKUP_DAYS=0`, `age > 0` holds for every backup, so the next pass start deletes it. Before this change the window was 14 days; now it's the next pass.
+- **The floor:** it skips only marker-held, protected and `nlink > 1` backups, so it deletes this one whenever the pool is below the floor. That is likely during exactly the large re-mux this setting is for.
+
+Reproduced with the real `make_backup`, `prune_backups` and `enforce_free_space_floor`. I made a link backup, then simulated the crash by unlinking the video and writing a partial file in its place (backup `nlink 1`, no marker):
+- `MUX_BACKUP_DAYS=0` → `prune_backups` deleted it ("0 days old, kept 0").
+- `MUX_BACKUP_DAYS=14`, floor 10%, free space faked at 5% → `enforce_free_space_floor` deleted it ("below free-space floor").
+
+In both, the original is gone. The task says `0` deletes the backup once "the mux has succeeded and been verified", and the lead's focus asks that no path delete the only copy. The pass-start prune at 0 and the floor verify nothing.
+
+Suggested fix, within retention and pruning: delete a backup early (at `DAYS=0` in the pass-start prune, and in the floor) only when its mux is verified done. That means the stamp beside it is valid for the video now at the final path (`stamp_valid(read_stamp(stamp), video)`). Otherwise keep it and log why. A partial video fails the stamp's size check, so this case is kept. A stronger fix, outside this task's Owns: write the recovery marker before `_finalize` unlinks the video, and remove it on success. Add a test for the crash state above in both paths.
+
+**B2, nit: `merge_pass.sh` prune call.** Any exit 2 from `mux.py --prune-backups` is reported as "bad MUX_BACKUP_DAYS or MUX_BACKUP_MIN_FREE_PCT" and stops the pass. argparse also exits 2 on bad arguments, so a usage error would be mislabelled. That's harmless today, since the call's arguments are fixed.
+
+**B3, nit: `mux.py` `backup_days()`.** `int()` accepts `1_4` (→ 14) and non-ASCII digits (`٣` → 3) from the environment. Both are within range, so nothing breaks, but `^\d+$` with `re.ASCII` would match the "whole number" the help promises.
+
+### What holds (verified by reading the code)
+
+- **Current mux:** `process()` calls the floor right before `make_backup` with `protect=[backup_path(orig)]`. This video's own slot (a previous backup about to be replaced) is never deleted by it. The backup made after it is newer than everything the floor saw.
+- **Recovery marker:** held in both the age prune (round 5) and the floor, with the same name derivation.
+- **`nlink > 1`:** the floor skips a backup that still shares the live video's inode. Deleting it would free nothing.
+- **`MUX_BACKUP_DAYS=0` after a mux:** `_drop_backup_if_not_retained` runs only on the success path, after the finalize and stamp, so a failed mux keeps its backup (tested).
+- **Bad values are fatal before any stage:**
+  - `merge_pass.sh` exits 1 on the prune call's exit 2. That call runs after the `OUTPUT_MODE`/`OUTPUT_SUFFIX` checks and before the stem loop.
+  - `mux.main` validates both settings with the mode, before the walk.
+  - The parsers reject `nan`, `inf`, ranges outside the limits and non-numbers. See B3 for odd forms they accept.
+- **Floor walk:**
+  - A root is walked only when its filesystem is already below the floor; above it, the cost is one `statvfs`.
+  - Backups are grouped by `st_dev` and deleted oldest first by ctime, and free space is re-measured before each deletion.
+  - `report=True` logs "floor not reached" once per filesystem per pass, and the per-episode call stays quiet.
+  - Round 2 scopes `MUX_ROOTS="$ROOT"` to the one per-episode `mux.py` command.
+- **Registry and logging:** both rows say that a deleted backup can't restore the original. `backup_settings_line` logs the effective values once per pass and marks defaults.
+
+### Criteria
+
+1. **Not met.** "`0` deletes the backup right after a verified mux" holds on the mux path, but the pass-start prune at 0 also deletes backups with no verified mux (B1). The default 14 days and the fatal bad values are met.
+2. **Not met** for "never one held by … the current mux's" in spirit. The floor can delete the only copy of an original whose mux was interrupted (B1). Oldest-first order, logging and `0` turning it off are met.
+3. **Met:** registry rows, honest help, and one settings line per pass (tests).
+4. **Met:**
+   - Suite (my run at `6e00117`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5107 passed in 222.15s`. `git status --short` was empty afterwards.
+   - Gate: `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 70 hygiene finding(s) (0 blocking)`.
+   - Scope: `git diff --stat origin/main...HEAD` → 6 files, all in Owns.
