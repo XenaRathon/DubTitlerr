@@ -528,7 +528,7 @@ def test_a_backup_that_still_shares_an_inode_with_a_live_file_frees_nothing_and_
 
 def test_an_unreachable_floor_is_reported_once_by_the_pass_and_not_by_the_per_backup_call(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
-    files = _backups(tmp_path, ["a", "b"])
+    _backups(tmp_path, ["a", "b"])
     monkeypatch.setattr(mux, "_fs_free_pct", lambda p: 2.0)  # deleting frees nothing in this fake
     assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 2
     out = capsys.readouterr().out

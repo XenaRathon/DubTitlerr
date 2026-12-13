@@ -303,7 +303,8 @@ def enforce_free_space_floor(roots, protect=(), report=False) -> int:
             log(f"pruned backup {p} (below free-space floor: {before:.1f}% free, floor {floor:g}%)")
         if report and _fs_free_pct(probe) < floor:
             log(
-                f"WARNING: free-space floor not reached on {probe}: {_fs_free_pct(probe):.1f}% free, floor {floor:g}%, no backup left to delete"
+                f"WARNING: free-space floor not reached on {probe}: {_fs_free_pct(probe):.1f}% free, floor {floor:g}%, "
+                "no backup left to delete"
             )
     return deleted
 
@@ -1117,7 +1118,7 @@ def main(argv=None):
     ap.add_argument(
         "--prune-backups",
         action="store_true",
-        help=f"delete .*{BACKUP_SUFFIX} files older than MUX_BACKUP_DAYS, and the oldest ones while below MUX_BACKUP_MIN_FREE_PCT "
+        help=f"delete .*{BACKUP_SUFFIX} files older than MUX_BACKUP_DAYS, and the oldest while below MUX_BACKUP_MIN_FREE_PCT "
         "free, under the given paths (or MUX_ROOTS), then exit",
     )
     ap.add_argument("paths", nargs="*", help="explicit video paths; else walk MUX_ROOTS")
