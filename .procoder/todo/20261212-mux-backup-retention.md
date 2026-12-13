@@ -270,3 +270,57 @@ All four are met.
    - Suite (my run at `6fd3cdf`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5125 passed in 225.64s`, rc 0. `git status --short` was empty afterwards.
    - Gate: `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 80 hygiene finding(s) (0 blocking)`.
    - Scope: `git diff --stat origin/main...HEAD` → 6 files, all in Owns.
+
+6e20d09 critic @ critic (Claude Opus + Fable advisor): PASS, verdict file reviews/20261212-mux-backup-retention/critic-6e20d09.json
+
+### Checks (verified)
+
+- **Head:** `git-ro rev-parse HEAD` → `6e20d09f…` = REVIEW_SHA. `git diff --stat 6fd3cdf..HEAD` → only the task file, so the reviewer's PASS head and this one differ only there. `close-gate --criteria-hash` → `03aaa905…a9`, matching the brief.
+- **Suite** (my run at `6e20d09`, `.venv/bin` first on PATH): `python -m pytest -q -p no:cacheprovider -o addopts=""` → `5125 passed in 224.04s`, rc 0. `git status --short` was empty afterwards.
+- **Gate:** `procoder check --paths-from <the non-task files of git diff --name-only origin/main...HEAD>` → `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 80 hygiene finding(s) (0 blocking)`.
+- **Scope:** `git diff --stat origin/main...HEAD` → 6 files, all in Owns.
+
+### Prior findings
+
+- **B1 fixed.** The marker in `_finalize` (`mux.py:826-837`) is written before the unlink and removed only after the size check (`mux.py:860-864`). All three delete paths skip a marker-held backup: `mux.py:234`, `mux.py:292` and `mux.py:728`. The SIGKILL test runs in the suite and passes.
+- **B2 fixed.** `MUX_BACKUP_DAYS=x mux.py --prune-backups` → rc 78, and `mux.py --bogus` → rc 2. `merge_pass.sh:157-162` is fatal only on 78.
+- **B3 fixed.** `backup_days()` raises ValueError for `1_4` and for `٣` (run).
+- **C1 fixed.** By reading the code: the age prune now checks only the marker (`mux.py:229-243`), so a renamed, upgraded or sidecar-redelivered episode's backup ages out after `MUX_BACKUP_DAYS`. `test_a_renamed_or_sidecar_redelivered_episodes_backup_ages_out` passes.
+- **I1 confirmed (info).** After a power loss the unlink can survive while the marker does not. If the video was unlinked and the copy had not started, nothing re-muxes the episode, and the backup (the only original) ages out after `MUX_BACKUP_DAYS=2`. Journaled filesystems normally keep the create-before-unlink order, so the risk is small. `os.fsync` on the marker and its directory before the unlink would close it.
+
+### Break attempts
+
+1. **The last good copy (marker window, `DAYS=0` timing, mp4 → mkv, stray `.<pid>` backups):** held. A stray private backup never holds the only copy: a crash during `make_backup` leaves the original in place. `DAYS=0` deletes the backup only after the finalize, the stamp and the size-checked copy (`mux.py:1083`).
+2. **Backups that pile up** (Sonarr rename or upgrade, sidecar re-delivery, stale markers, ctime): they age out, apart from K3 and K5 below.
+3. **The floor on mergerfs:** K1 and K2 below. Probed with the real `enforce_free_space_floor` and a faked `_fs_free_pct`. The mergerfs docs (statfs.md, via ctx7) say `statfs=base`, the default, sums every branch; `statfs=full` counts only the branches where the path exists; `cache.statfs` applies only to mergerfs's own placement policies.
+
+### New findings
+
+**K1, nit: `mux.py:283-287`.** The floor checks free space at one directory per `st_dev` group (`probe`, the first backup the walk found), and re-measures it before each deletion.
+- (a) **When freed space shows up late, it deletes too many.** Late reporting happens with btrfs or ZFS deferred frees, and with an old inode a player still holds open. Probe: one deletion would clear the floor, and the report lags by 3 → 4 deleted, 2 left.
+- (b) **Under mergerfs `statfs=full` (or `statfs_ignore`), `probe` sees fewer branches than the root check does.** Probe: the root reads 9.6% against a 10% floor; one show's branch is at 2%, and the first backup the walk found sits on a branch at 40%. Measured `['.', 'show2', 'show2']` → 0 deleted and **no "floor not reached" warning**.
+
+Neither case deletes a marker-held, protected or `nlink > 1` backup, so no last good copy is lost. The cost is rollback copies (a), or a floor that silently does nothing (b). It's a nit because the default `statfs=base` gives one consistent pool reading, and FUSE gives every file one `st_dev` (reasoned; I did not run mergerfs here).
+
+Fix, inside Owns: take one reading at the root, turn the shortfall into bytes, and delete oldest first until the `st_blocks*512` of the deleted `nlink == 1` backups covers it.
+
+**K2, info, for the user: `mux.py:248-254`.** On mergerfs the floor is a pool percentage. A hardlink backup stays on its original's branch. With a path-preserving create policy (`epmfs` and similar), the new mux lands on that branch as well, so that branch grows by one original per episode while the pool still reads above 10%. Other services writing to it get ENOSPC, and the floor never fires. `MUX_BACKUP_DAYS=2` limits the growth to two days of re-mux. `has_room` is also pool-level (unchanged code). Measuring per branch needs the branch paths (mergerfs's `user.mergerfs.basepath` xattr, plus access to the branches): a design decision. **Question for the user:** which create policy does the pool use, and is any branch close to full before the 0.4.0 re-mux?
+
+**K3, info, predates this branch: `merge_pass.sh:155`.** The prune and the pass-start floor get `"$@"`. With `LIBRARY_SWEEP` off, that is only the shows with a request in the 7-day window, and with no request the pass exits at line 128, before the prune. So with `MUX_BACKUP_DAYS` over 7, a show's backups outlive its window and are never aged out by the pass. main has the same scoping (`origin/main:merge_pass.sh:152`). It does not apply at `DAYS=2` or with the sweep on (the default). One possible fix is to pass `"$ROOT"` to the prune call. Escalated.
+
+**K4, info, predates this branch: `mux.py:171-186`.** By design, one slot per video. The 0.4.0 re-mux replaces each backup slot with a link to the current video, which is the 0.3.x mux. An episode muxed within its retention window therefore loses its pristine original (with the foreign tracks the mux dropped) at the re-mux. Escalated so the user knows before the re-mux starts.
+
+**K5, info: `mux.py:229-235` and the `prune_backups` docstring.**
+- A pending marker holds its backup forever, also after Sonarr renames the episode, and logs once per pass until a human resolves it. That is intended.
+- Age is ctime, so an external `chown -R` / `chmod -R` permissions job on the library, run more often than `MUX_BACKUP_DAYS`, keeps every backup from ageing out. The floor is then the only bound.
+
+**K6, nit: `mux.py:253-254`.** `_fs_free_pct` returns 100 when `statvfs` fails and logs nothing, which silently turns the floor off. That breaks the workspace's visible-defaults rule. Rare on a directory that exists.
+
+**Process note, outside Owns:** seats.md names agy Gemini as the reviewer seat, but this task's reviewer was Claude Opus (code-coder2), the same family as this critic seat.
+
+### Criteria
+
+1. **Met:** 14 behaves as before; `0` deletes only after a verified mux; a bad value exits 78 and stops the pass (rc checked, tests pass).
+2. **Met:** oldest first, never a marker-held backup or the current one, each deletion logged, `0` off (tests). K1 is a measurement nit outside the faked-free-space criterion.
+3. **Met:** the registry rows and help text (`settings_registry.py:107-108`) and one settings line per pass (test).
+4. **Met:** suite, gate and scope as above.
