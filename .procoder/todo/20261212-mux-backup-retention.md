@@ -44,3 +44,30 @@ Out of scope: sidecar mode (it makes no backups), docs and CHANGELOG (release do
 ## Evidence
 
 ## Result
+
+**Outcome:** all four criteria are met on `feat/mux-backup-retention`. Gate: 0 blocking. Full suite: 5106 passed.
+
+### What changed
+
+- `mux.py`: `BACKUP_KEEP_DAYS` is gone. `backup_days()` (`MUX_BACKUP_DAYS`, whole days 0-365, default 14) and `backup_min_free_pct()` (`MUX_BACKUP_MIN_FREE_PCT`, 0-50, default 10, `nan`/`inf` refused) raise `ValueError` on a bad value; `backup_settings_line()` names the effective values and which are defaults. `prune_backups` uses the setting. New `enforce_free_space_floor(roots, protect, report)`; `process()` calls it right before `make_backup` (protecting this video's own slot) and `_drop_backup_if_not_retained` deletes the backup after a successful, verified mux when `MUX_BACKUP_DAYS=0` (after the stamp and finalize, so a failed mux keeps it). `main()` is fatal (exit 2) on a bad value in both the mux run and `--prune-backups`; the prune run logs the values once, then ages out and then floor-prunes.
+- `merge_pass.sh`: the `--prune-backups` call now stops the pass (FATAL, exit 1) when `mux.py` exits 2, before any stage; any other failure still only warns.
+- `settings_registry.py`: rows `MUX_BACKUP_DAYS` (int 0-365, 14) and `MUX_BACKUP_MIN_FREE_PCT` (float 0-50, 10), both `merge` / `next_merge_pass`, category output. Help says what is lost: a deleted backup can no longer restore the original video.
+- Tests: `tests/test_mux_backup.py` (+51 tests), `tests/test_settings_registry.py` (+ rows, help, range tests and the `FIRST_WAVE` list).
+
+### Evidence
+
+- **Suite:** `python -m pytest -p no:cacheprovider -o addopts="" -q` → `5106 passed in 222.09s`, rc=0 (before the final lint-only commit; afterwards `test_mux_backup.py`, `test_mux.py`, `test_settings_registry.py` → `196 passed`).
+- **Gate:** `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `5 clean, 1 unformatted, 0 unchecked, 0 out of scope, 70 hygiene finding(s) (0 blocking)`. The one unformatted file is the task file itself. First run found 2 long lines and an unused variable in my new code; fixed in the last commit.
+- **Criterion 1:** default 14 → `test_the_default_14_days_keeps_the_backup_after_a_mux`, `test_prune_keeps_backups_younger_than_the_setting` (30/20 kept, 30/31 and 1/2 and 0/0.001 deleted, 365/364 kept); `0` → `test_days_zero_deletes_the_backup_right_after_a_verified_mux` (the backup exists while the original is replaced, gone after) and `test_days_zero_keeps_the_backup_when_the_mux_does_not_succeed`; bad values → `test_backup_days_rejects_anything_else` (`-1`, `366`, `14.5`, `abc`, `1e2`, `nan`, `0x10`), `test_a_bad_value_is_fatal_for_mux_main_and_the_prune_call`, and `test_a_bad_value_stops_the_merge_pass_before_any_stage` (the real `merge_pass.sh`: rc 1, FATAL, no `### assemble`).
+- **Criterion 2** (free space faked through `_fs_free_pct`): oldest first until above the floor (`test_below_the_floor_the_oldest_backups_go_first_until_it_is_cleared`: 4% → 7 → 10, two deleted, log lines name the reason); recovery marker kept; protected current backup kept; a backup still sharing an inode with a live file kept; only the filesystem below the floor touched; `0` off; above the floor nothing; unreachable floor warned once per pass and not by the per-backup call; `test_a_new_backup_makes_room_first_without_touching_its_own_slot` drives `process()` and checks the other video's older-than-newest backup goes while this video's own (older) slot survives and is replaced.
+- **Criterion 3:** `test_mux_backup_settings_have_rows_with_honest_help` and `test_mux_backup_settings_validate_their_range`; `test_the_pass_logs_the_effective_values_once` (real `merge_pass.sh`: exactly one `backup retention:` line with the values); `test_the_defaults_are_14_days_and_a_10_percent_floor` (`(default)` marked).
+- **Each fails without it:** reverting `mux.py`, `merge_pass.sh`, `settings_registry.py` → `44 failed, 21 passed` in `tests/test_mux_backup.py` (the failures include every new behaviour test); the 2 registry-row tests fail the same way without the rows.
+- **Diff scope:** `git diff --name-only origin/main...HEAD` → the task file, `merge_pass.sh`, `mux.py`, `settings_registry.py`, `tests/test_mux_backup.py`, `tests/test_settings_registry.py`: all in Owns. (`tests/test_settings_registry_scan.py` needed no change; it passes.)
+
+### Judgement calls and escalations
+
+1. **A backup with `st_nlink > 1` is never floor-deleted.** It still shares an inode with the live video (a refused or interrupted mux), so deleting it frees nothing and drops the only safety copy. Not in the task text; the criteria allow it ("until above the floor or none are left" counts only backups that free space).
+2. **Where the per-backup check looks for backups:** `MERGE_ROOTS` if set, else `MUX_ROOTS` (default `/data/Media/Anime Library`). `merge_pass.sh` runs `mux.py` per episode and does not export its default root, so with `MERGE_ROOTS` unset in the environment the per-backup check can look at the wrong tree and find nothing. The pass-start prune uses the pass's real roots and always works. Exporting `MERGE_ROOTS` in `merge_pass.sh` would fix it but is outside "prune call only" and would also change the defaults of `repair.py` and `dub_signs_merge.py`; your call.
+3. **The floor check only walks a root when its filesystem is already below the floor**, so a healthy pool costs one `statvfs` per episode, not a library walk. A root spanning several mounts is judged by its own mount.
+4. **Hardlink backups free space only after the mux replaces the original.** The floor therefore counts a backup as reclaimable only once it stands alone. During the first re-mux of a large library the free space still falls by one original per episode until the floor starts deleting the oldest; `has_room` remains the hard stop.
+5. `MUX_BACKUP_DAYS=0` also deletes every leftover backup at the next pass start (age is always over 0 days), except those held by a recovery marker.
