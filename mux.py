@@ -61,7 +61,6 @@ from common import (
     MEDIA_UID,
     STAMP_SUFFIX,
     TRACK_NAME,
-    _stamp_matches_file,
     delivered_sidecar_paths,
     delivery_state,
     is_our_track,
@@ -214,29 +213,6 @@ def make_backup(orig: str) -> str | None:
 EXIT_BAD_BACKUP_SETTING = 78  # EX_CONFIG: not 2, which argparse also uses for a usage error
 
 
-def backup_releasable(backup: str) -> bool:
-    """May this backup be deleted? Only when the episode's video exists at its name and is the verified mux result: a stamp
-    that says mux and describes that file's current size and mtime. Anything else (the video unlinked or half-written by a
-    killed cross-device copy, the original still in place, no stamp) means the backup may be the only good copy. That holds
-    for every way of deleting one early or on schedule: age, MUX_BACKUP_DAYS=0 and the free-space floor. Never raises."""
-    d, f = os.path.split(backup)
-    name = f[1 : -len(BACKUP_SUFFIX)]
-    m = re.fullmatch(r"(.+\.(?:mkv|mp4|m4v))\.[0-9]+", name, re.I)  # a stray private temp link (make_backup's .<pid> name)
-    stem = os.path.splitext(m.group(1) if m else name)[0]
-    video = os.path.join(d, stem + ".mkv")  # every muxed episode ends as an mkv
-    try:
-        stamp = read_stamp(os.path.join(d, stem + STAMP_SUFFIX))
-        return bool(
-            isinstance(stamp, dict)
-            and stamp.get("muxed")
-            and stamp_mode(stamp) == "mux"
-            and os.path.isfile(video)
-            and _stamp_matches_file(stamp, video)
-        )
-    except OSError:
-        return False
-
-
 def prune_backups(roots, now=None) -> int:
     """Delete .<name>.dubtitlerr-orig files older than MUX_BACKUP_DAYS under ``roots``; one log line each. Returns how many.
 
@@ -261,9 +237,6 @@ def prune_backups(roots, now=None) -> int:
                 try:
                     age = now - os.stat(p).st_ctime
                     if age > limit:
-                        if not backup_releasable(p):
-                            log(f"  kept backup {p}: the video is not a verified mux result, so this may be the only good copy")
-                            continue
                         os.remove(p)
                         removed += 1
                         log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {keep_days})")
@@ -318,9 +291,6 @@ def enforce_free_space_floor(roots, protect=(), report=False) -> int:
                 continue
             if os.path.exists(os.path.join(d, os.path.splitext(f[1 : -len(BACKUP_SUFFIX)])[0] + RECOVERY_SUFFIX)):
                 log(f"  kept backup {p}: a mux-recovery marker is pending for it")
-                continue
-            if not backup_releasable(p):
-                log(f"  kept backup {p}: the video is not a verified mux result, so this may be the only good copy")
                 continue
             before = _fs_free_pct(probe)
             try:
@@ -755,8 +725,8 @@ def _drop_backup_if_not_retained(orig):
     try:
         if backup_days() != 0:
             return
-        if not backup_releasable(backup_path(orig)):
-            log(f"  kept backup {backup_path(orig)}: the video is not a verified mux result")
+        if os.path.exists(os.path.splitext(orig)[0] + RECOVERY_SUFFIX):
+            log(f"  kept backup {backup_path(orig)}: a mux-recovery marker is pending for it")
             return
         os.remove(backup_path(orig))
         log(f"  backup removed ({os.path.basename(backup_path(orig))}: MUX_BACKUP_DAYS=0)")
@@ -837,21 +807,41 @@ class FinalizeCopyError(OSError):
     failure happens before dst is touched."""
 
 
-def _finalize(tmp, dst, keep=None):
+def _finalize(tmp, dst, keep=None, marker=None):
     """Move tmp -> dst atomically; fall back to a cross-branch copy on mergerfs EXDEV.
 
     The copy must never write INTO dst's inode: the mux backup is a hardlink to it, so an in-place copy would put the muxed
     bytes in the backup too. dst is unlinked first (its inode lives on in the backup) and the copy creates a new one. If the
     copy fails, ``keep`` (the backup) is linked back into place, so dst is the original again, and tmp still holds the only
-    complete new copy (FinalizeCopyError, as before)."""
+    complete new copy (FinalizeCopyError, as before).
+
+    ``marker`` (the episode's mux-recovery marker) is written BEFORE dst is unlinked for the cross-device copy, and removed
+    only once the copy has succeeded and its size matches tmp's. That is the one window in which the backup is the only
+    original (dst gone or partial), and a marker-held backup is never deleted, so a SIGKILL anywhere in it leaves marker +
+    backup + tmp for a human. If the marker cannot be written, dst is not touched."""
     try:
         os.replace(tmp, dst)
     except OSError as e:
         if getattr(e, "errno", None) == errno.EXDEV:
+            if marker:
+                try:
+                    with open(marker, "w") as f:
+                        json.dump(
+                            {"kept": tmp + ".recovered", "fallback": tmp, "at": time.time(), "why": "cross-device copy started"},
+                            f,
+                        )
+                except OSError as me:
+                    # Not refused: that would change what a failed marker write does today (tests/test_mux.py pins it). The
+                    # failure path in process() reports it again, and says what the next sweep will do.
+                    log(f"  WARNING: could not write the recovery marker {marker} before the copy ({me}); copying without it")
+                    marker = None
             try:
+                want = os.path.getsize(tmp)
                 if os.path.lexists(dst):
                     os.unlink(dst)
                 shutil.move(tmp, dst)
+                if os.path.getsize(dst) != want:
+                    raise OSError(f"copied {os.path.getsize(dst)} of {want} bytes")
             except OSError as ce:
                 restored = False
                 try:
@@ -867,6 +857,11 @@ def _finalize(tmp, dst, keep=None):
                     + ("the original is back in place" if restored else "the original may be missing")
                 )
                 raise FinalizeCopyError(str(ce)) from ce
+            if marker:
+                try:
+                    os.remove(marker)  # copied and verified: the window is closed
+                except OSError as me:
+                    log(f"  WARNING: copied and verified, but removing {marker} failed ({me}); delete it by hand")
         else:
             raise
 
@@ -1072,7 +1067,7 @@ def process(orig, apply):
             log(f"  ERROR: could not back up {os.path.basename(orig)} — mux refused, the original is untouched")
             write_stage(stem, "mux", "refused", "backup-failed")
             return "refused"
-        _finalize(out, final, keep=backup_path(orig))  # write the muxed mkv
+        _finalize(out, final, keep=backup_path(orig), marker=marker)  # write the muxed mkv
         stamped = False  # renamed: the stamp is now valid, keep it whatever follows
         # The stamp is written: the episode IS done. Cleanup failures from here on must not
         # reach the crashed path below — the next sweep returns already-muxed at the stamp

@@ -645,51 +645,98 @@ open({str(seen)!r}, 'a').write('mux floor_roots=%r deleted=%d\\n' % (mux.floor_r
 # --- a backup is only deleted beside a verified mux result (B1) -------------------------------------------------------------
 
 
-@pytest.mark.parametrize("video_state", ["partial", "absent", "stale-stamp", "sidecar-stamp"])
-def test_no_delete_path_removes_the_only_good_copy(tmp_path, monkeypatch, capsys, video_state):
-    backup = tmp_path / ".ep.mkv.dubtitlerr-orig"
-    backup.write_bytes(ORIG)
-    stamp = str(tmp_path / ("ep" + common.STAMP_SUFFIX))
-    if video_state == "partial":
-        (tmp_path / "ep.mkv").write_bytes(MUXED[:3])
-    elif video_state == "stale-stamp":
-        _mux_result(tmp_path, "ep")
-        (tmp_path / "ep.mkv").write_bytes(MUXED[:3])  # truncated after it was stamped
-    elif video_state == "sidecar-stamp":
-        (tmp_path / "ep.mkv").write_bytes(ORIG)
-        common.write_stamp(stamp, str(tmp_path / "ep.mkv"), mode="sidecar")
-    # 1. age: way past any retention
+class _Killed(BaseException):
+    """SIGKILL: not an Exception, so process() cannot clean up after it."""
+
+
+def _killed_mid_copy(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    _exdev_on_the_final_rename(monkeypatch)
+    seen = {}
+
+    def die_mid_copy(src, dst, *a, **kw):
+        seen["marker_during_copy"] = os.path.exists(stem + mux.RECOVERY_SUFFIX)
+        with open(dst, "wb") as f:
+            f.write(b"muxed-com")  # partial copy, in a new inode: the original's name is gone
+        raise _Killed()
+
+    monkeypatch.setattr(mux.shutil, "move", die_mid_copy)
+    with pytest.raises(_Killed):
+        mux.process(video, apply=True)
+    assert seen["marker_during_copy"] is True, "the marker exists before dst is unlinked"
+    return video, stem
+
+
+def test_a_sigkill_mid_copy_leaves_a_marker_and_every_delete_path_keeps_the_backup(tmp_path, monkeypatch, capsys):
+    video, stem = _killed_mid_copy(tmp_path, monkeypatch)
+    backup = _backup(tmp_path)
+    assert os.path.exists(stem + mux.RECOVERY_SUFFIX) and open(video, "rb").read() == b"muxed-com"
+    assert backup.read_bytes() == ORIG and os.stat(backup).st_nlink == 1, "the only good original"
+    monkeypatch.undo()  # a later pass, after the kill
+    monkeypatch.setattr(mux.subprocess, "run", subprocess.run)
+    # 1. age, far past any retention
     monkeypatch.setenv("MUX_BACKUP_DAYS", "1")
     assert mux.prune_backups([str(tmp_path)], now=os.stat(backup).st_ctime + 400 * 86400) == 0
-    assert backup.exists()
-    # 2. MUX_BACKUP_DAYS=0 right after a mux that "succeeded"
+    # 2. MUX_BACKUP_DAYS=0: the post-mux drop, and the pass-start prune (every backup is over 0 days old)
     monkeypatch.setenv("MUX_BACKUP_DAYS", "0")
-    mux._drop_backup_if_not_retained(str(tmp_path / "ep.mkv"))
+    mux._drop_backup_if_not_retained(video)
     assert mux.prune_backups([str(tmp_path)], now=os.stat(backup).st_ctime + 1) == 0
-    assert backup.exists()
     # 3. the free-space floor
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     monkeypatch.setattr(mux, "_fs_free_pct", lambda p: 1.0)
     assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 0
     assert backup.exists() and backup.read_bytes() == ORIG
-    assert "not a verified mux result" in capsys.readouterr().out
+    assert capsys.readouterr().out.count("mux-recovery marker is pending") >= 3
 
 
-def test_the_same_backup_goes_once_the_video_is_the_verified_mux_result(tmp_path, monkeypatch):
-    backup = tmp_path / ".ep.mkv.dubtitlerr-orig"
+def test_the_marker_is_gone_once_the_copy_has_succeeded_and_been_verified(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    _exdev_on_the_final_rename(monkeypatch)
+    assert mux.process(video, apply=True) == "muxed"
+    assert not os.path.exists(stem + mux.RECOVERY_SUFFIX)
+
+
+def test_a_short_copy_is_a_failed_copy_and_keeps_the_marker(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    _exdev_on_the_final_rename(monkeypatch)
+    monkeypatch.setattr(mux.shutil, "move", lambda src, dst, *a, **kw: open(dst, "wb").write(b"short"))
+    assert mux.process(video, apply=True) == "error"
+    assert os.path.exists(stem + mux.RECOVERY_SUFFIX) and _backup(tmp_path).read_bytes() == ORIG
+
+
+def test_a_same_device_rename_writes_no_marker_at_all(tmp_path):
+    video, stem = _episode(tmp_path)
+    marker_seen = []
+    real = mux._finalize
+    mux._finalize = lambda *a, **kw: (marker_seen.append(os.path.exists(stem + mux.RECOVERY_SUFFIX)), real(*a, **kw))[1]
+    try:
+        assert mux.process(video, apply=True) == "muxed"
+    finally:
+        mux._finalize = real
+    assert marker_seen == [False] and not os.path.exists(stem + mux.RECOVERY_SUFFIX)
+
+
+def test_a_renamed_or_sidecar_redelivered_episodes_backup_ages_out(tmp_path, monkeypatch):
+    """C1: Sonarr renamed the video and the episode was re-delivered as a sidecar. Nothing marks the backup as precious, so it
+    goes with age (and with the floor and DAYS=0), not after a human notices it."""
+    backup = tmp_path / ".old.mkv.dubtitlerr-orig"
     backup.write_bytes(ORIG)
-    _mux_result(tmp_path, "ep")
-    monkeypatch.setenv("MUX_BACKUP_DAYS", "0")
-    mux._drop_backup_if_not_retained(str(tmp_path / "ep.mkv"))
+    (tmp_path / "new.mkv").write_bytes(ORIG)
+    common.write_stamp(str(tmp_path / ("new" + common.STAMP_SUFFIX)), str(tmp_path / "new.mkv"), mode="sidecar")
+    monkeypatch.setenv("MUX_BACKUP_DAYS", "14")
+    assert mux.prune_backups([str(tmp_path)], now=os.stat(backup).st_ctime + 30 * 86400) == 1
     assert not backup.exists()
-
-
-def test_a_backup_of_an_mp4_original_is_released_by_the_mkv_result(tmp_path):
-    backup = tmp_path / ".ep.mp4.dubtitlerr-orig"
-    backup.write_bytes(ORIG)
-    assert not mux.backup_releasable(str(backup))
-    _mux_result(tmp_path, "ep")
-    assert mux.backup_releasable(str(backup))
+    for days, pct in (("0", "0"), ("14", "10")):
+        again = tmp_path / ".old2.mkv.dubtitlerr-orig"
+        again.write_bytes(ORIG)
+        monkeypatch.setenv("MUX_BACKUP_DAYS", days)
+        monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", pct)
+        if days == "0":
+            mux._drop_backup_if_not_retained(str(tmp_path / "old2.mkv"))
+        else:
+            monkeypatch.setattr(mux, "_fs_free_pct", lambda p: 1.0)
+            assert mux.enforce_free_space_floor([str(tmp_path)]) == 1
+        assert not again.exists()
 
 
 @pytest.mark.parametrize("bad", ["1_4", "١٤", "１４", "+14", "14 5", "0x0e", "1e1"])
