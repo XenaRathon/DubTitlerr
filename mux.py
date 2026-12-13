@@ -118,9 +118,49 @@ def has_room(free_bytes: float, src_size: int) -> bool:
 
 
 # The original bytes survive a mux: a hardlink beside the video, made right before the replace. One slot per video (a re-mux
-# replaces it). Pruned after BACKUP_KEEP_DAYS by every merge pass; a constant rather than a setting, and every prune is logged.
+# replaces it). Pruned by every merge pass: after MUX_BACKUP_DAYS, and early, oldest first, when the filesystem holding them
+# falls below MUX_BACKUP_MIN_FREE_PCT. Every deletion is logged. A deleted backup can no longer restore the original video.
 BACKUP_SUFFIX = ".dubtitlerr-orig"
-BACKUP_KEEP_DAYS = 14
+DEFAULT_BACKUP_DAYS = 14
+DEFAULT_BACKUP_MIN_FREE_PCT = 10.0
+
+
+def _setting(name):
+    raw = os.environ.get(name)
+    return None if raw is None or raw.strip() == "" else raw.strip()
+
+
+def backup_days() -> int:
+    """MUX_BACKUP_DAYS: whole days a backup is kept, 0-365 (0: deleted as soon as the mux is verified). Unset gives the default;
+    anything outside the range raises ValueError (the stages that mux are fatal on it, as on a bad OUTPUT_MODE)."""
+    raw = _setting("MUX_BACKUP_DAYS")
+    if raw is None:
+        return DEFAULT_BACKUP_DAYS
+    n = (
+        int(raw) if re.fullmatch(r"[0-9]{1,4}", raw) else -1
+    )  # ASCII digits only: int() also takes "1_4" and other scripts' digits
+    if not 0 <= n <= 365:
+        raise ValueError(f"MUX_BACKUP_DAYS={raw!r} is not a whole number of days from 0 to 365")
+    return n
+
+
+def backup_min_free_pct() -> float:
+    """MUX_BACKUP_MIN_FREE_PCT: the free-space floor, 0-50 percent (0: off). Unset gives the default; anything outside the
+    range, or not a finite number, raises ValueError."""
+    raw = _setting("MUX_BACKUP_MIN_FREE_PCT")
+    if raw is None:
+        return DEFAULT_BACKUP_MIN_FREE_PCT
+    x = float(raw) if re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)", raw) else -1.0  # ASCII only: no "1_0", "nan", "1e1"
+    if not 0 <= x <= 50:  # false for nan too
+        raise ValueError(f"MUX_BACKUP_MIN_FREE_PCT={raw!r} is not a number from 0 to 50")
+    return x
+
+
+def backup_settings_line() -> str:
+    """The effective values, saying which are the defaults (visible defaults)."""
+    d = " (default)" if _setting("MUX_BACKUP_DAYS") is None else ""
+    p = " (default)" if _setting("MUX_BACKUP_MIN_FREE_PCT") is None else ""
+    return f"backup retention: MUX_BACKUP_DAYS={backup_days()}{d} MUX_BACKUP_MIN_FREE_PCT={backup_min_free_pct():g}{p}"
 
 
 def backup_path(orig: str) -> str:
@@ -170,14 +210,18 @@ def make_backup(orig: str) -> str | None:
         return None
 
 
+EXIT_BAD_BACKUP_SETTING = 78  # EX_CONFIG: not 2, which argparse also uses for a usage error
+
+
 def prune_backups(roots, now=None) -> int:
-    """Delete .<name>.dubtitlerr-orig files older than BACKUP_KEEP_DAYS under ``roots``; one log line each. Returns how many.
+    """Delete .<name>.dubtitlerr-orig files older than MUX_BACKUP_DAYS under ``roots``; one log line each. Returns how many.
 
     Age is the ctime, not the mtime: a hardlinked backup IS the original video's inode, so its mtime is whenever the video was
     downloaded (often years ago) and would read as expired at once. link() and a copy both set ctime to the moment of the
     backup. (Any later change to the inode also moves it, which only lengthens a backup's life.)"""
     now = time.time() if now is None else now
-    limit = BACKUP_KEEP_DAYS * 86400
+    keep_days = backup_days()
+    limit = keep_days * 86400
     removed = 0
     for root in roots:
         for dp, _, files in os.walk(root):
@@ -195,10 +239,91 @@ def prune_backups(roots, now=None) -> int:
                     if age > limit:
                         os.remove(p)
                         removed += 1
-                        log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {BACKUP_KEEP_DAYS})")
+                        log(f"pruned backup {p} ({age / 86400:.0f} days old, kept {keep_days})")
                 except OSError as e:
                     log(f"  WARNING: could not prune {p} ({e})")
     return removed
+
+
+def _fs_space(path: str):
+    """(free bytes available to us, total bytes) of the filesystem holding ``path``, or None when it cannot be measured."""
+    try:
+        s = os.statvfs(path)
+    except OSError:
+        return None
+    return (s.f_bavail * s.f_frsize, s.f_blocks * s.f_frsize) if s.f_blocks else None
+
+
+def enforce_free_space_floor(roots, protect=(), report=False) -> int:
+    """MUX_BACKUP_MIN_FREE_PCT: when a filesystem holding backups has less free space than the floor, delete ITS backups under
+    ``roots``, oldest first, until the deficit is covered or none is left. One log line per deletion. Never deletes a backup
+    held by a pending mux-recovery marker, one in ``protect`` (the video being muxed right now), or one that still shares an
+    inode with a live file (st_nlink > 1: the original is still the video, so deleting it frees nothing).
+
+    The free space is measured ONCE per filesystem. The deficit in bytes is then paid down by each deleted backup's allocated
+    size (st_blocks * 512), not by measuring again: btrfs and some pools release extents late, and a re-measure would read
+    "still below" after every deletion and delete every eligible backup. Returns how many were deleted. ``report`` (the merge
+    pass asks for it; the per-backup call stays quiet, and has_room already pauses muxing) logs once per filesystem when the
+    floor could not be reached, and once per root whose free space could not be measured, where the floor is off."""
+    floor = backup_min_free_pct()
+    if floor <= 0:
+        return 0
+    protected = {os.path.abspath(p) for p in protect}
+    by_dev: dict = {}  # st_dev -> [root, free, total, {backup: (ctime, nlink, allocated bytes)}]
+    for root in roots:
+        if not os.path.isdir(root):
+            continue
+        space = _fs_space(root)
+        if space is None:
+            if report:
+                log(f"WARNING: free-space floor is off for {root}: its free space could not be measured")
+            continue
+        free, total = space
+        if free >= total * floor / 100:  # cheap first: the walk is only paid when the filesystem is below the floor
+            continue
+        for dp, _, files in os.walk(root):
+            for f in files:
+                if not (f.startswith(".") and f.endswith(BACKUP_SUFFIX)):
+                    continue
+                p = os.path.join(dp, f)
+                try:
+                    st = os.stat(p)
+                except OSError:
+                    continue
+                by_dev.setdefault(st.st_dev, [root, free, total, {}])[3][p] = (st.st_ctime, st.st_nlink, st.st_blocks * 512)
+    deleted = 0
+    for root, free, total, items in by_dev.values():
+        deficit = total * floor / 100 - free
+        pct = 100.0 * free / total
+        for p, (_ctime, nlink, size) in sorted(items.items(), key=lambda kv: kv[1][0]):
+            if deficit <= 0:
+                break
+            d, f = os.path.split(p)
+            if os.path.abspath(p) in protected or nlink > 1:
+                continue
+            if os.path.exists(os.path.join(d, os.path.splitext(f[1 : -len(BACKUP_SUFFIX)])[0] + RECOVERY_SUFFIX)):
+                log(f"  kept backup {p}: a mux-recovery marker is pending for it")
+                continue
+            try:
+                os.remove(p)
+            except OSError as e:
+                log(f"  WARNING: could not prune {p} ({e})")
+                continue
+            deleted += 1
+            deficit -= size
+            log(f"pruned backup {p} (below free-space floor: {pct:.1f}% free, floor {floor:g}%, freeing {size} bytes)")
+        if report and deficit > 0:
+            log(
+                f"WARNING: free-space floor not reached on {root}: {pct:.1f}% free, floor {floor:g}%, "
+                f"{int(deficit)} bytes short and no backup left to delete"
+            )
+    return deleted
+
+
+def floor_roots():
+    """Where the per-backup floor check looks for backups: the library the merge pass works on (MERGE_ROOTS), else MUX_ROOTS."""
+    mr = os.environ.get("MERGE_ROOTS")
+    return [mr] if mr else ROOTS
 
 
 def keep_sub(track: dict, keep_langs: set) -> bool:
@@ -607,6 +732,20 @@ def _keep_foreign_subtitle(dest, stamp, video_stat):
         raise OSError(f"could not keep the existing {os.path.basename(dest)} ({e})") from e
 
 
+def _drop_backup_if_not_retained(orig):
+    """MUX_BACKUP_DAYS=0: the mux has succeeded and been verified, so the backup is deleted at once. Never raises."""
+    try:
+        if backup_days() != 0:
+            return
+        if os.path.exists(os.path.splitext(orig)[0] + RECOVERY_SUFFIX):
+            log(f"  kept backup {backup_path(orig)}: a mux-recovery marker is pending for it")
+            return
+        os.remove(backup_path(orig))
+        log(f"  backup removed ({os.path.basename(backup_path(orig))}: MUX_BACKUP_DAYS=0)")
+    except (OSError, ValueError):
+        pass
+
+
 def _remove_old_deliveries(stem, previous, keep=None):
     """Remove the file(s) a previous sidecar delivery recorded in its stamp, except ``keep``. Failures are logged, not raised:
     the new delivery already stands, and a leftover is harmless to the stamp (it only costs a duplicate subtitle)."""
@@ -680,21 +819,41 @@ class FinalizeCopyError(OSError):
     failure happens before dst is touched."""
 
 
-def _finalize(tmp, dst, keep=None):
+def _finalize(tmp, dst, keep=None, marker=None):
     """Move tmp -> dst atomically; fall back to a cross-branch copy on mergerfs EXDEV.
 
     The copy must never write INTO dst's inode: the mux backup is a hardlink to it, so an in-place copy would put the muxed
     bytes in the backup too. dst is unlinked first (its inode lives on in the backup) and the copy creates a new one. If the
     copy fails, ``keep`` (the backup) is linked back into place, so dst is the original again, and tmp still holds the only
-    complete new copy (FinalizeCopyError, as before)."""
+    complete new copy (FinalizeCopyError, as before).
+
+    ``marker`` (the episode's mux-recovery marker) is written BEFORE dst is unlinked for the cross-device copy, and removed
+    only once the copy has succeeded and its size matches tmp's. That is the one window in which the backup is the only
+    original (dst gone or partial), and a marker-held backup is never deleted, so a SIGKILL anywhere in it leaves marker +
+    backup + tmp for a human. If the marker cannot be written, dst is not touched."""
     try:
         os.replace(tmp, dst)
     except OSError as e:
         if getattr(e, "errno", None) == errno.EXDEV:
+            if marker:
+                try:
+                    with open(marker, "w") as f:
+                        json.dump(
+                            {"kept": tmp + ".recovered", "fallback": tmp, "at": time.time(), "why": "cross-device copy started"},
+                            f,
+                        )
+                except OSError as me:
+                    # Not refused: that would change what a failed marker write does today (tests/test_mux.py pins it). The
+                    # failure path in process() reports it again, and says what the next sweep will do.
+                    log(f"  WARNING: could not write the recovery marker {marker} before the copy ({me}); copying without it")
+                    marker = None
             try:
+                want = os.path.getsize(tmp)
                 if os.path.lexists(dst):
                     os.unlink(dst)
                 shutil.move(tmp, dst)
+                if os.path.getsize(dst) != want:
+                    raise OSError(f"copied {os.path.getsize(dst)} of {want} bytes")
             except OSError as ce:
                 restored = False
                 try:
@@ -710,6 +869,11 @@ def _finalize(tmp, dst, keep=None):
                     + ("the original is back in place" if restored else "the original may be missing")
                 )
                 raise FinalizeCopyError(str(ce)) from ce
+            if marker:
+                try:
+                    os.remove(marker)  # copied and verified: the window is closed
+                except OSError as me:
+                    log(f"  WARNING: copied and verified, but removing {marker} failed ({me}); delete it by hand")
         else:
             raise
 
@@ -898,6 +1062,9 @@ def process(orig, apply):
             return "refused"
         # The original's bytes survive the replace. Right before it, so a mux that fails earlier leaves no backup behind. If
         # neither a link nor a copy is possible the mux is refused: opt-in mux must not be the only copy of the episode.
+        # MUX_BACKUP_MIN_FREE_PCT: make room first if the filesystem is below the floor, oldest backups first, never this
+        # video's own current slot
+        enforce_free_space_floor(floor_roots(), protect=[backup_path(orig)])
         if make_backup(orig) is None:
             if stamped and not stamp_valid(read_stamp(stamp), orig):
                 try:
@@ -912,7 +1079,7 @@ def process(orig, apply):
             log(f"  ERROR: could not back up {os.path.basename(orig)} — mux refused, the original is untouched")
             write_stage(stem, "mux", "refused", "backup-failed")
             return "refused"
-        _finalize(out, final, keep=backup_path(orig))  # write the muxed mkv
+        _finalize(out, final, keep=backup_path(orig), marker=marker)  # write the muxed mkv
         stamped = False  # renamed: the stamp is now valid, keep it whatever follows
         # The stamp is written: the episode IS done. Cleanup failures from here on must not
         # reach the crashed path below — the next sweep returns already-muxed at the stamp
@@ -925,6 +1092,7 @@ def process(orig, apply):
                     log(f"  WARNING: muxed and stamped, but removing {os.path.basename(orig)} failed ({e})")
             # ASS_SUFFIX + ".part": left by a SIGKILL during dub_signs_merge's install
             _remove_old_deliveries(stem, previous)
+            _drop_backup_if_not_retained(orig)
             for suff in (ASS_SUFFIX, SRT_SUFFIX, ASS_SUFFIX + ".part"):
                 try:
                     os.remove(stem + suff)
@@ -989,14 +1157,24 @@ def main(argv=None):
     ap.add_argument(
         "--prune-backups",
         action="store_true",
-        help=f"delete .*{BACKUP_SUFFIX} files older than {BACKUP_KEEP_DAYS} days under the given paths (or MUX_ROOTS), then exit",
+        help=f"delete .*{BACKUP_SUFFIX} files older than MUX_BACKUP_DAYS, and the oldest while below MUX_BACKUP_MIN_FREE_PCT "
+        "free, under the given paths (or MUX_ROOTS), then exit",
     )
     ap.add_argument("paths", nargs="*", help="explicit video paths; else walk MUX_ROOTS")
     a = ap.parse_args(argv)
     if a.prune_backups:
-        roots = a.paths or ROOTS
-        n = prune_backups([r for r in roots if os.path.isdir(r)])
-        log(f"pruned {n} backup(s) older than {BACKUP_KEEP_DAYS} days under {len(roots)} root(s)")
+        try:
+            line = backup_settings_line()
+        except ValueError as e:
+            log(f"FATAL: {e} — nothing pruned, nothing delivered")
+            return EXIT_BAD_BACKUP_SETTING
+        log(line)
+        roots = [r for r in (a.paths or ROOTS) if os.path.isdir(r)]
+        n = prune_backups(roots)
+        f = enforce_free_space_floor(roots, report=True)
+        log(
+            f"pruned {n} backup(s) older than {backup_days()} days and {f} below the free-space floor, under {len(roots)} root(s)"
+        )
         return 0
     try:
         mode, suffix = output_mode(), output_suffix()
@@ -1004,6 +1182,11 @@ def main(argv=None):
         # before the walk, not per episode: a bad setting is a configuration error, and the fallback would be mux
         log(f"FATAL: {e} — nothing delivered, nothing stamped")
         return 2
+    try:
+        backup_days(), backup_min_free_pct()
+    except ValueError as e:
+        log(f"FATAL: {e} — nothing delivered, nothing stamped")
+        return EXIT_BAD_BACKUP_SETTING
     log(f"OUTPUT_MODE={mode}" + (f" OUTPUT_SUFFIX={suffix}" if mode == "sidecar" else ""))
     if a.apply and mode == "mux" and os.geteuid() != 0:
         log("WARNING: not root — atomic replace may fail (mergerfs perms).")

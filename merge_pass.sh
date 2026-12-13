@@ -147,9 +147,19 @@ delivery_state() {
 	python3 -c "import common,sys; print(common.delivery_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "gate-error"
 }
 
-# Backups a mux left (.<video>.dubtitlerr-orig, see mux.py) expire after 14 days: pruned at the start of every pass, under this
+# Backups a mux left (.<video>.dubtitlerr-orig, see mux.py) expire after MUX_BACKUP_DAYS (default 14), or sooner when space
+# is short (MUX_BACKUP_MIN_FREE_PCT): pruned at the start of every pass, under this
 # pass's roots, one log line each. A failure here must not stop the pass.
-python3 "$APP/mux.py" --prune-backups "$@" </dev/null || echo "WARNING: backup pruning failed (rc=$?); continuing"
+# Also the only check of MUX_BACKUP_DAYS and MUX_BACKUP_MIN_FREE_PCT in the pass: a bad value makes mux.py exit 78 (not 2,
+# which argparse uses for a usage error), which stops the pass here, before any stage. It logs the effective values once.
+python3 "$APP/mux.py" --prune-backups "$@" </dev/null
+_prune_rc=$?
+if [ "$_prune_rc" -eq 78 ]; then
+	echo "FATAL: configuration error — bad MUX_BACKUP_DAYS or MUX_BACKUP_MIN_FREE_PCT. Nothing assembled, nothing delivered."
+	exit 1
+elif [ "$_prune_rc" -ne 0 ]; then
+	echo "WARNING: backup pruning failed (rc=$_prune_rc); continuing"
+fi
 
 before=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
@@ -224,7 +234,9 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 	for ext in mkv mp4 m4v; do # mux the video (root); embeds + stamps
 		[ -f "$stem.$ext" ] && {
 			python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'mux')" "$stem" </dev/null >/dev/null 2>&1 || true
-			python3 "$APP/mux.py" --apply "$stem.$ext" </dev/null
+			# MUX_ROOTS for this one command only (not exported to repair.py or dub_signs_merge.py): the library this pass works on,
+			# so mux.py's per-backup free-space check looks in the right tree even when MERGE_ROOTS is not in the environment
+			MUX_ROOTS="$ROOT" python3 "$APP/mux.py" --apply "$stem.$ext" </dev/null
 			rc=$?
 			if [ $rc -ne 0 ]; then
 				python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'mux' in common.read_stages(s) else common.write_stage(s, 'mux', 'crashed', 'rc='+rc) or 1)" "$stem" "$rc" </dev/null >/dev/null 2>&1 || true
