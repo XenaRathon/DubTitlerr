@@ -561,3 +561,61 @@ def test_a_new_backup_makes_room_first_without_touching_its_own_slot(tmp_path, m
     assert not other.exists(), "the other video's backup made room"
     assert own.exists() and own.read_bytes() == ORIG, "this video's slot was replaced by the new backup, not deleted first"
     assert "below free-space floor" in capsys.readouterr().out
+
+
+def test_the_pass_hands_its_root_to_the_per_episode_mux_call_only(tmp_path, monkeypatch):
+    """Real merge_pass.sh; the app's mux.py is a wrapper that drops MERGE_ROOTS (as when it is only a shell default in the
+    pass), then runs the REAL prune call, and for the per-episode call the REAL floor_roots() + enforce_free_space_floor()
+    with free space faked. repair.py and dub_signs_merge.py record the MUX_ROOTS they see."""
+    root = tmp_path / "library"
+    show = root / "Show"
+    show.mkdir(parents=True)
+    (show / "ep01.mkv").write_bytes(ORIG)
+    (show / "ep01.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    old, other = show / ".old.mkv.dubtitlerr-orig", show / ".other.mkv.dubtitlerr-orig"
+    old.write_bytes(b"x")
+    time.sleep(0.02)
+    other.write_bytes(b"x")
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "shell").mkdir()
+    (app / "shell" / "lib.sh").write_text(open(os.path.join(REPO, "shell", "lib.sh")).read())
+    seen = tmp_path / "seen.log"
+    for name in ("repair.py", "dub_signs_merge.py"):
+        (app / name).write_text(
+            f"import os\nopen({str(seen)!r}, 'a').write({name!r} + ' MUX_ROOTS=' + repr(os.environ.get('MUX_ROOTS')) + '\\n')\n"
+        )
+    (app / "mux.py").write_text(
+        f"""import os, sys
+sys.path.insert(0, {REPO!r})
+os.environ.pop("MERGE_ROOTS", None)  # unset where mux.py runs, as when it is only the script's shell default
+import mux
+if "--prune-backups" in sys.argv:
+    sys.exit(mux.main())
+mux._fs_free_pct = lambda p: 1.0 if os.path.exists({str(old)!r}) else 50.0  # below the floor until the oldest backup is gone
+n = mux.enforce_free_space_floor(mux.floor_roots())
+open({str(seen)!r}, 'a').write('mux floor_roots=%r deleted=%d\\n' % (mux.floor_roots(), n))
+"""
+    )
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    for name in ("mkvmerge", "ffmpeg"):
+        f = bindir / name
+        f.write_text("#!/bin/sh\nexit 0\n")
+        f.chmod(f.stat().st_mode | stat.S_IEXEC)
+    env = {k: v for k, v in os.environ.items() if k not in ("MUX_ROOTS", "MUX_BACKUP_DAYS")}
+    env.update(
+        PATH=str(bindir) + os.pathsep + env["PATH"],
+        MERGE_ROOTS=str(root),  # the pass needs a root to run in; the wrapper removes it again before mux.py looks
+        APP_DIR=str(app),
+        PYTHONPATH=REPO,
+        OUTPUT_MODE="mux",
+        MUX_BACKUP_MIN_FREE_PCT="10",
+    )
+    res = subprocess.run(
+        ["/bin/sh", os.path.join(REPO, "merge_pass.sh")], env=env, cwd=str(root), capture_output=True, text=True, timeout=120
+    )
+    log = seen.read_text()
+    assert f"mux floor_roots=[{str(root)!r}] deleted=1" in log, res.stdout + res.stderr + log
+    assert not old.exists() and other.exists(), "the oldest backup made room, found through the pass's own root"
+    assert "repair.py MUX_ROOTS=None" in log and "dub_signs_merge.py MUX_ROOTS=None" in log, "not exported to the other stages"
