@@ -176,3 +176,84 @@ test('when the show list fails to load, the field takes free text', async ({ pag
   await queue(page, 'Neon Harbor');
   await expect(page.getByRole('status')).toContainText(/Queued as/);
 });
+
+// --- "Now running": one row per loop, from /api/runs/current --------------------------------------------------------------
+
+const nowRunning = (page: import('@playwright/test').Page) =>
+  page.getByRole('table', { name: 'Now running' });
+
+const answerWith = (page: import('@playwright/test').Page, body: unknown, status = 200) =>
+  page.route('**/api/runs/current', (route) => route.fulfill({ status, json: body }));
+
+test('Now running shows the fixture status files: generate mid-episode, merge idle, and has no accessibility violations', async ({
+  page,
+}) => {
+  await openSignedIn(page, '#/runs');
+  const rows = nowRunning(page).locator('tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText('Generate');
+  await expect(rows.nth(0)).toContainText('running');
+  await expect(rows.nth(0)).toContainText('Ember Coast · Ember Coast - S01E01 · generate');
+  await expect(rows.nth(1)).toContainText('Merge');
+  await expect(rows.nth(1)).toContainText('idle');
+  await expectNoAxeViolations(page);
+});
+
+test('Now running reads unknown for a missing status and for a failed request', async ({ page }) => {
+  await answerWith(page, { generate: { state: 'unknown' }, merge: { state: 'unknown' } });
+  await openSignedIn(page, '#/runs');
+  const rows = nowRunning(page).locator('tbody tr');
+  await expect(rows.nth(0)).toContainText('unknown');
+  await expect(rows.nth(1)).toContainText('unknown');
+  await expectNoAxeViolations(page);
+  await page.unroute('**/api/runs/current');
+  await answerWith(page, { error: 'boom' }, 500);
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(rows.nth(0)).toContainText('unknown');
+  await expect(rows.nth(1)).toContainText('unknown');
+});
+
+test('Now running shows the merge loop mid-stage, and a stale row says since when', async ({ page }) => {
+  const when = 1700000000;
+  await answerWith(page, {
+    generate: {
+      state: 'running',
+      show: 'Neon Harbor',
+      episode: null,
+      stage: 'verify',
+      updated_at: when,
+      stale: true,
+    },
+    merge: { state: 'running', episode: 'ep01', stage: 'mux', updated_at: Date.now() / 1000 },
+  });
+  await openSignedIn(page, '#/runs');
+  const rows = nowRunning(page).locator('tbody tr');
+  await expect(rows.nth(0)).toContainText(`stale since ${new Date(when * 1000).toLocaleString()}`);
+  await expect(rows.nth(0)).toContainText('Neon Harbor · verify');
+  await expect(rows.nth(1)).toContainText('running');
+  await expect(rows.nth(1)).toContainText('ep01 · mux');
+  await expectNoAxeViolations(page);
+});
+
+test('Now running: Refresh picks up a loop that changed', async ({ page }) => {
+  await answerWith(page, {
+    generate: { state: 'idle', updated_at: 1 },
+    merge: { state: 'idle', updated_at: 1 },
+  });
+  await openSignedIn(page, '#/runs');
+  const rows = nowRunning(page).locator('tbody tr');
+  await expect(rows.nth(0)).toContainText('idle');
+  await page.unroute('**/api/runs/current');
+  await answerWith(page, {
+    generate: {
+      state: 'running',
+      show: 'Paper Moon',
+      episode: 'S02E01',
+      stage: 'generate',
+      updated_at: Date.now() / 1000,
+    },
+    merge: { state: 'idle', updated_at: 1 },
+  });
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(rows.nth(0)).toContainText('Paper Moon · S02E01 · generate');
+});
