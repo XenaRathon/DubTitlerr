@@ -116,3 +116,27 @@ Checked: HEAD is 283b118 (matches REVIEW_SHA); the criteria hash matches; 537447
 - [should-fix] K1 `.github/dependabot.yml:10` (all five `schedule` blocks): the task asks for weekly on Monday *before the Monday triage*. The Result says that with no `time` "the default applies", but the current options reference says otherwise: "By default, Dependabot randomly assigns a time to apply all the updates in the configuration file. You can use the `time` and `timezone` parameters to set a specific runtime" (`dependabot-options-reference.md`, `schedule` > `interval`; ctx7 `/github/docs`). The triage runs once each morning, so a randomly timed Monday run lands after it about half the time, and that week's grouped PRs wait a day. Fix: add `time: "05:00"` (UTC, the default timezone) or another early-Monday time to each `schedule`.
 - [info] I1 `Dockerfile.builder:5`: `FROM node:24-alpine` is a major-only tag, so the docker group will propose the next major (`node:25-alpine`, an odd-numbered non-LTS line) as soon as it exists. If the image should stay on LTS, add `ignore: [{dependency-name: "node", update-types: ["version-update:semver-major"]}]` to the docker entry, or review those bumps by hand.
 - [info] I2 The digest work in 20261214-triage-dependencies marks a dependabot PR `security` by a `security` label or the title. This config sets no `labels`, and security updates come from the repo setting, so they get Dependabot's default labels. Whether those include anything that says security is unverified; check it on the first security PR.
+
+**Round 2** (critic findings K1 and I1). Commit c7e9be6 on `chore/dependabot`, not pushed.
+
+- **K1: every `schedule` now has `time: "05:00"`, with no `timezone` key, so it runs at 05:00 UTC.**
+  - My round-1 line "no `time`, so the default applies" was wrong. The docs say: "By default, Dependabot balances its workload by assigning a random time to check and raise pull requests for dependency updates" (`optimizing-pr-creation-version-updates.md`).
+  - The reference also says `schedule.time` is "Format: `hh:mm` … By default, times are interpreted as UTC" (`dependabot-options-reference.md`, `schedule` > `time`).
+- **I1: the docker entry ignores semver-major updates for `node`**: `ignore: [{dependency-name: "node", update-types: ["version-update:semver-major"]}]`. Minor and patch updates still come through.
+  - Docs (ctx7 `/github/docs`, `dependabot-options-reference.md` > `ignore`): `dependency-name` will "Ignore updates for dependencies with matching names, optionally using `*`"; `update-types` will "Ignore updates to one or more semantic versioning levels. Supported values: `version-update:semver-patch`, `version-update:semver-minor`, and `version-update:semver-major`".
+  - Example form: `controlling-dependencies-updated.md`, "Ignore patch updates for a dependency".
+- **I2 (labels on security PRs):** no change. It needs the first real security PR to check, as the critic noted.
+
+**Proof**
+
+- `uvx check-jsonschema --schemafile <SchemaStore dependabot-2.0.json> .github/dependabot.yml` gave `ok -- validation done`.
+- Loading the YAML (`uvx --from pyyaml python -I -c ...`) prints, per entry:
+  ```
+  uv {'interval': 'weekly', 'day': 'monday', 'time': '05:00'} None
+  npm {'interval': 'weekly', 'day': 'monday', 'time': '05:00'} None
+  docker {'interval': 'weekly', 'day': 'monday', 'time': '05:00'} [{'dependency-name': 'node', 'update-types': ['version-update:semver-major']}]
+  docker-compose {'interval': 'weekly', 'day': 'monday', 'time': '05:00'} None
+  github-actions {'interval': 'weekly', 'day': 'monday', 'time': '05:00'} None
+  ```
+- `PATH=$PWD/.venv/bin:$PATH procoder check .github/dependabot.yml` gave "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 9 hygiene finding(s) (0 blocking)".
+- The change is config only, so the Python suite was not re-run: round 1 ran it on the same tree apart from this YAML (5187 passed).
