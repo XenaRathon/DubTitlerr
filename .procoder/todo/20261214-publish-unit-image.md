@@ -1,6 +1,6 @@
 # fix(deploy): publish unit runs a configurable image, no checkout mount (XenaRathon/DubTitlerr#50)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder2)
@@ -14,6 +14,7 @@ Checkout: /home/xena/work/code/DubTitlerr-publish-unit, branch `fix/publish-unit
 The spec is issue #50, including the user's decision of 2026-11-05: the unit takes the full image reference from its environment file. Read it with `gh issue view 50 -R XenaRathon/DubTitlerr`, or through the public API if your seat has no gh grant. Follow this task's House rules, not the issue's Jules notes.
 
 Summary:
+
 1. **`deploy/dubtitlerr-publish.service`:**
    - set `Environment=DUBTITLERR_IMAGE=ghcr.io/xenarathon/dubtitlerr:latest` before `EnvironmentFile=-/etc/default/dubtitlerr-publish`, and say in a comment how a host overrides it;
    - change the image to `${DUBTITLERR_IMAGE}`;
@@ -27,6 +28,7 @@ Summary:
    - `GITHUB_PAT` never appears with `=` in the `docker run` arguments.
 
    It must fail on origin/main; show the run.
+
 4. Run `systemd-analyze verify` on both files if it's available, and paste the output; otherwise say so. Install nothing on this host. The live install is the operator's job later, after the owner approves.
 
 ### House rules
@@ -44,12 +46,34 @@ Summary:
 
 ## Acceptance criteria
 
-- [ ] The service uses `${DUBTITLERR_IMAGE}` with the GHCR default set before `EnvironmentFile`; the checkout mount and APP_DIR are gone if the image has the app at /app (finding reported); the token handling is unchanged.
-- [ ] The example timezone drop-in exists as specified.
-- [ ] The unit test asserts the four points and fails on origin/main (run pasted); `systemd-analyze verify` output or its absence is reported.
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] The service uses `${DUBTITLERR_IMAGE}` with the GHCR default set before `EnvironmentFile`; the checkout mount and APP_DIR are gone if the image has the app at /app (finding reported); the token handling is unchanged.
+- [x] The example timezone drop-in exists as specified.
+- [x] The unit test asserts the four points and fails on origin/main (run pasted); `systemd-analyze verify` output or its absence is reported.
+- [x] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=236b2a512c0d120c33d796f1231b36a7c6d6bf23356ee504a4106dbe3be6a4f7 -->
+
+Head: 15051bb725027ff887ebefc525026f52e40c325e
+Criteria sha256: 3768c59d99997ebef3bc03e3ee2ef3694679dcd034e54f2f44f9e9b2ab44b41c
+
+- reviewer: code-reviewer; review_sha 3c6599b68664257261d57b400c26702d8ead7b34; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-publish-unit-image/reviewer-3c6599b.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 3eaed9173031f85929716fe3e92a2c418ea484eb; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-publish-unit-image/critic-3eaed91.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412492842/job/152091265737 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412492842/job/152091265659 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412492842/job/152091265008 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412492842/job/152091265530 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412492842/job/152091265681 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -125,6 +149,7 @@ Summary:
 3eaed91 critic @ critic: PASS, verdict file reviews/20261214-publish-unit-image/critic-3eaed91.json
 
 Checked:
+
 - HEAD is 3eaed91 (matches REVIEW_SHA); the criteria hash matches. 3c6599b..3eaed91 touches only this task file.
 - `git diff --stat origin/main...HEAD` lists the service, the new drop-in, the new test and this task file.
 - `tests/test_deploy_publish_unit.py` → `6 passed`. The same test against origin/main's service file (copied to a scratch tree) → `4 failed, 2 passed`: image, default order, log line and `/app` mount fail. The token test passes on both, as it should, because the token handling is unchanged.
