@@ -555,7 +555,6 @@ def _local_audio(monkeypatch, seconds=2):
 
 
 def test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned(monkeypatch):
-    monkeypatch.setenv("COHERE_CHUNK_S", "1")
     _local_audio(monkeypatch, seconds=2)
     calls = _fake_cohere_stack(
         monkeypatch,
@@ -564,7 +563,7 @@ def test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned(mon
             ("On the third moon.", {"chunks": [{"text": "On", "timestamp": (0.2, 0.3)}], "unaligned_words": [{"text": "moon."}]}),
         ],
     )
-    run = ab.run_cohere("CohereLabs/cohere-transcribe-2.0", ["Show - S01E01.mkv"], "cuda")
+    run = ab.run_cohere("CohereLabs/cohere-transcribe-2.0", ["Show - S01E01.mkv"], "cuda", chunk_s=1.0)
     assert run.ok and run.load_s is not None
     assert [w["text"] for w in run.words] == ["Kaelin,", "On"]
     assert run.words[1]["start"] == pytest.approx(1.2)  # second chunk starts at 1.0 s
@@ -574,15 +573,14 @@ def test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned(mon
     assert run.peak_vram_mib == 4321
     assert calls["loaded_dtype"] == "fp16"
     assert all(g["return_alignment_logits"] and g["num_beams"] == 1 for g in calls["generate"])
-    assert {(lang, mode) for _, lang, mode in calls["requests"]} == {("en", ab.COHERE_TRANSCRIPT_MODE)}
+    assert {(lang, mode) for _, lang, mode in calls["requests"]} == {("en", ab.COHERE_TRANSCRIPT_MODE_DEFAULT)}
     assert calls["empty_cache"] >= 3  # per chunk, per episode, and at offload
 
 
 def test_run_entrant_labels_cohere_fp16_and_carries_the_unaligned_total(monkeypatch):
-    monkeypatch.setenv("COHERE_CHUNK_S", "1")
     _local_audio(monkeypatch, seconds=1)
     _fake_cohere_stack(monkeypatch, [("Hi.", {"chunks": [], "unaligned_words": [{"text": "Hi."}]})])
-    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0-nano", ["e1.mkv"], "int8", "/models", "cuda")
+    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0-nano", ["e1.mkv"], "int8", "/models", "cuda", cohere_chunk_s=1.0)
     assert entry["model"] == "CohereLabs/cohere-transcribe-2.0-nano (fp16)"
     assert entry["family"] == "cohere-transcribe"
     assert entry["unaligned_words"] == 1
@@ -595,10 +593,25 @@ def test_run_entrant_records_a_failed_cohere_load_as_did_not_load(monkeypatch):
     assert "CUDA out of memory" in entry["error"]
 
 
-def test_cohere_chunk_default_is_logged(monkeypatch, capsys):
-    monkeypatch.delenv("COHERE_CHUNK_S", raising=False)
-    assert ab.cohere_chunk_s() == 35.0
-    assert "COHERE_CHUNK_S" in capsys.readouterr().out
+def test_cohere_settings_log_when_they_fall_back_to_defaults(capsys):
+    assert ab.cohere_chunk_s(None) == 35.0
+    assert ab.cohere_transcript_mode(None) == "clean"
+    out = capsys.readouterr().out
+    assert "--cohere-chunk-s unset" in out and "--cohere-transcript-mode unset" in out
+    assert ab.cohere_chunk_s(20.0) == 20.0 and ab.cohere_transcript_mode("verbatim") == "verbatim"
+    assert capsys.readouterr().out == ""
+
+
+def test_cohere_transcript_mode_flag_takes_only_the_models_two_modes():
+    with pytest.raises(SystemExit):
+        ab.main(["--report-only", "--out", "x.json", "--cohere-transcript-mode", "tidy"])
+
+
+def test_the_cohere_knobs_read_no_environment_variable():
+    # Harness knobs live on the CLI: an env read here would have to join the pipeline's
+    # settings registry (tests/test_settings_registry_scan.py), which is for pipeline settings.
+    src = open(os.path.join(REPO, "tools", "asr_bakeoff.py")).read()
+    assert 'COHERE_CHUNK_S"' not in src and 'COHERE_TRANSCRIPT_MODE"' not in src
 
 
 def test_importing_the_tool_pulls_in_no_gpu_or_whisper_stack():
@@ -616,11 +629,11 @@ def test_a_run_without_whisper_entrants_never_imports_generate(monkeypatch, tmp_
     # None in sys.modules makes any `import generate` / `import faster_whisper` raise ImportError.
     monkeypatch.setitem(sys.modules, "generate", None)
     monkeypatch.setitem(sys.modules, "faster_whisper", None)
-    monkeypatch.setenv("COHERE_CHUNK_S", "1")
     _local_audio(monkeypatch, seconds=1)
     _fake_cohere_stack(monkeypatch, [("Hi.", {"chunks": [{"text": "Hi.", "timestamp": (0.0, 0.4)}]})])
     out = tmp_path / "r.json"
-    assert ab.main(["e1.mkv", "--models", "CohereLabs/cohere-transcribe-2.0", "--out", str(out)]) == 0
+    argv = ["e1.mkv", "--models", "CohereLabs/cohere-transcribe-2.0", "--cohere-chunk-s", "1", "--out", str(out)]
+    assert ab.main(argv) == 0
     assert json.loads(out.read_text())["entrants"][0]["verdict"] == "ok"
 
 
@@ -707,3 +720,12 @@ def test_a_live_run_takes_exactly_one_out(tmp_path, monkeypatch):
     monkeypatch.setitem(sys.modules, "generate", types.SimpleNamespace(load_glossary=lambda: None))
     with pytest.raises(SystemExit):
         ab.main(["e1.mkv", "--models", "large-v3-turbo", "--out", str(tmp_path / "a"), "--out", str(tmp_path / "b")])
+
+
+def test_print_verdict_names_cohere_precision_and_greedy_decoding(capsys):
+    cohere = {**_verdict_entry("CohereLabs/cohere-transcribe-2.0 (fp16)"), "family": "cohere-transcribe", "unaligned_words": 7}
+    ab.print_verdict(ab.shape_report([_verdict_entry("large-v3 (int8)"), cohere], {}))
+    out = capsys.readouterr().out
+    assert "CAVEAT" in out and "Cohere" in out
+    assert "greedy" in out
+    assert "unaligned 7" in out

@@ -509,7 +509,7 @@ def run_whisper(name: str, videos: list[str], compute_type: str, model_dir: str)
     """Transcribe every episode with one faster-whisper model, then unload it completely."""
     from faster_whisper import WhisperModel  # lazy: GPU stack
 
-    import generate  # lazy: for INITIAL_PROMPT (and the audio path above)
+    import generate  # lazy: for INITIAL_PROMPT (whisper entrants only)
 
     run = WhisperRun(name)
     t_load = time.monotonic()
@@ -832,21 +832,32 @@ COHERE_CHUNK_S_DEFAULT = 35.0
 COHERE_LANGUAGE = "en"  # never None: auto-detect drifts on short clips (model card)
 # "clean" drops fillers ("uh") and repetitions; "verbatim", the model's default, keeps them.
 # Neither whisper's output nor a dub script carries fillers, so verbatim would add
-# insertions to Cohere's WER against the reference. Overridable, and logged at load.
-COHERE_TRANSCRIPT_MODE = os.environ.get("COHERE_TRANSCRIPT_MODE", "clean")
+# insertions to Cohere's WER against the reference. --cohere-transcript-mode overrides it.
+COHERE_TRANSCRIPT_MODES = ("clean", "verbatim")
+COHERE_TRANSCRIPT_MODE_DEFAULT = "clean"
 # generation_config.json sets max_length 512 (prompt included); 35 s of dense dialogue is
 # ~150 tokens. Explicit so a future config change cannot silently cut chunks short, the
 # failure shape that broke canary here (NEMO_CANARY_CHUNK_S above).
 COHERE_MAX_NEW_TOKENS = 448
 
 
-def cohere_chunk_s() -> float:
-    """COHERE_CHUNK_S from the environment, or the default -- saying so when it falls back."""
-    raw = os.environ.get("COHERE_CHUNK_S", "").strip()
-    if not raw:
-        print(f"  COHERE_CHUNK_S unset: using the default {COHERE_CHUNK_S_DEFAULT:g} s", flush=True)
+# The two knobs are CLI flags, not environment variables: every env read in this repo is a
+# pipeline setting in settings_registry (tests/test_settings_registry_scan.py), and these
+# belong to the harness alone.
+def cohere_chunk_s(value: float | None) -> float:
+    """--cohere-chunk-s, or the default -- saying so when it falls back."""
+    if value is None:
+        print(f"  --cohere-chunk-s unset: using the default {COHERE_CHUNK_S_DEFAULT:g} s", flush=True)
         return COHERE_CHUNK_S_DEFAULT
-    return float(raw)
+    return float(value)
+
+
+def cohere_transcript_mode(value: str | None) -> str:
+    """--cohere-transcript-mode, or the default -- saying so when it falls back."""
+    if value is None:
+        print(f"  --cohere-transcript-mode unset: using the default {COHERE_TRANSCRIPT_MODE_DEFAULT!r}", flush=True)
+        return COHERE_TRANSCRIPT_MODE_DEFAULT
+    return value
 
 
 def parse_cohere_words(aligned: object, offset: float) -> tuple[list[dict], int]:
@@ -870,7 +881,9 @@ def parse_cohere_words(aligned: object, offset: float) -> tuple[list[dict], int]
     return words, unaligned
 
 
-def run_cohere(model_name: str, videos: list[str], device: str) -> CohereRun:
+def run_cohere(
+    model_name: str, videos: list[str], device: str, chunk_s: float | None = None, transcript_mode: str | None = None
+) -> CohereRun:
     """Transcribe every episode with one Cohere Transcribe 2 model, then unload it.
 
     fp16 on cuda: the weights ship bf16, which neither Pascal nor Turing runs natively, so
@@ -892,8 +905,9 @@ def run_cohere(model_name: str, videos: list[str], device: str) -> CohereRun:
         print(f"  {model_name}: LOAD FAILED: {run.error[:150]}", flush=True)
         return run
     run.load_s = round(time.monotonic() - t_load, 1)
-    chunk_s = cohere_chunk_s()
-    print(f"  {model_name}: language={COHERE_LANGUAGE} transcript_mode={COHERE_TRANSCRIPT_MODE} chunk={chunk_s:g}s", flush=True)
+    chunk_s = cohere_chunk_s(chunk_s)
+    transcript_mode = cohere_transcript_mode(transcript_mode)
+    print(f"  {model_name}: language={COHERE_LANGUAGE} transcript_mode={transcript_mode} chunk={chunk_s:g}s", flush=True)
 
     peak = vram_used_mib() or 0
     for v in videos:
@@ -910,7 +924,7 @@ def run_cohere(model_name: str, videos: list[str], device: str) -> CohereRun:
                     unaligned = 0
                     for offset, chunk_path in chunk_wav(wav, chunk_s, td):
                         inputs = processor.apply_transcription_request(
-                            chunk_path, language=COHERE_LANGUAGE, transcript_mode=COHERE_TRANSCRIPT_MODE
+                            chunk_path, language=COHERE_LANGUAGE, transcript_mode=transcript_mode
                         ).to(model.device, dtype=model.dtype)
                         with torch.inference_mode():
                             out = model.generate(
@@ -999,7 +1013,15 @@ def is_cohere_name(name: str) -> bool:
     return name.lower().startswith("coherelabs/")
 
 
-def run_entrant(name: str, videos: list[str], compute_type: str, model_dir: str, device: str) -> dict:
+def run_entrant(
+    name: str,
+    videos: list[str],
+    compute_type: str,
+    model_dir: str,
+    device: str,
+    cohere_chunk_s: float | None = None,
+    cohere_transcript_mode: str | None = None,
+) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
 
     The report's "model" label carries the precision alongside the name: whisper
@@ -1015,7 +1037,7 @@ def run_entrant(name: str, videos: list[str], compute_type: str, model_dir: str,
         run = run_qwen(name, videos, device)
         label = f"{name} (fp16)" if device == "cuda" else name
     elif is_cohere_name(name):
-        run = run_cohere(name, videos, device)
+        run = run_cohere(name, videos, device, chunk_s=cohere_chunk_s, transcript_mode=cohere_transcript_mode)
         label = f"{name} (fp16)" if device == "cuda" else name
     else:
         run = run_nemo(name, videos, device)
@@ -1104,6 +1126,7 @@ def print_verdict(report: dict) -> None:
             f"{name:<36} load {e.get('load_s') or '?':>6}s   peak {e.get('peak_vram_mib') or '?':>6} MiB   "
             f"segs {e.get('segments', '?'):>5}   words {e.get('word_count', '?'):>6}   "
             f"{ts:<20} blocklist {e.get('blocklist_hits', '?')}   {mins:.1f} min total"
+            + (f"   unaligned {e['unaligned_words']}" if "unaligned_words" in e else "")
             + (f"   EPISODE ERRORS: {len(failed)}" if failed else "")
         )
         for ep in failed:
@@ -1120,9 +1143,16 @@ def print_verdict(report: dict) -> None:
     models = [e["model"] for e in report["entrants"]]
     if any("(fp16)" in m for m in models) and any("(int8)" in m for m in models):
         print(
-            "\nCAVEAT: this report mixes int8 whisper entrants with fp16 NeMo entrants -- "
-            "NeMo has no supported int8 inference path (see this file's module docstring). "
+            "\nCAVEAT: this report mixes int8 whisper entrants with fp16 NeMo/Qwen/Cohere entrants -- "
+            "none of those has a supported int8 inference path here (see this file's module docstring; "
+            "Cohere's weights ship bf16 and are cast to fp16). "
             "VRAM/speed comparisons across that boundary are not apples-to-apples."
+        )
+    if any(e.get("family") == "cohere-transcribe" for e in report["entrants"]):
+        print(
+            "\nCAVEAT: Cohere entrants decode greedily -- its word timestamps need one greedy sequence "
+            "per input -- while whisper runs beam search. 'unaligned' counts words the aligner could not "
+            "time; they cannot become subtitle cues."
         )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
     print("agreement numbers cannot see wrong-but-plausible words.")
@@ -1151,6 +1181,18 @@ def main(argv: list[str] | None = None) -> int:
         "(agreement is recomputed across them)",
     )
     ap.add_argument("--report-only", action="store_true", help="re-print saved --out report(s), no GPU")
+    ap.add_argument(
+        "--cohere-chunk-s",
+        type=float,
+        default=None,
+        help=f"Cohere entrants: seconds of audio per transcribe call (default {COHERE_CHUNK_S_DEFAULT:g}, logged when used)",
+    )
+    ap.add_argument(
+        "--cohere-transcript-mode",
+        choices=COHERE_TRANSCRIPT_MODES,
+        default=None,
+        help=f"Cohere entrants: drop fillers (clean) or keep them (verbatim); default {COHERE_TRANSCRIPT_MODE_DEFAULT}, logged",
+    )
     ap.add_argument(
         "--ref",
         action="append",
@@ -1200,7 +1242,17 @@ def main(argv: list[str] | None = None) -> int:
     entries: list[dict] = []
     for name in names:
         print(f"== {name} ==", flush=True)
-        entries.append(run_entrant(name, args.videos, args.compute_type, args.model_dir, args.device))
+        entries.append(
+            run_entrant(
+                name,
+                args.videos,
+                args.compute_type,
+                args.model_dir,
+                args.device,
+                cohere_chunk_s=args.cohere_chunk_s,
+                cohere_transcript_mode=args.cohere_transcript_mode,
+            )
+        )
 
     score_against_references(entries, refs)
 
