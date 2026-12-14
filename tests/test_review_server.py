@@ -1759,10 +1759,8 @@ def test_healthz_stale_after_3x_rescan_interval(tmp_path, monkeypatch):
 
 
 def test_healthz_recent_sweep_start_does_not_rescue_a_stale_sweep_end(tmp_path, monkeypatch):
-    """Staleness is judged from last_sweep_end alone, by design: an in-progress
-    sweep (recent last_sweep_start) cannot be told apart, at this granularity, from
-    one wedged mid-episode with no crash -- exactly the failure this probe exists to
-    catch. See this task's design-decision note."""
+    """last_sweep_start alone proves nothing: it is written once, when the pass starts. A sign of life is alive_at, which the
+    loop keeps writing for as long as it works (see the next tests)."""
     monkeypatch.setattr(common, "HEARTBEAT_PATH", str(tmp_path / "heartbeat.json"))
     monkeypatch.setenv("RESCAN_INTERVAL", "100")
     common.heartbeat(
@@ -1775,6 +1773,58 @@ def test_healthz_recent_sweep_start_does_not_rescue_a_stale_sweep_end(tmp_path, 
     status, _ = review_server.handle_healthz()
 
     assert status == 503
+
+
+def _hb(tmp_path, monkeypatch, **fields):
+    monkeypatch.setattr(common, "HEARTBEAT_PATH", str(tmp_path / "heartbeat.json"))
+    monkeypatch.setenv("RESCAN_INTERVAL", "100")
+    common.heartbeat(roots_readable=True, order_file_present=True, **fields)
+    return review_server.handle_healthz()
+
+
+def test_healthz_a_recent_alive_at_rescues_a_stale_sweep_end(tmp_path, monkeypatch):
+    # a closed schedule window longer than 3 x RESCAN_INTERVAL: the last sweep ended long ago, the loop still checks the window
+    now = time.time()
+    assert _hb(tmp_path, monkeypatch, last_sweep_end=now - 5000, alive_at=now - 30) == (200, {"ok": True})
+
+
+def test_healthz_a_long_first_pass_is_healthy_while_alive_at_moves(tmp_path, monkeypatch):
+    # no sweep has ever completed (a first sweep of a large library), but the builder is working
+    now = time.time()
+    assert _hb(tmp_path, monkeypatch, last_sweep_start=now - 86400, alive_at=now - 30) == (200, {"ok": True})
+
+
+def test_healthz_is_503_when_both_last_sweep_end_and_alive_at_are_stale(tmp_path, monkeypatch):
+    now = time.time()
+    status, payload = _hb(tmp_path, monkeypatch, last_sweep_end=now - 5000, alive_at=now - 400)
+    assert status == 503
+    assert payload["reasons"][0].startswith("stale: no sign of life for ")
+    assert "/" not in __import__("json").dumps(payload)
+
+
+def test_healthz_a_recent_sweep_end_still_counts_without_alive_at(tmp_path, monkeypatch):
+    # an older builder that never wrote alive_at: today's rule on last_sweep_end
+    now = time.time()
+    assert _hb(tmp_path, monkeypatch, last_sweep_end=now - 10) == (200, {"ok": True})
+    status, payload = _hb(tmp_path, monkeypatch, last_sweep_end=now - 400)
+    assert status == 503 and payload["reasons"][0].startswith("stale: last sweep ended ")
+
+
+def test_healthz_an_unreadable_alive_at_is_ignored_not_trusted(tmp_path, monkeypatch):
+    now = time.time()
+    status, _ = _hb(tmp_path, monkeypatch, last_sweep_end=now - 5000, alive_at="soon")
+    assert status == 503
+    status, _ = _hb(tmp_path, monkeypatch, last_sweep_end=now - 5000, alive_at=True)
+    assert status == 503
+
+
+def test_healthz_alive_at_does_not_hide_an_unreadable_root_or_a_missing_order_file(tmp_path, monkeypatch):
+    now = time.time()
+    monkeypatch.setattr(common, "HEARTBEAT_PATH", str(tmp_path / "heartbeat.json"))
+    common.heartbeat(alive_at=now, roots_readable=False, order_file_present=False)
+    status, payload = review_server.handle_healthz()
+    assert status == 503
+    assert "roots_readable is false" in payload["reasons"] and "order_file_present is false" in payload["reasons"]
 
 
 def test_healthz_roots_unreadable(tmp_path, monkeypatch):

@@ -389,17 +389,24 @@ def test_running_rows_carry_their_fields(api, cfg):
     assert "show" not in merge
 
 
-def test_a_row_is_stale_after_15_minutes_and_not_before(api, cfg):
+def test_a_row_is_stale_after_45_minutes_and_not_before(api, cfg):
     now = time.time()
     _put(
         cfg,
         "gen",
-        {"show": "A", "episode": None, "stage": "mine", "started_at": now - 899, "updated_at": now - 899, "sweep_started_at": 1},
+        {
+            "show": "A",
+            "episode": None,
+            "stage": "mine",
+            "started_at": now - 2699,
+            "updated_at": now - 2699,
+            "sweep_started_at": 1,
+        },
     )
-    _put(cfg, "merge", {"episode": "ep", "stage": "repair", "started_at": now - 901, "updated_at": now - 901})
+    _put(cfg, "merge", {"episode": "ep", "stage": "repair", "started_at": now - 2701, "updated_at": now - 2701})
     payload = api()[1]
     assert "stale" not in payload["generate"]
-    assert payload["merge"]["stale"] is True and payload["merge"]["updated_at"] == now - 901
+    assert payload["merge"]["stale"] is True and payload["merge"]["updated_at"] == now - 2701
 
 
 def test_idle_rows_are_never_stale_however_old(api, cfg):
@@ -428,3 +435,11 @@ def test_the_response_has_no_filesystem_path_and_no_foreign_keys(api, cfg, tmp_p
     body = json.dumps(api()[1])
     assert str(tmp_path) not in body and "path" not in body and "log" not in body
     assert "/" not in body
+
+
+def test_the_stale_threshold_is_one_named_constant_of_45_minutes(api, cfg):
+    assert review_server.RUN_STATUS_STALE_S == 45 * 60
+    now = time.time()
+    # 20 minutes without a write, as in the middle of an ACQUIRE: running, not stale
+    _put(cfg, "gen", {"show": "A", "episode": None, "stage": "acquire", "started_at": now - 1200, "updated_at": now - 1200})
+    assert "stale" not in api()[1]["generate"]

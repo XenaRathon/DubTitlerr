@@ -75,8 +75,14 @@ fi
 gen_heartbeat() { # KEY=VALUE ...
 	PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; common.heartbeat_main(sys.argv[1:])" "$@" </dev/null || true
 }
+# gen_alive: a sign of life for /healthz (alive_at). A pass that runs for a day, or a schedule window that stays closed for one,
+# is a live builder, so this is written at every stage start, every episode (generate.py), every window check and during the idle wait.
+gen_alive() {
+	gen_heartbeat "alive_at=$(date +%s)"
+}
 # gen_status STAGE [SHOW]: what the loop is doing now (STAGE idle: between passes). generate.py adds the episode as it goes.
 gen_status() {
+	if [ "$1" != idle ]; then gen_alive; fi
 	PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" gen "$1" "${2:-}" "" "${_sweep_started_at:-}" </dev/null || true
 }
 
@@ -97,7 +103,11 @@ wait_for_window() {
 		check_window_open
 		[ "$is_open" = "open" ] && return 0
 		echo "gen_loop: schedule window closed — sleeping ${SCHEDULE_CHECK_INTERVAL:-60}s"
-		sleep_unless_stopped "${SCHEDULE_CHECK_INTERVAL:-60}"
+		gen_alive
+		_wait_s="${SCHEDULE_CHECK_INTERVAL:-60}"
+		# a long check interval must not leave /healthz without a sign of life: wake at least every 10 minutes
+		if [ "$_wait_s" -gt 600 ] 2>/dev/null; then _wait_s=600; fi
+		sleep_unless_stopped "$_wait_s"
 	done
 }
 
@@ -326,7 +336,7 @@ while :; do
 	# passing is healthy, so every pass counts for /healthz. roots_readable is checked once per pass.
 	_sweep_started_at=$(date +%s)
 	if [ -d "$ANIME" ] && [ -r "$ANIME" ]; then _roots_ok=true; else _roots_ok=false; fi
-	gen_heartbeat "last_sweep_start=$_sweep_started_at" "roots_readable=$_roots_ok"
+	gen_heartbeat "last_sweep_start=$_sweep_started_at" "roots_readable=$_roots_ok" "alive_at=$_sweep_started_at"
 	ORDER="${ANIME_ORDER:-/config/anime_order.txt}"
 	# Watch-gated queue: rewrite $ORDER from what is actually being watched, unioning
 	# WatchState (household/Jellyfin) with Plex history across ALL accounts. Neither source
@@ -415,11 +425,16 @@ while :; do
 	idle_target="${RESCAN_INTERVAL:-21600}"
 	elapsed=0
 	last_check=0
+	last_alive=0
 	poll_interval="${REQUEST_POLL_INTERVAL:-${IDLE_CHECK_INTERVAL:-60}}"
 	while [ "$elapsed" -lt "$idle_target" ]; do
 		if stop_requested; then
 			echo "gen_loop: soft stop, leaving the idle wait"
 			exit 0
+		fi
+		if [ $((elapsed - last_alive)) -ge 300 ]; then
+			last_alive="$elapsed"
+			gen_alive
 		fi
 		if [ $((elapsed - last_check)) -ge "$poll_interval" ] || [ "$elapsed" -eq 0 ]; then
 			last_check="$elapsed"

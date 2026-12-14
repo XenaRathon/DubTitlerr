@@ -1144,6 +1144,7 @@ def _run_status(video, sweep):
     """The generate loop's "Now running" line: this show, this episode. Only when gen_loop.sh drives the run (it passes
     --sweep-started-at); a hand-run generate.py leaves the status file alone. Never raises."""
     if sweep:
+        common.heartbeat_main([f"alive_at={int(time.time())}"])  # the builder is alive: /healthz reads this
         common.run_status_main(
             ["gen", "generate", os.environ.get("SHOW_NAME", ""), os.path.splitext(os.path.basename(video))[0], sweep]
         )

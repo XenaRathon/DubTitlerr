@@ -44,26 +44,31 @@ HEARTBEAT_PATH = os.environ.get("HEARTBEAT_PATH", "/config/heartbeat.json")
 
 
 def heartbeat(**fields):
-    """Write a heartbeat JSON document atomically to HEARTBEAT_PATH, merging with existing fields."""
-    dir_name = os.path.dirname(HEARTBEAT_PATH)
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        dir=dir_name,
-        prefix="heartbeat.",
-        suffix=".tmp",
-        delete=False,
-    ) as f:
-        # Read existing content to merge
+    """Write a heartbeat JSON document atomically to HEARTBEAT_PATH, merging with existing fields.
+
+    Temp file in the same directory, then os.replace; mode 0644 so the review container (which reads it for /healthz) can
+    read it whatever uid it runs as; the temp file is removed when anything fails, so a failed write leaves the previous
+    document and no stray file."""
+    try:
+        with open(HEARTBEAT_PATH) as existing:
+            data = json.load(existing)
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    data.update(fields)
+    fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(HEARTBEAT_PATH), prefix="heartbeat.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.chmod(temp_path, 0o644)  # mkstemp makes 0600
+        os.replace(temp_path, HEARTBEAT_PATH)
+    except BaseException:
         try:
-            with open(HEARTBEAT_PATH) as existing:
-                existing_data = json.load(existing)
-        except (OSError, ValueError):
-            existing_data = {}
-        # Merge existing with new fields
-        existing_data.update(fields)
-        json.dump(existing_data, f)
-        temp_path = f.name
-    os.replace(temp_path, HEARTBEAT_PATH)
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
 
 
 def read_heartbeat():
