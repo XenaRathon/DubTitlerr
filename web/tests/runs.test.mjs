@@ -5,7 +5,9 @@ import {
   checkShowPick,
   crossesMidnight,
   describeError,
+  describeRun,
   describeSchedule,
+  formatEpoch,
   formatSeason,
   formatWhen,
   scheduleBody,
@@ -158,4 +160,81 @@ test('formatSeason shows S1\u2013S3 for a range, S3 for one season, a dash for t
   assert.equal(formatSeason({ season: 2 }), 'S2');
   assert.equal(formatSeason({ season: null }), '\u2014');
   assert.equal(formatSeason({ season: null, season_from: null, season_to: null }), '\u2014');
+});
+
+test('formatEpoch reads epoch seconds as local time and anything else as a dash', () => {
+  assert.equal(formatEpoch(1700000000), new Date(1700000000 * 1000).toLocaleString());
+  for (const bad of [undefined, null, '1700000000', Number.NaN, Number.POSITIVE_INFINITY]) {
+    assert.equal(formatEpoch(bad), '—', String(bad));
+  }
+});
+
+test('describeRun: a running generate row shows show, episode and stage', () => {
+  const row = { state: 'running', show: 'Frieren', episode: 'S01E03', stage: 'generate', updated_at: 1 };
+  assert.deepEqual(describeRun(row), {
+    kind: 'running',
+    label: 'running',
+    detail: 'Frieren · S01E03 · generate',
+  });
+});
+
+test('describeRun: a generate row between episodes (no episode yet) shows show and stage', () => {
+  const row = { state: 'running', show: 'Frieren', episode: null, stage: 'mine' };
+  assert.deepEqual(describeRun(row), { kind: 'running', label: 'running', detail: 'Frieren · mine' });
+});
+
+test('describeRun: a running merge row has no show and shows episode and stage', () => {
+  for (const stage of ['repair', 'signs', 'mux']) {
+    const row = { state: 'running', episode: 'ep01', stage };
+    assert.deepEqual(describeRun(row), { kind: 'running', label: 'running', detail: `ep01 · ${stage}` });
+  }
+});
+
+test('describeRun: idle', () => {
+  assert.deepEqual(describeRun({ state: 'idle', updated_at: 5 }), {
+    kind: 'idle',
+    label: 'idle',
+    detail: '',
+  });
+});
+
+test('describeRun: unknown for a missing, failed or odd row', () => {
+  const unknown = { kind: 'unknown', label: 'unknown', detail: '' };
+  for (const row of [
+    { state: 'unknown' },
+    null,
+    undefined,
+    'x',
+    {},
+    { state: 'running' },
+    { state: 'busy', stage: 'mux' },
+  ]) {
+    assert.deepEqual(describeRun(row), unknown, JSON.stringify(row));
+  }
+});
+
+test('describeRun: a stale row says since when and keeps what it was doing', () => {
+  const row = {
+    state: 'running',
+    show: 'Frieren',
+    episode: 'S01E03',
+    stage: 'generate',
+    updated_at: 1700000000,
+    stale: true,
+  };
+  assert.deepEqual(describeRun(row), {
+    kind: 'stale',
+    label: `stale since ${new Date(1700000000 * 1000).toLocaleString()}`,
+    detail: 'Frieren · S01E03 · generate',
+  });
+  assert.equal(
+    describeRun({ state: 'running', episode: 'ep01', stage: 'mux', stale: true }).label,
+    'stale since —',
+  );
+});
+
+test('describeRun: only a boolean true makes a row stale', () => {
+  const row = { state: 'running', episode: 'ep01', stage: 'mux' };
+  for (const stale of [false, 'true', 1, undefined])
+    assert.equal(describeRun({ ...row, stale }).kind, 'running');
 });

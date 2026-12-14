@@ -240,3 +240,34 @@ export function formatSeason(req) {
   const to = req.season_to ?? from;
   return to === from ? `S${from}` : `S${from}–S${to}`;
 }
+
+/**
+ * An epoch-seconds timestamp as local date and time; anything missing or unreadable as "—".
+ * @param {unknown} seconds
+ * @returns {string}
+ */
+export function formatEpoch(seconds) {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds)) return '—';
+  return new Date(seconds * 1000).toLocaleString();
+}
+
+/**
+ * One loop's row under "Now running" (GET /api/runs/current): a status word from the shared badge vocabulary, the text
+ * beside it, and what the loop is on. A missing, unreadable or odd row reads "unknown", never an empty cell.
+ * @param {{ state?: unknown, show?: unknown, episode?: unknown, stage?: unknown, updated_at?: unknown, stale?: unknown } | null | undefined} row
+ * @returns {{ kind: 'running' | 'idle' | 'unknown' | 'stale', label: string, detail: string }}
+ */
+export function describeRun(row) {
+  if (row === null || typeof row !== 'object' || row.state === 'unknown') {
+    return { kind: 'unknown', label: 'unknown', detail: '' };
+  }
+  if (row.state === 'idle') return { kind: 'idle', label: 'idle', detail: '' };
+  const detail = [row.show, row.episode, row.stage]
+    .filter((part) => typeof part === 'string' && part !== '')
+    .join(' · ');
+  if (row.state !== 'running' || detail === '') return { kind: 'unknown', label: 'unknown', detail: '' };
+  if (row.stale === true) {
+    return { kind: 'stale', label: `stale since ${formatEpoch(row.updated_at)}`, detail };
+  }
+  return { kind: 'running', label: 'running', detail };
+}
