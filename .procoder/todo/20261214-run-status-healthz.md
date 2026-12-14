@@ -1,11 +1,11 @@
 # feat(runs): per-loop run status, "Now running" on the Runs page, and a heartbeat writer so /healthz is real (#46, #63)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude sonnet (code-coder3)
 Reason: Claude bench coder that delivered season ranges cleanly on this codebase; spec-sized task across shell, Python and Svelte.
-Owns: common.py (heartbeat/status writers only), gen_loop.sh, merge_pass.sh (status writes only), generate.py (status line per episode only), review_server.py (new /api/runs/current route only), web/src/lib/runs.js, web/src/pages/Runs.svelte, web/tests/runs.test.mjs, web/tests/fixture_server.py, tests/test_run_status.py (new), tests/test_healthz_heartbeat.py (new), tests/test_gen_loop_*.py and tests/test_merge_pass*.py (additions only), tests/test_review_server.py (healthz tests only, fix round 1), web/tests/browser/runs.spec.ts (fix round 1), .procoder/todo/20261214-run-status-healthz.md (Result only)
+Owns: common.py (heartbeat/status writers only), gen_loop.sh, merge_pass.sh (status writes only), generate.py (status line per episode only), review_server.py (new /api/runs/current route only), web/src/lib/runs.js, web/src/pages/Runs.svelte, web/tests/runs.test.mjs, web/tests/fixture_server.py, tests/test_run_status.py (new), tests/test_healthz_heartbeat.py (new), tests/test_gen_loop__.py and tests/test_merge_pass_.py (additions only), tests/test_review_server.py (healthz tests only, fix round 1), web/tests/browser/runs.spec.ts (fix round 1), .procoder/todo/20261214-run-status-healthz.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-healthz, branch `feat/run-status-healthz`, from origin/main 8f63707
 
 ## Description
@@ -56,6 +56,7 @@ The lead's answers to the escalations. Part A's "`handle_healthz` stays as it is
    - on each check while `wait_for_window` waits, and on the idle wait between passes, at least every 10 minutes.
 
    `generate.py --sweep-started-at` writes it once per episode. `handle_healthz` treats the builder as stale when `now - max(last_sweep_end, alive_at)` exceeds the existing 3 × `RESCAN_INTERVAL`. A missing `alive_at` falls back to today's `last_sweep_end` rule. The first sweep of a large library is healthy while `alive_at` keeps moving. `roots_readable` and `order_file_present` stay as they are. Update `test_healthz_recent_sweep_start_does_not_rescue_a_stale_sweep_end` (`tests/test_review_server.py:1761`): `last_sweep_start` alone still doesn't rescue, and a recent `alive_at` does. Add tests for a closed window longer than the threshold and for a long first pass.
+
 2. **The heartbeat file is readable by the review container** (escalation 6). `common.heartbeat()` writes with mode 0644, as the status files do, and removes its temp file when the write fails. Test both.
 3. **Stale threshold for running rows is 45 minutes, not 15** (escalation 4). ACQUIRE alone can run 30 minutes, and one start-of-stage write must not read as stale. Idle rows are never stale (escalation 3, agreed). Keep the threshold in one named constant.
 4. **Browser test** (escalation 9): `web/tests/browser/runs.spec.ts` renders the "Now running" rows from `fixture_server.py` (running and idle at least) and runs its axe check.
@@ -94,16 +95,38 @@ CI `review-ui` fails one browser test in both runs: `[desktop] tests/browser/she
 
 ## Acceptance criteria
 
-- [ ] `gen_loop.sh` writes `last_sweep_start`, `last_sweep_end`, `roots_readable` and `order_file_present` on every pass, including a requests-only pass with `LIBRARY_SWEEP` off, and a heartbeat failure never stops the loop (tests).
-- [ ] `/healthz` returns 200 after a completed pass and while `alive_at` is recent (a long first pass, a closed schedule window), and 503 when both `last_sweep_end` and `alive_at` are stale or the heartbeat is missing (tests).
-- [ ] `heartbeat.json` is written with mode 0644 and leaves no temp file on a failed write (tests).
-- [ ] Each loop writes only its own status file, atomically, at every listed stage, and idle between passes (tests).
-- [ ] `/api/runs/current` returns both rows with running rows stale after 45 minutes and idle rows never stale, `unknown` for a missing file, `user` role, and no paths (tests).
-- [ ] The Runs page "Now running" section shows show/episode/stage, idle, unknown and stale for both loops (web tests and a browser test with axe).
-- [ ] A heartbeat test fails on origin/main 8f63707 and passes on the branch (failing run pasted).
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] `gen_loop.sh` writes `last_sweep_start`, `last_sweep_end`, `roots_readable` and `order_file_present` on every pass, including a requests-only pass with `LIBRARY_SWEEP` off, and a heartbeat failure never stops the loop (tests).
+- [x] `/healthz` returns 200 after a completed pass and while `alive_at` is recent (a long first pass, a closed schedule window), and 503 when both `last_sweep_end` and `alive_at` are stale or the heartbeat is missing (tests).
+- [x] `heartbeat.json` is written with mode 0644 and leaves no temp file on a failed write (tests).
+- [x] Each loop writes only its own status file, atomically, at every listed stage, and idle between passes (tests).
+- [x] `/api/runs/current` returns both rows with running rows stale after 45 minutes and idle rows never stale, `unknown` for a missing file, `user` role, and no paths (tests).
+- [x] The Runs page "Now running" section shows show/episode/stage, idle, unknown and stale for both loops (web tests and a browser test with axe).
+- [x] A heartbeat test fails on origin/main 8f63707 and passes on the branch (failing run pasted).
+- [x] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=332e6f9bca939a618dbf6ce85993d6b1504b3c9009773f636e42591e82655494 -->
+
+Head: ff3122c3fc44dd7249636fc737a3ac317681aba6
+Criteria sha256: efaaae60bc0156009b52c62274c0fed5d7960aa8f2948086d755313a459f234b
+
+- reviewer: code-reviewer; review_sha 95cbace148e09ae710fec8cfa4f02f1348da26e6; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-run-status-healthz/reviewer-95cbace.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 85a775c57428eab07da45eec6cc30e19d2e03b55; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-run-status-healthz/critic-85a775c.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49359454982/job/151902201222 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49359454982/job/151902200579 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49359454982/job/151902201151 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49359454982/job/151902201077 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49359454982/job/151902201307 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -324,6 +347,7 @@ cb19a46 critic @ critic: REJECT, verdict file reviews/20261214-run-status-health
 Checked at `cb19a46`: git-ro HEAD matches REVIEW_SHA and the criteria hash matches. The reviewer's PASS is at `34f8275`, which differs from HEAD only in this task file. It has no findings, so there is nothing to confirm or refute. The earlier reviewer REJECT at `e09e6db` was a SHA mismatch, not a finding.
 
 What I ran myself, with HOME in a temp dir (the worktree stayed clean):
+
 - The full Python suite: `python -m pytest` gave 5182 passed, and the temp HOME stayed empty.
 - The new and changed Python tests (healthz, run status and heartbeat tests): 66 passed.
 - Web: `npm test` gave 121 passed, and prettier is clean on the four changed web files. `tests/browser/runs.spec.ts` gave 26 passed on desktop and mobile, axe checks included.
@@ -334,12 +358,14 @@ What I ran myself, with HOME in a temp dir (the worktree stayed clean):
   - `merge_pass.sh` exports `PYTHONPATH` before `run_status`, and its soft stop `break`s through to the final idle write.
 
 **Ways I tried to break it**
+
 1. **A schedule window that closes mid-pass:** this shows a stale running row, finding K1 below.
 2. **A restart or soft stop mid-stage:** this leaves the old row in place, finding K2.
 3. **Torn or unreadable files:** a non-dict, a boolean or a non-numeric `alive_at`/`updated_at` reads as unknown or is ignored. The writes use temp file plus replace in the same directory, and a failed write leaves the old document. No issue found.
 4. **Liveness masking:** a hung stage stops writing `alive_at`, so `/healthz` goes 503 after the threshold. `alive_at` can't hide `roots_readable` or `order_file_present`. No issue found, but see K3.
 
 **Findings**
+
 - **K1 (should-fix), `gen_loop.sh:100-111` (`wait_for_window`, called per show at `:378`):** a schedule window that closes mid-pass leaves the Generate row on the show it last started.
   - Reproduced by driving the real `gen_loop.sh` through the test harness. The stub generate closes the window and queues a second show, and the loop then waits on the closed window.
   - The status file then holds `{"show": "Other", "stage": "generate", ...}`.
@@ -364,12 +390,14 @@ bb27e40 critic @ critic: PASS, verdict file reviews/20261214-run-status-healthz/
 Re-checked at `bb27e40`: git-ro HEAD matches REVIEW_SHA and the criteria hash matches. Since my REJECT the code has changed only in `gen_loop.sh`, `merge_pass.sh` and two test files (`c728791..HEAD`). The reviewer's PASS at `c08dd54` has no findings, and HEAD differs from it only in the task file.
 
 What I ran myself, with HOME in a temp dir (it stayed empty, and the worktree stayed clean):
+
 - The full Python suite: `python -m pytest` gave 5187 passed.
 - `tests/test_run_status.py`, `tests/test_healthz_heartbeat.py` and `tests/test_review_server.py`: 173 passed.
 - My K1 probe from round 2, unchanged, against the real `gen_loop.sh`: the stub generate closes the window mid-pass and queues a second show. The loop waits three times on the closed window, and the status file now reads `{"state": "idle", "updated_at": …}`.
 - The new tests, in a scratch copy of HEAD with `gen_loop.sh` and `merge_pass.sh` taken from `cb19a46`: 4 failed (the three generate K1/K2 tests and the merge K2 test), 50 passed. On HEAD they all pass.
 
 **My round 2 findings**
+
 - **K1 (should-fix): fixed.** `wait_for_window` writes `gen_status idle` once per wait, on the first closed check, and `alive_at` still moves on every check.
   - When the window opens, the next stage write replaces the idle row.
   - A boot straight into a closed window also reads idle, through the same write and through the pre-loop idle write.
@@ -378,6 +406,7 @@ What I ran myself, with HOME in a temp dir (it stayed empty, and the worktree st
 - **K3 (info):** unchanged, as the lead decided.
 
 **What else I tried**
+
 - **Do the early idle writes go to a different directory?** They run before `apply_runtime_env` and the merge settings export, and `HEARTBEAT_PATH` is a stored setting. But `container_run.sh` exports container-scope stored settings at boot, and `HEARTBEAT_PATH` is in that scope, so the early writes and the stage writes use the same directory. No issue.
 - **Does `updated_at` creep forward during a long closed window?** No: the idle row is written once per wait. The inode test pins that, and an idle row is never stale anyway.
 - **Does a merge pass show idle before its first stage?** Yes, which is accurate: no stage is running then.
@@ -391,6 +420,7 @@ What I ran myself, with HOME in a temp dir (it stayed empty, and the worktree st
 Re-checked at `85a775c`: git-ro HEAD matches REVIEW_SHA and the criteria hash matches. Since my PASS at `bb27e40`, the only code change is `web/src/pages/Runs.svelte` (+9) and `web/tests/browser/runs.spec.ts` (+22). The reviewer's PASS at `95cbace` has no findings, and HEAD differs from it only in the task file.
 
 **Is CI's 3 px really fixed?** The coder couldn't reproduce it, so I tried in scratch copies of `bb27e40` and HEAD, with the dist built, at 320 px on `#/runs` with the shell test's queued request. To stand in for CI's narrower font set, I forced DejaVu Sans through a constructed stylesheet; the page's CSP refuses inline styles, which is correct.
+
 - `bb27e40`, default fonts: no overflow, and the Now running table ends at 313 px (7 px of slack).
 - `bb27e40`, DejaVu Sans: **overflows by 3 px, with the table ending at 323**, which is exactly CI's failure.
 - `bb27e40`, DejaVu Sans with a stale row: overflows by 177 px, because the nowrap "stale since …" badge holds the table open.
@@ -399,11 +429,13 @@ Re-checked at `85a775c`: git-ro HEAD matches REVIEW_SHA and the criteria hash ma
 So the cause is the one the coder fixed, and CI's 3 px is reproduced and gone.
 
 **Runs on HEAD** (HOME in a temp dir; the worktree stayed clean):
+
 - `runs.spec.ts` and `shell.spec.ts`: 46 passed, desktop and mobile, including `shell.spec.ts:133` and the new test.
 - `npm test`: 121 passed. prettier is clean on both files, and `npm run check` reports 0 errors and 0 warnings.
 - I didn't rerun the Python suite: no Python or shell file changed since bb27e40, where it gave 5187 passed.
 
 **Findings**
+
 - **N1 (nit), `web/tests/browser/runs.spec.ts:261`:** the new test seeds running rows only, so the `.badge` `white-space: normal` half of the fix is untested. A stale row in that test would pin it; above, that case is the 177 px overflow.
 
 The flaky `review.spec.ts:5` and `nav.spec.ts:36` are outside this change, and both pass in CI.
