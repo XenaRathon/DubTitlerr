@@ -492,7 +492,7 @@ def test_booting_straight_into_a_closed_window_shows_idle(tmp_path):
 
 
 def test_the_idle_row_is_written_once_per_wait_not_on_every_check(tmp_path):
-    # three closed checks, one idle write: a write is an atomic replace (a new inode), so the inode must not change during the wait
+    # three closed checks, one idle write: a write is an atomic replace (a new inode), so the inode must hold through the wait
     log = tmp_path / "inodes.log"
     proc, _, cfg = _run_loop(
         tmp_path,
