@@ -92,3 +92,9 @@ Behaviour choice: with `OUTPUT_ROOT` set, `sub_source` looks only where the writ
 - `ruff check .`: `All checks passed!`.
 - `procoder check --paths-from <git diff --name-only origin/main...HEAD>`: `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 38 hygiene finding(s) (0 blocking)`.
 - `git diff --stat origin/main...HEAD` lists `mux.py`, `review_server.py`, `tools/export_subtitles.py`, the new test file and this task file.
+
+## Review
+
+3f05041 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-mux-sub-source/reviewer-3f05041.json
+
+- [nit] F1 `mux.py:732-734, :824-827`: in `deliver_sidecar`, `os.chown(src, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)` runs before `_move_into_place(src, dest)`. When `OUTPUT_ROOT` is on another filesystem (`EXDEV`), `shutil.copyfile(src, tmp)` creates `dest` owned by the running process (e.g. `root` inside the container) rather than `st.st_uid:st.st_gid` (`shutil.copyfile` copies data only). Non-blocking (umask keeps the file readable, and `chown` itself is best-effort), worth fixing in a cleanup if non-pool cross-device `OUTPUT_ROOT` permissions matter.
