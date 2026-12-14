@@ -236,3 +236,5 @@ Checked: HEAD is 5f9fa5e (matches REVIEW_SHA); the criteria hash matches; 70f0ba
 - `git diff --stat 562cc12...HEAD`: the same 6 Owns files.
 
 **Escalation:** none new. CI and the Cohere venv differ on purpose; a test that needs a GPU-side library should stub it like this or skip.
+
+09050ca reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/reviewer-09050ca.json
