@@ -551,8 +551,9 @@ def run_cell(prod, scratch: str, words_doc: dict, gloss: dict) -> list[str] | st
         os.remove(os.path.join(scratch, leftover))
     if common.out_path(stem) != stem:
         raise RuntimeError(f"OUTPUT_ROOT/MEDIA_ROOT would redirect the scratch stem {stem!r}; unset OUTPUT_ROOT for replay")
-    saved = prod.GLOSS
-    prod.GLOSS = gloss
+    saved = (prod.GLOSS, prod.UID, prod.GID)
+    # text_stages chowns its files to the media owner and logs a line per failure; the scratch files are ours.
+    prod.GLOSS, prod.UID, prod.GID = gloss, os.getuid(), os.getgid()
     try:
         import qc
 
@@ -565,7 +566,7 @@ def run_cell(prod, scratch: str, words_doc: dict, gloss: dict) -> list[str] | st
             stem + ".fail",
         )
     finally:
-        prod.GLOSS = saved
+        prod.GLOSS, prod.UID, prod.GID = saved
     if status != "ok":
         return f"text_stages returned {status!r}"
     with open(conf, encoding="utf-8") as f:

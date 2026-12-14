@@ -529,9 +529,9 @@ def _replay(tmp_path, prep, gdir, words):
 def test_replay_swaps_the_correction_glossary_per_cell_and_restores_generate_gloss(tmp_path, monkeypatch):
     prep, gdir, vids, _ = _prep(tmp_path, monkeypatch)
     words = _stage_words(tmp_path, prep, {a: "Lucy went to Alabasta." for a in gab.ARMS})
-    before = generate.GLOSS
+    before = (generate.GLOSS, generate.UID, generate.GID)
     cards = _replay(tmp_path, prep, gdir, words)
-    assert generate.GLOSS is before  # restored
+    assert (generate.GLOSS, generate.UID, generate.GID) == before  # restored
     row = gab.read_jsonl(prep)[vids[0]]
     cells = json.load(open(os.path.join(cards, row["key"] + ".cards.json")))["cells"]
     assert len(cells) == 10  # 3 prompts x 3 glossaries, plus the Verbatim difflib cell
