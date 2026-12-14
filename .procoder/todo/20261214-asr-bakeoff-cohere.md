@@ -163,6 +163,24 @@ No model download and no GPU run: that's the homelab's step after this merges.
   - `procoder check <5 changed files>`: "4 clean, 0 unformatted, 0 unchecked, 1 out of scope, 72 hygiene finding(s) (0 blocking)";
   - `git diff --stat 562cc12...HEAD`: the same 6 Owns files.
 
+## Round 2 (critic K1 and K2)
+
+**Outcome:** K1 is fixed: cross-report agreement now joins each entrant's transcripts per episode by name, so the order the episodes were run in no longer matters. K2 is in the README. Committed on the branch (`fix(asr-bakeoff): join cross-report agreement per episode by name; ...`); not pushed. K3 (info) untouched.
+
+### What changed
+
+- `tools/asr_bakeoff.py`: `pairwise_agreement` now goes through a new `_agreement_texts(a, b)`. It compares the episodes that completed without error on each side; if the name sets differ, the answer is `None` as before. When every such episode carries its own `text` (every runner writes it) the texts are paired by episode name, in sorted name order for both sides. A report without per-episode text (hand-made or older) is joined in run order only when both sides list the episodes in the same order; with a different order there is no safe pairing and the answer is `None` (it never guesses). Duplicate episode names in one entrant also fall to that path.
+- `docs/asr-bakeoff/README.md` (K2): a bullet in "Running the Cohere entrant" says that Phase B runs Whisper twice under the same label, that the merge refuses the pair, and that each Whisper report is merged with the Cohere report separately, one `--report-only` call each; it also notes that agreement no longer depends on episode order.
+- `tests/test_asr_bakeoff.py`: four new tests: `test_agreement_joins_per_episode_by_name_not_in_run_order` (identical transcripts, swapped order: `0.0`), `test_agreement_across_swapped_order_still_sees_a_real_difference` (one word in nine differs: `1/9`, so the fix does not just return 0), `test_merge_reports_agreement_ignores_the_episode_order_of_each_report` (through `merge_reports`, the real use) and `test_agreement_without_per_episode_text_needs_the_same_episode_order`. The existing agreement tests pass unchanged.
+
+### Evidence (verified)
+
+- **Fail without the fix:** with `tools/asr_bakeoff.py` reverted to the previous commit (`git apply -R`, re-applied after): `4 failed, 69 passed`, the four new tests (the swapped-order case gave a non-zero WER). With the fix: `python -m pytest tests/test_asr_bakeoff.py` → `73 passed in 0.46s`.
+- `ruff check .` → `All checks passed!`; `ruff format` clean on both Python files; `npx prettier --check docs/asr-bakeoff/README.md` → `All matched files use Prettier code style!`.
+- `python -m pytest -p no:cacheprovider -o addopts="" -q` (`.venv/bin` first on PATH) → `5219 passed in 280.95s`.
+- `procoder check --paths-from <git diff --name-only 562cc12...HEAD>` → `procoder gate: 4 clean, 1 unformatted, 0 unchecked, 1 out of scope, 76 hygiene finding(s) (0 blocking)`.
+- `git diff --name-only 562cc12...HEAD` lists only Owns files (list printed above).
+
 ## Review
 
 958a90b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/reviewer-958a90b.json
