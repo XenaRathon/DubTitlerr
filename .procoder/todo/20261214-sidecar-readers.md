@@ -140,3 +140,45 @@ Out of scope: atomic JSON writes (#47, a later task) and anything else in `mux.p
    - The new readers here (summary, qc) use the non-creating `out_path`.
    - Pointing `read_stages` at `out_path` is outside "path helpers only".
 5. **Task header:** it says "coder@claude sonnet"; this seat ran Opus.
+
+**Round 2** (lead decisions on escalations 1–4). Commits on `fix/sidecar-readers`, not pushed:
+
+- 1061896: tests first;
+- cded292: the fix.
+
+**What changed**
+
+- `common.py`:
+  - **Text-build marker:** `read_text_build_version` reads `out_path(stem + TEXT_BUILD_SUFFIX)`, the path `write_text_build` writes.
+  - **`_stages_path(stem, create=True)`:** writers keep `out_for`. `read_stages` passes `create=False` (`out_path`), and `failed_stage` reads through `read_stages`, so neither creates a directory.
+  - **`failed_stage`:** keeps only dict records, and a non-dict top level becomes `{}`. A malformed record is "no failure recorded", and a real failure beside one is still found.
+- `review_status.py`:
+  - **Malformed-record special case dropped.** `common.failed_stage` is called whenever any well-formed record exists.
+  - **Video lookup:** `_find_video` is `common.find_video` with one `os.stat` per extension. `os.path.exists` is that same stat, but the cost test counts it twice, and the new bound is in real calls.
+- `specs/webui-status-dashboard/spec.md`: the read budget says 5, plus up to 4 (extension probes and a stat) for an episode whose stamp is otherwise current and carries size/mtime. The cap appears twice, in the criterion at line 11 and the cost line at line 67, so I changed both; changing one would leave the spec contradicting itself.
+- `tests/test_sidecar_readers.py`: 8 new tests:
+  - the text-build marker;
+  - `failed_stage` on five malformed shapes;
+  - a real failure beside a malformed record;
+  - no directory created by a status listing with OUTPUT_ROOT set.
+- `tests/test_review_status.py`: `test_status_cost_bound` is extended with an episode stamped by `common.write_stamp` whose video has the last extension probed (the worst case). It asserts "muxed" and at most 9 touches.
+
+**Proof**
+
+- **Red, on the round-1 code with the round-2 tests:** `python -m pytest -p no:cacheprovider -o addopts="" -q tests/test_sidecar_readers.py tests/test_review_status.py` gave `9 failed, 20 passed`:
+  - text-build: `assert None == 12`;
+  - `failed_stage`: `AttributeError: 'str' object has no attribute 'get'`, and `TypeError` on the list, string and None top levels;
+  - the beside-a-real-failure case: `AttributeError`;
+  - no-mkdir: `assert not True` (the OUTPUT_ROOT directory existed after the listing);
+  - cost bound: `exceeded the video-lookup budget with 12 touches`, from `find_video`'s `os.path.exists` counted twice per probe.
+- **Green:** the same tests plus `tests/test_review_status_route.py` gave `40 passed`. The worst-case episode counts exactly 9.
+- **Full suite:** `PATH=$PWD/.venv/bin:$PATH python -m pytest -p no:cacheprovider -o addopts="" -q` gave **5204 passed in 281.00s**.
+- **Gate:** `procoder check common.py review_status.py specs/webui-status-dashboard/spec.md tests/test_sidecar_readers.py tests/test_review_status.py` gave "4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 29 hygiene finding(s) (0 blocking)".
+  - The unformatted file is `spec.md`. The formatter wants to re-pad its tables (lines 45–54 and others), which I didn't touch.
+  - `origin/main`'s copy is unformatted in the same way (`git show origin/main:specs/webui-status-dashboard/spec.md | procoder format` differs). I left it, because Owns covers the budget line only.
+- `git diff --stat origin/main...HEAD` lists only Owns files: the task file, `common.py`, `mux.py`, `repair.py`, `review_status.py`, `specs/webui-status-dashboard/spec.md`, `tests/test_review_status.py` and `tests/test_sidecar_readers.py`.
+
+**Remaining escalations**
+
+1. **`clear_stage` still resolves its path with `out_for`, which creates the directory.** It returns early when the sidecar is missing, but only after `out_for` has run. It is a write-side function, so I left it with the writers.
+2. **`spec.md` table formatting** predates this branch (see the gate note).
