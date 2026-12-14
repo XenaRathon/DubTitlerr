@@ -1141,6 +1141,8 @@ def filter_only_re(files, pattern):
     return kept
 
 
+# Exit code for a configuration error (the one mux.py uses too): gen_loop.sh stops starting shows and requests for the pass on it.
+EXIT_GPU_CONFIG = 78
 CUBLAS_INT8_HINT = "This GPU has no int8 path. Set COMPUTE_TYPE=float16 (or int8_float16) in Settings and restart."
 
 
@@ -1278,10 +1280,17 @@ def main():
                 # fail and get falsely marked. Exit so the loop relauncher restarts with a
                 # fresh context; the OOM'd file keeps its .fail (skipped on resume), the rest
                 # transcribe cleanly. (Usually means another process grabbed the GPU.)
-                log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
                 hint = cublas_int8_hint(e, COMPUTE)
                 if hint:
+                    # Not the episode's fault, and every restart would fail the same way: drop its .fail marker so it is tried
+                    # again once COMPUTE_TYPE is fixed, say how to fix it, and exit as a configuration error (the loop stops).
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
                     log("  " + hint)
+                    sys.exit(EXIT_GPU_CONFIG)
+                log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
                 sys.exit(3)
             # Non-RuntimeError: NOT a GPU error -> don't poison the episode. Clear the .fail
             # marker so the next sweep retries it, and persist a small JSON record of what

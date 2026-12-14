@@ -44,7 +44,7 @@ def _run(monkeypatch, tmp_path, capsys, message, compute, exc_type=RuntimeError)
 def test_the_cublas_failure_with_an_int8_type_logs_the_plain_fix_once(monkeypatch, tmp_path, capsys, compute):
     code, out = _run(monkeypatch, tmp_path, capsys, CUBLAS, compute)
     assert out.count(HINT) == 1
-    assert code == 3  # the exit is today's: a distinct code is for the lead to decide (see Result)
+    assert code == generate.EXIT_GPU_CONFIG == 78  # a configuration error: gen_loop.sh stops the pass on it
 
 
 @pytest.mark.parametrize("compute", ["float16", "float32", "bfloat16", "default"])
@@ -63,7 +63,7 @@ def test_an_unrelated_runtime_error_takes_todays_path_unchanged(monkeypatch, tmp
 
 def test_the_match_ignores_case_so_a_differently_spelled_cublas_message_still_hints(monkeypatch, tmp_path, capsys):
     code, out = _run(monkeypatch, tmp_path, capsys, "cublas_status_not_supported", "int8")
-    assert out.count(HINT) == 1 and code == 3
+    assert out.count(HINT) == 1 and code == 78
 
 
 def test_a_non_runtime_error_that_mentions_cublas_is_not_a_gpu_error(monkeypatch, tmp_path, capsys):
@@ -80,3 +80,38 @@ def test_a_non_runtime_error_that_mentions_cublas_is_not_a_gpu_error(monkeypatch
     monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
     generate.main()  # returns: the episode is not poisoned and the show carries on
     assert "no int8 path" not in capsys.readouterr().out
+
+
+def _run_with_marker(monkeypatch, tmp_path, capsys, message, compute):
+    # process() leaves the episode's poison marker behind, as the real one does when it fails
+    marker = tmp_path / "Show - S01E01.dubtitles.fail"
+
+    def process(video):
+        marker.write_text("")
+        raise RuntimeError(message)
+
+    (tmp_path / "Show - S01E01.mkv").write_text("x")
+    monkeypatch.setattr(sys, "argv", ["generate.py", "--root", str(tmp_path)])
+    monkeypatch.setattr(generate, "COMPUTE", compute)
+    monkeypatch.setattr(generate, "process", process)
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "build_lastrun", lambda *a, **k: {})
+    monkeypatch.setattr(generate, "partition_todo", lambda todo: (todo, []))
+    monkeypatch.setattr(generate, "_staleness_census", lambda files: {"transcribe_stale": 0, "text_stale": 0})
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
+    with pytest.raises(SystemExit) as exit_:
+        generate.main()
+    capsys.readouterr()
+    return exit_.value.code, marker
+
+
+def test_the_int8_cublas_case_exits_78_and_leaves_no_fail_marker(monkeypatch, tmp_path, capsys):
+    code, marker = _run_with_marker(monkeypatch, tmp_path, capsys, CUBLAS, "int8")
+    assert code == 78 and not marker.exists()
+
+
+def test_other_gpu_errors_exit_3_and_keep_the_marker(monkeypatch, tmp_path, capsys):
+    for message, compute in ((OOM, "int8"), (CUBLAS, "float16")):
+        code, marker = _run_with_marker(monkeypatch, tmp_path, capsys, message, compute)
+        assert code == 3 and marker.exists(), (message, compute)
+        marker.unlink()

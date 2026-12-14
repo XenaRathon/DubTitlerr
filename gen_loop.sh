@@ -221,6 +221,8 @@ prep_show() {
 }
 
 drain_requests() {
+	# generate.py exited 78 (this GPU has no int8 path) earlier in this pass: nothing more is started until the next pass
+	[ "$_gpu_config_stop" -eq 0 ] || return 0
 	if [ "${pruned_this_sweep:-0}" -eq 0 ]; then
 		python3 "$APP_DIR"/review_requests.py prune "$REQUESTS_DIR" 7 </dev/null 2>&1 || true
 		pruned_this_sweep=1
@@ -293,6 +295,11 @@ EOF
 				python3 "$APP_DIR"/generate.py --root "$ANIME/$req_show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
 			after=$(find "$ANIME/$req_show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			[ "$rc" = "0" ] && break
+			if [ "$rc" = "78" ]; then
+				echo "GENERATE stopped: GPU configuration error, see the hint above; fix COMPUTE_TYPE in Settings"
+				_gpu_config_stop=1
+				break
+			fi
 			if [ "$after" -le "$before" ]; then
 				echo "GENERATE stalled on request $req_path (rc=$rc) — moving on"
 				break
@@ -303,6 +310,13 @@ EOF
 			}
 			echo "GENERATE crashed on request $req_path (rc=$rc) — resume pass $((attempt + 1)) $(date)"
 		done
+
+		if [ "$_gpu_config_stop" -eq 1 ]; then
+			# not the request's fault: back to the queue (as a soft stop does) so a fixed setting picks it up on a later pass
+			echo "gen_loop: request $req_path goes back to the queue"
+			python3 "$APP_DIR"/review_requests.py requeue "$req_path" </dev/null 2>&1 || echo "gen_loop: failed to requeue request $req_path"
+			break
+		fi
 
 		if stop_requested; then
 			echo "gen_loop: soft stop around request $req_path — requeuing"
@@ -329,6 +343,7 @@ gen_status idle
 
 while :; do
 	pruned_this_sweep=0
+	_gpu_config_stop=0
 	_EXPORTER_LOGGED_THIS_SWEEP=0
 	_WINDOW_WARN_LOGGED=0
 	if stop_requested; then
@@ -418,6 +433,11 @@ while :; do
 				python3 "$APP_DIR"/generate.py --root "$ANIME/$show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
 			after=$(find "$ANIME/$show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			[ "$rc" = "0" ] && break
+			if [ "$rc" = "78" ]; then
+				echo "GENERATE stopped: GPU configuration error, see the hint above; fix COMPUTE_TYPE in Settings"
+				_gpu_config_stop=1
+				break
+			fi
 			if [ "$after" -le "$before" ]; then
 				echo "GENERATE stalled on $show (rc=$rc) — moving on"
 				break
@@ -428,6 +448,7 @@ while :; do
 			}
 			echo "GENERATE crashed on $show (rc=$rc) — resume pass $((attempt + 1)) $(date)"
 		done
+		[ "$_gpu_config_stop" -eq 0 ] || break
 	done <"$ORDER"
 	gen_heartbeat "last_sweep_end=$(date +%s)"
 	gen_status idle
@@ -449,7 +470,7 @@ while :; do
 		if [ $((elapsed - last_check)) -ge "$poll_interval" ] || [ "$elapsed" -eq 0 ]; then
 			last_check="$elapsed"
 			check_window_open
-			if [ "$is_open" = "open" ]; then
+			if [ "$is_open" = "open" ] && [ "$_gpu_config_stop" -eq 0 ]; then
 				req_pending=$(python3 "$APP_DIR"/review_requests.py next "$REQUESTS_DIR" 2>/dev/null) && req_rc=0 || req_rc=$?
 				if [ "$req_rc" -eq 0 ] && [ -n "$req_pending" ]; then
 					echo "gen_loop: pending request detected during idle wait"
