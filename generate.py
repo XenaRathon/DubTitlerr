@@ -25,7 +25,8 @@ Env:
   WHISPER_MODEL   default large-v3-turbo  (in the container this is set FOR you by the image --
                   Dockerfile.builder bakes a model and exports its name as this var, so the
                   default below only applies to a bare checkout. See the MODEL comment.)
-  COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality)
+  COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality, and float16 or
+                  int8_float16 on a card whose cuBLAS has no int8 path, e.g. Blackwell: the run then logs a hint)
   MODEL_DIR       default /subgen/models  (reuse subgen's downloaded model)
   WHISPER_AUDIO_FILTER  default highpass=f=80,compand=... (V2 A8; "" disables it, the
                   pre-A8 ffmpeg command)
@@ -1140,6 +1141,21 @@ def filter_only_re(files, pattern):
     return kept
 
 
+CUBLAS_INT8_HINT = "This GPU has no int8 path. Set COMPUTE_TYPE=float16 (or int8_float16) in Settings and restart."
+
+
+def cublas_int8_hint(exc, compute):
+    """The plain fix line when `exc` is ctranslate2's cuBLAS failure and the compute type is an int8 one, else None.
+
+    Newer cards (Blackwell) are listed by ctranslate2 as supporting int8, then die in the first matmul with a bare
+    RuntimeError ("cuBLAS failed with status CUBLAS_STATUS_NOT_SUPPORTED"). There is no cheap way to ask up front, so the
+    message is matched after the fact, the way Verbatim's pipeline/transcribe.py does (`"CUBLAS"` in the upper-cased message
+    and `"int8"` in the compute type; MIT, (c) 2026 wastedpadre; the idea only, no code copied)."""
+    if "CUBLAS" in str(exc).upper() and "int8" in str(compute).lower():
+        return CUBLAS_INT8_HINT
+    return None
+
+
 def _run_status(video, sweep):
     """The generate loop's "Now running" line: this show, this episode. Only when gen_loop.sh drives the run (it passes
     --sweep-started-at); a hand-run generate.py leaves the status file alone. Never raises."""
@@ -1263,6 +1279,9 @@ def main():
                 # fresh context; the OOM'd file keeps its .fail (skipped on resume), the rest
                 # transcribe cleanly. (Usually means another process grabbed the GPU.)
                 log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
+                hint = cublas_int8_hint(e, COMPUTE)
+                if hint:
+                    log("  " + hint)
                 sys.exit(3)
             # Non-RuntimeError: NOT a GPU error -> don't poison the episode. Clear the .fail
             # marker so the next sweep retries it, and persist a small JSON record of what
