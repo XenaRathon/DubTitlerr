@@ -285,6 +285,32 @@ CI `review-ui` fails one browser test in both runs: `[desktop] tests/browser/she
 1. **Idle written before the first stage of a pass.** `merge_pass.sh` now shows `idle` from the moment a pass starts until its first `repair`, `signs` or `mux`; between those, the existing stage rows still apply. A pass that finds nothing to do ends idle, as before.
 2. **`gen_status idle` at start does not write `alive_at`.** The first sign of life of a pass is still the pass-start heartbeat, as in round 2.
 
+## Round 4 (fix round 3: `#/runs` overflowed sideways on a phone in CI)
+
+**Outcome:** the "Now running" table now wraps long names, so `#/runs` cannot push the page wider than a phone, and a new browser test pins it. Done on the same branch (commit `fix(runs): Now running wraps long names ...`); nothing pushed. I could not reproduce CI's 3 px with the fixture's short names (the failing `shell.spec.ts:133` passes here, before and after), but I reproduced the same overflow with long names and fixed the cause.
+
+### What changed
+
+- `web/src/pages/Runs.svelte`: `.runs-now th, .runs-now td` get `overflow-wrap: anywhere`, and the status badge inside the table may wrap (`white-space: normal`; the shared `.badge` is nowrap, which made "stale since <date and time>" the widest cell). Nothing else in the page or in `app.css` changed; `shell.spec.ts` is untouched.
+- `web/tests/browser/runs.spec.ts`: one new test, `a long show and episode name in Now running wrap instead of scrolling the page sideways on a phone`. It mocks `/api/runs/current` with an 80-character show and a 140-character episode name (and a merge episode with no space to break at), sets a 320 px viewport, and asserts `document.documentElement.scrollWidth - window.innerWidth <= 0`, then runs axe.
+
+### Evidence (verified)
+
+- **Reproduced before the fix:** the new test failed on desktop with `#/runs overflows by 471px`. The cause: the "Now running" table sits outside `.table-scroll` and its cells were unbreakable, so a long name widened the table to 777 px at a 320 px viewport (measured with `getBoundingClientRect`: the table, `right=791`).
+- **After the fix:** `npx playwright test runs.spec.ts shell.spec.ts -g "long show|sideways"` → `4 passed` (new test and `shell.spec.ts:133`, desktop and mobile). The browser tests serve `web/dist`, so I ran `npm run build` before them (my first run after the CSS edit still failed for that reason).
+- **Web gates:** `npx prettier --check src tests/browser *.ts *.json *.html` → "All matched files use Prettier code style!"; `npm run check` → `0 ERRORS 0 WARNINGS`; `npm test` → `tests 121, pass 121, fail 0`; `npm run build` → `✓ built`.
+- **Full browser suite**, three runs with `PLAYWRIGHT_CHROMIUM_EXECUTABLE=<chromium-1252> npx playwright test` (the suite is now 252 tests):
+  - run 1: `250 passed, 2 failed` (`nav.spec.ts:36` desktop, `review.spec.ts:5` mobile);
+  - run 2: `251 passed, 1 failed` (`review.spec.ts:5` mobile);
+  - re-run of `nav.spec.ts review.spec.ts` alone: `21 passed, 1 failed` (`review.spec.ts:5` desktop); and `review.spec.ts --project=desktop --retries=0` alone: `1 passed`.
+  - Every run passed `runs.spec.ts` (including the new test) and `shell.spec.ts:133` in both projects.
+
+### Not green, and why I think it is not this change
+
+`review.spec.ts:5` ("human review workspace keeps real workflow semantics") and once `nav.spec.ts:36` fail intermittently on this machine in full runs, in a different project each time, and pass when run alone. The `review.spec.ts` failure I looked at is `getByRole('status')` expecting "1 choice saved" within 5 s on the review inbox, nothing to do with Runs. I also saw it as flaky in round 2, before this change. CI ran the same suite and reported only the `#/runs` failure, so I treat it as a slow-machine flake. I have not run the suite on `origin/main` to prove it.
+
+Not run this round: the Python suite and `procoder check` (no Python or shell file changed since round 3).
+
 ## Review
 
 e09e6db reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-run-status-healthz/reviewer-e09e6db.json
