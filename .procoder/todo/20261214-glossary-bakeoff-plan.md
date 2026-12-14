@@ -36,3 +36,51 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 ## Evidence
 
 ## Result
+
+**Outcome: done.** `docs/glossary-bakeoff/PLAN.md` (commit 31e5394) answers questions 1-5. Every `path:line` in it was re-read with `sed -n` before the commit. Six wrong line numbers were found and corrected, and the claims that could not be checked are marked **unverified**.
+
+**The finding that reshapes the bake-off.**
+- The glossary reaches Whisper only through the `initial_prompt` string: `glossary.py:296-301` and `:308-311`, used at `generate.py:146` and `:1013`.
+- In all 15 repo glossaries that string is hand-written.
+  - Mine, acquire and verify never write it: `glossary_acquire.py:868-872`, `glossary_verify.py:707`, `mine_glossary.py:4-5`.
+- So "full prompt vs Verbatim prompt" alone would not measure the ~6,800 lines. They act after decoding:
+  - `glossary.correct` at `generate.py:813-817`;
+  - the repeat-loop exemption at `generate.py:807`;
+  - repair targeting at `repair.py:320-325`.
+- The plan therefore uses two layers:
+  - a GPU pass per prompt (full, Verbatim-style, neutral);
+  - a CPU replay of `text_stages` with the correction glossary swapped (`generate.py:789`, the path `process_text` uses at `:939-962`).
+- Scoring is at card level, after correction and before repair. Anchored repair reads the fansub reference (`repair.py:21-22`), so scoring after repair would score the reference against itself.
+
+**Per question**
+1. **The existing tool.** `tools/glossary_bakeoff.py` measures LLM adjudication for verify and acquire (`:4-8`), not ASR output.
+   - Only the resumable-JSONL pattern (`:754-770`) and the error-row rule (`:54`) are reusable.
+   - `specs/glossary-decision-bakeoff/spec.md` does not exist (`ls`: "No such file or directory").
+2. **Data.**
+   - Validated shows per `README.md:90`: One Pace, SAO and Digimon. The repo has **no SAO or Digimon glossary**; their deployed copies are **unverified** and get frozen at step R0.
+   - The reference is the fansub track via `mine_glossary.eng_sub_text` (`:84`), which skips our own muxed track (`:85-90`).
+   - Three strata: fansub; simulated no-fansub (CPU only); real no-fansub (needs a human name list).
+   - At least 32 episodes, grown until the paired CI is within ±2 points, capped at 64.
+3. **Metric.**
+   - Primary: name recall with min-capped counts against the reference.
+   - Guards: a false-name rate, and WER relative to the None arm using `tools/asr_bakeoff.py:140-178`. Absolute WER against a fansub is invalid, because the fansub is not the dub script.
+4. **The run.** R0 to R3 with exact commands.
+   - GPU estimate (**an estimate**, from `docs/asr-bakeoff/*.json` `wall_s`): about 4.3 h with turbo, 8.7 h with large-v3, on the 1060 for the minimum set.
+   - Which model the homelab runs is **unverified** (`generate.py:85-88`).
+5. **The decision rule.** Drop, keep or measure more, per stratum, with margin ε = max(2 points, the run-to-run noise from step R2).
+
+**Missing code**, sized as a follow-up task:
+- One tool, `tools/glossary_asr_bakeoff.py`, with `prep`, `transcribe`, `replay` and `score`: about 600 lines, plus `tests/test_glossary_asr_bakeoff.py` at about 300 lines.
+- It can't reuse `asr_bakeoff.run_whisper` as is, because that hard-codes the prompt (`tools/asr_bakeoff.py:480`).
+- Verbatim (`52a72a4`, `backend/app/pipeline/glossary.py:43-86`) is described in the plan, not copied.
+
+**Proof**
+- `procoder check docs/glossary-bakeoff/PLAN.md`: "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)". The two infos are pre-existing, in `release.yml` and `Dockerfile.builder`.
+- `git diff --stat origin/main...HEAD` lists only `.procoder/todo/20261214-glossary-bakeoff-plan.md` and `docs/glossary-bakeoff/PLAN.md`.
+- No GPU, model, network or code change. The only network access was `gh api` plus a clone of Verbatim into the session scratchpad. Nothing pushed.
+
+**Escalations (judgement calls for the lead or user)**
+- Confirm ε (2 points), the 64-episode cap, the 1-point WER guard and the "material no-fansub share" before the run, so the rule can't bend to the result.
+- The plan scores Baseline with DubTitlerr's `glossary.correct()` on a terms-only glossary, the post-cut shape, and not Verbatim's own difflib 0.82 (`clean.py:175-211`). Verbatim's correction is a secondary cell.
+- The 6,800 / "12 modules" figure comes from the master-prompt report (`report.md:65,269`), which doesn't list the modules. My `wc -l` of 11 obvious modules gives 6,526.
+- Outside `Owns:`: the task header says "scout@claude sonnet"; this seat ran Opus.
