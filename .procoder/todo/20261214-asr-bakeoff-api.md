@@ -66,3 +66,85 @@ Add a short README section on how to run it. Make **no live API call** from test
 ## Evidence
 
 ## Result
+
+**Outcome: done.** Committed as c338fa6 on `feat/asr-bakeoff-api`, not pushed. `--models api:<model>` runs any OpenAI-compatible transcription endpoint (OpenRouter by default), in stdlib only: chunked, with backoff, persisted per chunk and per episode, and with the key kept out of every output. No live API call was made, from the tests or by hand.
+
+**Docs read** (cited in the code comment above the `API_*` constants):
+
+- **OpenRouter STT guide**, https://openrouter.ai/docs/guides/overview/multimodal/stt (page and ctx7 `/websites/openrouter_ai`):
+  - **Endpoint:** `POST /api/v1/audio/transcriptions`.
+  - **Request shape**, section "OpenAI-Compatible Multipart Requests": fields `file`, `model`, `language`, `response_format` (`json` default, or `verbose_json`), `timestamp_granularities[]`; "`text`, `srt`, and `vtt` are rejected with a 400". The guide's primary form is a JSON body with base64 `input_audio`. **I used multipart**, because it is the shape OpenAI's own endpoint takes, so it is the portable one.
+  - **Size:** "Multipart uploads are limited to 25 MB, the same cap OpenAI enforces … about 13 minutes at 16 kHz mono" WAV. Base64 past that cap works only on OpenAI and Groq models.
+  - **Duration:** "upstream providers time out after 60 seconds per request". There is no documented maximum audio length beyond that.
+  - **Response:** `text`, plus with `verbose_json` `segments` (`start`, `end`, `text`) and, with `"word"` requested, `words` (`word`, `start`, `end`). "Which of these fields are present varies by provider." "Providers that do not return structured output reject `verbose_json` with a 400."
+- **OpenRouter limits**, https://openrouter.ai/docs/api_reference/limits:
+  - `:free` allows 20 requests a minute, and 50 a day (fewer than 10 credits purchased) or 1,000 a day (at least 10).
+  - On 429: "Retry with exponential backoff … Honor the `Retry-After` header when present". It is sent "When every attempted provider returned a retry hint".
+- **OpenAI reference**, "Create transcription" (ctx7 `/websites/developers_openai_api`, https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create): a multipart `file` and `model`; `timestamp_granularities` needs `response_format=verbose_json`, default `["segment"]`.
+- **Unverified:**
+  - `fish-audio/transcribe-2-pro:free`'s own capabilities: whether it accepts `verbose_json`, returns words, and how fast it processes. Reading them needs `GET /api/v1/audio/transcriptions/models/...`, which counts as a live API call. The entrant handles all three outcomes (word, segment, text).
+  - The `Retry-After` HTTP-date form is handled per RFC 9110, not from OpenRouter's docs.
+
+**What changed**
+
+- `tools/asr_bakeoff.py`, a new section above the entrant list:
+  - **Routing:** `is_api_name` / `api_model`. `run_entrant` checks the `api:` prefix **first**: `api:openai/whisper-large-v3` would otherwise go to faster-whisper (`is_whisper_name` matches `whisper`), and `api:cohere/transcribe-2` to NeMo. `main` skips `import generate` for `api:` names, so an API-only run needs no faster_whisper.
+  - **Flags:** `--api-base` (default `https://openrouter.ai/api/v1`), `--api-key-env` (the **name** of the variable, default `OPENROUTER_API_KEY`) and `--api-chunk-s` (default 300, 1..779). Each default prints `--<flag> unset: using the default …`.
+  - **Request:** the key comes from `os.environ` only. Each chunk is multipart with `model`, `language=en`, `response_format=verbose_json` and `timestamp_granularities[]` sent as `word` and as `segment`, through `urllib`, with a 180 s socket timeout. A request body over 25 MB is refused before sending.
+  - **Chunking:** reuses `_extract_dub_wav` and `chunk_wav`, the Cohere entrant's path. Chunk times are shifted onto one timeline by their offset.
+  - **Max chunk:** 779 s, which is (25,000,000 − 64 KiB headroom) / 32,000 B/s.
+  - **Default chunk:** 300 s, which is 9.6 MB and keeps a free day's quota at about ten 24-minute episodes.
+  - **Retries:** `api_request_chunk` retries 429, 5xx and network errors up to `API_MAX_RETRIES = 5`.
+    - **Backoff:** `min(120, 2·2^n)` scaled by a jitter factor in [0.5, 1]. `Retry-After` (seconds or HTTP-date) is used when present.
+    - **Logging:** each retry prints `retry n/5 in Xs (HTTP 429: …)`.
+    - **Stops the entrant:** a `Retry-After` over 300 s, or a 429 that outlasts the retries. The remaining episodes read `not-run: rate limited …`, so the quota isn't spent on them.
+    - **401, 402 or 403:** an entrant-level error, after one request.
+    - **Any other 4xx:** that episode's error.
+  - **`verbose_json` refused (400):** logged, and the request is resent as `json` for the rest of the run. If `json` is also refused, it is a real error.
+  - **Parsing:** `parse_api_response` maps `words[].word` to the harness's `text`, plus the offset. A word without times counts in `unaligned_words`, as Cohere's do. Segments are timed. With text only, every word counts as unaligned. Per episode `timing` is `word`, `segment` or `text`, the coarsest across its chunks.
+  - **A chunk that finally fails** makes the episode an error row (`chunk N: …`) with no text: never a partial transcript.
+  - **Per episode** the run records `wall_s`, `retries` and `wait_s`, where `wall_s` includes the backoff. Each entrant reports `family: "openai-compatible-api"`, `api_base`, `timing_source`, the `unaligned_words` total, and `has_word_timestamps` (true only for real word timings).
+  - **`print_verdict`:** shows the timing source ("words", "segment timings" or "text only"), and adds a caveat: audio sent to a third party, and wall time not comparable with a local GPU's.
+  - **Persistence:** `_ApiCache` appends to `<out>.<model>.jsonl`, keyed by base URL and chunk length. It writes one line per finished chunk and per finished episode. A re-run reuses finished episodes (`"resumed": true`) and finished chunks, and re-sends only what's missing. A torn last line is skipped. With no `--out`, it logs that nothing is persisted.
+  - **Key hygiene:** `_redact` replaces the key in every error text, log line and cache record. The key appears only in the `Authorization` header.
+- `tests/test_asr_bakeoff.py` (additions, 19 tests). A scripted `_Transport`, an injected `sleep` and a seeded RNG. `urllib.request.urlopen` is patched to raise in every API test, so none can reach the network. `torch` and `numpy` are blocked on the API path.
+- `docs/asr-bakeoff/README.md`, new section "Running an API entrant (OpenAI-compatible transcription)": run steps, flags, the request-budget arithmetic, retry, resume and timing behaviour, and the privacy note ("uploads the episode's dub audio, a commercial recording, to a third-party provider … Free tiers may log or keep the inputs").
+
+**Proof, per criterion**
+
+1. **Entrant, flags, chunking, docs:**
+   - `test_api_names_route_to_the_api_runner_even_when_they_look_like_whisper_or_cohere`, `test_an_api_only_run_never_imports_generate` (with `sys.modules["generate"] = None`).
+   - `test_the_request_is_openai_compatible_multipart`: the body is parsed with stdlib `email`. It checks the URL, `Bearer` header and fields in order, the repeated `timestamp_granularities[]`, and `file` as `chunk_000.wav`, `audio/wav`, 44 + 32,000 bytes.
+   - `test_chunks_are_merged_in_order_on_one_timeline`: the second chunk's word starts at 1.2 s; one untimed word is unaligned.
+   - `test_segment_timings_are_used_when_no_words_come_back`.
+   - `test_a_model_without_verbose_json_falls_back_to_text_once_and_counts_every_word_unaligned`.
+   - `test_unset_flags_fall_back_to_logged_defaults`, `test_a_chunk_over_the_multipart_cap_is_refused`.
+2. **Backoff, error rows, key:**
+   - `test_429_then_success_honours_retry_after_and_logs_the_retry`: sleeps `[7.0]`, `retries == 1`, `wait_s == 7.0`, and "retry 1/" is logged.
+   - `test_retry_after_as_an_http_date_is_honoured`.
+   - `test_5xx_backs_off_exponentially_with_jitter_and_a_final_failure_is_an_error_row`: 5 sleeps, each in [step/2, step]. The episode is an error with no `text`, and the next episode still runs.
+   - `test_a_final_429_stops_the_entrant_so_the_quota_is_not_spent_on_every_episode`, `test_a_retry_after_beyond_the_cap_fails_at_once_without_sleeping`.
+   - `test_an_auth_error_fails_the_entrant_after_one_request`, `test_a_missing_key_fails_the_entrant_naming_the_variable_and_sends_nothing`.
+   - `test_the_key_never_reaches_logs_reports_or_the_persisted_results`: a sentinel key, and an error body that **echoes the key**. Checked absent from stdout, stderr, the report entry JSON and the persisted JSONL; the error row shows `***`.
+3. **Report fields, persistence, import-light:**
+   - `test_run_entrant_reports_the_api_base_and_timing_source`, `test_print_verdict_names_the_timing_source_and_the_third_party_caveat`.
+   - `test_results_persist_per_chunk_and_a_rerun_resumes_without_resending`: run 1 lands episode a and chunk 0 of b, then fails b's chunk 1. Run 2 makes **exactly 1 request**, and the words come back in order `a0 a1 b0 b1`.
+   - **CI-only venv** `/tmp/…/scratchpad/nonumpy` (`uv venv --python 3.11` plus `pytest pysubs2 jellyfish`, CI's install set):
+     - `python -c "import numpy"` gives `ModuleNotFoundError: No module named 'numpy'`.
+     - Importing `tools.asr_bakeoff` there: `import ok; heavy modules loaded: []` (none of numpy, torch, transformers, faster_whisper or urllib.request).
+     - `python -m pytest -q -rs tests/test_asr_bakeoff.py` gives `89 passed, 3 skipped`. The skips are pre-existing: 2 need faster_whisper and 1 needs numpy.
+     - The 13 tests selected by `-k "api or retry or 429 or 5xx or chunk_over or key or persist or verdict_names_the"` pass there.
+4. **Gate:**
+   - **Red:** with the tests added first, `python -m pytest -q tests/test_asr_bakeoff.py` gave `19 failed, 73 passed`.
+   - **Green:** `92 passed`. The full suite, `python -m pytest -p no:cacheprovider -o addopts="" -q` with `.venv/bin` first on PATH, gave **5281 passed in 287.12s**.
+   - `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md` gave "3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 99 hygiene finding(s) (0 blocking)".
+   - `ruff check` is clean. `ruff format --check` gives "2 files already formatted". `npx prettier --check docs/asr-bakeoff/README.md` gives "All matched files use Prettier code style!".
+   - `git diff --stat origin/main...HEAD` lists the task file, `docs/asr-bakeoff/README.md`, `tests/test_asr_bakeoff.py` and `tools/asr_bakeoff.py`, all in Owns.
+
+**Escalations**
+
+1. **The task's premise "resumable, as the harness already is" is false.** The harness writes its report once, at the end (`main`), and none of the GPU entrants persists per episode (`grep -n -i "resum\|partial\|checkpoint\|jsonl\|persist" tools/asr_bakeoff.py` found nothing). I added persistence for the API entrant only, per chunk, so a quota cut mid-film resumes without re-spending requests. The local entrants are unchanged; adding it there is a separate change.
+2. **The free quota limits the bake-off.** At 50 requests a day, about ten 24-minute episodes fit, and one 142-minute film takes 29. The README gives the arithmetic. Buying 10 credits raises it to 1,000 a day; that's the user's call.
+3. **Chunk length versus the 60 s upstream timeout is unknown for fish-audio.** The default of 300 s is justified by the 25 MB cap and the quota, not by measured speed. If homelab's first run logs timeouts that retry, rerun with a smaller `--api-chunk-s`; the cache is keyed by chunk length, so the first run's chunks aren't reused.
+4. **Privacy:** the audio of a commercial dub goes to a third party. The README says so plainly. Whether to run it on all three bake-off episodes is the user's call.
+5. **Label:** the report label is the bare `api:<model>` with no base URL, so the same model through two bases would collide in `merge_reports`, which refuses duplicate labels. `api_base` is in the entry. Fine for one provider; a label suffix is easy if two are ever compared.
