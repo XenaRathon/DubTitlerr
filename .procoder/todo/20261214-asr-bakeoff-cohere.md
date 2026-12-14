@@ -238,3 +238,11 @@ Checked: HEAD is 5f9fa5e (matches REVIEW_SHA); the criteria hash matches; 70f0ba
 **Escalation:** none new. CI and the Cohere venv differ on purpose; a test that needs a GPU-side library should stub it like this or skip.
 
 09050ca reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/reviewer-09050ca.json
+
+a30027b critic @ critic: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/critic-a30027b.json
+
+Checked: HEAD is a30027b (matches REVIEW_SHA); the criteria hash matches; 5f9fa5e..a30027b changes `tests/test_asr_bakeoff.py` and this task file only, so `tools/` and `docs/` are as I passed them at 5f9fa5e. The reviewer's PASS at 09050ca covers the same test change.
+
+- **CI's environment reproduced:** a fresh Python 3.11 venv with exactly `.github/workflows/ci.yml:35`'s `pytest pysubs2 jellyfish` (`import numpy` → `ModuleNotFoundError`), on PATH, temp HOME. `pytest tests/` → `5218 passed, 1 skipped`, so the two runner tests that failed in CI pass there. (Without the venv on PATH, 83 tests fail because the shell scripts' `python3` finds a system Python without pysubs2. That's my harness, not the branch.)
+- **The stub still tests something:** `_local_audio` blocks numpy (`sys.modules["numpy"] = None`), so a numpy import on `run_cohere`'s path fails everywhere, not only in CI. The stdlib decoder returns the same 16000 samples per chunk, tagged float32 and 1-D, so the dtype and shape assertions on what reaches the processor still bite.
+- **The real decoder stays covered:** `wav_to_float32` keeps its own `importorskip` test wherever numpy exists. No production code changed.
