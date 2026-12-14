@@ -1,6 +1,6 @@
 # research: plan the glossary bake-off, the full glossary pipeline against a simple per-episode baseline (decision 55)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: research
 Assigned: scout@claude sonnet (code-coder2)
@@ -13,11 +13,13 @@ Checkout: /home/xena/work/code/DubTitlerr-bakeoff, branch `docs/glossary-bakeoff
 Decision 55: before any more glossary work, measure how much the full glossary pipeline adds over a simple baseline. If the baseline comes within a few points, about 6,800 lines of glossary code could go. This task plans the measurement and runs nothing heavy: the runs need a GPU and the real library, which a later homelab task will provide.
 
 **Arms to compare:**
+
 - **Full:** today's per-show glossary prompt (mine → acquire → arc tags → verify; `gen_loop.sh` ~lines 101-170; `generate.py:146` `glossary.prompt_for(GLOSS, show)`).
 - **Baseline:** Verbatim-style per-episode prompting. Take the capitalised words from that episode's English sub track: drop sentence-first words, use a stoplist, need at least 2 occurrences, keep the top 120. The prompt is "Names and terms used in this episode: …", capped at 60 terms for Whisper's 224-token prompt limit. This is Verbatim (github.com/wastedpadre/verbatim, MIT, © 2026 wastedpadre, read at commit 52a72a4) `backend/app/pipeline/glossary.py:43-86`; read it with `gh api repos/wastedpadre/verbatim/contents/backend/app/pipeline/glossary.py?ref=52a72a4` or a shallow clone into /tmp. Describe it, don't copy it yet.
 - **None:** no prompt, as a floor.
 
 **Questions the plan must answer, each with `file:line` evidence:**
+
 1. **The existing tool:** what `tools/glossary_bakeoff.py` measures today (LLM adjudication arms for verify/acquire, not ASR output), and whether any part of it is reusable here. Its docstring names `specs/glossary-decision-bakeoff/spec.md`; say whether that file exists.
 2. **Data:** which shows count as "validated" (have curated glossaries or ground-truth subtitles), where their ground truth lives, and how many episodes are enough.
 3. **Metric:** name accuracy is the point. Propose a score, for example recall and precision of glossary names in the ASR output against the ground-truth sub, plus overall WER as a guard. Say how `tools/asr_bakeoff.py` and `docs/asr-bakeoff/` already compute WER, and reuse that.
@@ -28,12 +30,20 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 
 ## Acceptance criteria
 
-- [ ] `docs/glossary-bakeoff/PLAN.md` answers questions 1-5, each with `file:line` evidence or marked unverified.
-- [ ] The plan names the validated shows and episode count, the metric, the per-arm commands, the GPU-time estimate and the decision rule.
-- [ ] The missing code is listed as a sized follow-up task (files under `tools/`, tests).
-- [ ] `git diff --stat origin/main...HEAD` lists only Owns files; `procoder check` on the plan reports 0 BLOCKING.
+- [x] `docs/glossary-bakeoff/PLAN.md` answers questions 1-5, each with `file:line` evidence or marked unverified.
+- [x] The plan names the validated shows and episode count, the metric, the per-arm commands, the GPU-time estimate and the decision rule.
+- [x] The missing code is listed as a sized follow-up task (files under `tools/`, tests).
+- [x] `git diff --stat origin/main...HEAD` lists only Owns files; `procoder check` on the plan reports 0 BLOCKING.
 
 ## Evidence
+
+Checked by the lead on 2026-12-14 at ca21e80 (research route: worker → lead; no reviewer or critic).
+
+- **Citations:** spot-checked `mine_glossary.py:394-398` (mine writes `initial_prompt` from the top 30 names), `generate.py:146` (`glossary.prompt_for`), `README.md:90` (One Pace, SAO, Digimon validated), `tools/asr_bakeoff.py:480` (prompt hard-coded to `generate.INITIAL_PROMPT`), and `glossary_acquire.py:863-870` / `glossary_verify.py:707` (`initial_prompt` passed through untouched). All match.
+- **Scope:** `git diff --stat origin/main...HEAD` lists only the task file and `docs/glossary-bakeoff/PLAN.md` (lead re-ran).
+- **Thresholds:** accepted by the user as written on 2026-12-14 (epsilon = max(2 points, run-to-run noise), 32-64 episodes, 1-point WER guard, per stratum).
+- **Gate:** the seat's `procoder check docs/glossary-bakeoff/PLAN.md` at 73d7e69 reports 0 blocking; CI on PR #74 is checked before merge.
+- **Open:** the SAO and Digimon deployed glossaries and the homelab Whisper model are unverified; step R0 of the plan records them before the run.
 
 ## Result
 
