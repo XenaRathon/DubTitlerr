@@ -1,0 +1,13 @@
+# Cohere Transcribe 2 entrant for tools/asr_bakeoff.py, in its OWN venv (Python >= 3.11).
+# Not the pipeline's venv and not the whisper/NeMo/Qwen bake-off venv: transformers >= 5.27
+# is new enough to conflict with their pins. No faster-whisper: a run with only Cohere
+# entrants never imports generate. ffmpeg and ffprobe must be on PATH (the audio path).
+#
+#   python3.11 -m venv .venv-cohere
+#   .venv-cohere/bin/pip install -r tools/requirements-cohere.txt
+#
+# Pick the torch build for the card first if pip's default wheel does not match its CUDA
+# driver (see docs/wiki/Choosing-an-ASR-Model.md on pinning torch deliberately).
+transformers[torch,audio]>=5.27.0
+# --ref reads the reference subtitle with pysubs2 (load_srt_reference).
+pysubs2>=1.7
