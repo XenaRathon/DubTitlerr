@@ -91,3 +91,34 @@ def test_without_output_root_every_reader_keeps_the_path_beside_the_video(stem, 
     monkeypatch.setattr(common, "OUTPUT_ROOT", "")
     assert common.repair_summary_path(stem) == stem + SUMMARY
     assert common.out_path(stem + SUMMARY) == stem + SUMMARY
+
+
+def test_the_text_build_marker_is_read_where_write_text_build_put_it(stem):
+    common.write_text_build(stem)
+    assert os.path.exists(_redirected(stem, common.TEXT_BUILD_SUFFIX))
+    assert not os.path.exists(stem + common.TEXT_BUILD_SUFFIX)
+    assert common.read_text_build_version(stem) == common.TEXT_VERSION
+
+
+def _raw_stages(stem, doc):
+    with open(_redirected(stem, common.STAGES_SUFFIX), "w") as f:
+        json.dump(doc, f)
+
+
+@pytest.mark.parametrize("doc", [{"repair": "ok"}, {"repair": None, "signs": [1]}, ["repair"], "ok", None])
+def test_failed_stage_reads_a_malformed_record_as_no_failure_recorded(stem, doc):
+    _raw_stages(stem, doc)
+    assert common.failed_stage(stem) is None
+
+
+def test_failed_stage_still_finds_a_real_failure_beside_a_malformed_record(stem):
+    _raw_stages(stem, {"repair": "ok", "mux": {"outcome": "crashed"}})
+    assert common.failed_stage(stem) == "mux"
+
+
+def test_a_status_listing_with_output_root_set_creates_no_directory(stem):
+    out_root = common.OUTPUT_ROOT
+    _status(stem)
+    assert common.read_stages(stem) == {}
+    assert common.failed_stage(stem) is None
+    assert not os.path.exists(out_root)

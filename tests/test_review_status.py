@@ -251,6 +251,26 @@ def test_status_cost_bound(tmp_path, monkeypatch):
     for s in stems[:2]:
         assert touches.get(s, 0) <= 5, f"Stem {s} exceeded budget with {touches.get(s)} touches"
 
+    # An episode whose stamp is otherwise current and carries size+mtime is compared against its video (stale_tiers):
+    # spec.md allows 5 reads plus up to 4 for that lookup (three extension probes, then the stat). The video is the last
+    # extension probed, the worst case, and the stamp is the one mux writes for it.
+    probed = _create_episode(tmp_path, "ShowA", "S02", "E01")
+    video = probed + common.VIDEO_EXTS[-1]
+    with orig_open(video, "wb") as f:
+        f.write(b"\0" * 64)
+    common.write_stamp(probed + common.STAMP_SUFFIX, video)
+    with orig_open(probed + ".dubtitles.stages.json", "w") as f:
+        json.dump({"mux": {"outcome": "ok"}}, f)
+    with orig_open(probed + ".dubtitles.repair-summary.json", "w") as f:
+        json.dump({"model": "test-m"}, f)
+    touches.clear()
+    stems.append(probed)
+    status, payload = review_status.handle(
+        "GET", "/api/status", {"page": 1, "limit": 1}, stems_cache=(100.0, [probed], 50.0), open_entries=lambda s: [], now=60.0
+    )
+    assert payload["episodes"][0]["stage"] == "muxed"
+    assert touches.get(probed, 0) <= 9, f"Stem {probed} exceeded the video-lookup budget with {touches.get(probed)} touches"
+
 
 def test_status_malformed_sidecars(tmp_path):
     """T4/H2/M4: Corrupt shapes, nulls, and NaNs fall back safely and produce valid JSON."""
