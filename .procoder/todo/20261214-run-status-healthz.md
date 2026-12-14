@@ -128,14 +128,14 @@ Out of scope: the cuBLAS hint (a later task also edits `generate.py`, so keep yo
    - Atomicity: `test_no_partial_file_is_ever_visible_to_a_reader` (a reader on a 200 kB document through 150 rewrites never sees a torn read), `test_the_write_is_a_temp_file_in_the_same_directory_then_os_replace`, and `test_a_failed_write_leaves_the_previous_document_and_no_temp_file`.
 4. **`/api/runs/current`.** `test_the_route_needs_a_login` (401 without a token, 200 with one), the role test (`user`, not open), missing files read `unknown`, a row is stale after 900 s and not at 899 s, and the no-path test.
 5. **Runs page.** Node tests in `web/tests/runs.test.mjs` for `describeRun`: running generate (show · episode · stage), running merge (episode · stage for each of repair, signs, mux), idle, unknown (missing, `state: unknown`, null, odd rows), stale ("stale since <time>" plus what it was doing). I also rendered the real page against the fixture server in Chromium: the "Now running" table gave `["Generate\trunning\tEmber Coast · Ember Coast - S01E01 · generate","Merge\tidle\t—"]` and passed the axe check (a temporary spec, deleted; I did not commit one because `web/tests/browser/*` is outside Owns).
-6. **A heartbeat test fails on origin/main 8f63707 and passes on the branch.** With `gen_loop.sh` taken from origin/main (`git checkout origin/main -- gen_loop.sh`, then restored), 11 of the 12 heartbeat and status tests in `tests/test_healthz_heartbeat.py` fail (the test of the new `--sweep-started-at` argument was added after this run and is not counted); the first two:
+6. **A heartbeat test fails on origin/main 8f63707 and passes on the branch.** With `gen_loop.sh` taken from origin/main (`git checkout origin/main -- gen_loop.sh`, then restored), 11 of the 12 tests in `tests/test_healthz_heartbeat.py` fail (the 12th, for the `--sweep-started-at` argument, was added after this run); the first two:
    ```
    FAILED tests/test_healthz_heartbeat.py::test_a_sweep_pass_writes_all_four_fields_and_healthz_is_200
    E   FileNotFoundError: [Errno 2] No such file or directory: '.../config/heartbeat.json'
    FAILED tests/test_healthz_heartbeat.py::test_a_requests_only_pass_with_the_sweep_off_counts_as_a_pass
    E   TypeError: 'NoneType' object is not subscriptable
    ```
-   On the branch they pass: `tests/test_run_status.py tests/test_healthz_heartbeat.py` 40 passed (and the whole suite below).
+   On the branch they pass: `tests/test_run_status.py tests/test_healthz_heartbeat.py` 38 passed (and the whole suite below).
 7. **Gate and suites.**
    - `ruff check .` → `All checks passed!`. `ruff format` is clean on every file I changed.
    - `python -m pytest -o addopts=""` (`.venv/bin` first on PATH): `5165 passed in 255.36s`.
