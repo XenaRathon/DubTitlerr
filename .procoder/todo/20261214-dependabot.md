@@ -54,3 +54,53 @@ DubTitlerr has no Jules any more, so dependency bumps come from Dependabot from 
 ## Evidence
 
 ## Result
+
+**Outcome: done.** `.github/dependabot.yml` adds weekly-Monday version updates for uv, npm (`/web`), docker, docker-compose and github-actions, one grouped PR per ecosystem, with `chore(deps)` prefixes. It is in commit b48de27 on `chore/dependabot`, not pushed.
+
+**What changed**
+
+- `.github/dependabot.yml` (new): five `updates` entries. Each one has:
+  - `schedule: {interval: weekly, day: monday}` (no `time`, so the default applies; GitHub reads times as UTC);
+  - `open-pull-requests-limit: 2`;
+  - one group with `applies-to: version-updates` and `patterns: ["*"]`;
+  - `commit-message.prefix: chore(deps)`, plus `prefix-development: chore(deps-dev)` for uv and npm.
+
+  Security updates are not grouped by this file. They follow the repo setting.
+
+**Docs cited** (via `npx ctx7@latest docs /github/docs ...`, source `content/code-security/reference/supply-chain-security/dependabot-options-reference.md`, and `/dependabot/dependabot-core`):
+
+- **Ecosystem names:** the `package-ecosystem` table lists uv as `uv` (supported v0.11), Docker as `docker`, Docker Compose as `docker-compose` (v2, v3), GitHub Actions as `github-actions`, and npm as `npm`.
+- **`groups`:** `IDENTIFIER` with `applies-to` ("Supported values: `version-updates` or `security-updates`", default version updates), `patterns`, `dependency-type`, `exclude-patterns` and `update-types`.
+- **`schedule`:** `interval: "weekly"` and `day` ("Supported values: `monday` … `sunday`"); `time` is `hh:mm`, read as UTC by default.
+- **`commit-message`:** `prefix`, and `prefix-development` ("Supported for `bundler`, `composer`, `mix`, `maven`, `npm`, `pip`, and `uv`"). docker, docker-compose and github-actions don't support `prefix-development`, so those entries set only `prefix`.
+- **Non-default Dockerfile name:** supported. dependabot-core `docker/lib/dependabot/docker/file_fetcher.rb:12` has `DOCKER_REGEXP = /dockerfile|containerfile/i`, which matches `Dockerfile.builder`. The 2018 changelog says "Fetch custom named files (as long as they contain "dockerfile")". Nothing was renamed.
+- **Compose:** supported. The `docker_compose/file_fetcher.rb` regex `/(docker-)?compose(-[\w]+)?(?>\.[\w-]+)?\.ya?ml/i` matches `compose.yaml`.
+
+**Proof, per criterion**
+
+1. **Coverage, schedule, grouping and prefixes.** The YAML/paths check below prints every entry's schedule and group.
+2. **Docs cited:** see above.
+3. **The YAML parses and every directory and manifest exists**, checked with `uvx --from pyyaml python -I -c '<load .github/dependabot.yml; check each directory and its manifests>'`:
+   ```
+   uv              /      {'interval': 'weekly', 'day': 'monday'} group=['uv-version-updates'] files=['pyproject.toml', 'uv.lock'] -> OK
+   npm             /web   {'interval': 'weekly', 'day': 'monday'} group=['npm-version-updates'] files=['package.json', 'package-lock.json'] -> OK
+   docker          /      {'interval': 'weekly', 'day': 'monday'} group=['docker-version-updates'] files=['Dockerfile.builder'] -> OK
+   docker-compose  /      {'interval': 'weekly', 'day': 'monday'} group=['docker-compose-version-updates'] files=['compose.yaml'] -> OK
+   github-actions  /      {'interval': 'weekly', 'day': 'monday'} group=['github-actions-version-updates'] files=['.github/workflows'] -> OK
+   ```
+   **Schema:**
+   - `uvx check-jsonschema --schemafile <SchemaStore dependabot-2.0.json, downloaded 2026-12-14> .github/dependabot.yml` gave `ok -- validation done`.
+   - This is SchemaStore's community schema; GitHub publishes no official one.
+   - Negative check: the same file with `uvv` in place of `uv` fails with `'uvv' is not one of ['apm', … 'uv', …]`.
+4. **Gate:**
+   - `PATH=$PWD/.venv/bin:$PATH procoder check .github/dependabot.yml` gave "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 8 hygiene finding(s) (0 blocking)".
+   - `python -m pytest -p no:cacheprovider -o addopts="" -q` (venv on PATH) gave **5187 passed in 281.27s**.
+   - `git diff --stat origin/main...HEAD` lists `.github/dependabot.yml` and `.procoder/todo/20261214-dependabot.md` only.
+
+**Escalations**
+
+1. **The compose entry will likely open no PRs.** `compose.yaml`'s only image is the project's own `ghcr.io/xenarathon/dubtitlerr:${DUBTITLERR_TAG:-latest}`: a variable tag defaulting to `latest`, with no pinned version to bump. The `build:` section points at `Dockerfile.builder`, which the docker entry already covers. The entry is harmless and will start working if a pinned third-party image is ever added; the lead may prefer to drop it.
+2. **`prefix-development` for uv.** Dependabot's uv support may not treat `[project.optional-dependencies] dev` as development dependencies. If it doesn't, pytest/ruff bumps get `chore(deps)` rather than `chore(deps-dev)`. Unverified; the first PR will show it.
+3. **Dependabot can't push workflow changes either.** GitHub Actions bumps will arrive as PRs that touch `.github/workflows/*`. Merging them through the GitHub UI is fine, but a seat rebasing them locally would hit the same workflow-scope token limit the task mentions.
+4. **`gh pr list` returned HTTP 401** (no gh auth in this seat). The AGENTS.md check for open PRs on shared files doesn't cover `.github/dependabot.yml`, so it wasn't needed. Noted in case the lead wants to confirm no open PR adds a Dependabot config.
+5. **Task header:** it says "coder@claude sonnet"; this seat ran Opus.
