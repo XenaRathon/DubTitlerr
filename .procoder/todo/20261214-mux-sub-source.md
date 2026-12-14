@@ -1,6 +1,6 @@
 # fix(mux): sub_source finds .ass/.srt where the writers put them under OUTPUT_ROOT (XenaRathon/DubTitlerr#105)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder3)
@@ -34,11 +34,33 @@ Checkout: /home/xena/work/code/DubTitlerr-mux-subsource, branch `fix/mux-sub-sou
 
 ## Acceptance criteria
 
-- [ ] mux.sub_source finds each writer's subtitle under OUTPUT_ROOT (test fails on origin/main, run pasted); unchanged with OUTPUT_ROOT empty (test).
-- [ ] Every other raw subtitle read is listed in Result, fixed where its writer uses out_for, or justified.
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] mux.sub_source finds each writer's subtitle under OUTPUT_ROOT (test fails on origin/main, run pasted); unchanged with OUTPUT_ROOT empty (test).
+- [x] Every other raw subtitle read is listed in Result, fixed where its writer uses out_for, or justified.
+- [x] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=9245936c6007a3381721799d5d64bbbdecad4af5cd487b5683f5cb584a0838c7 -->
+
+Head: 5ee0d368e0497794f1317fd48bd76b262cda2612
+Criteria sha256: 0334254d6e3a7f4577dca2634526cb65d36851ddc1c03c45fbefcb0504e9480d
+
+- reviewer: code-reviewer; review_sha 3f05041a91c1f1b318035bf7717ef623d0a10ce4; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-mux-sub-source/reviewer-3f05041.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: critic; review_sha 7f8bb6f96ea2d0fc10b478e297b3cc2b1e4af7d6; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-mux-sub-source/critic-7f8bb6f.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419918505/job/152117341987 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419918505/job/152117341809 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419918505/job/152117341393 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419918505/job/152117341996 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419918505/job/152117342272 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -102,6 +124,7 @@ Behaviour choice: with `OUTPUT_ROOT` set, `sub_source` looks only where the writ
 7f8bb6f critic @ critic: PASS, verdict file reviews/20261214-mux-sub-source/critic-7f8bb6f.json
 
 Checked:
+
 - HEAD is 7f8bb6f (matches REVIEW_SHA); the criteria hash matches. 3f05041..7f8bb6f touches only this task file.
 - `git diff --stat origin/main...HEAD` lists `mux.py`, `review_server.py`, `tools/export_subtitles.py`, the new test and this task file.
 - `tests/test_mux_sub_source.py tests/test_mux*.py tests/test_review_server.py tests/test_sidecar_output.py` → `424 passed`. The new test file against origin/main's code (`git archive` into a scratch tree) → `10 failed, 10 passed`, matching the coder's red run; the passes are the OUTPUT_ROOT-empty cases.
