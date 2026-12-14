@@ -148,3 +148,15 @@ Add a short README section on how to run it. Make **no live API call** from test
 3. **Chunk length versus the 60 s upstream timeout is unknown for fish-audio.** The default of 300 s is justified by the 25 MB cap and the quota, not by measured speed. If homelab's first run logs timeouts that retry, rerun with a smaller `--api-chunk-s`; the cache is keyed by chunk length, so the first run's chunks aren't reused.
 4. **Privacy:** the audio of a commercial dub goes to a third party. The README says so plainly. Whether to run it on all three bake-off episodes is the user's call.
 5. **Label:** the report label is the bare `api:<model>` with no base URL, so the same model through two bases would collide in `merge_reports`, which refuses duplicate labels. `api_base` is in the entry. Fine for one provider; a label suffix is easy if two are ever compared.
+
+**Self-review fix, before handing in** (0d287ba). After a rate-limit stop, the `not-run` rows had no `wall_s`, but `run_entrant` still marked the entrant `ok`. So `print_verdict` raised `KeyError: 'wall_s'`, reproduced with a one-entry report. The live run would end in a traceback after writing its report, and every later `--report-only` on that report, including the merge with the local entrants, would crash the same way.
+
+- **Fix:** not-run rows now carry `wall_s=0.0, retries=0, wait_s=0.0`, the same fields as every episode row.
+- **Test:** `test_a_rate_limit_stop_still_prints_and_re_reads_as_a_report` drives a final 429 through `run_entrant`, `shape_report` and `print_verdict`, writes the report, and checks that `main(["--report-only", "--out", path])` returns 0. It was red before the fix: the row lacked the fields.
+- **Updated numbers:**
+  - `tests/test_asr_bakeoff.py`: `93 passed` in `.venv`, and `90 passed, 3 skipped` in the CI-only venv;
+  - full suite **5282 passed in 284.77s**;
+  - `procoder check` on the three files gives "3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 100 hygiene finding(s) (0 blocking)";
+  - `ruff format --check`: "2 files already formatted";
+  - `git diff --name-only origin/main...HEAD` lists only Owns files.
+- **Known cost, left as is:** `response_format` starts at `verbose_json` on every run. For a model that refuses it, each resumed run spends one request on the 400 before switching to `json`. That is one request of the 50 a day per run.
