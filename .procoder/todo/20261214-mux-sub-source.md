@@ -98,3 +98,23 @@ Behaviour choice: with `OUTPUT_ROOT` set, `sub_source` looks only where the writ
 3f05041 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-mux-sub-source/reviewer-3f05041.json
 
 - [nit] F1 `mux.py:732-734, :824-827`: in `deliver_sidecar`, `os.chown(src, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)` runs before `_move_into_place(src, dest)`. When `OUTPUT_ROOT` is on another filesystem (`EXDEV`), `shutil.copyfile(src, tmp)` creates `dest` owned by the running process (e.g. `root` inside the container) rather than `st.st_uid:st.st_gid` (`shutil.copyfile` copies data only). Non-blocking (umask keeps the file readable, and `chown` itself is best-effort), worth fixing in a cleanup if non-pool cross-device `OUTPUT_ROOT` permissions matter.
+
+7f8bb6f critic @ critic: PASS, verdict file reviews/20261214-mux-sub-source/critic-7f8bb6f.json
+
+Checked:
+- HEAD is 7f8bb6f (matches REVIEW_SHA); the criteria hash matches. 3f05041..7f8bb6f touches only this task file.
+- `git diff --stat origin/main...HEAD` lists `mux.py`, `review_server.py`, `tools/export_subtitles.py`, the new test and this task file.
+- `tests/test_mux_sub_source.py tests/test_mux*.py tests/test_review_server.py tests/test_sidecar_output.py` → `424 passed`. The new test file against origin/main's code (`git archive` into a scratch tree) → `10 failed, 10 passed`, matching the coder's red run; the passes are the OUTPUT_ROOT-empty cases.
+
+- **sub_source:** it resolves `.ass` then `.srt` through `out_path`, matching the writers (`out_for` in generate, repair and dub_signs_merge, each pinned by a test). With OUTPUT_ROOT empty, `out_path` returns the path unchanged.
+- **Delivery and cleanup:**
+  - `deliver_sidecar` moves from the writer's path with `_move_into_place`: `os.replace`, or on EXDEV only a copy to a temp name in dest's directory, then replace. A half-written dest is never visible, and the rollback uses the same helper.
+  - `drop_built_subtitles` cleans up at the writers' paths.
+- **review_server:** `known_stems` also walks `out_path(root)` and maps each stem back to its MEDIA path. The symlink guard is per walked root, and stems are de-duplicated. `preview_audio`'s allow-list accepts the mirrored root only for the conf read.
+- **export_subtitles:** `dialogue_srt` reads conf through `out_path`.
+- [nit] F1 (reviewer's) concurred: on the EXDEV path `shutil.copyfile` gives dest the mux process's owner and default mode, so the `chown` done on `src` just before is lost. `shutil.copy2` plus a `chown` of the temp file would keep it.
+- [info] I1, out of scope (#107) but the order matters:
+  - **The mismatch:** mux's "awaiting-regeneration" hold (`mux.py:1023`, `common.delivery_state`, `common.py:919`) still looks for the artifact at the raw path, while `sub_source` now looks only at `out_path`.
+  - **The failing case:** under OUTPUT_ROOT, a built subtitle left at the writer's path after a stamped mux (`drop_built_subtitles` swallows a failed delete) is not seen by the hold after a version bump. `sub_source` would then deliver it and stamp it current, which is the exact case the hold exists for.
+  - **Likelihood:** narrow, since it needs a failed delete.
+  - **Recommendation:** #107 should fix `delivery_state` first, or with this PR's release.
