@@ -1,6 +1,6 @@
 # fix: park and re-key out_for-written sidecars at their real paths under OUTPUT_ROOT (#48 follow-ups)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder2)
@@ -36,12 +36,34 @@ Checkout: /home/xena/work/code/DubTitlerr-sidecar-followups, branch `fix/sidecar
 
 ## Acceptance criteria
 
-- [ ] park_stale_sidecars parks each out_for-written sidecar at its writer's path (raw-both-sides sidecars unchanged); test fails on origin/main.
-- [ ] reclaim_orphans re-keys out_for-written sidecars at their writer's paths; test fails on origin/main.
-- [ ] clear_stage creates no directory when there is nothing to clear; behaviour with OUTPUT_ROOT empty unchanged (tests).
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] park_stale_sidecars parks each out_for-written sidecar at its writer's path (raw-both-sides sidecars unchanged); test fails on origin/main.
+- [x] reclaim_orphans re-keys out_for-written sidecars at their writer's paths; test fails on origin/main.
+- [x] clear_stage creates no directory when there is nothing to clear; behaviour with OUTPUT_ROOT empty unchanged (tests).
+- [x] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=a572972a8eb2dba41f95e3d37921132beb12583a562699ddbd04b623766a454d -->
+
+Head: e7312f88a6b241a4939c9e403408b9dbf6c1eccb
+Criteria sha256: 438f9ebd4363debe54c258dac2710e1931b6946d744c3f94d9a96aac0e2593db
+
+- reviewer: code-reviewer; review_sha 21ac6d193f1aa3fe44fdbc23ccff605f4c53967f; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-sidecar-followups/reviewer-21ac6d1.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 7dde9b04710b214050283b8dee5ff46d0ea1b16d; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-sidecar-followups/critic-7dde9b0.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49416403647/job/152105004667 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49416403647/job/152105004665 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49416403647/job/152105004262 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49416403647/job/152105004747 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49416403647/job/152105004469 |
+
+<!-- close-gate:end -->
 
 ## Result
 
