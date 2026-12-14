@@ -1,0 +1,88 @@
+# Dependabot version updates: one grouped PR per ecosystem, every Monday.
+# Security updates are configured in the repo settings and stay ungrouped (one PR each,
+# opened at once): every group below is `applies-to: version-updates` only.
+# Reference: https://docs.github.com/en/code-security/dependabot/working-with-dependabot/dependabot-options-reference
+version: 2
+updates:
+  # Python: pyproject.toml + uv.lock
+  - package-ecosystem: "uv"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    groups:
+      uv-version-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # Review UI: web/package.json + web/package-lock.json
+  - package-ecosystem: "npm"
+    directory: "/web"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+      prefix-development: "chore(deps-dev)"
+    groups:
+      npm-version-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # Dockerfile.builder base images (node, subgen). Dependabot's Docker fetcher picks up
+  # any top-level file whose name matches /dockerfile|containerfile/i.
+  - package-ecosystem: "docker"
+    directory: "/"
+    # node:24-alpine is a major-only tag: stay on the LTS line, so the next major (often an odd, non-LTS one) is moved
+    # by hand. Minor/patch base-image updates still come through.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-version-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # compose.yaml
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      docker-compose-version-updates:
+        applies-to: version-updates
+        patterns: ["*"]
+
+  # Workflow actions (SHA-pinned with a version comment; Dependabot updates both)
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      github-actions-version-updates:
+        applies-to: version-updates
+        patterns: ["*"]
