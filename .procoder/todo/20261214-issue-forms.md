@@ -1,6 +1,6 @@
 # chore(github): issue forms so bug reports carry version, install, GPU and logs
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder (first free seat)
@@ -21,11 +21,13 @@ Replace `.github/ISSUE_TEMPLATE/bug_report.md` with GitHub issue forms (read Git
    - a logs textarea (`render: shell`), with a note to redact paths and keys.
 
    Optional: media server (Plex, Jellyfin, Emby, Kodi, other) and show type (dub with fansub track, dub only, other). Label it `bug`.
+
 2. **`feature_request.yml`:** states the scope up front (English dubs, self-hosted, GPL-3.0), then asks for the problem, the proposal and alternatives. Label `enhancement`.
 3. **`config.yml`:** `blank_issues_enabled: false`, and a contact link to the docs site https://dubtitlerr.com for usage questions (no Discord link: user decision 2026-12-14). Use a URL from the repo; don't invent one.
 4. Keep the existing bug template's useful prompts; drop nothing that matters.
 
 **Checks:**
+
 - every file parses as YAML and validates against the SchemaStore schema for GitHub issue forms (`uvx check-jsonschema`);
 - every label used exists (`gh label list`; if the seat has no gh auth, list them in Result for the lead to check).
 
@@ -44,11 +46,33 @@ Replace `.github/ISSUE_TEMPLATE/bug_report.md` with GitHub issue forms (read Git
 
 ## Acceptance criteria
 
-- [ ] `bug.yml` has the required fields listed (version, install method, GPU/CPU, what happened, steps, logs) and labels `bug`; `feature_request.yml` states the scope; `config.yml` disables blank issues and links the docs site from repo sources (no Discord link: user, 2026-12-14).
-- [ ] All three validate against the issue-forms and config schemas (outputs pasted); the GitHub docs used are cited.
-- [ ] Gate passes (output pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] `bug.yml` has the required fields listed (version, install method, GPU/CPU, what happened, steps, logs) and labels `bug`; `feature_request.yml` states the scope; `config.yml` disables blank issues and links the docs site from repo sources (no Discord link: user, 2026-12-14).
+- [x] All three validate against the issue-forms and config schemas (outputs pasted); the GitHub docs used are cited.
+- [x] Gate passes (output pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=1c8c8da3da0c7d9fcfe41cee0efdf7e685a86d6ac32c5405d9962c80ec5d9011 -->
+
+Head: 2e00347a304c1b09d6015a0238f9d9919fc65d3f
+Criteria sha256: e07d3bc318865dd9b5a424d0befe944e032787ac248d50f09d77147b42dfc52f
+
+- reviewer: code-reviewer; review_sha 22cabd800834ad720578a3b72c4b3232fc958216; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-issue-forms/reviewer-22cabd8.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha e2ccb67085f61b3b5ad691cf5f965f573585126d; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-issue-forms/critic-e2ccb67.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412095851/job/152089849993 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412095851/job/152089850011 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412095851/job/152089849488 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412095851/job/152089849886 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49412095851/job/152089849870 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -126,6 +150,7 @@ f0926af reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-issue-fo
 e2ccb67 critic @ critic: PASS, verdict file reviews/20261214-issue-forms/critic-e2ccb67.json
 
 Checked:
+
 - HEAD is e2ccb67 (matches REVIEW_SHA); the criteria hash matches. 22cabd8..e2ccb67 touches only this task file.
 - `git diff --stat origin/main...HEAD` lists the three new forms, the removed `bug_report.md` and this task file, all in Owns.
 - `uvx check-jsonschema --builtin-schema vendor.github-issue-forms` on `bug.yml` and `feature_request.yml` → `ok -- validation done`; `--builtin-schema vendor.github-issue-config` on `config.yml` → `ok -- validation done`.
