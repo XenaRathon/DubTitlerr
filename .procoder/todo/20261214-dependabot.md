@@ -148,3 +148,5 @@ Checked: HEAD is cb14025 (matches REVIEW_SHA); the criteria hash matches; 283b11
 - K1 (283b118) fixed: every `schedule` has `time: "05:00"` and no `timezone`, so it runs at 05:00 UTC, which is before an early-morning triage in any US timezone. The cited reference text ("By default, times are interpreted as UTC"; random time when unset) matches what I read at 283b118.
 - I1 (283b118) addressed: the docker entry ignores `version-update:semver-major` for `node`, which is the documented `ignore` form.
 - [nit] N1 `.github/dependabot.yml:44`: the comment says "Minor/patch base-image updates still come through". For `node:24-alpine` there are none: Dependabot keeps a tag's precision, so a major-only tag only ever gets major bumps, and the ignore turns node updates off entirely. That's the intent, but the comment overstates it. The minor and patch updates it describes are the other image's (`mccloud/subgen:2026.06.2`). Optional rewording.
+
+832c57b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-dependabot/reviewer-832c57b.json
