@@ -113,6 +113,23 @@ Append a "Round 2" part to `## Result`.
 2. **The idle-wait skip is mine, beyond the written spec:** without it the idle wait would re-run the pending request every `REQUEST_POLL_INTERVAL` seconds with the same result.
 3. **Other `.fail` markers from before this fix remain:** episodes already marked failed by the old behaviour on an int8-less card still need clearing by hand; I did not touch them (outside Owns, and deletion needs a look at the target).
 
+## Round 3 (reviewer F1: a request drained mid-sweep that hits 78)
+
+**Outcome:** F1 is fixed. A request drained by the per-show `drain_requests` inside the sweep that hits 78 now stops the pass before the show that was next. Same branch, nothing pushed.
+
+### What changed
+
+- `gen_loop.sh`: one line pair after the per-show `drain_requests` in the sweep loop: `[ "$_gpu_config_stop" -eq 0 ] || break`, with a comment. The check at the top of the iteration stays (it covers a 78 from the pass-start drain or from the previous show). The break lands in the same place as the other 78 exits, so the pass ends as usual (`last_sweep_end`, idle, idle wait), and the request was already requeued by `drain_requests`.
+- `tests/test_gen_loop_gpu_config.py`: new `test_a_request_that_arrives_mid_sweep_and_hits_78_stops_the_show_that_was_next` (the stub generate queues a request while the first show runs, so the per-show drain finds it; the request then gets 78).
+
+### Evidence (verified)
+
+- **Test fails without the fix:** with the `gen_loop.sh` change reverted (`git apply -R`, re-applied after): `1 failed, 4 passed`, `['Alpha|', 'Frieren|S01E01', 'Beta|'] == ['Alpha|', 'Frieren|S01E01', 'Frieren|S01E01']` (Beta started after the request's 78). With the fix: `5 passed`. My first draft of the test asserted only the first two calls and passed without the fix; I tightened it to the full call order, which pins "Beta never starts" and "pass 2 opens with the requeued request".
+- The request stays `pending` and no `.dubtitles.fail` exists (asserted in the test).
+- `ruff check .` → `All checks passed!`; `ruff format` clean.
+- `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH) → `5205 passed in 311.46s`.
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → see the line printed by that command in the commit's run: `0 blocking` (the only unformatted file is `gen_loop.sh`, on old lines 161 to 162 and 244 to 247, unchanged from round 2).
+
 ## Review
 
 f450b3a reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-cublas-hint/reviewer-f450b3a.json
