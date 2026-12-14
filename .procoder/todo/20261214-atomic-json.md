@@ -1,6 +1,6 @@
 # fix: shared JSON files are written atomically; ruff targets Python 3.11 (XenaRathon/DubTitlerr#47)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder3)
@@ -47,12 +47,34 @@ Out of scope: the heartbeat, and any other file.
 
 ## Acceptance criteria
 
-- [ ] `common.write_json_atomic` exists and every site in #47 (re-located) uses it; caller formatting is unchanged (byte-identical tests), no fixed temp names remain, no new locks.
-- [ ] Helper tests: replace, no leftover temp, old file intact on a serialisation error (tests pasted, including a run that fails without the change).
-- [ ] ruff targets py311; findings handled or listed; other non-atomic shared JSON writes are listed in Result.
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] `common.write_json_atomic` exists and every site in #47 (re-located) uses it; caller formatting is unchanged (byte-identical tests), no fixed temp names remain, no new locks.
+- [x] Helper tests: replace, no leftover temp, old file intact on a serialisation error (tests pasted, including a run that fails without the change).
+- [x] ruff targets py311; findings handled or listed; other non-atomic shared JSON writes are listed in Result.
+- [x] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=a8e972a93a0efbceb2c86bd456c6769b63dce0535f2730f0bfdda552c6ab6db1 -->
+
+Head: 3a91c9c74354128f93d600513ce1d10026483b97
+Criteria sha256: bf7e626864320b0359b5d9253eee3f07bd7b392b6baf59565cd99e7071fa9f33
+
+- reviewer: code-reviewer; review_sha feef66b93c669e5eb8009799fd831f510da4def8; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-atomic-json/reviewer-feef66b.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 5c3197e08da21305444c0bb44e58a5c4d0f7dc2c; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-atomic-json/critic-5c3197e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419020027/job/152114195824 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419020027/job/152114196148 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419020027/job/152114196058 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419020027/job/152114196133 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419020027/job/152114196207 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -180,6 +202,7 @@ feef66b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-atomic-jso
 5c3197e critic @ critic: PASS, verdict file reviews/20261214-atomic-json/critic-5c3197e.json
 
 Checked:
+
 - HEAD is 5c3197e (matches REVIEW_SHA); the criteria hash matches. 390c59f..5c3197e changes `pyproject.toml` (`target-version = "py310"`), puts `datetime.timezone.utc` back in the four runtime files, `tools/render_readme_table.py` and four test files, and drops the test fake's `UTC` line.
 - `git grep "datetime.UTC"` at HEAD → no hits. `ruff check .` → `All checks passed!`.
 - `git diff --stat origin/main...HEAD` is round 2's Owns list, unchanged.
