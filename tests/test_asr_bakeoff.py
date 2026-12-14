@@ -6,6 +6,7 @@ is built from: WER math, the whisper/nemo router, the judge summary, and the
 defensive NeMo transcript parser whose return shapes move between nemo versions.
 """
 
+import struct
 import wave
 
 import pytest
@@ -581,15 +582,31 @@ def _silent_wav(path, seconds):
         w.writeframes(b"\x00\x00" * 16000 * seconds)
 
 
+class _Pcm(list):
+    """What wav_to_float32 hands the processor, without numpy: the samples, tagged as a 1-D float32 array."""
+
+    dtype, ndim = "float32", 1
+
+
 def _local_audio(monkeypatch, seconds=2):
-    """Stub the harness's own audio path below _extract_dub_wav (no ffmpeg, no generate)."""
+    """Stub the harness's own audio path below _extract_dub_wav (no ffmpeg, no generate, no numpy).
+
+    CI installs no numpy (.github/workflows/ci.yml: pytest pysubs2 jellyfish), so the decoder is a stdlib stand-in, and
+    numpy is blocked outright: an import of it anywhere in run_cohere's path fails here too, not only in CI."""
+    monkeypatch.setitem(sys.modules, "numpy", None)
     monkeypatch.setattr(ab, "eng_audio_index", lambda video: 1)
 
     def extract(video, idx, wav):
         _silent_wav(wav, seconds)
         return True
 
+    def decode(path):
+        with wave.open(path, "rb") as w:
+            frames = w.readframes(w.getnframes())
+        return _Pcm(s / 32768.0 for (s,) in struct.iter_unpack("<h", frames))
+
     monkeypatch.setattr(ab, "extract_wav", extract)
+    monkeypatch.setattr(ab, "wav_to_float32", decode)
 
 
 def test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned(monkeypatch):
