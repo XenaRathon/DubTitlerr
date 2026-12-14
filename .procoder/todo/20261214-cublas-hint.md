@@ -170,3 +170,12 @@ Checked: HEAD is b0701a5 (matches REVIEW_SHA); the criteria hash matches; 382911
 - [nit] K2 `generate.py:1156`: the match needs "int8" in the configured COMPUTE_TYPE, but Settings also offers `auto` (`settings_registry.py:87`), which ctranslate2 documents as "the fastest computation type that is supported on this system and device". Verbatim says int8_float16 is reported as supported on Blackwell, so `auto` there likely picks it, crashes, gets no hint, exits 3 and keeps the marker (the old behaviour). It's unverified on hardware and isn't a regression. One option: also treat `auto` as a candidate, or match on the model's resolved type.
 
 e6dd556 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-cublas-hint/reviewer-e6dd556.json
+
+4412907 critic @ critic: PASS, verdict file reviews/20261214-cublas-hint/critic-4412907.json
+
+Checked: HEAD is 4412907 (matches REVIEW_SHA); the criteria hash matches; e6dd556..4412907 touches only this task file, so the reviewer's PASS at e6dd556 (no findings) covers the same code. Full suite at HEAD (`.venv/bin` first, temp HOME): `5207 passed`; `ruff check` clean on the changed Python files; `git diff --name-only origin/main...HEAD` lists only Owns files.
+
+- K1 (b0701a5) fixed: `generate.py:1146` and the docstring at `generate.py:28-29` now say float16 only, matching Verbatim's own hint; `HINT` in the test follows. int8_float16 still triggers the hint (correct, it is the type that fails).
+- K2 (b0701a5) fixed: `_is_int8ish` (`generate.py:1149`) counts `auto` (case-insensitive), so `auto` gets the hint, exit 78 and no marker; `default` stays on the exit-3 path. Tests cover `auto` and `AUTO`, and the exit-78/no-marker test runs for `auto`.
+- Tried this round: `default` with the cuBLAS message (no hint, exit 3, as specified); a value with odd spacing (Settings validates COMPUTE_TYPE against its enum, `settings_registry.py:87`, so it can't reach generate.py through Settings); a cuBLAS error that is not the missing int8 path under an int8 type or `auto`, for example CUBLAS_STATUS_ALLOC_FAILED.
+- [info] K3 `generate.py:1162`: the match is any "CUBLAS" text, as in Verbatim, so an unrelated cuBLAS failure under an int8 type or `auto` (for example CUBLAS_STATUS_ALLOC_FAILED when another process holds the GPU) gets the float16 hint and exit 78 instead of exit 3. The episode is then retried next pass instead of being marked failed for good, so the result is no worse than before; only the hint can mislead. No change needed.
