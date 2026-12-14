@@ -124,6 +124,7 @@ from common import (
     find_video,
     out_for,
     read_words,
+    repair_summary_path,
     stop_requested,
     ts_srt,
     write_stage,
@@ -1344,7 +1345,7 @@ def prior_repairs(stem):
     The summary survives the mux (mux.py removes the srt/ass sidecars, not this), so it is
     the durable record of whether an episode already carries repaired text."""
     try:
-        with open(stem + ".dubtitles.repair-summary.json") as f:
+        with open(repair_summary_path(stem)) as f:
             return int(json.load(f).get("repaired", 0))
     except Exception:
         return 0
@@ -1907,7 +1908,7 @@ def _process_episode(conf_path):
         "rules": dict(rec.counters),
         "repaired_lines": repaired_lines,
     }
-    summary_out = out_for(stem + ".dubtitles.repair-summary.json")
+    summary_out = repair_summary_path(stem, create=True)
     atomic_write(summary_out, lambda f: json.dump(summary, f, indent=2))
     for p in (srt_out, rep_out, summary_out):
         try:

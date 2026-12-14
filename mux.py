@@ -65,11 +65,13 @@ from common import (
     delivery_state,
     is_our_track,
     log,
+    out_path,
     output_mode,
     output_suffix,
     read_stages,
     read_stamp,
     recorded_sidecar_path,
+    repair_summary_path,
     sidecar_target,
     stamp_mode,
     stamp_valid,
@@ -522,12 +524,13 @@ def _stages_ran(stem: str, src: str) -> dict:
     None rather than a confident wrong answer."""
     st = {
         # repair writes its summary unconditionally, even when every card was skipped
-        "repair": os.path.exists(stem + ".dubtitles.repair-summary.json"),
+        "repair": os.path.exists(repair_summary_path(stem)),
         # an .ass source means the signs/songs track was merged in; a bare .srt means it was not
         "signs_merge": src.endswith(ASS_SUFFIX),
     }
     try:
-        with open(stem + ".dubtitles.qc.json", encoding="utf-8") as f:
+        # generate.py writes the qc sidecar through out_for(), so read it where out_for() put it
+        with open(out_path(stem + ".dubtitles.qc.json"), encoding="utf-8") as f:
             counters = json.load(f).get("counters") or {}
         st["punctuation"] = counters.get("restore_runs_sent", 0) > 0
     except (OSError, ValueError):

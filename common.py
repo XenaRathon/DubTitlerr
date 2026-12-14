@@ -402,15 +402,31 @@ def log(*a):
     print(*a, flush=True)
 
 
+def out_path(p):
+    """Where out_for() puts ``p``, without creating anything: the path a READER of an out_for()-written sidecar opens.
+    A reader that opens the bare path instead misses the file whenever OUTPUT_ROOT is set (issue #48)."""
+    if OUTPUT_ROOT and p.startswith(MEDIA_ROOT):
+        return OUTPUT_ROOT + p[len(MEDIA_ROOT) :]
+    return p
+
+
 def out_for(p):
     """Redirect a write path onto OUTPUT_ROOT (if configured) so writes land on a disk
     with space; creates intermediate directories (safe superset of the non-creating
-    variant — callers that write to an already-existing dir are unaffected)."""
-    if OUTPUT_ROOT and p.startswith(MEDIA_ROOT):
-        q = OUTPUT_ROOT + p[len(MEDIA_ROOT) :]
+    variant, out_path — callers that write to an already-existing dir are unaffected)."""
+    q = out_path(p)
+    if q != p:
         os.makedirs(os.path.dirname(q), exist_ok=True)
-        return q
-    return p
+    return q
+
+
+REPAIR_SUMMARY_SUFFIX = ".dubtitles.repair-summary.json"
+
+
+def repair_summary_path(stem: str, create: bool = False) -> str:
+    """Repair's per-episode summary, for its writer (create=True: out_for, which makes the directory) and every reader
+    (out_path, which creates nothing), so the two cannot disagree under OUTPUT_ROOT."""
+    return (out_for if create else out_path)(stem + REPAIR_SUMMARY_SUFFIX)
 
 
 def ts_srt(t):
