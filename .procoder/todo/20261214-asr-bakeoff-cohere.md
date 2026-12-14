@@ -162,3 +162,7 @@ No model download and no GPU run: that's the homelab's step after this merges.
   - `python -m pytest -p no:cacheprovider -o addopts="" -q`: **5215 passed in 284.35s**;
   - `procoder check <5 changed files>`: "4 clean, 0 unformatted, 0 unchecked, 1 out of scope, 72 hygiene finding(s) (0 blocking)";
   - `git diff --stat 562cc12...HEAD`: the same 6 Owns files.
+
+## Review
+
+958a90b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/reviewer-958a90b.json
