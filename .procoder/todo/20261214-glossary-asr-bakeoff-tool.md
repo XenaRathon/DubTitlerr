@@ -161,3 +161,5 @@ Checked: HEAD is e1abe29 (matches REVIEW_SHA); the criteria hash matches; 285d53
   - **Fix:** judge a hyphenated token by its parts, each part ≥ 3 letters looked up as today, or add the reference's hyphenated forms to `known`. Add a test where cards matching the reference's `Gum-Gum` / `X-san` give 0, and one where an invented `Zorbo-kun` still counts.
 - [info] I1: inventory matching is case-insensitive, as §3 specifies. A Baseline term that is also a common word (`Captain`, `Marines`, `Will`) is counted in lowercase speech too, and `verbatim_terms` keeps `Luffy's` as a term separate from `Luffy` (judgement call 9). Both dilute the differences between arms rather than bias them toward one arm. Worth a line in the report, not a blocker.
 - [info] I2: the noise floor (judgement call 5, accepted) uses the per-episode spread, not the spread of the mean. It's conservative: it makes ε larger, so "measure more" or "drop" comes out more often than "keep".
+
+1a4bd6f reviewer @ code-reviewer: PASS, verdict file reviews/20261214-glossary-asr-bakeoff-tool/reviewer-1a4bd6f.json
