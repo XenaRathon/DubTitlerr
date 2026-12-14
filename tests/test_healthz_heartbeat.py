@@ -24,7 +24,11 @@ doc = json.load(open(status)) if os.path.exists(status) else None
 with open(os.environ["CALLLOG"], "a") as f:
     f.write(json.dumps([{name!r}, doc]) + "\\n")
 """
-_STUB_GENERATE = _SNAP.format(name="generate") + 'open(os.environ["STOP_FLAG"], "w").close()\n'
+_STUB_GENERATE = (
+    _SNAP.format(name="generate")
+    + 'open(os.environ["CALLLOG"] + ".argv", "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+    + 'open(os.environ["STOP_FLAG"], "w").close()\n'
+)
 
 
 def _run_loop(
@@ -265,3 +269,10 @@ def test_a_request_run_writes_its_stages_for_the_requested_show(tmp_path):
         ("generate", "Frieren"),
     ]  # no glossary: no acquire, verify
     assert json.loads((cfg / "run-status-gen.json").read_text())["state"] == "idle"
+
+
+def test_generate_is_told_when_the_sweep_started_so_it_can_add_its_episodes(tmp_path):
+    proc, _, cfg = _run_loop(tmp_path)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    argv = (tmp_path / "calls.log.argv").read_text().splitlines()
+    assert argv == [f"--root {tmp_path}/anime/Other --sweep-started-at {_heartbeat(cfg)['last_sweep_start']}"]

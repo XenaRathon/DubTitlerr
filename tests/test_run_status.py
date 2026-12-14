@@ -187,7 +187,7 @@ def _generate(monkeypatch):
     return generate
 
 
-def _drive_generate(generate, monkeypatch, tmp_path, cfg, env):
+def _drive_generate(generate, monkeypatch, tmp_path, cfg, env, extra_args=()):
     root = tmp_path / "Frieren"
     root.mkdir()
     for n in (1, 2):
@@ -199,7 +199,7 @@ def _drive_generate(generate, monkeypatch, tmp_path, cfg, env):
         seen.append(json.loads(path.read_text()) if path.exists() else None)
         return "ok"
 
-    monkeypatch.setattr(sys, "argv", ["generate.py", "--root", str(root)])
+    monkeypatch.setattr(sys, "argv", ["generate.py", "--root", str(root), *extra_args])
     monkeypatch.setattr(generate, "load_glossary", lambda: None)
     monkeypatch.setattr(generate, "build_lastrun", lambda *a, **k: {})
     monkeypatch.setattr(generate, "process", process)
@@ -215,7 +215,7 @@ def _drive_generate(generate, monkeypatch, tmp_path, cfg, env):
 
 def test_generate_writes_the_show_and_each_episode_before_it_starts(monkeypatch, tmp_path, cfg):
     generate = _generate(monkeypatch)
-    seen = _drive_generate(generate, monkeypatch, tmp_path, cfg, {"SHOW_NAME": "Frieren", "RUN_SWEEP_STARTED_AT": "1700000000"})
+    seen = _drive_generate(generate, monkeypatch, tmp_path, cfg, {"SHOW_NAME": "Frieren"}, ["--sweep-started-at", "1700000000"])
     assert [(d["show"], d["episode"], d["stage"], d["sweep_started_at"]) for d in seen] == [
         ("Frieren", "Frieren - S01E01", "generate", 1700000000),
         ("Frieren", "Frieren - S01E02", "generate", 1700000000),
@@ -224,7 +224,6 @@ def test_generate_writes_the_show_and_each_episode_before_it_starts(monkeypatch,
 
 def test_a_hand_run_generate_leaves_the_status_file_alone(monkeypatch, tmp_path, cfg):
     generate = _generate(monkeypatch)
-    monkeypatch.delenv("RUN_SWEEP_STARTED_AT", raising=False)
     seen = _drive_generate(generate, monkeypatch, tmp_path, cfg, {"SHOW_NAME": "Frieren"})
     assert seen == [None, None]
     assert not (cfg / "run-status-gen.json").exists()

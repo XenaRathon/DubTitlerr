@@ -77,7 +77,7 @@ gen_heartbeat() { # KEY=VALUE ...
 }
 # gen_status STAGE [SHOW]: what the loop is doing now (STAGE idle: between passes). generate.py adds the episode as it goes.
 gen_status() {
-	PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" gen "$1" "${2:-}" "" "${RUN_SWEEP_STARTED_AT:-}" </dev/null || true
+	PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" gen "$1" "${2:-}" "" "${_sweep_started_at:-}" </dev/null || true
 }
 
 check_window_open() {
@@ -273,7 +273,7 @@ EOF
 			before=$(find "$ANIME/$req_show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			SHOW_NAME="$req_show" GLOSSARY_FILE="$GLOSS" REQUIRE_ENG="$req_eng" COMPUTE_TYPE="${COMPUTE_TYPE:-int8}" \
 				GENERATE_ONLY_RE="$req_gen_re" \
-				python3 "$APP_DIR"/generate.py --root "$ANIME/$req_show" </dev/null && rc=0 || rc=$?
+				python3 "$APP_DIR"/generate.py --root "$ANIME/$req_show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
 			after=$(find "$ANIME/$req_show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			[ "$rc" = "0" ] && break
 			if [ "$after" -le "$before" ]; then
@@ -324,10 +324,9 @@ while :; do
 	apply_runtime_env
 	# A pass starts here, whether it sweeps the library or (LIBRARY_SWEEP off) only runs queued requests. An idle builder that keeps
 	# passing is healthy, so every pass counts for /healthz. roots_readable is checked once per pass.
-	RUN_SWEEP_STARTED_AT=$(date +%s)
-	export RUN_SWEEP_STARTED_AT
+	_sweep_started_at=$(date +%s)
 	if [ -d "$ANIME" ] && [ -r "$ANIME" ]; then _roots_ok=true; else _roots_ok=false; fi
-	gen_heartbeat "last_sweep_start=$RUN_SWEEP_STARTED_AT" "roots_readable=$_roots_ok"
+	gen_heartbeat "last_sweep_start=$_sweep_started_at" "roots_readable=$_roots_ok"
 	ORDER="${ANIME_ORDER:-/config/anime_order.txt}"
 	# Watch-gated queue: rewrite $ORDER from what is actually being watched, unioning
 	# WatchState (household/Jellyfin) with Plex history across ALL accounts. Neither source
@@ -396,7 +395,7 @@ while :; do
 			# exit from generate.py doesn't trip `set -e` and kill the container before the
 			# crash-resume logic below ever sees it — while still capturing the real exit code.
 			SHOW_NAME="$show" GLOSSARY_FILE="$GLOSS" REQUIRE_ENG="${REQUIRE_ENG:-1}" COMPUTE_TYPE="${COMPUTE_TYPE:-int8}" \
-				python3 "$APP_DIR"/generate.py --root "$ANIME/$show" </dev/null && rc=0 || rc=$?
+				python3 "$APP_DIR"/generate.py --root "$ANIME/$show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
 			after=$(find "$ANIME/$show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			[ "$rc" = "0" ] && break
 			if [ "$after" -le "$before" ]; then
