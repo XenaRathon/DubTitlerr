@@ -136,6 +136,29 @@ Out of scope: the heartbeat, and any other file.
 1. `strict=True` on a zip that cannot be proven equal would turn a silent truncation into a `ValueError`; that is the reason for `False` as the default, and it is today's behaviour. The 20 `False` sites are candidates for `True` if anyone wants the extra check later, with a test per site.
 2. No other file in those lists was edited, and none of the round 1 writers was touched.
 
+## Round 3 (py310 target, critic K1)
+
+**Outcome:** the critic's K1 is fixed with option (a). `ruff` now targets `py310`, every `datetime.UTC` is back to `datetime.timezone.utc`, and the 3.10-safe round 2 fixes stay. Commit `9f3e937` on `fix/atomic-json`; not pushed. `ruff check .` is clean, the full suite passes, the gate has 0 blocking, and every changed module imports under Python 3.10.22.
+
+### What changed
+
+- `pyproject.toml`: `target-version` `py311` to `py310`. UP017 only fires from py311, so no ignore entry is needed.
+- UP017 reverted (`datetime.UTC` to `datetime.timezone.utc`) in `review_glossary.py`, `review_requests.py`, `review_server.py`, `review_webhooks.py`, `tools/render_readme_table.py`, and the tests `test_review_requests.py`, `test_review_webhooks.py`, `test_gen_loop_requests.py`, `test_review_glossary.py`. In `test_review_glossary.py` I also removed the `UTC = real_dt.UTC` line from the frozen-clock fake, which only existed for the UTC change.
+- Kept: the B905 `strict=` edits (3.10), UP035 `collections.abc.Callable` (3.9), and UP041 `socket.timeout` to `TimeoutError` (alias since 3.10; it changed only `tests/test_repair_transport_retry.py`, so nothing outside tests needed reverting).
+- Left alone, as instructed: the `requires-python` versus image mismatch (#102).
+
+### Evidence (verified)
+
+- No `.UTC` attribute remains: `grep -rn "\.UTC\b" --include=*.py .` returns nothing.
+- Python 3.10: `uv venv --python 3.10` (3.10.22) with pysubs2 and jellyfish, a stub `faster_whisper`. Importing every changed non-test module printed `ok` for `common`, `dub_signs_merge`, `generate`, `glossary_verify`, `mine_glossary`, `punctuation`, `reflow`, `repair`, `review_apply`, `review_glossary`, `review_requests`, `review_server`, `review_webhooks`, `wiki_scope`, `tools.asr_bakeoff`, `tools.bakeoff`, `tools.model_bakeoff`, `tools.render_readme_table` and `tools.timing_compare`, with no failure. The critic's repro path, `review_glossary._write(path, b'{"a":1}\n')`, returned `g.json.bak-20261214T225918815306Z` instead of an `AttributeError`, and `common.write_json_atomic` ran.
+- `ruff check .` gives `All checks passed!`; `ruff format --check` on the nine reverted files gives `9 files already formatted`.
+- `python -m pytest -p no:cacheprovider -o addopts="" -q` (`.venv/bin` first on PATH) gives `5226 passed in 287.59s`.
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` gives `27 clean, 0 unformatted, 0 unchecked, 1 out of scope, 436 hygiene finding(s) (0 blocking)`.
+
+### Notes
+
+CI still tests only 3.11 and 3.13, so it cannot catch a 3.11-only call the way the 3.10 import run above did. That belongs with #102.
+
 ## Review
 
 50c116f reviewer @ code-reviewer: PASS, verdict file reviews/20261214-atomic-json/reviewer-50c116f.json
