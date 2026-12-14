@@ -114,3 +114,9 @@ Replace `.github/ISSUE_TEMPLATE/bug_report.md` with GitHub issue forms (read Git
 1. **No Discord link in the repo.** The task says to take it from README, but README has none. A search of the whole repo for `discord.gg`/`discord.com` URLs found none, and neither does the dubtitlerr.com site repo. The repo only mentions Discord in prose (a maintainer handle in `docs/asr-bakeoff/cohere-transcribe-2.md:316`, and the ops plan's fasc bot). I didn't invent a URL. If there's an invite, add a third `contact_links` entry with the invite URL and the `about` text "Chat and quick questions".
 2. **The security contact link is my addition,** beyond the task's list. Drop it if unwanted.
 3. **Task header:** "Assigned: coder (first free seat)"; this seat ran Opus.
+
+## Review
+
+f0926af reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-issue-forms/reviewer-f0926af.json
+
+- [blocker] `.github/ISSUE_TEMPLATE/config.yml:1-8`: Criterion 1 requires `config.yml` to link Discord from repo sources, but `.github/ISSUE_TEMPLATE/config.yml` omits Discord because no Discord invite URL exists in `README.md` or anywhere in the repository (confirmed via `rg -i discord`), and inventing a URL is forbidden. Spec/escalation blocker for the lead/user: either provide the Discord invite URL to add to `contact_links` or update the criteria section to drop Discord (and confirm whether the added `security/policy` contact link stays). `bug.yml`, `feature_request.yml`, and the rest of `config.yml` have no findings.
