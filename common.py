@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -43,26 +44,31 @@ HEARTBEAT_PATH = os.environ.get("HEARTBEAT_PATH", "/config/heartbeat.json")
 
 
 def heartbeat(**fields):
-    """Write a heartbeat JSON document atomically to HEARTBEAT_PATH, merging with existing fields."""
-    dir_name = os.path.dirname(HEARTBEAT_PATH)
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        dir=dir_name,
-        prefix="heartbeat.",
-        suffix=".tmp",
-        delete=False,
-    ) as f:
-        # Read existing content to merge
+    """Write a heartbeat JSON document atomically to HEARTBEAT_PATH, merging with existing fields.
+
+    Temp file in the same directory, then os.replace; mode 0644 so the review container (which reads it for /healthz) can
+    read it whatever uid it runs as; the temp file is removed when anything fails, so a failed write leaves the previous
+    document and no stray file."""
+    try:
+        with open(HEARTBEAT_PATH) as existing:
+            data = json.load(existing)
+        if not isinstance(data, dict):
+            data = {}
+    except (OSError, ValueError):
+        data = {}
+    data.update(fields)
+    fd, temp_path = tempfile.mkstemp(dir=os.path.dirname(HEARTBEAT_PATH), prefix="heartbeat.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f)
+        os.chmod(temp_path, 0o644)  # mkstemp makes 0600
+        os.replace(temp_path, HEARTBEAT_PATH)
+    except BaseException:
         try:
-            with open(HEARTBEAT_PATH) as existing:
-                existing_data = json.load(existing)
-        except (OSError, ValueError):
-            existing_data = {}
-        # Merge existing with new fields
-        existing_data.update(fields)
-        json.dump(existing_data, f)
-        temp_path = f.name
-    os.replace(temp_path, HEARTBEAT_PATH)
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
 
 
 def read_heartbeat():
@@ -72,6 +78,126 @@ def read_heartbeat():
             return json.load(f)
     except (OSError, ValueError):
         return None
+
+
+def _heartbeat_value(text):
+    """One KEY=VALUE value from a shell caller: true/false become booleans, digits an int, anything else stays text."""
+    if text in ("true", "false"):
+        return text == "true"
+    return int(text) if text.isascii() and text.isdigit() else text
+
+
+def heartbeat_main(argv):
+    """Shell entry point (`python3 -c "import common,sys; common.heartbeat_main(sys.argv[1:])" KEY=VALUE ...`) for gen_loop.sh.
+    Never raises: a heartbeat that cannot be written must not stop the loop, so a failure is one stderr line and False."""
+    try:
+        fields = {}
+        for arg in argv:
+            key, sep, value = arg.partition("=")
+            if not sep or not key:
+                raise ValueError(f"not KEY=VALUE: {arg!r}")
+            fields[key] = _heartbeat_value(value)
+        heartbeat(**fields)
+        return True
+    except Exception as exc:  # the loop must go on whatever this is
+        print(f"heartbeat write failed ({type(exc).__name__}: {exc}); continuing", file=sys.stderr)
+        return False
+
+
+# --- run status (the Runs page's "Now running") -------------------------------------------------------------------------
+# One small JSON file per loop, next to the heartbeat (HEARTBEAT_PATH's directory: /config, shared with the review container).
+# Each file has ONE writer, its own loop, and is rewritten whole every time (no read-merge): a reader sees the last complete
+# document or the one before it, never a mix. Kept apart from the heartbeat, which /healthz judges on its own terms.
+RUN_STATUS_STAGES = {
+    "gen": ("mine", "acquire", "verify", "generate"),
+    "merge": ("repair", "signs", "mux"),
+}
+
+
+def run_status_path(loop):
+    """The status file of one loop ("gen" or "merge"), in the directory of HEARTBEAT_PATH."""
+    if loop not in RUN_STATUS_STAGES:
+        raise ValueError(f"unknown loop {loop!r}")
+    return os.path.join(os.path.dirname(HEARTBEAT_PATH), f"run-status-{loop}.json")
+
+
+def _write_json_whole(path, doc):
+    """Write doc as the whole content of path: temp file in the same directory, then os.replace (atomic on one filesystem).
+    No locking, by design (AGENTS.md: nothing locks across workers). The temp file is removed if anything fails."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".run-status.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f)
+        os.chmod(tmp, 0o644)  # mkstemp makes 0600; the review container reads this file and may not be the same uid
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_run_status(loop, stage, show=None, episode=None, sweep_started_at=None):
+    """Record what a loop is doing now. gen: {show, episode, stage, started_at, updated_at, sweep_started_at}; merge:
+    {episode, stage, started_at, updated_at}. started_at is when THIS write happens: a stage or an episode starts a new status.
+    Never raises (a status that cannot be written must not stop a loop): one stderr line and False on failure."""
+    try:
+        if stage not in RUN_STATUS_STAGES.get(loop, ()):
+            raise ValueError(f"stage {stage!r} is not a {loop} stage")
+        now = int(time.time())
+        if loop == "gen":
+            doc = {
+                "show": show,
+                "episode": episode,
+                "stage": stage,
+                "started_at": now,
+                "updated_at": now,
+                "sweep_started_at": sweep_started_at,
+            }
+        else:
+            doc = {"episode": episode, "stage": stage, "started_at": now, "updated_at": now}
+        _write_json_whole(run_status_path(loop), doc)
+        return True
+    except Exception as exc:
+        print(f"run status write failed ({type(exc).__name__}: {exc}); continuing", file=sys.stderr)
+        return False
+
+
+def write_run_idle(loop):
+    """Record that a loop is between passes: {state: "idle", updated_at}. Never raises."""
+    try:
+        _write_json_whole(run_status_path(loop), {"state": "idle", "updated_at": int(time.time())})
+        return True
+    except Exception as exc:
+        print(f"run status write failed ({type(exc).__name__}: {exc}); continuing", file=sys.stderr)
+        return False
+
+
+def run_status_main(argv):
+    """Shell entry point: `python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" LOOP STAGE SHOW EPISODE SWEEP`.
+    STAGE "idle" writes the idle row; empty SHOW, EPISODE and SWEEP mean none."""
+    argv = list(argv) + [""] * (5 - len(argv))
+    loop, stage, show, episode, sweep = argv[:5]
+    if stage == "idle":
+        return write_run_idle(loop)
+    return write_run_status(
+        loop,
+        stage,
+        show=show or None,
+        episode=episode or None,
+        sweep_started_at=int(sweep) if sweep.isascii() and sweep.isdigit() else None,
+    )
+
+
+def read_run_status(loop):
+    """One loop's status document as a dict, or None when the file is missing, unreadable or not a JSON object."""
+    try:
+        with open(run_status_path(loop)) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
 
 
 # OUTPUT_ROOT: write sidecars/output files to this branch path instead of next to the

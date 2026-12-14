@@ -69,6 +69,23 @@ else # lib missing (misbuilt image): never stop, plain sleeps
 	library_sweep_enabled() { return 0; }
 fi
 
+# The heartbeat (/healthz) and the run status (the Runs page's "Now running") are written through common.py, in the directory of
+# HEARTBEAT_PATH. Both are failure-swallowed: a file that cannot be written (no config volume, a full disk) never stops the loop,
+# and common.py says so on stderr. PYTHONPATH so `import common` resolves from APP_DIR, as merge_pass.sh does.
+gen_heartbeat() { # KEY=VALUE ...
+	PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; common.heartbeat_main(sys.argv[1:])" "$@" </dev/null || true
+}
+# gen_alive: a sign of life for /healthz (alive_at). A pass that runs for a day, or a schedule window that stays closed for one,
+# is a live builder, so this is written at every stage start, every episode (generate.py), every window check and during the idle wait.
+gen_alive() {
+	gen_heartbeat "alive_at=$(date +%s)"
+}
+# gen_status STAGE [SHOW]: what the loop is doing now (STAGE idle: between passes). generate.py adds the episode as it goes.
+gen_status() {
+	if [ "$1" != idle ]; then gen_alive; fi
+	PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" gen "$1" "${2:-}" "" "${_sweep_started_at:-}" </dev/null || true
+}
+
 check_window_open() {
 	_win_err_file="${CONFIG_DIR:-/config}/.window.err"
 	is_open=$(python3 "$APP_DIR"/review_requests.py window-open "$SCHEDULE_FILE" 2>"$_win_err_file") && rc=0 || rc=$?
@@ -81,12 +98,23 @@ check_window_open() {
 }
 
 wait_for_window() {
+	_w_idle=0
 	while :; do
 		if stop_requested; then return 0; fi
 		check_window_open
 		[ "$is_open" = "open" ] && return 0
 		echo "gen_loop: schedule window closed — sleeping ${SCHEDULE_CHECK_INTERVAL:-60}s"
-		sleep_unless_stopped "${SCHEDULE_CHECK_INTERVAL:-60}"
+		# A closed window is no work in flight: the Runs page must not keep showing the show the loop last started
+		# (it would read "stale" for as long as the window stays shut). Written once per wait.
+		if [ "$_w_idle" -eq 0 ]; then
+			gen_status idle
+			_w_idle=1
+		fi
+		gen_alive
+		_wait_s="${SCHEDULE_CHECK_INTERVAL:-60}"
+		# a long check interval must not leave /healthz without a sign of life: wake at least every 10 minutes
+		if [ "$_wait_s" -gt 600 ] 2>/dev/null; then _wait_s=600; fi
+		sleep_unless_stopped "$_wait_s"
 	done
 }
 
@@ -111,6 +139,7 @@ prep_show() {
 		return 0
 	fi
 	echo "#### MINE $_ps_show $(date)"
+	gen_status mine "$_ps_show"
 	GLOSSARY_DIR="$GLOSS_DIR" python3 "$APP_DIR"/mine_glossary.py "$ANIME/$_ps_show" </dev/null 2>&1 || echo "  mine failed (continuing)"
 	# Acquire names the miner cannot reach: releases with no embedded fansub track leave the
 	# glossary empty for that stretch of the show. Wiki-owned canonicals only. Two separate
@@ -125,6 +154,7 @@ prep_show() {
 			return 0
 		fi
 		echo "#### ACQUIRE $_ps_show $(date)"
+		gen_status acquire "$_ps_show"
 		ACQ_FLAGS=""
 		# 0, false, no, off, dry-run (any case, surrounding whitespace ignored) = dry run; unset, empty or anything else = apply
 		case "$(printf '%s' "${ACQUIRE_APPLY:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in
@@ -169,6 +199,7 @@ prep_show() {
 			return 0
 		fi
 		echo "#### VERIFY $_ps_show $(date)"
+		gen_status verify "$_ps_show"
 		# 300s was sized for INCREMENTAL verification -- pending_terms() skips anything
 		# already in `verified`, so a steady-state run adjudicates a handful of terms. A
 		# full re-adjudication (after `verified` is cleared, as on 2026-08-21) is 121 terms
@@ -247,6 +278,7 @@ EOF
 		prep_show "$req_show"
 		GLOSS="$_prep_gloss"
 
+		gen_status generate "$req_show"
 		attempt=0
 		rc=""
 		while :; do
@@ -258,7 +290,7 @@ EOF
 			before=$(find "$ANIME/$req_show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			SHOW_NAME="$req_show" GLOSSARY_FILE="$GLOSS" REQUIRE_ENG="$req_eng" COMPUTE_TYPE="${COMPUTE_TYPE:-int8}" \
 				GENERATE_ONLY_RE="$req_gen_re" \
-				python3 "$APP_DIR"/generate.py --root "$ANIME/$req_show" </dev/null && rc=0 || rc=$?
+				python3 "$APP_DIR"/generate.py --root "$ANIME/$req_show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
 			after=$(find "$ANIME/$req_show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			[ "$rc" = "0" ] && break
 			if [ "$after" -le "$before" ]; then
@@ -292,6 +324,9 @@ EOF
 	done
 }
 
+# Nothing is running yet: clear a row left by a restart or a soft stop, before any work and before a closed window can be waited on.
+gen_status idle
+
 while :; do
 	pruned_this_sweep=0
 	_EXPORTER_LOGGED_THIS_SWEEP=0
@@ -307,6 +342,11 @@ while :; do
 	fi
 	# Stored settings first: the show order file and the watch queue below read ANIME_ORDER and WATCH_QUEUE_* from them.
 	apply_runtime_env
+	# A pass starts here, whether it sweeps the library or (LIBRARY_SWEEP off) only runs queued requests. An idle builder that keeps
+	# passing is healthy, so every pass counts for /healthz. roots_readable is checked once per pass.
+	_sweep_started_at=$(date +%s)
+	if [ -d "$ANIME" ] && [ -r "$ANIME" ]; then _roots_ok=true; else _roots_ok=false; fi
+	gen_heartbeat "last_sweep_start=$_sweep_started_at" "roots_readable=$_roots_ok" "alive_at=$_sweep_started_at"
 	ORDER="${ANIME_ORDER:-/config/anime_order.txt}"
 	# Watch-gated queue: rewrite $ORDER from what is actually being watched, unioning
 	# WatchState (household/Jellyfin) with Plex history across ALL accounts. Neither source
@@ -325,9 +365,13 @@ while :; do
 	fi
 	if [ "$sweep" -eq 1 ] && [ ! -f "$ORDER" ]; then
 		echo "gen_loop: no order file $ORDER — idle 300s"
+		gen_heartbeat order_file_present=false
+		gen_status idle
 		sleep_unless_stopped 300
 		continue
 	fi
+	# Present, or not needed: with LIBRARY_SWEEP off no order file is read.
+	gen_heartbeat order_file_present=true
 	echo "==== GENERATE SWEEP $(date) ===="
 	if [ "$sweep" -eq 0 ]; then
 		echo "gen_loop: LIBRARY_SWEEP is off, running queued requests only"
@@ -357,6 +401,7 @@ while :; do
 		[ "$_prep_stopped" -eq 0 ] || exit 0
 		GLOSS="$_prep_gloss"
 		echo "#### GENERATE $show $(date)"
+		gen_status generate "$show"
 		# crash-resume: re-run until clean exit or no progress (poison files get a .fail marker)
 		attempt=0
 		while :; do
@@ -370,7 +415,7 @@ while :; do
 			# exit from generate.py doesn't trip `set -e` and kill the container before the
 			# crash-resume logic below ever sees it — while still capturing the real exit code.
 			SHOW_NAME="$show" GLOSSARY_FILE="$GLOSS" REQUIRE_ENG="${REQUIRE_ENG:-1}" COMPUTE_TYPE="${COMPUTE_TYPE:-int8}" \
-				python3 "$APP_DIR"/generate.py --root "$ANIME/$show" </dev/null && rc=0 || rc=$?
+				python3 "$APP_DIR"/generate.py --root "$ANIME/$show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
 			after=$(find "$ANIME/$show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
 			[ "$rc" = "0" ] && break
 			if [ "$after" -le "$before" ]; then
@@ -384,15 +429,22 @@ while :; do
 			echo "GENERATE crashed on $show (rc=$rc) — resume pass $((attempt + 1)) $(date)"
 		done
 	done <"$ORDER"
+	gen_heartbeat "last_sweep_end=$(date +%s)"
+	gen_status idle
 	echo "==== SWEEP COMPLETE — idle ${RESCAN_INTERVAL:-21600}s $(date) ===="
 	idle_target="${RESCAN_INTERVAL:-21600}"
 	elapsed=0
 	last_check=0
+	last_alive=0
 	poll_interval="${REQUEST_POLL_INTERVAL:-${IDLE_CHECK_INTERVAL:-60}}"
 	while [ "$elapsed" -lt "$idle_target" ]; do
 		if stop_requested; then
 			echo "gen_loop: soft stop, leaving the idle wait"
 			exit 0
+		fi
+		if [ $((elapsed - last_alive)) -ge 300 ]; then
+			last_alive="$elapsed"
+			gen_alive
 		fi
 		if [ $((elapsed - last_check)) -ge "$poll_interval" ] || [ "$elapsed" -eq 0 ]; then
 			last_check="$elapsed"
@@ -402,6 +454,7 @@ while :; do
 				if [ "$req_rc" -eq 0 ] && [ -n "$req_pending" ]; then
 					echo "gen_loop: pending request detected during idle wait"
 					drain_requests
+					gen_status idle
 				fi
 			fi
 		fi

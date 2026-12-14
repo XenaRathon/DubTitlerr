@@ -18,6 +18,16 @@ ROOT="${MERGE_ROOTS:-/media/Anime Library}"
 # `sh /app/merge_pass.sh` finds its stages without APP_DIR. container_run.sh still exports it.
 APP="${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" # so inline `python3 -c "import common"` snippets resolve
+# The merge loop's run status (the Runs page's "Now running"): {episode, stage, started_at, updated_at}, or idle between passes, in
+# the directory of HEARTBEAT_PATH. Written whole by common.py, only by this loop, failure-swallowed so it can never stop a pass.
+# run_status STAGE [STEM]
+run_status() {
+	python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" merge "$1" "" "${2:+$(basename "$2")}" "" </dev/null || true
+}
+
+# Nothing is running yet: clear a row left by a restart or a soft stop, before any work (a pass that stops on a configuration error
+# below leaves the loop idle too, which is what it is).
+run_status idle
 # Stored settings (settings.json / secrets.json, written by the web UI): applied at the start of EVERY pass, so a change takes
 # effect at the next pass boundary and never mid-episode. NOT `source`d: review_settings_write.py parses and re-validates the
 # files and prints only registered, shell-quoted `export` lines. The guard is the exporter, not a settings file: once the old
@@ -125,6 +135,7 @@ $_req_shows
 EOF
 	if [ "$#" -eq 0 ]; then
 		echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
+		run_status idle
 		exit 0
 	fi
 fi
@@ -196,6 +207,7 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see
 		# THIS run's outcome (a stale "ok" would otherwise hide a repair that died silently).
 		python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'repair', 'signs')" "$stem" </dev/null >/dev/null 2>&1 || true
+		run_status repair "$stem"
 		python3 "$APP/repair.py" "$stem.dubtitles.conf.json" </dev/null
 		rc=$?
 		if [ $rc -ne 0 ]; then
@@ -211,6 +223,7 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 			echo "skip mux: repair failed ($bad)" # the .srt stays, no .ass: the next pass retries
 			continue
 		fi
+		run_status signs "$stem"
 		python3 "$APP/dub_signs_merge.py" "$stem.eng.dubtitles.srt" </dev/null
 		rc=$?
 		if [ $rc -ne 0 ]; then
@@ -233,6 +246,7 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 	fi
 	for ext in mkv mp4 m4v; do # mux the video (root); embeds + stamps
 		[ -f "$stem.$ext" ] && {
+			run_status mux "$stem"
 			python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'mux')" "$stem" </dev/null >/dev/null 2>&1 || true
 			# MUX_ROOTS for this one command only (not exported to repair.py or dub_signs_merge.py): the library this pass works on,
 			# so mux.py's per-backup free-space check looks in the right tree even when MERGE_ROOTS is not in the environment
@@ -282,4 +296,5 @@ elif [ "${failed_count:-0}" -eq 0 ]; then
 else
 	echo "MERGE PASS INCOMPLETE: $failed_count episodes with a failed stage"
 fi
+run_status idle
 echo "MERGE_PASS_DONE new=$((after - before)) total_done=$after $(date)"

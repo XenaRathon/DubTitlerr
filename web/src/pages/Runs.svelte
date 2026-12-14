@@ -6,6 +6,7 @@
     checkShowPick,
     commonZones,
     describeError,
+    describeRun,
     describeSchedule,
     formatSeason,
     formatWhen,
@@ -45,6 +46,23 @@
     finished_at: string | null;
     error: string | null;
   }
+
+  /** One loop's row from GET /api/runs/current (the server's words; describeRun reads them). */
+  type RunRow = {
+    state?: string;
+    show?: string;
+    episode?: string;
+    stage?: string;
+    updated_at?: number;
+    stale?: boolean;
+  };
+
+  // The "Now running" rows. null until the first answer and whenever the call fails: both loops then read "unknown".
+  let current = $state.raw<{ generate?: RunRow; merge?: RunRow } | null>(null);
+  const nowRows = $derived([
+    { name: 'Generate', ...describeRun(current?.generate) },
+    { name: 'Merge', ...describeRun(current?.merge) },
+  ]);
 
   let show = $state('');
   // Show directories from /api/shows. Empty (no library, or the load failed) means the field takes free text.
@@ -100,6 +118,14 @@
       reportError(exc, 'Could not load requests.');
     } finally {
       if (seq === loadSeq) loading = false;
+    }
+  }
+
+  async function loadCurrent() {
+    try {
+      current = (await api('/api/runs/current')) as { generate?: RunRow; merge?: RunRow };
+    } catch {
+      current = null; // an unreachable server is "unknown", not the last row it sent
     }
   }
 
@@ -210,9 +236,13 @@
       /* Intl unavailable; the placeholder stays UTC */
     }
     void load();
+    void loadCurrent();
     void loadSchedule();
     pollTimer = window.setInterval(() => {
-      if (!document.hidden) void load();
+      if (!document.hidden) {
+        void load();
+        void loadCurrent();
+      }
     }, POLL_MS);
     return () => {
       window.clearInterval(pollTimer);
@@ -223,7 +253,15 @@
 <section aria-label="Run requests">
   <header class="page-header">
     <h1 tabindex="-1">Run requests</h1>
-    <button class="secondary" type="button" disabled={loading} onclick={() => void load()}>Refresh</button>
+    <button
+      class="secondary"
+      type="button"
+      disabled={loading}
+      onclick={() => {
+        void load();
+        void loadCurrent();
+      }}>Refresh</button
+    >
   </header>
   <p class="page-sub">{queueSummary}</p>
 
@@ -232,6 +270,32 @@
     {#if errorMsg}<p class="notice failure" role="alert">{errorMsg}</p>{/if}
     {#if statusMsg}<p class="notice success" role="status">{statusMsg}</p>{/if}
   </div>
+
+  <h2 class="runs-heading">Now running</h2>
+  <table class="data-table runs-now" aria-label="Now running">
+    <thead>
+      <tr>
+        <th scope="col">Loop</th>
+        <th scope="col">Status</th>
+        <th scope="col">Working on</th>
+      </tr>
+    </thead>
+    <tbody>
+      {#each nowRows as row (row.name)}
+        <tr data-kind={row.kind}>
+          <th scope="row">{row.name}</th>
+          <td>
+            {#if row.kind === 'running' || row.kind === 'stale'}
+              <StatusBadge status={row.kind} label={row.label} />
+            {:else}
+              <span class="runs-quiet">{row.label}</span>
+            {/if}
+          </td>
+          <td>{row.detail || '—'}</td>
+        </tr>
+      {/each}
+    </tbody>
+  </table>
 
   {#if isAdmin(role)}
     <h2 class="runs-heading">Queue a run</h2>
@@ -429,6 +493,25 @@
   }
   .runs-table {
     min-width: 760px;
+  }
+  .runs-now {
+    max-width: 40rem;
+  }
+  /* A long show or episode name (or a "stale since" time) wraps, even with no space to break at, so the table never
+     pushes the page wider than a phone. */
+  .runs-now th,
+  .runs-now td {
+    overflow-wrap: anywhere;
+  }
+  .runs-now :global(.badge) {
+    white-space: normal;
+  }
+  .runs-now th[scope='row'] {
+    font-weight: 600;
+    text-align: left;
+  }
+  .runs-quiet {
+    color: var(--muted);
   }
   .runs-schedule {
     margin-top: 8px;

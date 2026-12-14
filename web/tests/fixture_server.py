@@ -50,6 +50,11 @@ def main():
         import unresolved
 
         common.heartbeat(last_sweep_end=time.time(), roots_readable=True, order_file_present=True)
+        # "Now running" on the Runs page: the generate loop mid-episode, the merge loop between passes.
+        common.write_run_status(
+            "gen", "generate", show="Ember Coast", episode="Ember Coast - S01E01", sweep_started_at=int(time.time())
+        )
+        common.write_run_idle("merge")
         review_settings.EFFECTIVE_ENV_PATH = str(base / "no-effective.env")  # absent: settings come from the environment
         review_auth.import_env_admin()  # REVIEW_USERNAME/REVIEW_PASSWORD become the browser tests' admin account
         rs.ROOTS = [str(media)]

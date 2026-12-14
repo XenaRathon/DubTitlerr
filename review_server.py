@@ -73,6 +73,7 @@ from common import log
 from decisions import show_for
 
 review_auth.register_routes(settings_api.ROLE_ENTRIES)
+review_auth.register_routes({("GET", "/api/runs/current"): "user"})
 
 REVIEW_PORT = int(os.environ.get("REVIEW_PORT", "8842"))
 UI_DIST = Path(__file__).resolve().parent / "web" / "dist"
@@ -1060,6 +1061,8 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
         return preview_audio(body)
     if method == "GET" and path == "/api/episodes":
         return 200, handle_index()
+    if method == "GET" and bare == "/api/runs/current":
+        return 200, handle_runs_current()
     if method == "GET" and path == "/api/shows":
         return 200, {"shows": review_requests.list_shows(_anime_root())}
     if method == "GET" and path == "/api/episode":
@@ -1503,6 +1506,49 @@ def render_locked(page_kind: str, setup: bool = False) -> str:
     )
 
 
+RUN_STATUS_STALE_S = 45 * 60  # ACQUIRE alone can run 30 minutes, and a status is written once, at the start of a stage
+_RUN_ROWS = (("generate", "gen"), ("merge", "merge"))  # the response key, and the loop's status file
+_RUN_FIELDS = {
+    "gen": ("show", "episode", "stage", "started_at", "updated_at", "sweep_started_at"),
+    "merge": ("episode", "stage", "started_at", "updated_at"),
+}
+
+
+def _run_row(loop: str, now: float) -> dict:
+    """One loop's row for /api/runs/current. A missing, unreadable or malformed file is {"state": "unknown"}; an idle loop is
+    {"state": "idle", "updated_at"}; a running one carries the known fields (text and numbers only, never a path) and
+    stale: true once its updated_at is older than RUN_STATUS_STALE_S. An idle row is never stale: waiting for the next pass is
+    what idle means, and that wait is hours long by default."""
+    doc = common.read_run_status(loop)
+    if doc is None:
+        return {"state": "unknown"}
+    updated = doc.get("updated_at")
+    if isinstance(updated, bool) or not isinstance(updated, (int, float)):
+        return {"state": "unknown"}
+    if doc.get("state") == "idle":
+        return {"state": "idle", "updated_at": updated}
+    row: dict = {"state": "running"}
+    for key in _RUN_FIELDS[loop]:
+        value = doc.get(key)
+        if isinstance(value, str):
+            row[key] = value[:300]
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            row[key] = value
+        elif key in doc and value is None:
+            row[key] = None
+    if not isinstance(row.get("stage"), str):
+        return {"state": "unknown"}
+    if now - updated > RUN_STATUS_STALE_S:
+        row["stale"] = True
+    return row
+
+
+def handle_runs_current() -> dict:
+    """GET /api/runs/current: the Generate and Merge rows the Runs page shows under "Now running"."""
+    now = time.time()
+    return {key: _run_row(loop, now) for key, loop in _RUN_ROWS}
+
+
 def handle_healthz() -> tuple:
     """Return 200 OK or 503 Service Unavailable based on heartbeat conditions.
 
@@ -1514,13 +1560,22 @@ def handle_healthz() -> tuple:
 
     now = time.time()
     last_sweep_end = hb.get("last_sweep_end")
+    # alive_at: the builder's sign of life, written at every stage start, every episode, and while it waits for its schedule
+    # window or idles between passes. A pass that takes a day, or a window that stays closed for one, is not a dead builder.
+    alive_at = hb.get("alive_at")
+    alive_at = float(alive_at) if isinstance(alive_at, (int, float)) and not isinstance(alive_at, bool) else None
     rescan_interval = int(os.environ.get("RESCAN_INTERVAL", "21600"))
     reasons = []
 
-    if last_sweep_end is None:
+    if last_sweep_end is None and alive_at is None:
         reasons.append("stale: no sweep has completed yet")
-    elif (now - float(last_sweep_end)) > 3 * rescan_interval:
-        reasons.append(f"stale: last sweep ended {now - float(last_sweep_end):.0f}s ago (threshold {3 * rescan_interval}s)")
+    else:
+        seen = max(t for t in (float(last_sweep_end) if last_sweep_end is not None else None, alive_at) if t is not None)
+        if (now - seen) > 3 * rescan_interval:
+            if alive_at is None:  # no alive_at at all: the rule as it was, on last_sweep_end
+                reasons.append(f"stale: last sweep ended {now - seen:.0f}s ago (threshold {3 * rescan_interval}s)")
+            else:
+                reasons.append(f"stale: no sign of life for {now - seen:.0f}s (threshold {3 * rescan_interval}s)")
 
     if not hb.get("roots_readable", True):
         reasons.append("roots_readable is false")
