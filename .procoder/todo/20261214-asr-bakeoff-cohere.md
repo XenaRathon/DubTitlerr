@@ -146,3 +146,19 @@ No model download and no GPU run: that's the homelab's step after this merges.
    - The test now has a tripwire runner that fails if a model load is attempted.
 4. **A flaky test, outside Owns.** `tests/test_bakeoff.py::test_ask_openai_total_deadline_cuts_off_a_trickling_server_and_is_opt_in` depends on wall-clock timing and failed once under full-suite load.
 5. **Task header:** it says "coder@claude sonnet"; this seat ran Opus.
+
+**Follow-up checks after the final review** (commit ae5626a)
+
+- **transformers 5.27.0 is released.** PyPI's JSON API (read 2026-12-14) lists 5.27.0 and 5.27.1; 5.27.1 is the latest. So `tools/requirements-cohere.txt` installs as written.
+- **Chunks now go in as arrays, not paths.**
+  - Given a path, transformers decodes the file itself with torchcodec or soundfile (`audio_utils.load_audio`, backend "auto", v5.27.1), and the requirements file does not pin either.
+  - `run_cohere` now passes each chunk as a 16 kHz float32 array read with stdlib `wave` (`wav_to_float32`, with a lazy numpy import). The processor's documented inputs include "a numpy array sampled at 16 kHz" (`processing_cohere_asr_v2.py`, `apply_transcription_request` docstring).
+  - Tests: `test_wav_to_float32_scales_int16_pcm_to_unit_range`, plus an assertion in `test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned` that every request carries a 1-D float32 array. Both failed first (`AttributeError: ... no attribute 'wav_to_float32'`, and `assert False` on the dtype check), then passed.
+- **The decode/align pairing is verified from source** (transformers v5.27.1, `models/cohere_asr_v2/processing_cohere_asr_v2.py`):
+  - `decode(..., audio_chunk_index=...)` joins chunk rows into one text per audio (`:261-284`);
+  - `align_word_timestamps` accepts one text per audio when given `audio_chunk_index` (`:472-490`).
+- **The "never split again" claim is verified from source.** The feature extractor keeps audio whole when `total_samples <= chunk_size` (`models/cohere_asr/feature_extraction_cohere_asr.py:135`, chunk size = `max_audio_clip_s` × 16000). A 35.0 s chunk is exactly 560,000 samples, so it stays one row. Both citations are now in code comments.
+- **Re-run:**
+  - `python -m pytest -p no:cacheprovider -o addopts="" -q`: **5215 passed in 284.35s**;
+  - `procoder check <5 changed files>`: "4 clean, 0 unformatted, 0 unchecked, 1 out of scope, 72 hygiene finding(s) (0 blocking)";
+  - `git diff --stat 562cc12...HEAD`: the same 6 Owns files.
