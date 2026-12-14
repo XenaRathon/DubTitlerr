@@ -108,3 +108,11 @@ DubTitlerr has no Jules any more, so dependency bumps come from Dependabot from 
 ## Review
 
 537447a reviewer @ code-reviewer: PASS, verdict file reviews/20261214-dependabot/reviewer-537447a.json
+
+283b118 critic @ critic: REJECT, verdict file reviews/20261214-dependabot/critic-283b118.json
+
+Checked: HEAD is 283b118 (matches REVIEW_SHA); the criteria hash matches; 537447a..283b118 touches only this task file, so the reviewer's PASS at 537447a (no findings) covers the same config. The YAML parses (five entries, all `weekly`/`monday`); every directory and manifest exists (`pyproject.toml`, `uv.lock`, `web/package.json`, `web/package-lock.json`, `Dockerfile.builder`, `compose.yaml`, `.github/workflows`); `git diff --stat origin/main...HEAD` lists only Owns files. The ecosystem names, `groups`/`applies-to`, and `prefix-development` support (uv and npm only) match the options reference.
+
+- [should-fix] K1 `.github/dependabot.yml:10` (all five `schedule` blocks): the task asks for weekly on Monday *before the Monday triage*. The Result says that with no `time` "the default applies", but the current options reference says otherwise: "By default, Dependabot randomly assigns a time to apply all the updates in the configuration file. You can use the `time` and `timezone` parameters to set a specific runtime" (`dependabot-options-reference.md`, `schedule` > `interval`; ctx7 `/github/docs`). The triage runs once each morning, so a randomly timed Monday run lands after it about half the time, and that week's grouped PRs wait a day. Fix: add `time: "05:00"` (UTC, the default timezone) or another early-Monday time to each `schedule`.
+- [info] I1 `Dockerfile.builder:5`: `FROM node:24-alpine` is a major-only tag, so the docker group will propose the next major (`node:25-alpine`, an odd-numbered non-LTS line) as soon as it exists. If the image should stay on LTS, add `ignore: [{dependency-name: "node", update-types: ["version-update:semver-major"]}]` to the docker entry, or review those bumps by hand.
+- [info] I2 The digest work in 20261214-triage-dependencies marks a dependabot PR `security` by a `security` label or the title. This config sets no `labels`, and security updates come from the repo setting, so they get Dependabot's default labels. Whether those include anything that says security is unverified; check it on the first security PR.
