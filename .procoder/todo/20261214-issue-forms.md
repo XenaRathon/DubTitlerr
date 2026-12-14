@@ -122,3 +122,25 @@ f0926af reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-issue-fo
 - [blocker] `.github/ISSUE_TEMPLATE/config.yml:1-8`: Criterion 1 requires `config.yml` to link Discord from repo sources, but `.github/ISSUE_TEMPLATE/config.yml` omits Discord because no Discord invite URL exists in `README.md` or anywhere in the repository (confirmed via `rg -i discord`), and inventing a URL is forbidden. Spec/escalation blocker for the lead/user: either provide the Discord invite URL to add to `contact_links` or update the criteria section to drop Discord (and confirm whether the added `security/policy` contact link stays). `bug.yml`, `feature_request.yml`, and the rest of `config.yml` have no findings.
 
 22cabd8 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-issue-forms/reviewer-22cabd8.json
+
+e2ccb67 critic @ critic: PASS, verdict file reviews/20261214-issue-forms/critic-e2ccb67.json
+
+Checked:
+- HEAD is e2ccb67 (matches REVIEW_SHA); the criteria hash matches. 22cabd8..e2ccb67 touches only this task file.
+- `git diff --stat origin/main...HEAD` lists the three new forms, the removed `bug_report.md` and this task file, all in Owns.
+- `uvx check-jsonschema --builtin-schema vendor.github-issue-forms` on `bug.yml` and `feature_request.yml` → `ok -- validation done`; `--builtin-schema vendor.github-issue-config` on `config.yml` → `ok -- validation done`.
+- The public labels API lists both `bug` and `enhancement`.
+- `procoder check` on the three files → `3 clean … (0 blocking)`.
+
+- **Fields:**
+  - Required: version or tag, install method (Compose, docker run, bare metal), GPU or CPU, GPU model, `COMPUTE_TYPE`, what happened, steps to reproduce, and logs (`render: shell`, with a redaction note naming the token variables and keys inside URLs).
+  - Optional: media server and show type.
+  - The old template's four prompts (what happened, show and release, logs, config) all survive.
+- **Claims match the repo:**
+  - `int8` is gen_loop's `COMPUTE_TYPE` default (`gen_loop.sh:291`, `:417`).
+  - The CPU fallback without the NVIDIA runtime is `README.md:72`.
+  - The validated shows and the `ghcr.io/xenarathon/dubtitlerr:v0.3.0` example are `README.md:90`.
+- **Links:**
+  - `config.yml` disables blank issues and links https://dubtitlerr.com, with no Discord link, as amended.
+  - The security-policy link is backed by a `SECURITY.md` in the repo (the lead accepted it).
+- **Feature form:** `feature_request.yml` states the scope (English dubs, self-hosted, GPL-3.0) before the questions.
