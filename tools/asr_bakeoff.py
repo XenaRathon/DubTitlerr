@@ -1344,8 +1344,8 @@ def run_api(
             run.episodes.append(ep)
             log(f"{ep['episode'][:50]} resumed from {cache.path}")
             continue
-        if stopped:
-            ep["error"] = f"not-run: {stopped}"
+        if stopped:  # the same fields as every episode row, so print_verdict and --report-only read it
+            ep.update(error=f"not-run: {stopped}", wall_s=0.0, retries=0, wait_s=0.0)
             run.episodes.append(ep)
             continue
         t0 = time.monotonic()

@@ -1104,3 +1104,21 @@ def test_print_verdict_names_the_timing_source_and_the_third_party_caveat(capsys
     out = capsys.readouterr().out
     assert "text only" in out and "unaligned 3" in out
     assert "third-party" in out
+
+
+def test_a_rate_limit_stop_still_prints_and_re_reads_as_a_report(monkeypatch, capsys, tmp_path, _no_network):
+    """The not-run rows after a quota stop carry the same fields as every episode row, so print_verdict and a later
+    --report-only (the merge with the local entrants) do not crash on them."""
+    t = _Transport(*[(429, {}, {"error": {"code": 429}})] * (ab.API_MAX_RETRIES + 1))
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    entry = ab.run_entrant(FISH, ["a.mkv", "b.mkv"], "int8", "/m", "cuda")
+    not_run = entry["episodes"][1]
+    assert not_run["error"].startswith("not-run:")
+    assert {"wall_s": 0.0, "retries": 0, "wait_s": 0.0}.items() <= not_run.items()
+    report = ab.shape_report([entry], {})
+    ab.print_verdict(report)
+    path = tmp_path / "api.json"
+    path.write_text(json.dumps(report))
+    assert ab.main(["--report-only", "--out", str(path)]) == 0
+    assert "not-run" in capsys.readouterr().out
