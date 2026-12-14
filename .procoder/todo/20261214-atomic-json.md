@@ -21,9 +21,11 @@ The spec is issue #47. Read it with `gh issue view 47 -R XenaRathon/DubTitlerr`,
    - the `mine_glossary.py` glossary write, keeping its lock.
 
    Add no new locks (AGENTS.md:12). Search for any other `json.dump(..., open(..., "w"))` on a shared file and list it in Result. Don't convert anything else.
+
 3. **`pyproject.toml`:** set ruff `target-version = "py311"`. Fix only mechanical findings inside Owns files, and list the rest.
 
 **Tests:**
+
 - the helper writes and replaces, leaves no temp file, and leaves the old file intact when serialisation raises;
 - each converted writer produces byte-identical output to origin/main for a fixture;
 - two writers to the same stage sidecar no longer share a temp name.
@@ -69,12 +71,12 @@ Out of scope: the heartbeat, and any other file.
 
 ### Sites in #47 (re-located)
 
-| #47 said | now |
-|---|---|
-| `common.py:525-535`, `555-565` (stage sidecar, fixed `.tmp`) | `write_stage` and `clear_stage` in `common.py` |
-| `generate.py:1257` (lastrun) | `generate.py` `main()`, the `lastrun.json` write |
-| `glossary_verify.py:1079, 1223, 1336, 1421` | `fetch_episode_titles`, `fetch_titles`, `fetch_arc_titles_cached`, `fetch_scope_cached` (the four `json.dump(..., open(path, "w"))`) |
-| `mine_glossary.py:400` | `_mine`, under the lock |
+| #47 said                                                     | now                                                                                                                                  |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `common.py:525-535`, `555-565` (stage sidecar, fixed `.tmp`) | `write_stage` and `clear_stage` in `common.py`                                                                                       |
+| `generate.py:1257` (lastrun)                                 | `generate.py` `main()`, the `lastrun.json` write                                                                                     |
+| `glossary_verify.py:1079, 1223, 1336, 1421`                  | `fetch_episode_titles`, `fetch_titles`, `fetch_arc_titles_cached`, `fetch_scope_cached` (the four `json.dump(..., open(path, "w"))`) |
+| `mine_glossary.py:400`                                       | `_mine`, under the lock                                                                                                              |
 
 `grep -nE 'open\(.*"w"' common.py generate.py glossary_verify.py mine_glossary.py` (pasted): the only hits are `generate.py:762` and `:999` (the empty `.fail` marker), `generate.py:1310` (the crash record, see Escalation 2), and two comment lines in `common.py`; no JSON write of a shared file remains in these files.
 
@@ -103,3 +105,33 @@ Out of scope: the heartbeat, and any other file.
    - Already atomic with unique temps: `acquire_cache.py`, `qc.py`, `decisions.py`, `repair.py` (`atomic_write`), and `common.atomic_write` itself. The heartbeat and run-status writers (`common.py`) have their own unique-temp code and were out of scope.
 3. **`target-version = "py311"` is now live for CI.** If `ruff check .` is a CI step, it will fail on the 56 findings above until they are fixed; I did not look at the CI config for that. The lead decides whether the follow-up (one task, mostly `--fix`) lands before or with this.
 4. `mine_glossary.py` was already unformatted on `origin/main`, so the gate lists it as unformatted; I did not reformat it (that would put a 1-line change into a larger diff).
+
+## Round 2 (py311 lint, lead decisions)
+
+**Outcome:** `ruff check .` is clean at `target-version = "py311"`, the full suite passes, and the gate has 0 blocking. All 57 py311 findings from round 1 are fixed, lint-only and behaviour-preserving. Commit `28d9d7e` on `fix/atomic-json`; not pushed. Escalation 1 is accepted as is, so nothing changed there.
+
+### What changed
+
+- **UP017 (`datetime.timezone.utc` to `datetime.UTC`), UP035 (`typing.Callable` to `collections.abc.Callable`), UP041 (`socket.timeout` to `TimeoutError`):** `ruff --fix`. All three are aliases of the same objects on Python 3.11 (`datetime.UTC is datetime.timezone.utc`, `socket.timeout is TimeoutError`), so nothing behaves differently. Files: `review_requests.py`, `review_webhooks.py`, `review_glossary.py`, `review_server.py`, `tools/render_readme_table.py`, `wiki_scope.py` (the UP035 fix also needed its import block re-sorted, I001, done by ruff), and the tests `test_review_requests.py`, `test_review_webhooks.py`, `test_gen_loop_requests.py`, `test_repair_transport_retry.py`.
+- **B905 (28 `zip()` calls without `strict=`):** `strict=False` (today's behaviour) by default; `strict=True` only where equal length is provable from the code right there. The 8 `strict=True` sites:
+  - `dub_signs_merge.py:455`: guarded by `if len(words_p) == len(words_s) >= 2` on the line above.
+  - `punctuation.py:161`: `if len(a) != len(b): return False` on the line above.
+  - `repair.py:990` (`gaps(old_words)` vs `gaps(new_words)`): `gaps` returns `len(words) + 1` items, and `len(old_words) != len(new_words)` returns earlier in the same function.
+  - `repair.py:1002` (`zip(old_words, new_words)`): the same length check, same function.
+  - `tests/test_reflow_properties.py:193` and `:221` (`zip(cards, groups)`): `assert len(cards) == len(groups)` earlier in the same test.
+  - `tests/test_resumable_verify.py:18` (`dict(zip(TERMS, TITLES))`): two literal lists of five items each.
+  - `tests/test_review_server.py:978` (`zip(cards, props)`): two literal lists of three items each.
+    The other 20 are `strict=False`, because the lengths are not provable on the spot or are deliberately unequal: the adjacent-pair idiom `zip(times, times[1:])` (`tests/test_reflow.py` x3, `test_reflow_properties.py` x2), `reflow.py:409` (`st`/`en` are built to the same length, but cascades run between that and the zip) and `:612` (`times` comes from `time_cards`), `repair.py:624` and `:1027` (layout metrics tuples and a slack tuple, whose arity the code does not state), `review_apply.py:77` (`rows` vs `texts`, from the caller), `tools/timing_compare.py:325` and `:332`, `tools/asr_bakeoff.py:210`, `tools/model_bakeoff.py:99`, `tools/bakeoff.py:1116`, `tests/test_reflow.py:702`, `test_reflow_properties.py:232`, `test_timing_compare.py:718-719`, `test_review_server.py:2088`.
+- **Two more lint-only edits the above caused:** `tests/test_review_server.py:2088` went over 130 characters with `strict=False`, so the tuple of four timestamps is now a local `stamps` (same values, same order); `tests/test_review_glossary.py`'s frozen-clock module fake had only `timezone`, and `review_glossary` now reads `datetime.UTC`, so the fake gets `UTC = real_dt.UTC` (the test failed once without it: `test_two_writes_in_the_same_clock_tick_keep_distinct_backups`).
+
+### Evidence (verified)
+
+- `ruff check .` → `All checks passed!` (before: `Found 57 errors`).
+- `python -m pytest -p no:cacheprovider -o addopts="" -q` (`.venv/bin` first on PATH) → `5226 passed in 285.32s`. The first full run after the lint edits had `1 failed, 5225 passed` (the clock-fake test above); fixed, then re-run green.
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` (32 files) → `procoder gate: 21 clean, 10 unformatted, 0 unchecked, 1 out of scope, 512 hygiene finding(s) (0 blocking)`. Nine of the ten unformatted files were already unformatted on `origin/main` (checked by formatting their `origin/main` copies: `dub_signs_merge.py`, `mine_glossary.py`, `review_requests.py`, `review_webhooks.py`, `tools/bakeoff.py` and four test files), so I left them: reformatting them would bury the lint change. The tenth is this task file, which I formatted with `procoder format` (it also re-aligned the table and added blank lines in round 1's Result; no wording changed).
+- The Owns list in the header covers every file touched; `git diff --stat origin/main...HEAD` otherwise lists round 1's files.
+
+### Notes
+
+1. `strict=True` on a zip that cannot be proven equal would turn a silent truncation into a `ValueError`; that is the reason for `False` as the default, and it is today's behaviour. The 20 `False` sites are candidates for `True` if anyone wants the extra check later, with a test per site.
+2. No other file in those lists was edited, and none of the round 1 writers was touched.
