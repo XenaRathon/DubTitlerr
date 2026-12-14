@@ -44,3 +44,60 @@ Checkout: /home/xena/work/code/DubTitlerr-sidecar-followups, branch `fix/sidecar
 ## Evidence
 
 ## Result
+
+**Outcome: done.** Committed as 5f986da (tests) and 8852da1 (fix) on `fix/sidecar-followups`, not pushed. Under `OUTPUT_ROOT`:
+
+- `park_stale_sidecars` parks, and `reclaim_orphans` re-keys, each `out_for`-written sidecar at its writer's path;
+- `clear_stage` creates nothing when there's nothing to clear.
+
+With `OUTPUT_ROOT` empty, nothing changes (tested).
+
+**Which sidecars are `out_for`-written** (checked at each writer):
+
+- words: `generate.py:448`
+- conf and srt: `generate.py:852-853`, `repair.py:1842`
+- qc: `generate.py:682`
+- ass: `dub_signs_merge.py:688`
+- repair summary: `common.repair_summary_path(create=True)`
+- unresolved: `unresolved.path_for`, `out_for`
+
+Raw on both sides: the stamp `.dubtitles.done`, `.dubtitles.mux.log` (`mux.py:1104`), `.dubtitles.fail`, and the delivered file.
+
+**What changed**
+
+- `generate.py` `park_stale_sidecars`:
+  - Each suffix is parked at `common.out_path(stem + s)`, the writer's path. All five `SIDECAR_SUFFIXES` are `out_for`-written.
+  - **Then at the raw path too, when it differs.** A copy written before `OUTPUT_ROOT` was set is just as stale. On a mergerfs pool where both paths are one file, the second rename finds nothing and is skipped by the existing `except OSError`. This is a superset of origin/main's behaviour, so nothing that was parked before stops being parked.
+  - The stamp mtime check and the delivered-file paths are unchanged, and the stale docstring note ("Raw paths, not out_for()...") is replaced.
+- `tools/reclaim_orphans.py`:
+  - New `OUT_FOR_WRITTEN` and `_rekey_pairs()`: the `out_for`-written suffixes move from `out_path(old)` to `out_path(new)`, then the raw pair when it differs. The stamp and `mux.log` stay raw.
+  - The destination's folder is created just before a real rename, because a renamed video in a new season folder has no folder under `OUTPUT_ROOT` yet. A dry run creates nothing (tested).
+  - Never overwriting and `NEVER_REKEY` are unchanged.
+- `common.py` `clear_stage`: resolves its path with `_stages_path(stem, create=False)`, which is `out_path`. A sidecar that exists already has its directory, so nothing needs creating. The docstring says so.
+- `tests/test_sidecar_followups.py` (new, 11 tests). `MEDIA_ROOT` and `OUTPUT_ROOT` are separate temp dirs, patched on `common` as `test_sidecar_readers.py` does.
+  - **park:** all five parked at their writer's paths with the stamp untouched; this run's newer sidecar left alone; a raw-path leftover parked too; `OUTPUT_ROOT` empty, where the directory listing is exactly as before.
+  - **re-key:** all seven `out_for` suffixes re-keyed under `OUTPUT_ROOT` into a new season folder, with the stamp and `mux.log` re-keyed raw; never overwriting live output and never moving `.dubtitles.fail` under `OUTPUT_ROOT`; `OUTPUT_ROOT` empty; a dry run that creates nothing.
+  - **clear_stage:** no directory created; clears the record where `write_stage` put it; `OUTPUT_ROOT` empty.
+
+**Proof**
+
+1. **Red on origin/main** (`git diff --quiet origin/main -- generate.py common.py tools/reclaim_orphans.py` was true): `python -m pytest -q tests/test_sidecar_followups.py` gave `4 failed, 7 passed`. Each fix has at least one failing test; the 7 that passed are the unchanged-behaviour and guard tests.
+   ```
+   FAILED test_park_moves_each_sidecar_where_its_writer_put_it_under_output_root   (.eng.dubtitles.ass not parked)
+   FAILED test_park_still_parks_a_leftover_at_the_raw_path_under_output_root       (out/Show/ep03.dubtitles.qc.json not parked)
+   FAILED test_rekey_moves_out_for_sidecars_at_their_writers_paths_under_output_root (.dubtitles.words.json not re-keyed under OUTPUT_ROOT)
+   FAILED test_clear_stage_creates_no_directory_when_there_is_nothing_to_clear      (out/Show/Season 9 exists)
+   ```
+2. **Green:** the new file plus `test_reclaim_orphans.py`, `test_sidecar_output.py` and `test_sidecar_readers.py` gave `138 passed`. The full suite, `python -m pytest -p no:cacheprovider -o addopts="" -q` with `.venv/bin` first on PATH, gave **5267 passed in 290.30s**.
+3. **Gate:** `procoder check generate.py common.py tools/reclaim_orphans.py tests/test_sidecar_followups.py` gave "4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 34 hygiene finding(s) (0 blocking)". `ruff check` is clean, and `ruff format --check` gives "4 files already formatted".
+4. **Diff:** `git diff --stat origin/main...HEAD` lists `common.py`, `generate.py`, `tools/reclaim_orphans.py`, `tests/test_sidecar_followups.py` and this task file, all in Owns. Within the source files, only `park_stale_sidecars`, the re-key (plus its two new helpers beside it) and `clear_stage` changed.
+
+**Escalations**
+
+1. **`generate.parked_sidecars` and `generate.drop_parked_sidecars` still use raw paths** (`generate.py`, just below `park_stale_sidecars`; outside Owns, which says "park_stale_sidecars only"). Under `OUTPUT_ROOT`, what is now parked at the writer's path is:
+   - never dropped once this run writes its replacement, so `.stale` files pile up under `OUTPUT_ROOT`;
+   - not named in the "previous output kept as …" log line.
+
+   Both need the same `out_path`-then-raw treatment. I recommend a follow-up task, or widening Owns for this one; the lead decides.
+
+2. **Unchecked: does mux read the `.ass`/`.srt` at the raw path** (`mux.py` `ASS_SUFFIX`/`SRT_SUFFIX`), while their writers use `out_for`? That works only where `OUTPUT_ROOT` is a branch of the same mergerfs view, which the old docstring assumed. Outside Owns; not changed.
