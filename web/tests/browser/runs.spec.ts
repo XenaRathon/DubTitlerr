@@ -257,3 +257,25 @@ test('Now running: Refresh picks up a loop that changed', async ({ page }) => {
   await page.getByRole('button', { name: 'Refresh' }).click();
   await expect(rows.nth(0)).toContainText('Paper Moon · S02E01 · generate');
 });
+
+test('a long show and episode name in Now running wrap instead of scrolling the page sideways on a phone', async ({
+  page,
+}) => {
+  const show = 'The Unbelievably Long Title of a Show That Never Fits on a Small Screen at All';
+  const episode = `${show} - S12E345 - An Equally Long Episode Title With Nothing To Break It`;
+  await answerWith(page, {
+    generate: { state: 'running', show, episode, stage: 'generate', updated_at: Date.now() / 1000 },
+    merge: {
+      state: 'running',
+      episode: episode.replace(/ /g, '_'),
+      stage: 'mux',
+      updated_at: Date.now() / 1000,
+    }, // no break points
+  });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await openSignedIn(page, '#/runs');
+  await expect(nowRunning(page).locator('tbody tr')).toHaveCount(2);
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow, `#/runs overflows by ${overflow}px`).toBeLessThanOrEqual(0);
+  await expectNoAxeViolations(page);
+});

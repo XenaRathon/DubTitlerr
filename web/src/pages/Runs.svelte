@@ -497,6 +497,15 @@
   .runs-now {
     max-width: 40rem;
   }
+  /* A long show or episode name (or a "stale since" time) wraps, even with no space to break at, so the table never
+     pushes the page wider than a phone. */
+  .runs-now th,
+  .runs-now td {
+    overflow-wrap: anywhere;
+  }
+  .runs-now :global(.badge) {
+    white-space: normal;
+  }
   .runs-now th[scope='row'] {
     font-weight: 600;
     text-align: left;
