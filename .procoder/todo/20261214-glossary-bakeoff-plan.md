@@ -83,7 +83,7 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 
 **Proof**
 
-- `procoder check docs/glossary-bakeoff/PLAN.md`: "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)". The two infos are pre-existing, in `release.yml` and `Dockerfile.builder`.
+- `procoder check docs/glossary-bakeoff/PLAN.md`: "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 3 hygiene finding(s) (0 blocking)", run at 73d7e69. All three are info: two pre-existing (`release.yml`, `Dockerfile.builder`) and one about a 79-character commit subject on 31e5394.
 - `git diff --stat origin/main...HEAD` lists only `.procoder/todo/20261214-glossary-bakeoff-plan.md` and `docs/glossary-bakeoff/PLAN.md`.
 - No GPU, model, network or code change. The only network access was `gh api` plus a clone of Verbatim into the session scratchpad. Nothing pushed.
 
