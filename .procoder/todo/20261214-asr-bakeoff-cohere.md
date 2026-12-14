@@ -213,3 +213,25 @@ Checked: HEAD is 5f9fa5e (matches REVIEW_SHA); the criteria hash matches; 70f0ba
 - K2 (a2dcc42, info) addressed: the README bullet says to merge each Phase B Whisper report with the Cohere report separately.
 - K3 (a2dcc42, info) unchanged, as expected.
 - Tried this round: duplicate episode names in one entrant fall to the run-order path (no silent dedupe); a report stripped of per-episode text (as the committed September files are) can't be paired across different orders and gives None, never a guess.
+
+**Round 3** (CI run 49395435231, job test (3.11): two tests failed on `ModuleNotFoundError: No module named numpy`). Fixed in commit 4df8ac9, not pushed.
+
+**Cause.** `run_cohere` decodes each chunk with `wav_to_float32`, which imports numpy lazily. numpy arrives with transformers in the Cohere venv, but CI installs only `pytest pysubs2 jellyfish` (`.github/workflows/ci.yml:35`). Locally `.venv` had numpy, so the two tests passed here.
+
+**Fix, tests only (`tests/test_asr_bakeoff.py`).** The harness is unchanged and still import-light: numpy stays a lazy import inside `wav_to_float32`. `_local_audio`, the helper both tests use to stub the audio path, now:
+- replaces `ab.wav_to_float32` with a stdlib decoder (`wave` + `struct`) that returns `_Pcm`, a list tagged `dtype="float32"`, `ndim=1`. So the assertions that the processor receives a 1-D float32 array of 16000 samples per chunk still hold;
+- sets `sys.modules["numpy"] = None`, so any numpy import on `run_cohere`'s path fails in every environment, not only in CI. With numpy installed, this run would otherwise have passed again without proving anything.
+
+`wav_to_float32` itself stays covered by `test_wav_to_float32_scales_int16_pcm_to_unit_range`, which runs where numpy exists and is skipped (`importorskip`) where it doesn't.
+
+**Proof**
+
+- **Scratch venv with exactly CI's install set:** `uv venv --python 3.11` plus `uv pip install pytest pysubs2 jellyfish`; `python -c "import numpy"` gives `ModuleNotFoundError: No module named 'numpy'`.
+  - **Before the fix:** `pytest -q tests/test_asr_bakeoff.py::test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned tests/test_asr_bakeoff.py::test_run_entrant_labels_cohere_fp16_and_carries_the_unaligned_total` gave `2 failed in 0.32s` (`assert [] == ['Kaelin,', 'On']`, `KeyError: 'unaligned_words'`). The numpy error is caught as an episode error, so no words come back.
+  - **After:** the same command gave `2 passed in 0.15s`.
+  - **Whole file in that venv:** `70 passed, 3 skipped`. The skips are the two generate-argv tests (no faster_whisper) and the numpy-only decoder test.
+- **`.venv` (numpy present):** `tests/test_asr_bakeoff.py` gave `73 passed`. The full suite, `python -m pytest -p no:cacheprovider -o addopts="" -q`, gave **5219 passed in 283.38s**.
+- **Gate:** `procoder check tests/test_asr_bakeoff.py` gave "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 70 hygiene finding(s) (0 blocking)". `ruff check` and `ruff format --check` are clean.
+- `git diff --stat 562cc12...HEAD`: the same 6 Owns files.
+
+**Escalation:** none new. CI and the Cohere venv differ on purpose; a test that needs a GPU-side library should stub it like this or skip.
