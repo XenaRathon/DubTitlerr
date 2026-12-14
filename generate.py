@@ -448,6 +448,16 @@ def write_words(stem, words, segments, audio_duration, initial_prompt=""):
     _atomic_write(out_for(stem + WORDS_SUFFIX), lambda f: json.dump(doc, f))
 
 
+def _sidecar_paths(stem, suffixes=None):
+    """Where each pipeline sidecar is parked, found and dropped: the writer's path (common.out_path: all of
+    SIDECAR_SUFFIXES are written through out_for), then the raw path where it differs. park_stale_sidecars,
+    parked_sidecars and drop_parked_sidecars all use this one list, so parking and restoring cannot disagree under
+    OUTPUT_ROOT."""
+    written = [stem + s for s in suffixes or SIDECAR_SUFFIXES]
+    at_writer = [common.out_path(p) for p in written]
+    return at_writer + [p for p in written if p not in at_writer]
+
+
 def park_stale_sidecars(stem, suffixes=None):
     """Move the sidecars LEFT BEHIND by a superseded pipeline version (see
     common.stale_version_stamp) out of the way. They are last version's output, not
@@ -493,10 +503,7 @@ def park_stale_sidecars(stem, suffixes=None):
     # Also the file a sidecar delivery left under OUTPUT_SUFFIX (whatever that is by now): it is last version's output, or was
     # built for a video that has been replaced, and is as stale as the pipeline's own copy. Never narrowed by ``suffixes``.
     delivered = common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX))
-    written = [stem + s for s in suffixes or SIDECAR_SUFFIXES]
-    at_writer = [common.out_path(p) for p in written]
-    candidates = at_writer + [p for p in written if p not in at_writer] + delivered
-    for p in candidates:
+    for p in _sidecar_paths(stem, suffixes) + delivered:
         try:
             if os.path.getmtime(p) > stamp_mtime:
                 continue  # newer than the stamp -> this run's work
@@ -507,8 +514,9 @@ def park_stale_sidecars(stem, suffixes=None):
 
 
 def parked_sidecars(stem):
-    """Basenames of this episode's parked previous output, sorted. Empty when there is none."""
-    return sorted(os.path.basename(stem + s + STALE_SUFFIX) for s in SIDECAR_SUFFIXES if os.path.exists(stem + s + STALE_SUFFIX))
+    """Basenames of this episode's parked previous output, sorted, each name once (a copy parked at both the writer's and
+    the raw path is one sidecar). Empty when there is none."""
+    return sorted({os.path.basename(p + STALE_SUFFIX) for p in _sidecar_paths(stem) if os.path.exists(p + STALE_SUFFIX)})
 
 
 def drop_parked_sidecars(stem):
@@ -516,7 +524,7 @@ def drop_parked_sidecars(stem):
     insurance against a failed replacement, and the replacement landed."""
     # the delivered file by its recorded NAME: what is parked is no longer the file at that name, so nothing else could match
     recorded = common.recorded_sidecar_path(stem, read_stamp(stem + STAMP_SUFFIX))
-    for p in [stem + s for s in SIDECAR_SUFFIXES] + ([recorded] if recorded else []):
+    for p in _sidecar_paths(stem) + ([recorded] if recorded else []):
         try:
             os.remove(p + STALE_SUFFIX)
         except OSError:
