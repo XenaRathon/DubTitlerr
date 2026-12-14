@@ -47,3 +47,57 @@ Answer, each with a source (official docs, model card or repo, with a URL and th
 ## Evidence
 
 ## Result
+
+**Outcome: done.** `docs/asr-bakeoff/cohere-transcribe-2.md` answers questions 1-6, committed on `docs/cohere-transcribe-research`. Every `path:line` in it was re-read with `sed -n` before the commit, and three ranges were tightened.
+
+**Answers in brief**
+
+- **Q1, what it is.** Open weights, Apache 2.0, not gated; Apache 2.0 code is compatible with a GPL-3.0 app.
+  - Sizes, from the Hugging Face API (no auth, read 2026-12-14):
+    - 2B: 2,147,302,279 BF16 parameters, a 4.29 GB `model.safetensors`, commit `e7a14c4`;
+    - Nano: 456,018,823 parameters, 0.91 GB, commit `d99838e`.
+  - 14 languages. The model card claims an English WER of 4.97 (Open ASR 9-set average) against Whisper large-v3's 8.24.
+  - The same leaderboard also ranks Qwen3-ASR-1.7B above Whisper (6.15), yet Qwen lost to Whisper on our dub audio (`docs/wiki/Choosing-an-ASR-Model.md:19-27`).
+- **Q2, local fit (a plain answer).** Neither card has native bf16, so the model would be cast to fp16. Whether quality holds at fp16 is **unverified**.
+  - **6 GB:** the 2B model very likely does not fit. canary-1b-v2, half its size, ran out of memory at load on the 1060 (`docs/asr-bakeoff/gtx1060-6gb.json`). Nano likely fits.
+  - **8 GB:** the 2B model plausibly fits; Nano fits.
+  - All VRAM figures are **unverified** until the run.
+  - Long audio: clips over 35 s are split automatically at quiet points (model card line 148). The harness should still pre-chunk, because of the earlier Qwen out-of-memory lesson (`tools/asr_bakeoff.py:633-641`).
+- **Q3, what is lost against `generate.py:1002-1013`:**
+  - the name prompt: "No unstructured prompting… custom vocabulary lists are not supported" (model card line 436);
+  - per-word probability, `avg_logprob` and `no_speech_prob`. Token scores are probably reachable through `output_scores`, but that is **unverified**;
+  - beam search whenever word timestamps are on: timestamps need greedy decoding (model card line 181; the transformers source raises `ValueError` otherwise).
+  - **Kept:** 10 ms word timestamps. **Gained:** built-in silence robustness (HushBench 0.00%).
+- **Q4, harness fit.** Today `run_entrant` would misroute `CohereLabs/...` to NeMo (`tools/asr_bakeoff.py:773-790`).
+  - Follow-up task: `is_cohere_name`, `CohereRun`, `run_cohere` (lazy transformers import, fp16, `chunk_wav`, `align_word_timestamps`) and a pure `parse_cohere_words`.
+  - About 200 lines of tool plus 6-8 tests (~120 lines) in `tests/test_asr_bakeoff.py`, none importing a GPU library.
+  - A separate venv for transformers ≥ 5.27; whether it actually conflicts with the existing pins is **unverified**.
+- **Q5, the A/B plan.**
+  - **Phase A:** the September set (Solo Leveling S02E04, Fate/Zero S01E01, the Kaguya movie with its real dub reference) on both cards. Whisper has to be re-run, because the September transcripts were stripped before commit.
+  - **Phase B:** the validated-show spread from the glossary plan, with Whisper run both neutral and with the glossary prompt.
+  - Commands are in the doc.
+  - GPU time is an **estimate** by analogy with measured Qwen3-ASR `wall_s`: Phase A takes about 1.6 h on the 2070S and 2.5 h on the 1060.
+  - The decision rule (drop / offer as an option / switch the default) is in the doc. Switching the default also needs a replacement for the confidence signals.
+- **Q6, coolcoder613eb's patches.**
+  - No public DubTitlerr fork or branch: `repos/coolcoder613eb/DubTitlerr` returns "Not Found", and the three forks of the repo belong to others.
+  - In issue #68 they offered to send patches privately, so none are public.
+  - Their `audio.cpp` fork has two OmniVoice Latin commits and nothing about Cohere. Upstream `audio.cpp` is a listed Cohere runtime; whether their patches use it is **unverified**.
+
+**How the sources were read**
+
+- `gh` returned HTTP 401 with no token. The issue, comments, repos, forks and gists were read through the unauthenticated GitHub REST API with `curl`; no token was used and nothing was posted.
+- The model card and Cohere blog were first read by a web-fetch subagent. The decisive facts (license, gating, sizes, timestamps, prompting, chunking, greedy-only alignment) were re-read first-hand: the Hugging Face model API, the raw model card at the pinned sha, and the transformers `cohere_asr_v2` source via ctx7 (2 calls).
+- Blog-only details (API pricing, the curl example) were not re-read, and are marked **unverified** or left out.
+- No model download, no GPU run, no push.
+
+**Proof**
+
+- `procoder check docs/asr-bakeoff/cohere-transcribe-2.md`: "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)". Both are pre-existing infos, in `release.yml` and `Dockerfile.builder`.
+- `git diff --stat origin/main...HEAD` lists only the task file and `docs/asr-bakeoff/cohere-transcribe-2.md`; see the commit log on the branch.
+
+**Escalations (for the lead or user)**
+
+- The decision-rule thresholds (2-point WER margin, 2% unaligned words, 2× wall time) are proposals; confirm them before the run.
+- A Cohere venv means a new requirements file outside this task's Owns list. The follow-up task decides where it goes.
+- The maintainer may receive coolcoder613eb's patches privately on Discord. If they arrive, they could replace or speed up the follow-up coding task.
+- Outside `Owns:`: the task header says "scout@claude sonnet"; this seat ran Opus.
