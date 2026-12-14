@@ -396,6 +396,8 @@ while :; do
 	[ -f "$APP_DIR/review_settings_write.py" ] || python3 "$APP_DIR"/review_requests.py write-effective-env "$EFFECTIVE_ENV_FILE" </dev/null 2>&1 || echo "  effective.env write failed (continuing)"
 	drain_requests
 	while IFS= read -r show; do
+		# generate.py exited 78 on a request above: no show starts this pass either
+		[ "$_gpu_config_stop" -eq 0 ] || break
 		if stop_requested; then
 			echo "gen_loop: soft stop, not starting ${show:-the next show}"
 			exit 0
