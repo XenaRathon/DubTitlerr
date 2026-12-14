@@ -12,7 +12,7 @@ if "faster_whisper" not in sys.modules:
     sys.modules["faster_whisper"] = _fake
 import generate  # noqa: E402
 
-HINT = "This GPU has no int8 path. Set COMPUTE_TYPE=float16 (or int8_float16) in Settings and restart."
+HINT = "This GPU has no int8 path. Set COMPUTE_TYPE=float16 in Settings and restart."
 # ctranslate2's message when cuBLAS cannot run the int8 GEMM (the status name is the part that matters)
 CUBLAS = "cuBLAS failed with status CUBLAS_STATUS_NOT_SUPPORTED"
 OOM = "CUDA failed with error out of memory"
@@ -40,7 +40,7 @@ def _run(monkeypatch, tmp_path, capsys, message, compute, exc_type=RuntimeError)
     return exit_.value.code, out.out + out.err
 
 
-@pytest.mark.parametrize("compute", ["int8", "int8_float16", "int8_float32", "int8_bfloat16"])
+@pytest.mark.parametrize("compute", ["int8", "int8_float16", "int8_float32", "int8_bfloat16", "auto", "AUTO"])
 def test_the_cublas_failure_with_an_int8_type_logs_the_plain_fix_once(monkeypatch, tmp_path, capsys, compute):
     code, out = _run(monkeypatch, tmp_path, capsys, CUBLAS, compute)
     assert out.count(HINT) == 1
@@ -107,8 +107,9 @@ def _run_with_marker(monkeypatch, tmp_path, capsys, message, compute):
 
 
 def test_the_int8_cublas_case_exits_78_and_leaves_no_fail_marker(monkeypatch, tmp_path, capsys):
-    code, marker = _run_with_marker(monkeypatch, tmp_path, capsys, CUBLAS, "int8")
-    assert code == 78 and not marker.exists()
+    for compute in ("int8", "auto"):
+        code, marker = _run_with_marker(monkeypatch, tmp_path, capsys, CUBLAS, compute)
+        assert code == 78 and not marker.exists(), compute
 
 
 def test_other_gpu_errors_exit_3_and_keep_the_marker(monkeypatch, tmp_path, capsys):

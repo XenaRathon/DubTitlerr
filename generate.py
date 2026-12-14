@@ -25,8 +25,8 @@ Env:
   WHISPER_MODEL   default large-v3-turbo  (in the container this is set FOR you by the image --
                   Dockerfile.builder bakes a model and exports its name as this var, so the
                   default below only applies to a bare checkout. See the MODEL comment.)
-  COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality, and float16 or
-                  int8_float16 on a card whose cuBLAS has no int8 path, e.g. Blackwell: the run then logs a hint)
+  COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality, and use float16
+                  on a card whose cuBLAS has no int8 path, e.g. Blackwell: int8 types and auto then log a hint and exit 78)
   MODEL_DIR       default /subgen/models  (reuse subgen's downloaded model)
   WHISPER_AUDIO_FILTER  default highpass=f=80,compand=... (V2 A8; "" disables it, the
                   pre-A8 ffmpeg command)
@@ -1143,7 +1143,13 @@ def filter_only_re(files, pattern):
 
 # Exit code for a configuration error (the one mux.py uses too): gen_loop.sh stops starting shows and requests for the pass on it.
 EXIT_GPU_CONFIG = 78
-CUBLAS_INT8_HINT = "This GPU has no int8 path. Set COMPUTE_TYPE=float16 (or int8_float16) in Settings and restart."
+CUBLAS_INT8_HINT = "This GPU has no int8 path. Set COMPUTE_TYPE=float16 in Settings and restart."
+
+
+def _is_int8ish(compute):
+    """An int8 compute type, or "auto", which ctranslate2 can resolve to int8_float16 on such a card ("default" is left alone)."""
+    c = str(compute).lower()
+    return "int8" in c or c == "auto"
 
 
 def cublas_int8_hint(exc, compute):
@@ -1153,7 +1159,7 @@ def cublas_int8_hint(exc, compute):
     RuntimeError ("cuBLAS failed with status CUBLAS_STATUS_NOT_SUPPORTED"). There is no cheap way to ask up front, so the
     message is matched after the fact, the way Verbatim's pipeline/transcribe.py does (`"CUBLAS"` in the upper-cased message
     and `"int8"` in the compute type; MIT, (c) 2026 wastedpadre; the idea only, no code copied)."""
-    if "CUBLAS" in str(exc).upper() and "int8" in str(compute).lower():
+    if "CUBLAS" in str(exc).upper() and _is_int8ish(compute):
         return CUBLAS_INT8_HINT
     return None
 
