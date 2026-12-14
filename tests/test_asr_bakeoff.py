@@ -1005,3 +1005,24 @@ def test_glossary_only_mode_never_reads_the_subtitle_track(monkeypatch, tmp_path
     gdir, _ = _context_world(monkeypatch, tmp_path)
     monkeypatch.setattr(mine_glossary, "eng_sub_text", lambda v: (_ for _ in ()).throw(AssertionError("must not read")))
     assert ab.make_qwen_context_fn("glossary", gdir)("/lib/Show/S1/ep1.mkv")
+
+
+def test_context_builder_with_the_real_glossary_asr_bakeoff_lookup_and_extractor(monkeypatch, tmp_path):
+    """No stand-in: the reused find_glossary (first ancestor directory with <name>.json) and verbatim_terms."""
+    import json
+
+    import mine_glossary
+
+    gdir = tmp_path / "gloss"
+    gdir.mkdir()
+    (gdir / "Show.json").write_text(json.dumps({"show": "Show", "initial_prompt": "This is Show. Spell names: Luffy."}))
+    video = tmp_path / "media" / "Show" / "Season 1" / "ep1.mkv"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"x")
+    monkeypatch.setattr(mine_glossary, "eng_sub_text", lambda v: "We saw Alabasta. We left Alabasta. We met Vivi.")
+    assert ab.make_qwen_context_fn("glossary", str(gdir))(str(video)) == "This is Show. Spell names: Luffy."
+    out = ab.make_qwen_context_fn("glossary+baseline", str(gdir))(str(video))
+    assert out == "This is Show. Spell names: Luffy. Names and terms used in this episode: Alabasta"  # Vivi has one occurrence
+    other = tmp_path / "media" / "Other" / "ep.mkv"
+    other.parent.mkdir()
+    assert ab.make_qwen_context_fn("glossary", str(gdir))(str(other)) == ""
