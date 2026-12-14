@@ -204,3 +204,12 @@ Tried and held: routing (`is_whisper_name` is False for the CohereLabs ids); a N
 - [info] K3 `tools/asr_bakeoff.py:993`: `del model, processor` leaves the last chunk's `inputs`/`out` (GPU tensors) referenced until `run_cohere` returns, so the in-function `empty_cache` doesn't free them. They go at return, before the next entrant loads, so there's no effect in practice; the same pattern as `run_qwen`.
 
 70f0baf reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/reviewer-70f0baf.json
+
+5f9fa5e critic @ critic: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/critic-5f9fa5e.json
+
+Checked: HEAD is 5f9fa5e (matches REVIEW_SHA); the criteria hash matches; 70f0baf..5f9fa5e touches only this task file, so the reviewer's PASS at 70f0baf (no findings) covers the same code. Full suite at HEAD (`.venv/bin` first, temp HOME): `5219 passed`; `ruff check` clean on both Python files; `git diff --name-only 562cc12...HEAD` lists only Owns files.
+
+- K1 (a2dcc42) fixed: `_agreement_texts` (`tools/asr_bakeoff.py:191`) pairs per-episode text by name in sorted order, and falls back to run order only when both sides list the same order; otherwise it returns None. My a2dcc42 probe (identical transcripts, swapped order, through `merge_reports`) now gives `0.0` (was `1.0`). Every runner writes `ep["text"]` as the same `" ".join` of that episode's segment texts that fed `texts` (`:597`, `:686`, `:811`, `:998`), so a single-run report's agreement is unchanged in substance. The one difference is that a partly transcribed errored episode no longer leaks into the join, which is better.
+- K2 (a2dcc42, info) addressed: the README bullet says to merge each Phase B Whisper report with the Cohere report separately.
+- K3 (a2dcc42, info) unchanged, as expected.
+- Tried this round: duplicate episode names in one entrant fall to the run-order path (no silent dedupe); a report stripped of per-episode text (as the committed September files are) can't be paired across different orders and gives None, never a guess.
