@@ -106,6 +106,37 @@ Not in this task: the run itself (homelab), and the redacted README, which comes
 - **Unverified on real inputs:** the real `eng_sub_text` path against actual media (only the muxed-track guard is tested, through a stubbed ffprobe), the GPU decode, and `text_stages` on a full-length word list. `generate.text_stages` is exercised on a four-word list only.
 - Escalation, outside Owns: `PLAN.md` §6 says `tools/asr_bakeoff.run_whisper` hard-codes the prompt at line 480; at 7622964 it is at `tools/asr_bakeoff.py:568`. The other line cites in the plan were not re-checked beyond the ones I used (all matched by name).
 
+**Round 2** (critic REJECT at e1abe29: K1 blocker, I1; I2 accepted). Fixed in 9f1b63a on `feat/glossary-asr-bakeoff`, not pushed. Written by code-coder2; round 1 was code-coder3.
+
+**K1: hyphenated names.** `false_names` now judges a card token by its hyphen-separated parts, the same split `ab.normalise_words` uses to build `known`.
+
+- `parts = [p for p in tok.split("'")[0].lower().split("-") if len(p) >= 3]`. The token is **one** false name when any part is unknown and not English, and none when every part is known. Possessives are still judged before the apostrophe; the 3-letter floor now applies per part; counting is still per occurrence. The docstring says this.
+- **The critic's repro, with the real `_is_english`** (inventory `Gum-Gum Pistol` and `Luffy`, reference `Gum-Gum Pistol! Luffy-san, wait. Gum-Gum Pistol.`):
+  - `Gum-Gum Pistol! Luffy-san, wait.` gives **0** (was 2);
+  - `Gum Gum Pistol! Luffy san, wait.` gives 0;
+  - `Zorbo-kun, wait.` gives 1.
+- **Tests** (`tests/test_glossary_asr_bakeoff.py`):
+  - `test_hyphenated_forms_of_the_reference_or_inventory_are_not_false_names`: the repro, both spellings 0, and a hyphenated inventory name known through the inventory alone;
+  - `test_a_genuinely_unknown_hyphenated_name_is_still_one_false_name`: `Zorbo-kun` gives 1, an invented honorific `Luffy-kun` gives 1, `Zorbo-san` gives 1, and `Zorbo-kun's … Zorbo-kun!` gives 2;
+  - `test_short_parts_of_a_hyphenated_token_are_not_judged`: `Ka-Luffy` gives 0, `Ka-Zorbo` gives 1.
+
+**I1: the methodology line.** `render_markdown`'s opening paragraph now adds: "Inventory terms match whole words, case-insensitively, so a term that is also a common word (`Captain`, `Will`) counts in lowercase speech too; a possessive such as `Luffy's` is its own inventory term, separate from `Luffy`. Both dilute differences between arms rather than favour one." Test: `test_the_report_methodology_names_case_insensitive_matching_and_possessives`.
+
+**Proof**
+
+- **Red at e1abe29 code:** `python -m pytest -q tests/test_glossary_asr_bakeoff.py` gave `3 failed, 48 passed`:
+  - `test_hyphenated_forms_of_the_reference_or_inventory_are_not_false_names`
+  - `test_short_parts_of_a_hyphenated_token_are_not_judged`
+  - `test_the_report_methodology_names_case_insensitive_matching_and_possessives`
+
+  `test_a_genuinely_unknown_hyphenated_name_is_still_one_false_name` passed before and after: it guards the half that already worked, so the fix can't trade one error for the other.
+
+- **Green:** `51 passed in 0.69s`. The full suite, `python -m pytest -p no:cacheprovider -o addopts="" -q` with `.venv/bin` first on PATH, gave **5307 passed in 287.16s**.
+- **Gate:** `procoder check tools/glossary_asr_bakeoff.py tests/test_glossary_asr_bakeoff.py` gave "2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 77 hygiene finding(s) (0 blocking)". `ruff check` is clean, and `ruff format --check` gives "2 files already formatted".
+- **Diff:** `git diff --name-only origin/main...HEAD` lists the tool, its test and this task file, all in Owns.
+
+**Judgement call, for the lead:** an honorific the reference doesn't contain (`Luffy-kun` when the reference says `Luffy`) now counts as a false name, because `kun` is unknown and not English. That is consistent with how unhyphenated tokens are judged: `Luffy kun` would count `kun` only if it were capitalised, which it isn't, so that spelling counts 0. A capitalised honorific after a hyphen is therefore stricter than the spaced form. I left it, since an arm inventing an honorific is a real deviation from the reference; say if honorifics should be exempt.
+
 ## Review
 
 285d53d reviewer @ code-reviewer: PASS, verdict file reviews/20261214-glossary-asr-bakeoff-tool/reviewer-285d53d.json
