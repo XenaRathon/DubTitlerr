@@ -166,3 +166,21 @@ No model download and no GPU run: that's the homelab's step after this merges.
 ## Review
 
 958a90b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-cohere/reviewer-958a90b.json
+
+a2dcc42 critic @ critic: REJECT, verdict file reviews/20261214-asr-bakeoff-cohere/critic-a2dcc42.json
+
+Checked: HEAD is a2dcc42 (matches REVIEW_SHA); the criteria hash matches; 958a90b..a2dcc42 touches only this task file, so the reviewer's PASS at 958a90b (no findings) covers the same code. Full suite at HEAD (`.venv/bin` first, temp HOME): `5215 passed`; `ruff check` clean on both Python files; `git diff --name-only 562cc12...HEAD` lists only Owns files. In a bare Python venv with no packages, `import asr_bakeoff` loads (only `hallucination`/`reflow` from the repo, both stdlib-only) and pulls in none of generate, faster_whisper, torch, transformers or numpy.
+
+Transformers calls checked against the v5.27.1 source myself (`processing_cohere_asr_v2.py`, `modeling_cohere_asr_v2.py`, `feature_extraction_cohere_asr.py`, `model_doc/cohere_asr_v2.md`, `setup.py`):
+- `apply_transcription_request(audio, language, transcript_mode)` takes a 16 kHz numpy array, and `clean`/`verbatim` are its modes.
+- `generate` raises unless `num_beams` is 1, and needs `decoder_input_ids`, which the processor supplies.
+- `audio_chunk_index` is absorbed in `prepare_inputs_for_generation`, so `generate(**inputs)` is safe.
+- `decode(..., audio_chunk_index=...)` needs the language token in the sequences, and `generate` returns them with the prompt.
+- The extractor keeps audio whole at `total_samples <= chunk_size`.
+- `generate` and `align_word_timestamps` require torchaudio, and the `audio` extra installs it (`extras["audio"] = torchaudio, soundfile, soxr`).
+
+Tried and held: routing (`is_whisper_name` is False for the CohereLabs ids); a NeMo/Qwen run no longer calls `load_glossary`, and only `run_whisper` reads `generate.INITIAL_PROMPT`; the README commands match section 5.
+
+- [should-fix] K1 `tools/asr_bakeoff.py:201` (via `merge_reports`, `:1118`): agreement joins each entrant's segment texts in run order (`cross_wer`, `:184`), and `pairwise_agreement` only checks that the episode *sets* match. Inside one run every entrant shares one order. Across the two venvs' reports, which is the only reason the merge exists, the order comes from two separate command lines. Probe: two entrants with identical transcripts for ep1, ep2, merged with the second report in order ep2, ep1, gives `agreement_wer` 1.0 instead of 0.0, with no warning. With Kaguya (142 min) and two short episodes, a swapped order gives a large but plausible-looking number. Fix: join per episode by name (each episode's text in a fixed order), or have the merge refuse reports whose clean-episode order differs. Add a test with the order swapped.
+- [info] K2 section 5's Phase B runs Whisper twice (neutral and with the glossary prompt) under the same label `large-v3 (int8)`, so those two reports can't be merged together (`merge_reports` refuses the duplicate). Each can still be merged with the Cohere report separately; worth one line in the README section when Phase B runs.
+- [info] K3 `tools/asr_bakeoff.py:993`: `del model, processor` leaves the last chunk's `inputs`/`out` (GPU tensors) referenced until `run_cohere` returns, so the in-function `empty_cache` doesn't free them. They go at return, before the next entrant loads, so there's no effect in practice; the same pattern as `run_qwen`.
