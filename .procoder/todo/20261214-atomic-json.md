@@ -135,3 +135,7 @@ Out of scope: the heartbeat, and any other file.
 
 1. `strict=True` on a zip that cannot be proven equal would turn a silent truncation into a `ValueError`; that is the reason for `False` as the default, and it is today's behaviour. The 20 `False` sites are candidates for `True` if anyone wants the extra check later, with a test per site.
 2. No other file in those lists was edited, and none of the round 1 writers was touched.
+
+## Review
+
+50c116f reviewer @ code-reviewer: PASS, verdict file reviews/20261214-atomic-json/reviewer-50c116f.json
