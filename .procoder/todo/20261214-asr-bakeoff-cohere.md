@@ -1,6 +1,6 @@
 # feat(asr-bakeoff): Cohere Transcribe 2 entrant, cross-report merge, and its own venv (#68)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude sonnet (code-coder2)
@@ -22,6 +22,7 @@ The user approved the A/B of Cohere Transcribe 2 against Whisper as written in `
    - the VRAM peak, and a proven offload.
 
    The label is `"<name> (fp16)"` on cuda. Check the transformers API you call against current docs (`npx ctx7@latest`), and cite it in Result.
+
 3. **`parse_cohere_words`:** a pure function, as the doc describes.
 4. **Token scores:** optional, behind a flag, only if the API path checks out in the docs. Otherwise leave it out and say so.
 5. **Venv imports:** import `generate` only when a whisper entrant runs (`:920`), so the Cohere venv needs no faster-whisper. Keep the glossary behaviour for whisper entrants the same.
@@ -29,6 +30,7 @@ The user approved the A/B of Cohere Transcribe 2 against Whisper as written in `
 7. **`tools/requirements-cohere.txt`,** and a short "Running the Cohere entrant" section in `docs/asr-bakeoff/README.md`. The section gives the venv commands from the doc's section 5, and the bf16→fp16 and greedy-only caveats. Don't edit the wiki.
 
 **Tests** (all with no GPU import; check through `sys.modules`):
+
 - routing for Cohere, NeMo and Qwen names;
 - `parse_cohere_words`: offsets, `None` timestamps, empty chunks;
 - the chunk merge keeps order;
@@ -55,14 +57,36 @@ No model download and no GPU run: that's the homelab's step after this merges.
 
 ## Acceptance criteria
 
-- [ ] A `CohereLabs/...` entrant routes to `run_cohere`; NeMo and Qwen names route as before (tests).
-- [ ] `run_cohere` follows the harness rules (lazy GPU imports, failed load recorded, chunking with offsets, unaligned-word count, VRAM peak, offload); the transformers calls are cited from current docs.
-- [ ] `--report-only` merges several reports, and agreement is computed across them (test).
-- [ ] A run with no whisper entrant does not import `generate` or faster-whisper (test).
-- [ ] `tools/requirements-cohere.txt` and the README section let the homelab run section 5's commands.
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat 562cc12...HEAD` lists only Owns files.
+- [x] A `CohereLabs/...` entrant routes to `run_cohere`; NeMo and Qwen names route as before (tests).
+- [x] `run_cohere` follows the harness rules (lazy GPU imports, failed load recorded, chunking with offsets, unaligned-word count, VRAM peak, offload); the transformers calls are cited from current docs.
+- [x] `--report-only` merges several reports, and agreement is computed across them (test).
+- [x] A run with no whisper entrant does not import `generate` or faster-whisper (test).
+- [x] `tools/requirements-cohere.txt` and the README section let the homelab run section 5's commands.
+- [x] Gate and suites pass (outputs pasted); `git diff --stat 562cc12...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=8cd87b7068b5e4d4be3a72f9f3c912e60394f0205a0ee70c256962feb01a584d -->
+
+Head: 5757453ad46d4b2c0b9f5dea03e866c1a821f3bc
+Criteria sha256: 5e76172e54ffb9972d3c6e0075f7381bd9e64a587cd5d4d3f087e173d233ed54
+
+- reviewer: code-reviewer; review_sha 09050ca53a0a1099a55c1cf5237de0ea22dfb842; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-cohere/reviewer-09050ca.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha a30027b38bd52c26553857d5de4d10c07ae01643; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-cohere/critic-a30027b.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49404828282/job/152064073629 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49404828282/job/152064074049 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49404828282/job/152064073143 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49404828282/job/152064073668 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49404828282/job/152064073739 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -190,6 +214,7 @@ a2dcc42 critic @ critic: REJECT, verdict file reviews/20261214-asr-bakeoff-coher
 Checked: HEAD is a2dcc42 (matches REVIEW_SHA); the criteria hash matches; 958a90b..a2dcc42 touches only this task file, so the reviewer's PASS at 958a90b (no findings) covers the same code. Full suite at HEAD (`.venv/bin` first, temp HOME): `5215 passed`; `ruff check` clean on both Python files; `git diff --name-only 562cc12...HEAD` lists only Owns files. In a bare Python venv with no packages, `import asr_bakeoff` loads (only `hallucination`/`reflow` from the repo, both stdlib-only) and pulls in none of generate, faster_whisper, torch, transformers or numpy.
 
 Transformers calls checked against the v5.27.1 source myself (`processing_cohere_asr_v2.py`, `modeling_cohere_asr_v2.py`, `feature_extraction_cohere_asr.py`, `model_doc/cohere_asr_v2.md`, `setup.py`):
+
 - `apply_transcription_request(audio, language, transcript_mode)` takes a 16 kHz numpy array, and `clean`/`verbatim` are its modes.
 - `generate` raises unless `num_beams` is 1, and needs `decoder_input_ids`, which the processor supplies.
 - `audio_chunk_index` is absorbed in `prepare_inputs_for_generation`, so `generate(**inputs)` is safe.
@@ -199,7 +224,7 @@ Transformers calls checked against the v5.27.1 source myself (`processing_cohere
 
 Tried and held: routing (`is_whisper_name` is False for the CohereLabs ids); a NeMo/Qwen run no longer calls `load_glossary`, and only `run_whisper` reads `generate.INITIAL_PROMPT`; the README commands match section 5.
 
-- [should-fix] K1 `tools/asr_bakeoff.py:201` (via `merge_reports`, `:1118`): agreement joins each entrant's segment texts in run order (`cross_wer`, `:184`), and `pairwise_agreement` only checks that the episode *sets* match. Inside one run every entrant shares one order. Across the two venvs' reports, which is the only reason the merge exists, the order comes from two separate command lines. Probe: two entrants with identical transcripts for ep1, ep2, merged with the second report in order ep2, ep1, gives `agreement_wer` 1.0 instead of 0.0, with no warning. With Kaguya (142 min) and two short episodes, a swapped order gives a large but plausible-looking number. Fix: join per episode by name (each episode's text in a fixed order), or have the merge refuse reports whose clean-episode order differs. Add a test with the order swapped.
+- [should-fix] K1 `tools/asr_bakeoff.py:201` (via `merge_reports`, `:1118`): agreement joins each entrant's segment texts in run order (`cross_wer`, `:184`), and `pairwise_agreement` only checks that the episode _sets_ match. Inside one run every entrant shares one order. Across the two venvs' reports, which is the only reason the merge exists, the order comes from two separate command lines. Probe: two entrants with identical transcripts for ep1, ep2, merged with the second report in order ep2, ep1, gives `agreement_wer` 1.0 instead of 0.0, with no warning. With Kaguya (142 min) and two short episodes, a swapped order gives a large but plausible-looking number. Fix: join per episode by name (each episode's text in a fixed order), or have the merge refuse reports whose clean-episode order differs. Add a test with the order swapped.
 - [info] K2 section 5's Phase B runs Whisper twice (neutral and with the glossary prompt) under the same label `large-v3 (int8)`, so those two reports can't be merged together (`merge_reports` refuses the duplicate). Each can still be merged with the Cohere report separately; worth one line in the README section when Phase B runs.
 - [info] K3 `tools/asr_bakeoff.py:993`: `del model, processor` leaves the last chunk's `inputs`/`out` (GPU tensors) referenced until `run_cohere` returns, so the in-function `empty_cache` doesn't free them. They go at return, before the next entrant loads, so there's no effect in practice; the same pattern as `run_qwen`.
 
