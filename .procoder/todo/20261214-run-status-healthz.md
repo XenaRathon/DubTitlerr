@@ -73,3 +73,85 @@ Out of scope: the cuBLAS hint (a later task also edits `generate.py`, so keep yo
 ## Evidence
 
 ## Result
+
+**Outcome:** both gaps are closed on `feat/run-status-healthz` (commits `e98e22a`, `311d99e`, `437c4e8`; nothing pushed). `gen_loop.sh` now writes the heartbeat `/healthz` reads, and each loop writes its own run-status file, served by `GET /api/runs/current` and shown in a "Now running" section on the Runs page. All seven criteria are met; two judgement calls and the two `/healthz` threshold findings are under Escalations.
+
+### What changed
+
+- `common.py`:
+  - `heartbeat_main` is the shell entry for `heartbeat()`. It never raises, and a failed write is one stderr line.
+  - New `write_run_status`, `write_run_idle`, `run_status_main` and `read_run_status`. A status file is `run-status-gen.json` or `run-status-merge.json`, in the directory of `HEARTBEAT_PATH`. It is written whole: `mkstemp` in that directory, `chmod 0644`, then `os.replace`. There is no read-merge and no lock. A write failure returns False and logs one stderr line.
+  - `heartbeat()` itself is untouched.
+- `gen_loop.sh`:
+  - `gen_heartbeat` and `gen_status` helpers, both `|| true`.
+  - At pass start (after `apply_runtime_env`) it writes `last_sweep_start` and `roots_readable`, the latter checked once per pass.
+  - After the order-file check it writes `order_file_present` (false on the "no order file, idle 300s" path, true otherwise, including `LIBRARY_SWEEP` off).
+  - At sweep end it writes `last_sweep_end`, so a requests-only pass counts too.
+  - Status is written at `mine`, `acquire`, `verify` and `generate` (sweep and request paths), and `idle` at pass end, on the missing-order path, and after a drain in the idle wait.
+  - generate.py is called with `--sweep-started-at N`.
+- `merge_pass.sh`: a `run_status` helper. It writes `repair`, `signs` and `mux` for the episode before each stage call, and `idle` at the end of the pass and on the "nothing to merge" exit.
+- `generate.py`: `--sweep-started-at N` is parsed off the argument list. With it, each episode (text tier and transcribe tier) writes `{show, episode, stage: "generate", ...}` before it starts. A hand-run `generate.py` without the flag writes nothing.
+- `review_server.py`: `handle_runs_current` plus the route, and a `review_auth.register_routes` entry making it a `user` route. `handle_healthz` is untouched.
+- `web/src/lib/runs.js`: `formatEpoch` and `describeRun`.
+- `web/src/pages/Runs.svelte`: the "Now running" table (Generate and Merge rows), loaded on mount, on Refresh and on the existing 15 s poll.
+- `web/tests/fixture_server.py`: seeds a running generate row (show "Ember Coast") and an idle merge row for the browser tests.
+- Tests:
+  - New `tests/test_run_status.py` (writers, `generate.py`, `merge_pass.sh`, the route).
+  - New `tests/test_healthz_heartbeat.py` (drives `gen_loop.sh` for the heartbeat, `handle_healthz` and the status stages).
+  - `web/tests/runs.test.mjs` (additions only).
+
+### Spec points confirmed
+
+- **Settings directory:** `settings_store.py:49` gives `return _env(environ).get("CONFIG_DIR") or "/config"`, and `HEARTBEAT_PATH` defaults to `/config/heartbeat.json` (`common.py:44`). With both at their defaults the status files and settings share `/config`. They are the same directory only while the deployment doesn't set `HEARTBEAT_PATH` or `CONFIG_DIR` apart.
+- **`handle_healthz` unchanged:** `git diff origin/main...HEAD -- review_server.py | grep -c '^-[^-]'` prints `0`, so no existing line was removed or changed, and the function is untouched.
+- **Files:** only Owns paths changed (`git diff --stat origin/main...HEAD`: 12 files, 1199 insertions, 4 deletions). The 4 deletions are `gen_loop.sh` lines I edited and `Runs.svelte` lines (the Refresh button and the poll).
+- **No paths in the route response:** the row is rebuilt from a whitelist of text and number fields (text cut at 300 characters). A test seeds a `path` key and a tmp directory and checks neither appears.
+
+### Criteria, with evidence (all verified)
+
+1. **Heartbeat on every pass; a failure never stops the loop.** `tests/test_healthz_heartbeat.py`:
+   - `test_a_sweep_pass_writes_all_four_fields_and_healthz_is_200`.
+   - `test_a_requests_only_pass_with_the_sweep_off_counts_as_a_pass`: `LIBRARY_SWEEP=false`, no order file, a request ran, all four fields present, `order_file_present` true.
+   - `test_a_pass_with_the_sweep_off_and_nothing_queued_still_ends_with_a_heartbeat`.
+   - `test_a_heartbeat_that_cannot_be_written_never_stops_the_loop`: unwritable directory, the whole pass still ran, stderr says so.
+   - `test_a_missing_common_module_never_stops_the_loop`.
+2. **`/healthz`.**
+   - 200 after a pass.
+   - 503 for a stale `last_sweep_end` (past 3 × `RESCAN_INTERVAL`) and for a missing heartbeat (`no heartbeat yet`).
+   - 503 with `order_file_present is false` on the missing-order path, and 503 with `roots_readable is false` for a missing anime root.
+   - These tests call the unchanged `handle_healthz`; the diff for it is empty (above).
+3. **Each loop writes only its own file, atomically, at every stage and idle.** `tests/test_run_status.py`:
+   - Gen stages: `test_gen_status_has_the_documented_fields_at_every_stage` (mine, acquire, verify, generate), and `test_the_loop_writes_each_stage_for_its_show_then_idle`, which snapshots the real file as the loop enters each stage.
+   - Merge stages: `test_merge_status_has_the_documented_fields_at_every_stage`, and `test_merge_pass_writes_each_stage_for_its_episode_and_idle_at_the_end` (repair, signs and mux each saw their own row).
+   - Per episode: `test_generate_writes_the_show_and_each_episode_before_it_starts`.
+   - Own file only: `test_each_loop_writes_only_its_own_file`, `test_status_and_heartbeat_stay_separate_files`.
+   - Atomicity: `test_no_partial_file_is_ever_visible_to_a_reader` (a reader on a 200 kB document through 150 rewrites never sees a torn read), `test_the_write_is_a_temp_file_in_the_same_directory_then_os_replace`, and `test_a_failed_write_leaves_the_previous_document_and_no_temp_file`.
+4. **`/api/runs/current`.** `test_the_route_needs_a_login` (401 without a token, 200 with one), the role test (`user`, not open), missing files read `unknown`, a row is stale after 900 s and not at 899 s, and the no-path test.
+5. **Runs page.** Node tests in `web/tests/runs.test.mjs` for `describeRun`: running generate (show · episode · stage), running merge (episode · stage for each of repair, signs, mux), idle, unknown (missing, `state: unknown`, null, odd rows), stale ("stale since <time>" plus what it was doing). I also rendered the real page against the fixture server in Chromium: the "Now running" table gave `["Generate\trunning\tEmber Coast · Ember Coast - S01E01 · generate","Merge\tidle\t—"]` and passed the axe check (a temporary spec, deleted; I did not commit one because `web/tests/browser/*` is outside Owns).
+6. **A heartbeat test fails on origin/main 8f63707 and passes on the branch.** With `gen_loop.sh` taken from origin/main (`git checkout origin/main -- gen_loop.sh`, then restored), 11 of the 12 heartbeat and status tests in `tests/test_healthz_heartbeat.py` fail (the test of the new `--sweep-started-at` argument was added after this run and is not counted); the first two:
+   ```
+   FAILED tests/test_healthz_heartbeat.py::test_a_sweep_pass_writes_all_four_fields_and_healthz_is_200
+   E   FileNotFoundError: [Errno 2] No such file or directory: '.../config/heartbeat.json'
+   FAILED tests/test_healthz_heartbeat.py::test_a_requests_only_pass_with_the_sweep_off_counts_as_a_pass
+   E   TypeError: 'NoneType' object is not subscriptable
+   ```
+   On the branch they pass: `tests/test_run_status.py tests/test_healthz_heartbeat.py` 40 passed (and the whole suite below).
+7. **Gate and suites.**
+   - `ruff check .` → `All checks passed!`. `ruff format` is clean on every file I changed.
+   - `python -m pytest -o addopts=""` (`.venv/bin` first on PATH): `5165 passed in 255.36s`.
+   - `procoder check --paths-from <git diff --name-only origin/main...HEAD>`: `procoder gate: 7 clean, 2 unformatted, 2 unchecked, 1 out of scope, 66 hygiene finding(s) (0 blocking)`. The two unformatted files: `gen_loop.sh` (the shell formatter's differences are on lines 144 and 225 to 228, existing code I did not touch; `origin/main`'s copy is unformatted by the same formatter, 16 diff lines) and this task file.
+   - In `web/`: `npx prettier --check src/lib/runs.js src/pages/Runs.svelte tests/runs.test.mjs` → "All matched files use Prettier code style!". `npm run check` → `0 ERRORS 0 WARNINGS`. `npm test` → `tests 121, pass 121, fail 0`. `npm run build` → `✓ built`.
+   - Browser: `PLAYWRIGHT_CHROMIUM_EXECUTABLE=<chromium-1252> npx playwright test` → `242 passed (2.8m)` (the bundled headless shell is not installed here, so I pointed it at the chromium that is).
+
+### Escalations
+
+1. **(a) A closed schedule window can stop passes for longer than the threshold. Yes.** `handle_healthz` is stale when `now - last_sweep_end > 3 * RESCAN_INTERVAL` (18 h at the default 6 h). A pass ends, the loop idles `RESCAN_INTERVAL`, then `wait_for_window` blocks until the window opens, so the gap between sweep ends is roughly `RESCAN_INTERVAL + closed time + pass length`. With the default `RESCAN_INTERVAL` that exceeds 18 h once the window is closed for about 12 h or more. A window open 1 h a day gives 503 for most of every day, although nothing is wrong. Unchanged, as asked.
+2. **(b) One long pass can run longer than that. Yes, two ways.** Before the first pass ends there is no `last_sweep_end`, so `/healthz` answers 503 `stale: no sweep has completed yet` for the whole first sweep of a large library, however long. After that, the age is measured from the previous `last_sweep_end`, so it is `RESCAN_INTERVAL + pass length`, and a pass longer than about 12 h (at the default) turns it 503 mid-sweep. Possible fix for the lead to decide: have `/healthz` also accept a recent `last_sweep_start` while a pass is running (the field now exists for that), or write a progress timestamp per show. The existing test `test_healthz_recent_sweep_start_does_not_rescue_a_stale_sweep_end` currently pins the opposite for `last_sweep_start`.
+3. **Judgement: idle rows are never marked stale.** The spec says any row whose `updated_at` is older than 15 minutes carries `stale: true`. An idle loop's `updated_at` is the end of its last pass, and idle lasts hours by design (6 h by default), so marking it stale would show "stale since" on a healthy idle builder. I applied the 15-minute rule to running rows only. If the lead wants it literally, it is one condition in `_run_row` (`review_server.py`).
+4. **Judgement: a long stage shows as stale while it is healthy.** `updated_at` is written when a stage or an episode starts, never refreshed mid-stage. A show's ACQUIRE (up to 30 min), VERIFY (up to 20 min), a long transcription, or one repair or mux of a big episode can run past 15 minutes, and the Runs page then says "stale since ...". Fixing it needs a keepalive write inside the stage, which the spec does not ask for and which would touch other stages' code.
+5. **The sweep start is a command-line argument, not an environment variable.** My first version exported `RUN_SWEEP_STARTED_AT`, and the existing scan test `tests/test_settings_registry_scan.py::test_every_env_read_is_in_the_registry` failed because it wants every env read in the registry or its `NON_SETTINGS` list (both outside Owns). I changed it to `generate.py --sweep-started-at N` (commit `437c4e8`) rather than edit them. If the lead prefers the env var, `RUN_SWEEP_STARTED_AT` goes into `NON_SETTINGS`.
+6. **`common.heartbeat()` writes with mode 0600** (`NamedTemporaryFile`) and leaves its temp file behind if `json.dump` fails. If the review container runs as a different uid from the builder, it cannot read `heartbeat.json` and `/healthz` stays 503. I left it as is, because the task says the heartbeat code path stays. The new status files are written 0644. Worth confirming both containers run as root.
+7. **ARC TAGS has no stage.** The stage list is `mine | acquire | verify | generate`; while the opt-in ARC TAGS step runs, the status still reads `acquire`.
+8. **Fatal exits leave the last row.** A `FATAL` configuration exit in `merge_pass.sh` or `gen_loop.sh` leaves the last stage row in place, which turns stale after 15 minutes. That seems right (the loop is not idle), but it is unannounced.
+9. **No automated test renders the "Now running" states in the browser.** The rendering is a thin shell over `describeRun`, which is fully tested, and I checked the page by hand (above), but `web/tests/browser/runs.spec.ts` is outside Owns. A spec that seeds each state in `fixture_server.py` and asserts the rows would cover it. I chose "Ember Coast" for the fixture show because "Neon Harbor" made `runs.spec.ts` "Refresh picks up a request" fail on a duplicate cell match.
+10. **Outside Owns, noticed and not touched:** the 28 files `ruff format --check .` would reformat, and the unformatted `gen_loop.sh` lines above, are on `origin/main` already.
