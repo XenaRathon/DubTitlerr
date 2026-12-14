@@ -164,6 +164,7 @@ def test_derive_generate_only_re():
 
     # Matches 'Show - S01E05' and not S01E50 for episode 5; show name not required in basename
     import re
+
     re5 = derive_generate_only_re("Show", 1, "E05")
     rx5 = re.compile(re5)
     assert rx5.search("Show - S01E05") is not None
@@ -181,18 +182,17 @@ def test_derive_generate_only_re():
 
 def test_derive_generate_only_re_yugioh_regression():
     import re
+
     show = "Yu-Gi-Oh! Duel Monsters (2000) {tvdb-76894}"
     s01e01 = "Yu-Gi-Oh! Duel Monsters (2000) - S01E01 - The Heart of the Cards [SDTV][10bit][Opus 2.0][x265].mkv"
     s00e01 = (
-        "Yu-Gi-Oh! Duel Monsters (2000) - S00E01 - "
-        "Yu-Gi-Oh! The Movie Pyramid of Light [Bluray-1080p][10bit][Opus 5.1][AV1].mkv"
+        "Yu-Gi-Oh! Duel Monsters (2000) - S00E01 - Yu-Gi-Oh! The Movie Pyramid of Light [Bluray-1080p][10bit][Opus 5.1][AV1].mkv"
     )
 
     pattern = derive_generate_only_re(show, 1, None)
     rx = re.compile(pattern)
     assert rx.search(s01e01) is not None
     assert rx.search(s00e01) is None
-
 
 
 def test_create_atomic_permissions_and_schema(tmp_path):
@@ -370,13 +370,9 @@ def test_list_requests_never_walks_and_skips_malformed(tmp_path):
     failed_dir.mkdir(parents=True)
 
     # Valid pending file
-    (req_dir / "20261012T100000Z-11111111.json").write_text(
-        json.dumps({"id": "20261012T100000Z-11111111", "status": "pending"})
-    )
+    (req_dir / "20261012T100000Z-11111111.json").write_text(json.dumps({"id": "20261012T100000Z-11111111", "status": "pending"}))
     # Valid done file
-    (done_dir / "20261012T090000Z-22222222.json").write_text(
-        json.dumps({"id": "20261012T090000Z-22222222", "status": "done"})
-    )
+    (done_dir / "20261012T090000Z-22222222.json").write_text(json.dumps({"id": "20261012T090000Z-22222222", "status": "done"}))
     # Malformed file (invalid json)
     (failed_dir / "20261012T080000Z-33333333.json").write_text("{broken json")
 
@@ -437,13 +433,15 @@ def test_cli_interface(tmp_path, capsys):
     req_id = "20261012T100000Z-12345678"
     req_file = req_dir / f"{req_id}.json"
     req_file.write_text(
-        json.dumps({
-            "id": req_id,
-            "show": "Frieren",
-            "generate_only_re": r"Frieren.*S01",
-            "require_eng": 1,
-            "status": "pending",
-        })
+        json.dumps(
+            {
+                "id": req_id,
+                "show": "Frieren",
+                "generate_only_re": r"Frieren.*S01",
+                "require_eng": 1,
+                "status": "pending",
+            }
+        )
     )
 
     empty_dir = tmp_path / "empty_requests"
@@ -490,21 +488,29 @@ def test_cli_next_skips_bad_file_and_moves_to_failed(tmp_path, capsys):
 
     # Place a hand-crafted bad request file with newline in generate_only_re
     bad_file = req_dir / "20261012T010000Z-bad11111.json"
-    bad_file.write_text(json.dumps({
-        "id": "20261012T010000Z-bad11111",
-        "show": "Frieren",
-        "generate_only_re": "Frieren\nPATH=/evil\nSHOW=Injected",
-        "status": "pending",
-    }))
+    bad_file.write_text(
+        json.dumps(
+            {
+                "id": "20261012T010000Z-bad11111",
+                "show": "Frieren",
+                "generate_only_re": "Frieren\nPATH=/evil\nSHOW=Injected",
+                "status": "pending",
+            }
+        )
+    )
 
     # Place a valid pending request file behind it
     good_file = req_dir / "20261012T020000Z-good2222.json"
-    good_file.write_text(json.dumps({
-        "id": "20261012T020000Z-good2222",
-        "show": "Frieren",
-        "generate_only_re": r"Frieren.*S01E01",
-        "status": "pending",
-    }))
+    good_file.write_text(
+        json.dumps(
+            {
+                "id": "20261012T020000Z-good2222",
+                "show": "Frieren",
+                "generate_only_re": r"Frieren.*S01E01",
+                "status": "pending",
+            }
+        )
+    )
 
     # Invoking CLI next should skip the bad file and return the good file!
     with patch.object(sys, "argv", ["review_requests.py", "next", str(req_dir)]):
@@ -636,7 +642,6 @@ def test_write_effective_env_and_cli(tmp_path, capsys):
     assert "REPAIR_MODEL=qwen3-4b-instruct\n" in cli_out.read_text()
 
 
-
 def test_schedule_api_defaults_and_validation(tmp_path):
     sfile = tmp_path / "schedule.json"
 
@@ -738,7 +743,6 @@ def test_handle_schedule_routes(tmp_path):
     assert status == 405
 
 
-
 def test_h1_validate_rejects_cc_and_cf_in_string_fields():
     # Cc: \x00, \n, \x1f, \x7f
     # Cf: \u200b (zero-width space), \u200e (left-to-right mark)
@@ -769,6 +773,7 @@ def test_h1_finish_and_mark_running_refuse_path_outside_requests_dir(tmp_path, m
 
 def test_h2_redos_alternation_refused_under_one_second():
     import time
+
     start = time.monotonic()
     with pytest.raises(Refused) as exc:
         validate({"show": "Frieren", "episode_re": "(a|aa)*c"}, anime_root=None)
@@ -779,6 +784,7 @@ def test_h2_redos_alternation_refused_under_one_second():
 
 def test_m1_season_only_matches_real_filenames():
     import re
+
     re_s1 = derive_generate_only_re("Show A", 1)
     # Must NOT have trailing (?!\d)
     assert not re_s1.endswith(r"(?!\d)")
@@ -796,9 +802,6 @@ def test_m1_season_only_matches_real_filenames():
     assert rx.search("Show A - S00E01.mkv") is None
     assert rx.search("Show A - S10E01.mkv") is None
     assert rx.search("Show A - S11E01.mkv") is None
-
-
-
 
 
 def test_m3_show_containment_accepts_pokemon_and_rezero(tmp_path):
@@ -891,12 +894,14 @@ def test_l8_same_second_requests_keep_arrival_order(tmp_path):
 
 
 def test_cli_unpack(capsys):
-    raw_json = json.dumps({
-        "path": "/config/requests/test.json",
-        "show": "Frieren",
-        "generate_only_re": r"Frieren.*S01E01",
-        "require_eng": "1",
-    })
+    raw_json = json.dumps(
+        {
+            "path": "/config/requests/test.json",
+            "show": "Frieren",
+            "generate_only_re": r"Frieren.*S01E01",
+            "require_eng": "1",
+        }
+    )
     with patch.object(sys, "argv", ["review_requests.py", "unpack", raw_json]):
         review_requests.main()
 
@@ -1021,11 +1026,13 @@ def test_requeue_atomic_and_status(tmp_path, monkeypatch):
 
     req_file = requests_dir / "20261012T100000Z-11111111.json"
     req_file.write_text(
-        json.dumps({
-            "id": "20261012T100000Z-11111111",
-            "show": "Frieren",
-            "status": "pending",
-        })
+        json.dumps(
+            {
+                "id": "20261012T100000Z-11111111",
+                "show": "Frieren",
+                "status": "pending",
+            }
+        )
     )
 
     running_path = review_requests.mark_running(str(req_file))
@@ -1108,7 +1115,6 @@ def test_h1_empty_or_quantifier_only_branch_refused():
     assert exc2.value.status == 400
 
 
-
 def test_h1_safe_grammar_property_random_walk_timing():
     import random
     import re
@@ -1144,7 +1150,7 @@ def test_h1_safe_grammar_property_random_walk_timing():
 
     def _gen_branch(rng, depth, max_depth):
         parts = []
-        zero_star_allowed = (depth <= 1)
+        zero_star_allowed = depth <= 1
         prefix = rng.choice(["none", "s", "e", "plain"])
         if prefix == "s":
             parts.append(rng.choice(["[Ss]", "S", "s"]))
@@ -1221,13 +1227,6 @@ def test_h1_safe_grammar_property_random_walk_timing():
                 assert dur < 0.020, f"matching {pat} with season={season} on {name} took {dur:.4f}s >= 0.020s"
 
     print(f"Worst case per file: {worst_per_file * 1000:.3f} ms")
-
-
-
-
-
-
-
 
 
 def test_write_effective_env_reports_acquire_apply(tmp_path):
@@ -1343,9 +1342,7 @@ def test_validate_rejects_bad_season_ranges_naming_the_field(tmp_path, season, f
 def test_create_range_request_stores_range_and_regex(tmp_path):
     root = _show_root(tmp_path)
     req_dir = tmp_path / "requests"
-    status, resp = create(
-        {"show": "Frieren", "season": {"from": 1, "to": 3}}, anime_root=str(root), requests_dir=str(req_dir)
-    )
+    status, resp = create({"show": "Frieren", "season": {"from": 1, "to": 3}}, anime_root=str(root), requests_dir=str(req_dir))
     assert status == 201
     doc = json.loads((req_dir / f"{resp['id']}.json").read_text())
     assert (doc["season_from"], doc["season_to"]) == (1, 3)
@@ -1412,7 +1409,5 @@ def test_dedup_matches_old_documents_that_only_carry_season(tmp_path):
 def test_review_requests_imports_without_pysubs2():
     """gen_loop.sh runs review_requests.py under a bare python3 (next/start/finish); common.py needs pysubs2."""
     code = "import sys; sys.modules['pysubs2'] = None; import review_requests as r; print(r.next_pending)"
-    out = subprocess.run(
-        [sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True
-    )
+    out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
