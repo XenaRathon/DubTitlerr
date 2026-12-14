@@ -6,7 +6,7 @@ Type: code
 Assigned: coder@claude (code-coder3)
 Reason: adopted for 0.4.x from the Jules-era issue #47 (user, 2026-12-14); an idle Claude coder.
 Issue: XenaRathon/DubTitlerr#47 (https://github.com/XenaRathon/DubTitlerr/issues/47)
-Owns: common.py (write_json_atomic and the stage-sidecar writers), generate.py (the lastrun write only), glossary_verify.py (the JSON writes only), mine_glossary.py (the glossary write only), pyproject.toml (ruff target-version only), tests/test_write_json_atomic.py (new), other tests (additions only), .procoder/todo/20261214-atomic-json.md (Result only)
+Owns: (round 2, lint-only edits for the py311 ruff findings) review_requests.py, review_webhooks.py, review_glossary.py, review_server.py, repair.py, reflow.py, punctuation.py, review_apply.py, dub_signs_merge.py, wiki_scope.py, tools/render_readme_table.py, tools/timing_compare.py, tools/model_bakeoff.py, tools/bakeoff.py, tools/asr_bakeoff.py, tests/ (lint-only); common.py (write_json_atomic and the stage-sidecar writers), generate.py (the lastrun write only), glossary_verify.py (the JSON writes only), mine_glossary.py (the glossary write only), pyproject.toml (ruff target-version only), tests/test_write_json_atomic.py (new), other tests (additions only), .procoder/todo/20261214-atomic-json.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-atomic-json, branch `fix/atomic-json`, from origin/main 3c95b84
 
 ## Description
