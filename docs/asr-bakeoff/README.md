@@ -37,6 +37,10 @@ python3 tools/asr_bakeoff.py --report-only --ref "$(basename "$KAGUYA")=$KAGUYA_
   --out /scratch/cohere/whisper-$CARD.json --out /scratch/cohere/cohere-$CARD.json
 ```
 
+- **Phase B runs Whisper twice** (neutral, then with the glossary prompt), and both runs carry the same model label, so the
+  merge refuses to put them in one report. Merge each Whisper run with the Cohere report separately: one `--report-only`
+  call for the neutral report and the Cohere report, a second for the glossary report and the same Cohere report. Agreement
+  is joined per episode by name, so the reports need not list the episodes in the same order.
 - **bf16 → fp16.** The weights ship in bf16, which neither Pascal (GTX 1060) nor Turing (RTX 2070 Super) runs natively, so
   the harness loads them as fp16. Check the transcripts as well as the load: fp16 output from a bf16-trained model is
   unproven.

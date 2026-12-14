@@ -251,6 +251,44 @@ def test_pairwise_agreement_skips_entrants_that_did_not_load():
     assert ab.pairwise_agreement(entries) == {}
 
 
+def _entry_with_text(model, by_episode):
+    """An entrant with per-episode text, as every runner writes it; ``texts`` in the order given."""
+    return {
+        "model": model,
+        "verdict": "ok",
+        "episodes": [{"episode": n, "text": t} for n, t in by_episode],
+        "texts": [t for _, t in by_episode],
+    }
+
+
+def test_agreement_joins_per_episode_by_name_not_in_run_order():
+    # the same transcripts, the episodes in a different order (two reports from two command lines): agreement must be 0.0
+    a = _entry_with_text("a", [("e1.mkv", "the quick brown fox"), ("e2.mkv", "jumps over the lazy dog")])
+    b = _entry_with_text("b", [("e2.mkv", "jumps over the lazy dog"), ("e1.mkv", "the quick brown fox")])
+    assert ab.pairwise_agreement([a, b]) == {"a|b": 0.0}
+
+
+def test_agreement_across_swapped_order_still_sees_a_real_difference():
+    a = _entry_with_text("a", [("e1.mkv", "the quick brown fox"), ("e2.mkv", "jumps over the lazy dog")])
+    b = _entry_with_text("b", [("e2.mkv", "jumps over the lazy cat"), ("e1.mkv", "the quick brown fox")])
+    assert ab.pairwise_agreement([a, b])["a|b"] == pytest.approx(1 / 9)  # one word in nine
+
+
+def test_merge_reports_agreement_ignores_the_episode_order_of_each_report():
+    a = _entry_with_text("a", [("e1.mkv", "one two three"), ("e2.mkv", "four five six")])
+    b = _entry_with_text("b", [("e2.mkv", "four five six"), ("e1.mkv", "one two three")])
+    merged = ab.merge_reports([{"entrants": [a]}, {"entrants": [b]}])
+    assert merged["agreement_wer"] == {"a|b": 0.0}
+
+
+def test_agreement_without_per_episode_text_needs_the_same_episode_order():
+    # older or hand-made reports carry only run-order texts: pairing them across different orders would be a guess
+    same = [{"episode": "e1.mkv"}, {"episode": "e2.mkv"}]
+    swapped = [{"episode": "e2.mkv"}, {"episode": "e1.mkv"}]
+    assert ab.pairwise_agreement([_entry("a", same, ["x y", "z"]), _entry("b", swapped, ["z", "x y"])]) == {"a|b": None}
+    assert ab.pairwise_agreement([_entry("a", same, ["x y", "z"]), _entry("b", same, ["x y", "z"])]) == {"a|b": 0.0}
+
+
 def test_pairwise_agreement_is_none_when_episode_sets_differ():
     # One entrant errored on an episode the other completed -- not a fair comparison.
     entries = [

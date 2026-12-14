@@ -184,6 +184,31 @@ def cross_wer(a_texts: list[str], b_texts: list[str]) -> float | None:
     return wer(" ".join(a_texts), " ".join(b_texts))
 
 
+def _good_episodes(entry: dict) -> list[dict]:
+    return [ep for ep in entry["episodes"] if "error" not in ep]
+
+
+def _agreement_texts(a: dict, b: dict) -> tuple[list[str], list[str]] | None:
+    """The two entrants' transcripts, paired episode by episode, or None when they cannot be paired safely.
+
+    Joined per episode BY NAME (in sorted name order for both), never in run order: across a merge the two reports come from
+    separate command lines, so the same episodes can sit in a different order, and joining each side's texts as run would
+    line up different episodes and give a wrong WER. A report whose episodes lack their own text (hand-made, or written by
+    an older version) is joined in run order only when both sides list the episodes in the same order; otherwise there is
+    nothing safe to compare and the answer is None."""
+    a_eps, b_eps = _good_episodes(a), _good_episodes(b)
+    a_names, b_names = [ep["episode"] for ep in a_eps], [ep["episode"] for ep in b_eps]
+    if not a_names or set(a_names) != set(b_names):
+        return None
+    if all("text" in ep for ep in a_eps + b_eps) and len(set(a_names)) == len(a_names) and len(set(b_names)) == len(b_names):
+        a_by, b_by = {ep["episode"]: ep["text"] for ep in a_eps}, {ep["episode"]: ep["text"] for ep in b_eps}
+        names = sorted(a_by)
+        return [a_by[n] for n in names], [b_by[n] for n in names]
+    if a_names == b_names:
+        return a["texts"], b["texts"]
+    return None
+
+
 def pairwise_agreement(entries: list[dict]) -> dict:
     """Agreement WER for every pair of entrants that loaded and share an episode set.
 
@@ -194,13 +219,9 @@ def pairwise_agreement(entries: list[dict]) -> dict:
     out: dict[str, float | None] = {}
     for i, a in enumerate(oks):
         for b in oks[i + 1 :]:
-            a_eps = {ep["episode"] for ep in a["episodes"] if "error" not in ep}
-            b_eps = {ep["episode"] for ep in b["episodes"] if "error" not in ep}
             key = f"{a['model']}|{b['model']}"
-            if a_eps and a_eps == b_eps:
-                out[key] = cross_wer(a["texts"], b["texts"])
-            else:
-                out[key] = None
+            pair = _agreement_texts(a, b)
+            out[key] = cross_wer(*pair) if pair else None
     return out
 
 
