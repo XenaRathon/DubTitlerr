@@ -5,7 +5,7 @@ Created: 2026-12-14
 Type: code
 Assigned: coder@claude sonnet (code-coder3)
 Reason: warm on generate.py from task 4 (run-status-healthz, merged as PR #75); small fix.
-Owns: generate.py (the error path at ~line 1255-1266 and the COMPUTE_TYPE comment at ~line 28 only), THIRD_PARTY_NOTICES (if code is copied), tests/test_generate_cublas_hint.py (new), .procoder/todo/20261214-cublas-hint.md (Result only)
+Owns: generate.py (the error path at ~line 1255-1266 and the COMPUTE_TYPE comment at ~line 28 only), THIRD_PARTY_NOTICES (if code is copied), tests/test_generate_cublas_hint.py (new), gen_loop.sh (generate.py exit-code handling only, fix round 1), tests/test_gen_loop_*.py (additions only, fix round 1), .procoder/todo/20261214-cublas-hint.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-cublas, branch `fix/cublas-int8-hint`, from origin/main 5ece7e3
 
 ## Description
@@ -17,6 +17,19 @@ The default `COMPUTE_TYPE` is `int8` (`generate.py:108`). Newer cards (Blackwell
 3. If any Verbatim code is copied, keep its MIT notice (`Copyright (c) 2026 wastedpadre` plus the permission text) in `THIRD_PARTY_NOTICES`.
 
 Tests: the matching message with COMPUTE=int8 logs the hint; the same message with float16 doesn't; an unrelated RuntimeError (OOM) takes today's path unchanged.
+
+### Fix round 1 (lead, 2026-12-14, after the first Result)
+
+Your escalation 1 is worse than endless restarts. A GPU `RuntimeError` keeps the episode's `.dubtitles.fail` marker (`generate.py:~1258-1266`), and that marker means the episode is never tried again (`generate.py:1200`, "poison marker wins"). `gen_loop.sh` (~lines 412-430) re-runs a show while new `.fail` files appear (up to 40 passes), so a card with no int8 path marks every episode of every show failed, one at a time. Once the user sets `float16`, those episodes stay marked until someone clears them by hand.
+
+1. In `generate.py`, when the cuBLAS-int8 hint applies: remove the current episode's `.dubtitles.fail` marker (the same way the non-GPU path at ~line 1291 does), log the hint, and exit with **78** (configuration error, as `mux.py` uses). Name the code as a constant. Other GPU errors keep exit 3 and their marker.
+2. In `gen_loop.sh`, at both `generate.py` call sites (the request path ~line 293 and the sweep ~line 418): on `rc=78`, log one line ("GENERATE stopped: GPU configuration error, see the hint above; fix COMPUTE_TYPE in Settings"), and stop starting more shows and requests for this pass. The pass then ends as usual (heartbeat `last_sweep_end`, status idle, idle wait), so the next pass tries again after `RESCAN_INTERVAL`, picking up a fixed setting. A queued request that hit 78 goes back to the queue, not to failed; reuse how the request path already requeues, and say in Result how you did it.
+3. **Tests:**
+   - `generate.py`: exit 78 with no `.fail` left behind for the int8 cuBLAS case; exit 3 with the marker kept for other GPU errors.
+   - `gen_loop.sh`, driven like `tests/test_gen_loop_library_sweep.py`: with a stub `generate.py` that exits 78, the second show is never started, no `.fail` is created, and the pass still writes `last_sweep_end`. Do the same for the request path.
+   - Show each new test failing without the fix.
+
+Append a "Round 2" part to `## Result`.
 
 ### House rules
 
