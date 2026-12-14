@@ -874,7 +874,6 @@ def test_two_writes_in_the_same_clock_tick_keep_distinct_backups(gdir, monkeypat
     class FrozenModule:
         datetime = FrozenDatetime
         timezone = real_dt.timezone
-        UTC = real_dt.UTC  # review_glossary reads datetime.UTC since the py311 lint fix
 
     monkeypatch.setattr(review_glossary, "datetime", FrozenModule)
     p = _put(gdir)
