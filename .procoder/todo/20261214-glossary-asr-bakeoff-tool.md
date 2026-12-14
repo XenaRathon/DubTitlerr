@@ -105,3 +105,7 @@ Not in this task: the run itself (homelab), and the redacted README, which comes
 - **Decision rule (§5)** is not coded: the report gives each stratum's means, paired CIs and epsilon, and the decision stays with the lead.
 - **Unverified on real inputs:** the real `eng_sub_text` path against actual media (only the muxed-track guard is tested, through a stubbed ffprobe), the GPU decode, and `text_stages` on a full-length word list. `generate.text_stages` is exercised on a four-word list only.
 - Escalation, outside Owns: `PLAN.md` §6 says `tools/asr_bakeoff.run_whisper` hard-codes the prompt at line 480; at 7622964 it is at `tools/asr_bakeoff.py:568`. The other line cites in the plan were not re-checked beyond the ones I used (all matched by name).
+
+## Review
+
+285d53d reviewer @ code-reviewer: PASS, verdict file reviews/20261214-glossary-asr-bakeoff-tool/reviewer-285d53d.json
