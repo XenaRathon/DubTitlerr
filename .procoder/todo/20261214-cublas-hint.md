@@ -135,3 +135,5 @@ Append a "Round 2" part to `## Result`.
 f450b3a reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-cublas-hint/reviewer-f450b3a.json
 
 - [should-fix] `gen_loop.sh:410`: `drain_requests` inside the sweep loop has no `_gpu_config_stop` check after it. If a request is queued while an earlier sweep show runs (or while `wait_for_window` waits) and hits `rc=78` at `gen_loop.sh:298-318`, `drain_requests` sets `_gpu_config_stop=1`, requeues the request, and returns to `gen_loop.sh:411`, which proceeds to run `prep_show "$show"` (`mine`/`acquire`/`verify`) and `generate.py` on the next sweep show instead of stopping the pass. Add `[ "$_gpu_config_stop" -eq 0 ] || break` after `drain_requests` at `gen_loop.sh:410` and a test covering a mid-sweep queued request returning 78.
+
+382911b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-cublas-hint/reviewer-382911b.json
