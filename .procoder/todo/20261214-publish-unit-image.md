@@ -52,3 +52,68 @@ Summary:
 ## Evidence
 
 ## Result
+
+**Outcome: done**, committed as 2c33d40 on `fix/publish-unit-image` (not pushed). The publish unit runs `${DUBTITLERR_IMAGE}`, which defaults to `ghcr.io/xenarathon/dubtitlerr:latest` and is overridable from `/etc/default/dubtitlerr-publish`. The source-checkout mount and `APP_DIR` are gone, and the token handling is untouched. An example New York timer drop-in ships alongside.
+
+**Finding: the published image already has the app at `/app`, so the mount was dropped.**
+
+- **Build:** the release workflow builds GHCR from `Dockerfile.builder` (`.github/workflows/release.yml:54-56`, `docker build -f Dockerfile.builder -t ghcr.io/$repo:$tag -t ghcr.io/$repo:latest .`).
+- **`/app`:** that Dockerfile sets `WORKDIR /app` (`Dockerfile.builder:70`). It COPYs the app modules to `/app/` (`:81-83`), `data/` and `shell/` (`:84-85`), and `tools/` to `/app/tools/` (`:90`).
+- **Script:** `tools/publish_subtitles.sh` falls back to `APP="${APP_DIR:-/app}"` (`:31`), so `-e APP_DIR=/app` was redundant. It runs `$APP/tools/export_subtitles.py` (`:64`) and `$APP/tools/render_readme_table.py` (`:80`).
+- **Imports:** those tools import `reflow`, `unresolved`, `common` and `decisions` (`tools/export_subtitles.py:35-37,446`), and `common` (`tools/render_readme_table.py:23`). All four are in the `:81` COPY list.
+- **git:** the image installs `git` (`Dockerfile.builder:19,30`), which the script requires (`:46`).
+- The entrypoint stays `--entrypoint /bin/sh … /app/tools/publish_subtitles.sh`, as the issue says.
+
+**What changed**
+
+- `deploy/dubtitlerr-publish.service`:
+  - `Environment=DUBTITLERR_IMAGE=ghcr.io/xenarathon/dubtitlerr:latest` goes directly before `EnvironmentFile=-/etc/default/dubtitlerr-publish`. Its comment says a host sets `DUBTITLERR_IMAGE` there to the full reference its worker runs, so the file overrides the default.
+  - The image is now `${DUBTITLERR_IMAGE}`.
+  - Removed `-e APP_DIR=/app` and `-v /home/claude/DubTitlerr:/app`.
+  - **Added** `ExecStartPre=/usr/bin/echo "publish: image ${DUBTITLERR_IMAGE}"`, so the journal names the image each run uses, and a run on the default is visible (the visible-defaults house rule).
+  - The token lines are unchanged: `git diff origin/main -- deploy/dubtitlerr-publish.service` touches no `GITHUB_*` line or its comment.
+- `deploy/dubtitlerr-publish.timer.d/timezone.conf` (new): an **example** drop-in with `[Timer]`, an empty `OnCalendar=` (with a comment on why the reset is needed), then `*-*-* 08:00:00 America/New_York` and `*-*-* 22:00:00 America/New_York`. Its comment says the shipped timer stays host-local, and a host in another zone copies this file to `/etc/systemd/system/dubtitlerr-publish.timer.d/` and edits it.
+- `tests/test_deploy_publish_unit.py` (new, 6 tests). It parses the unit as systemd does (comments dropped, `\` continuations joined), splits `ExecStart` with `shlex`, and asserts:
+  - the image argument is `${DUBTITLERR_IMAGE}`, with `/app/tools/publish_subtitles.sh` after it;
+  - the GHCR default comes before `EnvironmentFile`;
+  - no `-v`/`--volume` targets `/app`, and no `APP_DIR=` remains;
+  - no argument contains `GITHUB_PAT=`, and `GITHUB_PAT` and `GITHUB_USER` are passed by name;
+  - the `ExecStartPre` image line;
+  - the drop-in's three `OnCalendar` lines, in order.
+
+**Proof**
+
+1. **Red on origin/main's files** (`deploy/` was identical to `origin/main` when this ran): `python -m pytest -q tests/test_deploy_publish_unit.py` gave 4 failed and 1 passed. The image log test was added later, with the fix.
+   ```
+   E       AssertionError: assert 'dubtitle-builder:0.1.0' == '${DUBTITLERR_IMAGE}'
+   E       assert (0 == 1)          (no DUBTITLERR_IMAGE default line)
+   E       AssertionError: assert not ['/home/claude/DubTitlerr:/app']
+   E       FileNotFoundError: ... deploy/dubtitlerr-publish.timer.d/timezone.conf
+   ```
+   The token test passed on main, as it should: it guards behaviour that is already right.
+   **Green:** `6 passed in 0.26s`.
+2. **`systemd-analyze verify`** (systemd 262):
+   - `systemd-analyze verify deploy/dubtitlerr-publish.service deploy/dubtitlerr-publish.timer` gave no output, rc 0.
+   - The same on a scratch copy with `dubtitlerr-publish.timer.d/timezone.conf` beside the timer: no output, rc 0.
+   - **Control:** a deliberately bad drop-in in the same layout is reported (`x.conf:2: Failed to parse calendar specification, ignoring: *-*-* 25:00:00 Nowhere/Zone`), so verify does read the drop-in.
+   - `systemd-analyze calendar "*-*-* 08:00:00 America/New_York" "*-*-* 22:00:00 America/New_York"` normalizes both, with the next elapses at 22:00 and 08:00 EST.
+
+   Nothing was installed on this host.
+
+3. **Gate:**
+   - `procoder check deploy/dubtitlerr-publish.service deploy/dubtitlerr-publish.timer.d/timezone.conf tests/test_deploy_publish_unit.py` gave "1 clean, 0 unformatted, 0 unchecked, 2 out of scope, 11 hygiene finding(s) (0 blocking)". The two out of scope are the unit files, which procoder has no checker for.
+   - `ruff check` and `ruff format --check` on the test: clean.
+   - `python -m pytest -p no:cacheprovider -o addopts="" -q`, with `.venv/bin` first on PATH: **5230 passed in 281.95s**.
+4. **Diff:** `git diff --stat origin/main...HEAD` lists only the task file, `deploy/dubtitlerr-publish.service`, `deploy/dubtitlerr-publish.timer.d/timezone.conf` and `tests/test_deploy_publish_unit.py`, all in Owns.
+
+**Escalations**
+
+1. **`:latest` is not re-pulled.** `docker run` pulls only when the image is missing locally, so a host on the default keeps the first `:latest` it pulled until someone runs `docker pull`. Options:
+   - add `--pull=always`: a registry round trip twice a day, and the run fails if GHCR is unreachable;
+   - have hosts pin a release tag in the environment file, as the issue's decision intends ("the same image its builder runs").
+
+   I changed neither; it's the owner's call.
+
+2. **The live host's `/etc/default/dubtitlerr-publish` needs `DUBTITLERR_IMAGE` set to the worker's image** before this unit is installed. Otherwise it switches from the local `dubtitle-builder:0.1.0` to GHCR `:latest`. The issue notes the worker already runs a different image than the old unit. This is the operator's step after approval, together with `systemd-analyze verify` and the timer status on the host.
+3. **Gate deviation:** I ran `with-secret ... gh issue view` and it failed with `FileNotFoundError: .../bao/seats/seat-code-coder2.role_id`, so this seat has no bao credentials. I read issue #50 through the public API instead, as the task allows.
+4. **Outside Owns:** `deploy/dubtitlerr-publish.timer` has `Documentation=file:///app/tools/publish_subtitles.sh`, a path inside the container, not on the host. It is harmless, but `systemctl help` can't open it. Not changed.
