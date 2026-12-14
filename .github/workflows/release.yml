@@ -25,7 +25,7 @@ jobs:
     # here so a stalled pull cannot hold a runner for GitHub's six-hour default.
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # A hosted runner starts with roughly 14 GB free. The base image (mccloud/subgen, a
       # CUDA/faster-whisper stack) plus the large-v3-turbo weights baked in by Dockerfile.builder
