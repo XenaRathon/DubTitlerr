@@ -101,3 +101,26 @@ Raw on both sides: the stamp `.dubtitles.done`, `.dubtitles.mux.log` (`mux.py:11
    Both need the same `out_path`-then-raw treatment. I recommend a follow-up task, or widening Owns for this one; the lead decides.
 
 2. **mux reads the `.ass`/`.srt` at the raw path, but their writers use `out_for` (verified).** `mux.sub_source` (`mux.py:696-702`) checks `os.path.exists(stem + suff)`, while the writers are `dub_signs_merge.py:688`, `generate.py:852` and `repair.py:1842`. Under an `OUTPUT_ROOT` that is not a branch of the same mergerfs view as `MEDIA_ROOT`, mux never finds the subtitle it should embed. #48 fixed only the qc read (`mux.py:533`). This is outside Owns and unchanged; it would be a separate issue.
+
+**Round 2** (lead decision on escalation 1; Owns widened to `parked_sidecars` and `drop_parked_sidecars`). Done, committed as deb25d0 (tests) and 0908cc0 (fix), not pushed. Escalation 2 (`mux.sub_source`) is the lead's separate issue and is untouched.
+
+**What changed**
+
+- `generate.py`: new `_sidecar_paths(stem, suffixes=None)`. It returns the writer's path (`common.out_path`) for each sidecar, then the raw path where it differs, which is exactly the list round 1 built inline in `park_stale_sidecars`. All three functions now use it, so parking and restoring can't disagree under `OUTPUT_ROOT`:
+  - `park_stale_sidecars` walks `_sidecar_paths(stem, suffixes) + delivered`. Its behaviour is the same as round 1.
+  - `parked_sidecars` lists `<name>.stale` wherever it was parked. It returns **each basename once**: a copy parked at both the writer's and the raw path is one sidecar, and the list only feeds the "previous output kept as …" log line.
+  - `drop_parked_sidecars` removes `.stale` at every path from that list, plus the recorded delivered file as before.
+- `tests/test_sidecar_followups.py` (additions, 12 test cases):
+  - `test_park_find_and_drop_agree_under_output_root`, parametrized over all five `SIDECAR_SUFFIXES` (ass, srt, conf, qc, words): park at the writer's path, `parked_sidecars` finds it, `drop_parked_sidecars` removes it.
+  - `test_find_and_drop_cover_a_raw_leftover_and_list_each_name_once_under_output_root`: qc parked at both paths is listed once, and both copies are dropped.
+  - `test_drop_leaves_this_runs_own_output_under_output_root`: the parked old srt is dropped, and the new srt at the same writer's path is kept.
+  - `test_park_find_and_drop_without_output_root_is_unchanged`, for the five suffixes: same find and drop, and the directory ends holding only the stamp.
+
+**Proof**
+
+- **Red on the round-1 code** (HEAD 06452a2, `generate.py` as round 1 left it): `python -m pytest -q tests/test_sidecar_followups.py` gave `7 failed, 16 passed`. The failures are all five `test_park_find_and_drop_agree_under_output_root[...]` cases, `..._list_each_name_once_under_output_root` and `test_drop_leaves_this_runs_own_output_under_output_root`. The five `OUTPUT_ROOT`-empty cases passed, as they should: nothing changes there.
+- **Green:** `tests/test_sidecar_followups.py`, `tests/test_sidecar_output.py` and `tests/test_generate*.py` gave `262 passed`. The full suite, `python -m pytest -p no:cacheprovider -o addopts="" -q` with `.venv/bin` first on PATH, gave **5279 passed in 292.45s**.
+- **Gate:** `procoder check generate.py tests/test_sidecar_followups.py` gave "2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 30 hygiene finding(s) (0 blocking)". `ruff check` is clean, and `ruff format --check` gives "2 files already formatted".
+- **Diff:** `git diff --name-only origin/main...HEAD` lists the task file, `common.py`, `generate.py`, `tests/test_sidecar_followups.py` and `tools/reclaim_orphans.py`, all in Owns. In `generate.py` only `_sidecar_paths` (new) and the three named functions changed.
+
+**Escalation (minor, outside Owns):** the log line in `process()` reads "previous output kept as <names> -- drop the .stale suffix to recover it" (`generate.py`, where `parked_sidecars` is called). It names the files but not their folder. Under `OUTPUT_ROOT` they sit there, not next to the video, so an operator recovering by hand has to know to look under `OUTPUT_ROOT`. Not changed.
