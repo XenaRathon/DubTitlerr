@@ -40,6 +40,7 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 **Outcome: done.** `docs/glossary-bakeoff/PLAN.md` (commit 31e5394) answers questions 1-5. Every `path:line` in it was re-read with `sed -n` before the commit. Six wrong line numbers were found and corrected, and the claims that could not be checked are marked **unverified**.
 
 **The finding that reshapes the bake-off.**
+
 - The glossary reaches Whisper only through the `initial_prompt` string: `glossary.py:296-301` and `:308-311`, used at `generate.py:146` and `:1013`.
 - In all 15 repo glossaries that string is hand-written.
   - Mine, acquire and verify never write it: `glossary_acquire.py:868-872`, `glossary_verify.py:707`, `mine_glossary.py:4-5`.
@@ -53,6 +54,7 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 - Scoring is at card level, after correction and before repair. Anchored repair reads the fansub reference (`repair.py:21-22`), so scoring after repair would score the reference against itself.
 
 **Per question**
+
 1. **The existing tool.** `tools/glossary_bakeoff.py` measures LLM adjudication for verify and acquire (`:4-8`), not ASR output.
    - Only the resumable-JSONL pattern (`:754-770`) and the error-row rule (`:54`) are reusable.
    - `specs/glossary-decision-bakeoff/spec.md` does not exist (`ls`: "No such file or directory").
@@ -70,6 +72,7 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 5. **The decision rule.** Drop, keep or measure more, per stratum, with margin ε = max(2 points, the run-to-run noise from step R2).
 
 **Missing code**, sized as a follow-up task:
+
 - One tool, `tools/glossary_asr_bakeoff.py`, with `prep`, `transcribe`, `replay` and `score`: about 600 lines, plus `tests/test_glossary_asr_bakeoff.py` at about 300 lines.
 - It can't reuse `asr_bakeoff.run_whisper` as is, because that hard-codes the prompt (`tools/asr_bakeoff.py:480`).
 - Verbatim (`52a72a4`, `backend/app/pipeline/glossary.py:43-86`) is described in the plan, not copied.
