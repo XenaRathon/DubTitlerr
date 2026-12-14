@@ -14,7 +14,7 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 
 **Arms to compare:**
 - **Full:** today's per-show glossary prompt (mine → acquire → arc tags → verify; `gen_loop.sh` ~lines 101-170; `generate.py:146` `glossary.prompt_for(GLOSS, show)`).
-- **Baseline:** Verbatim-style per-episode prompting. Take the capitalised words from that episode's English sub track: drop sentence-first words, use a stoplist, need at least 2 occurrences, keep the top 120. The prompt is "Names and terms used in this episode: …", capped at 60 terms for Whisper's 224-token prompt limit. This is Verbatim's `backend/app/pipeline/glossary.py:43-86` (MIT, © 2026 wastedpadre); describe it, don't copy it yet.
+- **Baseline:** Verbatim-style per-episode prompting. Take the capitalised words from that episode's English sub track: drop sentence-first words, use a stoplist, need at least 2 occurrences, keep the top 120. The prompt is "Names and terms used in this episode: …", capped at 60 terms for Whisper's 224-token prompt limit. This is Verbatim (github.com/wastedpadre/verbatim, MIT, © 2026 wastedpadre, read at commit 52a72a4) `backend/app/pipeline/glossary.py:43-86`; read it with `gh api repos/wastedpadre/verbatim/contents/backend/app/pipeline/glossary.py?ref=52a72a4` or a shallow clone into /tmp. Describe it, don't copy it yet.
 - **None:** no prompt, as a floor.
 
 **Questions the plan must answer, each with `file:line` evidence:**
@@ -24,7 +24,7 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 4. **The run:** the exact commands a homelab operator would run, the GPU time per arm (estimate from `docs/asr-bakeoff/*.json`, marked as an estimate), and the code the run needs that doesn't exist yet. Size that code for a follow-up coding task, and put it under `tools/`.
 5. **The decision rule:** what result means "drop the full pipeline", "keep it", or "measure more".
 
-**Constraints:** read-only except `docs/glossary-bakeoff/PLAN.md`. No GPU or model runs, no network calls beyond `gh`, no edits to code. Commit the plan on the branch; never push. Mark anything you could not check as **unverified**.
+**Constraints:** read-only except `docs/glossary-bakeoff/PLAN.md`. No GPU or model runs, no network beyond `gh` and a clone of Verbatim, no edits to code. Commit the plan on the branch; never push. Mark anything you could not check as **unverified**.
 
 ## Acceptance criteria
 
