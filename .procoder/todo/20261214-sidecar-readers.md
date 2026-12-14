@@ -186,3 +186,16 @@ Out of scope: atomic JSON writes (#47, a later task) and anything else in `mux.p
 ## Review
 
 47e2197 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-sidecar-readers/reviewer-47e2197.json
+
+4698f69 critic @ critic: PASS, verdict file reviews/20261214-sidecar-readers/critic-4698f69.json
+
+Checked: HEAD is 4698f69 (matches REVIEW_SHA); the criteria hash matches; 47e2197..4698f69 touches only this task file, so the reviewer's PASS at 47e2197 (no findings) covers the same code. Full suite at HEAD (`.venv/bin` first, temp HOME): `5204 passed`; `ruff check` clean on the changed Python files; `git diff --name-only origin/main...HEAD` lists only Owns files. The spec.md text change is the budget line in both places; the rest of that file's diff is the lead's table-padding commit 47e2197.
+
+Tried and held:
+- **Every stages, repair-summary, qc and text-build reader** in `common`, `mux`, `repair` and `review_status` resolves through the writer's mapping (`out_path` = `out_for` minus the mkdir). A repo-wide grep finds no other runtime reader of those suffixes outside `tools/` (I2).
+- **The read side creates nothing:** `read_stages` → `_stages_path(create=False)`, and `failed_stage` goes through `read_stages`.
+- **`failed_stage` on malformed sidecars:** it is now tolerant, and the mux and merge callers only gain from that.
+- **The status view's deliberate differences from `stale_tiers`** (no video, or no numeric size/mtime) are documented in `_stamp_is_stale` and keep the existing fixtures' answers.
+
+- [info] I1 `generate.py:482` (outside Owns): `park_stale_sidecars` parks raw `stem + suffix` paths, and its docstring justifies that with "mux reads these same raw paths". For qc that is no longer true: mux now reads `out_path(stem + ".dubtitles.qc.json")` (`mux.py:533`). Under OUTPUT_ROOT, a superseded qc.json is therefore never parked, and mux can read a previous run's `restore_runs_sent` until generate rewrites it. Before this branch mux never found that file at all, so this isn't a regression, but the docstring is now wrong. Worth a follow-up that parks through `out_path`.
+- [info] I2 `tools/reclaim_orphans.py:214` (outside Owns, not in the Result's table): the re-key loop renames raw `stem + suffix` paths for sidecars written through `out_for` (repair summary, qc, conf, words). Under OUTPUT_ROOT those files don't follow a renamed video, so the new stem regenerates and re-repairs. It predates this branch; same follow-up.
