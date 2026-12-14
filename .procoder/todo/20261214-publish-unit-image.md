@@ -117,3 +117,7 @@ Summary:
 2. **The live host's `/etc/default/dubtitlerr-publish` needs `DUBTITLERR_IMAGE` set to the worker's image** before this unit is installed. Otherwise it switches from the local `dubtitle-builder:0.1.0` to GHCR `:latest`. The issue notes the worker already runs a different image than the old unit. This is the operator's step after approval, together with `systemd-analyze verify` and the timer status on the host.
 3. **Gate deviation:** I ran `with-secret ... gh issue view` and it failed with `FileNotFoundError: .../bao/seats/seat-code-coder2.role_id`, so this seat has no bao credentials. I read issue #50 through the public API instead, as the task allows.
 4. **Outside Owns:** `deploy/dubtitlerr-publish.timer` has `Documentation=file:///app/tools/publish_subtitles.sh`, a path inside the container, not on the host. It is harmless, but `systemctl help` can't open it. Not changed.
+
+## Review
+
+3c6599b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-publish-unit-image/reviewer-3c6599b.json
