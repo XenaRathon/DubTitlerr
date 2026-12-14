@@ -219,6 +219,7 @@ Checked: HEAD is 5f9fa5e (matches REVIEW_SHA); the criteria hash matches; 70f0ba
 **Cause.** `run_cohere` decodes each chunk with `wav_to_float32`, which imports numpy lazily. numpy arrives with transformers in the Cohere venv, but CI installs only `pytest pysubs2 jellyfish` (`.github/workflows/ci.yml:35`). Locally `.venv` had numpy, so the two tests passed here.
 
 **Fix, tests only (`tests/test_asr_bakeoff.py`).** The harness is unchanged and still import-light: numpy stays a lazy import inside `wav_to_float32`. `_local_audio`, the helper both tests use to stub the audio path, now:
+
 - replaces `ab.wav_to_float32` with a stdlib decoder (`wave` + `struct`) that returns `_Pcm`, a list tagged `dtype="float32"`, `ndim=1`. So the assertions that the processor receives a 1-D float32 array of 16000 samples per chunk still hold;
 - sets `sys.modules["numpy"] = None`, so any numpy import on `run_cohere`'s path fails in every environment, not only in CI. With numpy installed, this run would otherwise have passed again without proving anything.
 
