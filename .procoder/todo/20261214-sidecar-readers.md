@@ -1,6 +1,6 @@
 # fix: stage and repair-summary sidecars are read from where they are written (XenaRathon/DubTitlerr#48)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude sonnet (code-coder2)
@@ -19,6 +19,7 @@ The spec is issue #48. Its line numbers are from 2026-11-05, so re-locate every 
    - in `repair.py`.
 
    With `OUTPUT_ROOT` set, those reads miss. Make every reader use the same path function as its writer, adding a small `common` helper for the repair-summary path if none exists. Also check the other sidecar kinds the 0.4.0 work added (mux backup markers, run status) for the same mismatch, and list what you checked in Result.
+
 2. **`review_status` stops re-implementing `common`.** Call `common.stale_tiers` and `common.failed_stage` instead of the local copies (which miss `muxed` and the size+mtime checks). If the status view deliberately differs anywhere, keep the difference explicit and say why in Result.
 3. **Tests:**
    - with `OUTPUT_ROOT` set to a temp dir, sidecars written through the writers are found by each reader. This must fail on origin/main; show the run.
@@ -41,12 +42,34 @@ Out of scope: atomic JSON writes (#47, a later task) and anything else in `mux.p
 
 ## Acceptance criteria
 
-- [ ] Every stage-sidecar and repair-summary reader resolves the same path as its writer; with `OUTPUT_ROOT` set, each reader finds what the writer wrote (test fails on origin/main, run pasted).
-- [ ] `review_status` uses `common.stale_tiers` and `common.failed_stage` (or documents a deliberate difference); a size/mtime-only stale stamp shows as stale (test).
-- [ ] The other 0.4.0 sidecar kinds were checked for the same mismatch (listed in Result).
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] Every stage-sidecar and repair-summary reader resolves the same path as its writer; with `OUTPUT_ROOT` set, each reader finds what the writer wrote (test fails on origin/main, run pasted).
+- [x] `review_status` uses `common.stale_tiers` and `common.failed_stage` (or documents a deliberate difference); a size/mtime-only stale stamp shows as stale (test).
+- [x] The other 0.4.0 sidecar kinds were checked for the same mismatch (listed in Result).
+- [x] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=1a22c6d578e4a2772efc15d008ae628379c2d402081cd8279948cd3e34c329c7 -->
+
+Head: 0c4cdc83902bbdaa33e58d266b94a6445e078e1a
+Criteria sha256: 0fdce1e4082f3192e004d2cc69675ced8e01c0dee4e743a662742b5f36f5cb0e
+
+- reviewer: code-reviewer; review_sha 47e2197546bda4eb7df57cac8b886c9ab5cee451; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-sidecar-readers/reviewer-47e2197.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 4698f6909eabae11b829df365695be0907088a0d; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-sidecar-readers/critic-4698f69.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49394074297/job/152025801050 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49394074297/job/152025800319 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49394074297/job/152025800920 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49394074297/job/152025801057 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49394074297/job/152025801043 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -192,6 +215,7 @@ Out of scope: atomic JSON writes (#47, a later task) and anything else in `mux.p
 Checked: HEAD is 4698f69 (matches REVIEW_SHA); the criteria hash matches; 47e2197..4698f69 touches only this task file, so the reviewer's PASS at 47e2197 (no findings) covers the same code. Full suite at HEAD (`.venv/bin` first, temp HOME): `5204 passed`; `ruff check` clean on the changed Python files; `git diff --name-only origin/main...HEAD` lists only Owns files. The spec.md text change is the budget line in both places; the rest of that file's diff is the lead's table-padding commit 47e2197.
 
 Tried and held:
+
 - **Every stages, repair-summary, qc and text-build reader** in `common`, `mux`, `repair` and `review_status` resolves through the writer's mapping (`out_path` = `out_for` minus the mkdir). A repo-wide grep finds no other runtime reader of those suffixes outside `tools/` (I2).
 - **The read side creates nothing:** `read_stages` → `_stages_path(create=False)`, and `failed_stage` goes through `read_stages`.
 - **`failed_stage` on malformed sidecars:** it is now tolerant, and the mux and merge callers only gain from that.
