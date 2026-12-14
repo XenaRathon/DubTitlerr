@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""A/B whisper large-v3-turbo against NeMo parakeet/canary and Qwen3-ASR on the SAME
-episodes.
+"""A/B whisper large-v3-turbo against NeMo parakeet/canary, Qwen3-ASR and Cohere Transcribe 2
+on the SAME episodes.
 
 Why this exists
 ---------------
@@ -9,7 +9,10 @@ canary-1b-v2, canary-qwen, Qwen3-ASR) lives in NVIDIA NeMo or Alibaba's qwen_asr
 package, not faster-whisper/CTranslate2 -- so ``tools/model_bakeoff.py`` cannot judge
 them: it speaks CT2 only. This tool loads all three stacks side by side and scores them
 by the pipeline's own standard (same judge rules as model_bakeoff), on the pipeline's
-own audio path (``generate.eng_audio_index`` and ``generate.extract_wav``).
+own audio path: ``eng_audio_index`` and ``extract_wav`` below are command-for-command
+copies of ``generate.eng_audio_index`` / ``generate.extract_wav`` (a test compares the
+argv), kept here because importing ``generate`` pulls in faster_whisper, and a
+non-whisper venv (the Cohere one: transformers>=5.27) must run without it.
 
 Design constraints, inherited from model_bakeoff.py
 ---------------------------------------------------
@@ -25,9 +28,9 @@ Design constraints, inherited from model_bakeoff.py
   the stack provides them -- is applied to BOTH models, so the two are judged by the same
   bar the production gate uses.
 * The report-shaping half (WER math, verdicts, defensive parsers) imports NO
-  faster_whisper, NO nemo, and NO qwen_asr, so it stays importable and testable on a
-  machine with no CUDA stack. GPU libs are imported lazily, inside the functions that
-  need them.
+  faster_whisper, NO nemo, NO qwen_asr and NO transformers, so it stays importable and
+  testable on a machine with no CUDA stack. GPU libs are imported lazily, inside the
+  functions that need them, and ``generate`` is imported only when a whisper entrant runs.
 
 The precision mismatch this cannot paper over
 -----------------------------------------------
@@ -51,6 +54,9 @@ Usage:
       --out asr_bakeoff.json
 
   python3 tools/asr_bakeoff.py --report-only --out asr_bakeoff.json   # re-print a saved run
+
+  # merge reports written by different venvs; agreement is recomputed across all of them
+  python3 tools/asr_bakeoff.py --report-only --out whisper.json --out cohere.json
 """
 
 from __future__ import annotations
@@ -425,17 +431,78 @@ def chunk_wav(wav_path: str, chunk_s: float, out_dir: str) -> list[tuple[float, 
     return chunks
 
 
+# The pipeline's audio path, copied from generate.py (generate.py:115-123, :217-251,
+# :340-370) so this tool never imports generate -- and therefore faster_whisper -- for a
+# non-whisper entrant. test_local_audio_path_matches_generate_command_for_command pins the
+# ffprobe/ffmpeg argv to generate's own; change both together.
+AUDIO_FILTER = os.environ.get(
+    "WHISPER_AUDIO_FILTER", "highpass=f=80,compand=attacks=0.001:decays=0.2:points=-80/-80|-30/-15|0/-3|20/-3"
+)
+FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT", "1800"))
+FFPROBE_TIMEOUT = int(os.environ.get("FFPROBE_TIMEOUT", "60"))
+
+
+def eng_audio_index(video: str) -> int | None:
+    """The English audio stream's index (generate.eng_audio_index), or None."""
+    try:
+        r = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "a",
+                "-show_entries",
+                "stream=index:stream_tags=language",
+                "-of",
+                "json",
+                video,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=FFPROBE_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+        )
+        streams = json.loads(r.stdout).get("streams", [])
+    except Exception as e:
+        print("ffprobe failed", video, e, flush=True)
+        return None
+    eng = [s for s in streams if ((s.get("tags") or {}).get("language", "").lower() in ("eng", "en"))]
+    if eng:
+        return eng[0]["index"]
+    # No English-tagged audio: a sub-only release. Never fall back to stream 0 (that
+    # transcribes the Japanese audio as English) unless REQUIRE_ENG=0, as in generate.
+    if os.environ.get("REQUIRE_ENG", "1") == "1":
+        return None
+    return streams[0]["index"] if streams else None
+
+
+def extract_wav(video: str, idx: int, wav: str) -> bool:
+    """16 kHz mono PCM of stream ``idx`` (generate.extract_wav), True when usable."""
+    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}"]
+    cmd += ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le"]
+    if AUDIO_FILTER:  # "" = no filter, as WHISPER_AUDIO_FILTER="" does in generate
+        cmd += ["-af", AUDIO_FILTER]
+    cmd.append(wav)
+    r = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        try:  # a failed ffmpeg can leave a truncated wav behind
+            os.remove(wav)
+        except OSError:
+            pass
+        return False
+    return os.path.exists(wav) and os.path.getsize(wav) > 1000
+
+
 def _extract_dub_wav(video: str, td: str) -> str | None:
     """The pipeline's own audio path: pick the eng dub track, extract 16k mono wav.
 
     Returns the wav path, or None with the reason recorded by the caller's ep dict."""
-    import generate  # lazy: pulls faster_whisper at module scope
-
-    idx = generate.eng_audio_index(video)
+    idx = eng_audio_index(video)
     if idx is None:
         return None
     wav = os.path.join(td, "a.wav")
-    return wav if generate.extract_wav(video, idx, wav) else None
+    return wav if extract_wav(video, idx, wav) else None
 
 
 def run_whisper(name: str, videos: list[str], compute_type: str, model_dir: str) -> WhisperRun:
@@ -743,6 +810,159 @@ def run_qwen(model_name: str, videos: list[str], device: str) -> QwenRun:
     return run
 
 
+class CohereRun(NemoRun):
+    """Result record for one Cohere Transcribe 2 entrant: the NemoRun shape (words with
+    timestamps, text-only segments, no nsp/logprob), plus a per-episode count of words the
+    aligner could not time (``ep["unaligned_words"]``) -- those cannot become cues."""
+
+    family = "cohere-transcribe"
+
+
+# Every value below is a deliberate choice for this harness; the doc behind them is
+# docs/asr-bakeoff/cohere-transcribe-2.md section 4. API: transformers >= 5.27,
+# model_doc/cohere_asr_v2 (AutoProcessor.apply_transcription_request, generate with
+# return_alignment_logits=True, processor.decode with audio_chunk_index,
+# processor.align_word_timestamps).
+#
+# Pre-chunked, like run_qwen: the processor already splits audio longer than its
+# max_audio_clip_s (35 s, processor_config.json) at quiet points, but the harness learned
+# with Qwen that a library's own chunking can still hold a whole episode's features at
+# once and OOM a 6 GB card. 35 s chunks are never split again by the processor.
+COHERE_CHUNK_S_DEFAULT = 35.0
+COHERE_LANGUAGE = "en"  # never None: auto-detect drifts on short clips (model card)
+# "clean" drops fillers ("uh") and repetitions; "verbatim", the model's default, keeps them.
+# Neither whisper's output nor a dub script carries fillers, so verbatim would add
+# insertions to Cohere's WER against the reference. Overridable, and logged at load.
+COHERE_TRANSCRIPT_MODE = os.environ.get("COHERE_TRANSCRIPT_MODE", "clean")
+# generation_config.json sets max_length 512 (prompt included); 35 s of dense dialogue is
+# ~150 tokens. Explicit so a future config change cannot silently cut chunks short, the
+# failure shape that broke canary here (NEMO_CANARY_CHUNK_S above).
+COHERE_MAX_NEW_TOKENS = 448
+
+
+def cohere_chunk_s() -> float:
+    """COHERE_CHUNK_S from the environment, or the default -- saying so when it falls back."""
+    raw = os.environ.get("COHERE_CHUNK_S", "").strip()
+    if not raw:
+        print(f"  COHERE_CHUNK_S unset: using the default {COHERE_CHUNK_S_DEFAULT:g} s", flush=True)
+        return COHERE_CHUNK_S_DEFAULT
+    return float(raw)
+
+
+def parse_cohere_words(aligned: object, offset: float) -> tuple[list[dict], int]:
+    """One chunk's ``align_word_timestamps`` result -> (harness words, unaligned count).
+
+    ``aligned`` is the dict for one audio, or the one-element list a batch call returns.
+    Words are ``{'text', 'timestamp': (start, end)}``; a word without a usable timestamp is
+    dropped and counted with ``unaligned_words``, because it cannot become a cue."""
+    if isinstance(aligned, list):
+        aligned = aligned[0] if aligned else None
+    if not isinstance(aligned, dict):
+        return [], 0
+    words: list[dict] = []
+    unaligned = len(aligned.get("unaligned_words") or [])
+    for c in aligned.get("chunks") or []:
+        ts = c.get("timestamp") if isinstance(c, dict) else None
+        if not ts or len(ts) != 2 or ts[0] is None or ts[1] is None:
+            unaligned += 1
+            continue
+        words.append({"text": c.get("text", ""), "start": float(ts[0]) + offset, "end": float(ts[1]) + offset})
+    return words, unaligned
+
+
+def run_cohere(model_name: str, videos: list[str], device: str) -> CohereRun:
+    """Transcribe every episode with one Cohere Transcribe 2 model, then unload it.
+
+    fp16 on cuda: the weights ship bf16, which neither Pascal nor Turing runs natively, so
+    the cast is the only path on the homelab cards (quality at fp16 is what the A/B checks).
+    Greedy decoding: word timestamps require one greedy/sampled sequence per input, so
+    beam search is not available alongside them -- unlike whisper's beam 7."""
+    import torch  # lazy: arrives with transformers[torch]
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor  # lazy: needs >= 5.27
+
+    run = CohereRun(model_name)
+    t_load = time.monotonic()
+    try:
+        processor = AutoProcessor.from_pretrained(model_name)
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(
+            model_name, dtype=torch.float16 if device == "cuda" else torch.float32, device_map=device
+        )
+    except Exception as e:  # OOM, offline, or missing model IS the result for this entrant
+        run.error = f"{type(e).__name__}: {e}"
+        print(f"  {model_name}: LOAD FAILED: {run.error[:150]}", flush=True)
+        return run
+    run.load_s = round(time.monotonic() - t_load, 1)
+    chunk_s = cohere_chunk_s()
+    print(f"  {model_name}: language={COHERE_LANGUAGE} transcript_mode={COHERE_TRANSCRIPT_MODE} chunk={chunk_s:g}s", flush=True)
+
+    peak = vram_used_mib() or 0
+    for v in videos:
+        ep: dict = {"episode": os.path.basename(v)}
+        t0 = time.monotonic()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                wav = _extract_dub_wav(v, td)
+                if wav is None:
+                    ep["error"] = "no-eng-dub-or-extract-failed"
+                else:
+                    ep_texts: list[str] = []
+                    ep_words: list[dict] = []
+                    unaligned = 0
+                    for offset, chunk_path in chunk_wav(wav, chunk_s, td):
+                        inputs = processor.apply_transcription_request(
+                            chunk_path, language=COHERE_LANGUAGE, transcript_mode=COHERE_TRANSCRIPT_MODE
+                        ).to(model.device, dtype=model.dtype)
+                        with torch.inference_mode():
+                            out = model.generate(
+                                **inputs, return_alignment_logits=True, num_beams=1, max_new_tokens=COHERE_MAX_NEW_TOKENS
+                            )
+                        texts = processor.decode(
+                            out.sequences, skip_special_tokens=True, audio_chunk_index=inputs.audio_chunk_index
+                        )
+                        aligned = processor.align_word_timestamps(
+                            texts,
+                            out.alignment_logits,
+                            inputs.attention_mask,
+                            language=COHERE_LANGUAGE,
+                            audio_chunk_index=inputs.audio_chunk_index,
+                        )
+                        text = (texts[0] if texts else "").strip()
+                        if text:
+                            ep_texts.append(text)
+                        c_words, c_unaligned = parse_cohere_words(aligned, offset)
+                        ep_words.extend(c_words)
+                        unaligned += c_unaligned
+                        if device == "cuda":
+                            torch.cuda.empty_cache()  # bound peak VRAM to one chunk's worth
+                    run.has_timestamps = run.has_timestamps or bool(ep_words)
+                    run.words.extend(ep_words)
+                    for t in ep_texts:
+                        run.segments.append({"text": t})
+                    ep["segments"] = len(ep_texts)
+                    ep["text"] = " ".join(ep_texts)
+                    ep["unaligned_words"] = unaligned
+                    if not ep_texts:
+                        ep["error"] = "empty-transcript"
+        except Exception as e:
+            ep["error"] = f"{type(e).__name__}: {e}"
+        ep["wall_s"] = round(time.monotonic() - t0, 1)
+        if device == "cuda":
+            torch.cuda.empty_cache()
+        peak = max(peak, vram_used_mib() or 0)
+        run.episodes.append(ep)
+        status = f"ERROR: {ep['error'][:80]}" if "error" in ep else "ok"
+        print(f"  {model_name}: {ep['episode'][:50]} {ep['wall_s']}s [{status}]", flush=True)
+
+    run.peak_vram_mib = peak
+    # Full offload, then PROVE it: the next entrant must get the whole card.
+    del model, processor
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    time.sleep(3)
+    return run
+
+
 # --------------------------------------------------------------------- entrant list
 
 
@@ -770,6 +990,15 @@ def is_qwen_name(name: str) -> bool:
     return name.lower().startswith("qwen/")
 
 
+def is_cohere_name(name: str) -> bool:
+    """Route an --models entry to the Cohere Transcribe 2 runner.
+
+    On the HF org prefix ("coherelabs/", case-insensitive), the same reasoning as
+    is_qwen_name: a third-party repack under another org (a GGUF build, say) needs another
+    backend. Without this check a CohereLabs id falls through to run_nemo and fails."""
+    return name.lower().startswith("coherelabs/")
+
+
 def run_entrant(name: str, videos: list[str], compute_type: str, model_dir: str, device: str) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
 
@@ -778,12 +1007,15 @@ def run_entrant(name: str, videos: list[str], compute_type: str, model_dir: str,
     on cuda (neither has an int8 inference path -- see the module docstring), so two
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
-    run: WhisperRun | NemoRun | QwenRun
+    run: WhisperRun | NemoRun | QwenRun | CohereRun
     if is_whisper_name(name):
         run = run_whisper(name, videos, compute_type, model_dir)
         label = f"{name} ({compute_type})"
     elif is_qwen_name(name):
         run = run_qwen(name, videos, device)
+        label = f"{name} (fp16)" if device == "cuda" else name
+    elif is_cohere_name(name):
+        run = run_cohere(name, videos, device)
         label = f"{name} (fp16)" if device == "cuda" else name
     else:
         run = run_nemo(name, videos, device)
@@ -810,6 +1042,8 @@ def run_entrant(name: str, videos: list[str], compute_type: str, model_dir: str,
         )
     )
     entry["word_count"] = len(run.words)
+    if any("unaligned_words" in ep for ep in run.episodes):
+        entry["unaligned_words"] = sum(ep.get("unaligned_words", 0) for ep in run.episodes)
     # Full transcripts stay in the report on purpose: the verdict line tells you to
     # hand-read them, and the noisiest episode is exactly where blocklist/agreement
     # metrics cannot see wrong-but-plausible words.
@@ -836,6 +1070,23 @@ def score_against_references(entries: list[dict], refs: dict[str, str]) -> None:
 def shape_report(entries: list[dict], agreement: dict) -> dict:
     """Assemble the JSON report dict the CLI writes (also the unit-test target)."""
     return {"entrants": entries, "agreement_wer": agreement}
+
+
+def merge_reports(reports: list[dict]) -> dict:
+    """Join saved reports into one, recomputing agreement across ALL their entrants.
+
+    Each report's own ``agreement_wer`` only covers pairs inside it, and a Cohere run and a
+    whisper run come from different venvs, so they never share a report. A model label in
+    two reports is refused: merged, the pair table would key two runs as one entrant."""
+    entrants: list[dict] = []
+    seen: set[str] = set()
+    for r in reports:
+        for e in r.get("entrants", []):
+            if e["model"] in seen:
+                raise ValueError(f"model {e['model']!r} appears in more than one report; merge one run per model")
+            seen.add(e["model"])
+            entrants.append(e)
+    return shape_report(entrants, pairwise_agreement(entrants))
 
 
 def print_verdict(report: dict) -> None:
@@ -886,13 +1137,20 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--models",
         default="large-v3-turbo,nvidia/parakeet-tdt-0.6b-v3",
-        help="comma-separated; whisper-family names -> faster-whisper, everything else -> NeMo",
+        help="comma-separated; whisper-family names -> faster-whisper, qwen/... -> qwen_asr, "
+        "coherelabs/... -> transformers (Cohere Transcribe 2), everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
     ap.add_argument("--model-dir", default=os.environ.get("MODEL_DIR", "/models"))
     ap.add_argument("--device", default=os.environ.get("ASR_DEVICE", "cuda"), help="device for the NeMo side")
-    ap.add_argument("--out", default="", help="write the JSON report here")
-    ap.add_argument("--report-only", action="store_true", help="re-print a saved --out report, no GPU")
+    ap.add_argument(
+        "--out",
+        action="append",
+        default=[],
+        help="write the JSON report here; with --report-only, repeat it to merge saved reports "
+        "(agreement is recomputed across them)",
+    )
+    ap.add_argument("--report-only", action="store_true", help="re-print saved --out report(s), no GPU")
     ap.add_argument(
         "--ref",
         action="append",
@@ -906,19 +1164,35 @@ def main(argv: list[str] | None = None) -> int:
     if args.report_only:
         if not args.out:
             ap.error("--report-only needs --out")
-        with open(args.out) as f:
-            report = json.load(f)
+        reports = []
+        for path in args.out:
+            with open(path) as f:
+                reports.append(json.load(f))
+        if len(reports) == 1:
+            report = reports[0]
+        else:
+            try:
+                report = merge_reports(reports)
+            except ValueError as e:
+                ap.error(str(e))
         score_against_references(report["entrants"], refs)
         print_verdict(report)
         return 0
 
     if not args.videos:
         ap.error("give at least one episode (or --report-only)")
+    if len(args.out) > 1:
+        ap.error("a live run writes one report: give --out once (merge saved reports with --report-only)")
+    out_path = args.out[0] if args.out else ""
 
-    import generate  # lazy: pulls faster_whisper at module scope
-
-    generate.load_glossary()
     names = [n.strip() for n in args.models.split(",") if n.strip()]
+    if any(is_whisper_name(n) for n in names):
+        # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
+        # which a non-whisper venv (the Cohere one) does not install. The glossary sets
+        # generate.INITIAL_PROMPT, which run_whisper passes as initial_prompt.
+        import generate  # lazy
+
+        generate.load_glossary()
 
     # Transcribe ALL videos per entrant (not one video per pair of loads): model loads
     # are the expensive part, and sequential-per-model is what lets the second entrant
@@ -933,10 +1207,10 @@ def main(argv: list[str] | None = None) -> int:
     # Agreement WER for every pair of entrants that completed the same episode set -- a
     # one-sided or error-punctuated join would score a mismatch the models never both saw.
     report = shape_report(entries, pairwise_agreement(entries))
-    if args.out:
-        with open(args.out, "w") as f:
+    if out_path:
+        with open(out_path, "w") as f:
             json.dump(report, f, indent=2)
-        print("report ->", args.out)
+        print("report ->", out_path)
     print_verdict(report)
     return 0
 

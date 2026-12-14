@@ -138,6 +138,40 @@ def test_router_does_not_misroute_nemo_canary_qwen_to_qwen_backend():
     assert not ab.is_whisper_name("nvidia/canary-qwen-2.5b")
 
 
+@pytest.mark.parametrize(
+    "name, backend",
+    [
+        ("CohereLabs/cohere-transcribe-2.0", "run_cohere"),
+        ("coherelabs/cohere-transcribe-2.0-nano", "run_cohere"),  # case-insensitive org prefix
+        ("nvidia/parakeet-tdt-0.6b-v3", "run_nemo"),
+        ("nvidia/canary-qwen-2.5b", "run_nemo"),
+        ("Qwen/Qwen3-ASR-1.7B", "run_qwen"),
+        ("large-v3-turbo", "run_whisper"),
+    ],
+)
+def test_run_entrant_dispatches_each_family_to_its_runner(monkeypatch, name, backend):
+    calls = []
+    for fn in ("run_whisper", "run_nemo", "run_qwen", "run_cohere"):
+
+        def rec(model, *a, _fn=fn, **k):
+            calls.append(_fn)
+            r = ab.NemoRun(model)
+            r.error = "stub"
+            return r
+
+        monkeypatch.setattr(ab, fn, rec, raising=False)
+    ab.run_entrant(name, ["e1.mkv"], "int8", "/models", "cuda")
+    assert calls == [backend]
+
+
+def test_cohere_name_router_ignores_cohere_in_a_non_cohere_org():
+    # Org prefix, not substring: a third-party repack named "...cohere..." under another
+    # org may need another backend, the same reasoning as is_qwen_name.
+    assert ab.is_cohere_name("CohereLabs/cohere-transcribe-2.0")
+    assert not ab.is_cohere_name("prithivMLmods/cohere-transcribe-2.0-GGUF")
+    assert not ab.is_cohere_name("nvidia/canary-1b-v2")
+
+
 # ------------------------------------------------------------------ judge summary
 
 
@@ -395,3 +429,281 @@ def test_segment_from_words_keeps_contiguous_speech_together():
     words = [{"text": "a", "start": 0.0, "end": 0.5}, {"text": "b", "start": 0.6, "end": 1.0}]
     segs = ab.segment_from_words(words, max_gap=2.0)
     assert len(segs) == 1 and segs[0]["text"] == "a b"
+
+
+# ------------------------------------------------------------------ Cohere Transcribe 2
+
+import json  # noqa: E402
+import os  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import types  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def test_cohere_run_is_a_nemo_run_shape_with_its_own_family_label():
+    run = ab.CohereRun("CohereLabs/cohere-transcribe-2.0")
+    assert isinstance(run, ab.NemoRun)
+    assert run.family == "cohere-transcribe"
+
+
+def test_parse_cohere_words_adds_the_chunk_offset():
+    aligned = {"chunks": [{"text": "Kaelin", "timestamp": (0.5, 0.9)}, {"text": "runs", "timestamp": (0.9, 1.2)}]}
+    words, unaligned = ab.parse_cohere_words(aligned, 35.0)
+    assert words == [{"text": "Kaelin", "start": 35.5, "end": 35.9}, {"text": "runs", "start": 35.9, "end": 36.2}]
+    assert unaligned == 0
+
+
+def test_parse_cohere_words_drops_and_counts_words_without_a_timestamp():
+    aligned = {
+        "chunks": [{"text": "a", "timestamp": (0.1, 0.2)}, {"text": "b", "timestamp": (None, 0.4)}, {"text": "c"}],
+        "unaligned_words": [{"text": "d", "position": 3}],
+    }
+    words, unaligned = ab.parse_cohere_words(aligned, 0.0)
+    assert [w["text"] for w in words] == ["a"]
+    assert unaligned == 3  # b and c had no usable timestamp, d was never aligned
+
+
+def test_parse_cohere_words_empty_chunk_and_list_wrapper():
+    # A batch call returns one dict per audio; the harness sends one audio per call.
+    assert ab.parse_cohere_words([{"chunks": []}], 10.0) == ([], 0)
+    assert ab.parse_cohere_words([], 10.0) == ([], 0)
+    assert ab.parse_cohere_words(None, 10.0) == ([], 0)
+
+
+class _Inputs(dict):
+    """A BatchFeature stand-in: key and attribute access, and .to() that returns itself."""
+
+    def __getattr__(self, k):
+        return self[k]
+
+    def to(self, *a, **k):
+        return self
+
+
+def _fake_cohere_stack(monkeypatch, chunks, fail_load=False):
+    """Install fake torch/transformers modules. `chunks` is one (text, aligned) per audio chunk."""
+    calls = {"generate": [], "requests": [], "empty_cache": 0, "loaded_dtype": None}
+    queue = list(chunks)
+
+    torch = types.ModuleType("torch")
+    torch.float16, torch.float32 = "fp16", "fp32"
+
+    class _Mode:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    torch.inference_mode = lambda: _Mode()
+    torch.cuda = types.SimpleNamespace(empty_cache=lambda: calls.__setitem__("empty_cache", calls["empty_cache"] + 1))
+
+    class Processor:
+        def apply_transcription_request(self, audio, language=None, transcript_mode=None):
+            calls["requests"].append((os.path.basename(audio), language, transcript_mode))
+            return _Inputs(input_features="f", attention_mask="m", audio_chunk_index=[0])
+
+        def decode(self, seqs, skip_special_tokens=True, audio_chunk_index=None):
+            return [seqs]
+
+        def align_word_timestamps(self, texts, logits, mask, language=None, audio_chunk_index=None):
+            return [logits]
+
+    class Model:
+        device, dtype = "cuda", "fp16"
+
+        def generate(self, **kw):
+            calls["generate"].append({k: v for k, v in kw.items() if k not in ("input_features", "attention_mask")})
+            text, aligned = queue.pop(0)
+            return types.SimpleNamespace(sequences=text, alignment_logits=aligned)
+
+    def load_model(name, dtype=None, device_map=None):
+        if fail_load:
+            raise RuntimeError("CUDA out of memory")
+        calls["loaded_dtype"] = dtype
+        return Model()
+
+    transformers = types.ModuleType("transformers")
+    transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=lambda name: Processor())
+    transformers.AutoModelForSpeechSeq2Seq = types.SimpleNamespace(from_pretrained=load_model)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(ab.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ab, "vram_used_mib", lambda: 4321)
+    return calls
+
+
+def _silent_wav(path, seconds):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 16000 * seconds)
+
+
+def _local_audio(monkeypatch, seconds=2):
+    """Stub the harness's own audio path below _extract_dub_wav (no ffmpeg, no generate)."""
+    monkeypatch.setattr(ab, "eng_audio_index", lambda video: 1)
+
+    def extract(video, idx, wav):
+        _silent_wav(wav, seconds)
+        return True
+
+    monkeypatch.setattr(ab, "extract_wav", extract)
+
+
+def test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned(monkeypatch):
+    monkeypatch.setenv("COHERE_CHUNK_S", "1")
+    _local_audio(monkeypatch, seconds=2)
+    calls = _fake_cohere_stack(
+        monkeypatch,
+        [
+            ("Kaelin, the gate opens.", {"chunks": [{"text": "Kaelin,", "timestamp": (0.1, 0.5)}], "unaligned_words": []}),
+            ("On the third moon.", {"chunks": [{"text": "On", "timestamp": (0.2, 0.3)}], "unaligned_words": [{"text": "moon."}]}),
+        ],
+    )
+    run = ab.run_cohere("CohereLabs/cohere-transcribe-2.0", ["Show - S01E01.mkv"], "cuda")
+    assert run.ok and run.load_s is not None
+    assert [w["text"] for w in run.words] == ["Kaelin,", "On"]
+    assert run.words[1]["start"] == pytest.approx(1.2)  # second chunk starts at 1.0 s
+    ep = run.episodes[0]
+    assert ep["text"] == "Kaelin, the gate opens. On the third moon."
+    assert ep["unaligned_words"] == 1 and ep["segments"] == 2 and "error" not in ep
+    assert run.peak_vram_mib == 4321
+    assert calls["loaded_dtype"] == "fp16"
+    assert all(g["return_alignment_logits"] and g["num_beams"] == 1 for g in calls["generate"])
+    assert {(lang, mode) for _, lang, mode in calls["requests"]} == {("en", ab.COHERE_TRANSCRIPT_MODE)}
+    assert calls["empty_cache"] >= 3  # per chunk, per episode, and at offload
+
+
+def test_run_entrant_labels_cohere_fp16_and_carries_the_unaligned_total(monkeypatch):
+    monkeypatch.setenv("COHERE_CHUNK_S", "1")
+    _local_audio(monkeypatch, seconds=1)
+    _fake_cohere_stack(monkeypatch, [("Hi.", {"chunks": [], "unaligned_words": [{"text": "Hi."}]})])
+    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0-nano", ["e1.mkv"], "int8", "/models", "cuda")
+    assert entry["model"] == "CohereLabs/cohere-transcribe-2.0-nano (fp16)"
+    assert entry["family"] == "cohere-transcribe"
+    assert entry["unaligned_words"] == 1
+
+
+def test_run_entrant_records_a_failed_cohere_load_as_did_not_load(monkeypatch):
+    _fake_cohere_stack(monkeypatch, [], fail_load=True)
+    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0", ["e1.mkv"], "int8", "/models", "cuda")
+    assert entry["verdict"] == "did not load"
+    assert "CUDA out of memory" in entry["error"]
+
+
+def test_cohere_chunk_default_is_logged(monkeypatch, capsys):
+    monkeypatch.delenv("COHERE_CHUNK_S", raising=False)
+    assert ab.cohere_chunk_s() == 35.0
+    assert "COHERE_CHUNK_S" in capsys.readouterr().out
+
+
+def test_importing_the_tool_pulls_in_no_gpu_or_whisper_stack():
+    # A fresh interpreter: other test files import generate, so sys.modules here proves nothing.
+    code = (
+        "import sys; from tools import asr_bakeoff; "
+        "bad = {'transformers', 'torch', 'generate', 'faster_whisper', 'nemo', 'qwen_asr'} & set(sys.modules); "
+        "assert not bad, bad"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_run_without_whisper_entrants_never_imports_generate(monkeypatch, tmp_path):
+    # None in sys.modules makes any `import generate` / `import faster_whisper` raise ImportError.
+    monkeypatch.setitem(sys.modules, "generate", None)
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    monkeypatch.setenv("COHERE_CHUNK_S", "1")
+    _local_audio(monkeypatch, seconds=1)
+    _fake_cohere_stack(monkeypatch, [("Hi.", {"chunks": [{"text": "Hi.", "timestamp": (0.0, 0.4)}]})])
+    out = tmp_path / "r.json"
+    assert ab.main(["e1.mkv", "--models", "CohereLabs/cohere-transcribe-2.0", "--out", str(out)]) == 0
+    assert json.loads(out.read_text())["entrants"][0]["verdict"] == "ok"
+
+
+def test_a_whisper_run_still_loads_the_glossary(monkeypatch):
+    loaded = []
+    fake_generate = types.ModuleType("generate")
+    fake_generate.load_glossary = lambda: loaded.append(True)
+    monkeypatch.setitem(sys.modules, "generate", fake_generate)
+
+    def stub(name, *a, **k):
+        r = ab.WhisperRun(name)
+        r.error = "stub"
+        return r
+
+    monkeypatch.setattr(ab, "run_whisper", stub)
+    assert ab.main(["e1.mkv", "--models", "large-v3-turbo"]) == 0
+    assert loaded == [True]
+
+
+@pytest.mark.parametrize("audio_filter", [None, ""])
+def test_local_audio_path_matches_generate_command_for_command(monkeypatch, audio_filter):
+    # Drift guard: the harness keeps its own copy of the pipeline's audio path so a
+    # non-whisper venv needs no faster-whisper. Same argv as generate, or this fails.
+    gen = pytest.importorskip("generate")
+    if audio_filter is not None:
+        monkeypatch.setattr(gen, "AUDIO_FILTER", audio_filter)
+        monkeypatch.setattr(ab, "AUDIO_FILTER", audio_filter)
+    seen = []
+
+    def fake_run(cmd, **kw):
+        seen.append((list(cmd), kw.get("timeout")))
+        if cmd[0] == "ffprobe":
+            streams = [{"index": 1, "tags": {"language": "jpn"}}, {"index": 2, "tags": {"language": "eng"}}]
+            return types.SimpleNamespace(stdout=json.dumps({"streams": streams}), returncode=0)
+        return types.SimpleNamespace(stdout="", returncode=1)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert gen.eng_audio_index("v.mkv") == ab.eng_audio_index("v.mkv") == 2
+    assert gen.extract_wav("v.mkv", 2, "/nonexistent/a.wav") is ab.extract_wav("v.mkv", 2, "/nonexistent/a.wav") is False
+    assert seen[0] == seen[1] and seen[2] == seen[3]
+
+
+def test_local_audio_index_honours_require_eng(monkeypatch):
+    def fake_run(cmd, **kw):
+        return types.SimpleNamespace(stdout=json.dumps({"streams": [{"index": 1, "tags": {"language": "jpn"}}]}), returncode=0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setenv("REQUIRE_ENG", "1")
+    assert ab.eng_audio_index("v.mkv") is None
+    monkeypatch.setenv("REQUIRE_ENG", "0")
+    assert ab.eng_audio_index("v.mkv") == 1
+
+
+def _saved_report(path, entrants):
+    path.write_text(json.dumps({"entrants": entrants, "agreement_wer": {}}))
+    return str(path)
+
+
+def _ok_entrant(model, texts):
+    episodes = [{"episode": "e1.mkv", "wall_s": 1.0, "text": " ".join(texts)}]
+    return {"model": model, "verdict": "ok", "texts": texts, "episodes": episodes}
+
+
+def test_report_only_merges_reports_and_computes_agreement_across_them(tmp_path, capsys):
+    a = _saved_report(tmp_path / "whisper.json", [_ok_entrant("large-v3 (int8)", ["the gate opens"])])
+    b = _saved_report(tmp_path / "cohere.json", [_ok_entrant("CohereLabs/cohere-transcribe-2.0 (fp16)", ["the gate opened"])])
+    merged = ab.merge_reports([json.loads(open(a).read()), json.loads(open(b).read())])
+    assert [e["model"] for e in merged["entrants"]] == ["large-v3 (int8)", "CohereLabs/cohere-transcribe-2.0 (fp16)"]
+    assert merged["agreement_wer"] == {"large-v3 (int8)|CohereLabs/cohere-transcribe-2.0 (fp16)": pytest.approx(1 / 3)}
+    assert ab.main(["--report-only", "--out", a, "--out", b]) == 0
+    assert "large-v3 (int8) <-> CohereLabs/cohere-transcribe-2.0 (fp16): 33.33%" in capsys.readouterr().out
+
+
+def test_report_only_refuses_a_model_label_present_in_two_reports(tmp_path):
+    a = _saved_report(tmp_path / "a.json", [_ok_entrant("large-v3 (int8)", ["x"])])
+    b = _saved_report(tmp_path / "b.json", [_ok_entrant("large-v3 (int8)", ["y"])])
+    with pytest.raises(SystemExit):
+        ab.main(["--report-only", "--out", a, "--out", b])
+
+
+def test_a_live_run_takes_exactly_one_out(tmp_path, monkeypatch):
+    # The runner is a tripwire: argument checking must stop the run before any model loads.
+    monkeypatch.setattr(ab, "run_whisper", lambda *a, **k: pytest.fail("a model load was attempted"))
+    monkeypatch.setitem(sys.modules, "generate", types.SimpleNamespace(load_glossary=lambda: None))
+    with pytest.raises(SystemExit):
+        ab.main(["e1.mkv", "--models", "large-v3-turbo", "--out", str(tmp_path / "a"), "--out", str(tmp_path / "b")])
