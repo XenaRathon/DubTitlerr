@@ -129,7 +129,7 @@ def test_a_request_that_arrives_mid_sweep_and_hits_78_stops_the_show_that_was_ne
         tmp_path, ["Alpha", "Beta", "Frieren"], NEW_REQUEST=request, STOP_ON_CALL="3", _stub=stub
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert calls[:2] == ["Alpha|", "Frieren|S01E01"]  # Beta never started after the request got 78
-    assert "Beta|" not in calls[:2]
+    # pass 1: Alpha, then the request (78), then nothing; pass 2 opens with the same request. Beta never starts.
+    assert calls == ["Alpha|", "Frieren|S01E01", "Frieren|S01E01"], calls
     assert json.loads((requests_dir / "20261012T100000Z-22222222.json").read_text())["status"] == "pending"
     assert not list((tmp_path / "anime").rglob("*.dubtitles.fail"))
