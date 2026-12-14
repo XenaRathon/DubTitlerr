@@ -51,3 +51,66 @@ Replace `.github/ISSUE_TEMPLATE/bug_report.md` with GitHub issue forms (read Git
 ## Evidence
 
 ## Result
+
+**Outcome: done, except the Discord link.** Issue forms replace `bug_report.md` in commit b9625d0 on `chore/issue-forms`, not pushed. The repo has no DubTitlerr Discord invite URL, so `config.yml` links the docs site only (escalation 1).
+
+**What changed**
+
+- `.github/ISSUE_TEMPLATE/bug.yml` (new), labelled `bug`.
+  - **Required:**
+    - version or image tag (input);
+    - install method (dropdown: Docker Compose, docker run, bare metal);
+    - GPU or CPU (dropdown);
+    - GPU model (input, `none` for CPU);
+    - `COMPUTE_TYPE` (input prefilled `int8`, so an unchanged install leaves it as is);
+    - what happened;
+    - steps to reproduce;
+    - logs (`render: shell`, with a note to redact library paths and any key or token, including one inside a URL).
+  - **Optional:**
+    - show and release;
+    - config (env vars that differ from the defaults);
+    - media server (Plex, Jellyfin, Emby, Kodi, Other);
+    - show type (dub with a fansub track, dub only, other).
+- `.github/ISSUE_TEMPLATE/feature_request.yml` (new), labelled `enhancement`. A markdown block first states the scope (English dubs, self-hosted, GPL-3.0); then problem and proposal (required) and alternatives (optional).
+- `.github/ISSUE_TEMPLATE/config.yml` (new): `blank_issues_enabled: false`, with two contact links:
+  - https://dubtitlerr.com for usage questions;
+  - `https://github.com/XenaRathon/DubTitlerr/security/policy`, so a sensitive report doesn't land in a public issue (SECURITY.md is in the repo). Both URLs returned HTTP 200 on 2026-12-14.
+- `.github/ISSUE_TEMPLATE/bug_report.md` removed. All four of its prompts are kept in `bug.yml`:
+  - "What happened" (expected vs got);
+  - "Show and release", with the beta-validation note updated to README's current list of One Pace, Sword Art Online and Digimon;
+  - "Logs" (`docker logs`, redact PLEX_TOKEN and REVIEW_TOKEN in URLs);
+  - "Config" (non-default env vars, model names, VRAM settings, GLOSSARY_DIR/DECISIONS_DIR).
+
+**GitHub docs used** (ctx7 `/github/docs`):
+
+- `syntax-for-issue-forms.md`:
+  - top-level keys: `name`, `description` and `body` are required; `labels` is optional;
+  - "If a label does not already exist in the repository, it will not be automatically added to the issue."
+- `syntax-for-githubs-form-schema.md`: the element types `markdown`, `textarea`, `input`, `dropdown` and `checkboxes`; the keys `id`, `attributes` and `validations.required`; dropdown `options`; textarea `render`.
+- `configuring-issue-templates-for-your-repository.md`: `config.yml` in `.github/ISSUE_TEMPLATE`, `blank_issues_enabled: false` (write-access users still see "Blank issue", labelled Maintainers only), and `contact_links` with `name`/`url`/`about`.
+
+**Proof, per criterion**
+
+1. **Fields, labels, scope and links:** as listed above, in commit b9625d0.
+2. **Schema validation** against SchemaStore `github-issue-forms.json` and `github-issue-config.json`, downloaded 2026-12-14:
+   ```
+   $ uvx check-jsonschema --schemafile github-issue-forms.json .github/ISSUE_TEMPLATE/bug.yml
+   ok -- validation done
+   $ uvx check-jsonschema --schemafile github-issue-forms.json .github/ISSUE_TEMPLATE/feature_request.yml
+   ok -- validation done
+   $ uvx check-jsonschema --schemafile github-issue-config.json .github/ISSUE_TEMPLATE/config.yml
+   ok -- validation done
+   ```
+   Negative check: `bug.yml` with the install dropdown's options removed fails with `$.body[2].attributes.options: None is not of type 'array'`. GitHub's own form parser wasn't run, since that needs a push.
+   **Labels:** `curl https://api.github.com/repos/XenaRathon/DubTitlerr/labels` (public, no auth) lists `bug` and `enhancement` among 14 labels.
+3. **Gate and suites:**
+   - `PATH=$PWD/.venv/bin:$PATH procoder check .github/ISSUE_TEMPLATE/bug.yml .github/ISSUE_TEMPLATE/feature_request.yml .github/ISSUE_TEMPLATE/config.yml` gave "3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 3 hygiene finding(s) (0 blocking)".
+   - `npx prettier --check .github/ISSUE_TEMPLATE/*.yml`: "All matched files use Prettier code style!"
+   - `python -m pytest -p no:cacheprovider -o addopts="" -q` gave **5187 passed in 279.74s**.
+   - `git diff --stat origin/main...HEAD` lists `.github/ISSUE_TEMPLATE/{bug.yml,bug_report.md (deleted),config.yml,feature_request.yml}` and the task file, all in Owns.
+
+**Escalations**
+
+1. **No Discord link in the repo.** The task says to take it from README, but README has none. A search of the whole repo for `discord.gg`/`discord.com` URLs found none, and neither does the dubtitlerr.com site repo. The repo only mentions Discord in prose (a maintainer handle in `docs/asr-bakeoff/cohere-transcribe-2.md:316`, and the ops plan's fasc bot). I didn't invent a URL. If there's an invite, add a third `contact_links` entry with the invite URL and the `about` text "Chat and quick questions".
+2. **The security contact link is my addition,** beyond the task's list. Drop it if unwanted.
+3. **Task header:** "Assigned: coder (first free seat)"; this seat ran Opus.
