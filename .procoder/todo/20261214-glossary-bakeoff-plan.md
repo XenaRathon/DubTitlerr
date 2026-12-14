@@ -78,11 +78,13 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 - Verbatim (`52a72a4`, `backend/app/pipeline/glossary.py:43-86`) is described in the plan, not copied.
 
 **Proof**
+
 - `procoder check docs/glossary-bakeoff/PLAN.md`: "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)". The two infos are pre-existing, in `release.yml` and `Dockerfile.builder`.
 - `git diff --stat origin/main...HEAD` lists only `.procoder/todo/20261214-glossary-bakeoff-plan.md` and `docs/glossary-bakeoff/PLAN.md`.
 - No GPU, model, network or code change. The only network access was `gh api` plus a clone of Verbatim into the session scratchpad. Nothing pushed.
 
 **Escalations (judgement calls for the lead or user)**
+
 - Confirm ε (2 points), the 64-episode cap, the 1-point WER guard and the "material no-fansub share" before the run, so the rule can't bend to the result.
 - The plan scores Baseline with DubTitlerr's `glossary.correct()` on a terms-only glossary, the post-cut shape, and not Verbatim's own difflib 0.82 (`clean.py:175-211`). Verbatim's correction is a secondary cell.
 - The 6,800 / "12 modules" figure comes from the master-prompt report (`report.md:65,269`), which doesn't list the modules. My `wc -l` of 11 obvious modules gives 6,526.
