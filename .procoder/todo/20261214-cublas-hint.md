@@ -82,3 +82,33 @@ Append a "Round 2" part to `## Result`.
 
 1. **Stopping the endless restart (task point 2, the lead decides).** Today the loop relaunches `generate.py` after exit 3 and the same card crashes on the next episode, forever; the hint is logged on every restart but nothing stops it. The recommendation stands: exit with a distinct code for this one error (for example 78, the "configuration error" code `mux.py` already uses for bad backup settings), and have `gen_loop.sh` treat it as "stop relaunching and report". `gen_loop.sh`'s crash-resume loop and `container_run.sh` are outside Owns, and I did not look at how the relauncher reads exit codes beyond `gen_loop.sh` treating any nonzero as a crash, so the change needs checking there. The test file pins exit 3 for now (`assert code == 3  # ... a distinct code is for the lead to decide`); it changes in one line if the lead picks another code.
 2. **The hint names "Settings".** Whether `COMPUTE_TYPE` is editable in the web Settings page I did not check (the task text says it is; I wrote the line as given).
+
+## Round 2 (fix round 1: no poison marker, exit 78, stop the pass)
+
+**Outcome:** the int8 cuBLAS failure now removes the episode's `.dubtitles.fail` marker, logs the hint and exits 78 (`EXIT_GPU_CONFIG`). `gen_loop.sh` stops starting shows and requests for the rest of that pass on rc 78, puts a queued request back in the queue, and ends the pass as usual. Other GPU errors still exit 3 and keep their marker. Same branch, nothing pushed.
+
+### What changed
+
+- `generate.py`: the named constant `EXIT_GPU_CONFIG = 78`. In the GPU branch, when `cublas_int8_hint` applies: remove `<stem>.dubtitles.fail` (same `os.remove` pattern as the non-GPU path), log the hint, `sys.exit(78)`. Otherwise the existing line and `sys.exit(3)` with the marker kept.
+- `gen_loop.sh` (exit-code handling only): a per-pass flag `_gpu_config_stop` (reset at the top of each pass).
+  - At both `generate.py` call sites (request path and sweep), on `rc=78`: log `GENERATE stopped: GPU configuration error, see the hint above; fix COMPUTE_TYPE in Settings`, set the flag, and leave the crash-resume loop (so no "stalled" or "crashed" lines and no re-run).
+  - The flag is checked at the top of `drain_requests` (no further requests), at the top of each show of the sweep (no further shows, including after a 78 on a request earlier in the same pass) and in the idle-wait request poll (so the idle wait does not re-run the request every minute).
+  - **Requeue:** after the request's generate loop, a flagged request goes through the same call a soft stop uses, `review_requests.py requeue "$req_path"`, then breaks the drain; it is never `finish ... fail`. Log line: `gen_loop: request <path> goes back to the queue`.
+  - The pass then ends as before: `last_sweep_end` heartbeat, status idle, `SWEEP COMPLETE`, idle wait of `RESCAN_INTERVAL`; the next pass resets the flag, so a fixed `COMPUTE_TYPE` is picked up.
+- `tests/test_generate_cublas_hint.py`: the int8 cases now expect exit 78; new `test_the_int8_cublas_case_exits_78_and_leaves_no_fail_marker` and `test_other_gpu_errors_exit_3_and_keep_the_marker` (OOM with int8 and the cuBLAS message with float16 both exit 3 and keep a marker the stub `process` created).
+- `tests/test_gen_loop_gpu_config.py` (new, driven like the library-sweep tests, with a stub `generate.py` that exits `RC`, default 78): a sweep with three shows starts only the first, creates no `.fail`, and `heartbeat.json` has `last_sweep_end` (a second pass after `RESCAN_INTERVAL` tries the first show again, which is the "next pass picks up a fixed setting" behaviour); a queued request that gets 78 stays `pending` in the queue (not failed), the sweep's show never starts, `last_sweep_end` is written; guards: rc 3 still moves on to the next show, and a request failing with rc 3 is still finished as failed.
+
+### Evidence (verified)
+
+- **New tests fail without the fix:** with this round's `gen_loop.sh` and `generate.py` changes reverted (`git apply -R`, re-applied after), `tests/test_gen_loop_gpu_config.py tests/test_generate_cublas_hint.py` give `8 failed, 9 passed`: the two loop tests (sweep and request) and the six generate tests expecting 78 or no marker. With the fix: all 17 pass.
+- **A bug the request test caught in my first version:** after a request got 78, the same pass still started the first sweep show (`['Frieren|S01E01', 'Alpha|']`). Fixed by checking the flag at the top of each sweep show.
+- `ruff check .` → `All checks passed!`; `ruff format --check` clean on the changed Python files; `sh -n gen_loop.sh` OK.
+- `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH) → `5204 passed in 280.62s`. An earlier full run showed 2 failures from my new marker tests: `tests/test_generate.py` installs a `WhisperModel` guard that fires if the module's `WhisperModel` is not patched; the tests passed alone. I patched it in the new helper and the full run is green.
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `procoder gate: 4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 25 hygiene finding(s) (0 blocking)`. The unformatted file is `gen_loop.sh`, and the formatter diffs are only old lines I did not touch (161 to 162, 244 to 247).
+- `git diff --name-only origin/main...HEAD` lists only Owns files.
+
+### Notes
+
+1. **A request that always hits 78 is retried every pass.** It stays at the front of the queue, so each pass (`RESCAN_INTERVAL`, default 6 h) loads the model, fails on the first episode and stops; sweeps are held back for as long as the setting is wrong, which is the intent ("stop and report"), but the user sees no Runs-page message beyond the log line.
+2. **The idle-wait skip is mine, beyond the written spec:** without it the idle wait would re-run the pending request every `REQUEST_POLL_INTERVAL` seconds with the same result.
+3. **Other `.fail` markers from before this fix remain:** episodes already marked failed by the old behaviour on an int8-less card still need clearing by hand; I did not touch them (outside Owns, and deletion needs a look at the target).
