@@ -18,6 +18,7 @@ Build exactly what `docs/glossary-bakeoff/PLAN.md` §6 sizes: one new tool, `too
    - from `tools/glossary_bakeoff.py`: the resumable JSONL pattern.
 
    `run_whisper` hard-codes the initial prompt, so write the tool's own transcribe loop, as the plan says.
+
 2. **The Baseline extractor** (`verbatim_terms` / `verbatim_prompt`) is written fresh from §3's description. Cite Verbatim (MIT, © 2026 wastedpadre) in the docstring, and copy no code from it.
 3. **Persist incrementally:** every subcommand is resumable and writes as each episode finishes.
 4. **The CLI** matches §4's commands exactly, so the run instructions stay true. Any default the code falls back to is logged.
@@ -48,3 +49,59 @@ Not in this task: the run itself (homelab), and the redacted README, which comes
 ## Evidence
 
 ## Result
+
+**Outcome:** `tools/glossary_asr_bakeoff.py` implements `prep`, `transcribe`, `replay` and `score` with the §4 CLI, and `tests/test_glossary_asr_bakeoff.py` has 47 tests. The full suite, `ruff check .` and the gate pass; the test file also passes in a scratch venv with only CI's packages. Commits on `feat/glossary-asr-bakeoff`, not pushed. Nothing has been run on real media or a GPU: the tool is verified only against fakes (a fake model, stubbed ffprobe, hand-made word lists).
+
+### What changed
+
+- `tools/glossary_asr_bakeoff.py` (new): the extractor (`verbatim_terms`, `verbatim_prompt`, `verbatim_correct`), the four subcommands, the metrics (`name_counts`, `recall`, `false_names`, `relative_wer`, `bootstrap_ci`, `paired`, `noise_floor`) and the markdown/JSON report.
+- `tests/test_glossary_asr_bakeoff.py` (new): the §6 list plus transcribe, replay and score coverage.
+- Reused, not copied: `asr_bakeoff.normalise_words` and `asr_bakeoff.wer` (which uses `edit_distance`); `mine_glossary.eng_sub_text`; `generate.eng_audio_index`, `extract_wav`, `media_duration`, `audio_start_time`, `_apply_audio_start_offset`, `text_stages`, `GLOSS`; `glossary.load_dict`, `prompt_for`, `correct` (through `text_stages`), `is_english`; `punctuation.restore`; `common.atomic_write`. `generate` is imported only inside `transcribe` and `replay`; a subprocess test proves importing the tool pulls in neither `generate` nor `faster_whisper` nor numpy.
+- The Baseline extractor is written fresh from §3 and cites Verbatim (MIT, (c) 2026 wastedpadre) in its docstring. The resumable-JSONL helpers are my own, following the pattern at `tools/glossary_bakeoff.py:754` (latest row per id wins, torn last line skipped, newline repaired before append). I did not import them: that module imports acquire, verify and repair at module scope.
+
+### How each subcommand persists
+
+- `prep` appends one JSONL row per episode with an fsync, skips ids that already have a good row, and retries error rows.
+- `transcribe` writes one `<hash>-<name>.words.json` per episode as it finishes (atomic). A re-run skips complete files decoded with the same prompt, redoes error files and files from a different prompt, and does not load the model when nothing is left.
+- `replay` writes one `<key>.cards.json` per episode and skips complete ones. It re-does an episode whose cards are partial (words were missing) or hold an error cell.
+- `score` is a pure aggregation of those files, so it writes nothing per episode; re-running it is its resume.
+
+### Evidence (verified)
+
+- **Tests, repo venv:** `python -m pytest -p no:cacheprovider -o addopts="" -q tests/test_glossary_asr_bakeoff.py` gives `47 passed`.
+- **Scratch venv with CI's install set:** `python3 -m venv civ && civ/bin/pip install pytest pysubs2 jellyfish`, then `civ/bin/python -m pytest tests/test_glossary_asr_bakeoff.py -o addopts="" -p no:cacheprovider -q` gives `47 passed in 0.54s`. The venv's package list: jellyfish 1.3.0, pysubs2 1.9.1, pytest 9.2.0, with no numpy and no faster_whisper (the test file stubs the latter the way `tests/test_generate_cublas_hint.py` does).
+- **A test that fails without each scored metric's code:** I mutated the function in place, ran the module, and restored it from a saved copy. The restored run is `47 passed`.
+
+  | Mutation                                   | Failing tests                                                                                                                            |
+  | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+  | recall: drop the `min(r, h)` cap           | `test_recall_counts_are_capped_by_the_reference_count`                                                                                   |
+  | false names: never increment               | `test_a_false_name_is_counted_and_an_ordinary_word_or_known_name_is_not`, `test_false_names_per_100_cards_is_reported_per_card`          |
+  | relative WER: no subtraction of None's WER | `test_relative_wer_is_the_arm_minus_none_on_the_same_episode`, `test_score_reports_full_beating_baseline_where_only_full_knows_the_name` |
+  | bootstrap: unseeded `random.Random()`      | `test_bootstrap_is_deterministic_for_a_seed_and_brackets_the_mean`                                                                       |
+
+- **Full suite:** `python -m pytest -p no:cacheprovider -o addopts="" -q` (`.venv/bin` first on PATH) gives `5303 passed in 291.92s`.
+- **Lint:** `ruff check .` gives `All checks passed!`; `ruff format --check` on both new files gives `2 files already formatted`.
+- **Gate:** `procoder check --paths-from <git diff --name-only origin/main...HEAD>` gives `2 clean, 1 unformatted, 0 unchecked, 0 out of scope, 73 hygiene finding(s) (0 blocking)`. The unformatted one was this task file; I formatted it with `procoder format` after writing this section.
+- **Scope:** `git diff --stat origin/main...HEAD` lists only the tool, its test and this task file. An accidental `ruff format tools` touched `tools/bakeoff.py` and `tools/glossary_score.py`; I reverted both before committing.
+- **CLI:** `python tools/glossary_asr_bakeoff.py transcribe --help` shows `--prep --arm {full,baseline,none} --out [--model] [--compute-type] [--replicate] [--limit]`, matching §4. It needs the repo `.venv` (system python has no pysubs2).
+
+### Decisions where the plan was silent (defaults are logged at run time; please confirm)
+
+1. **Episodes file:** `path` or `path<TAB>S1|S3`. S2 is never listed: `score` derives it from the S1 episodes with the Baseline denied the track (Baseline cell = `none|none`). With no stratum the tool picks S1 if a reference exists, else S3, and logs it.
+2. **Episode to glossary:** the first ancestor directory with a `<name>.json` in `--glossaries`, as `repair.glossary_for` does. That directory name is the show passed to `prompt_for` (gen_loop.sh sets `SHOW_NAME` from it). No match gives an error row, not an empty glossary.
+3. **Punctuation restoration runs in `transcribe`**, as production does between decoding and saving the word list, with `stem=None` so nothing lands beside the media. It is an LLM call, so the words files record `punctuation_restore: true|false`. If restoration is off (`RESTORE_PUNCTUATION=0` or no endpoint), `transcribe` logs it. Judgement call: if you would rather score the raw decoder output, set `RESTORE_PUNCTUATION=0` for the run.
+4. **Words and cards file keys:** an 8-hex hash of the full path plus the readable name, so `S01E01.mkv` of two shows never collide.
+5. **Replicates:** `--words` may hold `<arm>-rN` directories (the `full-r2` run). `replay` replays only their diagonal cell into `cards/replicates/<dir>/`. `score` reports the run-to-run spread as the mean absolute per-episode difference in name recall against the first pass, and sets epsilon to the larger of 2 points and that spread. §4 does not spell that reading out. `--replicate N` itself is only recorded in the words file.
+6. **`--limit N`** takes the first N episodes round-robin across shows, so a small subset still spreads.
+7. **Baseline pass skip:** `transcribe --arm baseline` skips an episode whose Baseline prompt equals the None prompt (no terms, or no reference), and `replay` reads `words/none/` for it. Logged per episode.
+8. **Seed:** `--seed` defaults to 0, logged as a default.
+9. **Extractor details:** terms are sorted by count then alphabetically (deterministic); the stoplist is my own ~125 function words; a trailing `'` or `-` is trimmed from a term. The Verbatim difflib cell is `baseline|verbatim`: the baseline words, corrected by difflib at cutoff 0.82 against the terms.
+10. **False-name guard:** a capitalised token (`[A-Z][a-z]...`) is judged on the part before its first apostrophe, so `Zorbo's` counts as `Zorbo` and `Don't` as `Don`. The absolute rate is approximate; the guard compares arms on the same reference.
+
+### Not done, or needs the lead
+
+- **Absolute WER on a real dub reference** (§3, "only where a real dub reference exists") is not implemented: prep has no field for a dub reference, and §6 does not list it. Only the relative WER is reported.
+- **S3 scoring** works only if a reference exists. An S3 episode with no reference is counted under "unscored" in the report. §3 says the human name list is optional and nothing in §4 loads one.
+- **Decision rule (§5)** is not coded: the report gives each stratum's means, paired CIs and epsilon, and the decision stays with the lead.
+- **Unverified on real inputs:** the real `eng_sub_text` path against actual media (only the muxed-track guard is tested, through a stubbed ffprobe), the GPU decode, and `text_stages` on a full-length word list. `generate.text_stages` is exercised on a four-word list only.
+- Escalation, outside Owns: `PLAN.md` §6 says `tools/asr_bakeoff.run_whisper` hard-codes the prompt at line 480; at 7622964 it is at `tools/asr_bakeoff.py:568`. The other line cites in the plan were not re-checked beyond the ones I used (all matched by name).
