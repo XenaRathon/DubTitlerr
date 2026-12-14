@@ -51,6 +51,7 @@ Out of scope: atomic JSON writes (#47, a later task) and anything else in `mux.p
 ## Result
 
 **Outcome: done.** Every stage-sidecar, repair-summary and qc reader now uses its writer's path. `review_status` decides staleness with `common.stale_tiers` and failure with `common.failed_stage`, with two documented differences. Commits on `fix/sidecar-readers`, not pushed:
+
 - 8ba839f: tests first;
 - 2bebfec: the fix.
 
@@ -101,25 +102,25 @@ Out of scope: atomic JSON writes (#47, a later task) and anything else in `mux.p
    - **A stages sidecar holding a non-dict record** is not passed to `common.failed_stage`, which raises on one (see escalation 2), so the episode shows as unknown. This matches the existing `test_status_stages_file_with_a_non_dict_stage_value_is_just_an_unknown_stage`.
 3. **Other sidecar kinds checked** (writer path → reader path):
 
-   | Sidecar | Writer | Reader | Verdict |
-   | --- | --- | --- | --- |
-   | stages | `_stages_path` (out_for) | status, read_stages | fixed / match |
-   | repair summary | out_for | status, mux, repair | fixed |
-   | qc | out_for (`generate.py:681`) | mux `_stages_ran` | fixed |
-   | words | out_for | `read_words` (out_for) | match |
-   | conf | out_for | `unresolved.py` (out_for) | match |
-   | mux backup | `mux.py:168` | `mux.py:229`, `:286` | raw both sides |
-   | mux-recovery marker | `mux.py:916` | `:234`, `:304`, `:740`, `:940` | raw both sides |
-   | stamp `.dubtitles.done` | `mux.py:954` | callers | raw both sides |
-   | `.dubtitles.fail` | `generate.py:961` | status, generate | raw both sides |
-   | run status | `common.run_status_path` | same | match |
-   | heartbeat | `HEARTBEAT_PATH` | same | match |
-   | crash.json | out_for (`generate.py:1276`) | none in the repo | n/a |
-   | text-build marker | out_for (`common.py:546`) | raw (`common.py:553`) | **mismatch, escalation 1** |
-
+   | Sidecar                 | Writer                       | Reader                         | Verdict                    |
+   | ----------------------- | ---------------------------- | ------------------------------ | -------------------------- |
+   | stages                  | `_stages_path` (out_for)     | status, read_stages            | fixed / match              |
+   | repair summary          | out_for                      | status, mux, repair            | fixed                      |
+   | qc                      | out_for (`generate.py:681`)  | mux `_stages_ran`              | fixed                      |
+   | words                   | out_for                      | `read_words` (out_for)         | match                      |
+   | conf                    | out_for                      | `unresolved.py` (out_for)      | match                      |
+   | mux backup              | `mux.py:168`                 | `mux.py:229`, `:286`           | raw both sides             |
+   | mux-recovery marker     | `mux.py:916`                 | `:234`, `:304`, `:740`, `:940` | raw both sides             |
+   | stamp `.dubtitles.done` | `mux.py:954`                 | callers                        | raw both sides             |
+   | `.dubtitles.fail`       | `generate.py:961`            | status, generate               | raw both sides             |
+   | run status              | `common.run_status_path`     | same                           | match                      |
+   | heartbeat               | `HEARTBEAT_PATH`             | same                           | match                      |
+   | crash.json              | out_for (`generate.py:1276`) | none in the repo               | n/a                        |
+   | text-build marker       | out_for (`common.py:546`)    | raw (`common.py:553`)          | **mismatch, escalation 1** |
    - **Raw both sides:** the mux backup sits next to the video. The mux-recovery marker, the `.dubtitles.done` stamp and `.dubtitles.fail` all use `stem + suffix`. `generate.py:482` documents raw paths as deliberate: "mux reads these same raw paths".
    - **Run status and heartbeat:** both sides use `common.run_status_path` and `HEARTBEAT_PATH`.
    - **crash.json:** nothing in the repo reads it back.
+
 4. **Gate and suites:**
    - `PATH=$PWD/.venv/bin:$PATH procoder check common.py mux.py repair.py review_status.py tests/test_sidecar_readers.py tests/test_review_status.py` gave "6 clean, 0 unformatted, 0 unchecked, 0 out of scope, 39 hygiene finding(s) (0 blocking)".
    - `python -m pytest -p no:cacheprovider -o addopts="" -q` gave **5196 passed in 280.79s**.
