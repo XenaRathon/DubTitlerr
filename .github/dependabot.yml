@@ -10,6 +10,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
     open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
@@ -25,6 +26,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
     open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
@@ -38,9 +40,15 @@ updates:
   # any top-level file whose name matches /dockerfile|containerfile/i.
   - package-ecosystem: "docker"
     directory: "/"
+    # node:24-alpine is a major-only tag: stay on the LTS line, so the next major (often an odd, non-LTS one) is moved
+    # by hand. Minor/patch base-image updates still come through.
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
     open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
@@ -55,6 +63,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
     open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
@@ -69,6 +78,7 @@ updates:
     schedule:
       interval: "weekly"
       day: "monday"
+      time: "05:00" # UTC (no timezone key): before the Monday triage; unset, Dependabot picks a random time
     open-pull-requests-limit: 2
     commit-message:
       prefix: "chore(deps)"
