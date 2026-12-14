@@ -322,3 +322,5 @@ What I ran myself, with HOME in a temp dir (the worktree stayed clean):
   - This coupling predates the branch, and the default of 18 h is safe. It is worth a sentence in the release docs.
 
 **Criteria:** 1 to 8 met by my own runs. REJECT on K1 only.
+
+c08dd54 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-run-status-healthz/reviewer-c08dd54.json
