@@ -120,3 +120,5 @@ Replace `.github/ISSUE_TEMPLATE/bug_report.md` with GitHub issue forms (read Git
 f0926af reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-issue-forms/reviewer-f0926af.json
 
 - [blocker] `.github/ISSUE_TEMPLATE/config.yml:1-8`: Criterion 1 requires `config.yml` to link Discord from repo sources, but `.github/ISSUE_TEMPLATE/config.yml` omits Discord because no Discord invite URL exists in `README.md` or anywhere in the repository (confirmed via `rg -i discord`), and inventing a URL is forbidden. Spec/escalation blocker for the lead/user: either provide the Discord invite URL to add to `contact_links` or update the criteria section to drop Discord (and confirm whether the added `security/policy` contact link stays). `bug.yml`, `feature_request.yml`, and the rest of `config.yml` have no findings.
+
+22cabd8 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-issue-forms/reviewer-22cabd8.json
