@@ -1,6 +1,6 @@
 # fix(generate): a plain fix message when the GPU has no int8 cuBLAS path (Verbatim V4)
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude sonnet (code-coder3)
@@ -53,12 +53,34 @@ Append a "Round 4" part to `## Result`.
 
 ## Acceptance criteria
 
-- [ ] The int8 cuBLAS failure logs the plain fix line when COMPUTE is int8, and only then (tests).
-- [ ] Other RuntimeErrors behave exactly as before (test).
-- [ ] Any copied Verbatim code carries its MIT notice.
-- [ ] Gate and suites pass; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] The int8 cuBLAS failure logs the plain fix line when COMPUTE is int8, and only then (tests).
+- [x] Other RuntimeErrors behave exactly as before (test).
+- [x] Any copied Verbatim code carries its MIT notice.
+- [x] Gate and suites pass; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=320f4f91a0cda37e2c0847157f718ac34c1761f660c211b49e5be79f9b216a80 -->
+
+Head: fb2ce7c9b0e07701593f43655bd7e349843c0f6f
+Criteria sha256: 5959515169776aa434e1bfff7d8c816f33c95b3050a18f98e8bb5d47ce2aaea4
+
+- reviewer: code-reviewer; review_sha e6dd5566f8235b9ea084050ac76eb2cfca4c29d7; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-cublas-hint/reviewer-e6dd556.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 4412907de0f8decb67dc0016d0901941fb7097a9; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-cublas-hint/critic-4412907.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49388682716/job/152006597199 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49388682716/job/152006597168 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49388682716/job/152006596405 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49388682716/job/152006596902 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49388682716/job/152006596958 |
+
+<!-- close-gate:end -->
 
 ## Result
 
