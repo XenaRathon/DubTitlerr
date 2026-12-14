@@ -77,7 +77,8 @@ def _run_loop(
         with open(app / "shell" / "lib.sh", "a") as f:
             f.write(
                 "sleep_unless_stopped() { _sus_n=$((${_sus_n:-0} + 1)); "
-                f'echo "$1" >>"${{SLEEPLOG:-/dev/null}}"; if [ "$_sus_n" -ge {stop_after_sleeps} ]; then : >"$STOP_FLAG"; fi; return 0; }}\n'
+                'echo "$1" >>"${SLEEPLOG:-/dev/null}"; '
+                f'if [ "$_sus_n" -ge {stop_after_sleeps} ]; then : >"$STOP_FLAG"; fi; return 0; }}\n'
             )
     anime = tmp_path / "anime"
     if anime_exists:
