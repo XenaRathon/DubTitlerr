@@ -480,8 +480,12 @@ def park_stale_sidecars(stem, suffixes=None):
     rebuilds the srt and conf itself, but it does not run the signs stage, and an old .ass beside the new srt would be the
     artifact mux picks (it prefers .ass), so the new srt could never be delivered.
 
-    (Raw paths, not out_for(): mux reads these same raw paths, so both already assume
-    OUTPUT_ROOT resolves into the same mergerfs pool view.)"""
+    Each sidecar is parked where its WRITER put it. All of SIDECAR_SUFFIXES are written through out_for(), so under
+    OUTPUT_ROOT that is common.out_path(), not ``stem + suffix`` (issue #48 follow-up: mux reads qc.json at out_path, so a
+    superseded qc left there would be read as this run's ``restore_runs_sent``). The raw path is parked too when it differs:
+    a copy written before OUTPUT_ROOT was set is as stale, and on a mergerfs pool where both paths are the same file the
+    second rename finds nothing. The stamp and the delivered file stay raw on both sides, as do the mux backup, the
+    recovery marker and ``.dubtitles.fail``, none of which is parked here."""
     try:
         stamp_mtime = os.path.getmtime(stem + STAMP_SUFFIX)
     except OSError:
@@ -489,7 +493,10 @@ def park_stale_sidecars(stem, suffixes=None):
     # Also the file a sidecar delivery left under OUTPUT_SUFFIX (whatever that is by now): it is last version's output, or was
     # built for a video that has been replaced, and is as stale as the pipeline's own copy. Never narrowed by ``suffixes``.
     delivered = common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX))
-    for p in [stem + s for s in suffixes or SIDECAR_SUFFIXES] + delivered:
+    written = [stem + s for s in suffixes or SIDECAR_SUFFIXES]
+    at_writer = [common.out_path(p) for p in written]
+    candidates = at_writer + [p for p in written if p not in at_writer] + delivered
+    for p in candidates:
         try:
             if os.path.getmtime(p) > stamp_mtime:
                 continue  # newer than the stamp -> this run's work

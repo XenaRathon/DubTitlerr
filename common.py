@@ -834,8 +834,9 @@ def read_stages(stem: str) -> dict:
 def clear_stage(stem: str, *stages: str) -> None:
     """Remove these stages' records from the sidecar (atomic: temp + os.replace).
 
-    A no-op when the sidecar or a key is missing; never creates a sidecar."""
-    path = _stages_path(stem)
+    A no-op when the sidecar or a key is missing; never creates a sidecar, nor (under OUTPUT_ROOT) its directory: the
+    path is resolved with out_path, since a sidecar that exists already has its directory."""
+    path = _stages_path(stem, create=False)
     try:
         with open(path) as f:
             data = json.load(f)

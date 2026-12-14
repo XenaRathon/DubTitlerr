@@ -88,6 +88,31 @@ REKEY_SUFFIXES = (
     ".eng.dubtitles.ass",
 )
 
+# Written through common.out_for(), so under OUTPUT_ROOT they live at common.out_path(), not next to the video, and are
+# re-keyed there. The stamp and mux.log are written at the raw path and are re-keyed there.
+OUT_FOR_WRITTEN = frozenset(
+    (
+        common.WORDS_SUFFIX,
+        ".dubtitles.conf.json",
+        ".dubtitles.qc.json",
+        common.REPAIR_SUMMARY_SUFFIX,
+        ".dubtitles.unresolved.jsonl",
+        ".eng.dubtitles.srt",
+        ".eng.dubtitles.ass",
+    )
+)
+
+
+def _rekey_pairs(old_stem: str, new_stem: str, suff: str) -> list[tuple[str, str]]:
+    """(src, dst) for one suffix: the writer's path first, then the raw path when it differs (a copy written before
+    OUTPUT_ROOT was set; on a mergerfs pool both are one file, and the second rename finds nothing to move)."""
+    raw = (old_stem + suff, new_stem + suff)
+    if suff not in OUT_FOR_WRITTEN:
+        return [raw]
+    at_writer = (common.out_path(raw[0]), common.out_path(raw[1]))
+    return [at_writer] if at_writer == raw else [at_writer, raw]
+
+
 # Never re-keyed, and the reason each one must stay put:
 #   .dubtitles.fail   poison marker naming the stem generate crashed on
 #   .stale            parked output from a superseded pipeline version
@@ -212,16 +237,16 @@ def reclaim(root: str, apply: bool = False, include_probable: bool = False) -> l
             continue
         new_stem = os.path.splitext(m.video)[0]
         for suff in REKEY_SUFFIXES:
-            src = m.stem + suff
-            if not os.path.exists(src) or any(n in suff for n in NEVER_REKEY):
+            if any(n in suff for n in NEVER_REKEY):
                 continue
-            dst = new_stem + suff
-            if os.path.exists(dst):
-                continue  # never overwrite live output
-            try:
-                os.replace(src, dst)
-            except OSError as e:
-                print("  rename failed:", src, e)
+            for src, dst in _rekey_pairs(m.stem, new_stem, suff):
+                if not os.path.exists(src) or os.path.exists(dst):
+                    continue  # nothing to move, or never overwrite live output
+                try:
+                    os.makedirs(os.path.dirname(dst), exist_ok=True)  # the new video's folder may be new under OUTPUT_ROOT
+                    os.replace(src, dst)
+                except OSError as e:
+                    print("  rename failed:", src, e)
     return matches
 
 
