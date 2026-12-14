@@ -71,6 +71,14 @@ Append a "Round 2" part to `## Result`; leave the first round as it is.
 
 Append a "Round 3" part to `## Result`.
 
+### Fix round 3 (lead, 2026-12-14, CI failure on PR #75)
+
+CI `review-ui` fails one browser test in both runs: `[desktop] tests/browser/shell.spec.ts:133` "no page scrolls sideways on a phone, even with a populated queue" → `#/runs overflows by 3px` (`shell.spec.ts:150`). The other 249 browser tests pass. It passed in your local runs, so CI's fonts or viewport are probably what tip it over; the "Now running" section is the new content on `#/runs`.
+
+- Fix the layout in `web/src/pages/Runs.svelte` so `#/runs` never scrolls sideways at phone width (for example, let the Now running cells wrap long show and episode names, or keep the table within its container). Don't change `shell.spec.ts`.
+- Make the failure reproducible locally before the fix if you can (a narrow viewport, a long show or episode name in the fixture or a mocked `/api/runs/current`). Add a test in `web/tests/browser/runs.spec.ts` that a long show and episode name don't overflow at phone width.
+- Re-run the full browser suite and paste the result. Append a "Round 4" part to `## Result`.
+
 ### House rules
 
 - **Checkout:** the git worktree named in the task, created by the lead from `origin/main` at the commit named there, with `.venv` and `web/node_modules` linked. Commit only on that branch; never push, rebase or switch branches.
