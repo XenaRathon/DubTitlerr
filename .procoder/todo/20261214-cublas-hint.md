@@ -31,6 +31,13 @@ Your escalation 1 is worse than endless restarts. A GPU `RuntimeError` keeps the
 
 Append a "Round 2" part to `## Result`.
 
+### Fix round 2 (lead, 2026-12-14, after critic REJECT at b0701a5)
+
+- **K1 (fix):** the hint recommends **float16 only**. Drop "(or int8_float16)" from `CUBLAS_INT8_HINT`, the `COMPUTE_TYPE` docstring (`generate.py:28-29`) and the tests. int8_float16 is what ctranslate2 advertises on these cards before the first matmul dies, and your own matcher fires for it. The "(or int8_float16)" was the lead's wording in this task; it was wrong.
+- **K2 (fix):** treat `COMPUTE_TYPE=auto` like an int8 type for the hint and exit 78. It can resolve to int8_float16 on such a card, and the hint (set float16) is right for it too. `default` stays as it is. Add test cases for `auto`.
+
+Append a "Round 4" part to `## Result`.
+
 ### House rules
 
 - **Checkout:** the git worktree named in the task, created by the lead from `origin/main` at the commit named there, with `.venv` and `web/node_modules` linked. Commit only on that branch; never push, rebase or switch branches.
@@ -137,3 +144,10 @@ f450b3a reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-cublas-h
 - [should-fix] `gen_loop.sh:410`: `drain_requests` inside the sweep loop has no `_gpu_config_stop` check after it. If a request is queued while an earlier sweep show runs (or while `wait_for_window` waits) and hits `rc=78` at `gen_loop.sh:298-318`, `drain_requests` sets `_gpu_config_stop=1`, requeues the request, and returns to `gen_loop.sh:411`, which proceeds to run `prep_show "$show"` (`mine`/`acquire`/`verify`) and `generate.py` on the next sweep show instead of stopping the pass. Add `[ "$_gpu_config_stop" -eq 0 ] || break` after `drain_requests` at `gen_loop.sh:410` and a test covering a mid-sweep queued request returning 78.
 
 382911b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-cublas-hint/reviewer-382911b.json
+
+b0701a5 critic @ critic: REJECT, verdict file reviews/20261214-cublas-hint/critic-b0701a5.json
+
+Checked: HEAD is b0701a5 (matches REVIEW_SHA); the criteria hash matches; 382911b..b0701a5 touches only this task file, so the reviewer's PASS at 382911b covers the same code. Full suite at HEAD (`.venv/bin` first, temp HOME): `5205 passed`; `ruff check` clean on the changed Python files; `git diff --name-only origin/main...HEAD` lists only Owns files. Reviewer F1 (f450b3a, mid-sweep request) is fixed: `gen_loop.sh:412` breaks after the per-show drain, and `test_a_request_that_arrives_mid_sweep_and_hits_78_stops_the_show_that_was_next` pins it. The reviewer's PASS at 382911b had no findings. Tried and held: `set -u`/`set -e` with the new flag (set at `gen_loop.sh:346` before any `drain_requests` call); the idle-wait drain (`gen_loop.sh:477-481`, guarded); a cuBLAS failure at model load (the `WhisperModel` call at `generate.py:1239` sits outside the try, but Verbatim's comment says the load succeeds and the first matmul dies, so it lands in `process`).
+
+- [should-fix] K1 `generate.py:1146` (and the docstring at `generate.py:28-29`, and `HINT` in `tests/test_generate_cublas_hint.py:15`): the fix line tells the user to "Set COMPUTE_TYPE=float16 (or int8_float16)". The source the task names says int8_float16 is exactly the type that fails: Verbatim `backend/app/pipeline/transcribe.py` at 52a72a4, "get_supported_compute_types("cuda") lists int8_float16 on Blackwell, then the first matmul dies", and its own hint says "Set precision to float16" only. This branch agrees: `cublas_int8_hint` fires for int8_float16 too (the test pins that). Failure: a user follows the alternative, sets int8_float16, and the next pass (after RESCAN_INTERVAL, 6 h by default) dies again and prints the same line recommending int8_float16 again. The wording came from the task text, so this is a spec point for the lead; the fix is to drop "(or int8_float16)" from the constant, the docstring and the test.
+- [nit] K2 `generate.py:1156`: the match needs "int8" in the configured COMPUTE_TYPE, but Settings also offers `auto` (`settings_registry.py:87`), which ctranslate2 documents as "the fastest computation type that is supported on this system and device". Verbatim says int8_float16 is reported as supported on Blackwell, so `auto` there likely picks it, crashes, gets no hint, exits 3 and keeps the marker (the old behaviour). It's unverified on hardware and isn't a regression. One option: also treat `auto` as a candidate, or match on the model's resolved type.
