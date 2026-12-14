@@ -25,7 +25,8 @@ Env:
   WHISPER_MODEL   default large-v3-turbo  (in the container this is set FOR you by the image --
                   Dockerfile.builder bakes a model and exports its name as this var, so the
                   default below only applies to a bare checkout. See the MODEL comment.)
-  COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality)
+  COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality, and use float16
+                  on a card whose cuBLAS has no int8 path, e.g. Blackwell: int8 types and auto then log a hint and exit 78)
   MODEL_DIR       default /subgen/models  (reuse subgen's downloaded model)
   WHISPER_AUDIO_FILTER  default highpass=f=80,compand=... (V2 A8; "" disables it, the
                   pre-A8 ffmpeg command)
@@ -1140,6 +1141,29 @@ def filter_only_re(files, pattern):
     return kept
 
 
+# Exit code for a configuration error (the one mux.py uses too): gen_loop.sh stops starting shows and requests for the pass on it.
+EXIT_GPU_CONFIG = 78
+CUBLAS_INT8_HINT = "This GPU has no int8 path. Set COMPUTE_TYPE=float16 in Settings and restart."
+
+
+def _is_int8ish(compute):
+    """An int8 compute type, or "auto", which ctranslate2 can resolve to int8_float16 on such a card ("default" is left alone)."""
+    c = str(compute).lower()
+    return "int8" in c or c == "auto"
+
+
+def cublas_int8_hint(exc, compute):
+    """The plain fix line when `exc` is ctranslate2's cuBLAS failure and the compute type is an int8 one, else None.
+
+    Newer cards (Blackwell) are listed by ctranslate2 as supporting int8, then die in the first matmul with a bare
+    RuntimeError ("cuBLAS failed with status CUBLAS_STATUS_NOT_SUPPORTED"). There is no cheap way to ask up front, so the
+    message is matched after the fact, the way Verbatim's pipeline/transcribe.py does (`"CUBLAS"` in the upper-cased message
+    and `"int8"` in the compute type; MIT, (c) 2026 wastedpadre; the idea only, no code copied)."""
+    if "CUBLAS" in str(exc).upper() and _is_int8ish(compute):
+        return CUBLAS_INT8_HINT
+    return None
+
+
 def _run_status(video, sweep):
     """The generate loop's "Now running" line: this show, this episode. Only when gen_loop.sh drives the run (it passes
     --sweep-started-at); a hand-run generate.py leaves the status file alone. Never raises."""
@@ -1262,6 +1286,16 @@ def main():
                 # fail and get falsely marked. Exit so the loop relauncher restarts with a
                 # fresh context; the OOM'd file keeps its .fail (skipped on resume), the rest
                 # transcribe cleanly. (Usually means another process grabbed the GPU.)
+                hint = cublas_int8_hint(e, COMPUTE)
+                if hint:
+                    # Not the episode's fault, and every restart would fail the same way: drop its .fail marker so it is tried
+                    # again once COMPUTE_TYPE is fixed, say how to fix it, and exit as a configuration error (the loop stops).
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
+                    log("  " + hint)
+                    sys.exit(EXIT_GPU_CONFIG)
                 log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
                 sys.exit(3)
             # Non-RuntimeError: NOT a GPU error -> don't poison the episode. Clear the .fail
