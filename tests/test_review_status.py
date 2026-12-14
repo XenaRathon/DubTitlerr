@@ -453,3 +453,44 @@ def test_an_episode_delivered_in_the_other_mode_shows_as_stale_until_it_is_deliv
 
     assert stage_of("sidecar") == "muxed"
     assert stage_of("mux") == "stale"
+
+
+def _delivered_episode(tmp_path):
+    """An episode with a real video and the stamp mux would write for it (common.write_stamp), so the status view
+    has a size and mtime to compare."""
+    stem = _create_episode(tmp_path, "ShowB", "Season 1", "E01")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(b"\0" * 4096)
+    os.utime(video, (1_700_000_000, 1_700_000_000))
+    common.write_stamp(stem + common.STAMP_SUFFIX, video)
+    return stem, video
+
+
+def _stage(stem):
+    _, payload = review_status.handle(
+        "GET", "/api/status", {}, stems_cache=(100.0, [stem], 50.0), open_entries=lambda s: [], now=60.0
+    )
+    return payload["episodes"][0]["stage"]
+
+
+def test_a_stamp_for_the_unchanged_video_shows_as_muxed(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    stem, _ = _delivered_episode(tmp_path)
+    assert _stage(stem) == "muxed"
+
+
+def test_a_stamp_stale_only_by_size_shows_as_stale(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    stem, video = _delivered_episode(tmp_path)
+    with open(video, "ab") as f:
+        f.write(b"\0")
+    os.utime(video, (1_700_000_000, 1_700_000_000))  # same mtime: only the size moved
+    assert _stage(stem) == "stale"
+
+
+def test_a_stamp_stale_only_by_mtime_shows_as_stale(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    stem, video = _delivered_episode(tmp_path)
+    os.utime(video, (1_700_000_005, 1_700_000_005))  # past common._stamp_matches_file's 1 s tolerance
+    assert _stage(stem) == "stale"
