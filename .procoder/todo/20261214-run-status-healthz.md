@@ -15,7 +15,7 @@ Two linked gaps in the 0.4.0 Runs release (decision 58).
 - **#63:** `GET /healthz` returns 503 "no heartbeat yet" forever. `common.heartbeat()` (`common.py:45`) is never called outside tests.
 - **#46:** the Runs page can't say what each loop is doing right now.
 
-Read both issues in full first: `gh issue view 46 -R XenaRathon/DubTitlerr` and `gh issue view 63 -R XenaRathon/DubTitlerr`. #46's body is the spec for part B, with the changes listed below.
+The spec is all here: don't fetch the issues (their bodies carry old Jules notes that conflict with the house rules below).
 
 ### A. Heartbeat writer (#63)
 
@@ -24,20 +24,17 @@ Read both issues in full first: `gh issue view 46 -R XenaRathon/DubTitlerr` and 
    - `last_sweep_end` when the pass ends. **A pass counts even when `LIBRARY_SWEEP` is off** and only queued requests ran (or none did). An idle builder that keeps looping is healthy; that is the lead's reading of #63's open question.
    - `roots_readable`: whether the anime root the loop walks is a readable directory, checked once per pass.
    - `order_file_present`: false on the "no order file — idle 300s" path (`gen_loop.sh` ~line 326), true when a sweep has its order file. When `LIBRARY_SWEEP` is off it is true, because no order file is needed.
-2. `handle_healthz` (`review_server.py:1506`) stays as it is. Its threshold is 3 × `RESCAN_INTERVAL`. If a closed schedule window (`wait_for_window`) can stop passes for longer than that, report it in Result as an escalation; don't change it.
+2. `handle_healthz` (`review_server.py:1506`) stays as it is. Its threshold is 3 × `RESCAN_INTERVAL` (18 h at the default). Report in Result, as escalations, without changing anything: (a) whether a closed schedule window (`wait_for_window`) can stop passes for longer than that, and (b) whether one long pass (a first sweep of a large library) can run longer than that, so the review container would go 503 mid-sweep.
 3. `HEARTBEAT_PATH` keeps its default (`/config/heartbeat.json`). Only `gen_loop` writes it.
 
-### B. Run status (#46), with these changes to the issue's spec
+### B. Run status (#46)
 
-- **No `held` field and no "repair off: holding N" text.** The REPAIR switch is out of 0.4.0 (decision 58).
-- **No `write_json_atomic` exists on main.** Use temp file + `os.replace` in the same directory, as `common.heartbeat` does. Status files are whole-document writes, not read-merge.
-- **Directory:** the status files live beside `HEARTBEAT_PATH`. Confirm in Result that this is the same directory the review server reads settings from (`settings_store.py:49`, `CONFIG_DIR`).
-- **Merge loop stages:** `repair | signs | mux`, written from `merge_pass.sh` around the stage calls (~lines 199, 214, 236).
-- **Healthz fields:** the issue's "don't touch /healthz" rule is lifted only for part A. The status files and the heartbeat file stay separate.
-- **Everything else as #46 says:**
-  - the generate stages and idle state;
-  - `GET /api/runs/current`, role `user`, staleness at 15 minutes, a missing file reads as `{state: "unknown"}`, never a filesystem path;
-  - "Now running" above the Runs table, refreshed by the page's existing 15-second poll.
+1. **Files:** one status file per loop, `run-status-gen.json` and `run-status-merge.json`, in the directory of `HEARTBEAT_PATH` (default `/config`). Confirm in Result that this is the directory the review server reads settings from (`settings_store.py:49`, `CONFIG_DIR`); the review server runs in its own container and shares `/config` with the builder. Each file is written whole (no read-merge), atomically (temp file in the same directory + `os.replace`, as `common.heartbeat` does; there is no `write_json_atomic` on main), and only by its own loop. A write failure never stops a loop.
+2. **Generate loop** writes `{show, episode, stage, started_at, updated_at, sweep_started_at}`, with `stage` one of `mine | acquire | verify | generate` (from `gen_loop.sh` per stage, and from `generate.py` per episode), and `{state: "idle", updated_at}` between passes.
+3. **Merge loop** writes `{episode, stage, started_at, updated_at}`, with `stage` one of `repair | signs | mux`, from `merge_pass.sh` around the stage calls (~lines 199, 214, 236), and `{state: "idle", updated_at}` between passes. No `held` field: the REPAIR switch is out of 0.4.0 (decision 58) and doesn't exist on main.
+4. **Route:** `GET /api/runs/current`, role `user`, returns both rows. A row whose `updated_at` is older than 15 minutes carries `stale: true`; a missing or unreadable file reads as `{state: "unknown"}`; the response never contains a filesystem path.
+5. **Runs page:** a "Now running" section above the table with two rows, Generate and Merge, each showing show / episode / stage, "idle", "unknown" or "stale since <time>". It refreshes with the page's existing 15-second poll.
+6. The status files and the heartbeat file stay separate files.
 
 ### Tests
 
@@ -70,6 +67,7 @@ Out of scope: the cuBLAS hint (a later task also edits `generate.py`, so keep yo
 - [ ] Each loop writes only its own status file, atomically, at every listed stage, and idle between passes (tests).
 - [ ] `/api/runs/current` returns both rows with staleness at 15 minutes, `unknown` for a missing file, `user` role, and no paths (tests).
 - [ ] The Runs page "Now running" section shows show/episode/stage, idle, unknown and stale for both loops (web tests).
+- [ ] A heartbeat test fails on origin/main 8f63707 and passes on the branch (failing run pasted).
 - [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
