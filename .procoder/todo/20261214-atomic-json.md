@@ -174,3 +174,5 @@ Checked: HEAD is 390c59f (matches REVIEW_SHA); the criteria hash matches; 50c116
   - The other round 2 rewrites are 3.10-safe: `zip(strict=)` is 3.10, `socket.timeout is TimeoutError` since 3.10, `collections.abc.Callable` since 3.9.
   - Fix, the lead's or the user's call (escalate): (a) revert the UP017 edits, including the `UTC = real_dt.UTC` line in `tests/test_review_glossary.py`, and target ruff at `py310` to match the runtime image. UP017 only fires from py311, so no ignore is needed. (b) Keep `py311` and move the image to a Python 3.11+ base first. (c) Keep `py311` and add `UP017` to ruff's ignore list with a comment naming the image. Recommended: (a). `requires-python = ">=3.11"` in `pyproject.toml` already disagrees with the image. That mismatch predates this branch, so it is an escalation, not part of K1.
 - Escalation 1 (sidecar mode 0664 / caches 0644) was accepted by the lead; nothing to add.
+
+feef66b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-atomic-json/reviewer-feef66b.json
