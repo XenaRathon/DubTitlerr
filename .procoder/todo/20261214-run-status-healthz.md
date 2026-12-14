@@ -243,3 +243,41 @@ e09e6db reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-run-stat
 - [blocker] `.procoder/todo/20261214-run-status-healthz.md`: `git-ro rev-parse HEAD` returned `a2c5ca463ac8f71d8d8a735e3cbe8b62fc50e0c1` (`chore(todo): 20261214-run-status-healthz round 2 checked by lead, to review`), which does not match the brief's `REVIEW_SHA=e09e6dbd6b6966a39b1a3188947af474b40941e0`. Stopped per `reviewer.md` scope rule (`git diff e09e6dbd6b6966a39b1a3188947af474b40941e0..HEAD` is empty; re-dispatch with `REVIEW_SHA=a2c5ca463ac8f71d8d8a735e3cbe8b62fc50e0c1` if `HEAD` is intended).
 
 34f8275 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-run-status-healthz/reviewer-34f8275.json
+
+cb19a46 critic @ critic: REJECT, verdict file reviews/20261214-run-status-healthz/critic-cb19a46.json
+
+Checked at `cb19a46`: git-ro HEAD matches REVIEW_SHA and the criteria hash matches. The reviewer's PASS is at `34f8275`, which differs from HEAD only in this task file. It has no findings, so there is nothing to confirm or refute. The earlier reviewer REJECT at `e09e6db` was a SHA mismatch, not a finding.
+
+What I ran myself, with HOME in a temp dir (the worktree stayed clean):
+- The full Python suite: `python -m pytest` gave 5182 passed, and the temp HOME stayed empty.
+- The new and changed Python tests (healthz, run status and heartbeat tests): 66 passed.
+- Web: `npm test` gave 121 passed, and prettier is clean on the four changed web files. `tests/browser/runs.spec.ts` gave 26 passed on desktop and mobile, axe checks included.
+- Criterion 7, in a scratch copy of HEAD with `gen_loop.sh`, `common.py`, `review_server.py` and `generate.py` taken from `8f63707`: `tests/test_healthz_heartbeat.py` gives 21 failed, 1 passed. On HEAD it all passes.
+- Owns: every changed file is in Owns, and the `tests/test_review_server.py` hunks touch only healthz tests.
+- Read through: `heartbeat()` (`mkstemp`, `chmod 0644`, `os.replace`, temp file removed on any failure), `_write_json_whole`, `_run_row`, which keeps only whitelisted text and number fields, and `handle_healthz`'s `max(last_sweep_end, alive_at)`.
+  - The route is registered as `user`, and auth is decided on the bare path, so a query string doesn't change the role.
+  - `merge_pass.sh` exports `PYTHONPATH` before `run_status`, and its soft stop `break`s through to the final idle write.
+
+**Ways I tried to break it**
+1. **A schedule window that closes mid-pass:** this shows a stale running row, finding K1 below.
+2. **A restart or soft stop mid-stage:** this leaves the old row in place, finding K2.
+3. **Torn or unreadable files:** a non-dict, a boolean or a non-numeric `alive_at`/`updated_at` reads as unknown or is ignored. The writes use temp file plus replace in the same directory, and a failed write leaves the old document. No issue found.
+4. **Liveness masking:** a hung stage stops writing `alive_at`, so `/healthz` goes 503 after the threshold. `alive_at` can't hide `roots_readable` or `order_file_present`. No issue found, but see K3.
+
+**Findings**
+- **K1 (should-fix), `gen_loop.sh:100-111` (`wait_for_window`, called per show at `:378`):** a schedule window that closes mid-pass leaves the Generate row on the show it last started.
+  - Reproduced by driving the real `gen_loop.sh` through the test harness. The stub generate closes the window and queues a second show, and the loop then waits on the closed window.
+  - The status file then holds `{"show": "Other", "stage": "generate", ...}`.
+  - The Runs page reads "running · Other · generate" for 45 minutes, then "stale since …", for as long as the window stays shut. With a nightly window, that is most of every day, on a healthy builder.
+  - Fix round 1 changed `/healthz` for exactly this case and set the 45-minute threshold so a healthy state never reads stale. The Runs page should agree.
+  - Fix: write `gen_status idle` (or a waiting state) when `wait_for_window` finds the window closed, plus a test.
+  - The same write covers a boot straight into a closed window.
+- **K2 (info, outside Owns), `container_run.sh`:** status files survive a container restart.
+  - After a restart or a soft stop mid-stage, each row shows the stage from before the restart until its loop writes again.
+  - For merge that can be up to `MERGE_INTERVAL`, or a whole closed `MERGE_WINDOW`, so it shows "stale since". For generate it lasts until the first stage starts.
+  - A boot-time reset of both files to idle or unknown belongs in `container_run.sh`, which is outside Owns. This one is for the lead.
+- **K3 (info), `review_server.py`, `handle_healthz`:** the threshold is still 3 × `RESCAN_INTERVAL`, and `alive_at` moves only per episode, per stage, every window check (capped at 600 s) and every 300 s of the idle wait.
+  - With a short `RESCAN_INTERVAL` (600 s gives a 30-minute threshold), one long episode goes 503 while it is being transcribed. That could be a CPU-fallback transcription or a film.
+  - This coupling predates the branch, and the default of 18 h is safe. It is worth a sentence in the release docs.
+
+**Criteria:** 1 to 8 met by my own runs. REJECT on K1 only.
