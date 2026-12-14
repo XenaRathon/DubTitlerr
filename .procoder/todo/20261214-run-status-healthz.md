@@ -5,7 +5,7 @@ Created: 2026-12-14
 Type: code
 Assigned: coder@claude sonnet (code-coder3)
 Reason: Claude bench coder that delivered season ranges cleanly on this codebase; spec-sized task across shell, Python and Svelte.
-Owns: common.py (heartbeat/status writers only), gen_loop.sh, merge_pass.sh (status writes only), generate.py (status line per episode only), review_server.py (new /api/runs/current route only), web/src/lib/runs.js, web/src/pages/Runs.svelte, web/tests/runs.test.mjs, web/tests/fixture_server.py, tests/test_run_status.py (new), tests/test_healthz_heartbeat.py (new), tests/test_gen_loop_*.py and tests/test_merge_pass*.py (additions only), .procoder/todo/20261214-run-status-healthz.md (Result only)
+Owns: common.py (heartbeat/status writers only), gen_loop.sh, merge_pass.sh (status writes only), generate.py (status line per episode only), review_server.py (new /api/runs/current route only), web/src/lib/runs.js, web/src/pages/Runs.svelte, web/tests/runs.test.mjs, web/tests/fixture_server.py, tests/test_run_status.py (new), tests/test_healthz_heartbeat.py (new), tests/test_gen_loop_*.py and tests/test_merge_pass*.py (additions only), tests/test_review_server.py (healthz tests only, fix round 1), web/tests/browser/runs.spec.ts (fix round 1), .procoder/todo/20261214-run-status-healthz.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-healthz, branch `feat/run-status-healthz`, from origin/main 8f63707
 
 ## Description
@@ -47,6 +47,22 @@ The spec is all here: don't fetch the issues (their bodies carry old Jules notes
 
 Out of scope: the cuBLAS hint (a later task also edits `generate.py`, so keep your `generate.py` change to the status line), the REPAIR/VERIFY switches, and everything not in Owns.
 
+### Fix round 1 (lead, 2026-12-14, after the first Result)
+
+The lead's answers to the escalations. Part A's "`handle_healthz` stays as it is" is lifted for points 1-2 below only.
+
+1. **/healthz measures liveness, not sweep completion** (escalations 1 and 2). `gen_loop.sh` also writes `alive_at` (epoch seconds) to the heartbeat:
+   - at every stage start, through the same failure-swallowed helper;
+   - on each check while `wait_for_window` waits, and on the idle wait between passes, at least every 10 minutes.
+
+   `generate.py --sweep-started-at` writes it once per episode. `handle_healthz` treats the builder as stale when `now - max(last_sweep_end, alive_at)` exceeds the existing 3 × `RESCAN_INTERVAL`. A missing `alive_at` falls back to today's `last_sweep_end` rule. The first sweep of a large library is healthy while `alive_at` keeps moving. `roots_readable` and `order_file_present` stay as they are. Update `test_healthz_recent_sweep_start_does_not_rescue_a_stale_sweep_end` (`tests/test_review_server.py:1761`): `last_sweep_start` alone still doesn't rescue, and a recent `alive_at` does. Add tests for a closed window longer than the threshold and for a long first pass.
+2. **The heartbeat file is readable by the review container** (escalation 6). `common.heartbeat()` writes with mode 0644, as the status files do, and removes its temp file when the write fails. Test both.
+3. **Stale threshold for running rows is 45 minutes, not 15** (escalation 4). ACQUIRE alone can run 30 minutes, and one start-of-stage write must not read as stale. Idle rows are never stale (escalation 3, agreed). Keep the threshold in one named constant.
+4. **Browser test** (escalation 9): `web/tests/browser/runs.spec.ts` renders the "Now running" rows from `fixture_server.py` (running and idle at least) and runs its axe check.
+5. **Unchanged:** the CLI argument instead of an env var (escalation 5) and no ARC TAGS stage (escalation 7). Escalation 8 needs no change.
+
+Append a "Round 2" part to `## Result`; leave the first round as it is.
+
 ### House rules
 
 - **Checkout:** the git worktree named in the task, created by the lead from `origin/main` at the commit named there, with `.venv` and `web/node_modules` linked. Commit only on that branch; never push, rebase or switch branches.
@@ -63,10 +79,11 @@ Out of scope: the cuBLAS hint (a later task also edits `generate.py`, so keep yo
 ## Acceptance criteria
 
 - [ ] `gen_loop.sh` writes `last_sweep_start`, `last_sweep_end`, `roots_readable` and `order_file_present` on every pass, including a requests-only pass with `LIBRARY_SWEEP` off, and a heartbeat failure never stops the loop (tests).
-- [ ] `/healthz` returns 200 after a completed pass and 503 when the heartbeat is stale or missing; `handle_healthz` is unchanged (`git diff` on it is empty; tests).
+- [ ] `/healthz` returns 200 after a completed pass and while `alive_at` is recent (a long first pass, a closed schedule window), and 503 when both `last_sweep_end` and `alive_at` are stale or the heartbeat is missing (tests).
+- [ ] `heartbeat.json` is written with mode 0644 and leaves no temp file on a failed write (tests).
 - [ ] Each loop writes only its own status file, atomically, at every listed stage, and idle between passes (tests).
-- [ ] `/api/runs/current` returns both rows with staleness at 15 minutes, `unknown` for a missing file, `user` role, and no paths (tests).
-- [ ] The Runs page "Now running" section shows show/episode/stage, idle, unknown and stale for both loops (web tests).
+- [ ] `/api/runs/current` returns both rows with running rows stale after 45 minutes and idle rows never stale, `unknown` for a missing file, `user` role, and no paths (tests).
+- [ ] The Runs page "Now running" section shows show/episode/stage, idle, unknown and stale for both loops (web tests and a browser test with axe).
 - [ ] A heartbeat test fails on origin/main 8f63707 and passes on the branch (failing run pasted).
 - [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
