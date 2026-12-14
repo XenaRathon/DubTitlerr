@@ -244,6 +244,39 @@ Append a "Round 3" part to `## Result`.
 3. **Window check cadence unchanged for sane values.** Only an interval over 600 s is cut, and only for the sleep, so the window is checked more often, never less.
 4. **Flaky browser tests.** `review.spec.ts:5` is outside Owns; it failed once under load and passed on retry and alone.
 
+## Round 3 (fix round 2: critic K1 and K2)
+
+**Outcome:** K1 and K2 are fixed on the same branch (`gen_loop.sh`, `merge_pass.sh` and two test files; nothing pushed). A closed schedule window now shows the Generate row as idle instead of the last show it started, and both loops clear a leftover row to idle before any work. K3 is unchanged, as decided; `container_run.sh` is untouched.
+
+### What changed
+
+- `gen_loop.sh`:
+  - `wait_for_window` writes `gen_status idle` the first time it finds the window closed (once per wait, not on every check, so `updated_at` does not creep forward while the window stays shut). The `alive_at` write per check from round 2 is unchanged.
+  - `gen_status idle` runs once, just before the main loop, so a row left by a restart or a soft stop is cleared before any work and even when the stop flag is already up.
+- `merge_pass.sh`: the `run_status` helper moved up to just after `PYTHONPATH` is exported, and `run_status idle` runs right there, before the stored settings, the configuration checks and any stage. The idle writes at the end of the pass and on the "nothing to merge" exit stay.
+- `tests/test_healthz_heartbeat.py` (new tests, plus two small harness options: a stub generate that can close the window, and seeding a leftover row), `tests/test_run_status.py` (one new test).
+
+### Criteria, with evidence (all verified)
+
+- **K1, a closed window never shows a stale running row.**
+  - `test_a_window_that_closes_mid_pass_leaves_the_generate_row_idle_not_stale` is the critic's scenario on the real `gen_loop.sh`: the stub generate closes the window while it runs the first show, a second show is queued, and the loop waits on the closed window. The row said `generate` while the show ran (snapshot), and is `idle` once the loop is waiting.
+  - `test_booting_straight_into_a_closed_window_shows_idle`: a running row left from before, the window closed at boot, no stage runs; the row ends `idle`.
+  - `test_the_idle_row_is_written_once_per_wait_not_on_every_check`: three closed checks, the status file keeps one inode (every write is a rename, so a rewrite would change it).
+- **K2, a leftover row is cleared at loop start, for each loop.**
+  - `test_the_generate_loop_clears_a_row_left_by_a_restart_before_any_work`: a two-hour-old `verify` row, stop flag already up, so no work runs; the row is `{state, updated_at}` idle afterwards.
+  - `test_merge_pass_clears_a_row_left_by_a_restart_before_any_work`: a two-hour-old `mux` row, `OUTPUT_MODE=nonsense` so the pass stops on its configuration error before any stage and writes nothing else; no stage log exists, the exit is 1 with `FATAL`, and the row is idle with a newer `updated_at`. Only the write at the start of the pass can have done that.
+- **New tests fail without the fix.** With this round's `gen_loop.sh` and `merge_pass.sh` changes reverted (`git apply -R`, then re-applied), `tests/test_healthz_heartbeat.py tests/test_run_status.py` give `4 failed, 50 passed`: the three K1/K2 generate tests above and the merge K2 test. With the fix: `28 passed` for `tests/test_run_status.py` and 26 for the heartbeat file (all pass). The once-per-wait test passes either way by design: it guards against writing idle on every check.
+- **Gate and suites** (the web code and browser tests are unchanged this round):
+  - `ruff check .` → `All checks passed!`; `ruff format --check` clean on both test files.
+  - `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH): `5187 passed in 272.07s` (run before two comment-only line wraps of the last tests, which I re-ran: `tests/test_healthz_heartbeat.py` 26 passed).
+  - `procoder check --paths-from <git diff --name-only origin/main...HEAD>`: `procoder gate: 8 clean, 2 unformatted, 3 unchecked, 1 out of scope, 124 hygiene finding(s) (0 blocking)`; the unformatted files are `gen_loop.sh` (only the old lines the formatter flagged in rounds 1 and 2, now at 161 to 162 and 242 to 245) and this task file. `merge_pass.sh` is formatter-clean.
+  - `git diff --stat origin/main...HEAD` lists only Owns files.
+
+### Notes
+
+1. **Idle written before the first stage of a pass.** `merge_pass.sh` now shows `idle` from the moment a pass starts until its first `repair`, `signs` or `mux`; between those, the existing stage rows still apply. A pass that finds nothing to do ends idle, as before.
+2. **`gen_status idle` at start does not write `alive_at`.** The first sign of life of a pass is still the pass-start heartbeat, as in round 2.
+
 ## Review
 
 e09e6db reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-run-status-healthz/reviewer-e09e6db.json
