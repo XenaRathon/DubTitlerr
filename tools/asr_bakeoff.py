@@ -749,13 +749,116 @@ QWEN_MAX_NEW_TOKENS = 4096
 # non-English use of this harness would need this constant configurable.
 QWEN_LANGUAGE = "English"
 
+# Per-show context for the Qwen entrant (--qwen-context). How Qwen3-ASR takes it, from the package source
+# (qwen_asr/inference/qwen3_asr.py, Qwen3ASRModel.transcribe) and its API reference: ``transcribe(audio, context="",
+# language=None, return_time_stamps=False)``. ``context`` is ONE free-text string (a list is per audio, a scalar is
+# broadcast); it becomes the SYSTEM message of the chat template (``_build_messages``), ahead of the audio. There is no
+# separate hotword argument: hotwords are terms written into that string. The forced aligner takes no context.
+# The documented bound is the text model's ``max_position_embeddings`` (65536 tokens, Qwen3-ASR-1.7B config.json),
+# shared with the audio tokens and the ``max_new_tokens`` below; neither the README nor the model card states a limit on
+# the context string itself. QWEN_CONTEXT_MAX_CHARS is therefore this harness's own, deliberately small budget (about 400
+# tokens), far from that bound so the context cannot crowd out a 60 s chunk; it is the one judgement in this feature.
+QWEN_CONTEXT_MODES = ("none", "glossary", "glossary+baseline")
+QWEN_CONTEXT_DEFAULT = "none"
+QWEN_CONTEXT_MAX_CHARS = 1500
+QWEN_BASELINE_PREFIX = "Names and terms used in this episode: "
 
-def run_qwen(model_name: str, videos: list[str], device: str) -> QwenRun:
+
+def fit_qwen_context(glossary_text: str, baseline_terms: list[str], max_chars: int = QWEN_CONTEXT_MAX_CHARS) -> tuple[str, dict]:
+    """The context string for one episode, within ``max_chars``, and what was dropped to fit.
+
+    The glossary text (production's ``glossary.prompt_for``) comes first and is kept whole when it fits. Baseline terms
+    (``verbatim_terms``, most frequent first) follow as one line; they are dropped from the END, so the least frequent go
+    first. A glossary text that alone exceeds the budget is cut at the last word boundary within it. Deterministic: the
+    same inputs always give the same string."""
+    info = {"glossary_chars": len(glossary_text), "baseline_terms": len(baseline_terms), "baseline_kept": 0, "truncated": False}
+    text = glossary_text
+    if len(text) > max_chars:
+        cut = text[:max_chars]
+        text = cut[: cut.rfind(" ")] if " " in cut else cut
+        info["truncated"] = True
+        info["baseline_kept"] = 0
+        info["chars"] = len(text)
+        return text, info
+    kept = list(baseline_terms)
+    while kept and len(text) + 1 + len(QWEN_BASELINE_PREFIX) + len(", ".join(kept)) > max_chars:
+        kept.pop()
+    if kept:
+        text = f"{text} {QWEN_BASELINE_PREFIX}{', '.join(kept)}"
+    info["baseline_kept"] = len(kept)
+    info["truncated"] = len(kept) < len(baseline_terms)
+    info["chars"] = len(text)
+    return text, info
+
+
+def _glossary_bakeoff():
+    """tools/glossary_asr_bakeoff, imported on first use: it needs the production modules (common, mine_glossary, pysubs2)
+    that a non-glossary run of this tool must not require. Its glossary lookup and term extractor are reused, not copied."""
+    from tools import glossary_asr_bakeoff
+
+    return glossary_asr_bakeoff
+
+
+def make_qwen_context_fn(mode: str, gloss_dir: str | None):
+    """A per-episode context builder for ``mode``, or None for ``none`` (no context argument is passed at all, so an earlier
+    run is reproduced exactly). ``glossary``: the show's glossary prompt as ``glossary.prompt_for`` hands it to whisper (the
+    stored prompt, else the neutral sentence). ``glossary+baseline``: that, plus the episode's own fansub-track terms
+    (``verbatim_terms``). A show with no glossary gets an empty context and a log line, not a guess."""
+    if mode == "none":
+        return None
+    if mode not in QWEN_CONTEXT_MODES:
+        raise ValueError(f"--qwen-context {mode!r}: expected one of {QWEN_CONTEXT_MODES}")
+    if not gloss_dir:
+        raise ValueError(f"--qwen-context {mode} needs --glossaries DIR (a directory of <show>.json glossaries)")
+    gab = _glossary_bakeoff()
+
+    def context_for(video: str) -> str:
+        import glossary
+
+        found = gab.find_glossary(video, gloss_dir)
+        if found is None:
+            print(f"  qwen context: no glossary for {os.path.basename(video)} in {gloss_dir}, sending no context", flush=True)
+            return ""
+        show, path = found
+        with open(path, encoding="utf-8") as f:
+            gloss = glossary.load_dict(json.load(f))
+        terms: list[str] = []
+        if mode == "glossary+baseline":
+            import mine_glossary
+
+            ref = mine_glossary.eng_sub_text(video)
+            terms = gab.verbatim_terms(ref) if ref else []
+        text, info = fit_qwen_context(glossary.prompt_for(gloss, show), terms)
+        note = f" TRUNCATED to {QWEN_CONTEXT_MAX_CHARS} chars" if info["truncated"] else ""
+        print(
+            f"  qwen context ({mode}): {os.path.basename(video)}: show={show!r} {info['chars']} chars, "
+            f"baseline terms {info['baseline_kept']}/{info['baseline_terms']}{note}",
+            flush=True,
+        )
+        return text
+
+    return context_for
+
+
+def qwen_label(label: str, mode: str) -> str:
+    """The report label with the context mode, so runs with and without context sit side by side in a merged report:
+    ``Qwen/Qwen3-ASR-1.7B (fp16)`` -> ``Qwen/Qwen3-ASR-1.7B (fp16, ctx=glossary)``. ``none`` leaves it unchanged."""
+    if mode == "none":
+        return label
+    if label.endswith(")"):
+        return f"{label[:-1]}, ctx={mode})"
+    return f"{label} (ctx={mode})"
+
+
+def run_qwen(model_name: str, videos: list[str], device: str, context_for=None) -> QwenRun:
     """Transcribe every episode with one Qwen3-ASR model + its forced aligner, then unload.
 
     Pre-chunked with chunk_wav() at QWEN_CHUNK_S (see its comment for why) -- one
     ASRTranscription per chunk, merged into one segment/word list per episode, offsets
-    added back onto word timestamps the same way run_nemo does."""
+    added back onto word timestamps the same way run_nemo does.
+
+    ``context_for(video) -> str`` (see make_qwen_context_fn) supplies the per-episode ``context`` argument; None, or an empty
+    string, passes no context at all, exactly the call earlier runs made."""
     import torch  # lazy: arrives with qwen_asr
     from qwen_asr import Qwen3ASRModel  # lazy: heavy, pulls torch/transformers
 
@@ -787,8 +890,12 @@ def run_qwen(model_name: str, videos: list[str], device: str) -> QwenRun:
                 else:
                     ep_texts: list[str] = []
                     ep_words: list[dict] = []
+                    ctx = context_for(v) if context_for else ""
+                    kwargs = {"context": ctx} if ctx else {}
+                    if ctx:
+                        ep["context_chars"] = len(ctx)
                     for offset, chunk_path in chunk_wav(wav, QWEN_CHUNK_S, td):
-                        result = model.transcribe(chunk_path, language=QWEN_LANGUAGE, return_time_stamps=True)[0]
+                        result = model.transcribe(chunk_path, language=QWEN_LANGUAGE, return_time_stamps=True, **kwargs)[0]
                         text = result.text or ""
                         if text:
                             ep_texts.append(text)
@@ -1063,6 +1170,8 @@ def run_entrant(
     device: str,
     cohere_chunk_s: float | None = None,
     cohere_transcript_mode: str | None = None,
+    qwen_context: str = QWEN_CONTEXT_DEFAULT,
+    qwen_context_for=None,
 ) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
 
@@ -1076,8 +1185,8 @@ def run_entrant(
         run = run_whisper(name, videos, compute_type, model_dir)
         label = f"{name} ({compute_type})"
     elif is_qwen_name(name):
-        run = run_qwen(name, videos, device)
-        label = f"{name} (fp16)" if device == "cuda" else name
+        run = run_qwen(name, videos, device, context_for=qwen_context_for)
+        label = qwen_label(f"{name} (fp16)" if device == "cuda" else name, qwen_context)
     elif is_cohere_name(name):
         run = run_cohere(name, videos, device, chunk_s=cohere_chunk_s, transcript_mode=cohere_transcript_mode)
         label = f"{name} (fp16)" if device == "cuda" else name
@@ -1236,6 +1345,15 @@ def main(argv: list[str] | None = None) -> int:
         help=f"Cohere entrants: drop fillers (clean) or keep them (verbatim); default {COHERE_TRANSCRIPT_MODE_DEFAULT}, logged",
     )
     ap.add_argument(
+        "--qwen-context",
+        choices=QWEN_CONTEXT_MODES,
+        default=None,
+        help="Qwen entrants: per-show context (the system message): glossary = the show's glossary prompt, "
+        f"glossary+baseline = plus the episode's fansub-track terms; default {QWEN_CONTEXT_DEFAULT}, logged. "
+        "The two context modes need --glossaries",
+    )
+    ap.add_argument("--glossaries", default=None, metavar="DIR", help="glossary directory for --qwen-context (<show>.json files)")
+    ap.add_argument(
         "--ref",
         action="append",
         default=[],
@@ -1270,6 +1388,15 @@ def main(argv: list[str] | None = None) -> int:
     out_path = args.out[0] if args.out else ""
 
     names = [n.strip() for n in args.models.split(",") if n.strip()]
+    qwen_context = args.qwen_context
+    if qwen_context is None:
+        qwen_context = QWEN_CONTEXT_DEFAULT
+        if any(is_qwen_name(n) for n in names):
+            print(f"--qwen-context not given: using the default, {QWEN_CONTEXT_DEFAULT} (no context sent)", flush=True)
+    try:
+        qwen_context_for = make_qwen_context_fn(qwen_context, args.glossaries) if any(is_qwen_name(n) for n in names) else None
+    except ValueError as e:
+        ap.error(str(e))
     if any(is_whisper_name(n) for n in names):
         # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
         # which a non-whisper venv (the Cohere one) does not install. The glossary sets
@@ -1293,6 +1420,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.device,
                 cohere_chunk_s=args.cohere_chunk_s,
                 cohere_transcript_mode=args.cohere_transcript_mode,
+                qwen_context=qwen_context,
+                qwen_context_for=qwen_context_for,
             )
         )
 

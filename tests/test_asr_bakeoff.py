@@ -802,3 +802,146 @@ def test_wav_to_float32_scales_int16_pcm_to_unit_range(tmp_path):
     arr = ab.wav_to_float32(str(path))
     assert arr.dtype == np.float32
     assert arr.tolist() == [0.0, 0.5, -1.0]
+
+
+# ---------------------------------------------------------------- Qwen3-ASR per-show context (--qwen-context)
+
+
+def _fake_qwen_stack(monkeypatch):
+    """Stub torch and qwen_asr: a model whose transcribe() records every call's kwargs and returns one timed word."""
+    calls = {"transcribe": []}
+
+    class Model:
+        def transcribe(self, audio, **kw):
+            calls["transcribe"].append(kw)
+            word = types.SimpleNamespace(text="Luffy", start_time=0.1, end_time=0.4)
+            return [types.SimpleNamespace(text="Luffy went", time_stamps=[word])]
+
+    qwen_asr = types.ModuleType("qwen_asr")
+    qwen_asr.Qwen3ASRModel = types.SimpleNamespace(from_pretrained=lambda name, **kw: Model())
+    torch = types.ModuleType("torch")
+    torch.float16 = torch.float32 = "dtype"
+    torch.cuda = types.SimpleNamespace(empty_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "qwen_asr", qwen_asr)
+    monkeypatch.setattr(ab.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ab, "vram_used_mib", lambda: 1)
+    return calls
+
+
+def test_qwen_without_context_makes_the_call_it_always_made(monkeypatch):
+    """none is today's behaviour: no ``context`` keyword at all, not an empty one."""
+    _local_audio(monkeypatch, seconds=2)
+    calls = _fake_qwen_stack(monkeypatch)
+    run = ab.run_qwen("Qwen/Qwen3-ASR-1.7B", ["ep.mkv"], "cuda")
+    assert run.ok and calls["transcribe"] == [{"language": "English", "return_time_stamps": True}] * len(calls["transcribe"])
+    assert "context_chars" not in run.episodes[0]
+
+
+def test_qwen_passes_the_per_episode_context_as_the_context_argument(monkeypatch):
+    _local_audio(monkeypatch, seconds=2)
+    calls = _fake_qwen_stack(monkeypatch)
+    run = ab.run_qwen(
+        "Qwen/Qwen3-ASR-1.7B", ["a/ep1.mkv", "a/ep2.mkv"], "cuda", context_for=lambda v: f"ctx for {os.path.basename(v)}"
+    )
+    assert [c["context"] for c in calls["transcribe"]] == ["ctx for ep1.mkv", "ctx for ep2.mkv"]
+    assert all(c["language"] == "English" and c["return_time_stamps"] is True for c in calls["transcribe"])
+    assert run.episodes[0]["context_chars"] == len("ctx for ep1.mkv")
+
+
+def test_an_empty_context_sends_no_context_argument(monkeypatch):
+    _local_audio(monkeypatch, seconds=2)
+    calls = _fake_qwen_stack(monkeypatch)
+    ab.run_qwen("Qwen/Qwen3-ASR-1.7B", ["ep.mkv"], "cuda", context_for=lambda v: "")
+    assert all("context" not in c for c in calls["transcribe"])
+
+
+def test_fit_context_keeps_everything_that_fits_and_appends_the_baseline_terms():
+    text, info = ab.fit_qwen_context("This is Show. Spell names: Luffy.", ["Alabasta", "Vivi"])
+    assert text == "This is Show. Spell names: Luffy. Names and terms used in this episode: Alabasta, Vivi"
+    assert info["truncated"] is False and info["baseline_kept"] == 2 and info["chars"] == len(text)
+
+
+def test_fit_context_drops_the_least_frequent_baseline_terms_first_and_says_so():
+    terms = [f"Term{i:02d}" for i in range(50)]  # most frequent first
+    text, info = ab.fit_qwen_context("Glossary text.", terms, max_chars=200)
+    assert len(text) <= 200 and info["truncated"] is True
+    kept = text.split(": ")[1].split(", ")
+    assert kept == terms[: len(kept)] and 0 < len(kept) < 50  # a prefix of the list: the tail went
+    assert info["baseline_kept"] == len(kept) and info["baseline_terms"] == 50
+    assert ab.fit_qwen_context("Glossary text.", terms, max_chars=200)[0] == text  # deterministic
+
+
+def test_fit_context_cuts_an_over_long_glossary_text_at_a_word_boundary():
+    long = " ".join(f"word{i}" for i in range(500))
+    text, info = ab.fit_qwen_context(long, ["Alabasta"], max_chars=100)
+    assert len(text) <= 100 and info["truncated"] is True and info["baseline_kept"] == 0
+    assert long.startswith(text) and not text.endswith(" ") and text.split()[-1].startswith("word")
+    assert "Alabasta" not in text
+
+
+def test_the_documented_context_budget_is_far_inside_the_model_window():
+    # Qwen3-ASR-1.7B text_config.max_position_embeddings is 65536 tokens; the harness's own cap stays a small fraction of it.
+    assert ab.QWEN_CONTEXT_DEFAULT == "none" and ab.QWEN_CONTEXT_MODES == ("none", "glossary", "glossary+baseline")
+    assert ab.QWEN_CONTEXT_MAX_CHARS <= 4000
+
+
+@pytest.mark.parametrize(
+    ("label", "mode", "expected"),
+    [
+        ("Qwen/Qwen3-ASR-1.7B (fp16)", "none", "Qwen/Qwen3-ASR-1.7B (fp16)"),
+        ("Qwen/Qwen3-ASR-1.7B (fp16)", "glossary", "Qwen/Qwen3-ASR-1.7B (fp16, ctx=glossary)"),
+        ("Qwen/Qwen3-ASR-1.7B (fp16)", "glossary+baseline", "Qwen/Qwen3-ASR-1.7B (fp16, ctx=glossary+baseline)"),
+        ("Qwen/Qwen3-ASR-1.7B", "glossary", "Qwen/Qwen3-ASR-1.7B (ctx=glossary)"),  # cpu: no precision suffix
+    ],
+)
+def test_qwen_label_carries_the_context_mode(label, mode, expected):
+    assert ab.qwen_label(label, mode) == expected
+
+
+def test_run_entrant_labels_a_qwen_entrant_with_its_context_mode_and_none_is_unchanged(monkeypatch):
+    seen = []
+
+    def fake(model, videos, device, context_for=None):
+        seen.append(context_for)
+        r = ab.QwenRun(model)
+        r.error = "stub"
+        return r
+
+    monkeypatch.setattr(ab, "run_qwen", fake)
+    ctx = lambda v: "x"  # noqa: E731
+    base = ab.run_entrant("Qwen/Qwen3-ASR-1.7B", ["e.mkv"], "int8", "/m", "cuda")
+    with_ctx = ab.run_entrant(
+        "Qwen/Qwen3-ASR-1.7B", ["e.mkv"], "int8", "/m", "cuda", qwen_context="glossary", qwen_context_for=ctx
+    )
+    assert base["model"] == "Qwen/Qwen3-ASR-1.7B (fp16)"
+    assert with_ctx["model"] == "Qwen/Qwen3-ASR-1.7B (fp16, ctx=glossary)"
+    assert seen == [None, ctx]
+
+
+def test_the_two_labels_stay_distinct_entrants_in_one_merged_report():
+    def entry(label):
+        return {"model": label, "family": "qwen3-asr", "episodes": [{"episode": "e1", "text": "a b c"}], "texts": ["a b c"]}
+
+    a, b = entry("Qwen/Qwen3-ASR-1.7B (fp16)"), entry(ab.qwen_label("Qwen/Qwen3-ASR-1.7B (fp16)", "glossary"))
+    assert a["model"] != b["model"]
+
+
+def test_make_context_fn_none_is_none_and_the_others_need_glossaries():
+    assert ab.make_qwen_context_fn("none", None) is None
+    with pytest.raises(ValueError, match="--glossaries"):
+        ab.make_qwen_context_fn("glossary", None)
+    with pytest.raises(ValueError, match="expected one of"):
+        ab.make_qwen_context_fn("everything", "/g")
+
+
+def test_cli_logs_the_default_context_mode_and_rejects_a_missing_glossary_dir(monkeypatch, capsys):
+    monkeypatch.setattr(ab, "run_entrant", lambda *a, **k: {"model": "x", "episodes": [], "verdict": "did not load"})
+    monkeypatch.setattr(ab, "shape_report", lambda e, p: {"entrants": e})
+    monkeypatch.setattr(ab, "pairwise_agreement", lambda e: {})
+    monkeypatch.setattr(ab, "print_verdict", lambda r: None)
+    monkeypatch.setattr(ab, "score_against_references", lambda e, r: None)
+    assert ab.main(["e.mkv", "--models", "Qwen/Qwen3-ASR-1.7B"]) == 0
+    assert "--qwen-context not given: using the default, none" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        ab.main(["e.mkv", "--models", "Qwen/Qwen3-ASR-1.7B", "--qwen-context", "glossary"])
