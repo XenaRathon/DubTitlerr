@@ -121,3 +121,20 @@ Summary:
 ## Review
 
 3c6599b reviewer @ code-reviewer: PASS, verdict file reviews/20261214-publish-unit-image/reviewer-3c6599b.json
+
+3eaed91 critic @ critic: PASS, verdict file reviews/20261214-publish-unit-image/critic-3eaed91.json
+
+Checked:
+- HEAD is 3eaed91 (matches REVIEW_SHA); the criteria hash matches. 3c6599b..3eaed91 touches only this task file.
+- `git diff --stat origin/main...HEAD` lists the service, the new drop-in, the new test and this task file.
+- `tests/test_deploy_publish_unit.py` → `6 passed`. The same test against origin/main's service file (copied to a scratch tree) → `4 failed, 2 passed`: image, default order, log line and `/app` mount fail. The token test passes on both, as it should, because the token handling is unchanged.
+- `systemd-analyze verify deploy/dubtitlerr-publish.service deploy/dubtitlerr-publish.timer` → no output, rc 0.
+
+- **Dropping the checkout mount is safe:** the image carries everything the publish run needs.
+  - `Dockerfile.builder:90` COPYs `tools/`, so `publish_subtitles.sh`, `export_subtitles.py` and `render_readme_table.py` are there.
+  - Their root imports (`reflow`, `unresolved`, `common`, `decisions`) are all in the COPY list at `Dockerfile.builder:81-83`.
+  - `git` is installed (`Dockerfile.builder:30`).
+  - The script defaults `APP="${APP_DIR:-/app}"` (`tools/publish_subtitles.sh:31`), so dropping `-e APP_DIR=/app` changes nothing.
+- **Token handling is unchanged:** `-e GITHUB_USER` and `-e GITHUB_PAT` are passed by name, and the PAT still goes through the credential helper.
+- **The default image is visible:** `ExecStartPre` echoes the image in use, so a run on the default `:latest` shows in the journal.
+- **The drop-in's zone is not new data:** America/New_York is already public in issue #50 and on main.
