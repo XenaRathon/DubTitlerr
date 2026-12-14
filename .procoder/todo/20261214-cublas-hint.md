@@ -137,6 +137,23 @@ Append a "Round 4" part to `## Result`.
 - `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH) → `5205 passed in 311.46s`.
 - `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `procoder gate: 4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 28 hygiene finding(s) (0 blocking)` (the only unformatted file is `gen_loop.sh`, on old lines 161 to 162 and 244 to 247, unchanged from round 2).
 
+## Round 4 (critic K1 and K2)
+
+**Outcome:** the hint now recommends float16 only, and `COMPUTE_TYPE=auto` gets the hint and exit 78 like an int8 type. `default` is unchanged. Same branch, nothing pushed.
+
+### What changed
+
+- `generate.py`: `CUBLAS_INT8_HINT` is now `This GPU has no int8 path. Set COMPUTE_TYPE=float16 in Settings and restart.`; the `COMPUTE_TYPE` docstring (lines 28 to 29) says to use float16 on such a card and that int8 types and auto log a hint and exit 78; new helper `_is_int8ish(compute)` (an `int8` substring, or `auto`, case-insensitive) used by `cublas_int8_hint`, so the exit-78 and marker-removal branch covers `auto` too.
+- `tests/test_generate_cublas_hint.py`: the expected hint text drops "(or int8_float16)"; the int8 cases add `auto` and `AUTO`; the exit-78 and no-marker test runs for `int8` and `auto`; `default` stays in the no-hint float group.
+
+### Evidence (verified)
+
+- **Fail without the fix:** with `generate.py` reverted to the previous commit: `8 failed, 7 passed` in `tests/test_generate_cublas_hint.py` (the hint text no longer matched in the six int8/auto cases and the case-insensitive one, plus the exit-78 test on `auto`). With the fix all pass.
+- `grep int8_float16` in `generate.py` and the test file now finds only the `_is_int8ish` docstring and the parametrized compute type that must still trigger the hint, not the advice text.
+- `ruff check .` → `All checks passed!`; `ruff format` clean.
+- `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH) → `5207 passed in 292.07s`.
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `procoder gate: 4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 30 hygiene finding(s) (0 blocking)`.
+
 ## Review
 
 f450b3a reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-cublas-hint/reviewer-f450b3a.json
