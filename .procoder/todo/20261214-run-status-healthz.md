@@ -385,3 +385,27 @@ What I ran myself, with HOME in a temp dir (it stayed empty, and the worktree st
 **Findings:** none that block. **Criteria:** 1 to 8 met.
 
 95cbace reviewer @ code-reviewer: PASS, verdict file reviews/20261214-run-status-healthz/reviewer-95cbace.json
+
+85a775c critic @ critic: PASS, verdict file reviews/20261214-run-status-healthz/critic-85a775c.json
+
+Re-checked at `85a775c`: git-ro HEAD matches REVIEW_SHA and the criteria hash matches. Since my PASS at `bb27e40`, the only code change is `web/src/pages/Runs.svelte` (+9) and `web/tests/browser/runs.spec.ts` (+22). The reviewer's PASS at `95cbace` has no findings, and HEAD differs from it only in the task file.
+
+**Is CI's 3 px really fixed?** The coder couldn't reproduce it, so I tried in scratch copies of `bb27e40` and HEAD, with the dist built, at 320 px on `#/runs` with the shell test's queued request. To stand in for CI's narrower font set, I forced DejaVu Sans through a constructed stylesheet; the page's CSP refuses inline styles, which is correct.
+- `bb27e40`, default fonts: no overflow, and the Now running table ends at 313 px (7 px of slack).
+- `bb27e40`, DejaVu Sans: **overflows by 3 px, with the table ending at 323**, which is exactly CI's failure.
+- `bb27e40`, DejaVu Sans with a stale row: overflows by 177 px, because the nowrap "stale since …" badge holds the table open.
+- HEAD, in all three cases: no overflow, and the table ends at 306. With `overflow-wrap: anywhere` the cells' min-content width drops, so the table shrinks to fit whatever the font.
+
+So the cause is the one the coder fixed, and CI's 3 px is reproduced and gone.
+
+**Runs on HEAD** (HOME in a temp dir; the worktree stayed clean):
+- `runs.spec.ts` and `shell.spec.ts`: 46 passed, desktop and mobile, including `shell.spec.ts:133` and the new test.
+- `npm test`: 121 passed. prettier is clean on both files, and `npm run check` reports 0 errors and 0 warnings.
+- I didn't rerun the Python suite: no Python or shell file changed since bb27e40, where it gave 5187 passed.
+
+**Findings**
+- **N1 (nit), `web/tests/browser/runs.spec.ts:261`:** the new test seeds running rows only, so the `.badge` `white-space: normal` half of the fix is untested. A stale row in that test would pin it; above, that case is the 177 px overflow.
+
+The flaky `review.spec.ts:5` and `nav.spec.ts:36` are outside this change, and both pass in CI.
+
+**Criteria:** 1 to 8 met.
