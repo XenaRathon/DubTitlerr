@@ -73,7 +73,7 @@ Out of scope: the heartbeat, and any other file.
 |---|---|
 | `common.py:525-535`, `555-565` (stage sidecar, fixed `.tmp`) | `write_stage` and `clear_stage` in `common.py` |
 | `generate.py:1257` (lastrun) | `generate.py` `main()`, the `lastrun.json` write |
-| `glossary_verify.py:1079, 1223, 1336, 1421` | `fetch_episode_titles`, `fetch_titles`, `fetch_arc_titles_cached`, `fetch_scope_titles_cached` (the four `json.dump(..., open(path, "w"))`) |
+| `glossary_verify.py:1079, 1223, 1336, 1421` | `fetch_episode_titles`, `fetch_titles`, `fetch_arc_titles_cached`, `fetch_scope_cached` (the four `json.dump(..., open(path, "w"))`) |
 | `mine_glossary.py:400` | `_mine`, under the lock |
 
 `grep -nE 'open\(.*"w"' common.py generate.py glossary_verify.py mine_glossary.py` (pasted): the only hits are `generate.py:762` and `:999` (the empty `.fail` marker), `generate.py:1310` (the crash record, see Escalation 2), and two comment lines in `common.py`; no JSON write of a shared file remains in these files.
