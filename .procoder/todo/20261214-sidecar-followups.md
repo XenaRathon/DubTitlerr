@@ -100,4 +100,4 @@ Raw on both sides: the stamp `.dubtitles.done`, `.dubtitles.mux.log` (`mux.py:11
 
    Both need the same `out_path`-then-raw treatment. I recommend a follow-up task, or widening Owns for this one; the lead decides.
 
-2. **Unchecked: does mux read the `.ass`/`.srt` at the raw path** (`mux.py` `ASS_SUFFIX`/`SRT_SUFFIX`), while their writers use `out_for`? That works only where `OUTPUT_ROOT` is a branch of the same mergerfs view, which the old docstring assumed. Outside Owns; not changed.
+2. **mux reads the `.ass`/`.srt` at the raw path, but their writers use `out_for` (verified).** `mux.sub_source` (`mux.py:696-702`) checks `os.path.exists(stem + suff)`, while the writers are `dub_signs_merge.py:688`, `generate.py:852` and `repair.py:1842`. Under an `OUTPUT_ROOT` that is not a branch of the same mergerfs view as `MEDIA_ROOT`, mux never finds the subtitle it should embed. #48 fixed only the qc read (`mux.py:533`). This is outside Owns and unchanged; it would be a separate issue.
