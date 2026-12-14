@@ -98,6 +98,7 @@ def _run_with_marker(monkeypatch, tmp_path, capsys, message, compute):
     monkeypatch.setattr(generate, "build_lastrun", lambda *a, **k: {})
     monkeypatch.setattr(generate, "partition_todo", lambda todo: (todo, []))
     monkeypatch.setattr(generate, "_staleness_census", lambda files: {"transcribe_stale": 0, "text_stale": 0})
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **k: object(), raising=False)
     monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
     with pytest.raises(SystemExit) as exit_:
         generate.main()
