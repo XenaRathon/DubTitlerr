@@ -1,6 +1,6 @@
 # feat(tools): glossary_asr_bakeoff.py, the run code for the glossary bake-off plan
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder3)
@@ -41,12 +41,34 @@ Not in this task: the run itself (homelab), and the redacted README, which comes
 
 ## Acceptance criteria
 
-- [ ] `tools/glossary_asr_bakeoff.py` implements prep, transcribe, replay and score as PLAN.md §2-§6 specify, with the §4 CLI; it reuses the named functions instead of copying them; every subcommand is resumable and persists per episode.
-- [ ] The Baseline extractor is written fresh from §3 and cites Verbatim (MIT) in its docstring.
-- [ ] The §6 test list passes, including in a scratch venv with only CI's packages (run pasted), with a test that fails without each scored metric's code.
-- [ ] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] `tools/glossary_asr_bakeoff.py` implements prep, transcribe, replay and score as PLAN.md §2-§6 specify, with the §4 CLI; it reuses the named functions instead of copying them; every subcommand is resumable and persists per episode.
+- [x] The Baseline extractor is written fresh from §3 and cites Verbatim (MIT) in its docstring.
+- [x] The §6 test list passes, including in a scratch venv with only CI's packages (run pasted), with a test that fails without each scored metric's code.
+- [x] Gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=af2ffa1feae2d38d894b38e05627bfc2a0051f8bed665f0c9f63fc96753b9d26 -->
+
+Head: 7e511d3bda110a8ff89eb3d4b939ce453c16daee
+Criteria sha256: 5f11c59190b4108045aca3823a1554f9dad54dad2314c801fff4a3beb61d528b
+
+- reviewer: code-reviewer; review_sha 1a4bd6f08ec351873cbbcbf6ffa41ea22706eb30; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-glossary-asr-bakeoff-tool/reviewer-1a4bd6f.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 22bbaf3c14da6d99cd981ae02b06956819af162a; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-glossary-asr-bakeoff-tool/critic-22bbaf3.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419398144/job/152115504211 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419398144/job/152115503636 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419398144/job/152115504275 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419398144/job/152115504376 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49419398144/job/152115504333 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -167,6 +189,7 @@ Checked: HEAD is e1abe29 (matches REVIEW_SHA); the criteria hash matches; 285d53
 22bbaf3 critic @ critic: PASS, verdict file reviews/20261214-glossary-asr-bakeoff-tool/critic-22bbaf3.json
 
 Checked:
+
 - HEAD is 22bbaf3 (matches REVIEW_SHA); the criteria hash matches. e1abe29..22bbaf3 changes the tool (`false_names` plus the report's methodology line), its tests and this task file.
 - `tests/test_glossary_asr_bakeoff.py` → `51 passed`. The same test file against e1abe29's code (`git archive` into a scratch tree) → `3 failed, 48 passed`: the hyphenated-reference test, the short-parts test and the I1 report-line test.
 - `ruff check` on both files is clean.
