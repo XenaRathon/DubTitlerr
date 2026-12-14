@@ -383,3 +383,5 @@ What I ran myself, with HOME in a temp dir (it stayed empty, and the worktree st
 - **Does a merge pass show idle before its first stage?** Yes, which is accurate: no stage is running then.
 
 **Findings:** none that block. **Criteria:** 1 to 8 met.
+
+95cbace reviewer @ code-reviewer: PASS, verdict file reviews/20261214-run-status-healthz/reviewer-95cbace.json
