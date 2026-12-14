@@ -147,8 +147,20 @@ def _stamp_is_stale(stem: str, stamp: dict) -> bool:
         return True
     if not all(isinstance(stamp.get(k), (int, float)) and not isinstance(stamp.get(k), bool) for k in ("size", "mtime")):
         return False  # nothing to compare the file against (stale_tiers would raise on a non-numeric mtime)
-    video = common.find_video(stem)
+    video = _find_video(stem)
     return bool(common.stale_tiers(stamp, video)) if video is not None else False
+
+
+def _find_video(stem: str) -> str | None:
+    """common.find_video, one os.stat per extension. os.path.exists is that same stat, but the read budget
+    (spec.md: 5 reads plus up to 4 for this lookup) counts each call, so the probe calls stat itself."""
+    for ext in common.VIDEO_EXTS:
+        try:
+            os.stat(stem + ext)
+            return stem + ext
+        except OSError:
+            continue
+    return None
 
 
 def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
@@ -185,11 +197,9 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
     # 5. Pending review count via open_entries (no disk queue read)
     pending_count = _pending_count(stem, open_entries, stores)
 
-    # common.failed_stage decides. It re-reads the sidecar, so it is skipped when there are no records (it would answer
-    # None), and it raises on a record that is not a dict, so a sidecar holding one reads as not failed: the status view
-    # shows such an episode as unknown rather than guessing which of its records to trust.
-    well_formed = isinstance(stages_raw, dict) and len(stages) == len(stages_raw)
-    failed_stg = common.failed_stage(stem) if stages and well_formed else None
+    # common.failed_stage decides. It re-reads the sidecar, so it is skipped when there are no well-formed records (it
+    # would answer None).
+    failed_stg = common.failed_stage(stem) if stages else None
 
     # Stage classification
     if has_fail:

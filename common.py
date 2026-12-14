@@ -566,7 +566,7 @@ def write_text_build(stem: str) -> None:
 def read_text_build_version(stem: str) -> int | None:
     """The TEXT_VERSION that built this episode's cards, or None when no marker exists (every build before the marker) or it is
     unreadable. Never raises: a marker must not block a delivery."""
-    doc = read_stamp(stem + TEXT_BUILD_SUFFIX)
+    doc = read_stamp(out_path(stem + TEXT_BUILD_SUFFIX))  # where write_text_build put it
     v = doc.get("text_version") if isinstance(doc, dict) else None
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION else None
 
@@ -792,9 +792,10 @@ STAGE_OUTCOMES = (
 _PASSED_OUTCOMES = {"ok", "no-reference", "no-video"}
 
 
-def _stages_path(stem: str) -> str:
-    """Path to the stage-status sidecar for a given stem."""
-    return out_for(stem + STAGES_SUFFIX)
+def _stages_path(stem: str, create: bool = True) -> str:
+    """Path to the stage-status sidecar for a given stem: out_for() for the writers (it makes the directory), out_path()
+    for the readers (create=False), so a read never creates a directory under OUTPUT_ROOT."""
+    return (out_for if create else out_path)(stem + STAGES_SUFFIX)
 
 
 def write_stage(stem: str, stage: str, outcome: str, detail: str = "") -> None:
@@ -824,7 +825,7 @@ def write_stage(stem: str, stage: str, outcome: str, detail: str = "") -> None:
 def read_stages(stem: str) -> dict:
     """Read the stage-status sidecar, returning {} if missing or unreadable."""
     try:
-        with open(_stages_path(stem)) as f:
+        with open(_stages_path(stem, create=False)) as f:
             return json.load(f)
     except (OSError, ValueError):
         return {}
@@ -857,6 +858,8 @@ def failed_stage(stem: str, only=None) -> str | None:
     other keys, so the first failure wins deterministically whatever order the sidecar was
     written in. `only` (an iterable of stage names) limits the check to those stages."""
     recs = read_stages(stem)
+    # A record that is not a dict (or a sidecar that is not a dict at all) records no outcome, so it is no failure.
+    recs = {k: v for k, v in recs.items() if isinstance(v, dict)} if isinstance(recs, dict) else {}
     names = [st for st in STAGE_ORDER if st in recs] + [st for st in recs if st not in STAGE_ORDER]
     if only is not None:
         only = set(only)

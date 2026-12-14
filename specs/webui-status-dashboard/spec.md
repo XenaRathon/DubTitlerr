@@ -8,7 +8,7 @@ Operators lack visibility into pipeline progress across library episodes without
 
 - [ ] New route `GET /api/status` is registered in `review_server.py:970-997` and delegates to new module `review_status.py`.
 - [ ] `GET /api/status` performs zero filesystem walks (`os.walk`), sourcing stems only from the already-filled `_STEMS_CACHE` (`review_server.py:105`), never by calling `known_stems()` on the request thread (it walks when the cache has expired, `review_server.py:300-318`). If the cache is empty the route returns 503 `{"error": "cache warming"}`. Episodes without a `.dubtitles.conf.json` are not in the cache and are not listed.
-- [ ] File reads per stem on the requested page slice are bounded to at most 5 small sidecars: `.dubtitles.done` (`common.py:363-395`), `.dubtitles.fail` (`generate.py:949`), `.dubtitles.stages.json` (`common.py:477-526`), `.dubtitles.repair-summary.json` (`repair.py:1900-1908`), and `.dubtitles.conf.json` (`review_server.py:121`).
+- [ ] File reads per stem on the requested page slice are bounded to at most 5 small sidecars: `.dubtitles.done` (`common.py:363-395`), `.dubtitles.fail` (`generate.py:949`), `.dubtitles.stages.json` (`common.py:477-526`), `.dubtitles.repair-summary.json` (`repair.py:1900-1908`), and `.dubtitles.conf.json` (`review_server.py:121`), plus up to 4 (the video lookup's extension probes and a stat) for an episode whose stamp is otherwise current and carries size/mtime, so a replaced video shows as stale (`common.stale_tiers`).
 - [ ] Episode stage is classified into one of: `transcribed`, `repaired`, `muxed`, `failed`, `stale`, or `pending-review`.
 - [ ] Episode payload includes: `show`, `season`, `episode`, `stem`, `stage`, `last_outcome` (`common.py:480-493`), `repair_model` (read from the summary key `"model"`, `repair.py:1900`), `text_version` (`common.py:390`), `pending_review_count` (`review_server.py:350-372`), and `updated_at`.
 - [ ] Header includes: `builder_heartbeat_age_s` (`common.py:67-73`), `last_sweep_end` (`review_server.py:1433`), `current_show`, `counts_per_stage` (page slice only, see `counts_scope`), `counts_scope` ("page"), `cache_age_s`, `total`, `page`, `limit`, and `pages`.
@@ -64,7 +64,7 @@ Operators lack visibility into pipeline progress across library episodes without
 
 ## Constraints
 
-- Performance / cost: Bounded to maximum 5 stat/read calls per stem on paginated page; no `os.walk` directory listings.
+- Performance / cost: Bounded to maximum 5 stat/read calls per stem on paginated page, plus up to 4 for the video lookup of an episode whose stamp is otherwise current and carries size/mtime; no `os.walk` directory listings.
 - Privacy / security: Token requirement enforced; `OPEN_ROUTES` (`review_server.py:770`) is unchanged; media stems verified under `ROOTS` (`review_server.py:310`).
 - Concurrency: Thread-safe reads against `review_server._STEMS_CACHE` (`review_server.py:105,317`) while background `_warm_cache_forever` runs (`review_server.py:1635-1647`).
 
