@@ -140,3 +140,11 @@ Checked: HEAD is 283b118 (matches REVIEW_SHA); the criteria hash matches; 537447
   ```
 - `PATH=$PWD/.venv/bin:$PATH procoder check .github/dependabot.yml` gave "1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 9 hygiene finding(s) (0 blocking)".
 - The change is config only, so the Python suite was not re-run: round 1 ran it on the same tree apart from this YAML (5187 passed).
+
+cb14025 critic @ critic: PASS, verdict file reviews/20261214-dependabot/critic-cb14025.json
+
+Checked: HEAD is cb14025 (matches REVIEW_SHA); the criteria hash matches; 283b118..cb14025 changes only `.github/dependabot.yml` (c7e9be6) and this task file; `git diff --name-only origin/main...HEAD` lists only Owns files. The YAML parses: all five entries are `weekly`/`monday`/`05:00`, and each has its one `version-updates` group. No reviewer verdict exists for this round (only reviewer-537447a), which is the lead's call for a config-only change.
+
+- K1 (283b118) fixed: every `schedule` has `time: "05:00"` and no `timezone`, so it runs at 05:00 UTC, which is before an early-morning triage in any US timezone. The cited reference text ("By default, times are interpreted as UTC"; random time when unset) matches what I read at 283b118.
+- I1 (283b118) addressed: the docker entry ignores `version-update:semver-major` for `node`, which is the documented `ignore` form.
+- [nit] N1 `.github/dependabot.yml:44`: the comment says "Minor/patch base-image updates still come through". For `node:24-alpine` there are none: Dependabot keeps a tag's precision, so a major-only tag only ever gets major bumps, and the ignore turns node updates off entirely. That's the intent, but the comment overstates it. The minor and patch updates it describes are the other image's (`mccloud/subgen:2026.06.2`). Optional rewording.
