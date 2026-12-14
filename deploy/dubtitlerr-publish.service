@@ -24,22 +24,29 @@ Environment=PUBLISH_APPLY=1
 # journal and `systemctl status` all show it. An empty value stays empty.
 Environment=GITHUB_USER=
 Environment=GITHUB_PAT=
+# The image to run: the released one by default. A host sets DUBTITLERR_IMAGE in
+# /etc/default/dubtitlerr-publish to the full reference its worker runs (for example a pinned
+# ghcr.io/xenarathon/dubtitlerr:v0.4.0, or a locally built tag), so publishing exports with
+# the same code that produced the subtitles. This line comes BEFORE EnvironmentFile so the
+# file overrides it. The image carries the app at /app (Dockerfile.builder COPYs it there), so
+# no source checkout is mounted: what publishes is the release, not whatever a checkout holds.
+Environment=DUBTITLERR_IMAGE=ghcr.io/xenarathon/dubtitlerr:latest
 EnvironmentFile=-/etc/default/dubtitlerr-publish
+# Name the image in the journal, so a run on the default (no override in the file) is visible.
+ExecStartPre=/usr/bin/echo "publish: image ${DUBTITLERR_IMAGE}"
 ExecStart=/usr/bin/docker run --rm \
     --name dubtitlerr-publish \
-    -e APP_DIR=/app \
     -e "MEDIA_ROOT=/media/Anime Library" \
     -e DECISIONS_DIR=/config/decisions \
     -e SUBS_REPO=/subs \
     -e PUBLISH_APPLY=${PUBLISH_APPLY} \
     -e GITHUB_USER \
     -e GITHUB_PAT \
-    -v /home/claude/DubTitlerr:/app \
     -v "/mnt/r520-media-full/Anime Library:/media/Anime Library:ro" \
     -v /home/claude/dubtitle-config:/config:ro \
     -v /home/claude/DubTitlerr-subtitles:/subs \
     --entrypoint /bin/sh \
-    dubtitle-builder:0.1.0 /app/tools/publish_subtitles.sh
+    ${DUBTITLERR_IMAGE} /app/tools/publish_subtitles.sh
 
 [Install]
 WantedBy=multi-user.target
