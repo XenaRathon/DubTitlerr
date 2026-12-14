@@ -53,3 +53,53 @@ Out of scope: the heartbeat, and any other file.
 ## Evidence
 
 ## Result
+
+**Outcome:** done. `common.write_json_atomic` exists and is used at every #47 site, re-located at 3c95b84; ruff targets py311. Three commits on `fix/atomic-json` (16da5e9 and two follow-ups); not pushed. Two things need your eye: Escalation 1 (a changed permission default) and the list of other non-atomic writers (Escalation 2). My seat has no grant for the GitHub token (`with-secret GH_TOKEN=GITHUB_AI_PAT` gave 403 for my seat), so I read issue #47 through the public API instead.
+
+### What changed
+
+- `common.py`:
+  - **`write_json_atomic(path, obj, *, mode=None, trailing_newline=False, **dump_kwargs)`.** It uses `tempfile.mkstemp` in the target's directory (a unique name), `json.dump(obj, f, **dump_kwargs)`, flush, `os.fsync`, close, chmod, `os.replace`. Any failure, serialisation included, removes the temp file and leaves the old file untouched. The file is UTF-8 (the old writers' output was ASCII, or already UTF-8 for the `ensure_ascii=False` ones). `trailing_newline` is for the glossary. `mode` defaults to the target's current permission, else 0644.
+  - **`write_stage` and `clear_stage`** (the stage sidecar, previously the fixed `path + ".tmp"`) now call it with `mode=SIDECAR_MODE`.
+- `generate.py`: the `<show>.lastrun.json` write (`indent=2`, inside its existing `try/except OSError`).
+- `glossary_verify.py`: the four cache writes (`fetch_episode_titles`, `fetch_titles`, and the two arc caches), each in its existing error handling. Plus one ruff finding at the new target, listed below.
+- `mine_glossary.py`: the glossary write (`indent=2, ensure_ascii=False`, `trailing_newline=True`), still inside `glossary_lock.locked`, which is untouched. No new lock anywhere.
+- `pyproject.toml`: ruff `target-version = "py311"`.
+- `tests/test_write_json_atomic.py` (new, 19 tests).
+
+### Sites in #47 (re-located)
+
+| #47 said | now |
+|---|---|
+| `common.py:525-535`, `555-565` (stage sidecar, fixed `.tmp`) | `write_stage` and `clear_stage` in `common.py` |
+| `generate.py:1257` (lastrun) | `generate.py` `main()`, the `lastrun.json` write |
+| `glossary_verify.py:1079, 1223, 1336, 1421` | `fetch_episode_titles`, `fetch_titles`, `fetch_arc_titles_cached`, `fetch_scope_titles_cached` (the four `json.dump(..., open(path, "w"))`) |
+| `mine_glossary.py:400` | `_mine`, under the lock |
+
+`grep -nE 'open\(.*"w"' common.py generate.py glossary_verify.py mine_glossary.py` (pasted): the only hits are `generate.py:762` and `:999` (the empty `.fail` marker), `generate.py:1310` (the crash record, see Escalation 2), and two comment lines in `common.py`; no JSON write of a shared file remains in these files.
+
+### Evidence (verified)
+
+- **Helper tests**, `python -m pytest tests/test_write_json_atomic.py` → `19 passed in 0.28s`. They cover: new file written, an existing one replaced, no `.tmp` left; the bytes equal `json.dumps(obj, **kwargs)` for four formatting combinations, and the trailing-newline case; a serialisation error that fails after part of the output is written leaves the old file intact and no temp; no file is created if there was none; a failed `os.replace` removes the temp; fsync happens before the replace; permissions (default 0644, an existing file's mode kept, an explicit mode); two writes to one path never share a temp name (a nested write runs while the outer temp exists); `write_stage`/`clear_stage` bytes equal `json.dumps` of the expected document, with `SIDECAR_MODE`, and two stage writers get different temp names; `generate`'s lastrun bytes equal `json.dumps(lastrun, indent=2)`; `mine_glossary._mine` writes `json.dumps(cfg, indent=2, ensure_ascii=False)` plus one newline; `glossary_verify`'s `fetch_titles` and `fetch_episode_titles` cache files equal the old bytes (their two arc-cache siblings use the same helper call shape and are covered by the existing `test_glossary_arcs` suite and the helper byte tests, not by a byte test of their own); and a grep-style test that none of the four Owns files still has an in-place JSON dump or a fixed `path + ".tmp"`.
+- **Fails without the change:** with the four source files reverted (`git apply -R`, re-applied after) the file gives `15 failed, 4 passed` (the helper is missing, and the stage-sidecar temp-name test fails on the old fixed name).
+- `ruff check .` at py311 (one finding in Owns, fixed; see below) and the Owns files are clean: `All checks passed!` on `glossary_verify.py`, `common.py`, `generate.py`, `mine_glossary.py`, the new test. `ruff format --check` clean on the changed files except `mine_glossary.py`, which is also unformatted on `origin/main` (verified by formatting its `origin/main` copy), so I left it.
+- `python -m pytest -p no:cacheprovider -o addopts="" -q` (`.venv/bin` first on PATH) → `5226 passed in 290.11s`.
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `procoder gate: 4 clean, 2 unformatted, 0 unchecked, 1 out of scope, 46 hygiene finding(s) (0 blocking)`; the unformatted files are this task file and `mine_glossary.py` (pre-existing). Before the `zip` fix below the gate had 1 blocking.
+- `git diff --stat origin/main...HEAD`: `common.py`, `generate.py`, `glossary_verify.py`, `mine_glossary.py`, `pyproject.toml`, `tests/test_write_json_atomic.py` and this task file.
+
+### ruff at py311
+
+`ruff check .` now reports 57 findings, all in files outside Owns except one. **Fixed (Owns):** `glossary_verify.py:1641` B905 (`zip(terms, adjudications)` gets `strict=True`; `adjudications` comes from `ex.map` over `terms`, so the lengths are equal by construction; this finding was `BLOCKING` in the gate, hence the fix even though B905's autofix is "unsafe"). **Listed, not fixed (outside Owns):** UP017 `datetime.UTC` (review_requests.py 8, review_webhooks.py 2, review_glossary.py 2, review_server.py 1, tools/render_readme_table.py 1, tests/test_review_requests.py 9, tests/test_review_webhooks.py 1, tests/test_gen_loop_requests.py 1), B905 (repair.py 4, reflow.py 2, punctuation.py 1, review_apply.py 1, dub_signs_merge.py 1, tools/timing_compare.py 2, tools/model_bakeoff.py 1, tools/bakeoff.py 1, tools/asr_bakeoff.py 1, tests: test_reflow_properties 5, test_reflow 4, test_timing_compare 2, test_review_server 2, test_resumable_verify 1), UP035 (wiki_scope.py:53), UP041 (tests/test_repair_transport_retry.py 2). 28 are auto-fixable, 29 only with unsafe fixes. They will fail CI's `ruff check` for anyone's next branch from this one, so someone needs to fix them in a follow-up or the CI target should not move yet (Escalation 3).
+
+### Escalations
+
+1. **Permission behaviour changed slightly, on purpose.** The old stage-sidecar writes created the file with the process umask (`open(tmp, "w")`); the helper writes it with `SIDECAR_MODE` (0664, group-writable), as `common.atomic_write` does for every other sidecar and as its comment says every sidecar must be. For the caches and lastrun the helper keeps an existing file's mode and gives a new one 0644 (the old files got umask defaults, 0644 under the usual umask 022, or 0664 under the container's 002 per the `common.py:34` comment). Decide if you want the caches and lastrun at the umask-default as before; it would mean reading the umask, which I avoided because `os.umask` is not thread-safe.
+2. **Other non-atomic or fixed-name shared JSON writes** (found by `grep` over `json.dump(` and `.tmp`; listed, not converted):
+   - `generate.py:1310` the per-episode `<stem>.dubtitles.crash.json` (in place; diagnostic, one writer);
+   - `glossary_acquire.py:1155` `_write_json`: atomic, but with a fixed `path + ".tmp"` (the pattern #47 called right); `glossary_verify.py` calls it and cleans up `gloss_path + ".tmp"` after a failure, and `glossary_verify.py` does so in two places; two writers to one glossary share that temp name;
+   - `review_requests.py:701` and `:734` (the pending and running request files): fixed `.tmp` names, written by the review server and `gen_loop.sh`'s helper, so two writers can collide;
+   - `mux.py:841` and `:1124` (the recovery marker, in place, small);
+   - `tools/glossary_doctor.py:145` rewrites a glossary in place; `tools/reapply_glossary.py:149` rewrites an episode's conf (the cards) through a fixed `.tmp`; `scripts/migrate_write_v1_stamps.py:85` (a one-off script, in place).
+   - Already atomic with unique temps: `acquire_cache.py`, `qc.py`, `decisions.py`, `repair.py` (`atomic_write`), and `common.atomic_write` itself. The heartbeat and run-status writers (`common.py`) have their own unique-temp code and were out of scope.
+3. **`target-version = "py311"` is now live for CI.** If `ruff check .` is a CI step, it will fail on the 56 findings above until they are fixed; I did not look at the CI config for that. The lead decides whether the follow-up (one task, mostly `--fix`) lands before or with this.
+4. `mine_glossary.py` was already unformatted on `origin/main`, so the gate lists it as unformatted; I did not reformat it (that would put a 1-line change into a larger diff).
