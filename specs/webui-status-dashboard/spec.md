@@ -8,7 +8,7 @@ Operators lack visibility into pipeline progress across library episodes without
 
 - [ ] New route `GET /api/status` is registered in `review_server.py:970-997` and delegates to new module `review_status.py`.
 - [ ] `GET /api/status` performs zero filesystem walks (`os.walk`), sourcing stems only from the already-filled `_STEMS_CACHE` (`review_server.py:105`), never by calling `known_stems()` on the request thread (it walks when the cache has expired, `review_server.py:300-318`). If the cache is empty the route returns 503 `{"error": "cache warming"}`. Episodes without a `.dubtitles.conf.json` are not in the cache and are not listed.
-- [ ] File reads per stem on the requested page slice are bounded to at most 5 small sidecars: `.dubtitles.done` (`common.py:363-395`), `.dubtitles.fail` (`generate.py:949`), `.dubtitles.stages.json` (`common.py:477-526`), `.dubtitles.repair-summary.json` (`repair.py:1900-1908`), and `.dubtitles.conf.json` (`review_server.py:121`).
+- [ ] File reads per stem on the requested page slice are bounded to at most 5 small sidecars: `.dubtitles.done` (`common.py:363-395`), `.dubtitles.fail` (`generate.py:949`), `.dubtitles.stages.json` (`common.py:477-526`), `.dubtitles.repair-summary.json` (`repair.py:1900-1908`), and `.dubtitles.conf.json` (`review_server.py:121`), plus up to 4 (the video lookup's extension probes and a stat) for an episode whose stamp is otherwise current and carries size/mtime, so a replaced video shows as stale (`common.stale_tiers`).
 - [ ] Episode stage is classified into one of: `transcribed`, `repaired`, `muxed`, `failed`, `stale`, or `pending-review`.
 - [ ] Episode payload includes: `show`, `season`, `episode`, `stem`, `stage`, `last_outcome` (`common.py:480-493`), `repair_model` (read from the summary key `"model"`, `repair.py:1900`), `text_version` (`common.py:390`), `pending_review_count` (`review_server.py:350-372`), and `updated_at`.
 - [ ] Header includes: `builder_heartbeat_age_s` (`common.py:67-73`), `last_sweep_end` (`review_server.py:1433`), `current_show`, `counts_per_stage` (page slice only, see `counts_scope`), `counts_scope` ("page"), `cache_age_s`, `total`, `page`, `limit`, and `pages`.
@@ -42,29 +42,29 @@ Operators lack visibility into pipeline progress across library episodes without
 
 ## Edge cases and failure modes
 
-| Case | Expected behavior |
-| --- | --- |
-| Unreadable/corrupt `.dubtitles.done` | `common.read_stamp` returns `None` (`common.py:401-402`); defaults `text_version: null`, maps stage to `transcribed` or `stale`. |
-| Unreadable/corrupt `.dubtitles.stages.json` | `common.read_stages` returns `{}` (`common.py:534-535`); `last_outcome` defaults to `"unknown"`. |
-| Missing/unreadable `.dubtitles.repair-summary.json` | Swallows `OSError`/`ValueError`; defaults `repair_model: null`. |
-| Poison marker `.dubtitles.fail` exists | Stage maps to `failed` (`generate.py:949`); `last_outcome: "crashed"`. |
-| Stamp behind current `text_version` | Stage maps to `stale` when the `.dubtitles.done` stamp records a `text_version` below the current one (`common.stamp_valid`, `common.py:363-395`). There is no standalone `.dubtitles.stale` marker: `generate.py:405,487` only appends `.stale` to parked sidecars, which the dashboard does not look for. |
-| Heartbeat missing (`common.HEARTBEAT_PATH`) | `common.read_heartbeat()` returns `None` (`common.py:72-73`); header fields set to `null`. |
-| Stems cache empty | 503 `{"error": "cache warming"}`; the warm thread fills it (`review_server.py:1635`). Expired but filled: serve the stale list and report `cache_age_s`. |
-| Page out of bounds (`page > pages`) | Returns HTTP 200 with empty `episodes: []` and correct `header` pagination metadata. |
+| Case                                                | Expected behavior                                                                                                                                                                                                                                                                                           |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Unreadable/corrupt `.dubtitles.done`                | `common.read_stamp` returns `None` (`common.py:401-402`); defaults `text_version: null`, maps stage to `transcribed` or `stale`.                                                                                                                                                                            |
+| Unreadable/corrupt `.dubtitles.stages.json`         | `common.read_stages` returns `{}` (`common.py:534-535`); `last_outcome` defaults to `"unknown"`.                                                                                                                                                                                                            |
+| Missing/unreadable `.dubtitles.repair-summary.json` | Swallows `OSError`/`ValueError`; defaults `repair_model: null`.                                                                                                                                                                                                                                             |
+| Poison marker `.dubtitles.fail` exists              | Stage maps to `failed` (`generate.py:949`); `last_outcome: "crashed"`.                                                                                                                                                                                                                                      |
+| Stamp behind current `text_version`                 | Stage maps to `stale` when the `.dubtitles.done` stamp records a `text_version` below the current one (`common.stamp_valid`, `common.py:363-395`). There is no standalone `.dubtitles.stale` marker: `generate.py:405,487` only appends `.stale` to parked sidecars, which the dashboard does not look for. |
+| Heartbeat missing (`common.HEARTBEAT_PATH`)         | `common.read_heartbeat()` returns `None` (`common.py:72-73`); header fields set to `null`.                                                                                                                                                                                                                  |
+| Stems cache empty                                   | 503 `{"error": "cache warming"}`; the warm thread fills it (`review_server.py:1635`). Expired but filled: serve the stale list and report `cache_age_s`.                                                                                                                                                    |
+| Page out of bounds (`page > pages`)                 | Returns HTTP 200 with empty `episodes: []` and correct `header` pagination metadata.                                                                                                                                                                                                                        |
 
 ## Decisions taken
 
-| Decision | Rejected alternative | Why |
-| --- | --- | --- |
-| Delegate implementation to `review_status.py` | Placing all logic inside `review_server.py` | Keeps `review_server.py` lightweight and follows module delegation pattern like `review_apply.py` (`review_server.py:760`). |
-| Read sidecars on paginated slice only | Reading sidecars across all library stems per request | 50 episodes require up to 250 stats/reads (~25ms), whereas touching 1,000 episodes on network CIFS/NFS takes >170s (`review_server.py:110-112`). |
-| Reuse `known_stems()` cache (`review_server.py:285-320`) | Triggering directory walk on request | Full walk across media library costs 115-297s on network mounts (`review_server.py:99-102,1619`). |
-| Expose `cache_age_s` in header | Statting directories to test freshness | Stat validation per request defeats cache savings (`review_server.py:110-116`). |
+| Decision                                                 | Rejected alternative                                  | Why                                                                                                                                              |
+| -------------------------------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Delegate implementation to `review_status.py`            | Placing all logic inside `review_server.py`           | Keeps `review_server.py` lightweight and follows module delegation pattern like `review_apply.py` (`review_server.py:760`).                      |
+| Read sidecars on paginated slice only                    | Reading sidecars across all library stems per request | 50 episodes require up to 250 stats/reads (~25ms), whereas touching 1,000 episodes on network CIFS/NFS takes >170s (`review_server.py:110-112`). |
+| Reuse `known_stems()` cache (`review_server.py:285-320`) | Triggering directory walk on request                  | Full walk across media library costs 115-297s on network mounts (`review_server.py:99-102,1619`).                                                |
+| Expose `cache_age_s` in header                           | Statting directories to test freshness                | Stat validation per request defeats cache savings (`review_server.py:110-116`).                                                                  |
 
 ## Constraints
 
-- Performance / cost: Bounded to maximum 5 stat/read calls per stem on paginated page; no `os.walk` directory listings.
+- Performance / cost: Bounded to maximum 5 stat/read calls per stem on paginated page, plus up to 4 for the video lookup of an episode whose stamp is otherwise current and carries size/mtime; no `os.walk` directory listings.
 - Privacy / security: Token requirement enforced; `OPEN_ROUTES` (`review_server.py:770`) is unchanged; media stems verified under `ROOTS` (`review_server.py:310`).
 - Concurrency: Thread-safe reads against `review_server._STEMS_CACHE` (`review_server.py:105,317`) while background `_warm_cache_forever` runs (`review_server.py:1635-1647`).
 

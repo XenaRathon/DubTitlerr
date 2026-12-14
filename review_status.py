@@ -69,8 +69,9 @@ def _stem_metadata(stem: str) -> tuple[str, str, str]:
 
 
 def _read_repair_summary(stem: str) -> str | None:
-    """Open .dubtitles.repair-summary.json directly without duplicate exists() calls."""
-    path = stem + ".dubtitles.repair-summary.json"
+    """Open .dubtitles.repair-summary.json directly without duplicate exists() calls, where repair wrote it
+    (common.repair_summary_path: under OUTPUT_ROOT when that is set)."""
+    path = common.repair_summary_path(stem)
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
@@ -118,11 +119,61 @@ def _determine_outcome(stages: dict, default: str = "unknown") -> str:
     return default
 
 
+def _behind_on_version_or_mode(stamp: dict) -> bool:
+    """The part of common.stale_tiers that needs no video: a tier version behind, or delivered in the other mode."""
+    tv = common._tier_version(stamp, "transcribe_version")
+    xv = common._tier_version(stamp, "text_version")
+    mode = common.current_output_mode()
+    return (
+        tv is None
+        or tv < common.TRANSCRIBE_VERSION
+        or xv is None
+        or xv < common.TEXT_VERSION
+        # delivered in the other mode: it is delivered again, so it shows as stale until then
+        or (mode is not None and common.stamp_mode(stamp) != mode)
+    )
+
+
+def _stamp_is_stale(stem: str, stamp: dict) -> bool:
+    """common.stale_tiers' verdict, which also catches a video replaced since the stamp (size or mtime moved).
+
+    Two deliberate differences, both because the status view reads a cached stem list and must stay cheap:
+    - a stamp already behind on a version or the mode is stale without touching the video (stale_tiers agrees);
+    - when the stamp carries no size+mtime, or no video is found beside the stem, the view cannot compare the file and
+      falls back to the version/mode answer instead of stale_tiers' "stale in both tiers". A missing video in a status
+      listing is not evidence that the subtitle is out of date, and the generate/mux passes, which act on staleness,
+      still use stale_tiers itself."""
+    if _behind_on_version_or_mode(stamp):
+        return True
+    if not all(isinstance(stamp.get(k), (int, float)) and not isinstance(stamp.get(k), bool) for k in ("size", "mtime")):
+        return False  # nothing to compare the file against (stale_tiers would raise on a non-numeric mtime)
+    video = _find_video(stem)
+    return bool(common.stale_tiers(stamp, video)) if video is not None else False
+
+
+def _find_video(stem: str) -> str | None:
+    """common.find_video, one os.stat per extension. os.path.exists is that same stat, but the read budget
+    (spec.md: 5 reads plus up to 4 for this lookup) counts each call, so the probe calls stat itself."""
+    for ext in common.VIDEO_EXTS:
+        try:
+            os.stat(stem + ext)
+            return stem + ext
+        except OSError:
+            continue
+    return None
+
+
 def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
     show, season, episode = _stem_metadata(stem)
 
     # 1. Fail poison marker check (.dubtitles.fail)
-    has_fail = os.path.exists(stem + ".dubtitles.fail")
+    # One os.stat, as os.path.exists does internally; called directly so the read budget counts it once, which leaves room
+    # for common.failed_stage's own read of the stages sidecar within the spec's 5 reads per stem.
+    try:
+        os.stat(stem + ".dubtitles.fail")
+        has_fail = True
+    except OSError:
+        has_fail = False
 
     # 2. Done stamp check (.dubtitles.done)
     stamp = common.read_stamp(stem + common.STAMP_SUFFIX)
@@ -131,33 +182,14 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
     is_muxed = False
     is_stale = False
     if stamp is not None and isinstance(stamp, dict):
-        tv = common._tier_version(stamp, "transcribe_version")
-        xv = common._tier_version(stamp, "text_version")
-        text_version = xv
-        mode = common.current_output_mode()
-        is_stale = (
-            tv is None
-            or tv < common.TRANSCRIBE_VERSION
-            or xv is None
-            or xv < common.TEXT_VERSION
-            # delivered in the other mode: it is delivered again, so it shows as stale until then
-            or (mode is not None and common.stamp_mode(stamp) != mode)
-        )
+        text_version = common._tier_version(stamp, "text_version")
+        is_stale = _stamp_is_stale(stem, stamp)
         mtime = _num(stamp.get("mtime"))
         is_muxed = bool(stamp.get("muxed"))
 
-    # 3. Stages sidecar (.dubtitles.stages.json) - read ONCE, normalised (H2)
-    stages_path = stem + common.STAGES_SUFFIX
-    try:
-        with open(stages_path, encoding="utf-8") as f:
-            stages_raw = json.load(f)
-    except (OSError, ValueError):
-        stages_raw = {}
-    stages = (
-        {k: v for k, v in stages_raw.items() if isinstance(v, dict)}
-        if isinstance(stages_raw, dict)
-        else {}
-    )
+    # 3. Stages sidecar (.dubtitles.stages.json), where write_stage put it (common.read_stages), normalised (H2)
+    stages_raw = common.read_stages(stem)
+    stages = {k: v for k, v in stages_raw.items() if isinstance(v, dict)} if isinstance(stages_raw, dict) else {}
 
     # 4. Repair summary (.dubtitles.repair-summary.json) - open directly
     repair_model = _read_repair_summary(stem)
@@ -165,14 +197,9 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
     # 5. Pending review count via open_entries (no disk queue read)
     pending_count = _pending_count(stem, open_entries, stores)
 
-    # Compute failed stage from normalised dict without disk re-read
-    failed_stg = None
-    names = [st for st in common.STAGE_ORDER if st in stages] + [st for st in stages if st not in common.STAGE_ORDER]
-    for st in names:
-        out = stages[st].get("outcome")
-        if out not in common._PASSED_OUTCOMES:
-            failed_stg = st
-            break
+    # common.failed_stage decides. It re-reads the sidecar, so it is skipped when there are no well-formed records (it
+    # would answer None).
+    failed_stg = common.failed_stage(stem) if stages else None
 
     # Stage classification
     if has_fail:
