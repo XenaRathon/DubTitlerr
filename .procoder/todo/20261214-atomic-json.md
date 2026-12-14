@@ -139,3 +139,15 @@ Out of scope: the heartbeat, and any other file.
 ## Review
 
 50c116f reviewer @ code-reviewer: PASS, verdict file reviews/20261214-atomic-json/reviewer-50c116f.json
+
+390c59f critic @ critic: REJECT, verdict file reviews/20261214-atomic-json/critic-390c59f.json
+
+Checked: HEAD is 390c59f (matches REVIEW_SHA); the criteria hash matches; 50c116f..390c59f touches only this task file, so the reviewer's PASS at 50c116f covers the same code. `ruff check .` → `All checks passed!`; `tests/test_write_json_atomic.py tests/test_review_glossary.py` → `142 passed`.
+
+- **Round 1 (atomic JSON) holds:** `common.write_json_atomic` uses `mkstemp` in the target's directory, then fsync, chmod and `os.replace`, and removes the temp on any failure. All four #47 site groups call it with their old dump kwargs, and the glossary write stays under `glossary_lock.locked`. No new lock, no fixed `.tmp` left in the four files. The `glossary_verify` `zip(..., strict=True)` over `ex.map(_one, terms)` is safe. Spot-checked round 2's `strict=True` sites in `repair.py` (both guarded by the length check above them).
+- **K1 [blocker] UP017 breaks the shipped container.** The image runs Python 3.10, not 3.11. `Dockerfile.builder:12` is `FROM mccloud/subgen:2026.06.2`, and the amd64 config of that tag (registry history) is `nvidia/cuda` 12.3.2 on `org.opencontainers.image.version=22.04`, with `python3` from apt. That is Ubuntu 22.04's Python 3.10. `datetime.UTC` is new in 3.11, and round 2 put it in four files the image COPYs (`Dockerfile.builder:81-83`): `review_glossary.py`, `review_requests.py`, `review_server.py`, `review_webhooks.py`.
+  - Repro on Python 3.10.22, with `git archive` of the source tree plus pysubs2 and jellyfish: `review_glossary._write(path, b'{"a":1}\n')` → origin/main `ok`, HEAD `AttributeError module 'datetime' has no attribute 'UTC'`. That is the glossary save on the review page. The other sites are request and webhook timestamps.
+  - CI tests only 3.11 and 3.13 (`.github/workflows/ci.yml:22`), so CI cannot catch it.
+  - The other round 2 rewrites are 3.10-safe: `zip(strict=)` is 3.10, `socket.timeout is TimeoutError` since 3.10, `collections.abc.Callable` since 3.9.
+  - Fix, the lead's or the user's call (escalate): (a) revert the UP017 edits, including the `UTC = real_dt.UTC` line in `tests/test_review_glossary.py`, and target ruff at `py310` to match the runtime image. UP017 only fires from py311, so no ignore is needed. (b) Keep `py311` and move the image to a Python 3.11+ base first. (c) Keep `py311` and add `UP017` to ruff's ignore list with a comment naming the image. Recommended: (a). `requires-python = ">=3.11"` in `pyproject.toml` already disagrees with the image. That mismatch predates this branch, so it is an escalation, not part of K1.
+- Escalation 1 (sidecar mode 0664 / caches 0644) was accepted by the lead; nothing to add.
