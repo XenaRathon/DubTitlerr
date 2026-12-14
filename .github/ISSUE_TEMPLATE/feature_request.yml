@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest something DubTitlerr should do.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Scope first.** DubTitlerr makes subtitles for **English dubs**: it transcribes the dub audio and merges in the
+        on-screen signs and songs. It is **self-hosted** (you run it next to your own media library) and licensed
+        **GPL-3.0**. Requests outside that scope, such as other dub languages, a hosted service, or a closed-source
+        integration, are unlikely to be taken up; say so in the proposal if yours stretches it.
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What you're trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposal
+      description: What DubTitlerr should do about it.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways you've considered or tried, including workarounds you use now.
+    validations:
+      required: false

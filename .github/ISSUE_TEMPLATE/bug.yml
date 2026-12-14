@@ -1,0 +1,118 @@
+name: Bug report
+description: Something didn't work the way the README or wiki says it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. The fields below are the ones a fix needs first; filling them in saves a round of questions.
+        Usage questions are better asked in the docs first: https://dubtitlerr.com
+  - type: input
+    id: version
+    attributes:
+      label: DubTitlerr version or image tag
+      description: The release or image tag you run, e.g. `ghcr.io/xenarathon/dubtitlerr:v0.3.0`. If you run `:latest`, say so and give the date you pulled it.
+      placeholder: v0.3.0
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: Install method
+      options:
+        - Docker Compose
+        - docker run
+        - Bare metal (no container)
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: GPU or CPU
+      description: Where transcription runs. Without the NVIDIA container runtime it falls back to CPU.
+      options:
+        - NVIDIA GPU
+        - CPU only
+    validations:
+      required: true
+  - type: input
+    id: gpu_model
+    attributes:
+      label: GPU model
+      description: For example GTX 1060 6GB. Write `none` if transcription runs on CPU.
+      placeholder: GTX 1060 6GB
+    validations:
+      required: true
+  - type: input
+    id: compute_type
+    attributes:
+      label: COMPUTE_TYPE
+      description: Leave `int8` if you didn't change it; otherwise the value you set (e.g. float16).
+      value: int8
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened
+      description: What you expected, and what you got instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: What you did, from a running container, so someone else can see the same thing.
+      placeholder: |
+        1. Queue season 1 of ...
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: show
+    attributes:
+      label: Show and release
+      description: >-
+        Show name, and the release group or filename pattern. The beta is validated on One Pace, Sword Art Online and
+        Digimon; other shows are genuinely useful bug reports but expect more rough edges.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: >-
+        `docker logs <container>` around the episode in question. Redact before posting: library paths you'd rather
+        not share, and any key or token (PLEX_TOKEN, REVIEW_TOKEN, an API key), including one that appears inside a URL.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Config
+      description: >-
+        Env vars you've set that differ from the README defaults: model names, the repair endpoint and model, VRAM-related
+        settings, GLOSSARY_DIR or DECISIONS_DIR if not default. Leave secrets out.
+      render: shell
+  - type: dropdown
+    id: media_server
+    attributes:
+      label: Media server
+      options:
+        - Plex
+        - Jellyfin
+        - Emby
+        - Kodi
+        - Other
+    validations:
+      required: false
+  - type: dropdown
+    id: show_type
+    attributes:
+      label: Show type
+      description: Whether the episode's release carries a fansub (signs/songs) track besides the dub audio.
+      options:
+        - Dub with a fansub track
+        - Dub only
+        - Other
+    validations:
+      required: false
