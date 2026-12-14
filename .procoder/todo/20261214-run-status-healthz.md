@@ -191,7 +191,7 @@ Append a "Round 2" part to `## Result`; leave the first round as it is.
   - A first pass with no `last_sweep_end` is healthy while `alive_at` is recent.
   - A non-numeric or boolean `alive_at` is ignored. `roots_readable` and `order_file_present` are unchanged.
   - `RUN_STATUS_STALE_S = 45 * 60` is the one named constant for running rows; idle rows are still never stale.
-  - The diff against origin/main still removes only the one pre-existing line (`RUN_STATUS_STALE_S`'s own round-1 value is not counted, as it is new on this branch); inside `handle_healthz` only the staleness block changed.
+  - Against origin/main the only removed lines in `review_server.py` are the three old staleness lines inside `handle_healthz` (`git diff origin/main...HEAD -- review_server.py | grep '^-[^-]'`); the rest of the function is untouched.
 - `tests/test_review_server.py` (healthz tests only): the test named in the task keeps its name and now says why `last_sweep_start` alone doesn't rescue; six new healthz tests.
 - `tests/test_healthz_heartbeat.py`, `tests/test_run_status.py`: new tests (below); two round-1 tests adjusted (a stale heartbeat now needs a stale `alive_at` too; the heartbeat key set includes `alive_at`; the stale row boundary moved from 15 to 45 minutes).
 - `web/tests/browser/runs.spec.ts`: four new tests for the "Now running" rows. Each fixture row comes from the real status files `fixture_server.py` seeds; the other states are served by a mocked `/api/runs/current`, because the fixture server cannot write status files mid-test.
