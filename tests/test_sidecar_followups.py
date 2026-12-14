@@ -229,3 +229,60 @@ def test_clear_stage_without_output_root_is_unchanged(no_output_root):
     common.clear_stage(stem, "mux")
     with open(stem + common.STAGES_SUFFIX) as f:
         assert json.load(f).keys() == {"repair"}
+
+
+# round 2: parked_sidecars / drop_parked_sidecars find and drop what park_stale_sidecars parked ---------------------------
+@pytest.mark.parametrize("suffix", PARKED)
+def test_park_find_and_drop_agree_under_output_root(roots, suffix):
+    media, _ = roots
+    stem = str(media / "Show" / "Season 1" / "ep10")
+    _stamp(stem)
+    at_writer = _write(common.out_for(stem + suffix), mtime=OLD)
+    generate.park_stale_sidecars(stem)
+    assert os.path.exists(at_writer + generate.STALE_SUFFIX)
+
+    assert generate.parked_sidecars(stem) == [os.path.basename(stem + suffix + generate.STALE_SUFFIX)]
+    generate.drop_parked_sidecars(stem)
+    assert not os.path.exists(at_writer + generate.STALE_SUFFIX), f"{suffix} parked copy never dropped"
+    assert generate.parked_sidecars(stem) == []
+
+
+def test_find_and_drop_cover_a_raw_leftover_and_list_each_name_once_under_output_root(roots):
+    media, _ = roots
+    stem = str(media / "Show" / "ep11")
+    _stamp(stem)
+    raw = _write(stem + generate.QC_SUFFIX, mtime=OLD)
+    redirected = _write(common.out_for(stem + generate.QC_SUFFIX), mtime=OLD)
+    srt = _write(common.out_for(stem + ".eng.dubtitles.srt"), mtime=OLD)
+    generate.park_stale_sidecars(stem)
+    assert generate.parked_sidecars(stem) == sorted(
+        ["ep11.dubtitles.qc.json" + generate.STALE_SUFFIX, "ep11.eng.dubtitles.srt" + generate.STALE_SUFFIX]
+    )
+    generate.drop_parked_sidecars(stem)
+    for p in (raw, redirected, srt):
+        assert not os.path.exists(p + generate.STALE_SUFFIX)
+
+
+def test_drop_leaves_this_runs_own_output_under_output_root(roots):
+    media, _ = roots
+    stem = str(media / "Show" / "ep12")
+    _stamp(stem)
+    old = _write(common.out_for(stem + ".eng.dubtitles.srt"), "old", mtime=OLD)
+    generate.park_stale_sidecars(stem)
+    new = _write(common.out_for(stem + ".eng.dubtitles.srt"), "new", mtime=NEW)
+    generate.drop_parked_sidecars(stem)
+    assert not os.path.exists(old + generate.STALE_SUFFIX)
+    with open(new) as f:
+        assert f.read() == "new"
+
+
+@pytest.mark.parametrize("suffix", PARKED)
+def test_park_find_and_drop_without_output_root_is_unchanged(no_output_root, suffix):
+    stem = str(no_output_root / "Show" / "ep13")
+    _stamp(stem)
+    _write(stem + suffix, mtime=OLD)
+    generate.park_stale_sidecars(stem)
+    assert generate.parked_sidecars(stem) == [os.path.basename(stem + suffix + generate.STALE_SUFFIX)]
+    generate.drop_parked_sidecars(stem)
+    assert generate.parked_sidecars(stem) == []
+    assert sorted(os.listdir(no_output_root / "Show")) == ["ep13" + common.STAMP_SUFFIX]
