@@ -160,3 +160,7 @@ Add a short README section on how to run it. Make **no live API call** from test
   - `ruff format --check`: "2 files already formatted";
   - `git diff --name-only origin/main...HEAD` lists only Owns files.
 - **Known cost, left as is:** `response_format` starts at `verbose_json` on every run. For a model that refuses it, each resumed run spends one request on the 400 before switching to `json`. That is one request of the 50 a day per run.
+
+## Review
+
+0d23f99 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-api/reviewer-0d23f99.json
