@@ -172,3 +172,66 @@ Append a "Round 2" part to `## Result`; leave the first round as it is.
 8. **Fatal exits leave the last row.** A `FATAL` configuration exit in `merge_pass.sh` or `gen_loop.sh` leaves the last stage row in place, which turns stale after 15 minutes. That seems right (the loop is not idle), but it is unannounced.
 9. **No automated test renders the "Now running" states in the browser.** The rendering is a thin shell over `describeRun`, which is fully tested, and I checked the page by hand (above), but `web/tests/browser/runs.spec.ts` is outside Owns. A spec that seeds each state in `fixture_server.py` and asserts the rows would cover it. I chose "Ember Coast" for the fixture show because "Neon Harbor" made `runs.spec.ts` "Refresh picks up a request" fail on a duplicate cell match.
 10. **Outside Owns, noticed and not touched:** the 28 files `ruff format --check .` would reformat, and the unformatted `gen_loop.sh` lines above, are on `origin/main` already.
+
+## Round 2 (fix round 1: liveness, heartbeat mode, stale threshold, browser test)
+
+**Outcome:** all five points of the lead's Fix round 1 are done on the same branch (commits `c9d514c`, `3035ca7`, `5415f7c`; nothing pushed). `/healthz` now judges the builder by a sign of life (`alive_at`), the heartbeat file is readable by the review container and cleans up after a failed write, running status rows go stale after 45 minutes, and the Runs page has browser tests for the "Now running" rows.
+
+### What changed
+
+- `common.py`: `heartbeat()` now writes mode 0644 (`mkstemp`, `chmod`, `os.replace`) and removes its temp file if anything fails, keeping the old document. The merge with existing fields is as before.
+- `gen_loop.sh`: `gen_alive` writes `alive_at` through the same failure-swallowed helper as the rest.
+  - At pass start (the same call that writes `last_sweep_start`).
+  - At every stage start (`gen_status`, any stage but idle).
+  - On each window check while `wait_for_window` waits. A `SCHEDULE_CHECK_INTERVAL` over 600 s is cut to 600 s for that sleep, so a long interval cannot leave `/healthz` without a sign for more than 10 minutes; the announced line still shows the configured interval.
+  - Every 300 s of the idle wait between passes.
+- `generate.py`: with `--sweep-started-at`, each episode writes `alive_at` (in process, no extra spawn). A hand-run `generate.py` still writes nothing.
+- `review_server.py`:
+  - `handle_healthz` is stale when `now - max(last_sweep_end, alive_at)` is over 3 × `RESCAN_INTERVAL`. With no `alive_at` it is the old `last_sweep_end` rule, with the old message; with `alive_at` the reason reads `stale: no sign of life for Ns (threshold Ms)`.
+  - A first pass with no `last_sweep_end` is healthy while `alive_at` is recent.
+  - A non-numeric or boolean `alive_at` is ignored. `roots_readable` and `order_file_present` are unchanged.
+  - `RUN_STATUS_STALE_S = 45 * 60` is the one named constant for running rows; idle rows are still never stale.
+  - The diff against origin/main still removes only the one pre-existing line (`RUN_STATUS_STALE_S`'s own round-1 value is not counted, as it is new on this branch); inside `handle_healthz` only the staleness block changed.
+- `tests/test_review_server.py` (healthz tests only): the test named in the task keeps its name and now says why `last_sweep_start` alone doesn't rescue; six new healthz tests.
+- `tests/test_healthz_heartbeat.py`, `tests/test_run_status.py`: new tests (below); two round-1 tests adjusted (a stale heartbeat now needs a stale `alive_at` too; the heartbeat key set includes `alive_at`; the stale row boundary moved from 15 to 45 minutes).
+- `web/tests/browser/runs.spec.ts`: four new tests for the "Now running" rows. Each fixture row comes from the real status files `fixture_server.py` seeds; the other states are served by a mocked `/api/runs/current`, because the fixture server cannot write status files mid-test.
+
+### Criteria, with evidence (all verified)
+
+1. **Heartbeat on every pass, failure never stops the loop.** Unchanged from round 1; all of those tests still pass, with the `alive_at` key now also present.
+2. **`/healthz` 200 while `alive_at` is recent, 503 when both are stale or the heartbeat is missing.**
+   - `tests/test_review_server.py`:
+     - `test_healthz_a_recent_alive_at_rescues_a_stale_sweep_end`: last sweep ended 5000 s ago with `RESCAN_INTERVAL=100`, `alive_at` 30 s ago, 200. This is the closed-window case.
+     - `test_healthz_a_long_first_pass_is_healthy_while_alive_at_moves`: no `last_sweep_end` at all, `alive_at` recent, 200.
+     - `test_healthz_is_503_when_both_last_sweep_end_and_alive_at_are_stale`.
+     - `test_healthz_a_recent_sweep_end_still_counts_without_alive_at`: the old rule and message.
+     - `test_healthz_an_unreadable_alive_at_is_ignored_not_trusted`: `"soon"` and `True`.
+     - `test_healthz_alive_at_does_not_hide_an_unreadable_root_or_a_missing_order_file`.
+     - `test_healthz_recent_sweep_start_does_not_rescue_a_stale_sweep_end`: updated; `last_sweep_start` alone still doesn't rescue.
+     - The existing missing-heartbeat test is untouched (`no heartbeat yet`).
+   - `tests/test_healthz_heartbeat.py`: `test_healthz_is_503_when_the_heartbeat_is_stale_or_missing` (end-to-end after a real loop pass), and `test_a_first_pass_in_progress_has_alive_at_but_no_last_sweep_end` (the heartbeat file as `generate.py` sees it in a first pass, run through `handle_healthz`: 200).
+3. **`heartbeat.json` mode 0644, no temp file on a failed write.** `test_heartbeat_is_world_readable_whatever_the_umask` (umask 077, written twice, mode 0644, merged content), `test_a_failed_heartbeat_write_keeps_the_old_document_and_leaves_no_temp_file` (`os.replace` fails), `test_a_heartbeat_that_cannot_be_serialised_leaves_no_temp_file`.
+4. **Each loop writes only its own status file, atomically, at every stage.** Unchanged from round 1 and passing.
+5. **`/api/runs/current`: running rows stale after 45 minutes, idle never.** `test_a_row_is_stale_after_45_minutes_and_not_before` (2699 s fresh, 2701 s stale), `test_the_stale_threshold_is_one_named_constant_of_45_minutes` (the constant is 2700 and a 20-minute-old ACQUIRE row is not stale); the idle, unknown, role and no-path tests are unchanged and pass.
+6. **Runs page rows.** Node tests unchanged (`describeRun`, 121 pass), plus the browser tests above, all with the axe check: `Now running shows the fixture status files: generate mid-episode, merge idle, and has no accessibility violations`, `Now running reads unknown for a missing status and for a failed request` (a 500 reads unknown), `Now running shows the merge loop mid-stage, and a stale row says since when`, `Now running: Refresh picks up a loop that changed`.
+7. **`alive_at` writes in the loop (new tests, `date +%s` replaced by a counter so every write is distinguishable).**
+   - `test_alive_at_is_written_at_pass_start_and_at_every_stage_start`: the heartbeat seen at mine, acquire, verify and generate has strictly increasing `alive_at`, the first later than `last_sweep_start`.
+   - `test_a_closed_schedule_window_keeps_writing_alive_at_while_it_waits`: with a window closed for the next 2 to 3 hours and four waits, `alive_at` is the fourth write; no pass ever started, nothing ran.
+   - `test_a_long_check_interval_is_cut_to_ten_minutes_so_alive_at_keeps_moving`: `SCHEDULE_CHECK_INTERVAL=3600`, the sleeps asked for are `600 600`.
+   - `test_the_idle_wait_writes_alive_at_every_five_minutes`: over a 700-step idle wait, `alive_at` is `last_sweep_end` + 2 (at 300 s and 600 s).
+   - `test_generate_writes_alive_at_for_each_episode`, `test_a_hand_run_generate_writes_no_alive_at`.
+8. **New tests fail without the fix.** With the round-1 sources (`common.py`, `review_server.py`, `gen_loop.sh`, `generate.py`) restored via `git apply -R` of this round's patch (then re-applied), `tests/test_healthz_heartbeat.py tests/test_review_server.py tests/test_run_status.py` give `16 failed, 152 passed`, including `test_heartbeat_is_world_readable_whatever_the_umask`, `test_a_failed_heartbeat_write_keeps_the_old_document_and_leaves_no_temp_file`, `test_a_heartbeat_that_cannot_be_serialised_leaves_no_temp_file`, `test_healthz_a_recent_alive_at_rescues_a_stale_sweep_end`, `test_healthz_a_long_first_pass_is_healthy_while_alive_at_moves`, `test_a_closed_schedule_window_keeps_writing_alive_at_while_it_waits`, `test_the_idle_wait_writes_alive_at_every_five_minutes` and `test_the_stale_threshold_is_one_named_constant_of_45_minutes`. With this round applied they all pass.
+9. **Gate and suites.**
+   - `ruff check .` → `All checks passed!`; `ruff format` clean on every changed Python file.
+   - `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH): `5182 passed in 289.70s`.
+   - `procoder check --paths-from <git diff --name-only origin/main...HEAD>`: `procoder gate: 8 clean, 2 unformatted, 3 unchecked, 1 out of scope, 114 hygiene finding(s) (0 blocking)`. The two unformatted files are the same as in round 1: `gen_loop.sh` (the formatter's differences are only at lines 154 and 235 to 238, existing code) and this task file.
+   - In `web/`: `npx prettier --check src/lib/runs.js src/pages/Runs.svelte tests/runs.test.mjs tests/browser/runs.spec.ts` → "All matched files use Prettier code style!"; `npm run check` → `0 ERRORS 0 WARNINGS`; `npm test` → `tests 121, pass 121, fail 0`; `npm run build` → `✓ built`.
+   - Browser: `PLAYWRIGHT_CHROMIUM_EXECUTABLE=<chromium-1252> npx playwright test` → `247 passed (6.2m)`. Two tests (`review.spec.ts:5`, desktop and mobile) were reported as flaky in that run (they passed on retry); run alone they pass (`2 passed`). They don't touch anything changed here.
+   - `git diff --stat origin/main...HEAD` lists 14 files, all in Owns (this round's Owns adds `tests/test_review_server.py` for healthz tests and `web/tests/browser/runs.spec.ts`).
+
+### Notes and escalations
+
+1. **Wedged episode.** A single episode that hangs writes no more `alive_at`, so `/healthz` goes 503 after 3 × `RESCAN_INTERVAL` (18 h by default) without a write. That is the failure the probe is meant to catch, and now it takes a full threshold of silence rather than a long pass.
+2. **Extra process per stage.** `gen_status` now makes a second short Python call (`alive_at`) at each stage start, once per stage per show; the cost is tens of milliseconds against stages of minutes.
+3. **Window check cadence unchanged for sane values.** Only an interval over 600 s is cut, and only for the sleep, so the window is checked more often, never less.
+4. **Flaky browser tests.** `review.spec.ts:5` is outside Owns; it failed once under load and passed on retry and alone.
