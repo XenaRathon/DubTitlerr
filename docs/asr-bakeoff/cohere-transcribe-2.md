@@ -26,7 +26,8 @@ chunking, decoding) were re-read first-hand from S1, S2 and S5.
 
 - **It runs locally:** open weights, Apache 2.0, not gated, through stock transformers ≥ 5.27.
 - **6 GB card (GTX 1060):**
-  - the 2B model very likely does **not** fit (inference, **unverified**);
+  - the 2B model is borderline but plausible with pre-chunking (**unverified**). The closest measured analogue,
+    Qwen3-ASR-1.7B plus its 0.6B aligner, fit at a 4,599 MiB peak;
   - Nano (456M) very likely fits.
 - **8 GB card (RTX 2070 Super):**
   - the 2B model plausibly fits at fp16 (**unverified**);
@@ -60,7 +61,8 @@ chunking, decoding) were re-read first-hand from S1, S2 and S5.
 **License fit.**
 
 - Apache-2.0 is compatible with GPL-3.0: a GPL-3.0 program may use Apache-2.0 components, but not the reverse (FSF
-  license list, https://www.gnu.org/licenses/license-list.html#apache2, general knowledge, not re-read today).
+  license list, https://www.gnu.org/licenses/license-list.html#apache2, read 2026-12-14: "compatible with version 3
+  of the GNU GPL").
 - Users download the weights themselves at home, and DubTitlerr never redistributes them. The only obligation would
   be the Apache NOTICE and attribution if we ever shipped the weights in an image, which this plan does not.
 
@@ -93,11 +95,18 @@ language="en")`, then `model.generate(**inputs)` (S1 lines 135-148).
 - **Separate venv.** transformers ≥ 5.27 will very likely conflict with the NeMo and qwen_asr pins already in the
   bake-off environment (**unverified**). The wiki's torch-pin lesson (`docs/wiki/Choosing-an-ASR-Model.md:110-120`)
   argues for a separate venv per family.
+- **That venv also needs faster-whisper**, or a small refactor. Outside `--report-only`, `asr_bakeoff.main()` calls
+  `generate.load_glossary()` unconditionally (`tools/asr_bakeoff.py:920`), and `_extract_dub_wav` imports `generate`
+  (`tools/asr_bakeoff.py:428-438`). `generate` imports faster_whisper at module scope (`generate.py:54`).
+  - Whether faster-whisper's dependencies (tokenizers, huggingface_hub) resolve together with transformers ≥ 5.27 is
+    **unverified**.
+  - The follow-up task chooses between installing faster-whisper in that venv and importing `generate` only for
+    whisper entrants.
 
 **Precision.**
 
-- The weights are BF16 (S2). There is no official fp16 or int8 build. `fp8_scales` exist only for the `fast-gpu-asr`
-  server path (S4, via subagent).
+- The weights are BF16 (S2). There is no official fp16 or int8 build. `fp8_scales` are used only by the `fast-gpu-asr`
+  batched path (S1 line 289).
 - Native bf16 needs Ampere or newer; the GTX 1060 is Pascal and the RTX 2070 Super is Turing (general knowledge,
   **unverified** here). So the harness would cast to fp16, as it already does for NeMo and Qwen
   (`tools/asr_bakeoff.py:773-790`).
@@ -106,14 +115,19 @@ language="en")`, then `model.generate(**inputs)` (S1 lines 135-148).
 
 **VRAM.** Cohere states no VRAM requirement (S1). Estimates:
 
-| Card                 | 2B at fp16                   | Nano at fp16 |
-| -------------------- | ---------------------------- | ------------ |
-| GTX 1060, 6 GB       | **very likely does not fit** | likely fits  |
-| RTX 2070 Super, 8 GB | plausible                    | fits         |
+| Card                 | 2B at fp16            | Nano at fp16 |
+| -------------------- | --------------------- | ------------ |
+| GTX 1060, 6 GB       | borderline, plausible | likely fits  |
+| RTX 2070 Super, 8 GB | plausible             | fits         |
 
 - 2B weights alone are about 4.0 GiB at fp16 (4.29 GB file).
-- On the 1060, NeMo's canary-1b-v2, half the size, already ran out of memory at load in fp16 with 5.91 GiB in use
-  (`docs/asr-bakeoff/gtx1060-6gb.json`, entrant `nvidia/canary-1b-v2 (fp16)`). Qwen3-ASR-1.7B fit, at a 4,599 MiB peak.
+- On the 1060, Qwen3-ASR-1.7B ran all three episodes at fp16 with a 4,599 MiB peak
+  (`docs/asr-bakeoff/gtx1060-6gb.json`). Its 0.6B forced aligner was loaded alongside
+  (`tools/asr_bakeoff.py:644`, `:677-683`), about 2.3B parameters in total, more than Cohere's 2.15B.
+- Against that, NeMo's canary-1b-v2, half the size, ran out of memory at load on the same card with 5.91 GiB in use
+  (same file, entrant `nvidia/canary-1b-v2 (fp16)`). That points at how NeMo loads models more than at parameter
+  count.
+- So, on the 1060: about 4.0 GiB of weights out of about 5.9 GiB available, with 35 s chunks. It is borderline.
 - Nano's weights are about 0.85 GiB, so it should fit both cards.
 - All figures are **unverified**: the run measures them.
 
@@ -170,6 +184,8 @@ today `run_entrant` would hand it to `run_nemo`, which would fail to load it.
 | `parse_cohere_words(chunks, offset)`     | pure function: `{'text', 'timestamp': (s, e)}` to the harness word shape, offset applied, `None` timestamps dropped and counted                                                                                                                                                                                                                                            | ~25                                         |
 | Label                                    | `f"{name} (fp16)"` on cuda, as for NeMo/Qwen (`:786-790`)                                                                                                                                                                                                                                                                                                                  | in dispatch                                 |
 | Optional: token scores                   | `output_scores=True` + `compute_transition_scores`, mean per chunk as a pseudo `avg_logprob`                                                                                                                                                                                                                                                                               | ~30, separate flag, **unverified** API path |
+| Venv import path                         | install faster-whisper in the Cohere venv, or import `generate` only for whisper entrants (`tools/asr_bakeoff.py:920`)                                                                                                                                                                                                                                                     | ~0-25                                       |
+| Cross-report agreement                   | `--report-only` reads several `--out` JSONs and merges their entrants, so `pairwise_agreement` (`tools/asr_bakeoff.py:181`) compares Whisper with Cohere across the two venvs' reports                                                                                                                                                                                     | ~20 + 1 test                                |
 | Docstring and wiki                       | the bf16→fp16 caveat, and the "greedy only with timestamps" caveat in the report's CAVEAT line                                                                                                                                                                                                                                                                             | ~15                                         |
 
 **Tests** go in `tests/test_asr_bakeoff.py` (today 41 tests, 397 lines). About 6 to 8 new tests, around 120 lines, all
@@ -183,7 +199,7 @@ with no GPU import:
 - importing `tools.asr_bakeoff` does not import `transformers`, checked through `sys.modules`;
 - a failed load is recorded as "did not load", using a stubbed loader.
 
-**Total:** about 200 lines of tool and 120 of tests; one coder task of half a day. Plus a `requirements-cohere.txt` (or
+**Total:** about 250 lines of tool and 140 of tests; one coder task of half a day. Plus a `requirements-cohere.txt` (or
 a documented pip line) for the separate venv. That file is outside this task's Owns list; the follow-up task decides it.
 
 ## 5. The A/B plan
@@ -205,7 +221,8 @@ has two phases:
 
 **Metrics.**
 
-- From the harness: `wer_vs_ref` (Kaguya), pairwise `agreement_wer`, `blocklist_hits`, `peak_vram_mib`, `load_s`,
+- From the harness: `wer_vs_ref` (Kaguya), pairwise `agreement_wer` (across the Whisper and Cohere reports only once
+  the merge step in §4 exists; without it, agreement is computed within each report only), `blocklist_hits`, `peak_vram_mib`, `load_s`,
   per-episode `wall_s`, `word_count`, `has_word_timestamps` (`tools/asr_bakeoff.py:773-838`).
 - Plus name recall and the false-name rate as defined in `docs/glossary-bakeoff/PLAN.md` §3:
   - Phase A: against the Kaguya SDH reference and the fansub tracks of the other two;
@@ -231,15 +248,17 @@ has two phases:
 .venv-asr/bin/python tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
   --models large-v3,large-v3-turbo --ref "$(basename "$KAGUYA")=$KAGUYA_SDH_SRT" \
   --out /scratch/cohere/whisper-$CARD.json
-# Cohere entrants in their own venv (transformers>=5.27, Python 3.11+), after the follow-up task lands:
+# Cohere entrants in their own venv (transformers>=5.27, Python 3.11+, plus faster-whisper unless the
+# follow-up removed the generate import), after the follow-up task lands:
 .venv-cohere/bin/python tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
   --models CohereLabs/cohere-transcribe-2.0-nano,CohereLabs/cohere-transcribe-2.0 \
   --ref "$(basename "$KAGUYA")=$KAGUYA_SDH_SRT" --out /scratch/cohere/cohere-$CARD.json
-# Re-print either report without a GPU:
+# Re-print a report without a GPU (after the merge step: both reports together, for cross-family agreement):
 python3 tools/asr_bakeoff.py --report-only --out /scratch/cohere/cohere-$CARD.json
 ```
 
-- The 2B model is listed second so that a load failure on the 1060 is recorded without costing the Nano run.
+- The 2B model is listed second: if it fails to load on the 1060, the failure is recorded and the Nano run is already
+  done.
 - Name recall uses the `score` step of `tools/glossary_asr_bakeoff.py` once that tool exists (PLAN.md §6). Until then
   it is a manual count on Kaguya.
 - **One worker per library** (`AGENTS.md`): stop or idle the gen_loop worker on that library during the run.
@@ -259,7 +278,8 @@ episodes, from the two JSON files:
 **Phase A budget**, assuming Cohere is no slower than the Qwen analogue (**unverified**):
 
 - 2070S: about 15 + 13 + 34 + 34 ≈ 1.6 h, plus loads.
-- 1060: about 29 + 15 + 105 ≈ 2.5 h, plus a likely quick load failure for the 2B.
+- 1060: about 29 + 15 + 105 + 111 ≈ 4.3 h, plus loads. The 2B is budgeted at the Qwen3-ASR-1.7B time, in case it
+  loads.
 
 **Phase B:** about 32 episodes × 3 passes on one card, sized as in PLAN.md §4 (about 4 to 9 h).
 

@@ -59,7 +59,7 @@ Answer, each with a source (official docs, model card or repo, with a URL and th
   - 14 languages. The model card claims an English WER of 4.97 (Open ASR 9-set average) against Whisper large-v3's 8.24.
   - The same leaderboard also ranks Qwen3-ASR-1.7B above Whisper (6.15), yet Qwen lost to Whisper on our dub audio (`docs/wiki/Choosing-an-ASR-Model.md:19-27`).
 - **Q2, local fit (a plain answer).** Neither card has native bf16, so the model would be cast to fp16. Whether quality holds at fp16 is **unverified**.
-  - **6 GB:** the 2B model very likely does not fit. canary-1b-v2, half its size, ran out of memory at load on the 1060 (`docs/asr-bakeoff/gtx1060-6gb.json`). Nano likely fits.
+  - **6 GB:** the 2B model is borderline but plausible with pre-chunking. The closest measured analogue, Qwen3-ASR-1.7B with its 0.6B aligner (~2.3B parameters), ran at a 4,599 MiB peak on the 1060 (`docs/asr-bakeoff/gtx1060-6gb.json`). NeMo canary-1b-v2 ran out of memory there, which points at NeMo's loading, not size. Nano likely fits.
   - **8 GB:** the 2B model plausibly fits; Nano fits.
   - All VRAM figures are **unverified** until the run.
   - Long audio: clips over 35 s are split automatically at quiet points (model card line 148). The harness should still pre-chunk, because of the earlier Qwen out-of-memory lesson (`tools/asr_bakeoff.py:633-641`).
@@ -70,13 +70,16 @@ Answer, each with a source (official docs, model card or repo, with a URL and th
   - **Kept:** 10 ms word timestamps. **Gained:** built-in silence robustness (HushBench 0.00%).
 - **Q4, harness fit.** Today `run_entrant` would misroute `CohereLabs/...` to NeMo (`tools/asr_bakeoff.py:773-790`).
   - Follow-up task: `is_cohere_name`, `CohereRun`, `run_cohere` (lazy transformers import, fp16, `chunk_wav`, `align_word_timestamps`) and a pure `parse_cohere_words`.
-  - About 200 lines of tool plus 6-8 tests (~120 lines) in `tests/test_asr_bakeoff.py`, none importing a GPU library.
+  - About 250 lines of tool plus 7-9 tests (~140 lines) in `tests/test_asr_bakeoff.py`, none importing a GPU library.
+  - Two more parts:
+    - **faster-whisper in the Cohere venv,** or importing `generate` only for whisper entrants: `main()` calls `generate.load_glossary()` unconditionally (`tools/asr_bakeoff.py:920`), and `generate` imports faster_whisper (`generate.py:54`).
+    - **A `--report-only` merge of several reports,** so Whisper↔Cohere agreement is computed across the two venvs.
   - A separate venv for transformers ≥ 5.27; whether it actually conflicts with the existing pins is **unverified**.
 - **Q5, the A/B plan.**
   - **Phase A:** the September set (Solo Leveling S02E04, Fate/Zero S01E01, the Kaguya movie with its real dub reference) on both cards. Whisper has to be re-run, because the September transcripts were stripped before commit.
   - **Phase B:** the validated-show spread from the glossary plan, with Whisper run both neutral and with the glossary prompt.
   - Commands are in the doc.
-  - GPU time is an **estimate** by analogy with measured Qwen3-ASR `wall_s`: Phase A takes about 1.6 h on the 2070S and 2.5 h on the 1060.
+  - GPU time is an **estimate** by analogy with measured Qwen3-ASR `wall_s`: Phase A takes about 1.6 h on the 2070S and 4.3 h on the 1060.
   - The decision rule (drop / offer as an option / switch the default) is in the doc. Switching the default also needs a replacement for the confidence signals.
 - **Q6, coolcoder613eb's patches.**
   - No public DubTitlerr fork or branch: `repos/coolcoder613eb/DubTitlerr` returns "Not Found", and the three forks of the repo belong to others.
@@ -88,6 +91,10 @@ Answer, each with a source (official docs, model card or repo, with a URL and th
 - `gh` returned HTTP 401 with no token. The issue, comments, repos, forks and gists were read through the unauthenticated GitHub REST API with `curl`; no token was used and nothing was posted.
 - The model card and Cohere blog were first read by a web-fetch subagent. The decisive facts (license, gating, sizes, timestamps, prompting, chunking, greedy-only alignment) were re-read first-hand: the Hugging Face model API, the raw model card at the pinned sha, and the transformers `cohere_asr_v2` source via ctx7 (2 calls).
 - Blog-only details (API pricing, the curl example) were not re-read, and are marked **unverified** or left out.
+- The GPL-3.0 compatibility of Apache-2.0 was read from the FSF license list (gnu.org, 2026-12-14).
+- **Corrections before closing.** A final review caught two errors in my first commit (`a5d18e8`), fixed in the next commit:
+  - the 6 GB verdict for the 2B model ("very likely won't fit") contradicted the doc's own Qwen3-ASR-1.7B analogue;
+  - the Cohere venv command would crash on the `generate` import.
 - No model download, no GPU run, no push.
 
 **Proof**
