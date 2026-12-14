@@ -16,14 +16,20 @@ This shapes every later section.
   - `prompt_for` returns the glossary's stored `initial_prompt` when it has one. Otherwise it returns a neutral
     "This is {show}, a Japanese anime (English dub)…" sentence (`glossary.py:296-301`).
   - `glossary.py:308-311` states that this is the glossary's only route to the decoder.
-- **None of the 6,800 lines writes that string.**
+- **Only mining writes that string, and only once.**
+  - On a glossary with no prompt, `mine_glossary._mine` writes one from the 30 most frequent mined names: "This is
+    {title}, a Japanese anime (English dub). Spell names correctly: …" (`mine_glossary.py:394-398`).
+  - It never rewrites a prompt that already exists, so the prompt is frozen at the first mining pass. Later names never
+    reach it.
   - Acquire keeps its names out of it on purpose (`glossary_acquire.py:868-872`).
   - Verify deep-copies it unchanged (`glossary_verify.py:707`).
-  - Mining preserves a curated prompt (`mine_glossary.py:4-5`).
-  - All 15 glossaries in `glossaries/` carry a hand-written `initial_prompt` (135 to 491 characters).
-    - Checked with a one-off Python read of each file, which printed `prompt_len` for all 15.
-    - Example: the One Pace prompt is a hand-edited list starting "This is One Piece (the One Pace edit). Spell names
-      correctly: …".
+  - `tools/glossary_doctor.py:77-100` can delete terms from it by hand-run command.
+  - **No repo glossary uses mine's template.** None of the 15 in `glossaries/` was written by mine; they look hand-written. Checked with a
+    one-off Python read: none contains "a Japanese anime (English dub). Spell names correctly:".
+    - Example: One Pace's starts "This is One Piece (the One Pace edit). Spell names correctly: …" and ends
+      "Attack names: …".
+  - The deployed SAO and Digimon glossaries are not in the repo. Mining builds a glossary from nothing
+    (`mine_glossary.py:352`), so they likely carry a mine-written prompt. This is **unverified**; R0 records it.
 - **The machinery acts after the decoder.**
   - `glossary.correct()` runs on every card (`generate.py:813-817`), driven by `names` and the `hard_fixes` that
     acquire writes (`glossary_acquire.py:859-866`).
@@ -31,8 +37,10 @@ This shapes every later section.
   - In repair, `name_suspect` picks target lines (`repair.py:320-325`) and the glossary terms are sent in the prompt
     (`repair.py:353`, `repair.py:446-448`).
 
-**Consequence.** A decoder-only A/B (stored prompt vs Verbatim prompt) would compare a hand-written string against
-Verbatim's string, and would say almost nothing about the 6,800 lines. The plan therefore measures two layers:
+**Consequence.** For a hand-written prompt, a decoder-only A/B (stored prompt vs Verbatim prompt) compares a person's
+string against Verbatim's, and says almost nothing about the 6,800 lines. For a mine-written prompt, it measures one
+first-pass output of mining, and nothing from acquire, arc tags or verify. Either way, most of the machinery acts after
+the decoder. The plan therefore measures two layers:
 
 1. **GPU layer:** one transcription per distinct prompt, saved as a word list.
 2. **CPU layer:** a replay of the text tier from that word list, with the correction glossary swapped per arm. This
@@ -251,7 +259,14 @@ Nothing below exists yet except the production modules it imports. The code is l
 ### R0, freeze inputs (CPU, about 30 minutes, homelab)
 
 1. Copy the deployed glossaries for the chosen shows out of the config volume into a scratch directory, for example
-   `/scratch/gbo/glossaries/`. Record their SHA-256 and whether each show's glossary has `acquired` and `hard_fixes`.
+   `/scratch/gbo/glossaries/`. For each show, record:
+   - the SHA-256;
+   - whether the glossary has `acquired` and `hard_fixes`;
+   - whether its `initial_prompt` uses mine's template (`mine_glossary.py:398`) or is hand-written.
+
+   This decides how to read the Full arm's GPU pass for that show. With a mine-written prompt, the off-diagonal cell
+   (Full prompt with the Baseline correction) isolates "mining via the prompt" from "the machinery via `correct()`".
+
 2. Write the episode list `/scratch/gbo/episodes.txt`, one path per line, with its stratum. Spread the episodes across
    seasons.
 3. Record the whisper model the production image runs. It is **unverified** here:

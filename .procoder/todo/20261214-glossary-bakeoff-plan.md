@@ -42,16 +42,20 @@ Decision 55: before any more glossary work, measure how much the full glossary p
 **The finding that reshapes the bake-off.**
 
 - The glossary reaches Whisper only through the `initial_prompt` string: `glossary.py:296-301` and `:308-311`, used at `generate.py:146` and `:1013`.
-- In all 15 repo glossaries that string is hand-written.
-  - Mine, acquire and verify never write it: `glossary_acquire.py:868-872`, `glossary_verify.py:707`, `mine_glossary.py:4-5`.
-- So "full prompt vs Verbatim prompt" alone would not measure the ~6,800 lines. They act after decoding:
+- Only mining writes that string, and only once. When a glossary has no prompt, mine builds one from its top 30 names (`mine_glossary.py:394-398`) and never rewrites it later.
+  - Acquire and verify never write it: `glossary_acquire.py:868-872`, `glossary_verify.py:707`.
+  - None of the 15 repo prompts uses mine's template; they look hand-written.
+  - The deployed SAO and Digimon glossaries are probably mine-written (**unverified**). Step R0 records this per show.
+- So "full prompt vs Verbatim prompt" alone measures at most one first-pass output of mining. Most of the ~6,800 lines act after decoding:
   - `glossary.correct` at `generate.py:813-817`;
   - the repeat-loop exemption at `generate.py:807`;
   - repair targeting at `repair.py:320-325`.
 - The plan therefore uses two layers:
   - a GPU pass per prompt (full, Verbatim-style, neutral);
   - a CPU replay of `text_stages` with the correction glossary swapped (`generate.py:789`, the path `process_text` uses at `:939-962`).
+  - The off-diagonal cells separate the prompt's effect from the correction's.
 - Scoring is at card level, after correction and before repair. Anchored repair reads the fansub reference (`repair.py:21-22`), so scoring after repair would score the reference against itself.
+- **Correction made before closing.** My first draft said nothing in the glossary pipeline writes the prompt. That claim rested on a grep cut short by `head -40`. The final review caught it, and a full grep (`grep -n initial_prompt mine_glossary.py glossary_verify.py glossary_acquire.py tools/glossary_doctor.py …`) found the writer at `mine_glossary.py:398`, plus a hand-run editor at `tools/glossary_doctor.py:77-100`. §0 and step R0 were rewritten to match.
 
 **Per question**
 
