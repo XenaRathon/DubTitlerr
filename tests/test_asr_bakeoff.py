@@ -502,7 +502,7 @@ def _fake_cohere_stack(monkeypatch, chunks, fail_load=False):
 
     class Processor:
         def apply_transcription_request(self, audio, language=None, transcript_mode=None):
-            calls["requests"].append((os.path.basename(audio), language, transcript_mode))
+            calls["requests"].append((audio, language, transcript_mode))
             return _Inputs(input_features="f", attention_mask="m", audio_chunk_index=[0])
 
         def decode(self, seqs, skip_special_tokens=True, audio_chunk_index=None):
@@ -574,6 +574,11 @@ def test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned(mon
     assert calls["loaded_dtype"] == "fp16"
     assert all(g["return_alignment_logits"] and g["num_beams"] == 1 for g in calls["generate"])
     assert {(lang, mode) for _, lang, mode in calls["requests"]} == {("en", ab.COHERE_TRANSCRIPT_MODE_DEFAULT)}
+    # An in-memory 16 kHz float32 array, never a path: a path makes transformers pick a decoder
+    # backend (torchcodec or soundfile), which requirements-cohere.txt does not pin.
+    sent = [a for a, _, _ in calls["requests"]]
+    assert all(getattr(a, "dtype", None) == "float32" and a.ndim == 1 for a in sent)
+    assert [len(a) for a in sent] == [16000, 16000]
     assert calls["empty_cache"] >= 3  # per chunk, per episode, and at offload
 
 
@@ -729,3 +734,16 @@ def test_print_verdict_names_cohere_precision_and_greedy_decoding(capsys):
     assert "CAVEAT" in out and "Cohere" in out
     assert "greedy" in out
     assert "unaligned 7" in out
+
+
+def test_wav_to_float32_scales_int16_pcm_to_unit_range(tmp_path):
+    np = pytest.importorskip("numpy")
+    path = tmp_path / "a.wav"
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(np.array([0, 16384, -32768], dtype="<i2").tobytes())
+    arr = ab.wav_to_float32(str(path))
+    assert arr.dtype == np.float32
+    assert arr.tolist() == [0.0, 0.5, -1.0]

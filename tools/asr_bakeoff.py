@@ -827,7 +827,9 @@ class CohereRun(NemoRun):
 # Pre-chunked, like run_qwen: the processor already splits audio longer than its
 # max_audio_clip_s (35 s, processor_config.json) at quiet points, but the harness learned
 # with Qwen that a library's own chunking can still hold a whole episode's features at
-# once and OOM a 6 GB card. 35 s chunks are never split again by the processor.
+# once and OOM a 6 GB card. A 35 s chunk is never split again: the feature extractor keeps
+# audio whole when `total_samples <= chunk_size` (transformers v5.27.1,
+# models/cohere_asr/feature_extraction_cohere_asr.py:135).
 COHERE_CHUNK_S_DEFAULT = 35.0
 COHERE_LANGUAGE = "en"  # never None: auto-detect drifts on short clips (model card)
 # "clean" drops fillers ("uh") and repetitions; "verbatim", the model's default, keeps them.
@@ -858,6 +860,22 @@ def cohere_transcript_mode(value: str | None) -> str:
         print(f"  --cohere-transcript-mode unset: using the default {COHERE_TRANSCRIPT_MODE_DEFAULT!r}", flush=True)
         return COHERE_TRANSCRIPT_MODE_DEFAULT
     return value
+
+
+def wav_to_float32(path: str):
+    """A 16-bit PCM wav (this pipeline's own extraction) as a float32 array in [-1, 1).
+
+    Cohere's processor takes "a numpy array sampled at 16 kHz"; handing it a path instead makes
+    transformers decode the file itself with torchcodec or soundfile (audio_utils.load_audio,
+    backend "auto"), a choice requirements-cohere.txt would have to pin. numpy arrives with
+    transformers, and is imported here, lazily, like every GPU-side dependency."""
+    import wave
+
+    import numpy as np  # lazy: a transformers dependency, absent from the whisper-only path
+
+    with wave.open(path, "rb") as w:
+        frames = w.readframes(w.getnframes())
+    return np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
 
 
 def parse_cohere_words(aligned: object, offset: float) -> tuple[list[dict], int]:
@@ -924,12 +942,15 @@ def run_cohere(
                     unaligned = 0
                     for offset, chunk_path in chunk_wav(wav, chunk_s, td):
                         inputs = processor.apply_transcription_request(
-                            chunk_path, language=COHERE_LANGUAGE, transcript_mode=transcript_mode
+                            wav_to_float32(chunk_path), language=COHERE_LANGUAGE, transcript_mode=transcript_mode
                         ).to(model.device, dtype=model.dtype)
                         with torch.inference_mode():
                             out = model.generate(
                                 **inputs, return_alignment_logits=True, num_beams=1, max_new_tokens=COHERE_MAX_NEW_TOKENS
                             )
+                        # decode() with audio_chunk_index returns one text per audio, and
+                        # align_word_timestamps() accepts one text per audio with it (transformers
+                        # v5.27.1, models/cohere_asr_v2/processing_cohere_asr_v2.py:261-284, :472-490).
                         texts = processor.decode(
                             out.sequences, skip_special_tokens=True, audio_chunk_index=inputs.audio_chunk_index
                         )
