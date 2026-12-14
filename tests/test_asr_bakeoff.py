@@ -945,3 +945,63 @@ def test_cli_logs_the_default_context_mode_and_rejects_a_missing_glossary_dir(mo
     assert "--qwen-context not given: using the default, none" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         ab.main(["e.mkv", "--models", "Qwen/Qwen3-ASR-1.7B", "--qwen-context", "glossary"])
+
+
+def _context_world(monkeypatch, tmp_path, stored_prompt="This is Show. Spell names: Luffy, Nami."):
+    """A glossary directory and a stand-in for tools.glossary_asr_bakeoff (its lookup and term extractor are the reused parts)."""
+    import json
+
+    import mine_glossary
+
+    gdir = tmp_path / "gloss"
+    gdir.mkdir()
+    (gdir / "Show.json").write_text(json.dumps({"show": "Show", "names": ["Luffy"], "initial_prompt": stored_prompt}))
+    seen = {}
+
+    def find(video, gloss_dir):
+        seen["lookup"] = (video, gloss_dir)
+        return ("Show", str(gdir / "Show.json")) if "/Show/" in video else None
+
+    fake = types.SimpleNamespace(find_glossary=find, verbatim_terms=lambda text: ["Alabasta", "Vivi"])
+    monkeypatch.setattr(ab, "_glossary_bakeoff", lambda: fake)
+    monkeypatch.setattr(mine_glossary, "eng_sub_text", lambda v: "We saw Alabasta twice.")
+    return str(gdir), seen
+
+
+def test_glossary_mode_builds_the_context_from_the_looked_up_glossary_and_prompt_for(monkeypatch, tmp_path):
+    gdir, seen = _context_world(monkeypatch, tmp_path)
+    fn = ab.make_qwen_context_fn("glossary", gdir)
+    assert fn("/lib/Show/S1/ep1.mkv") == "This is Show. Spell names: Luffy, Nami."  # the stored prompt, via prompt_for
+    assert seen["lookup"] == ("/lib/Show/S1/ep1.mkv", gdir)
+
+
+def test_glossary_mode_falls_back_to_prompt_fors_neutral_sentence_and_logs_a_missing_glossary(monkeypatch, tmp_path, capsys):
+    gdir, _ = _context_world(monkeypatch, tmp_path, stored_prompt="")
+    fn = ab.make_qwen_context_fn("glossary", gdir)
+    assert fn("/lib/Show/S1/ep1.mkv").startswith("This is Show, a Japanese anime (English dub).")
+    assert fn("/lib/Other/ep.mkv") == ""
+    assert "no glossary for ep.mkv" in capsys.readouterr().out
+
+
+def test_glossary_plus_baseline_appends_the_reference_track_terms_and_logs_truncation(monkeypatch, tmp_path, capsys):
+    gdir, _ = _context_world(monkeypatch, tmp_path)
+    fn = ab.make_qwen_context_fn("glossary+baseline", gdir)
+    out = fn("/lib/Show/S1/ep1.mkv")
+    assert out == "This is Show. Spell names: Luffy, Nami. Names and terms used in this episode: Alabasta, Vivi"
+    assert "baseline terms 2/2" in capsys.readouterr().out
+    monkeypatch.setattr(ab, "QWEN_CONTEXT_MAX_CHARS", 10)
+    monkeypatch.setattr(
+        ab,
+        "fit_qwen_context",
+        lambda t, terms, max_chars=10: (t[:10], {"chars": 10, "baseline_kept": 0, "baseline_terms": 2, "truncated": True}),
+    )
+    fn("/lib/Show/S1/ep1.mkv")
+    assert "TRUNCATED" in capsys.readouterr().out
+
+
+def test_glossary_only_mode_never_reads_the_subtitle_track(monkeypatch, tmp_path):
+    import mine_glossary
+
+    gdir, _ = _context_world(monkeypatch, tmp_path)
+    monkeypatch.setattr(mine_glossary, "eng_sub_text", lambda v: (_ for _ in ()).throw(AssertionError("must not read")))
+    assert ab.make_qwen_context_fn("glossary", gdir)("/lib/Show/S1/ep1.mkv")
