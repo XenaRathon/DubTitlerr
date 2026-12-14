@@ -21,13 +21,13 @@ sys.exit(int(os.environ.get("RC", "78")))
 """
 
 
-def _run_loop(tmp_path, order, request_show=None, **extra):
+def _run_loop(tmp_path, order, request_show=None, _stub=None, **extra):
     app = tmp_path / "app"
     (app / "shell").mkdir(parents=True)
     for rel in ("shell/lib.sh", "review_requests.py", "common.py"):
         shutil.copy(REPO / rel, app / rel)
     (app / "mine_glossary.py").write_text("")
-    (app / "generate.py").write_text(_STUB)
+    (app / "generate.py").write_text(_stub or _STUB)
     (app / "watch_queue.py").write_text("")
     anime = tmp_path / "anime"
     for show in set(order) | ({request_show} if request_show else set()):
@@ -110,3 +110,26 @@ def test_a_request_failing_otherwise_is_still_marked_failed(tmp_path):
     assert not (requests_dir / "20261012T100000Z-11111111.json").exists() or (
         json.loads((requests_dir / "20261012T100000Z-11111111.json").read_text())["status"] != "pending"
     )
+
+
+def test_a_request_that_arrives_mid_sweep_and_hits_78_stops_the_show_that_was_next(tmp_path):
+    # the request is queued while the first show runs, so the per-show drain (not the pass-start one) picks it up
+    stub = _STUB.replace(
+        'sys.exit(int(os.environ.get("RC", "78")))',
+        'rq = pathlib.Path(os.environ["REQUESTS_DIR"]) / "20261012T100000Z-22222222.json"\n'
+        'if os.environ.get("SHOW_NAME") == "Alpha" and not rq.exists():\n'
+        '    rq.write_text(os.environ["NEW_REQUEST"])\n'
+        "    sys.exit(0)\n"
+        'sys.exit(int(os.environ.get("RC", "78")))',
+    )
+    request = json.dumps(
+        {"id": "20261012T100000Z-22222222", "show": "Frieren", "generate_only_re": "S01E01", "status": "pending"}
+    )
+    proc, calls, cfg, requests_dir = _run_loop(
+        tmp_path, ["Alpha", "Beta", "Frieren"], NEW_REQUEST=request, STOP_ON_CALL="3", _stub=stub
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert calls[:2] == ["Alpha|", "Frieren|S01E01"]  # Beta never started after the request got 78
+    assert "Beta|" not in calls[:2]
+    assert json.loads((requests_dir / "20261012T100000Z-22222222.json").read_text())["status"] == "pending"
+    assert not list((tmp_path / "anime").rglob("*.dubtitles.fail"))

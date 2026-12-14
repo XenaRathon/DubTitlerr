@@ -408,6 +408,8 @@ while :; do
 			exit 0
 		fi
 		drain_requests
+		# a request drained just above can hit 78 too: this show must not start either
+		[ "$_gpu_config_stop" -eq 0 ] || break
 		case "$show" in '' | \#*) continue ;; esac
 		[ -d "$ANIME/$show" ] || {
 			echo "skip-missing: $show"
