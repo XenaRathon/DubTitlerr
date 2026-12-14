@@ -133,6 +133,37 @@ def test_a_false_name_is_counted_and_an_ordinary_word_or_known_name_is_not(monke
     assert gab.false_names("Nami saw Luffy.", reference, inv) == 0
 
 
+def test_hyphenated_forms_of_the_reference_or_inventory_are_not_false_names(monkeypatch):
+    """K1, the critic's repro: `known` is built with normalise_words, which splits on '-', so a card token is judged by its
+    parts too. Cards that reproduce the reference's own `Gum-Gum` / `Luffy-san` count no false name, exactly like the
+    unhyphenated spelling."""
+    monkeypatch.setattr(gab, "_is_english", lambda w: w in {"wait"})
+    inv = {"gum-gum pistol": {"name": "Gum-Gum Pistol", "source": "full"}, "luffy": {"name": "Luffy", "source": "both"}}
+    reference = "Gum-Gum Pistol! Luffy-san, wait. Gum-Gum Pistol."
+    assert gab.false_names("Gum-Gum Pistol! Luffy-san, wait.", reference, inv) == 0
+    assert gab.false_names("Gum Gum Pistol! Luffy san, wait.", reference, inv) == 0
+    # a hyphenated inventory name the reference spells another way is still known through the inventory
+    assert gab.false_names("Gum-Gum!", "Pistol.", inv) == 0
+
+
+def test_a_genuinely_unknown_hyphenated_name_is_still_one_false_name(monkeypatch):
+    monkeypatch.setattr(gab, "_is_english", lambda w: w in {"wait"})
+    inv = _inv(Luffy="both")
+    reference = "Luffy-san, wait."
+    assert gab.false_names("Zorbo-kun, wait.", reference, inv) == 1  # zorbo and kun unknown: one token, one false name
+    assert gab.false_names("Luffy-kun, wait.", reference, inv) == 1  # an honorific the arm invented
+    assert gab.false_names("Zorbo-san, wait.", reference, inv) == 1  # san is known, zorbo is not
+    assert gab.false_names("Zorbo-kun's hat. Zorbo-kun!", reference, inv) == 2  # per occurrence, possessive judged before it
+
+
+def test_short_parts_of_a_hyphenated_token_are_not_judged(monkeypatch):
+    """The ≥ 3-letter floor applies per part, as it does to a whole token: `Ka-Luffy` is judged on luffy alone."""
+    monkeypatch.setattr(gab, "_is_english", lambda w: False)
+    inv = _inv(Luffy="both")
+    assert gab.false_names("Ka-Luffy", "", inv) == 0
+    assert gab.false_names("Ka-Zorbo", "", inv) == 1
+
+
 def test_false_names_per_100_cards_is_reported_per_card(monkeypatch):
     monkeypatch.setattr(gab, "_is_english", lambda w: False)
     m = gab.episode_metrics(["Zorbo here", "nothing", "more", "text"], "plain words", _inv(), {})
@@ -720,3 +751,12 @@ def test_inventory_is_the_union_with_per_source_labels():
         "alabasta": "baseline",
     }
     assert set(inv["T"]) == {"zoro"}
+
+
+def test_the_report_methodology_names_case_insensitive_matching_and_possessives():
+    """I1: a reader of the report must know an inventory term matches in any case (a Baseline term that is also a common
+    word, e.g. `Captain`, counts in lowercase speech too) and that a possessive is a separate inventory term."""
+    md = gab.render_markdown({"seed": 7, "resamples": 2000, "strata": {}, "unscored": []})
+    head = md.split("\n\n")[1]
+    assert "case-insensitive" in head
+    assert "possessive" in head

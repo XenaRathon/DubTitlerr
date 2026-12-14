@@ -710,14 +710,19 @@ def recall(ref_counts: dict[str, int], hyp_counts: dict[str, int], keys=None) ->
 def false_names(cards_text: str, reference: str, inventory: dict[str, dict]) -> int:
     """Capitalised tokens in the cards that are not ordinary English and appear in neither the reference's vocabulary nor the
     inventory: a name the arm invented. Counted per occurrence. A possessive or contraction is judged on the part before the
-    apostrophe."""
+    apostrophe.
+
+    A hyphenated token (`Gum-Gum`, `Luffy-san`) is judged by its parts, because `known` is built with normalise_words,
+    which splits on '-': it is one false name when any part of 3+ letters is unknown and not English, and none when every
+    such part is known. So cards that reproduce the reference's own hyphenated spelling count the same as the unhyphenated
+    one, and an invented `Zorbo-kun` still counts once."""
     known = {w.split("'")[0] for w in ab.normalise_words(_norm(reference))}
     for e in inventory.values():
         known |= {w.split("'")[0] for w in ab.normalise_words(e["name"])}
     n = 0
     for tok in _NAME_TOKEN.findall(_norm(cards_text)):
-        base = tok.split("'")[0].lower().rstrip("-")
-        if len(base) >= 3 and base not in known and not _is_english(base):
+        parts = [p for p in tok.split("'")[0].lower().split("-") if len(p) >= 3]
+        if any(p not in known and not _is_english(p) for p in parts):
             n += 1
     return n
 
@@ -901,7 +906,10 @@ def render_markdown(report: dict) -> str:
         "# Glossary bake-off report",
         "",
         f"Seed {report['seed']}, {report['resamples']} paired bootstrap resamples over episodes, 95% intervals. Recall and "
-        "relative WER in points (x100); false names per 100 cards. Each episode counts once.",
+        "relative WER in points (x100); false names per 100 cards. Each episode counts once. Inventory terms match whole "
+        "words, case-insensitively, so a term that is also a common word (`Captain`, `Will`) counts in lowercase speech too; "
+        "a possessive such as `Luffy's` is its own inventory term, separate from `Luffy`. Both dilute differences between "
+        "arms rather than favour one.",
         "",
     ]
     for stratum, e in report["strata"].items():
