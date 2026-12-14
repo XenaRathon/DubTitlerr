@@ -164,3 +164,18 @@ Add a short README section on how to run it. Make **no live API call** from test
 ## Review
 
 0d23f99 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-asr-bakeoff-api/reviewer-0d23f99.json
+
+7d252b1 critic @ critic: REJECT, verdict file reviews/20261214-asr-bakeoff-api/critic-7d252b1.json
+
+Checked: HEAD is 7d252b1 (matches REVIEW_SHA); the criteria hash matches; 0d23f99..7d252b1 touches only this task file. `tests/test_asr_bakeoff.py` → `93 passed`. `git diff --stat origin/main...HEAD` lists the harness, its tests, the README and this task file.
+
+- **Key:** read from the named env var only. It goes into the `Authorization` header and nowhere else; the startup log names the variable, not the value. Every error text that reaches a log, an error row, `run.error` or the cache passes `_redact` first (HTTP error bodies, network errors, generic exceptions, auth stop, rate-limit stop).
+- **Backoff:** 429, 5xx and network errors retry up to `API_MAX_RETRIES` (5), each with a logged line. The step is `min(120, 2·2^n)` with jitter in [step/2, step]. A `Retry-After` (delta-seconds or HTTP-date) replaces the step. A `Retry-After` over 300 s, or a 429 past the cap, raises `ApiRateLimited`. 400 on `verbose_json` falls back once to `json`, and a second 400 is an error, so there is no loop. 401/402/403 stop the entrant.
+- **Resume after a quota stop:** each finished chunk is appended to the per-entrant JSONL cache, keyed by base and chunk length. The stopped episode gets an error row and is cached as an error, so a rerun redoes it but takes its finished chunks from the cache. Episodes after the stop are `not-run` rows with `wall_s` and are not cached. A torn last line is skipped.
+- **K1 [should-fix] urllib follows a redirect with the key.**
+  - **Cause:** `urllib_transport` (`tools/asr_bakeoff.py:1141`) uses `urllib.request.urlopen`. Its default redirect handler turns a POST answered 301/302/303 into a GET to the `Location` host and **copies the `Authorization` header**, whatever the host.
+  - **Repro** with two local servers, no network: a POST to `127.0.0.1:<a>` answered `302 Location: http://localhost:<b>/elsewhere` → server b received the `Authorization` header (`got auth: True`). The transport also returned that GET's `200 {"text":"x"}` as if it were the chunk's transcript.
+  - **Exposure:** a provider, proxy or mistyped `--api-base` that redirects hands the key to another origin, and a redirect page can be scored as a transcript.
+  - **Fix:** build the opener with a redirect handler whose `redirect_request` returns None, so a 3xx comes back as a status and becomes a non-retried `ApiError`. Add a transport-level test with a local 302.
+- [info] I1: the chunk and episode cache is keyed by the episode's basename (`ep["episode"]`). Two inputs with the same file name in different folders (`S01E01.mkv` of two shows) would share cached chunks, and the second would silently reuse the first's transcript. The harness already keys its report by basename, so it's consistent, but here the cost is wrong data rather than a confusing table. A path hash in the key would fix it.
+- [info] I2: an auth stop (`ApiAuthError`) sets `run.error`, so the entrant's verdict reads "did not load" even when earlier episodes finished. The finished episodes stay in the cache for a rerun.
