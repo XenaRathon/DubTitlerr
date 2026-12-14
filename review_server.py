@@ -315,22 +315,32 @@ def known_stems() -> list:
         return _STEMS_CACHE[1]
     out = []
     for root in ROOTS:
-        if not os.path.isdir(root):
-            continue
-        real_root = os.path.realpath(root)
-        for dp, _dns, fs in os.walk(root):
-            for f in fs:
-                if not f.endswith(CONF_SUFFIX):
-                    continue
-                full = os.path.join(dp, f)
-                # os.walk does not follow symlinked DIRECTORIES but does list symlinked
-                # FILES. The media tree is deliberately group-writable, so a planted
-                # symlink would otherwise put a path outside the roots into the allow-list
-                # that every route trusts -- and handle_apply would follow it back out.
-                if not os.path.realpath(full).startswith(real_root + os.sep):
-                    continue
-                out.append(full[: -len(CONF_SUFFIX)])
-    stems = sorted(out)
+        # generate.py writes conf.json through out_for(), so with OUTPUT_ROOT set it sits under the mirrored tree, not beside
+        # the video. Walk both; a stem is always the MEDIA path (what unresolved.py and every route key on).
+        walks = [(root, "")]
+        mirrored = common.out_path(root)
+        if mirrored != root:
+            walks.append((mirrored, mirrored))
+        for walk_root, mirror in walks:
+            if not os.path.isdir(walk_root):
+                continue
+            real_root = os.path.realpath(walk_root)
+            for dp, _dns, fs in os.walk(walk_root):
+                for f in fs:
+                    if not f.endswith(CONF_SUFFIX):
+                        continue
+                    full = os.path.join(dp, f)
+                    # os.walk does not follow symlinked DIRECTORIES but does list symlinked
+                    # FILES. The media tree is deliberately group-writable, so a planted
+                    # symlink would otherwise put a path outside the roots into the allow-list
+                    # that every route trusts -- and handle_apply would follow it back out.
+                    if not os.path.realpath(full).startswith(real_root + os.sep):
+                        continue
+                    stem = full[: -len(CONF_SUFFIX)]
+                    if mirror:  # back from the OUTPUT_ROOT copy to the media path
+                        stem = common.MEDIA_ROOT + stem[len(common.OUTPUT_ROOT) :]
+                    out.append(stem)
+    stems = sorted(set(out))
     # Filled together, dropped together. Nothing else expires a queue entry, so a re-repaired
     # episode would otherwise keep its old queue until the container restarted.
     _QUEUE_CACHE.clear()
@@ -897,8 +907,10 @@ def preview_audio(body: dict) -> tuple:
         entry = entries[index]
         if body.get("id") != entry_id(entry):
             return 409, {"error": "stale review entry; reload this episode"}
-        conf_path = Path(stem + CONF_SUFFIX)
-        if not any(conf_path.resolve().is_relative_to(Path(root).resolve()) for root in ROOTS):
+        conf_path = Path(common.out_path(stem + CONF_SUFFIX))  # where generate.py's out_for() wrote it
+        if not any(
+            conf_path.resolve().is_relative_to(Path(r).resolve()) for root in ROOTS for r in {root, common.out_path(root)}
+        ):
             return 404, {"error": "episode evidence unavailable"}
         with conf_path.open(encoding="utf-8") as f:
             cards = json.load(f)
