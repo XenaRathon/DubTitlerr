@@ -324,3 +324,28 @@ What I ran myself, with HOME in a temp dir (the worktree stayed clean):
 **Criteria:** 1 to 8 met by my own runs. REJECT on K1 only.
 
 c08dd54 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-run-status-healthz/reviewer-c08dd54.json
+
+bb27e40 critic @ critic: PASS, verdict file reviews/20261214-run-status-healthz/critic-bb27e40.json
+
+Re-checked at `bb27e40`: git-ro HEAD matches REVIEW_SHA and the criteria hash matches. Since my REJECT the code has changed only in `gen_loop.sh`, `merge_pass.sh` and two test files (`c728791..HEAD`). The reviewer's PASS at `c08dd54` has no findings, and HEAD differs from it only in the task file.
+
+What I ran myself, with HOME in a temp dir (it stayed empty, and the worktree stayed clean):
+- The full Python suite: `python -m pytest` gave 5187 passed.
+- `tests/test_run_status.py`, `tests/test_healthz_heartbeat.py` and `tests/test_review_server.py`: 173 passed.
+- My K1 probe from round 2, unchanged, against the real `gen_loop.sh`: the stub generate closes the window mid-pass and queues a second show. The loop waits three times on the closed window, and the status file now reads `{"state": "idle", "updated_at": …}`.
+- The new tests, in a scratch copy of HEAD with `gen_loop.sh` and `merge_pass.sh` taken from `cb19a46`: 4 failed (the three generate K1/K2 tests and the merge K2 test), 50 passed. On HEAD they all pass.
+
+**My round 2 findings**
+- **K1 (should-fix): fixed.** `wait_for_window` writes `gen_status idle` once per wait, on the first closed check, and `alive_at` still moves on every check.
+  - When the window opens, the next stage write replaces the idle row.
+  - A boot straight into a closed window also reads idle, through the same write and through the pre-loop idle write.
+- **K2 (info): fixed inside Owns.** `gen_loop.sh` writes idle once before its main loop, and `merge_pass.sh` writes idle at the top of every pass, before the configuration checks.
+  - One case is left over, outside Owns and as accepted: with `MERGE_WINDOW` set and closed at boot, `container_run.sh` skips `merge_pass.sh`, so a merge row left mid-stage stays until the window opens. `MERGE_WINDOW` is empty by default.
+- **K3 (info):** unchanged, as the lead decided.
+
+**What else I tried**
+- **Do the early idle writes go to a different directory?** They run before `apply_runtime_env` and the merge settings export, and `HEARTBEAT_PATH` is a stored setting. But `container_run.sh` exports container-scope stored settings at boot, and `HEARTBEAT_PATH` is in that scope, so the early writes and the stage writes use the same directory. No issue.
+- **Does `updated_at` creep forward during a long closed window?** No: the idle row is written once per wait. The inode test pins that, and an idle row is never stale anyway.
+- **Does a merge pass show idle before its first stage?** Yes, which is accurate: no stage is running then.
+
+**Findings:** none that block. **Criteria:** 1 to 8 met.
