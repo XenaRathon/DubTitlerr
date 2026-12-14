@@ -235,3 +235,9 @@ Append a "Round 2" part to `## Result`; leave the first round as it is.
 2. **Extra process per stage.** `gen_status` now makes a second short Python call (`alive_at`) at each stage start, once per stage per show; the cost is tens of milliseconds against stages of minutes.
 3. **Window check cadence unchanged for sane values.** Only an interval over 600 s is cut, and only for the sleep, so the window is checked more often, never less.
 4. **Flaky browser tests.** `review.spec.ts:5` is outside Owns; it failed once under load and passed on retry and alone.
+
+## Review
+
+e09e6db reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-run-status-healthz/reviewer-e09e6db.json
+
+- [blocker] `.procoder/todo/20261214-run-status-healthz.md`: `git-ro rev-parse HEAD` returned `a2c5ca463ac8f71d8d8a735e3cbe8b62fc50e0c1` (`chore(todo): 20261214-run-status-healthz round 2 checked by lead, to review`), which does not match the brief's `REVIEW_SHA=e09e6dbd6b6966a39b1a3188947af474b40941e0`. Stopped per `reviewer.md` scope rule (`git diff e09e6dbd6b6966a39b1a3188947af474b40941e0..HEAD` is empty; re-dispatch with `REVIEW_SHA=a2c5ca463ac8f71d8d8a735e3cbe8b62fc50e0c1` if `HEAD` is intended).
