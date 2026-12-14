@@ -6,7 +6,7 @@ Type: code
 Assigned: coder@claude sonnet (code-coder2)
 Reason: an idle Claude coder; adopted for 0.4.0 from Jules-era issue #48 (user, 2026-12-14), because the sidecar default makes OUTPUT_ROOT setups more likely.
 Issue: XenaRathon/DubTitlerr#48 (https://github.com/XenaRathon/DubTitlerr/issues/48)
-Owns: common.py (path helpers only), review_status.py, mux.py (sidecar readers only), repair.py (sidecar readers only), tests/test_sidecar_readers.py (new), tests/test_review_status*.py (additions only), .procoder/todo/20261214-sidecar-readers.md (Result only)
+Owns: common.py (path helpers; round 2 also read_text_build_version, read_stages/_stages_path read side, failed_stage), spec.md (the status read-budget line only, round 2), review_status.py, mux.py (sidecar readers only), repair.py (sidecar readers only), tests/test_sidecar_readers.py (new), tests/test_review_status*.py (additions only), .procoder/todo/20261214-sidecar-readers.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-sidecar-readers, branch `fix/sidecar-readers`, from origin/main d49f293
 
 ## Description
