@@ -41,3 +41,54 @@ Checkout: /home/xena/work/code/DubTitlerr-mux-subsource, branch `fix/mux-sub-sou
 ## Evidence
 
 ## Result
+
+**Outcome:** `mux.sub_source` now finds the `.ass`/`.srt` where the writers put them under `OUTPUT_ROOT`, and delivery works from there. The same bug is fixed in the two other in-Owns readers (review server, publish export). Several readers outside Owns share it and are listed below as escalations. Commit on `fix/mux-sub-source`, not pushed.
+
+### What changed
+
+- `mux.py`:
+  - `sub_source` resolves each candidate through `common.out_path`, the reader's twin of the `out_for` the writers use. It returns the real location, which may not be beside the video. With `OUTPUT_ROOT` empty, or a stem outside `MEDIA_ROOT`, `out_path` is the identity, so nothing changes.
+  - The subtitle is delivered beside the video, so `deliver_sidecar` now moves it through a new `_move_into_place`: `os.replace`, and on `EXDEV` (output tree on another filesystem) a copy to a temp name in the destination directory, `os.replace`, then drop the source. The rollback path uses it too.
+  - The post-mux cleanup that deleted `stem + .ass/.srt/.ass.part` is now `drop_built_subtitles`, which removes them from where the writers put them.
+- `review_server.py`:
+  - `known_stems` also walks `out_path(root)` when it differs. A stem found there is mapped back to its MEDIA path, the key every route and `unresolved.py` use. Stems are de-duplicated.
+  - `handle_apply` reads `conf.json` from `out_path(stem + CONF_SUFFIX)`, and its allow-list accepts the mirrored root as well. conf.json is the subtitle source written by `generate.py` through `out_for`; before this, a review-server run with `OUTPUT_ROOT` set saw no episodes.
+- `tools/export_subtitles.py` (publish helper): `dialogue_srt` reads `conf.json` through `out_path`.
+- `tests/test_mux_sub_source.py` (new, 20 tests).
+
+### Writers re-located at 34dcd3b (each confirmed to write through `out_for`)
+
+- `generate.py:852` `srt = out_for(stem + SUFFIX)`; also `:853` conf.json, `:682` qc, `:448` words.
+- `repair.py:1842` `srt_out = out_for(srt)`, then `atomic_write(srt_out, ...)` at `:1863`.
+- `dub_signs_merge.py:688` `out_ass = out_for(stem + ".eng.dubtitles.ass")`, and its `.part` beside it.
+
+A test per module greps the source for that call, so a writer that stops using `out_for` fails the suite instead of making the lookup wrong. The generate test runs the real `generate.text_stages`; the `.ass` and repair cases write with `common.out_for` the way those writers do, because their real entry points need a video with signs streams and an LLM.
+
+### Every other raw subtitle read
+
+Fixed (in Owns): `mux.py` `sub_source` and the post-mux cleanup; `review_server.py` `known_stems` and the conf read; `tools/export_subtitles.py:85`.
+
+Deliberately raw, left alone:
+
+- The stamp (`.dubtitles.done`), the video, `.dubtitles.mux.log`, the recovery marker, `cleanup_old_temps`, and the delivered sidecar (`sidecar_target`, `_remove_old_deliveries`, `_keep_foreign_subtitle`): all beside the video by design, and no writer uses `out_for` for them.
+- `tools/export_subtitles.py:322,350` read the export directory, not the library.
+- `tools/publish_subtitles.sh` has no subtitle path of its own (it calls `export_subtitles.py`).
+
+Same bug, outside Owns (escalations; not examined end to end):
+
+- `common.py:919` `delivery_state` tests the artifact with `os.path.exists(stem + s)`. mux calls it, so with `OUTPUT_ROOT` set the "awaiting-regeneration" hold never fires: a stale stamp is read as "work" and last version's subtitle can be re-delivered.
+- `repair.py:1411` / `:1420`: `_process_episode` takes `srt = stem + SRT_SUFFIX` and returns "skip"/`no-srt` if it is not beside the video, though it rewrites it through `out_for` at `:1842`. Under `OUTPUT_ROOT` repair skips every episode.
+- `dub_signs_merge.py:737` removes the raw `srt` after installing the `.ass`, and `:754` finds `.srt` files by walking the roots, so under `OUTPUT_ROOT` it does not find them and does not delete the redundant `.srt`.
+- `generate.py:955, :983, :985, :1214, :1216`: the "already assembled / SKIP_IF_SRT" checks use raw `stem + ...`; `SIDECAR_SUFFIXES` (`:412`) and `park_stale_sidecars` work on the raw stem.
+- `merge_pass.sh:177, :205, :227` (find and test on `$stem.eng.dubtitles.*`) and `gen_loop.sh:292-296, :432-438` (the stall detector counts `*.eng.dubtitles.srt` under `$ANIME`).
+- `mine_glossary.py:370`, `glossary_acquire.py:233`, `recreate_srt.py:21`, `tools/reapply_glossary.py:153`: raw reads or writes of the `.srt`.
+
+Behaviour choice: with `OUTPUT_ROOT` set, `sub_source` looks only where the writers write. A subtitle left beside the video from before `OUTPUT_ROOT` was set is not picked up (a fallback could prefer a stale file over a fresh one). Say if you want the fallback.
+
+### Evidence (verified)
+
+- Without the fix: I reverse-applied my `mux.py`/`review_server.py`/`export_subtitles.py` diff and ran `pytest tests/test_mux_sub_source.py`: `10 failed, 10 passed`. The failures are `sub_source_finds_the_srt_generate_wrote`, `..._ass_dub_signs_merge_wrote`, `..._srt_repair_rewrote`, `the_ass_is_still_preferred_over_the_srt`, `sidecar_delivery_moves_the_subtitle_from_output_root...`, `sidecar_delivery_survives_a_cross_device_move`, `mux_mode_cleanup_removes_the_output_root_subtitles_too`, `mux_process_reports_no_sub_only_when_there_is_none`, `review_server_discovers_episodes...` and `publish_export_reads_the_conf_json_from_output_root`. The ten passes include all the `OUTPUT_ROOT`-empty tests. With the fix re-applied: `20 passed`.
+- `python -m pytest -p no:cacheprovider -o addopts="" -q` (`.venv/bin` first on PATH): `5282 passed in 291.67s`.
+- `ruff check .`: `All checks passed!`.
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>`: `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 38 hygiene finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists `mux.py`, `review_server.py`, `tools/export_subtitles.py`, the new test file and this task file.
