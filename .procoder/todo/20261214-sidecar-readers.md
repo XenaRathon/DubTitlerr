@@ -182,3 +182,7 @@ Out of scope: atomic JSON writes (#47, a later task) and anything else in `mux.p
 
 1. **`clear_stage` still resolves its path with `out_for`, which creates the directory.** It returns early when the sidecar is missing, but only after `out_for` has run. It is a write-side function, so I left it with the writers.
 2. **`spec.md` table formatting** predates this branch (see the gate note).
+
+## Review
+
+47e2197 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-sidecar-readers/reviewer-47e2197.json
