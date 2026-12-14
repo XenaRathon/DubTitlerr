@@ -22,7 +22,7 @@ Replace `.github/ISSUE_TEMPLATE/bug_report.md` with GitHub issue forms (read Git
 
    Optional: media server (Plex, Jellyfin, Emby, Kodi, other) and show type (dub with fansub track, dub only, other). Label it `bug`.
 2. **`feature_request.yml`:** states the scope up front (English dubs, self-hosted, GPL-3.0), then asks for the problem, the proposal and alternatives. Label `enhancement`.
-3. **`config.yml`:** `blank_issues_enabled: false`, and contact links to the Discord (take the link from README) and to the docs site https://dubtitlerr.com for usage questions. Use a URL from the repo; don't invent one.
+3. **`config.yml`:** `blank_issues_enabled: false`, and a contact link to the docs site https://dubtitlerr.com for usage questions (no Discord link: user decision 2026-12-14). Use a URL from the repo; don't invent one.
 4. Keep the existing bug template's useful prompts; drop nothing that matters.
 
 **Checks:**
@@ -44,7 +44,7 @@ Replace `.github/ISSUE_TEMPLATE/bug_report.md` with GitHub issue forms (read Git
 
 ## Acceptance criteria
 
-- [ ] `bug.yml` has the required fields listed (version, install method, GPU/CPU, what happened, steps, logs) and labels `bug`; `feature_request.yml` states the scope; `config.yml` disables blank issues and links Discord and the docs site from repo sources.
+- [ ] `bug.yml` has the required fields listed (version, install method, GPU/CPU, what happened, steps, logs) and labels `bug`; `feature_request.yml` states the scope; `config.yml` disables blank issues and links the docs site from repo sources (no Discord link: user, 2026-12-14).
 - [ ] All three validate against the issue-forms and config schemas (outputs pasted); the GitHub docs used are cited.
 - [ ] Gate passes (output pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
