@@ -124,3 +124,7 @@ Raw on both sides: the stamp `.dubtitles.done`, `.dubtitles.mux.log` (`mux.py:11
 - **Diff:** `git diff --name-only origin/main...HEAD` lists the task file, `common.py`, `generate.py`, `tests/test_sidecar_followups.py` and `tools/reclaim_orphans.py`, all in Owns. In `generate.py` only `_sidecar_paths` (new) and the three named functions changed.
 
 **Escalation (minor, outside Owns):** the log line in `process()` reads "previous output kept as <names> -- drop the .stale suffix to recover it" (`generate.py`, where `parked_sidecars` is called). It names the files but not their folder. Under `OUTPUT_ROOT` they sit there, not next to the video, so an operator recovering by hand has to know to look under `OUTPUT_ROOT`. Not changed.
+
+## Review
+
+21ac6d1 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-sidecar-followups/reviewer-21ac6d1.json
