@@ -41,3 +41,31 @@ Tests: the matching message with COMPUTE=int8 logs the hint; the same message wi
 ## Evidence
 
 ## Result
+
+**Outcome:** when a GPU whose cuBLAS has no int8 path crashes ctranslate2, `generate.py` now logs one plain fix line before it exits, only for an int8 compute type. Everything else is as before, including the exit code (3). Branch `fix/cublas-int8-hint`, commit `fix(generate): say how to fix a GPU with no int8 cuBLAS path`; nothing pushed.
+
+### What changed
+
+- `generate.py`:
+  - New `cublas_int8_hint(exc, compute)` and the constant `CUBLAS_INT8_HINT`. It returns the hint when `"CUBLAS"` is in the upper-cased message and `"int8"` is in the lower-cased compute type, else `None`.
+  - In the GPU branch of `main()` (a `RuntimeError` from `process`), after the existing "CUDA/GPU error ... exiting" line and before `sys.exit(3)`, it logs `  This GPU has no int8 path. Set COMPUTE_TYPE=float16 (or int8_float16) in Settings and restart.` when the hint applies. The branch and the exit code are untouched.
+  - The `COMPUTE_TYPE` comment in the module docstring (line 28) now names float16 or int8_float16 for cards with no int8 cuBLAS path.
+- `tests/test_generate_cublas_hint.py` (new, 11 test cases, driving the real `main()` with a failing `process`): the cuBLAS message with each of `int8`, `int8_float16`, `int8_float32`, `int8_bfloat16` logs the hint exactly once and exits 3; the same message with `float16`, `float32`, `bfloat16`, `default` logs no hint and takes today's path; an out-of-memory `RuntimeError` with `int8` logs the existing line, no hint, exit 3; a lower-case spelling still matches; a `ValueError` that mentions cuBLAS neither hints nor exits (the existing C15 rule that only the exception type decides a GPU error).
+
+### Sources for the message (the task asks for both)
+
+1. **Verbatim `backend/app/pipeline/transcribe.py` at commit `52a72a4`** (read with `gh api repos/wastedpadre/verbatim/contents/backend/app/pipeline/transcribe.py?ref=52a72a4`). Its `_explain_cuda` rewrites a failure when `"CUBLAS" in str(exc).upper()` and `"int8" in config.COMPUTE_TYPE`, and its comment says ctranslate2 lists int8 types as supported on Blackwell, "then the first matmul dies", with no cheap way to preflight. Verified.
+2. **ctranslate2 docs** (`ctx7 docs /opennmt/ctranslate2`, `docs/quantization.md`): documents int8 support as "NVIDIA GPU with Compute Capability >= 7.0 or 6.1", which is why the library reports int8 as available. The docs I got do not quote the cuBLAS error text. The text `cuBLAS failed with status CUBLAS_STATUS_NOT_SUPPORTED` in my tests is from memory of ctranslate2's own error message and bug reports and is **unverified** against a real Blackwell card. The match only needs `CUBLAS` in the message, as Verbatim's does, so it holds for any cuBLAS status name.
+
+### Criteria, with evidence (verified)
+
+- **Hint when int8, only then:** the first two test groups above.
+- **Other RuntimeErrors unchanged:** `test_an_unrelated_runtime_error_takes_todays_path_unchanged` (exact existing log line, exit 3, no hint) and the float-type group (existing line, exit 3).
+- **Copied Verbatim code carries its MIT notice:** no Verbatim code is copied (the idea and the matching condition are described in my own words, and the docstring cites Verbatim, MIT, © 2026 wastedpadre), so there is no `THIRD_PARTY_NOTICES` to change; the repo has no such file. If the lead counts the one-line condition as copied, the notice file would need creating, outside what the repo has today.
+- **Fails without the fix:** with `generate.py` restored from origin/main (`git checkout origin/main -- generate.py`, then back), `tests/test_generate_cublas_hint.py` gives `5 failed, 6 passed`: the four int8 compute types of the first test and the case-insensitive one fail on `assert out.count(HINT) == 1` (`0 == 1`). The six passing ones are the unchanged-behaviour tests, which should pass on both.
+- **Gate and suites:** `ruff check .` → `All checks passed!`; `ruff format --check` clean on both files; `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH) → `5198 passed in 276.64s`; `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 17 hygiene finding(s) (0 blocking)`; `git diff --name-only origin/main...HEAD` lists `generate.py`, the new test file and this task file only.
+
+### Escalations
+
+1. **Stopping the endless restart (task point 2, the lead decides).** Today the loop relaunches `generate.py` after exit 3 and the same card crashes on the next episode, forever; the hint is logged on every restart but nothing stops it. The recommendation stands: exit with a distinct code for this one error (for example 78, the "configuration error" code `mux.py` already uses for bad backup settings), and have `gen_loop.sh` treat it as "stop relaunching and report". `gen_loop.sh`'s crash-resume loop and `container_run.sh` are outside Owns, and I did not look at how the relauncher reads exit codes beyond `gen_loop.sh` treating any nonzero as a crash, so the change needs checking there. The test file pins exit 3 for now (`assert code == 3  # ... a distinct code is for the lead to decide`); it changes in one line if the lead picks another code.
+2. **The hint names "Settings".** Whether `COMPUTE_TYPE` is editable in the web Settings page I did not check (the task text says it is; I wrote the line as given).
