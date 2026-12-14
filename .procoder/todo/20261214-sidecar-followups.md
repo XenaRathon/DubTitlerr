@@ -5,7 +5,7 @@ Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder2)
 Reason: follow-ups the critic found on #48 (PR #95, critic I1/I2); same seat that fixed #48.
-Owns: generate.py (park_stale_sidecars only), tools/reclaim_orphans.py (the sidecar re-key only), common.py (clear_stage path only), tests/test_sidecar_followups.py (new), other tests (additions only), .procoder/todo/20261214-sidecar-followups.md (Result only)
+Owns: generate.py (park_stale_sidecars, and in round 2 parked_sidecars and drop_parked_sidecars), tools/reclaim_orphans.py (the sidecar re-key only), common.py (clear_stage path only), tests/test_sidecar_followups.py (new), other tests (additions only), .procoder/todo/20261214-sidecar-followups.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-sidecar-followups, branch `fix/sidecar-followups`, from origin/main 7622964
 
 ## Description
