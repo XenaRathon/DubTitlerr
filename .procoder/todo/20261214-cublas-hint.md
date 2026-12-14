@@ -112,3 +112,9 @@ Append a "Round 2" part to `## Result`.
 1. **A request that always hits 78 is retried every pass.** It stays at the front of the queue, so each pass (`RESCAN_INTERVAL`, default 6 h) loads the model, fails on the first episode and stops; sweeps are held back for as long as the setting is wrong, which is the intent ("stop and report"), but the user sees no Runs-page message beyond the log line.
 2. **The idle-wait skip is mine, beyond the written spec:** without it the idle wait would re-run the pending request every `REQUEST_POLL_INTERVAL` seconds with the same result.
 3. **Other `.fail` markers from before this fix remain:** episodes already marked failed by the old behaviour on an int8-less card still need clearing by hand; I did not touch them (outside Owns, and deletion needs a look at the target).
+
+## Review
+
+f450b3a reviewer @ code-reviewer: REJECT, verdict file reviews/20261214-cublas-hint/reviewer-f450b3a.json
+
+- [should-fix] `gen_loop.sh:410`: `drain_requests` inside the sweep loop has no `_gpu_config_stop` check after it. If a request is queued while an earlier sweep show runs (or while `wait_for_window` waits) and hits `rc=78` at `gen_loop.sh:298-318`, `drain_requests` sets `_gpu_config_stop=1`, requeues the request, and returns to `gen_loop.sh:411`, which proceeds to run `prep_show "$show"` (`mine`/`acquire`/`verify`) and `generate.py` on the next sweep show instead of stopping the pass. Add `[ "$_gpu_config_stop" -eq 0 ] || break` after `drain_requests` at `gen_loop.sh:410` and a test covering a mid-sweep queued request returning 78.
