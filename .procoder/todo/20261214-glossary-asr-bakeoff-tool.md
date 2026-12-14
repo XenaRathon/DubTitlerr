@@ -163,3 +163,19 @@ Checked: HEAD is e1abe29 (matches REVIEW_SHA); the criteria hash matches; 285d53
 - [info] I2: the noise floor (judgement call 5, accepted) uses the per-episode spread, not the spread of the mean. It's conservative: it makes ε larger, so "measure more" or "drop" comes out more often than "keep".
 
 1a4bd6f reviewer @ code-reviewer: PASS, verdict file reviews/20261214-glossary-asr-bakeoff-tool/reviewer-1a4bd6f.json
+
+22bbaf3 critic @ critic: PASS, verdict file reviews/20261214-glossary-asr-bakeoff-tool/critic-22bbaf3.json
+
+Checked:
+- HEAD is 22bbaf3 (matches REVIEW_SHA); the criteria hash matches. e1abe29..22bbaf3 changes the tool (`false_names` plus the report's methodology line), its tests and this task file.
+- `tests/test_glossary_asr_bakeoff.py` → `51 passed`. The same test file against e1abe29's code (`git archive` into a scratch tree) → `3 failed, 48 passed`: the hyphenated-reference test, the short-parts test and the I1 report-line test.
+- `ruff check` on both files is clean.
+
+- **K1 (e1abe29) fixed:** `false_names` now splits a card token (before its apostrophe) on `-` and judges each part of 3+ letters against the same `known` set, which `normalise_words` builds from hyphen-split words.
+  - Cards that copy the reference's `Gum-Gum` / `Luffy-san` give 0, the same as the unhyphenated spelling.
+  - An invented `Zorbo-kun` still counts once per occurrence, as do `Luffy-kun` with an honorific the reference lacks and `Zorbo-san`.
+  - The Full arm is no longer penalised for restoring hyphenated names, so §5's guard compares arms fairly.
+  - Also checked: `Sea-King` style compounds of English words now count 0 (each part is English), and an `O'Name` token still has no part long enough to judge, as before.
+- **I1 addressed:** the report's opening paragraph now states case-insensitive whole-word matching, the common-word effect and possessives as separate terms.
+- I2 (noise floor per episode, conservative) stands as an accepted judgement call; nothing to do.
+- The rest of the scoring math and the bootstrap are unchanged since my e1abe29 read.
