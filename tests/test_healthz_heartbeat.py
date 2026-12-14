@@ -29,6 +29,8 @@ with open(os.environ["CALLLOG"], "a") as f:
 _STUB_GENERATE = (
     _SNAP.format(name="generate")
     + 'open(os.environ["CALLLOG"] + ".argv", "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+    + 'if os.environ.get("GEN_WRITES_SCHEDULE"):  # the window closes while this show is being generated\n'
+    + '    open(os.path.join(os.environ["CONFIG_DIR"], "schedule.json"), "w").write(os.environ["GEN_WRITES_SCHEDULE"])\n'
     + 'if not os.environ.get("NO_STOP"):\n    open(os.environ["STOP_FLAG"], "w").close()\n'
 )
 # `date +%s` counts up by one per call, so every sign of life carries a different time and a missing write cannot hide behind
@@ -57,6 +59,9 @@ def _run_loop(
     fake_date=False,
     stop_after_sleeps=None,
     schedule=None,
+    seed_status=None,
+    preset_stop=False,
+    order_text="Other\n",
     **extra,
 ):
     app = tmp_path / "app"
@@ -78,6 +83,7 @@ def _run_loop(
             f.write(
                 "sleep_unless_stopped() { _sus_n=$((${_sus_n:-0} + 1)); "
                 'echo "$1" >>"${SLEEPLOG:-/dev/null}"; '
+                '[ -z "${INODELOG:-}" ] || ls -i "$CONFIG_DIR/run-status-gen.json" >>"$INODELOG" 2>/dev/null; '
                 f'if [ "$_sus_n" -ge {stop_after_sleeps} ]; then : >"$STOP_FLAG"; fi; return 0; }}\n'
             )
     anime = tmp_path / "anime"
@@ -86,7 +92,7 @@ def _run_loop(
         (anime / "Other").mkdir()
     order = tmp_path / "order.txt"
     if with_order:
-        order.write_text("Other\n")
+        order.write_text(order_text)
     gloss = tmp_path / "gloss"
     gloss.mkdir()
     (gloss / "Other.json").write_text("{}")  # a glossary on disk turns ACQUIRE and VERIFY on for the show
@@ -95,6 +101,10 @@ def _run_loop(
     requests_dir.mkdir(parents=True)
     if schedule is not None:
         (cfg / "schedule.json").write_text(json.dumps(schedule))
+    if seed_status is not None:  # what a restart or a soft stop leaves behind
+        (cfg / "run-status-gen.json").write_text(json.dumps(seed_status))
+    if preset_stop:
+        (tmp_path / "stop").write_text("")
     if requests:
         (requests_dir / "20261012T100000Z-11111111.json").write_text(
             json.dumps({"id": "20261012T100000Z-11111111", "show": "Frieren", "generate_only_re": "S01E01", "status": "pending"})
@@ -437,3 +447,71 @@ def test_a_heartbeat_that_cannot_be_serialised_leaves_no_temp_file(tmp_path, mon
     with pytest.raises(TypeError):
         common.heartbeat(bad=object())
     assert list(tmp_path.iterdir()) == []
+
+
+# --- the generate row never outlives the work: a closed window, a restart --------------------------------------------------
+
+
+def _closed_window():
+    return {
+        "enabled": True,
+        "open": time.strftime("%H:%M", time.gmtime(time.time() + 7200)),
+        "close": time.strftime("%H:%M", time.gmtime(time.time() + 10800)),
+        "tz": "UTC",
+    }
+
+
+def _running_row(stage="generate", show="Frieren"):
+    old = int(time.time()) - 7200
+    return {"show": show, "episode": "S01E01", "stage": stage, "started_at": old, "updated_at": old, "sweep_started_at": old}
+
+
+def test_a_window_that_closes_mid_pass_leaves_the_generate_row_idle_not_stale(tmp_path):
+    # the pass is generating its first show when the window closes; the loop then waits on the closed window for the next show
+    proc, calls, cfg = _run_loop(
+        tmp_path,
+        order_text="Other\nFrieren\n",
+        stop_after_sleeps=2,
+        SCHEDULE_CHECK_INTERVAL="1",
+        GEN_WRITES_SCHEDULE=json.dumps(_closed_window()),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert [c[0] for c in calls] == ["mine", "acquire", "verify", "generate"]  # the first show ran; the second did not start
+    assert calls[-1][1]["stage"] == "generate"  # the row did say generate while it ran
+    assert "schedule window closed" in proc.stdout
+    assert json.loads((cfg / "run-status-gen.json").read_text())["state"] == "idle"  # and does not once the loop is waiting
+
+
+def test_booting_straight_into_a_closed_window_shows_idle(tmp_path):
+    proc, calls, cfg = _run_loop(
+        tmp_path, stop_after_sleeps=1, schedule=_closed_window(), seed_status=_running_row(), SCHEDULE_CHECK_INTERVAL="1"
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert calls == []
+    assert json.loads((cfg / "run-status-gen.json").read_text())["state"] == "idle"
+
+
+def test_the_idle_row_is_written_once_per_wait_not_on_every_check(tmp_path):
+    # three closed checks, one idle write: the file (an atomic replace gives it a new inode each time) stays the same through the wait
+    log = tmp_path / "inodes.log"
+    proc, _, cfg = _run_loop(
+        tmp_path,
+        stop_after_sleeps=3,
+        schedule=_closed_window(),
+        seed_status=_running_row(),
+        SCHEDULE_CHECK_INTERVAL="1",
+        INODELOG=str(log),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.stdout.count("schedule window closed") == 3
+    inodes = [line.split()[0] for line in log.read_text().splitlines()]
+    assert len(inodes) == 3 and len(set(inodes)) == 1, inodes
+
+
+def test_the_generate_loop_clears_a_row_left_by_a_restart_before_any_work(tmp_path):
+    # a soft stop mid-stage, then the container comes back: the stop flag is up, so the loop does no work, yet the row is cleared
+    proc, calls, cfg = _run_loop(tmp_path, seed_status=_running_row("verify"), preset_stop=True)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert calls == [] and "soft stop, not starting the next sweep" in proc.stdout
+    row = json.loads((cfg / "run-status-gen.json").read_text())
+    assert row["state"] == "idle" and set(row) == {"state", "updated_at"}

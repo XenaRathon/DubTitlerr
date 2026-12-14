@@ -98,11 +98,18 @@ check_window_open() {
 }
 
 wait_for_window() {
+	_w_idle=0
 	while :; do
 		if stop_requested; then return 0; fi
 		check_window_open
 		[ "$is_open" = "open" ] && return 0
 		echo "gen_loop: schedule window closed — sleeping ${SCHEDULE_CHECK_INTERVAL:-60}s"
+		# A closed window is no work in flight: the Runs page must not keep showing the show the loop last started
+		# (it would read "stale" for as long as the window stays shut). Written once per wait.
+		if [ "$_w_idle" -eq 0 ]; then
+			gen_status idle
+			_w_idle=1
+		fi
 		gen_alive
 		_wait_s="${SCHEDULE_CHECK_INTERVAL:-60}"
 		# a long check interval must not leave /healthz without a sign of life: wake at least every 10 minutes
@@ -316,6 +323,9 @@ EOF
 		fi
 	done
 }
+
+# Nothing is running yet: clear a row left by a restart or a soft stop, before any work and before a closed window can be waited on.
+gen_status idle
 
 while :; do
 	pruned_this_sweep=0

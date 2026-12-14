@@ -18,6 +18,16 @@ ROOT="${MERGE_ROOTS:-/media/Anime Library}"
 # `sh /app/merge_pass.sh` finds its stages without APP_DIR. container_run.sh still exports it.
 APP="${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" # so inline `python3 -c "import common"` snippets resolve
+# The merge loop's run status (the Runs page's "Now running"): {episode, stage, started_at, updated_at}, or idle between passes, in
+# the directory of HEARTBEAT_PATH. Written whole by common.py, only by this loop, failure-swallowed so it can never stop a pass.
+# run_status STAGE [STEM]
+run_status() {
+	python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" merge "$1" "" "${2:+$(basename "$2")}" "" </dev/null || true
+}
+
+# Nothing is running yet: clear a row left by a restart or a soft stop, before any work (a pass that stops on a configuration error
+# below leaves the loop idle too, which is what it is).
+run_status idle
 # Stored settings (settings.json / secrets.json, written by the web UI): applied at the start of EVERY pass, so a change takes
 # effect at the next pass boundary and never mid-episode. NOT `source`d: review_settings_write.py parses and re-validates the
 # files and prints only registered, shell-quoted `export` lines. The guard is the exporter, not a settings file: once the old
@@ -109,13 +119,6 @@ cd "$ROOT" || {
 # Soft stop: stop_requested comes from lib.sh; without it nothing ever stops.
 command -v stop_requested >/dev/null 2>&1 || stop_requested() { return 1; }
 command -v library_sweep_enabled >/dev/null 2>&1 || library_sweep_enabled() { return 0; }
-
-# The merge loop's run status (the Runs page's "Now running"): {episode, stage, started_at, updated_at}, or idle between passes, in
-# the directory of HEARTBEAT_PATH. Written whole by common.py, only by this loop, failure-swallowed so it can never stop a pass.
-# run_status STAGE [STEM]
-run_status() {
-	python3 -c "import common,sys; common.run_status_main(sys.argv[1:])" merge "$1" "" "${2:+$(basename "$2")}" "" </dev/null || true
-}
 
 # SCAN_DIRS ("$@" below): where the pass looks. The whole library by default. With LIBRARY_SWEEP off, only the show folders that
 # have a run request (pending, running, or done within the 7-day prune window), so nothing spends repair tokens unqueued.

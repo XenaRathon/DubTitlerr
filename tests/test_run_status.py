@@ -443,3 +443,21 @@ def test_the_stale_threshold_is_one_named_constant_of_45_minutes(api, cfg):
     # 20 minutes without a write, as in the middle of an ACQUIRE: running, not stale
     _put(cfg, "gen", {"show": "A", "episode": None, "stage": "acquire", "started_at": now - 1200, "updated_at": now - 1200})
     assert "stale" not in api()[1]["generate"]
+
+
+def test_merge_pass_clears_a_row_left_by_a_restart_before_any_work(tmp_path, cfg):
+    # a soft stop or a restart mid-mux left the row; the pass then stops on a configuration error before any stage runs,
+    # so only the write at the start of the pass can have cleared it
+    old = int(time.time()) - 7200
+    (cfg / "run-status-merge.json").write_text(
+        json.dumps({"episode": "ep01", "stage": "mux", "started_at": old, "updated_at": old})
+    )
+    root = _merge_library(tmp_path)
+    env = _merge_env(tmp_path, cfg, root, OUTPUT_MODE="nonsense")
+    res = subprocess.run(
+        ["/bin/sh", os.path.join(REPO, "merge_pass.sh")], env=env, cwd=str(root), capture_output=True, text=True, timeout=60
+    )
+    assert res.returncode == 1 and "FATAL" in res.stdout, res.stdout + res.stderr
+    assert not (tmp_path / "calls.log").exists()  # no stage ran
+    row = _read(cfg, "merge")
+    assert row["state"] == "idle" and set(row) == {"state", "updated_at"} and row["updated_at"] > old
