@@ -1140,6 +1140,16 @@ def filter_only_re(files, pattern):
     return kept
 
 
+def _run_status(video):
+    """The generate loop's "Now running" line: this show, this episode. Only when gen_loop.sh drives the run (it exports
+    RUN_SWEEP_STARTED_AT); a hand-run generate.py leaves the status file alone. Never raises."""
+    sweep = os.environ.get("RUN_SWEEP_STARTED_AT", "")
+    if sweep:
+        common.run_status_main(
+            ["gen", "generate", os.environ.get("SHOW_NAME", ""), os.path.splitext(os.path.basename(video))[0], sweep]
+        )
+
+
 def main():
     args = sys.argv[1:]
     files = []
@@ -1216,6 +1226,7 @@ def main():
             log("stop requested: not starting", os.path.basename(v))
             break
         log("→", os.path.basename(v), "(text)")
+        _run_status(v)
         try:
             log("  ", process_text(v))
         except Exception as e:
@@ -1225,6 +1236,7 @@ def main():
             log("stop requested: not starting", os.path.basename(v))
             break
         log("→", os.path.basename(v))
+        _run_status(v)
         try:
             status = process(v)  # one bad episode must not abort the show
             log("  ", status)
