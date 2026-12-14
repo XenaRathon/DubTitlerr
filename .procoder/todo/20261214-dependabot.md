@@ -104,3 +104,7 @@ DubTitlerr has no Jules any more, so dependency bumps come from Dependabot from 
 3. **Dependabot can't push workflow changes either.** GitHub Actions bumps will arrive as PRs that touch `.github/workflows/*`. Merging them through the GitHub UI is fine, but a seat rebasing them locally would hit the same workflow-scope token limit the task mentions.
 4. **`gh pr list` returned HTTP 401** (no gh auth in this seat). The AGENTS.md check for open PRs on shared files doesn't cover `.github/dependabot.yml`, so it wasn't needed. Noted in case the lead wants to confirm no open PR adds a Dependabot config.
 5. **Task header:** it says "coder@claude sonnet"; this seat ran Opus.
+
+## Review
+
+537447a reviewer @ code-reviewer: PASS, verdict file reviews/20261214-dependabot/reviewer-537447a.json
