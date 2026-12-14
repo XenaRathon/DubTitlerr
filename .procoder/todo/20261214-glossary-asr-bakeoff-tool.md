@@ -109,3 +109,24 @@ Not in this task: the run itself (homelab), and the redacted README, which comes
 ## Review
 
 285d53d reviewer @ code-reviewer: PASS, verdict file reviews/20261214-glossary-asr-bakeoff-tool/reviewer-285d53d.json
+
+e1abe29 critic @ critic: REJECT, verdict file reviews/20261214-glossary-asr-bakeoff-tool/critic-e1abe29.json
+
+Checked: HEAD is e1abe29 (matches REVIEW_SHA); the criteria hash matches; 285d53d..e1abe29 touches only this task file. `tests/test_glossary_asr_bakeoff.py` → `47 passed`. `git diff --stat origin/main...HEAD` lists the tool, its test and this task file.
+
+- **Scoring math, read line by line:**
+  - **Recall** (`recall`, :700) is Σ min(r, h) / Σ r over the show's inventory, using whole-word case-insensitive regexes. The by-source split uses the same function on key subsets.
+  - **Averaging:** each episode counts once (`bootstrap_ci` averages per-episode values).
+  - **Paired deltas** (`paired`, :756) resample the per-episode differences, only where both arms have a value. Recall is None for the same episodes in every arm, because `ref_counts` is shared, so the pairs line up.
+  - **Bootstrap** (:741): 2,000 resamples from `random.Random(seed)`. The percentile indices are 50 and 1949 of the sorted means, so exactly 50 resample means fall outside on each side.
+  - **Relative WER** is `ab.wer(reference, cards)` minus None's on the same episode, with the arguments in the right order.
+  - **S2 = S1 with Baseline → `none|none`**, as §2 defines it.
+- **K1 [blocker] The false-name guard counts a correctly spelled hyphenated name as invented.**
+  - **Cause:** `false_names` (:710) builds the known vocabulary with `ab.normalise_words`, whose `[a-z0-9']+` splits on hyphens, but judges card tokens with `_NAME_TOKEN` (`[A-Z][a-z][A-Za-z'-]*`), which keeps them. A card token like `Gum-Gum` or `Luffy-san` becomes `gum-gum` or `luffy-san`. That form is never in `known`, even when the reference and the glossary hold the same spelling, and `is_english` rejects it.
+  - **Repro**, inventory `Gum-Gum Pistol` and `Luffy`, reference `Gum-Gum Pistol! Luffy-san, wait. Gum-Gum Pistol.`:
+    - cards `Gum-Gum Pistol! Luffy-san, wait.`, matching the reference exactly → **2 false names**;
+    - cards `Gum Gum Pistol! Luffy san, wait.` → **0**.
+  - **Why it decides the outcome:** it penalises exactly the arm whose glossary restores hyphenated names and honorifics, which is Full (phrases, `hard_fixes`). §5's guard compares each arm's false-name rate to Full's. An inflated Full rate makes the Baseline pass the guard more easily, so the decision is biased toward "drop the full pipeline". No test has a hyphenated name.
+  - **Fix:** judge a hyphenated token by its parts, each part ≥ 3 letters looked up as today, or add the reference's hyphenated forms to `known`. Add a test where cards matching the reference's `Gum-Gum` / `X-san` give 0, and one where an invented `Zorbo-kun` still counts.
+- [info] I1: inventory matching is case-insensitive, as §3 specifies. A Baseline term that is also a common word (`Captain`, `Marines`, `Will`) is counted in lowercase speech too, and `verbatim_terms` keeps `Luffy's` as a term separate from `Luffy` (judgement call 9). Both dilute the differences between arms rather than bias them toward one arm. Worth a line in the report, not a blocker.
+- [info] I2: the noise floor (judgement call 5, accepted) uses the per-episode spread, not the spread of the mean. It's conservative: it makes ε larger, so "measure more" or "drop" comes out more often than "keep".
