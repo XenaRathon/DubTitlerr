@@ -128,3 +128,18 @@ Raw on both sides: the stamp `.dubtitles.done`, `.dubtitles.mux.log` (`mux.py:11
 ## Review
 
 21ac6d1 reviewer @ code-reviewer: PASS, verdict file reviews/20261214-sidecar-followups/reviewer-21ac6d1.json
+
+7dde9b0 critic @ critic: PASS, verdict file reviews/20261214-sidecar-followups/critic-7dde9b0.json
+
+Checked: HEAD is 7dde9b0 (matches REVIEW_SHA); the criteria hash matches; 21ac6d1..7dde9b0 touches only this task file. `git diff --stat origin/main...HEAD` lists `common.py`, `generate.py`, `tools/reclaim_orphans.py`, the new test and this task file.
+
+- **Tests:** `tests/test_sidecar_followups.py tests/test_sidecar_output.py tests/test_reclaim_orphans.py` → `136 passed`. The new test file run against origin/main's code (`git archive` into a scratch tree) → `10 failed, 13 passed`. Every OUTPUT_ROOT case fails there (park, raw leftover, re-key, clear_stage, and park/find/drop per suffix); the 13 that pass are the OUTPUT_ROOT-empty cases, as intended.
+- **Writer paths checked one by one:**
+  - every suffix in `SIDECAR_SUFFIXES` and in reclaim's `OUT_FOR_WRITTEN` goes through `out_for`: srt and conf at `generate.py:867-868`, qc at `generate.py:697`, ass at `dub_signs_merge.py:688`, unresolved via `unresolved.path_for`, plus words and the repair summary;
+  - the stamp and `mux.log` stay raw, and `.fail`, `.stale` and `.muxtmp.mkv` are still never re-keyed;
+  - mux reads qc at `out_path` (`mux.py:533`), so parking at the writer's path closes the stale `restore_runs_sent` read.
+- **Park, find and drop agree:** `_sidecar_paths` gives the writer's path, then the raw path when it differs. `park_stale_sidecars`, `parked_sidecars` and `drop_parked_sidecars` all use it, so a sidecar parked under OUTPUT_ROOT is also found and dropped there. With OUTPUT_ROOT empty the list is the old raw list.
+- **Re-key:** it creates the new video's folder under OUTPUT_ROOT only right before a rename, and still never overwrites a live file.
+- **clear_stage** resolves with `out_path` (`_stages_path(create=False)`), so it creates nothing on the no-op path.
+- [info] I1, outside Owns and pre-existing: reclaim's `REKEY_SUFFIXES` has no stage sidecar (`STAGES_SUFFIX`), so stage records stay on the old stem after a re-key. Harmless (the new stem just has no records), but worth a line if anyone extends the re-key.
+- [info] I2: the "previous output kept as …" log (`generate.py:801`) names parked files by basename only. Under OUTPUT_ROOT the operator has to know they're in the OUTPUT_ROOT tree.
