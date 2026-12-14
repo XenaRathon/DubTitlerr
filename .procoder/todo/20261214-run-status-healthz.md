@@ -63,6 +63,14 @@ The lead's answers to the escalations. Part A's "`handle_healthz` stays as it is
 
 Append a "Round 2" part to `## Result`; leave the first round as it is.
 
+### Fix round 2 (lead, 2026-12-14, after critic REJECT at cb19a46)
+
+- **K1 (fix):** when `wait_for_window` finds the window closed, write the generate status as idle (`{state: "idle", updated_at}`), so a closed window never shows a stale running row. Test it with the harness the critic used (a window closing mid-pass).
+- **K2 (fix, inside Owns):** at loop start, `gen_loop.sh` and `merge_pass.sh` each write their status as idle before any work, so a row left by a restart or a soft stop is cleared as soon as the loop is back. Don't touch `container_run.sh`. Add a test for each loop.
+- **K3:** no change (the default 18 h threshold is safe).
+
+Append a "Round 3" part to `## Result`.
+
 ### House rules
 
 - **Checkout:** the git worktree named in the task, created by the lead from `origin/main` at the commit named there, with `.venv` and `web/node_modules` linked. Commit only on that branch; never push, rebase or switch branches.
