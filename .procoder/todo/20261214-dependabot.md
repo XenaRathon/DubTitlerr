@@ -1,6 +1,6 @@
 # chore(deps): Dependabot version updates for uv, npm, Docker and GitHub Actions
 
-Status: open
+Status: closed 2026-12-14
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude sonnet (code-coder2)
@@ -27,6 +27,7 @@ DubTitlerr has no Jules any more, so dependency bumps come from Dependabot from 
    - keeps `open-pull-requests-limit` small.
 
    Security updates stay ungrouped (the repo setting).
+
 3. Validate the file: YAML parses, and every directory and manifest it names exists in the repo (show the command). If GitHub's schema is available offline, validate against it. Otherwise say it was checked against the docs only.
 
 `.github/workflows` is not touched: the lead's token can't push workflow changes.
@@ -46,12 +47,34 @@ DubTitlerr has no Jules any more, so dependency bumps come from Dependabot from 
 
 ## Acceptance criteria
 
-- [ ] `.github/dependabot.yml` covers uv, npm (`/web`), docker, docker-compose (or says why not) and github-actions, weekly on Monday, one grouped version-update PR per ecosystem, `chore(deps)` commit prefixes.
-- [ ] Ecosystem names and grouping syntax are cited from current Dependabot docs.
-- [ ] The YAML parses and every directory it names exists (command and output pasted).
-- [ ] `procoder check` on the changed files reports 0 BLOCKING; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] `.github/dependabot.yml` covers uv, npm (`/web`), docker, docker-compose (or says why not) and github-actions, weekly on Monday, one grouped version-update PR per ecosystem, `chore(deps)` commit prefixes.
+- [x] Ecosystem names and grouping syntax are cited from current Dependabot docs.
+- [x] The YAML parses and every directory it names exists (command and output pasted).
+- [x] `procoder check` on the changed files reports 0 BLOCKING; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=f983c65b5bfc0a1c36380386d3353deaf70479f3a11157bd6456ec4fa4c3eba2 -->
+
+Head: 8f34d1ae6b2aca05e392df7db5cb0d335396dfbc
+Criteria sha256: b6be627d63eec5f1ae2416ac26da7f4f1741c6e5a72038f6000ceebfa6fc510a
+
+- reviewer: code-reviewer; review_sha 832c57baacca897917b8a59e89320690a4de854f; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-dependabot/reviewer-832c57b.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha cb140251a717890bc76b29542b0258feb166c799; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-dependabot/critic-cb14025.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49397682738/job/152038629683 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49397682738/job/152038630279 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49397682738/job/152038630610 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49397682738/job/152038630304 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49397682738/job/152038630540 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -113,7 +136,7 @@ DubTitlerr has no Jules any more, so dependency bumps come from Dependabot from 
 
 Checked: HEAD is 283b118 (matches REVIEW_SHA); the criteria hash matches; 537447a..283b118 touches only this task file, so the reviewer's PASS at 537447a (no findings) covers the same config. The YAML parses (five entries, all `weekly`/`monday`); every directory and manifest exists (`pyproject.toml`, `uv.lock`, `web/package.json`, `web/package-lock.json`, `Dockerfile.builder`, `compose.yaml`, `.github/workflows`); `git diff --stat origin/main...HEAD` lists only Owns files. The ecosystem names, `groups`/`applies-to`, and `prefix-development` support (uv and npm only) match the options reference.
 
-- [should-fix] K1 `.github/dependabot.yml:10` (all five `schedule` blocks): the task asks for weekly on Monday *before the Monday triage*. The Result says that with no `time` "the default applies", but the current options reference says otherwise: "By default, Dependabot randomly assigns a time to apply all the updates in the configuration file. You can use the `time` and `timezone` parameters to set a specific runtime" (`dependabot-options-reference.md`, `schedule` > `interval`; ctx7 `/github/docs`). The triage runs once each morning, so a randomly timed Monday run lands after it about half the time, and that week's grouped PRs wait a day. Fix: add `time: "05:00"` (UTC, the default timezone) or another early-Monday time to each `schedule`.
+- [should-fix] K1 `.github/dependabot.yml:10` (all five `schedule` blocks): the task asks for weekly on Monday _before the Monday triage_. The Result says that with no `time` "the default applies", but the current options reference says otherwise: "By default, Dependabot randomly assigns a time to apply all the updates in the configuration file. You can use the `time` and `timezone` parameters to set a specific runtime" (`dependabot-options-reference.md`, `schedule` > `interval`; ctx7 `/github/docs`). The triage runs once each morning, so a randomly timed Monday run lands after it about half the time, and that week's grouped PRs wait a day. Fix: add `time: "05:00"` (UTC, the default timezone) or another early-Monday time to each `schedule`.
 - [info] I1 `Dockerfile.builder:5`: `FROM node:24-alpine` is a major-only tag, so the docker group will propose the next major (`node:25-alpine`, an odd-numbered non-LTS line) as soon as it exists. If the image should stay on LTS, add `ignore: [{dependency-name: "node", update-types: ["version-update:semver-major"]}]` to the docker entry, or review those bumps by hand.
 - [info] I2 The digest work in 20261214-triage-dependencies marks a dependabot PR `security` by a `security` label or the title. This config sets no `labels`, and security updates come from the repo setting, so they get Dependabot's default labels. Whether those include anything that says security is unverified; check it on the first security PR.
 
