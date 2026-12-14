@@ -9,7 +9,7 @@ RUN npm ci
 COPY web/ ./
 RUN npm run check && npm run build
 
-FROM mccloud/subgen:2026.06.2
+FROM mccloud/subgen:2026.12.7
 
 # subgen ships python3 + ffmpeg but no pip; bootstrap pip to add pysubs2 (for the merge step)
 # and jellyfish (Metaphone, glossary.py tier-4 phonetic match -- V2 A4/A5).
