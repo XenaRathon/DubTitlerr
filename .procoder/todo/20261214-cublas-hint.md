@@ -128,7 +128,7 @@ Append a "Round 2" part to `## Result`.
 - The request stays `pending` and no `.dubtitles.fail` exists (asserted in the test).
 - `ruff check .` → `All checks passed!`; `ruff format` clean.
 - `python -m pytest -p no:cacheprovider -o addopts=""` (`.venv/bin` first on PATH) → `5205 passed in 311.46s`.
-- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → see the line printed by that command in the commit's run: `0 blocking` (the only unformatted file is `gen_loop.sh`, on old lines 161 to 162 and 244 to 247, unchanged from round 2).
+- `procoder check --paths-from <git diff --name-only origin/main...HEAD>` → `procoder gate: 4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 28 hygiene finding(s) (0 blocking)` (the only unformatted file is `gen_loop.sh`, on old lines 161 to 162 and 244 to 247, unchanged from round 2).
 
 ## Review
 
