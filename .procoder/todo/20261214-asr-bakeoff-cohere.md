@@ -65,3 +65,84 @@ No model download and no GPU run: that's the homelab's step after this merges.
 ## Evidence
 
 ## Result
+
+**Outcome: done.** The Cohere Transcribe 2 entrant, the cross-report merge and the faster-whisper-free Cohere path are on `feat/asr-bakeoff-cohere`, in commits 47422e8, 4680d00 and 9501d3b. Not pushed; no model download, no GPU run.
+
+**What changed**
+
+- `tools/asr_bakeoff.py`:
+  - **Routing:** `is_cohere_name` matches the `coherelabs/` org prefix, case-insensitive, and is checked before the NeMo fallback.
+  - **`CohereRun` and `run_cohere`,** in `run_qwen`'s shape: lazy `torch`/`transformers` imports, a timed load with a failure recorded as the result, fp16 on cuda, `chunk_wav` with offsets, `unaligned_words` per episode, the VRAM peak, and a proven offload.
+  - **`parse_cohere_words`:** a pure function.
+  - **Settings:** `--cohere-chunk-s` (default 35) and `--cohere-transcript-mode` (`clean` by default, or `verbatim`). Each logs its default when not given.
+  - **`merge_reports`:** `--out` is now repeatable. `--report-only` merges the reports and recomputes agreement across them, and refuses a model label that appears twice. A live run accepts only one `--out`.
+  - **`generate` is imported only when a whisper entrant runs.** The audio path is a local copy (`eng_audio_index`, `extract_wav`, with the same `WHISPER_AUDIO_FILTER`/`FFMPEG_TIMEOUT`/`FFPROBE_TIMEOUT`/`REQUIRE_ENG` behaviour), pinned to generate's argv by a test.
+  - **Verdict output:** the fp16 CAVEAT now names NeMo/Qwen/Cohere. A greedy-decoding CAVEAT appears when a Cohere entrant is present. The entrant line shows `unaligned N`.
+- `tests/test_asr_bakeoff.py`: 27 new tests (68 in the file), none importing a GPU library. The full `run_cohere` path runs against fake `torch`/`transformers` modules.
+- `tools/requirements-cohere.txt` (new): `transformers[torch,audio]>=5.27.0` and `pysubs2>=1.7`, Python 3.11 or later, no faster-whisper.
+- `docs/asr-bakeoff/README.md`: a new "Running the Cohere entrant" section with the venv and §5 commands, the merge form, and the bf16→fp16 and greedy-only caveats.
+- `docs/asr-bakeoff/cohere-transcribe-2.md`, corrections only:
+  - the venv now needs no faster-whisper;
+  - the chunk length is the `--cohere-chunk-s` flag;
+  - prettier re-padded the §4 table.
+
+**Transformers API used.** Checked against the current transformers docs via ctx7 (`/huggingface/transformers`: `docs/source/en/model_doc/cohere_asr_v2.md`, `src/transformers/models/cohere_asr_v2/modeling_cohere_asr_v2.py`) and the model files at commit `e7a14c4`:
+
+- **Loading:** `AutoProcessor.from_pretrained` and `AutoModelForSpeechSeq2Seq.from_pretrained(name, dtype=..., device_map=...)`. In v5 the keyword is `dtype`; `torch_dtype` is the legacy alias (`modeling_utils.py` docstring).
+- **Request:** `processor.apply_transcription_request(audio, language="en", transcript_mode=...).to(model.device, dtype=model.dtype)`. `transcript_mode` takes `verbatim` (the default) or `clean` (model doc; the `prompt_slots` in `processor_config.json`).
+- **Generate:** `model.generate(**inputs, return_alignment_logits=True, num_beams=1, max_new_tokens=448)`.
+  - The source raises `ValueError` unless decoding is greedy or sampled with one sequence, so `num_beams=1` is passed explicitly.
+  - `generation_config.json` has no `num_beams` and sets `max_length` 512, so 448 is set explicitly.
+- **Decode:** `processor.decode(out.sequences, skip_special_tokens=True, audio_chunk_index=inputs.audio_chunk_index)` gives one transcript per audio.
+- **Align:** `processor.align_word_timestamps(texts, out.alignment_logits, inputs.attention_mask, language="en", audio_chunk_index=...)` returns per audio `{"chunks": [{"text", "timestamp": (s, e)}], "unaligned_words": [...]}`.
+- **Token scores: left out.** The path exists: `generate` forwards keyword arguments to the standard `generate` with `return_dict_in_generate=True`. But `summarise`'s logprob thresholds (`HIST_LP_*`) are calibrated for whisper, so a pseudo `avg_logprob` on another scale would fill `logprob_median`/`p05` with misleading numbers.
+
+**Proof, per criterion**
+
+1. **Routing.** `test_run_entrant_dispatches_each_family_to_its_runner` covers 2 Cohere, 2 NeMo (including `nvidia/canary-qwen-2.5b`), Qwen and whisper names, plus `test_cohere_name_router_ignores_cohere_in_a_non_cohere_org`.
+   - Before the fix it failed for the right reason, the misroute: `AssertionError: assert ['run_nemo'] == ['run_cohere']`.
+   - Now it passes.
+2. **`run_cohere` follows the harness rules:**
+   - `test_run_cohere_merges_chunks_in_order_with_offsets_and_counts_unaligned`: two chunks, order and offsets, the `unaligned_words` total, the VRAM peak, fp16, `num_beams=1`, and the per-chunk/episode/offload `empty_cache`;
+   - `test_run_entrant_labels_cohere_fp16_and_carries_the_unaligned_total`;
+   - `test_run_entrant_records_a_failed_cohere_load_as_did_not_load`;
+   - `test_cohere_settings_log_when_they_fall_back_to_defaults`.
+   - The API citations are listed above.
+3. **Merge:**
+   - `test_report_only_merges_reports_and_computes_agreement_across_them`: `main --report-only --out a --out b` prints the whisper↔Cohere agreement.
+   - `test_report_only_refuses_a_model_label_present_in_two_reports`.
+   - A live check with system `/usr/bin/python3`, which has neither faster_whisper nor transformers: `asr_bakeoff.py --report-only --out w.json --out c.json` printed `large-v3 (int8) <-> CohereLabs/cohere-transcribe-2.0 (fp16): 14.29%`. The duplicate case printed `error: model 'large-v3 (int8)' appears in more than one report`.
+4. **No `generate` without whisper:**
+   - `test_a_run_without_whisper_entrants_never_imports_generate`: `main()` with `sys.modules["generate"]` and `["faster_whisper"]` set to `None`, so any import of either would raise.
+   - `test_importing_the_tool_pulls_in_no_gpu_or_whisper_stack`, in a fresh interpreter: no transformers, torch, generate, faster_whisper, nemo or qwen_asr.
+   - `test_a_whisper_run_still_loads_the_glossary`: whisper behaviour is unchanged.
+   - `test_local_audio_path_matches_generate_command_for_command[None|""]` and `test_local_audio_index_honours_require_eng`: the drift guard.
+5. **Requirements and README.** `tools/requirements-cohere.txt` plus the README section give the §5 commands. Not run end to end: that needs the homelab and a model download.
+6. **Gate and suites:**
+   - `PATH=$PWD/.venv/bin:$PATH python -m pytest -p no:cacheprovider -o addopts="" -q` gave **5214 passed in 284.65s**; `tests/test_asr_bakeoff.py` alone gave **68 passed**.
+   - In one earlier full run, `tests/test_bakeoff.py::test_ask_openai_total_deadline_cuts_off_a_trickling_server_and_is_opt_in` failed once. It is a wall-clock check (`< 3.5 s`) on `tools/bakeoff.py`, which this branch does not touch. It passed 3 of 3 alone and in the next full run, so it looks flaky under load.
+   - `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py tools/requirements-cohere.txt docs/asr-bakeoff/README.md docs/asr-bakeoff/cohere-transcribe-2.md` (venv on PATH): "4 clean, 0 unformatted, 0 unchecked, 1 out of scope, 70 hygiene finding(s) (0 blocking)". The infos include C901 complexity on `run_cohere` (12) and `main` (11).
+   - `ruff check` and `ruff format` are clean on both Python files.
+   - `git diff --stat 562cc12...HEAD` lists only Owns files: `.procoder/todo/20261214-asr-bakeoff-cohere.md`, `docs/asr-bakeoff/README.md`, `docs/asr-bakeoff/cohere-transcribe-2.md`, `tests/test_asr_bakeoff.py`, `tools/asr_bakeoff.py` and `tools/requirements-cohere.txt`.
+
+**Deviations from the task text**
+
+- **The chunk length and transcript mode are CLI flags, not environment variables.**
+  - My first version read `COHERE_CHUNK_S` from the environment. `tests/test_settings_registry_scan.py::test_every_env_read_is_in_the_registry` then failed (`missing from settings_registry.REGISTRY: ['COHERE_CHUNK_S', 'COHERE_TRANSCRIPT_MODE']`).
+  - Registering them would mean editing `settings_registry.py`, which is outside Owns, and that registry holds pipeline settings, not harness knobs.
+  - The default is still logged when used. A test (`test_the_cohere_knobs_read_no_environment_variable`) keeps them off the environment.
+- **The audio path is a local copy, not `generate`'s functions.** `_extract_dub_wav` imported `generate` for every entrant, so moving only the `:920` import would not have kept faster-whisper out of the Cohere venv.
+
+**Escalations**
+
+1. **`transcript_mode` default is `clean`, a judgement call.**
+   - `verbatim` (the model's default) keeps fillers such as "uh". Neither whisper output nor a dub script carries them, so `verbatim` would add insertions to Cohere's WER against the Kaguya reference.
+   - `--cohere-transcript-mode verbatim` switches it.
+2. **A duplicated audio path, outside Owns.** The cleaner fix is moving `eng_audio_index`/`extract_wav` (and their constants) out of `generate.py` into a module that doesn't import faster-whisper. Then `asr_bakeoff` could import them again and drop the copy and its drift test.
+3. **Hugging Face metadata requests during the red phase.**
+   - Before `--out` became repeatable, `test_a_live_run_takes_exactly_one_out` reached a real `run_whisper` and faster-whisper tried to fetch `large-v3-turbo` from the Hugging Face Hub.
+   - It failed to write to `/models` (read-only / absent). No weights were downloaded: `~/.cache/huggingface/hub` has no turbo entry, only the pre-existing `faster-whisper-base`/`-tiny`.
+   - Only unauthenticated metadata requests went out. `~/.cache/huggingface/.agent_harnesses.json` is newer than the test file and may have been written then; I left it alone.
+   - The test now has a tripwire runner that fails if a model load is attempted.
+4. **A flaky test, outside Owns.** `tests/test_bakeoff.py::test_ask_openai_total_deadline_cuts_off_a_trickling_server_and_is_opt_in` depends on wall-clock timing and failed once under full-suite load.
+5. **Task header:** it says "coder@claude sonnet"; this seat ran Opus.
