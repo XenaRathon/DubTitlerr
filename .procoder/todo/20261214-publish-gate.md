@@ -149,3 +149,17 @@ Checked: HEAD is d20519d (matches REVIEW_SHA); criteria hash matches; `git diff 
 - **K1 fixed:** `publish_gate.validate_config()`/`validate_config_cli()` validate the mode and all eight thresholds at pass start; `merge_pass.sh` and `mux.main` stop before any stage/episode on a bad value. Inside `mux.process`, gate and audit exceptions are caught per episode: report logs and records `gate-error` then delivers, while enforce refuses and records the refusal.
 - **K2 fixed:** `refusal_record()`/`refusal_holds()` key refusals on artifact SHA-256, mode and threshold values; `mux.process` returns the held refusal before probing duration or re-gating, and `merge_pass.sh` skips assembly/mux while the hold matches. A changed subtitle or threshold re-gates.
 - **Round 2 held:** sidecar report/enforce still spawn no subprocess; `stored_duration` still reads only the recorded words-sidecar value and mux mode still reuses its measurement.
+
+5de880c critic @ critic: PASS, verdict file reviews/20261214-publish-gate/critic-5de880c.json
+
+Checked: HEAD is 5de880c (matches REVIEW_SHA); the criteria hash matches; 1ef2a9f..5de880c changes `merge_pass.sh`, `mux.py`, `publish_gate.py`, the gate tests and this task file. `tests/test_publish_gate.py` → 47 passed, plus my 4 probes. I reran my round-1 probes against a copy of HEAD.
+
+- **K1 is closed.**
+  - In report mode, a threshold typo (`PUBLISH_GATE_MAX_DUR=7,5`), an unparseable artifact line (`... --> ... --> x`) and an `audit` that raises each now deliver (`sidecar`, stamped) and log `gate-error`; before the fix they raised out of `process`.
+  - At pass start, `merge_pass.sh` runs `publish_gate.validate_config_cli()` with `PYTHONPATH="$APP"` (`merge_pass.sh:20`), so the import resolves in the image. The validator returns 2 with a one-line message for `7,5` and 0 for a valid or empty value, and the seam test shows the pass stopping before any stage. `mux.main` repeats the check for a standalone run.
+  - The only new way report mode stops delivery is that deliberate pass-wide FATAL on a bad setting. Gate, record and duration errors are all caught per episode.
+- **K2 is closed.**
+  - With the mux stage cleared between runs, as the pass does, the second enforce run returns `publish-gate-refused` from the hold, with `evaluate_path` called 0 times.
+  - The hold drops when a threshold changes or the subtitle bytes change, and switching to report delivers.
+  - `merge_pass.sh` checks the hold before the assemble branch. The seam test shows the second pass running neither repair nor signs, and a subtitle or threshold change re-running both.
+- [info] I1: in enforce, a transient gate error (for example, a read error on the artifact) is recorded as a refusal, and that refusal holds until the subtitle or a setting changes. That's fail-closed by design, but a one-off I/O hiccup then needs a touch of the subtitle or a threshold to retry. Holding only content failures, not `gate-error` ones, would avoid it.
