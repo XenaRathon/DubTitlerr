@@ -69,6 +69,10 @@ Read these before you pull 0.4.0.
 - Grouped version updates of the uv and npm dependencies (three Python packages; the web toolchain, with TypeScript held at 6).
 - The bake-off API runner refuses redirects, reads its key from the environment only, and never logs or writes it.
 
+### Fixed
+
+- **Glossary hard fixes now match possessive forms** — a token fix for `Frieren` also fixes `Freeran's`, `Freerens'` and their curly-apostrophe forms, keeping the suffix byte-for-byte; ported from the SaxxyToo fork (`64b318b`).
+
 ### Removed
 
 - The `X-Review-Token` header alias is completely removed; send `X-Api-Key` instead. Note that the audit-log operator for callers passing a key changes from `alias:<name>` to `key:<name>`.
