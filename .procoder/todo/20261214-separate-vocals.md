@@ -48,3 +48,33 @@ Usage: `separate_vocals.py --out <dir> [--model htdemucs] [--device cuda|cpu] [-
 ## Evidence
 
 ## Result
+
+**Outcome: done.** Committed as 5a9005b on `feat/separate-vocals`, not pushed. No GPU run and no Demucs install were made; tests use a stub separator.
+
+**What changed**
+
+- `tools/separate_vocals.py` (new): `separate_vocals.py --out DIR [--model htdemucs] [--device cuda|cpu] [--segment 7.8] [--force] [--summary] VIDEO...`.
+  - Reuses `tools.asr_bakeoff._extract_dub_wav` by import (identity asserted in a test); `tools/asr_bakeoff.py` is untouched.
+  - Demucs/torch imported lazily in `load_demucs()`; missing install exits with one line naming `pip install -U demucs` and `docs/asr-bakeoff/demucs.md`.
+  - Uses the Demucs Python API: `Separator(model=..., device=..., segment=..., split=True, progress=False)`, `separator.separate_audio_file(wav)`, `separated["vocals"]`, `separator.samplerate`, `demucs.api.save_audio`; then ffmpeg `-ac 1 -ar 16000 -c:a pcm_s16le`.
+  - Writes `<out>/<sha256(abspath)[:16]>.vocals.wav` atomically (temp in `--out` + `os.replace`) and `<same>.vocals.cost.json` via `common.write_json_atomic`, with `input` (absolute path), `model`, `device`, `gpu_name`, `torch_version`, `demucs_version`, `audio_s`, `wall_s`, `peak_vram_bytes` (`torch.cuda.max_memory_allocated()`, reset per episode), and `segment`.
+  - Per-episode isolation: extraction/separator/conversion errors are written as `error` in that episode's cost file and the rest continue; exit is nonzero if any failed. A failed episode (no stem) is retried next run; skip requires both stem and error-free cost, overridden by `--force`.
+  - `--summary` prints a markdown table from `*.cost.json` grouped by device: per-episode rows then a `**mean (device)**` row; error rows are listed and excluded from the mean. Defaults (`htdemucs`, `cuda`, `7.8` s) are logged when unset.
+- `tests/test_separate_vocals.py` (new, 15 tests): extraction import identity; path-hash cache key; stub separator run and all cost fields; per-episode peak reset; cache skip/missing-half/`--force`; atomic wav write preserving the old target and leaving no temp files; ffmpeg 16 kHz mono args; per-episode error isolation and retry; summary rows/means; one-line lazy-import error; `make_separator` split/segment kwargs; logged flag defaults.
+- `docs/asr-bakeoff/demucs.md` (new): own-venv install, the Demucs API and memory citations, GTX 1060 (card 0) and RTX 2070 Super (card 1) commands, output/cost/resume behaviour, `--summary`, and how part 2 will feed the stems into the bake-off.
+
+**Docs read (2026-12-15, ctx7 `/adefossez/demucs` and `/facebookresearch/demucs`)**
+
+- Demucs API docs, https://github.com/adefossez/demucs/blob/main/docs/api.md: `Separator(model, device, segment, split, ...)`, `separate_audio_file` returns `(origin, separated)` with `separated["vocals"]`, `separator.samplerate`, `save_audio(source, path, samplerate=...)`, `split=True` splits into chunks, `update_parameter(segment=...)` for CUDA OOM.
+- Demucs README, https://github.com/adefossez/demucs/blob/main/README.md: GPU needs "at least 3GB", "about 7GB ... with the default arguments", "`--segment SEGMENT`" reduces split size, "If you only have 3GB memory, set SEGMENT to 8", "Hybrid Transformer models only support a maximum segment length of 7.8 seconds", `PYTORCH_NO_CUDA_MEMORY_CACHING=1`, `-d cpu`; install `pip install -U demucs`; v4.1.0 needs Python 3.10+ and torch 2.1+.
+
+**Evidence**
+
+- **Red first:** `tests/test_separate_vocals.py` was written before the tool and failed at collection: `ImportError: cannot import name 'separate_vocals' from 'tools'`.
+- **Green (`.venv`):** `.venv/bin/python -m pytest tests/test_separate_vocals.py` → `15 passed in 0.08s`.
+- **CI-only venv** (`uv venv --python 3.11` + `pytest pysubs2 jellyfish`; `import numpy` → `ModuleNotFoundError: No module named 'numpy'`): importing `tools.separate_vocals` → `import ok; heavy modules loaded: []`; `pytest -q -rs tests/test_separate_vocals.py` → `15 passed in 0.12s`.
+- **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5390 passed in 301.71s`.
+- **Gate** (`.venv/bin` first on PATH): `procoder check tools/separate_vocals.py tests/test_separate_vocals.py docs/asr-bakeoff/demucs.md` → `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 28 hygiene finding(s) (0 blocking)`. `procoder lint tools/separate_vocals.py tests/test_separate_vocals.py` → `0 finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only `tools/separate_vocals.py`, `tests/test_separate_vocals.py`, `docs/asr-bakeoff/demucs.md` and this task file (all in Owns); `git diff -- tools/asr_bakeoff.py` is empty.
+
+**Escalations:** none. No dependency file was added; homelab installs Demucs in its own venv per `docs/asr-bakeoff/demucs.md`. Note the docs quote segment 8 for 3 GB while htdemucs caps at 7.8 s, so the tool defaults to 7.8 s and documents smaller values if the 1060 OOMs.
