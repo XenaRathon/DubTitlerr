@@ -39,33 +39,66 @@ def cfg(**extra):
     return {"rung": "arc_index", "wiki": WIKI, "index_page": "Plot of Naruto", **extra}
 
 
-# ---- host allowlist: dot-anchored suffix --------------------------- ----
+# ---- host + endpoint safety (generic MediaWiki) --------------------------- ----
 
 
 @pytest.mark.parametrize(
     "wiki",
     [
-        "https://evilfandom.com/api.php",
-        "https://fandom.com.evil.com/api.php",
-        "https://xbulbapedia.bulbagarden.net/w/api.php",
-        "https://bulbapedia.bulbagarden.net.evil.com/w/api.php",
+        "https://127.0.0.1/w/api.php",
+        "https://localhost/w/api.php",
+        "https://169.254.169.254/latest/api.php",
+        "https://[::1]/w/api.php",
+        "https://1.1.1.1/api.php",  # public IP literal: refused too
+        "https://[2606:4700::1111]/w/api.php",
+        "https://naruto.fandom.com:8443/api.php",  # non-443 port
+        "https://user:pw@en.wikipedia.org/w/api.php",
+        "https://custom.wiki.org/api.php",  # not in the default allowlist
         "http://naruto.fandom.com/api.php",
+        "https://en.wikipedia.org/wiki/Frieren",  # a wiki PAGE url: not an api endpoint
+        "https://en.wikipedia.org",  # no api path at all
     ],
 )
-def test_a_lookalike_or_plain_http_host_is_rejected_before_any_request(wiki):
+def test_an_internal_or_non_api_url_is_rejected_before_any_request(wiki):
     def boom(url):
         raise AssertionError("no request may be made")
 
     res = wiki_scope.resolve_scope({"rung": "whole_wiki", "wiki": wiki}, http=boom)
-    assert res.complete is False and res.titles == set() and ("disallowed" in res.notes[0] or "https" in res.notes[0])
+    assert res.complete is False and res.titles == set()
+    assert "disallowed" in res.notes[0] or "https" in res.notes[0] or "api.php" in res.notes[0]
 
 
 @pytest.mark.parametrize(
-    "wiki", ["https://naruto.fandom.com/api.php", "https://fandom.com/api.php", "https://bulbapedia.bulbagarden.net/w/api.php"]
+    "wiki",
+    [
+        "https://naruto.fandom.com/api.php",
+        "https://fandom.com/api.php",
+        "https://bulbapedia.bulbagarden.net/w/api.php",
+    ],
 )
-def test_the_real_hosts_are_accepted(wiki):
+def test_the_default_allowlist_accepts_fandom_and_bulbapedia(wiki):
     ok, _ = wiki_scope._validate_wiki_url(wiki)
     assert ok
+
+
+@pytest.mark.parametrize("wiki", ["https://en.wikipedia.org/w/api.php", "https://wiki.example.org/api.php"])
+def test_wiki_host_allow_star_opts_into_any_public_https_mediawiki(monkeypatch, wiki):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    ok, _ = wiki_scope._validate_wiki_url(wiki)
+    assert ok
+
+
+def test_a_generic_wiki_scope_fetches_its_own_api_path(monkeypatch):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    seen = []
+
+    def http(url):
+        seen.append(url)
+        return {"query": {"allpages": [{"title": "Pikachu"}]}}
+
+    res = wiki_scope.resolve_scope({"rung": "whole_wiki", "wiki": "https://en.wikipedia.org/w/api.php"}, http=http)
+    assert res.complete and "Pikachu" in res.titles
+    assert seen and all(u.startswith("https://en.wikipedia.org/w/api.php?") for u in seen)
 
 
 def test_the_season_rung_redirect_failure_makes_the_result_incomplete():
@@ -181,15 +214,16 @@ def test_episode_column_and_arc_column_overrides():
     assert arcs == [("The Saga", {4, 5})]
 
 
-def test_the_documented_examples_are_valid_configs():
+def test_the_documented_examples_are_valid_configs(monkeypatch):
     """The example block in the module docstring is parsed, so a typo in the documentation fails here."""
     import json
     import re
 
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "en.wikipedia.org")  # the Wikipedia example is an opt-in allowlist host
     doc = wiki_scope.__doc__
     block = doc.split("Examples (documentation only")[1].split("Library layout")[0]
     examples = re.findall(r"(\{.*?\})(?=\n\s*\n|\n    [A-Z]|\Z)", re.sub(r"\n\s{20,}", " ", block), re.S)
-    assert len(examples) == 5
+    assert len(examples) == 6
     for ex in examples:
         cfg_ = json.loads(ex)
         assert cfg_["rung"] in ("arc_index", "season_page", "whole_wiki")
