@@ -2336,7 +2336,13 @@ def _run_chunked_api(
     # reads the value where the Authorization header is built. Nothing this scope prints, stores or reports can carry it.
     has_key = bool(os.environ.get(key_env, ""))
     if not has_key and not key_optional:
-        run.error = f"API key environment variable {key_env} is unset or empty"
+        # Fixed wording naming the CLI flag, never the env var NAME: interpolating key_env here would carry the
+        # configured secret name into the NOT-RUN print, the entrant error and the verdict report (CodeQL
+        # clear-text logging of sensitive information). The NAME is read only where the key itself is read.
+        if key_flag == "--moss-key-env":
+            run.error = "the API key environment variable named by --moss-key-env is unset or empty"
+        else:
+            run.error = "the API key environment variable named by --api-key-env is unset or empty"
     elif not 1.0 <= chunk_s <= chunk_max:
         run.error = f"{chunk_flag} {chunk_s:g} is outside 1..{chunk_max:g} s (the 25 MB multipart cap on 16 kHz wav)"
     if run.error:
@@ -2352,7 +2358,7 @@ def _run_chunked_api(
     if cache_suffix:
         cache_base += f"|{cache_suffix}"
     cache = _ApiCache(out_path, name, cache_base, chunk_s, allow_legacy_offsets=not silence_chunks) if out_path else None
-    auth_note = f"key from ${key_env}" if has_key else "no key"
+    auth_note = "key from environment" if has_key else "no key"
     print(
         f"  {name}: POST {url} model={model} {auth_note} language={API_LANGUAGE} chunk={chunk_s:g}s "
         f"mode={'silence' if silence_chunks else 'fixed'} "
@@ -3304,7 +3310,7 @@ def run_gemini(
         run.error = f"--gemini-max-output-tokens {max_output_tokens} must be positive"
     key = os.environ.get(key_env, "")
     if not run.error and not key:
-        run.error = f"API key environment variable {key_env} is unset or empty"
+        run.error = "the API key environment variable named by --gemini-key-env is unset or empty"
     if run.error:
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
@@ -3327,7 +3333,7 @@ def run_gemini(
     cache_base = f"{url}|arm={arm}|chunking=silence|min={min_s:g}|max={max_s:g}"
     cache = _ApiCache(out_path, f"{name}@{arm}", cache_base, max_s) if out_path else None
     print(
-        f"  {name} arm={arm}: POST {url} model={model} key from ${key_env} language={GEMINI_LANGUAGE} "
+        f"  {name} arm={arm}: POST {url} model={model} key from environment language={GEMINI_LANGUAGE} "
         f"maxOutputTokens={max_output_tokens}{' (default)' if max_output_tokens_default else ''} "
         f"chunk={min_s:g}-{max_s:g}s silence-codec=flac|mp3-96k|64k "
         + (f"results -> {cache.path}" if cache else "no --out: results are not persisted per episode"),

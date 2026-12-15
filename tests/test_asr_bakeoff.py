@@ -1323,12 +1323,13 @@ def test_an_auth_error_fails_the_entrant_after_one_request(monkeypatch, _no_netw
     assert not run.ok and "401" in run.error and len(t.calls) == 1
 
 
-def test_a_missing_key_fails_the_entrant_naming_the_variable_and_sends_nothing(monkeypatch, _no_network):
+def test_a_missing_key_fails_the_entrant_naming_the_flag_and_sends_nothing(monkeypatch, _no_network):
     t = _Transport()
     _local_audio(monkeypatch, seconds=1)
     monkeypatch.delenv("MY_ASR_KEY", raising=False)
     run = ab.run_api(FISH, ["a.mkv"], api_key_env="MY_ASR_KEY", transport=t, sleep=lambda s: None)
-    assert not run.ok and "MY_ASR_KEY" in run.error and t.calls == []
+    assert not run.ok and t.calls == []
+    assert run.error == "the API key environment variable named by --api-key-env is unset or empty"
 
 
 def test_unset_flags_fall_back_to_logged_defaults(monkeypatch, capsys, _no_network):
@@ -3752,6 +3753,41 @@ def test_no_log_line_error_or_report_contains_the_key_value(monkeypatch, tmp_pat
         assert secret not in capsys.readouterr().out
 
 
+def test_key_lines_name_the_flag_never_the_env_var_name(monkeypatch, tmp_path, capsys, _no_network):
+    # Round 5 (CodeQL): the env var NAME must not be interpolated into logged or reported text -- the missing-key
+    # error names the CLI flag with fixed wording, and the POST line carries a fixed `key from environment` note.
+    # The NAME is read only where the key itself is read (the has_key check, the request builders).
+    run = _run_api(monkeypatch, _Transport(), runner=ab.run_api, name=FISH, seconds=1, api_key_env="TEST_R5_API")
+    assert run.error == "the API key environment variable named by --api-key-env is unset or empty"
+    assert "TEST_R5_API" not in run.error
+    assert "TEST_R5_API" not in capsys.readouterr().out
+
+    monkeypatch.setenv("TEST_R5_API", API_KEY)
+    run = _run_api(
+        monkeypatch,
+        _Transport(_ok([{"word": "Hi", "start": 0.1, "end": 0.3}])),
+        runner=ab.run_api,
+        name=FISH,
+        seconds=1,
+        api_key_env="TEST_R5_API",
+    )
+    assert run.ok, run.error
+    out = capsys.readouterr().out
+    assert "key from environment" in out and "TEST_R5_API" not in out
+
+    monkeypatch.delenv("TEST_R5_MOSS", raising=False)
+    run = _run_moss(monkeypatch, _Transport(_ok_moss(MOSS_CANON_0)), seconds=1, moss_key_env="TEST_R5_MOSS")
+    assert run.ok, run.error
+    out = capsys.readouterr().out
+    assert "no key" in out and "TEST_R5_MOSS" not in out
+
+    monkeypatch.setenv("TEST_R5_MOSS", API_KEY)
+    run = _run_moss(monkeypatch, _Transport(_ok_moss(MOSS_CANON_0)), seconds=1, moss_key_env="TEST_R5_MOSS")
+    assert run.ok, run.error
+    out = capsys.readouterr().out
+    assert "key from environment" in out and "TEST_R5_MOSS" not in out
+
+
 def test_moss_verbose_json_refusal_falls_back_to_canonical_text(monkeypatch, capsys, _no_network):
     t = _Transport(
         (400, {}, {"error": {"code": 400, "message": "verbose_json is not supported"}}),
@@ -3786,7 +3822,7 @@ def test_moss_cache_records_do_not_reuse_api_records(monkeypatch, tmp_path, _no_
     moss_t = _Transport(_ok_moss(MOSS_CANON_0))
     run = _run_moss(monkeypatch, moss_t, seconds=1, out_path=out_path)
     assert run.ok and len(moss_t.calls) == 1  # the api: chunk is not a hit for moss:
-    bases = {json.loads(line)["base"] for line in next(tmp_path.glob("*.jsonl")).read_text().splitlines()}
+    bases = {json.loads(line)["base"] for path in tmp_path.glob("*.jsonl") for line in path.read_text().splitlines()}
     assert any("parser=moss" in b for b in bases)
 
 
@@ -3856,4 +3892,3 @@ def test_cli_logs_the_moss_defaults(monkeypatch, capsys):
     assert ab.main(["e.mkv", "--models", MOSS]) == 0
     out = capsys.readouterr().out
     assert "--moss-base not given: using the default" in out
-
