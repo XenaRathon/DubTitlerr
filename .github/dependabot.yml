@@ -42,9 +42,11 @@ updates:
     directory: "/"
     # node:24-alpine is a major-only tag: stay on the LTS line, so the next major (often an odd, non-LTS one) is moved
     # by hand. Minor/patch base-image updates still come through.
+    # mccloud/subgen: base image replaced by #112, so ignore all of its updates meanwhile.
     ignore:
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
+      - dependency-name: "mccloud/subgen"
     schedule:
       interval: "weekly"
       day: "monday"
