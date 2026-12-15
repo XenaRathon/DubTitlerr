@@ -97,3 +97,10 @@ Full suite re-run by the reviewer with `.venv/bin` first on `PATH`: `5433 passed
 - Report mode delivers and records a failing episode; enforce refuses, writes the `refused` stage and record, and leaves no stamp; off skips the gate and writes no record; invalid `PUBLISH_GATE` raises in `mux.process` and FATALs in `merge_pass.sh` before any stage.
 - `Dockerfile.builder:82` adds `publish_gate.py` to the COPY list (`tests/test_dockerfile_copy.py` passes); `git diff --stat origin/main...HEAD` remains the 12 Owns/accepted-escalation files.
 - `PUBLISH_GATE` and its eight thresholds are registry rows with the fork defaults and untuned help text; `PUBLISH_GATE` is read-only per escalation 2 and the enum is registered.
+
+fc108a2 reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-publish-gate/reviewer-fc108a2.json
+
+Checked: HEAD is fc108a2 (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists the Owns files, the brief-required `tests/test_sidecar_output.py` change and the previously accepted one-word image COPY line. The round-2 contract tests pass on HEAD and fail on the round-1 files at `eb7d695` (the recorded calls were three `ffprobe` probes in sidecar mode; the stored-duration test saw `0.0` instead of the recorded value). Full suite with `.venv/bin` first on `PATH`: `5437 passed in 303.55s`; `procoder lint` reports 0 findings.
+
+- **F1 fixed:** sidecar report and enforce modes make zero `mux.subprocess` calls; `mux.stored_duration()` reads only `audio_duration` from the recorded words sidecar via `common.read_words`, logs and skips coverage/density when absent, and mux mode passes its single gate measurement into `verify()` so the original is not probed again.
+- **F2 fixed:** the CHANGELOG line now says default `report` logs/records and still delivers, while `enforce` refuses delivery and records the refusal.
