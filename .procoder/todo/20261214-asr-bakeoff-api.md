@@ -1,6 +1,6 @@
 # feat(asr-bakeoff): OpenAI-compatible transcription API entrant (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder2)
@@ -12,6 +12,7 @@ Checkout: /home/xena/work/code/DubTitlerr-asr-api, branch `feat/asr-bakeoff-api`
 ## Description
 
 Add an entrant that transcribes through any OpenAI-compatible audio transcription endpoint. The first target is OpenRouter `fish-audio/transcribe-2-pro:free`. Other models listed there, which the same entrant should handle by name alone:
+
 - `cohere/transcribe-2` and `cohere/transcribe-2-nano`, hosted;
 - `openai/whisper-large-v3`;
 - `mistralai/voxtral-*-transcribe-3-0`;
@@ -19,6 +20,7 @@ Add an entrant that transcribes through any OpenAI-compatible audio transcriptio
 - `google/gemini-3.5-transcribe`.
 
 **Read the docs first and cite them in Result:**
+
 - OpenRouter's current API docs for audio transcription: endpoint, request shape, size and duration limits, response format, whether word or segment timestamps come back, and the rate limits for `:free`;
 - OpenAI's audio transcription API reference, for the compatible shape.
 
@@ -32,6 +34,7 @@ Use `npx ctx7@latest` or the official pages, as AGENTS.md says. Don't guess the 
 6. **Stdlib HTTP or an existing dependency only.** Keep the harness import-light: it must still import without torch, transformers or numpy.
 
 **Tests** use a fake HTTP server or an injected transport, with no network:
+
 - request shape;
 - chunk offsets merged in order;
 - 429 then success, honouring Retry-After;
@@ -58,12 +61,34 @@ Add a short README section on how to run it. Make **no live API call** from test
 
 ## Acceptance criteria
 
-- [ ] An OpenAI-compatible API entrant (base URL, model, key env name by flag; defaults logged) transcribes chunked audio within the documented provider limits and merges chunk times; docs for each limit and the request shape are cited.
-- [ ] 429/5xx backoff with Retry-After and a retry cap; final failure is an error row; the key never reaches logs or reports (tests).
-- [ ] Report fields match the other entrants (wall time, timing source, unaligned words); results persist per episode; harness stays import-light (CI-only venv run pasted).
-- [ ] README section with run steps and the privacy note; gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] An OpenAI-compatible API entrant (base URL, model, key env name by flag; defaults logged) transcribes chunked audio within the documented provider limits and merges chunk times; docs for each limit and the request shape are cited.
+- [x] 429/5xx backoff with Retry-After and a retry cap; final failure is an error row; the key never reaches logs or reports (tests).
+- [x] Report fields match the other entrants (wall time, timing source, unaligned words); results persist per episode; harness stays import-light (CI-only venv run pasted).
+- [x] README section with run steps and the privacy note; gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=7029cdcdd4aaf2c964e24122cd2a4cd539dc4a3899f40e737aa2ae875fb49f30 -->
+
+Head: 4300d2eddccdee05e41e29060425034e3a3610e6
+Criteria sha256: 59f4ea89e310c8cad8bf6c25b77139dd35ffad1e9b25426448fa0260d66ed063
+
+- reviewer: code-reviewer2; review_sha b754f1a6ced57ecb6a2cd3e23226fc923642ff25; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-api/reviewer-b754f1a.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+- critic: critic; review_sha 04a1856176009df5d37597c054b67b597b7976dc; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-api/critic-04a1856.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49431431323/job/152157296451 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49431431323/job/152157296295 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49431431323/job/152157296429 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49431431323/job/152157296475 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49431431323/job/152157296419 |
+
+<!-- close-gate:end -->
 
 ## Result
 
