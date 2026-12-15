@@ -1019,6 +1019,431 @@ def run_cohere(
     return run
 
 
+# ------------------------------------------------------ OpenAI-compatible transcription API entrant
+#
+# `--models api:<model>` sends each chunk of the episode's audio to an OpenAI-compatible
+# POST <base>/audio/transcriptions endpoint (OpenRouter by default). Stdlib HTTP only (urllib), so the harness stays
+# import-light. Sources, read 2026-12-14:
+#   OpenRouter STT guide  https://openrouter.ai/docs/guides/overview/multimodal/stt  ("OpenAI-Compatible Multipart
+#     Requests": fields file, model, language, response_format json|verbose_json, timestamp_granularities[]; multipart
+#     uploads "limited to 25 MB, the same cap OpenAI enforces"; "upstream providers time out after 60 seconds per request";
+#     verbose_json gives `segments` [start, end, text] and, with timestamp_granularities[]=word, `words` [word, start, end];
+#     "Providers that do not return structured output reject verbose_json with a 400").
+#   OpenRouter limits     https://openrouter.ai/docs/api_reference/limits  (`:free`: 20 requests/minute, 50/day, or
+#     1000/day with at least 10 credits purchased; on 429, "Retry with exponential backoff ... Honor the Retry-After header").
+#   OpenAI reference      https://developers.openai.com/api/reference/resources/audio/subresources/transcriptions/methods/create
+#     (multipart file + model; timestamp_granularities needs response_format=verbose_json).
+API_PREFIX = "api:"
+API_BASE_DEFAULT = "https://openrouter.ai/api/v1"
+API_KEY_ENV_DEFAULT = "OPENROUTER_API_KEY"
+API_LANGUAGE = "en"  # the pipeline only ever transcribes the English dub, as COHERE_LANGUAGE
+API_MULTIPART_MAX_BYTES = 25_000_000  # "25 MB", read as the smaller decimal megabyte
+_WAV_BYTES_PER_S = 16000 * 2  # the harness's own 16 kHz mono s16le extraction
+_MULTIPART_HEADROOM = 64 * 1024  # wav header, form fields and boundaries
+API_MAX_CHUNK_S = float((API_MULTIPART_MAX_BYTES - _MULTIPART_HEADROOM) // _WAV_BYTES_PER_S)  # 779 s
+# 300 s: 9.6 MB, well under the 25 MB cap, and the request count per episode stays inside a free daily quota for a few
+# episodes (a 24-minute episode is 5 requests, a 142-minute film 29). Whether a provider finishes 300 s of audio inside
+# its 60 s upstream timeout is not documented: a timeout is retried, and a model that keeps timing out needs a smaller
+# --api-chunk-s.
+API_CHUNK_S_DEFAULT = 300.0
+API_TIMEOUT_S = 180  # our own socket timeout; the upstream one is 60 s, plus upload time
+API_MAX_RETRIES = 5
+API_BACKOFF_BASE_S = 2.0
+API_BACKOFF_CAP_S = 120.0
+API_RETRY_AFTER_MAX_S = 300.0  # a longer Retry-After is a quota, not a blip: fail now rather than block for hours
+_TIMING_RANK = {"word": 0, "segment": 1, "text": 2}  # coarsest wins when an episode's chunks differ
+
+
+class ApiRun(NemoRun):
+    """Result record for one OpenAI-compatible API entrant: the NemoRun shape, plus per-episode ``timing`` (word,
+    segment or text), ``unaligned_words``, ``retries`` and ``wait_s`` (backoff sleeps, which ``wall_s`` includes)."""
+
+    family = "openai-compatible-api"
+
+
+class ApiError(Exception):
+    """A request that did not produce a transcript; ``status`` is the last HTTP status (None for a network error)."""
+
+    def __init__(self, message: str, status: int | None = None, retries: int = 0, waited: float = 0.0):
+        super().__init__(message)
+        self.status, self.retries, self.waited = status, retries, waited
+
+
+class ApiVerboseRejected(ApiError):
+    """A 400 to a verbose_json request: the model may only return text."""
+
+
+class ApiAuthError(ApiError):
+    """401/402/403: every further request would fail the same way, so the entrant stops."""
+
+
+class ApiRateLimited(ApiError):
+    """A 429 that outlasted the retries or asked to wait past API_RETRY_AFTER_MAX_S: the entrant stops, so the rest of the
+    quota is not spent on episodes that would fail the same way."""
+
+
+def is_api_name(name: str) -> bool:
+    """An ``api:<model>`` entry. Checked before every other router: ``api:openai/whisper-large-v3`` would otherwise go to
+    faster-whisper and ``api:cohere/transcribe-2`` to NeMo."""
+    return name.startswith(API_PREFIX)
+
+
+def api_model(name: str) -> str:
+    """The provider's model id: the entry without its ``api:`` prefix (``fish-audio/transcribe-2-pro:free`` keeps ``:free``)."""
+    return name[len(API_PREFIX) :]
+
+
+def _api_default(value, default, flag: str, unit: str = ""):
+    if value is None:
+        print(
+            f"  {flag} unset: using the default {default:g}{unit}"
+            if isinstance(default, float)
+            else f"  {flag} unset: using the default {default}",
+            flush=True,
+        )
+        return default
+    return value
+
+
+def retry_after_s(value: str | None, now: float | None = None) -> float | None:
+    """Retry-After as seconds: delta-seconds or an HTTP-date (RFC 9110 10.2.3). None when absent or unreadable."""
+    if not value:
+        return None
+    value = value.strip()
+    if value.isdigit():
+        return float(value)
+    try:
+        import email.utils
+
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if when is None:
+        return None
+    return max(0.0, when.timestamp() - (time.time() if now is None else now))
+
+
+def _multipart(fields: list[tuple[str, str]], filename: str, data: bytes) -> tuple[bytes, str]:
+    """A multipart/form-data body: the text fields in order, then the audio as ``file``."""
+    import uuid
+
+    boundary = "dubtitlerr-" + uuid.uuid4().hex
+    out = bytearray()
+    for name, value in fields:
+        out += f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+    out += (
+        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: audio/wav\r\n\r\n'
+    ).encode()
+    out += data + f"\r\n--{boundary}--\r\n".encode()
+    return bytes(out), f"multipart/form-data; boundary={boundary}"
+
+
+def urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, dict, bytes]:
+    """POST with the stdlib. An HTTP error status is returned, not raised; a network error or timeout raises.
+    Redirects are never followed: urllib would replay the request at the Location host, Authorization included."""
+    import urllib.error
+    import urllib.request
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
+    req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers or {}), e.read() or b""
+
+
+def _redact(text: str, key: str) -> str:
+    return text.replace(key, "***") if key else text
+
+
+def _error_text(body: bytes, key: str) -> str:
+    """The provider's error message (OpenRouter: {"error": {"message"}}) or the raw body, cut short and key-free."""
+    try:
+        doc = json.loads(body)
+        msg = (doc.get("error") or {}).get("message") if isinstance(doc, dict) else None
+    except ValueError:
+        msg = None
+    text = msg if isinstance(msg, str) else body.decode("utf-8", "replace")
+    return _redact(text.strip(), key)[:200]
+
+
+def api_request_chunk(
+    url: str, model: str, key: str, wav_path: str, response_format: str, *, transport, sleep, rng, log
+) -> tuple[dict, int, float]:
+    """One chunk -> (response JSON, retries, seconds waited). Retries 429, 5xx and network errors with exponential
+    backoff and full-range jitter in [step/2, step], honouring Retry-After; raises an ApiError subclass otherwise."""
+    fields = [("model", model), ("language", API_LANGUAGE), ("response_format", response_format)]
+    if response_format == "verbose_json":
+        fields += [("timestamp_granularities[]", "word"), ("timestamp_granularities[]", "segment")]
+    with open(wav_path, "rb") as f:
+        body, ctype = _multipart(fields, os.path.basename(wav_path), f.read())
+    if len(body) > API_MULTIPART_MAX_BYTES:
+        raise ApiError(f"request of {len(body)} bytes exceeds the 25 MB multipart cap")
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": ctype, "Accept": "application/json"}
+    retries, waited = 0, 0.0
+    while True:
+        status, hdrs, data, reason = None, {}, b"", ""
+        try:
+            status, hdrs, data = transport(url, headers, body, API_TIMEOUT_S)
+        except (OSError, TimeoutError) as e:  # URLError is an OSError; so is a socket timeout
+            reason = _redact(f"{type(e).__name__}: {e}", key)[:200]
+        if status == 200:
+            try:
+                return json.loads(data), retries, waited
+            except ValueError as e:
+                raise ApiError(f"HTTP 200 with a body that is not JSON: {e}", 200, retries, waited) from None
+        if status is not None:
+            if 300 <= status < 400:
+                raise ApiError(f"HTTP {status}: redirect refused", status, retries, waited)
+            reason = f"HTTP {status}: {_error_text(data, key)}"
+            if status == 400 and response_format == "verbose_json":
+                raise ApiVerboseRejected(reason, status, retries, waited)
+            if status in (401, 402, 403):
+                raise ApiAuthError(reason, status, retries, waited)
+            if status != 429 and status < 500:
+                raise ApiError(reason, status, retries, waited)
+        headers_lc = {k.lower(): v for k, v in (hdrs or {}).items()}
+        hint = retry_after_s(headers_lc.get("retry-after"))
+        if hint is not None and hint > API_RETRY_AFTER_MAX_S:
+            raise ApiRateLimited(
+                f"{reason} (Retry-After {hint:.0f}s exceeds {API_RETRY_AFTER_MAX_S:.0f}s)", status, retries, waited
+            )
+        if retries >= API_MAX_RETRIES:
+            kind = ApiRateLimited if status == 429 else ApiError
+            raise kind(f"{reason} (gave up after {retries} retries)", status, retries, waited)
+        step = min(API_BACKOFF_CAP_S, API_BACKOFF_BASE_S * 2**retries)
+        delay = hint if hint is not None else step * (0.5 + rng.random() / 2)
+        retries += 1
+        log(f"retry {retries}/{API_MAX_RETRIES} in {delay:.1f}s ({reason})")
+        sleep(delay)
+        waited += delay
+
+
+def parse_api_response(doc: dict, offset: float) -> dict:
+    """One chunk's response -> {text, words, segments, timing, unaligned} on the episode timeline.
+
+    ``words`` keeps only words with both times (the harness's ``text`` key, OpenAI's ``word``); a word without them is
+    counted in ``unaligned``, as the Cohere entrant counts its aligner's misses. Without words, timed ``segments`` set the
+    timing. With neither, every word of the text is unaligned: it cannot become a cue."""
+    text = str(doc.get("text") or "").strip()
+    words, unaligned = [], 0
+    for w in doc.get("words") or []:
+        st, en = (w.get("start"), w.get("end")) if isinstance(w, dict) else (None, None)
+        if not isinstance(st, (int, float)) or not isinstance(en, (int, float)):
+            unaligned += 1
+            continue
+        words.append({"text": str(w.get("word", "")).strip(), "start": float(st) + offset, "end": float(en) + offset})
+    segments = []
+    for sg in doc.get("segments") or []:
+        if isinstance(sg, dict) and isinstance(sg.get("start"), (int, float)) and isinstance(sg.get("end"), (int, float)):
+            seg_text = str(sg.get("text") or "").strip()
+            if seg_text:
+                segments.append({"text": seg_text, "start": float(sg["start"]) + offset, "end": float(sg["end"]) + offset})
+    if words:
+        timing = "word"
+    elif segments:
+        timing = "segment"
+    else:
+        timing = "text"
+        unaligned = len(normalise_words(text))
+    if not segments and text:
+        segments = [{"text": text}]
+    return {"text": text, "words": words, "segments": segments, "timing": timing, "unaligned": unaligned}
+
+
+class _ApiCache:
+    """Append-only JSONL beside --out (the house idiom, unresolved.py): one line per finished chunk and per finished
+    episode, so a run cut off by a quota resumes without re-sending what already landed. Keyed by the input file's
+    absolute-path hash, base URL and chunk length too, because a basename can repeat across folders and a chunk index
+    means nothing under another length."""
+
+    def __init__(self, out_path: str, name: str, base: str, chunk_s: float):
+        slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
+        self.path = f"{out_path}.{slug}.jsonl"
+        self.base, self.chunk_s = base, chunk_s
+        self.chunks: dict[tuple[str, int], dict] = {}
+        self.episodes: dict[str, dict] = {}
+        try:
+            with open(self.path, encoding="utf-8") as f:
+                for line in f:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue  # a torn last line from a killed run
+                    if rec.get("base") != base or rec.get("chunk_s") != chunk_s:
+                        continue
+                    input_key = rec.get("input")
+                    if not isinstance(input_key, str):
+                        continue
+                    if rec.get("kind") == "chunk":
+                        self.chunks[(input_key, rec["index"])] = rec["result"]
+                    elif rec.get("kind") == "episode":
+                        self.episodes[input_key] = rec
+        except OSError:
+            pass
+
+    def _append(self, rec: dict) -> None:
+        with open(self.path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"base": self.base, "chunk_s": self.chunk_s, **rec}) + "\n")
+
+    def put_chunk(self, input_key: str, index: int, result: dict) -> None:
+        self.chunks[(input_key, index)] = result
+        self._append({"kind": "chunk", "input": input_key, "index": index, "result": result})
+
+    def put_episode(self, input_key: str, ep: dict, words: list, segments: list) -> None:
+        self._append({"kind": "episode", "input": input_key, "ep": ep, "words": words, "segments": segments})
+
+
+def run_api(
+    name: str,
+    videos: list[str],
+    api_base: str | None = None,
+    api_key_env: str | None = None,
+    chunk_s: float | None = None,
+    out_path: str = "",
+    transport=None,
+    sleep=None,
+    rng=None,
+) -> ApiRun:
+    """Transcribe every episode through an OpenAI-compatible transcription endpoint, chunk by chunk.
+
+    The key is read from the environment variable named by --api-key-env and goes only into the Authorization header:
+    it is never printed, and any text that reaches a log, an error row or the cache is passed through _redact first."""
+    import hashlib
+    import random
+
+    transport = transport or urllib_transport
+    sleep = sleep or time.sleep
+    rng = rng or random.Random()
+    run = ApiRun(name)
+    model = api_model(name)
+    base = _api_default(api_base, API_BASE_DEFAULT, "--api-base").rstrip("/")
+    key_env = _api_default(api_key_env, API_KEY_ENV_DEFAULT, "--api-key-env")
+    chunk_s = float(_api_default(chunk_s, API_CHUNK_S_DEFAULT, "--api-chunk-s", " s"))
+    run.api_base = base
+    key = os.environ.get(key_env, "")
+    if not key:
+        run.error = f"API key environment variable {key_env} is unset or empty"
+    elif not 1.0 <= chunk_s <= API_MAX_CHUNK_S:
+        run.error = f"--api-chunk-s {chunk_s:g} is outside 1..{API_MAX_CHUNK_S:g} s (the 25 MB multipart cap on 16 kHz wav)"
+    if run.error:
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    url = f"{base}/audio/transcriptions"
+    cache = _ApiCache(out_path, name, base, chunk_s) if out_path else None
+    print(
+        f"  {name}: POST {url} model={model} key from ${key_env} language={API_LANGUAGE} chunk={chunk_s:g}s "
+        + (f"results -> {cache.path}" if cache else "no --out: results are not persisted per episode"),
+        flush=True,
+    )
+    response_format = "verbose_json"
+    stopped = ""
+
+    def log(msg: str) -> None:
+        print(f"  {name}: {_redact(msg, key)}", flush=True)
+
+    for v in videos:
+        ep: dict = {"episode": os.path.basename(v)}
+        input_key = hashlib.sha256(os.path.abspath(v).encode("utf-8")).hexdigest()
+        done = cache.episodes.get(input_key) if cache else None
+        if done and "error" not in done["ep"]:
+            ep = {**done["ep"], "resumed": True}
+            run.words.extend(done["words"])
+            run.segments.extend(done["segments"])
+            run.episodes.append(ep)
+            log(f"{ep['episode'][:50]} resumed from {cache.path}")
+            continue
+        if stopped:  # the same fields as every episode row, so print_verdict and --report-only read it
+            ep.update(error=f"not-run: {stopped}", wall_s=0.0, retries=0, wait_s=0.0)
+            run.episodes.append(ep)
+            continue
+        t0 = time.monotonic()
+        ep.update(retries=0, wait_s=0.0)
+        results: list[dict] = []
+        at_chunk: int | None = None  # which chunk an error row names
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                wav = _extract_dub_wav(v, td)
+                if wav is None:
+                    raise ApiError("no-eng-dub-or-extract-failed")
+                for index, (offset, chunk_path) in enumerate(chunk_wav(wav, chunk_s, td)):
+                    at_chunk = index
+                    cached = cache.chunks.get((input_key, index)) if cache else None
+                    if cached is not None:
+                        results.append(cached)
+                        continue
+                    while True:
+                        try:
+                            doc, retries, waited = api_request_chunk(
+                                url,
+                                model,
+                                key,
+                                chunk_path,
+                                response_format,
+                                transport=transport,
+                                sleep=sleep,
+                                rng=rng,
+                                log=log,
+                            )
+                            break
+                        except ApiVerboseRejected as e:
+                            ep["retries"] += e.retries
+                            ep["wait_s"] += e.waited
+                            log(f"verbose_json refused ({e}); asking for plain json (text, no timings) from here on")
+                            response_format = "json"
+                    ep["retries"] += retries
+                    ep["wait_s"] += waited
+                    result = parse_api_response(doc, offset)
+                    results.append(result)
+                    if cache:
+                        cache.put_chunk(input_key, index, result)
+        except ApiAuthError as e:
+            ep["retries"] += e.retries
+            ep["wait_s"] += e.waited
+            ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
+            if not run.clean_episodes():
+                run.error = _redact(str(e), key)
+                log(f"STOPPED: {run.error}")
+                return run
+            stopped = f"auth failed at {ep['episode']} ({_redact(str(e), key)[:120]})"
+            log(f"STOPPED: {stopped}")
+        except ApiError as e:
+            ep["retries"] += e.retries
+            ep["wait_s"] += e.waited
+            ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
+            if isinstance(e, ApiRateLimited):
+                stopped = f"rate limited at {ep['episode']} ({_redact(str(e), key)[:120]})"
+        except Exception as e:
+            ep["error"] = _redact(f"{type(e).__name__}: {e}", key)
+        ep["wall_s"] = round(time.monotonic() - t0, 1)
+        ep["wait_s"] = round(ep["wait_s"], 1)
+        ep_words = [w for r in results for w in r["words"]]
+        ep_segments = [s for r in results for s in r["segments"]]
+        if "error" not in ep:
+            text = " ".join(r["text"] for r in results if r["text"])
+            ep["text"] = text
+            ep["segments"] = len(ep_segments)
+            ep["unaligned_words"] = sum(r["unaligned"] for r in results)
+            ep["timing"] = max((r["timing"] for r in results), key=_TIMING_RANK.__getitem__, default="text")
+            if not text:
+                ep["error"] = "empty-transcript"
+            else:
+                run.words.extend(ep_words)
+                run.segments.extend(ep_segments)
+                run.has_timestamps = run.has_timestamps or bool(ep_words)
+        if cache:
+            cache.put_episode(input_key, ep, ep_words if "error" not in ep else [], ep_segments if "error" not in ep else [])
+        run.episodes.append(ep)
+        status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep['timing']} timings"
+        log(f"{ep['episode'][:50]} {ep['wall_s']}s ({ep['retries']} retries, {ep['wait_s']}s waiting) [{status}]")
+    return run
+
+
 # --------------------------------------------------------------------- entrant list
 
 
@@ -1063,6 +1488,10 @@ def run_entrant(
     device: str,
     cohere_chunk_s: float | None = None,
     cohere_transcript_mode: str | None = None,
+    api_base: str | None = None,
+    api_key_env: str | None = None,
+    api_chunk_s: float | None = None,
+    out_path: str = "",
 ) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
 
@@ -1071,8 +1500,11 @@ def run_entrant(
     on cuda (neither has an int8 inference path -- see the module docstring), so two
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
-    run: WhisperRun | NemoRun | QwenRun | CohereRun
-    if is_whisper_name(name):
+    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun
+    if is_api_name(name):  # first: an api: name can look like any other family
+        run = run_api(name, videos, api_base=api_base, api_key_env=api_key_env, chunk_s=api_chunk_s, out_path=out_path)
+        label = name
+    elif is_whisper_name(name):
         run = run_whisper(name, videos, compute_type, model_dir)
         label = f"{name} ({compute_type})"
     elif is_qwen_name(name):
@@ -1093,6 +1525,10 @@ def run_entrant(
         "has_word_timestamps": bool(run.words),
         "episodes": run.episodes,
     }
+    if isinstance(run, ApiRun):
+        entry["api_base"] = getattr(run, "api_base", None)
+        timings = [ep["timing"] for ep in run.episodes if "timing" in ep and "error" not in ep]
+        entry["timing_source"] = max(timings, key=_TIMING_RANK.__getitem__) if timings else None
     if not run.ok:
         entry["error"] = run.error
         entry["verdict"] = "did not load"
@@ -1163,6 +1599,8 @@ def print_verdict(report: dict) -> None:
             continue
         failed = [ep for ep in e["episodes"] if "error" in ep]
         ts = "words" if e.get("has_word_timestamps") else "NO word timestamps"
+        if e.get("timing_source"):
+            ts = {"word": "words", "segment": "segment timings", "text": "text only"}.get(e["timing_source"], ts)
         mins = sum(ep["wall_s"] for ep in e["episodes"]) / 60
         print(
             f"{name:<36} load {e.get('load_s') or '?':>6}s   peak {e.get('peak_vram_mib') or '?':>6} MiB   "
@@ -1196,6 +1634,12 @@ def print_verdict(report: dict) -> None:
             "per input -- while whisper runs beam search. 'unaligned' counts words the aligner could not "
             "time; they cannot become subtitle cues."
         )
+    if any(e.get("family") == "openai-compatible-api" for e in report["entrants"]):
+        print(
+            "\nCAVEAT: api: entrants sent the episode audio to a third-party provider. Their wall time includes upload, "
+            "queueing and backoff (each episode's wait_s), so it is not comparable with a local GPU's; 'text only' "
+            "means no timings came back and every word counts as unaligned."
+        )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
     print("agreement numbers cannot see wrong-but-plausible words.")
 
@@ -1210,7 +1654,8 @@ def main(argv: list[str] | None = None) -> int:
         "--models",
         default="large-v3-turbo,nvidia/parakeet-tdt-0.6b-v3",
         help="comma-separated; whisper-family names -> faster-whisper, qwen/... -> qwen_asr, "
-        "coherelabs/... -> transformers (Cohere Transcribe 2), everything else -> NeMo",
+        "coherelabs/... -> transformers (Cohere Transcribe 2), api:<model> -> an OpenAI-compatible transcription API, "
+        "everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
     ap.add_argument("--model-dir", default=os.environ.get("MODEL_DIR", "/models"))
@@ -1234,6 +1679,24 @@ def main(argv: list[str] | None = None) -> int:
         choices=COHERE_TRANSCRIPT_MODES,
         default=None,
         help=f"Cohere entrants: drop fillers (clean) or keep them (verbatim); default {COHERE_TRANSCRIPT_MODE_DEFAULT}, logged",
+    )
+    ap.add_argument(
+        "--api-base",
+        default=None,
+        help=f"api: entrants: OpenAI-compatible base URL (default {API_BASE_DEFAULT}, logged when used)",
+    )
+    ap.add_argument(
+        "--api-key-env",
+        default=None,
+        help=f"api: entrants: NAME of the environment variable holding the key (default {API_KEY_ENV_DEFAULT}); "
+        "the key itself is never a flag",
+    )
+    ap.add_argument(
+        "--api-chunk-s",
+        type=float,
+        default=None,
+        help=f"api: entrants: seconds of audio per request, at most {API_MAX_CHUNK_S:g} "
+        f"(default {API_CHUNK_S_DEFAULT:g}, logged when used)",
     )
     ap.add_argument(
         "--ref",
@@ -1270,7 +1733,7 @@ def main(argv: list[str] | None = None) -> int:
     out_path = args.out[0] if args.out else ""
 
     names = [n.strip() for n in args.models.split(",") if n.strip()]
-    if any(is_whisper_name(n) for n in names):
+    if any(is_whisper_name(n) and not is_api_name(n) for n in names):
         # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
         # which a non-whisper venv (the Cohere one) does not install. The glossary sets
         # generate.INITIAL_PROMPT, which run_whisper passes as initial_prompt.
@@ -1293,6 +1756,10 @@ def main(argv: list[str] | None = None) -> int:
                 args.device,
                 cohere_chunk_s=args.cohere_chunk_s,
                 cohere_transcript_mode=args.cohere_transcript_mode,
+                api_base=args.api_base,
+                api_key_env=args.api_key_env,
+                api_chunk_s=args.api_chunk_s,
+                out_path=out_path,
             )
         )
 
