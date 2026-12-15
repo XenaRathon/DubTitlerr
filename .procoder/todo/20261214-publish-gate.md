@@ -141,3 +141,11 @@ Checked: HEAD is 1ef2a9f (matches REVIEW_SHA); the criteria hash matches. Our me
   - Mishears: one glossary mishear key in the text fails the episode.
   - I couldn't measure this on our library (no library mounted here). Report as the default makes it harmless now, but enforce should wait for a report-mode sweep of the records.
 - [info] I2: `Dockerfile.builder` is outside Owns and is listed as an accepted escalation in the Result. Criterion 3 depends on the lead's acceptance.
+
+d20519d reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-publish-gate/reviewer-d20519d.json
+
+Checked: HEAD is d20519d (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists the Owns files, the previously accepted image COPY line and the brief-required sidecar test. With `.venv/bin` first on `PATH`, the full suite is `5445 passed in 316.98s`; the round-3 key tests pass, including report delivery after a threshold error and an unparseable artifact line, enforce hold without a second gate/duration probe, and re-gate after a subtitle or threshold change. `tests/test_sidecar_output.py` and the round-2 stored-duration/verify tests still pass.
+
+- **K1 fixed:** `publish_gate.validate_config()`/`validate_config_cli()` validate the mode and all eight thresholds at pass start; `merge_pass.sh` and `mux.main` stop before any stage/episode on a bad value. Inside `mux.process`, gate and audit exceptions are caught per episode: report logs and records `gate-error` then delivers, while enforce refuses and records the refusal.
+- **K2 fixed:** `refusal_record()`/`refusal_holds()` key refusals on artifact SHA-256, mode and threshold values; `mux.process` returns the held refusal before probing duration or re-gating, and `merge_pass.sh` skips assembly/mux while the hold matches. A changed subtitle or threshold re-gates.
+- **Round 2 held:** sidecar report/enforce still spawn no subprocess; `stored_duration` still reads only the recorded words-sidecar value and mux mode still reuses its measurement.
