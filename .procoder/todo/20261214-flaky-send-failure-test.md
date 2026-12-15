@@ -1,6 +1,6 @@
 # fix(tests): make test_a_send_failure_after_the_body_reached_the_server_is_not_resent deterministic (#115)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder@cmd-deepseek (code-coder3)
@@ -22,11 +22,38 @@ If the race is in production code (`repair_http` or its transport) rather than i
 
 ## Acceptance criteria
 
-- [ ] The race is identified (file:line), and the flake is reproduced before the fix with a failure rate pasted.
-- [ ] The test waits on a real synchronisation, not a sleep, and what it asserts is unchanged; 0 failures over the same loop after the fix (pasted).
-- [ ] Full suite and gate pass (pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] The race is identified (file:line), and the flake is reproduced before the fix with a failure rate pasted.
+- [x] The test waits on a real synchronisation, not a sleep, and what it asserts is unchanged; 0 failures over the same loop after the fix (pasted).
+- [x] Full suite and gate pass (pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=2c6a3261715086fa84c0c753394bcb2c85c110be63c5a48d434a54dc8072a986 -->
+
+Head: 1eddcf7659d2a4ebcfa0811463592b165596d78a
+Criteria sha256: 1ae3a7aa4e40866932847d06176dc49758346bf998f8f9a049bd42c5e1bc971d
+
+- reviewer: code-reviewer2; review_sha 361b8b848a9415655af34c81e11f1a3a2b13ea89; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-flaky-send-failure-test/reviewer-361b8b8.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: critic; review_sha 04fc3b72db6130bdd795685a743445579f6a7c9b; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-flaky-send-failure-test/critic-04fc3b7.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437003948/job/152176470580 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437003948/job/152176471254 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437003948/job/152176470950 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152176739626                         |
+| github-advanced-security        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437012469/job/152176503750 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437007961/job/152176478943 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437007961/job/152176479281 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437007961/job/152176479408 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437007961/job/152176479680 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49437007961/job/152176479509 |
+
+<!-- close-gate:end -->
 
 ## Result
 
