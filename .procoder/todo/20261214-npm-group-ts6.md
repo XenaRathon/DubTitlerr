@@ -92,3 +92,20 @@ Gate: `procoder check --paths-from <changed files>` → "1 clean, 1 unformatted,
 12997b0 reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-npm-group-ts6/reviewer-12997b0.json
 
 Checked: HEAD is 12997b0 (matches REVIEW_SHA); the criteria hash matches; `git diff --stat origin/main...HEAD` lists only Owns files plus the 13 listed `web/src` files. Re-ran from a clean `web/` with `NODE_ENV` cleared to match CI: `npm ci` (141 packages), `format:check`, `check` (0 errors, 0 warnings), `test` (121/121 pass), `build`, and `npm ls typescript typescript-eslint svelte-check` (exit 0; typescript 6.0.3, typescript-eslint 8.75.0, svelte-check 4.8.0; minimatch 11.0.13) all pass. All 10 listed updates resolve to their listed versions. The 13 `web/src` files are byte-identical to origin/main after stripping whitespace, so the Prettier 3.10 change is formatting only. No findings.
+
+8adce3a critic @ critic: PASS, verdict file reviews/20261214-npm-group-ts6/critic-8adce3a.json
+
+Checked: HEAD is 8adce3a (matches REVIEW_SHA); the criteria hash matches; 12997b0..8adce3a touches only this task file. `git diff --stat origin/main...HEAD` lists `.github/dependabot.yml`, `web/package.json`, `web/package-lock.json`, the 13 listed `web/src` files and this task file.
+
+- **The reformats are formatting only, in output as well as source.**
+  - Each of the 13 files hashes identically to origin/main with all whitespace removed.
+  - Svelte markup whitespace can matter, so I also built twice from a scratch `git archive` of HEAD's `web/` with a fresh `npm ci --ignore-scripts`: once as is, once with the 13 files swapped back to origin/main's. Both `vite build` runs gave the same three dist files, byte for byte (sha256), so nothing that renders changed.
+- **The lockfile holds no surprises**, compared package by package against origin/main:
+  - **Added (3), each declared by an updated parent's own manifest** (checked on the npm registry):
+    - `@isaacs/nonrecursive-glob-match` 1.1.0, from minimatch 11.0.13;
+    - `@rolldown/binding-wasm32-wasi` 1.4.0, an optional wasm32 binding of rolldown 1.4.0;
+    - `napi-windows-process-start-time` 0.1.0, an optional dependency of vite 8.4.2: win32 only, published by the Vite maintainer sapphi-red.
+  - **Removed (4):** `@types/esrecurse`, `deepmerge`, `esrecurse`, `magic-string`. These are dependencies the updated packages dropped.
+  - **Changed:** version bumps of the listed packages and their transitive dependencies (typescript 6.0.3, minimatch 11.0.13). The one major is devalue 5→6, under svelte.
+  - **Integrity:** every entry resolves from `registry.npmjs.org` with an integrity hash. The only install script is the existing optional `fsevents`.
+- **Dependabot:** the `typescript` semver-major ignore sits in the `npm` (`/web`) block, with the removal comment.
