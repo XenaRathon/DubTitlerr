@@ -59,3 +59,11 @@ Implemented on branch `fix/bakeoff-resilience`; no production pipeline change ou
 - `procoder lint tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md CHANGELOG.md`: `procoder lint: 0 finding(s) (0 blocking)`
 - Gate (`.venv/bin` first on PATH): `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 147 hygiene finding(s) (0 blocking)`
 - Diff scope: `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md`, `CHANGELOG.md`, `.procoder/todo/20261215-bakeoff-resilience.md` (Owns files only).
+
+### Merge note (origin/main fc715b0)
+
+Merged `origin/main` (Gemini entrant, fc715b0) into `fix/bakeoff-resilience`, keeping both sides in the `tools/asr_bakeoff.py` and `tests/test_asr_bakeoff.py` conflicts: Gemini's `GeminiRun` entry fields and tests remain alongside `aligner_error`, the fatal-CUDA per-entrant handling, atomic report writes, and both the Gemini `incomplete` exit path and the fatal-CUDA exit message. `_is_non_gpu_entrant` covers `api:` and `gemini:`, and added `test_fatal_cuda_error_does_not_skip_a_gemini_entrant` proving a fatal CUDA error skips the later GPU entrant while running the Gemini entrant. `CHANGELOG.md` and `docs/asr-bakeoff/README.md` auto-merged with both sections.
+
+- Targeted: `tests/test_asr_bakeoff.py`: `186 passed in 3.08s`.
+- Full suite (`.venv/bin` first on PATH, single `-q`): `5578 passed in 338.10s (0:05:38)`
+- Gate (`.venv/bin` first on PATH): `procoder gate: 8 clean, 0 unformatted, 0 unchecked, 0 out of scope, 309 hygiene finding(s) (0 blocking)`
