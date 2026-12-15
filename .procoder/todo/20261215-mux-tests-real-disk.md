@@ -75,6 +75,17 @@ Fixed branch, full mux suite (`tests/test_mux.py tests/test_mux_backup.py tests/
 - `procoder check` (`.venv/bin` first on PATH): `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 103 hygiene finding(s) (0 blocking)`
 - `git diff --stat origin/main...HEAD` after this commit (Owns files only): `conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py`, `.procoder/todo/20261215-mux-tests-real-disk.md` (the pre-existing dispatch commit plus this Result). No production file changed.
 
+### Round 2 (reviewer N1)
+
+- `conftest.py:53-61`: `_ample_free_space_for_mux` now patches `mux._fs_space` and `mux._free_bytes` directly with ample values; it no longer touches stdlib `os.statvfs`, so non-mux tests see the real `os.statvfs`.
+- `tests/test_mux_backup.py:798-807`: the unmeasurable-filesystem floor test now patches `mux._fs_space` explicitly at `:801` (`lambda path: None`) instead of `mux.os.statvfs`. All other floor tests keep overriding `_fs_space`/`_free_bytes` explicitly in their bodies, so their readings stay above or below the limit as written.
+- `tests/test_mux_backup.py:810-814`: added `test_ample_disk_fixture_does_not_patch_os_statvfs`, asserting `os.statvfs` is still the object captured at collection time (fails under the old `mux.os.statvfs` patch).
+- 5%-free proof re-run with the new direct seam stubs: `origin/main` (`bb3bbf4`) named test `1 failed in 0.18s` (`assert 'skip-no-room' == 'plan'`); fixed branch full mux suite `306 passed in 18.09s` (306 includes the new tiny test).
+- Full suite (`.venv/bin` first on PATH): `5446 passed in 297.22s (0:04:57)`
+- `procoder lint conftest.py tests/test_mux_backup.py tests/test_sidecar_output.py`: `procoder lint: 0 finding(s) (0 blocking)`
+- `procoder check` (`.venv/bin` first on PATH): `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 54 hygiene finding(s) (0 blocking)`
+- `git diff --stat origin/main...HEAD` still lists only Owns files: `conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py`, and this task file; no production file changed.
+
 ## Review
 
 fb01113 reviewer @ code-reviewer4: PASS, verdict file reviews/20261215-mux-tests-real-disk/reviewer-fb01113.json

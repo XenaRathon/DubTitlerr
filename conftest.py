@@ -52,14 +52,10 @@ def _suites_that_predate_output_mode_run_in_mux_mode(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def _ample_free_space_for_mux(monkeypatch):
-    """mux's two free-space checks both call os.statvfs (mux._fs_space at mux.py:253 and mux._free_bytes at mux.py:852);
-    never read the host's real /tmp free space in a test. The floor's own tests override mux._fs_space / mux._free_bytes /
-    mux.os.statvfs explicitly, above and below the threshold."""
+    """mux's two free-space seams (_fs_space at mux.py:253 and _free_bytes at mux.py:852) read the host disk; stub the
+    seams themselves, never the shared stdlib os.statvfs. The floor's own tests override these functions explicitly."""
     import mux
 
-    class _AmpleStatVFS:
-        f_frsize = 4096
-        f_bavail = 1_000_000_000  # ~4 TB free ...
-        f_blocks = 1_000_000_000  # ... of the same total: 100% free
-
-    monkeypatch.setattr(mux.os, "statvfs", lambda path: _AmpleStatVFS())
+    ample = 4_000_000_000_000  # ~4 TB, 100% of the faked filesystem
+    monkeypatch.setattr(mux, "_fs_space", lambda path: (ample, ample))
+    monkeypatch.setattr(mux, "_free_bytes", lambda path: ample)

@@ -798,14 +798,17 @@ def test_the_floor_measures_once_and_pays_the_deficit_with_each_deleted_backups_
 def test_a_filesystem_that_cannot_be_measured_is_reported_once_per_pass_and_nothing_is_deleted(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     files = _backups(tmp_path, ["a", "b"])
-
-    def boom(path):
-        raise OSError(errno.EIO, "no statvfs")
-
-    monkeypatch.setattr(mux.os, "statvfs", boom)
+    monkeypatch.setattr(mux, "_fs_space", lambda path: None)  # unmeasurable, as when os.statvfs raises
     assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 0
     out = capsys.readouterr().out
     assert out.count("free-space floor is off for") == 1 and str(tmp_path) in out
     assert mux.enforce_free_space_floor([str(tmp_path)]) == 0  # the per-backup call stays quiet
     assert "floor is off" not in capsys.readouterr().out
     assert all(f.exists() for f in files)
+
+
+_REAL_OS_STATVFS = os.statvfs
+
+
+def test_ample_disk_fixture_does_not_patch_os_statvfs():
+    assert os.statvfs is _REAL_OS_STATVFS
