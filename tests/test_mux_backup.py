@@ -798,7 +798,12 @@ def test_the_floor_measures_once_and_pays_the_deficit_with_each_deleted_backups_
 def test_a_filesystem_that_cannot_be_measured_is_reported_once_per_pass_and_nothing_is_deleted(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("MUX_BACKUP_MIN_FREE_PCT", "10")
     files = _backups(tmp_path, ["a", "b"])
-    monkeypatch.setattr(mux, "_fs_space", lambda path: None)  # unmeasurable, as when os.statvfs raises
+    monkeypatch.setattr(mux, "_fs_space", _REAL_FS_SPACE)  # undo the autouse seam stub: exercise the real _fs_space
+
+    def statvfs_raises(path):
+        raise OSError("statvfs failed")
+
+    monkeypatch.setattr(mux.os, "statvfs", statvfs_raises)
     assert mux.enforce_free_space_floor([str(tmp_path)], report=True) == 0
     out = capsys.readouterr().out
     assert out.count("free-space floor is off for") == 1 and str(tmp_path) in out
@@ -808,7 +813,45 @@ def test_a_filesystem_that_cannot_be_measured_is_reported_once_per_pass_and_noth
 
 
 _REAL_OS_STATVFS = os.statvfs
+_REAL_FS_SPACE = mux._fs_space
+_REAL_FREE_BYTES = mux._free_bytes
 
 
 def test_ample_disk_fixture_does_not_patch_os_statvfs():
     assert os.statvfs is _REAL_OS_STATVFS
+
+
+class _FakeStatVfs:
+    def __init__(self, f_bavail, f_bfree, f_blocks, f_frsize):
+        self.f_bavail = f_bavail
+        self.f_bfree = f_bfree
+        self.f_blocks = f_blocks
+        self.f_frsize = f_frsize
+
+
+def _statvfs_raising(path):
+    raise OSError("statvfs failed")
+
+
+def test_fs_space_reads_f_bavail_and_f_blocks_with_the_fragment_size(monkeypatch):
+    monkeypatch.setattr(mux, "_fs_space", _REAL_FS_SPACE)
+    stat = _FakeStatVfs(f_bavail=5, f_bfree=99, f_blocks=100, f_frsize=1000)
+    monkeypatch.setattr(mux.os, "statvfs", lambda path: stat)
+    assert mux._fs_space("/nonexistent") == (5 * 1000, 100 * 1000)
+
+
+def test_fs_space_returns_none_when_statvfs_raises_or_has_no_blocks(monkeypatch):
+    monkeypatch.setattr(mux, "_fs_space", _REAL_FS_SPACE)
+    monkeypatch.setattr(mux.os, "statvfs", _statvfs_raising)
+    assert mux._fs_space("/nonexistent") is None
+    monkeypatch.setattr(mux.os, "statvfs", lambda path: _FakeStatVfs(5, 9, 0, 1000))
+    assert mux._fs_space("/nonexistent") is None
+
+
+def test_free_bytes_reads_f_bavail_and_returns_infinity_when_unmeasurable(monkeypatch):
+    monkeypatch.setattr(mux, "_free_bytes", _REAL_FREE_BYTES)
+    stat = _FakeStatVfs(f_bavail=7, f_bfree=99, f_blocks=100, f_frsize=1000)
+    monkeypatch.setattr(mux.os, "statvfs", lambda path: stat)
+    assert mux._free_bytes("/nonexistent/file.mkv") == 7 * 1000
+    monkeypatch.setattr(mux.os, "statvfs", _statvfs_raising)
+    assert mux._free_bytes("/nonexistent/file.mkv") == float("inf")

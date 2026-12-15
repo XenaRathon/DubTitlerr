@@ -55,6 +55,7 @@ Production seams cited above: `mux.py:253` (`_fs_space`, `os.statvfs`), `mux.py:
 Simulated disk: `os.statvfs` patched to total 1,000,000,000 bytes with 50,000,000 free (5%). Ran from a detached temporary worktree of `origin/main` (6b0efef).
 
 `origin/main`, named test:
+
 ```
 FAILED tests/test_mux.py::test_process_remuxes_a_file_that_already_has_a_dubtitles_track
 E       AssertionError: assert 'skip-no-room' == 'plan'
@@ -64,6 +65,7 @@ tests/test_mux.py:279: AssertionError
 ```
 
 Fixed branch, full mux suite (`tests/test_mux.py tests/test_mux_backup.py tests/test_mux_sub_source.py tests/test_sidecar_output.py`), same 5%-free patch:
+
 ```
 305 passed in 19.24s
 ```
@@ -86,6 +88,20 @@ Fixed branch, full mux suite (`tests/test_mux.py tests/test_mux_backup.py tests/
 - `procoder check` (`.venv/bin` first on PATH): `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 54 hygiene finding(s) (0 blocking)`
 - `git diff --stat origin/main...HEAD` still lists only Owns files: `conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py`, and this task file; no production file changed.
 
+### Round 3 (critic K1, I1)
+
+- `tests/test_mux_backup.py`: K1 — `test_a_filesystem_that_cannot_be_measured_is_reported_once_per_pass_and_nothing_is_deleted` now restores the real `_fs_space` (captured at module import as `_REAL_FS_SPACE`, before the autouse fixture) and makes `mux.os.statvfs` raise via monkeypatch, so the real `statvfs` error path (`_fs_space` → `None`, floor off) is exercised again. I1 — added direct unit tests against a fake `statvfs`: `_fs_space` reads `f_bavail`/`f_blocks` × `f_frsize` (None on OSError or `f_blocks == 0`), and `_free_bytes` reads `f_bavail` (`float("inf")` on OSError); `_REAL_FREE_BYTES` is captured at module import too.
+- Proof by mutation (production code restored after each):
+  - `_fs_space` `except OSError: return (0, 1)`: `test_a_filesystem_that_cannot_be_measured…` FAILED (`assert 1 == 0` — it pruned `.a.mkv.dubtitlerr-orig` at 0.0% free).
+  - `_free_bytes` `except OSError: return 0`: `test_free_bytes_reads_f_bavail_and_returns_infinity_when_unmeasurable` FAILED (`assert 0 == inf`).
+  - `_fs_space` free from `f_blocks` instead of `f_bavail`: `test_fs_space_reads_f_bavail_and_f_blocks_with_the_fragment_size` FAILED (`(100000, 100000) != (5000, 100000)`).
+  - `_free_bytes` `f_bfree` instead of `f_bavail`: `test_free_bytes_reads_f_bavail_and_returns_infinity_when_unmeasurable` FAILED (`assert 99000 == 7000`).
+- Targeted: `.venv/bin` first on PATH, `python -m pytest -o addopts="" -q tests/test_mux_backup.py` → `90 passed in 2.72s`.
+- `ruff check` → `All checks passed!`; `ruff format --check` → `1 file already formatted`.
+- Full suite (`.venv/bin` first on PATH, `python -m pytest`): `5449 passed in 317.44s (0:05:17)`.
+- Gate (`.venv/bin` first on PATH, `procoder check tests/test_mux_backup.py .procoder/todo/20261215-mux-tests-real-disk.md`): `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 52 hygiene finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only Owns files.
+
 ## Review
 
 fb01113 reviewer @ code-reviewer4: PASS, verdict file reviews/20261215-mux-tests-real-disk/reviewer-fb01113.json
@@ -104,12 +120,12 @@ Checked: HEAD is 29b574b (matches REVIEW_SHA); the criteria hash matches. `git d
 
 Mutation run, `tests/test_mux_backup.py tests/test_mux.py tests/test_sidecar_output.py` against scratch copies of origin/main and HEAD, with `.venv/bin` first on PATH:
 
-| Mutation in `mux.py` | origin/main | HEAD |
-| --- | --- | --- |
-| A: `_fs_space` returns `(0, 1)` (unmeasurable reads as full) instead of `None` when `os.statvfs` raises | 1 failed | 286 passed |
-| B: `_free_bytes` returns 0 instead of `inf` when `os.statvfs` raises | 285 passed | 286 passed |
-| C: the floor check `free >= total * floor / 100` inverted | 10 failed | 10 failed |
-| D: `_fs_space` reports total blocks as free | 285 passed | 286 passed |
+| Mutation in `mux.py`                                                                                    | origin/main | HEAD       |
+| ------------------------------------------------------------------------------------------------------- | ----------- | ---------- |
+| A: `_fs_space` returns `(0, 1)` (unmeasurable reads as full) instead of `None` when `os.statvfs` raises | 1 failed    | 286 passed |
+| B: `_free_bytes` returns 0 instead of `inf` when `os.statvfs` raises                                    | 285 passed  | 286 passed |
+| C: the floor check `free >= total * floor / 100` inverted                                               | 10 failed   | 10 failed  |
+| D: `_fs_space` reports total blocks as free                                                             | 285 passed  | 286 passed |
 
 - [should-fix] K1 `tests/test_mux_backup.py:801`: the floor's "cannot be measured" test now stubs `_fs_space` itself, and the autouse fixture stubs it everywhere else. So the real `_fs_space` error path (`os.statvfs` raising leads to `None`, and the floor is off) is no longer exercised by any test.
   - On main, mutation A was killed by that test. Here it survives.
