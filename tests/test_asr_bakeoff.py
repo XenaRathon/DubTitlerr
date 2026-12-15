@@ -46,6 +46,31 @@ def test_wer_none_when_reference_is_empty():
     assert ab.wer("   ", "anything") is None
 
 
+def test_wer_strips_speaker_and_sound_cue_tags_from_hypothesis():
+    # Tags api entrants emit must not count as insertions: a tagged hypothesis
+    # scores the same as the bare words.
+    assert ab.wer("hello there", "<|speaker:1|> hello [swoosh sound] there (laughs)") == 0.0
+
+
+def test_wer_leaves_untagged_hypothesis_unchanged():
+    assert ab.normalise_words("hello there") == ["hello", "there"]
+    assert ab.wer("hello there", "hello there") == 0.0
+
+
+def test_wer_unbalanced_brackets_do_not_eat_the_rest_of_the_line():
+    # An unbalanced opener has no closing span, so it must not swallow the words after it.
+    assert ab.normalise_words("hello [swoosh there") == ["hello", "swoosh", "there"]
+    assert ab.normalise_words("hello (laughs there") == ["hello", "laughs", "there"]
+    assert ab.normalise_words("hello <|speaker:1 there") == ["hello", "speaker", "1", "there"]
+    # A balanced span is still stripped when an unbalanced opener follows it.
+    assert ab.normalise_words("hello [swoosh sound] there [oops") == ["hello", "there", "oops"]
+
+
+def test_shape_report_records_that_scoring_strips_tags():
+    report = ab.shape_report([], {})
+    assert report["scoring_strips_tags"] is True
+
+
 def test_edit_distance_hand_checked():
     assert ab.edit_distance(["a", "b", "c"], ["a", "x", "c"]) == 1
     assert ab.edit_distance([], ["a", "b"]) == 2

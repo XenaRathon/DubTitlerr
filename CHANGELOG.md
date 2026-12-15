@@ -15,6 +15,10 @@ that shipped since.
 - `tools/asr_bakeoff.py` adds an IBM Granite Speech 4.1 2B Plus entrant (two documented prompt passes per 3.5 min chunk, glossary keyword-biasing arm, no-punctuation scoring).
 - New `glossary_audit.py`: report (and with `--fix` remove) junk names a legacy intake left in a glossary, cross-checked against the wiki cache so an exact wiki page always protects a name (port of the SaxxyToo fork's P22 audit). Wiki hosts stay on the default allowlist (`fandom.com`, `bulbapedia.bulbagarden.net`, plus `WIKI_HOST_ALLOW`); `WIKI_HOST_ALLOW=*` opts into any public https MediaWiki `api.php`, with the host resolved, every address vetted and the connection pinned to the checked IP. Probing stays Fandom-only; internal hosts, credentials, non-443 ports and IP-literal hosts stay refused. Page URLs are refused by the `wiki_scope` validator and normalized to `api.php` by the per-show `wiki` field.
 
+### Fixed
+
+- `tools/asr_bakeoff.py` strips speaker and sound-cue tags (`<|...|>`, `[...]`, `(...)`) from hypothesis text before WER scoring and records `scoring_strips_tags: true` in the report.
+
 ## 0.4.1 - 2026-12-15
 
 A patch release on 0.4.0. It adds an optional publish gate that checks a subtitle before it is delivered, fixes possessive names such as `Freeran's`, and extends the optional tools for comparing speech models. There are no upgrade notes: nothing in 0.4.1 changes where your files go, bumps `TEXT_VERSION`, or needs a setting changed first, and the publish gate only reports by default.

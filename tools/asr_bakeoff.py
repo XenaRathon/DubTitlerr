@@ -279,8 +279,14 @@ def _reraise_if_fatal_cuda(exc: BaseException, run: object) -> None:
 def normalise_words(text: str) -> list[str]:
     """Lowercase, strip punctuation, keep numeral-containing tokens ("2.5").
 
+    Speaker and sound-cue spans (``<|...|>``, ``[...]``, ``(...)``) are removed
+    before tokenising, so tags api entrants emit never count as insertions; only
+    balanced spans are stripped, so an unbalanced opener keeps the words after it.
     The same normalisation every published WER number applies (leaderboards strip
     punctuation and case), so this tool's WERs are comparable to the leaderboard's."""
+    text = re.sub(r"<\|[^|]*\|>", " ", text)
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+    text = re.sub(r"\([^)]*\)", " ", text)
     return re.findall(r"[a-z0-9']+", text.lower(), flags=re.ASCII)
 
 
@@ -3216,7 +3222,7 @@ def score_against_references(entries: list[dict], refs: dict[str, str]) -> None:
 
 def shape_report(entries: list[dict], agreement: dict) -> dict:
     """Assemble the JSON report dict the CLI writes (also the unit-test target)."""
-    return {"entrants": entries, "agreement_wer": agreement, "env": environment_record()}
+    return {"entrants": entries, "agreement_wer": agreement, "scoring_strips_tags": True, "env": environment_record()}
 
 
 def merge_reports(reports: list[dict]) -> dict:

@@ -14,6 +14,7 @@ per-episode `text`) — that is a commercial dub's script, so it is stripped bef
 enters this repository, along with the release tags in each episode filename. `wer_vs_ref`,
 `peak_vram_mib`, `load_s`, `wall_s` and the confidence distributions are what the write-up
 cites, and they are all kept. Re-run the harness locally if you need the transcripts.
+Scoring strips `<|...|>`, `[...]` and `(...)` spans from the hypothesis text before WER, so a real word inside parentheses that is part of the speech is also lost (the accepted cost).
 
 ## Environment record
 
