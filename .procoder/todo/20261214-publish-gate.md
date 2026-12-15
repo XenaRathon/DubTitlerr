@@ -104,3 +104,24 @@ Checked: HEAD is fc108a2 (matches REVIEW_SHA); criteria hash matches; `git diff 
 
 - **F1 fixed:** sidecar report and enforce modes make zero `mux.subprocess` calls; `mux.stored_duration()` reads only `audio_duration` from the recorded words sidecar via `common.read_words`, logs and skips coverage/density when absent, and mux mode passes its single gate measurement into `verify()` so the original is not probed again.
 - **F2 fixed:** the CHANGELOG line now says default `report` logs/records and still delivers, while `enforce` refuses delivery and records the refusal.
+
+1ef2a9f critic @ critic: REJECT, verdict file reviews/20261214-publish-gate/critic-1ef2a9f.json
+
+Checked: HEAD is 1ef2a9f (matches REVIEW_SHA); the criteria hash matches. Our merged `.ass` uses the `Dubtitles` style (`dub_signs_merge.py:27`), so the gate's dialogue-only filter applies to our output. Our reflow limits (`reflow.py:29-34`: 42 chars per line, 84 per card, 7.0 s) are inside the gate's (46, 88, 7.5 s), so the length and duration checks cannot trip on reflowed cards. A missing duration (`None` from the words sidecar, or `0.0` from an unmeasurable video) skips only coverage and density (`if duration:` in `evaluate`); every other check still runs. In mux mode, `verify` reuses the gate's measurement of the same file, so off and report leave mux verification unchanged. I probed the cases below with scratch tests against a copy of HEAD.
+
+- [should-fix] K1 `mux.py:1064`: report mode can block delivery. The gate runs outside `process()`'s try block, and nothing catches its errors.
+  - With `PUBLISH_GATE=report` and a threshold typo (`PUBLISH_GATE_MAX_DUR=7,5`), `mux.process` raises `ValueError`, and a clean episode is neither delivered nor stamped. The same happens to every episode on every pass, as a traceback and a `crashed rc=1` record, not a clear stop.
+  - An artifact line the parser can't split (`... --> ... --> x`) also raises out of `process` in report mode.
+  - The PUBLISH_GATE value is checked at pass start, but the eight thresholds are not.
+  - Fix: validate the thresholds where `PUBLISH_GATE` is validated (a FATAL before any stage). In report mode, catch any error inside the gate, log it and deliver. In enforce, decide fail-closed explicitly.
+- [should-fix] K2 `mux.py:1079` and `merge_pass.sh:265`: an enforce refusal is retried on every pass, not held until the subtitle changes, as the Description requires.
+  - `merge_pass.sh` clears the mux stage before each run, and the refused episode stays unstamped (`delivery_state` = work). My probe ran `process` twice with `clear_stage` between, as the pass does: `publish-gate-refused` both times.
+  - For an episode with an assembled `.ass`, that's a FAIL log line every `MERGE_INTERVAL`, forever.
+  - For one that stays `.srt`-only (an mp4, or signs returning `no-signs`), the assemble branch (`merge_pass.sh` at `### assemble`) re-runs `repair.py` and the signs stage before each refused mux.
+  - Fix: key the refusal on the artifact (size and mtime, or a hash, in the gate record), and skip re-evaluation and re-assembly while it matches. Then a changed subtitle, or a changed mode or threshold, re-queues it. Add a two-pass test.
+- [info] I1: the fork thresholds most likely to fail good episodes on our library are coverage 0.90, punctuation 0.50 and known mishears.
+  - Coverage: a film or episode whose last dialogue ends before long credits, or with no next-episode preview.
+  - Punctuation: an `.srt`-only episode whose punctuation restore didn't run.
+  - Mishears: one glossary mishear key in the text fails the episode.
+  - I couldn't measure this on our library (no library mounted here). Report as the default makes it harmless now, but enforce should wait for a report-mode sweep of the records.
+- [info] I2: `Dockerfile.builder` is outside Owns and is listed as an accepted escalation in the Result. Criterion 3 depends on the lead's acceptance.
