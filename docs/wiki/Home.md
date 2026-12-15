@@ -81,8 +81,8 @@ the default output changed from muxing to a sidecar file.
 
 ## Roadmap
 
-- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it (#52); today only the Sonarr and Radarr webhooks exist.
-- **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library (#54).
+- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; today only the Sonarr and Radarr webhooks exist.
+- **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library.
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
@@ -99,8 +99,9 @@ the default output changed from muxing to a sidecar file.
   glossary-only output on 34 of 65 contested lines, against 7 the other way. It needs a wider test
   and a spot-check before it is built.
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
-  and finished subtitles instead of building everything yourself (#56). The glossary repository
-  below is the first piece.
+  and finished subtitles instead of building everything yourself. The glossary repository
+  below is the first piece, and community glossary sync is tracked in
+  [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
 - **The repair and decision backend as a setting, with no bundled model** - choose the endpoint and
   model yourself in Settings, and the image ships none (#112).
 - **Porting from the SaxxyToo fork** - bring over more of the fork's changes (#117). Sidecar output
