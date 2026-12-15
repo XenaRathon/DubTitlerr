@@ -102,6 +102,28 @@ Add a `gemini:<model>` entrant beside the `api:<model>` entrant you wrote. **Reu
 - **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md .procoder/todo/20261214-asr-bakeoff-gemini.md` → `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 154 hygiene finding(s) (0 blocking)`.
 - `git diff --stat` touches only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md` and this task file (all in Owns).
 
+### Round 5 (2026-12-15)
+
+**Outcome: done.** Committed as 629607c on `feat/asr-bakeoff-gemini`, not pushed. No live API call was made.
+
+**What changed**
+
+- `tools/asr_bakeoff.py`:
+  - **K3 post-upload drops:** `_request_json` now treats `URLError` (DNS, connect refused, connect timeout) as pre-send and keeps the normal `API_MAX_RETRIES` retries; any other `OSError` (including `TimeoutError`, `RemoteDisconnected`, `ConnectionResetError`) is ambiguous and shares the single re-send budget with the `WARNING` about a possible double charge. The default budget is 1 for the shared transport, so both `api:` and `gemini:` paid requests stop after one re-send.
+  - **I2 legacy fixed caches:** `_ApiCache` takes `allow_legacy_offsets` (true only for fixed-mode `run_api`, false for silence mode and Gemini). An offset-less chunk record is a hit only in fixed mode; silence and Gemini records still require matching start/end offsets.
+  - **I3 early stop:** on `ApiIncompleteResponse` (any non-STOP finishReason), `run_gemini` records the reason/episode/chunk on the run (`run.incomplete`), stops all further chunks and episodes (later episodes get `not-run:` rows), leaves finished chunks cached, and `main` prints the STOPPED message to stderr and exits 1.
+- `tests/test_asr_bakeoff.py`: new Round 5 tests: URLError causes keep 6 requests (DNS, connect refused, connect timeout); post-upload `RemoteDisconnected` / `ConnectionResetError` / `TimeoutError` share the single re-send (2 requests, WARNING); timeout then drop uses only the one budget; drop then STOP succeeds in 2; API post-upload drop is 2 not 6; offset-less fixed record hits, offset-less silence and Gemini records miss; incomplete response stops after one request at the bad chunk, keeps the earlier chunk cached, marks later episodes not-run; CLI exits non-zero naming reason, episode and chunk and still writes the report.
+- `docs/asr-bakeoff/README.md`: updated the completeness/timeouts bullet for post-upload drops, legacy fixed records and early stop.
+
+**Evidence**
+
+- **Red first:** the new Round 5 tests failed before implementation (post-upload OSError retried 5 times, offset-less fixed record missed, incomplete response continued to the next episode, main returned 0).
+- **Green:** `.venv/bin/python -m pytest tests/test_asr_bakeoff.py` → `169 passed in 2.64s`.
+- **CI-only venv import** (Python 3.11, only pytest/pysubs2/jellyfish; no numpy): `import ok; heavy modules loaded: []`; `tests/test_asr_bakeoff.py` → `166 passed, 3 skipped` (the 3 pre-existing skips: 2 faster_whisper, 1 numpy).
+- **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5486 passed in 319.17s (0:05:19)`.
+- **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md .procoder/todo/20261214-asr-bakeoff-gemini.md` → `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 165 hygiene finding(s) (0 blocking)`.
+- `git diff --stat` touches only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md` and this task file (all in Owns).
+
 ## Review
 
 7c0177a reviewer @ code-reviewer2: REJECT, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-7c0177a.json
@@ -203,3 +225,15 @@ Checked: HEAD is 5440058 (matches REVIEW_SHA); the criteria hash matches. Full s
   - Fix (a few lines): in `_request_json`, treat `urllib.error.URLError` as pre-send (normal retries), and any other `OSError` (`TimeoutError`, `RemoteDisconnected`, `ConnectionResetError`, `BrokenPipeError` after upload) as ambiguous, sharing the one-re-send budget and the WARNING. Add tests for `RemoteDisconnected` and `ConnectionResetError`.
 - [info] I2: chunk records written by origin/main's code have no `start`/`end`, so `get_chunk` treats them as misses. My probe (main-format records, interrupted second episode) sent 2 requests where 1 was expected. Finished episodes still resume from their episode records, so the cost is only the landed chunks of episodes a quota stop cut off. In fixed mode the offsets are deterministic, so a record without offsets could be accepted there.
 - [info] I3: a deterministic `MAX_TOKENS` (chunks too long for the output cap) fails each episode after paying for its first chunk, and every rerun pays again. Stopping the run after the first incomplete response, like the rate-limit stop, would cap that.
+
+### Round 4 (reviewer 5440058)
+
+5440058 reviewer @ code-reviewer2: REJECT, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-5440058.json
+
+Reviewed the briefed commit `5440058` (HEAD matched at review start; subsequent uncommitted working-tree edits appeared during the review and are not part of this verdict).
+
+- **F1 should-fix — `tools/asr_bakeoff.py:1430`: post-upload `OSError` drops are still retried as before-send connection errors.** `_request_json` only treats `TimeoutError` as ambiguous; `http.client.RemoteDisconnected`, `ConnectionResetError` and `BrokenPipeError` are raw `OSError`s, so the `except OSError` path falls through to the normal `API_MAX_RETRIES` loop. A dropped connection while Gemini is transcribing is the same possibly-billed ambiguity as a read timeout; with the current code it can send the chunk 6 times instead of at most 2. `URLError` is the pre-send class (DNS/connect refused); catch `URLError` as pre-send and route every other `OSError`/`TimeoutError` through the shared one-re-send budget and WARNING.
+- **F2 should-fix — `tools/asr_bakeoff.py:1559`: legacy fixed-mode chunk records are now cache misses.** Origin/main's `_ApiCache.put_chunk` records have no `start`/`end`; `get_chunk` returns `None` whenever either is missing, so a partial paid cache from an interrupted episode makes `run_api` re-send every already-cached chunk. Reproduced with an origin/main-format `kind: "chunk"` record (index 0, no offsets): a fixed rerun with a no-reply transport made one request instead of resuming. Accept offset-less records in fixed mode (where offsets are deterministic), while keeping offset mismatches and silence-plan changes as misses.
+- **F3 info — `tools/asr_bakeoff.py:2240`: a deterministic incomplete response still lets the run continue.** `ApiIncompleteResponse` sets `cacheable = False` but does not stop the episode loop; with several videos and a deterministic `MAX_TOKENS`, each episode pays for at least its first chunk and every rerun pays again. Stopping the run after the first incomplete response (as the rate-limit path does) would cap the spend.
+
+K1 holds: `parse_gemini_response` requires every candidate's `finishReason == "STOP"`; `MAX_TOKENS`, `CONTINUATION`, `SAFETY`, `RECITATION`, `OTHER` and missing values raise `ApiIncompleteResponse`, cache no chunk/episode, and are re-requested on rerun. K2's Gemini timeout (`600 s`, `--gemini-timeout-s`) and single ambiguous `TimeoutError` re-send with a WARNING work; pre-send `ConnectionRefusedError` retries remain. New chunk records carry offsets and mismatches miss; rounds 1-3 still hold, including the plain fixed-mode `api:` cache base matching origin/main and key redaction in logs/errors. Targeted tests: `156 passed`; full suite with `.venv/bin` first on PATH: `5473 passed in 312.63s (0:05:12)`. No live API call was made.
