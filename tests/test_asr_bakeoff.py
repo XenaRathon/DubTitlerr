@@ -1841,7 +1841,7 @@ def test_importing_the_tool_needs_no_granite_stack():
     assert r.returncode == 0, r.stderr
 
 
-def test_a_redirect_is_refused_and_the_target_never_receives_the_key(tmp_path):
+def test_a_redirect_is_refused_and_the_target_never_receives_the_key(tmp_path, monkeypatch):
     import http.server
     import threading
 
@@ -1880,11 +1880,12 @@ def test_a_redirect_is_refused_and_the_target_never_receives_the_key(tmp_path):
         wav = tmp_path / "chunk.wav"
         wav.write_bytes(b"RIFF" + b"\0" * 64)
         sleeps, logs = [], []
+        monkeypatch.setenv("TEST_REDIRECT_KEY_ENV", API_KEY)
         with pytest.raises(ab.ApiError) as caught:
             ab.api_request_chunk(
                 f"http://127.0.0.1:{redirect.server_address[1]}/audio/transcriptions",
                 "fish-audio/transcribe-2-pro:free",
-                API_KEY,
+                "TEST_REDIRECT_KEY_ENV",
                 str(wav),
                 "verbose_json",
                 transport=ab.urllib_transport,
@@ -3649,6 +3650,106 @@ def test_run_moss_sends_bearer_and_redacts_the_key(monkeypatch, _no_network):
     assert t.calls[0]["headers"]["Authorization"] == f"Bearer {API_KEY}"
     err = run.episodes[0]["error"]
     assert err.startswith("chunk 0:") and API_KEY not in err
+
+
+def test_request_builders_read_the_key_from_the_named_env_var(monkeypatch, tmp_path, _no_network):
+    # Round 4 (CodeQL): the shared runner passes the env var NAME, never the value; each builder reads the value
+    # where the Authorization header is built, so no variable holding the secret reaches a print.
+    monkeypatch.setenv("TEST_ROUND4_API_KEY", API_KEY)
+    monkeypatch.setenv("TEST_ROUND4_MOSS_KEY", API_KEY)
+    wav = tmp_path / "chunk.wav"
+    wav.write_bytes(b"RIFF" + b"\0" * 64)
+    t_api = _Transport(_ok([{"word": "Hi", "start": 0, "end": 0.2}]))
+    ab.api_request_chunk(
+        "http://127.0.0.1:9/audio/transcriptions",
+        "m",
+        "TEST_ROUND4_API_KEY",
+        str(wav),
+        "verbose_json",
+        transport=t_api,
+        sleep=lambda s: None,
+        rng=random.Random(7),
+        log=lambda m: None,
+    )
+    assert t_api.calls[0]["headers"]["Authorization"] == f"Bearer {API_KEY}"
+    t_moss = _Transport(_ok_moss(MOSS_CANON_0))
+    ab.moss_request_chunk(
+        "http://127.0.0.1:9/audio/transcriptions",
+        "m",
+        "TEST_ROUND4_MOSS_KEY",
+        str(wav),
+        "json",
+        max_new_tokens=ab.MOSS_MAX_NEW_TOKENS_DEFAULT,
+        transport=t_moss,
+        sleep=lambda s: None,
+        rng=random.Random(7),
+        log=lambda m: None,
+        timeout=ab.API_TIMEOUT_S,
+    )
+    assert t_moss.calls[0]["headers"]["Authorization"] == f"Bearer {API_KEY}"
+    monkeypatch.delenv("TEST_ROUND4_MOSS_KEY")  # a local server takes no key: no header at all
+    t_bare = _Transport(_ok_moss(MOSS_CANON_0))
+    ab.moss_request_chunk(
+        "http://127.0.0.1:9/audio/transcriptions",
+        "m",
+        "TEST_ROUND4_MOSS_KEY",
+        str(wav),
+        "json",
+        max_new_tokens=ab.MOSS_MAX_NEW_TOKENS_DEFAULT,
+        transport=t_bare,
+        sleep=lambda s: None,
+        rng=random.Random(7),
+        log=lambda m: None,
+        timeout=ab.API_TIMEOUT_S,
+    )
+    assert "Authorization" not in t_bare.calls[0]["headers"]
+
+
+def test_no_log_line_error_or_report_contains_the_key_value(monkeypatch, tmp_path, capsys, _no_network):
+    # Round 4 (CodeQL): even against a server that echoes the secret in auth and chunk errors, the value must
+    # appear nowhere in stdout, the entrant/report errors, or the persisted episode JSONL.
+    secret = "sk-test-NEVER-LOG-9f8e7d6c5b4a"
+    cases = (
+        ("OPENROUTER_API_KEY", ab.run_api, FISH, {"api_key_env": "OPENROUTER_API_KEY", "chunk_s": 1.0}),
+        ("MOSS_API_KEY", ab.run_moss, MOSS, {"moss_key_env": "MOSS_API_KEY"}),
+    )
+    for env_var, runner, name, extra in cases:
+        monkeypatch.setenv(env_var, secret)
+        _local_audio(monkeypatch, seconds=1)
+        echo = {"error": {"message": f"boom {secret}"}}
+        down = [(503, {}, echo)] * (ab.API_MAX_RETRIES + 1)
+        run = runner(
+            name,
+            ["a.mkv"],
+            out_path=str(tmp_path / f"{env_var}.chunks.json"),
+            transport=_Transport(*down),
+            sleep=lambda s: None,
+            rng=random.Random(7),
+            **extra,
+        )
+        ep = run.episodes[0]
+        assert ep["error"].startswith("chunk 0:") and secret not in ep["error"]
+        assert secret not in capsys.readouterr().out
+        jsonls = list(tmp_path.glob("*.jsonl"))
+        assert jsonls, "the failed episode must still be persisted for resume"
+        assert all(secret not in p.read_text(encoding="utf-8") for p in jsonls)
+        for p in jsonls:
+            p.unlink()
+        denied = _Transport((401, {}, {"error": {"message": f"no entry {secret}"}}))
+        run = runner(
+            name,
+            ["b.mkv"],
+            out_path=str(tmp_path / f"{env_var}.auth.json"),
+            transport=denied,
+            sleep=lambda s: None,
+            rng=random.Random(7),
+            **extra,
+        )
+        assert not run.ok and secret not in (run.error or "")
+        entry = {"model": "probe", "verdict": "did not load", "error": run.error, "episodes": run.episodes}
+        assert secret not in json.dumps(entry)
+        ab.print_verdict({"entrants": [entry]})
+        assert secret not in capsys.readouterr().out
 
 
 def test_moss_verbose_json_refusal_falls_back_to_canonical_text(monkeypatch, capsys, _no_network):

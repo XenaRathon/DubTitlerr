@@ -2131,7 +2131,7 @@ def _request_json(
 def api_request_chunk(
     url: str,
     model: str,
-    key: str,
+    key_env: str,
     wav_path: str,
     response_format: str,
     *,
@@ -2141,7 +2141,11 @@ def api_request_chunk(
     log,
     timeout: float = API_TIMEOUT_S,
 ) -> tuple[dict, int, float]:
-    """One multipart chunk request -> (response JSON, retries, seconds waited)."""
+    """One multipart chunk request -> (response JSON, retries, seconds waited).
+
+    The key is read from ``key_env`` here, where the Authorization header is built, so the secret value never leaves
+    this call: the shared runner passes only the variable name."""
+    key = os.environ.get(key_env, "")
     fields = [("model", model), ("language", API_LANGUAGE), ("response_format", response_format)]
     if response_format == "verbose_json":
         fields += [("timestamp_granularities[]", "word"), ("timestamp_granularities[]", "segment")]
@@ -2258,14 +2262,16 @@ class _ApiCache:
         self._append({"kind": "episode", "input": input_key, "ep": ep, "words": words, "segments": segments})
 
 
-def _api_auth_stop(run, ep: dict, e: ApiAuthError, at_chunk: int | None, key: str, log) -> str | None:
+def _api_auth_stop(run, ep: dict, e: ApiAuthError, at_chunk: int | None, log) -> str | None:
     """Record an auth failure's episode row; return None when the entrant must fail, else the stop reason.
 
     A prior episode row (even an error row) counts as a run to report, so only an auth failure with no rows at all marks
-    the entrant ``did not load``; after any row the entrant reports ok with its error rows, like the rate-limit path."""
+    the entrant ``did not load``; after any row the entrant reports ok with its error rows, like the rate-limit path.
+    The error text arrives already key-free: the request layer scrubs the secret before an ApiError is raised, so this
+    runner (which never holds the key value) logs and reports it unchanged."""
     ep["retries"] += e.retries
     ep["wait_s"] += e.waited
-    red = _redact(str(e), key)
+    red = str(e)
     ep["error"] = red if at_chunk is None else f"chunk {at_chunk}: {red}"
     if not run.episodes:
         run.error = red
@@ -2309,8 +2315,10 @@ def _run_chunked_api(
     """One chunk loop for every /v1/audio/transcriptions-shaped entrant (api:, moss:).
 
     The retry/backoff/auth-stop/resume machinery lives here once: each entrant only supplies its defaults, its request
-    builder and its response parser. ``parse_fn`` takes (doc, offset, log); ``request_fn`` takes (url, model, key,
-    wav_path, response_format, *, transport, sleep, rng, log, timeout, **request_kwargs)."""
+    builder and its response parser. ``parse_fn`` takes (doc, offset, log); ``request_fn`` takes (url, model, key_env,
+    wav_path, response_format, *, transport, sleep, rng, log, timeout, **request_kwargs) -- the env var NAME, never the
+    value: the builder reads the secret where the Authorization header is built, so no variable holding it reaches a
+    print, an error row or the report."""
     import hashlib
     import random
 
@@ -2324,8 +2332,10 @@ def _run_chunked_api(
     chunk_s = float(_api_default(chunk_s, chunk_default, chunk_flag, " s"))
     timeout_s = API_TIMEOUT_S if timeout_s is None else float(timeout_s)
     run.api_base = base
-    key = os.environ.get(key_env, "")
-    if not key and not key_optional:
+    # The secret value never lives in this runner: presence is a bool, and request_fn gets only the env var NAME and
+    # reads the value where the Authorization header is built. Nothing this scope prints, stores or reports can carry it.
+    has_key = bool(os.environ.get(key_env, ""))
+    if not has_key and not key_optional:
         run.error = f"API key environment variable {key_env} is unset or empty"
     elif not 1.0 <= chunk_s <= chunk_max:
         run.error = f"{chunk_flag} {chunk_s:g} is outside 1..{chunk_max:g} s (the 25 MB multipart cap on 16 kHz wav)"
@@ -2342,7 +2352,7 @@ def _run_chunked_api(
     if cache_suffix:
         cache_base += f"|{cache_suffix}"
     cache = _ApiCache(out_path, name, cache_base, chunk_s, allow_legacy_offsets=not silence_chunks) if out_path else None
-    auth_note = f"key from ${key_env}" if key else "no key"
+    auth_note = f"key from ${key_env}" if has_key else "no key"
     print(
         f"  {name}: POST {url} model={model} {auth_note} language={API_LANGUAGE} chunk={chunk_s:g}s "
         f"mode={'silence' if silence_chunks else 'fixed'} "
@@ -2353,7 +2363,9 @@ def _run_chunked_api(
     stopped = ""
 
     def log(msg: str) -> None:
-        print(f"  {name}: {_redact(msg, key)}", flush=True)
+        # No redaction here on purpose: every message reaching this log is built from constants or from request-layer
+        # errors the request builder already scrubbed, and the secret value is not in scope to leak.
+        print(f"  {name}: {msg}", flush=True)
 
     for v in videos:
         ep: dict = {"episode": os.path.basename(v)}
@@ -2394,7 +2406,7 @@ def _run_chunked_api(
                             doc, retries, waited = request_fn(
                                 url,
                                 model,
-                                key,
+                                key_env,
                                 chunk_path,
                                 response_format,
                                 transport=transport,
@@ -2418,18 +2430,18 @@ def _run_chunked_api(
                     if cache:
                         cache.put_chunk(input_key, index, result, offset, end)
         except ApiAuthError as e:
-            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
+            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, log)
             if stopped_auth is None:
                 return run
             stopped = stopped_auth
         except ApiError as e:
             ep["retries"] += e.retries
             ep["wait_s"] += e.waited
-            ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
+            ep["error"] = str(e) if at_chunk is None else f"chunk {at_chunk}: {str(e)}"
             if isinstance(e, ApiRateLimited):
-                stopped = f"rate limited at {ep['episode']} ({_redact(str(e), key)[:120]})"
+                stopped = f"rate limited at {ep['episode']} ({str(e)[:120]})"
         except Exception as e:
-            ep["error"] = _redact(f"{type(e).__name__}: {e}", key)
+            ep["error"] = f"{type(e).__name__}: {e}"
         ep["wall_s"] = round(time.monotonic() - t0, 1)
         ep["wait_s"] = round(ep["wait_s"], 1)
         ep_words = [w for r in results for w in r["words"]]
@@ -2494,8 +2506,9 @@ def run_api(
 ) -> ApiRun:
     """Transcribe every episode through an OpenAI-compatible transcription endpoint, chunk by chunk.
 
-    The key is read from the environment variable named by --api-key-env and goes only into the Authorization header:
-    it is never printed, and any text that reaches a log, an error row or the cache is passed through _redact first."""
+    The key is read from the environment variable named by --api-key-env inside the request builder, where the
+    Authorization header is built: the shared runner only ever sees the variable name, never the value, so no log
+    line, error row or cached record can carry it (request-layer errors are scrubbed of the secret before raising)."""
     return _run_chunked_api(
         name,
         videos,
@@ -2718,7 +2731,7 @@ def parse_moss_response(doc: dict, offset: float, log=None) -> dict:
 def moss_request_chunk(
     url: str,
     model: str,
-    key: str,
+    key_env: str,
     wav_path: str,
     response_format: str,
     *,
@@ -2733,7 +2746,9 @@ def moss_request_chunk(
 
     The same /v1/audio/transcriptions shape as api_request_chunk, plus the server-side generation budget (a form
     field; a server that does not take it ignores unknown fields) and an optional key: an operator-run server on
-    localhost usually takes none, so no Authorization header is sent when the key is empty."""
+    localhost usually takes none, so no Authorization header is sent when the key is empty. The key is read from
+    ``key_env`` here, where the header is built, so the secret value never leaves this call."""
+    key = os.environ.get(key_env, "")
     fields = [
         ("model", model),
         ("language", API_LANGUAGE),
@@ -2777,8 +2792,9 @@ def run_moss(
 ) -> MossRun:
     """Transcribe every episode through an operator-run MOSS-Transcribe-Diarize server, chunk by chunk.
 
-    The key (when the server takes one) is read from the environment variable named by --moss-key-env and goes only
-    into the Authorization header; a local server usually takes none, so an empty key sends no header at all."""
+    The key (when the server takes one) is read from the environment variable named by --moss-key-env inside the
+    request builder and goes only into the Authorization header; the runner never holds the value. A local server
+    usually takes none, so an empty key sends no header at all."""
     max_new_tokens = int(_api_default(max_new_tokens, MOSS_MAX_NEW_TOKENS_DEFAULT, "--moss-max-new-tokens"))
     try:
         eff_chunk = MOSS_CHUNK_S_DEFAULT if chunk_s is None else float(chunk_s)
@@ -3397,7 +3413,7 @@ def run_gemini(
                     if cache:
                         cache.put_chunk(input_key, index, result, offset, end)
         except ApiAuthError as e:
-            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
+            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, log)
             if stopped_auth is None:
                 return run
             stopped = stopped_auth
