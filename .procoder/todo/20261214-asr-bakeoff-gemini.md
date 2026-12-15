@@ -237,3 +237,34 @@ Reviewed the briefed commit `5440058` (HEAD matched at review start; subsequent 
 - **F3 info — `tools/asr_bakeoff.py:2240`: a deterministic incomplete response still lets the run continue.** `ApiIncompleteResponse` sets `cacheable = False` but does not stop the episode loop; with several videos and a deterministic `MAX_TOKENS`, each episode pays for at least its first chunk and every rerun pays again. Stopping the run after the first incomplete response (as the rate-limit path does) would cap the spend.
 
 K1 holds: `parse_gemini_response` requires every candidate's `finishReason == "STOP"`; `MAX_TOKENS`, `CONTINUATION`, `SAFETY`, `RECITATION`, `OTHER` and missing values raise `ApiIncompleteResponse`, cache no chunk/episode, and are re-requested on rerun. K2's Gemini timeout (`600 s`, `--gemini-timeout-s`) and single ambiguous `TimeoutError` re-send with a WARNING work; pre-send `ConnectionRefusedError` retries remain. New chunk records carry offsets and mismatches miss; rounds 1-3 still hold, including the plain fixed-mode `api:` cache base matching origin/main and key redaction in logs/errors. Targeted tests: `156 passed`; full suite with `.venv/bin` first on PATH: `5473 passed in 312.63s (0:05:12)`. No live API call was made.
+
+bd5fec2 critic @ critic: PASS, verdict file reviews/20261214-asr-bakeoff-gemini/critic-bd5fec2.json
+
+Checked: HEAD is bd5fec2 (matches REVIEW_SHA); the criteria hash matches. Full suite with `.venv/bin` first on PATH: `5486 passed in 307.29s (0:05:07)`. I counted requests myself with a scripted stub transport against a copy of HEAD; no network was used.
+
+- **K3 is fixed.** Gemini requests per chunk:
+
+  | Failure | Requests | WARNING lines |
+  | --- | --- | --- |
+  | `URLError` (pre-send) | 6 (normal retries) | 0 |
+  | `TimeoutError` | 2 | 1 |
+  | `RemoteDisconnected` | 2 | 1 |
+  | `ConnectionResetError` | 2 | 1 |
+  | `BrokenPipeError` | 2 | 1 |
+  | timeout then reset (one shared budget) | 2 | 1 |
+  | reset then STOP (succeeds) | 2 | 1 |
+
+  The `api:` entrant now gets the same cap (`URLError` 6, `RemoteDisconnected` 2), because the default became 1. That's a sensible tightening. No output line contained the key.
+- **I3 is fixed.** Three episodes, two 1-second chunks each, with episode B's chunk 1 returning `MAX_TOKENS`: 4 requests. A is ok; B gets `chunk 1: Gemini finishReason MAX_TOKENS`; C gets `not-run: incomplete response at B.mkv chunk 1`; and `run.incomplete` names the reason, episode and chunk. The rerun sent exactly 3 requests (B's chunk 1 and C's two), with A resumed and B's chunk 0 reused from the cache. `main` returns 1 and prints `STOPPED:` (round-5 test).
+- **I2 is fixed.** With offset-less chunk records (origin/main's shape), a fixed-mode `api:` rerun sent 0 requests and a silence-mode rerun sent 2. Gemini caches are built without `allow_legacy_offsets` (default False; round-5 test).
+- **Rounds 1-4 still hold.**
+  - The fixed-mode cache base is still plain `base`, as origin/main builds it (origin/main `_ApiCache(out_path, name, base, chunk_s)`).
+  - Only STOP is accepted, on every candidate.
+  - The Gemini timeout is its own (600 s, `--gemini-timeout-s`).
+  - The key stays in the `x-goog-api-key` header only.
+
+### Round 5 (reviewer bd5fec2)
+
+bd5fec2 reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-bd5fec2.json
+
+Checked: HEAD is `bd5fec20c67d1a9fcf42585a57ed1ca89969c967` (matches REVIEW_SHA), tree clean at review start, criteria hash matches. Independent counting-stub probe: pre-send `URLError` sends 6 requests (normal `API_MAX_RETRIES`), while post-upload `RemoteDisconnected` and `ConnectionResetError` each send exactly 2 with one WARNING (shared single budget), and a timeout-then-reset sequence also uses 2. Offset-less chunk records hit in fixed `api:` mode (0 requests), miss in silence mode (1 request), and Gemini cache construction disables legacy offsets. A `MAX_TOKENS` response stops after the bad chunk (2 requests for ep1/ep2), keeps the finished chunk cached, sets `run.incomplete` naming reason, episode and chunk, and `main` returns non-zero with the STOPPED message. K1 STOP-only and all-candidate checking, K2 Gemini's own 600 s timeout/flag, rounds 1-4 (including the plain fixed-mode cache base matching origin/main and no key in logs/report/cache) remain intact. Targeted tests: `169 passed`; full suite with `.venv/bin` first on PATH: `5486 passed in 316.22s (0:05:16)`. No findings; no live API call made.
