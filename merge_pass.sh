@@ -64,6 +64,21 @@ if [ -n "${OUTPUT_MODE:-}" ]; then
 else
 	echo "merge_pass: OUTPUT_MODE unset, using the default: sidecar"
 fi
+# PUBLISH_GATE: off skips the publish gate, report (the default) logs its findings and
+# delivers anyway, enforce refuses a failing episode. An unknown value stops the pass;
+# silently delivering past a misconfigured gate is the worse error.
+case "${PUBLISH_GATE:-report}" in
+report | enforce | off) ;;
+*)
+	echo "FATAL: configuration error — PUBLISH_GATE='${PUBLISH_GATE}' is not off, report or enforce. Nothing assembled, nothing delivered."
+	exit 1
+	;;
+esac
+if [ -n "${PUBLISH_GATE:-}" ]; then
+	echo "merge_pass: PUBLISH_GATE=$PUBLISH_GATE"
+else
+	echo "merge_pass: PUBLISH_GATE unset, using the default: report"
+fi
 # OUTPUT_SUFFIX names the sidecar file. Unset means the default (kept in one place, common.DEFAULT_OUTPUT_SUFFIX, and used by
 # the Python stages); a value that is set must be empty or start with a dot, then up to 63 of [.A-Za-z0-9_-], or the pass stops before any stage.
 if [ -n "${OUTPUT_SUFFIX+set}" ]; then

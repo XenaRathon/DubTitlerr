@@ -8,6 +8,10 @@ that shipped since.
 
 ## [Unreleased]
 
+### Added
+
+- Publish gate (`PUBLISH_GATE`, default `report`): the merge pass refuses to deliver a subtitle that fails the coverage, name, punctuation and orphan checks, and records the findings beside the episode; ported from the SaxxyToo fork (thresholds are the fork's values, untuned on our library).
+
 ### Security
 
 - Bump transitive `filelock` 3.32.4 → 4.2.10 and `setuptools` 84.0.0 → 84.2.1 in `uv.lock` to clear the osv-scan advisories.

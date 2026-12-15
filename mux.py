@@ -55,6 +55,7 @@ import subprocess
 import sys
 import time
 
+import publish_gate
 import unresolved
 from common import (
     MEDIA_GID,
@@ -1028,6 +1029,18 @@ def process(orig, apply):
         return "awaiting-regeneration"
     if held_for_review(stem):
         return "held-for-review"
+    gate_mode = publish_gate.mode()
+    if gate_mode != "off":
+        try:
+            gate_duration = video_duration(orig)
+        except Exception as e:  # noqa: BLE001 - an unmeasurable video skips the duration-gated checks, never the delivery
+            log(f"  publish gate: duration unmeasurable ({e}), coverage and density unchecked")
+            gate_duration = None
+        gate_fails, gate_info = publish_gate.evaluate_path(src, stem, duration=gate_duration)
+        publish_gate.audit(stem, gate_mode, gate_fails, gate_info, write_record=apply)
+        if apply and gate_fails and gate_mode == "enforce":
+            write_stage(stem, "mux", "refused", "publish-gate: " + "; ".join(gate_fails))
+            return "publish-gate-refused"
     if mode == "sidecar":
         return deliver_sidecar(orig, stem, src, stamp, apply)
     if not has_room(_free_bytes(orig), os.path.getsize(orig)):
