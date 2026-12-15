@@ -64,6 +64,21 @@ if [ -n "${OUTPUT_MODE:-}" ]; then
 else
 	echo "merge_pass: OUTPUT_MODE unset, using the default: sidecar"
 fi
+# PUBLISH_GATE: off skips the publish gate, report (the default) logs its findings and
+# delivers anyway, enforce refuses a failing episode. An unknown value stops the pass;
+# silently delivering past a misconfigured gate is the worse error.
+case "${PUBLISH_GATE:-report}" in
+report | enforce | off) ;;
+*)
+	echo "FATAL: configuration error — PUBLISH_GATE='${PUBLISH_GATE}' is not off, report or enforce. Nothing assembled, nothing delivered."
+	exit 1
+	;;
+esac
+if [ -n "${PUBLISH_GATE:-}" ]; then
+	echo "merge_pass: PUBLISH_GATE=$PUBLISH_GATE"
+else
+	echo "merge_pass: PUBLISH_GATE unset, using the default: report"
+fi
 # OUTPUT_SUFFIX names the sidecar file. Unset means the default (kept in one place, common.DEFAULT_OUTPUT_SUFFIX, and used by
 # the Python stages); a value that is set must be empty or start with a dot, then up to 63 of [.A-Za-z0-9_-], or the pass stops before any stage.
 if [ -n "${OUTPUT_SUFFIX+set}" ]; then
@@ -104,6 +119,19 @@ cd "$ROOT" || {
 	echo "merge_pass: missing $ROOT"
 	exit 1
 }
+# Validate every publish-gate threshold once at pass start: a typo like PUBLISH_GATE_MAX_DUR=7,5 stops the pass
+# before any stage, the same as a bad PUBLISH_GATE. Minimal stub APP_DIRs without the module skip this check.
+_gate_cfg_err=$(python3 -c "import publish_gate,sys; sys.exit(publish_gate.validate_config_cli())" 2>&1)
+_gate_cfg_rc=$?
+if [ "$_gate_cfg_rc" -ne 0 ]; then
+	case "$_gate_cfg_err" in
+	*"ModuleNotFoundError"* | *"No module named"*) ;;
+	*)
+		echo "FATAL: configuration error — ${_gate_cfg_err}. Nothing assembled, nothing delivered."
+		exit 1
+		;;
+	esac
+fi
 
 # EXTRA_DIRS single source of truth (B7/B9): data/extras.txt via shell/lib.sh, with an
 # inline fallback (the pre-consolidation regex) if the lib or data file isn't present
@@ -202,6 +230,12 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		continue
 		;;
 	esac
+	# An enforce refusal is keyed on the subtitle bytes and the gate settings; while it holds, skip assembly
+	# (no repair/signs re-run) and mux (no re-gate) until the subtitle, mode or a threshold changes.
+	if [ "${PUBLISH_GATE:-report}" = enforce ] && python3 -c "import publish_gate,sys; sys.exit(0 if publish_gate.refusal_holds(sys.argv[1]) else 1)" "$stem" </dev/null >/dev/null 2>&1; then
+		echo "skip: $stem publish gate refusal holds (subtitle and settings unchanged)"
+		continue
+	fi
 	if [ ! -f "$stem.eng.dubtitles.ass" ] && [ -f "$stem.eng.dubtitles.srt" ]; then
 		echo "### assemble $stem"
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see

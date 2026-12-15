@@ -55,6 +55,7 @@ import subprocess
 import sys
 import time
 
+import publish_gate
 import unresolved
 from common import (
     MEDIA_GID,
@@ -70,6 +71,7 @@ from common import (
     output_suffix,
     read_stages,
     read_stamp,
+    read_words,
     recorded_sidecar_path,
     repair_summary_path,
     sidecar_target,
@@ -498,6 +500,27 @@ def video_duration(path):
     return max(ends) if ends else container
 
 
+def stored_duration(stem):
+    """The episode duration generate already recorded -- no subprocess, for the sidecar contract.
+
+    generate.write_words puts the wav duration into the words sidecar (generate.py:415-448,
+    ``audio_duration`` at :444); common.read_words reads it back (:446). None when no usable
+    words sidecar exists; the publish gate then skips coverage/density, as it does for any
+    unmeasurable duration."""
+    doc = read_words(stem)
+    value = (doc or {}).get("audio_duration")
+    try:
+        d = float(value)
+    except (TypeError, ValueError):
+        return None
+    return d if math.isfinite(d) and d > 0 else None
+
+
+# The gate's measurement for the current episode, handed to verify() WITHOUT changing the
+# public verify(orig, out) call: mux tests and callers stub that two-argument shape.
+_premeasured_orig_duration = None
+
+
 _partners_cache: dict[tuple[int, int], list[str]] = {}
 
 
@@ -587,17 +610,24 @@ def build_cmd(info, orig, ass, out):
     return cmd, dropped
 
 
-def verify(orig, out):
+def verify(orig, out, orig_duration=None):
     """The half-size heuristic (C16) is gone -- it false-positived on compact muxes where
     mkvmerge shrinks the CUES or drops a large embedded .ass. The duration-tolerance check
-    below is the real truncation canary: it runs unconditionally on the only path to "ok"."""
+    below is the real truncation canary: it runs unconditionally on the only path to "ok".
+
+    ``orig_duration`` is the duration the publish gate already measured for ``orig``; passing
+    it (or setting the module-local premeasurement in process) avoids a second ffprobe of the
+    same file in mux mode."""
+    if orig_duration is None:
+        orig_duration = _premeasured_orig_duration
     info = identify(out)
     types = {t["type"] for t in info.get("tracks", [])}
     if "video" not in types or "audio" not in types:
         return "missing-av"
     if not has_dubtitles_track(info):
         return "no-dubtitles-track"
-    out_s, orig_s = video_duration(out), video_duration(orig)
+    out_s = video_duration(out)
+    orig_s = orig_duration if orig_duration is not None else video_duration(orig)
     # An unmeasurable file reads 0.0 (ffprobe missing, timing out or erroring); two zeros are "equal" and used to let a
     # truncated remux replace a full episode. Both measurements must be finite and positive before they are compared.
     if not all(math.isfinite(s) and s > 0 for s in (out_s, orig_s)):
@@ -978,6 +1008,7 @@ def cleanup_old_temps(stem: str, now: float | None = None) -> None:
 
 
 def process(orig, apply):
+    global _premeasured_orig_duration
     stem, ext = os.path.splitext(orig)
     marker = stem + RECOVERY_SUFFIX
     if os.path.exists(marker):
@@ -1028,6 +1059,50 @@ def process(orig, apply):
         return "awaiting-regeneration"
     if held_for_review(stem):
         return "held-for-review"
+    gate_mode = publish_gate.mode()
+    gate_duration = None
+    if gate_mode != "off":
+        held = publish_gate.refusal_record(stem, src, gate_mode) if gate_mode == "enforce" else None
+        if held:
+            log(f"  publish gate: refusal holds for {os.path.basename(stem)} (subtitle and settings unchanged)")
+            if apply:
+                try:
+                    write_stage(stem, "mux", "refused", "publish-gate: " + "; ".join(held.get("fails") or ["refused"]))
+                except OSError:
+                    pass
+            return "publish-gate-refused"
+        gate_fails, gate_info = [], {}
+        try:
+            if mode == "sidecar":
+                gate_duration = stored_duration(stem)
+                if gate_duration is None:
+                    log(f"  publish gate: no stored audio duration for {os.path.basename(stem)}, coverage and density unchecked")
+            else:
+                try:
+                    gate_duration = video_duration(orig)
+                except Exception as e:  # noqa: BLE001 - an unmeasurable video skips the duration-gated checks, never the delivery
+                    log(f"  publish gate: duration unmeasurable ({e}), coverage and density unchecked")
+                    gate_duration = None
+            gate_fails, gate_info = publish_gate.evaluate_path(src, stem, duration=gate_duration)
+        except Exception as e:  # noqa: BLE001 - a gate error must not block delivery in report mode
+            error = f"{type(e).__name__}: {e}"
+            gate_fails = [f"gate-error: {error}"]
+            gate_info = {"cues": 0, "duration": gate_duration, "song_spans": [], "finding": "gate-error", "error": error}
+            log(f"  publish gate: gate-error {os.path.basename(stem)} — {error}")
+        try:
+            publish_gate.audit(stem, gate_mode, gate_fails, gate_info, write_record=apply, artifact=src)
+        except Exception as e:  # noqa: BLE001 - recording must not crash the episode either
+            error = f"{type(e).__name__}: {e}"
+            log(f"  publish gate: could not record {os.path.basename(stem)} — gate-error: {error}")
+            if apply and gate_mode == "enforce":
+                try:
+                    write_stage(stem, "mux", "refused", f"publish-gate: gate-error: {error}")
+                except OSError:
+                    pass
+                return "publish-gate-refused"
+        if apply and gate_fails and gate_mode == "enforce":
+            write_stage(stem, "mux", "refused", "publish-gate: " + "; ".join(gate_fails))
+            return "publish-gate-refused"
     if mode == "sidecar":
         return deliver_sidecar(orig, stem, src, stamp, apply)
     if not has_room(_free_bytes(orig), os.path.getsize(orig)):
@@ -1043,7 +1118,11 @@ def process(orig, apply):
     try:
         st = os.stat(orig)
         subprocess.run(cmd, capture_output=True, stdin=subprocess.DEVNULL, timeout=1800, check=False)
-        res = verify(orig, out)
+        _premeasured_orig_duration = gate_duration
+        try:
+            res = verify(orig, out)
+        finally:
+            _premeasured_orig_duration = None
         if res != "ok":
             if os.path.exists(out):
                 os.remove(out)
@@ -1225,6 +1304,11 @@ def main(argv=None):
     except ValueError as e:
         log(f"FATAL: {e} — nothing delivered, nothing stamped")
         return EXIT_BAD_BACKUP_SETTING
+    try:
+        publish_gate.validate_config()
+    except ValueError as e:
+        log(f"FATAL: {e} — nothing delivered, nothing stamped")
+        return 2
     log(f"OUTPUT_MODE={mode}" + (f" OUTPUT_SUFFIX={suffix}" if mode == "sidecar" else ""))
     if a.apply and mode == "mux" and os.geteuid() != 0:
         log("WARNING: not root — atomic replace may fail (mergerfs perms).")

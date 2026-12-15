@@ -96,13 +96,16 @@ def test_sidecar_delivery_never_opens_the_video_and_stamps_the_mode(tmp_path, mo
     video, stem = _episode(tmp_path)
     before = (_sha(video), os.stat(video).st_mtime_ns, os.stat(video).st_ino)
     monkeypatch.setenv("OUTPUT_SUFFIX", ".en.dubtitles")
+    calls = []
 
-    def no_subprocess(*a, **k):
-        raise AssertionError("sidecar delivery must not run mkvmerge or ffprobe")
+    def record(cmd, *a, **k):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
 
-    monkeypatch.setattr(mux.subprocess, "run", no_subprocess)
+    monkeypatch.setattr(mux.subprocess, "run", record)
     assert mux.process(video, apply=True) == "sidecar"
 
+    assert calls == [], f"sidecar delivery must not run mkvmerge or ffprobe: {calls}"
     assert (_sha(video), os.stat(video).st_mtime_ns, os.stat(video).st_ino) == before
     assert os.path.exists(stem + ".en.dubtitles.srt")
     assert not os.path.exists(stem + SRT), "renamed to the suffix, not copied"
