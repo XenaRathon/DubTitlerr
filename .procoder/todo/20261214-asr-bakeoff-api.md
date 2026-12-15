@@ -179,3 +179,25 @@ Checked: HEAD is 7d252b1 (matches REVIEW_SHA); the criteria hash matches; 0d23f9
   - **Fix:** build the opener with a redirect handler whose `redirect_request` returns None, so a 3xx comes back as a status and becomes a non-retried `ApiError`. Add a transport-level test with a local 302.
 - [info] I1: the chunk and episode cache is keyed by the episode's basename (`ep["episode"]`). Two inputs with the same file name in different folders (`S01E01.mkv` of two shows) would share cached chunks, and the second would silently reuse the first's transcript. The harness already keys its report by basename, so it's consistent, but here the cost is wrong data rather than a confusing table. A path hash in the key would fix it.
 - [info] I2: an auth stop (`ApiAuthError`) sets `run.error`, so the entrant's verdict reads "did not load" even when earlier episodes finished. The finished episodes stay in the cache for a rerun.
+
+**Round 2 (critic 7d252b1)** — committed as 9f4ec26 on `feat/asr-bakeoff-api`, not pushed.
+
+**What changed**
+
+- `tools/asr_bakeoff.py`:
+  - **K1:** `urllib_transport` builds an opener with a redirect handler whose `redirect_request` returns None, so urllib never replays the request at a `Location` host. `api_request_chunk` turns any 3xx into a non-retried `ApiError(f"HTTP {status}: redirect refused")` — names the status, omits the body, `Location`/query and key.
+  - **I1:** `_ApiCache` keys chunks and episodes by `sha256(os.path.abspath(v))`, recorded as `input`, instead of the episode basename. Old basename-keyed cache lines are ignored (a resumed run from round 1 re-sends its chunks once).
+  - **I2:** `ApiAuthError` now records the auth-failed episode as an error row (with `retries`, `wait_s`, `wall_s`) and, if at least one prior episode finished cleanly, leaves `run.error` unset and sets `stopped` so later videos get `not-run:` rows. An auth failure on the first episode still fails the entrant as before.
+- `tests/test_asr_bakeoff.py`:
+  - `test_a_redirect_is_refused_and_the_target_never_receives_the_key`: two local 127.0.0.1 servers, a 302 with `?token=QUERYSENTINEL` to the target; asserts status 302 error, no sleep, no key/query in the error, target received nothing. `_no_network` now also patches `OpenerDirector.open`.
+  - `test_two_same_named_inputs_do_not_share_cached_chunks`: `show-a/S01E01.mkv` and `show-b/S01E01.mkv` get distinct transcripts and 2 requests.
+  - `test_an_auth_stop_after_finished_episodes_reports_them_and_marks_the_rest_stopped`: first episode ok, second 401, third `not-run:`; verdict is not `did not load`.
+
+**Proof**
+
+- **Red first** (before the fix): `test_a_redirect_is_refused_and_the_target_never_receives_the_key` failed `DID NOT RAISE ApiError`; `test_two_same_named_inputs_do_not_share_cached_chunks` failed `['first', 'first'] == ['first', 'second']`; `test_an_auth_stop_after_finished_episodes_reports_them_and_marks_the_rest_stopped` failed `'did not load' != 'did not load'`.
+- **Green:** `.venv/bin/python -m pytest -q tests/test_asr_bakeoff.py` → `96 passed`.
+- **CI-only venv** (rebuilt with `uv venv --python 3.11` + `pytest pysubs2 jellyfish`): `python -c "import numpy"` → `ModuleNotFoundError: No module named 'numpy'`; importing `tools.asr_bakeoff` → `import ok; heavy modules loaded: []`; `pytest -q -rs tests/test_asr_bakeoff.py` → `93 passed, 3 skipped` (same pre-existing skips: 2 faster_whisper, 1 numpy).
+- **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5285 passed in 296.18s`.
+- **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md` → `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 103 hygiene finding(s) (0 blocking)`. `procoder lint tools/asr_bakeoff.py tests/test_asr_bakeoff.py` → `0 finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md` and this task file (all in Owns).
