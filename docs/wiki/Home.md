@@ -72,7 +72,7 @@ the show.
   API with a key (see [Repair with a hosted model](How-To-Guides.md#repair-with-a-hosted-model)).
 - A library with English dub audio, laid out as `Show Name (Year)/Season 01/…S01E01…`.
 
-**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.0` rather than
+**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.1` rather than
 `:latest`; [Your first show](Your-First-Show.md) shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
@@ -105,7 +105,7 @@ the default output changed from muxing to a sidecar file.
 - **The repair and decision backend as a setting, with no bundled model** - choose the endpoint and
   model yourself in Settings, and the image ships none (#112).
 - **Porting from the SaxxyToo fork** - bring over more of the fork's changes (#117). Sidecar output
-  and its safety fixes are already in 0.4.0.
+  and its safety fixes are in 0.4.0; the publish gate and possessive name fixes are in 0.4.1.
 - **Community glossary repo** - [XenaRathon/DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries)
   is the shared repository of per-show glossaries. Planned for v1.0.0 or a later 1.x release:
   downloading glossaries from it and uploading yours back, from inside the app. Downloads will
