@@ -1,6 +1,6 @@
 # feat(glossary): possessives match glossary names; name-part fixes the reviewer can overrule (port 6 of #117)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder@cmd-deepseek (code-coder2)
@@ -14,6 +14,7 @@ Checkout: /home/xena/work/code/DubTitlerr-possessive, branch `feat/possessive-na
 **Source:** the fork's commits `64b318b` (token hard_fixes match possessives: `glossary.py` +29, fixture `frieren_s01e27_possessives.ass`, `test_glossary.py` +134), `d42b50a` (fork #66) and `58ff2bb` (name-part review fixes, `test_repair_name_parts.py` +81). Fetch with `git fetch --no-tags https://github.com/SaxxyToo/DubTitlerr main`; never create or keep a tag. Freebuff's map is in `/home/xena/work/code/DubTitlerr-saxxy-research/.procoder/todo/20261214-fork-port-map.md`, item 2.
 
 Today ours only strips possessives and evidence. Reimplement on our main; don't copy their layout:
+
 1. **Possessives match:** a glossary hard fix for `Frieren` also fixes the ASR form in `Frieren's`, `Frierens'` and `Frieren’s` (curly apostrophe), keeping the suffix exactly as written. No match inside a longer word.
 2. **Name-part fixes:** when a fix touches part of a multi-word name, the review UI or decision can overrule it, as in the fork. Fit our existing review and decision model; read how `repair.py` and the review server record decisions today, and cite file:line.
 3. **Tests:** port the fork's cases (with the possessives fixture, under our fixtures layout), plus our own:
@@ -27,11 +28,38 @@ Run the full suite and the gate with `.venv/bin` first on PATH. Commit on the br
 
 ## Acceptance criteria
 
-- [ ] Hard fixes match possessive forms (straight/curly apostrophe, plural possessive) keeping the suffix, never inside longer words (tests); fork test cases ported with the fixture.
-- [ ] Name-part fixes are overrulable through our existing decision model, and an overrule persists across re-runs (tests; file:line of the decision path cited).
-- [ ] SaxxyToo credited; full suite and gate pass (pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] Hard fixes match possessive forms (straight/curly apostrophe, plural possessive) keeping the suffix, never inside longer words (tests); fork test cases ported with the fixture.
+- [x] Name-part fixes are overrulable through our existing decision model, and an overrule persists across re-runs (tests; file:line of the decision path cited).
+- [x] SaxxyToo credited; full suite and gate pass (pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=74c7034d2a61bdd0393cc5911daea844383ea8c9ecfb54e2c527f0f721f88291 -->
+
+Head: d750771ed5f3bbc6f06f5e2d4a6e45a03c5d0e35
+Criteria sha256: 8cf62d2b31764cf5f4fba358c8b69d75b53e541b0f6a797c4443b51fb8e40175
+
+- reviewer: code-reviewer3; review_sha 215d57f1caa1445ca187c35a99935621f401d359; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-possessive-name-fixes/reviewer-215d57f.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 4d4c66b30f94a4eacbfe1cd6665a3f06acfe7e06; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-possessive-name-fixes/critic-4d4c66b.json; findings: 0 blocker, 0 should-fix, 1 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446491905/job/152208897398 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446491905/job/152208896849 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446491905/job/152208897269 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152209100604                         |
+| github-advanced-security        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446501516/job/152208932937 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446496260/job/152208905056 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446496260/job/152208905358 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446496260/job/152208905436 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446496260/job/152208905528 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49446496260/job/152208905343 |
+
+<!-- close-gate:end -->
 
 ## Result
 
