@@ -10,16 +10,17 @@ permissions:
   contents: read
 
 jobs:
-  # All three Python versions are load-bearing, not duplicates of each other: 3.10 is the
-  # floor pyproject declares (requires-python = ">=3.10") because it is the published
-  # image's interpreter (mccloud/subgen 2026.06.2; see #102), 3.11 was the previous floor,
-  # and 3.13 is a current release. This was
-  # previously two separate workflow FILES, which drifted -- they pinned different versions
-  # of the same two actions -- so they are one matrix now.
+  # Three Python versions, none a duplicate of another: 3.10 is tested because the
+  # published image runs it (mccloud/subgen 2026.06.2; see #102); 3.11 is the floor
+  # pyproject declares (requires-python = ">=3.11") for source installs; 3.13 is a current
+  # release. This job installs only pytest, pysubs2 and jellyfish (not the project), so the
+  # 3.10 leg runs with unpinned jellyfish, which resolves to 1.2.1 there. Source installs
+  # need 3.11+ until #112. This was previously two separate workflow FILES, which drifted
+  # -- they pinned different versions of the same two actions -- so they are one matrix now.
   test:
     runs-on: ubuntu-latest
     strategy:
-      fail-fast: false # a 3.10-only break is exactly what the floor leg exists to find
+      fail-fast: false # a 3.10-only break is exactly what the 3.10 leg exists to find
       matrix:
         python: ["3.10", "3.11", "3.13"]
     # Without this a hung job holds a runner for GitHub's six-hour default.

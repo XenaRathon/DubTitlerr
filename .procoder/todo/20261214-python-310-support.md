@@ -181,6 +181,33 @@ Gate (`procoder check`): `2 blocking` — both reported, neither a code/test reg
 - **What the image actually uses:** `Dockerfile.builder` is `FROM mccloud/subgen:2026.06.2` and only pip-installs `pysubs2`, `jellyfish`, `webrtcvad`; `faster-whisper`, `ctranslate2` and `filelock` come from subgen's own site-packages, **not** from our `uv.lock`. CI's test legs likewise `pip install pytest pysubs2 jellyfish` (not the lock). So the 3.10-side faster-whisper stack in `uv.lock` (and its `filelock 4.1.0`) is used only by `uv sync`/`uv run` on 3.10 (dev and Dependabot), never by the production image or CI test.
 - **Decision for the lead/user (not made here):** the brief says escalate rather than decide. Options: (a) accept the `<3.11` `filelock 4.1.0` advisory in `uv.lock` (the image is unaffected; the gate/osv-scanner still block), or (b) add a `; python_version >= '3.11'` marker to `faster-whisper` so `<3.11` resolves no faster-whisper stack at all — this removes `filelock 4.1.0`, `ctranslate2`, `av`, `numpy` and `onnxruntime` from the 3.10 split, clearing the gate/OSV finding, and leaves the 3.10 uv env with only `pysubs2` + `jellyfish` (which matches what the image and CI's 3.10 leg actually install). I did not apply (b) because it is the marker decision the brief reserved for escalation.
 
+### Round 3 (code-coder, 2026-12-15)
+
+Outcome: the lead chose not to declare 3.10 source support. `pyproject.toml` and `uv.lock` are restored exactly to `origin/main` (`requires-python = ">=3.11"`, `jellyfish>=1.3.0`, no lock split), so the lock is clean and `osv-scan` stays green; the CI 3.10 leg stays as the early-warning check for 3.11-only code.
+
+**What changed (round 3):**
+
+- `pyproject.toml`, `uv.lock` — restored to `origin/main` (`git diff origin/main -- pyproject.toml uv.lock` is empty). `requires-python = ">=3.11"`, `jellyfish>=1.3.0`; the round-2 marker split and regenerated lock are gone.
+- `.github/workflows/ci.yml` — matrix stays `["3.10", "3.11", "3.13"]`; the job comment now states 3.10 is tested because the published image runs it, CI installs only pytest/pysubs2/jellyfish (not the project) so unpinned jellyfish resolves to 1.2.1 on 3.10, 3.11 is the source floor, and source installs need 3.11+ until #112. No other workflow change.
+- `.github/dependabot.yml` — unchanged from round 1 (docker block ignores `mccloud/subgen`).
+
+**Escalation (item 4):** the README / `docs/AGENT-GUIDE.md` line that should say "the image runs Python 3.10; source installs need 3.11+ until #112" is outside Owns for this task; not edited here. The release docs will carry it.
+
+**Evidence:**
+
+- CI-like 3.10 venv (`uv venv --python 3.10`; `uv pip install pytest pysubs2 jellyfish` → jellyfish 1.2.1, pysubs2 1.8.1, pytest 9.2.0), run with the venv on PATH so spawned `python3` subprocesses use it:
+
+  ```
+  3.10 venv (pyvenv.cfg version_info = 3.10; CPython 3.10.22)
+  <testsuite errors="0" failures="0" skipped="1" tests="5375" time="279.979">
+  ```
+
+  (5374 passed + 1 skipped, matching round 1. A first attempt without the venv on PATH failed 85 subprocess-spawning tests on `ModuleNotFoundError: pysubs2`; CI's `setup-python` puts the leg's interpreter on PATH, and re-running that way passes.)
+- `uv lock --check` → `Resolved 36 packages` (origin/main's lock).
+- `ruff check .` → `All checks passed!`
+- `procoder check` → 1 blocking, only the pre-existing environmental `python tests: FAILED (0 passed, 0 failed)` (ambient Python 3.14 lacks pysubs2/jellyfish); the round-2 filelock security blocking is gone with the restored lock.
+- `git diff --stat origin/main...HEAD` (after commit) → only `.github/workflows/ci.yml`, `.github/dependabot.yml`, `.procoder/todo/20261214-python-310-support.md`.
+
 ## Review
 
 a0e81a3 reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-python-310-support/reviewer-a0e81a3.json
