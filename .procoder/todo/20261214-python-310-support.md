@@ -93,3 +93,13 @@ $ git diff --stat origin/main...HEAD
 
 - **Shared-file overlap (checked per AGENTS.md, not blocking):** open PR #99 (Dependabot github-actions) touches `.github/workflows/ci.yml` (action SHA bumps) and open PR #113 (the lead's npm-group PR) touches `.github/dependabot.yml` (npm block). My edits are on disjoint lines (matrix + comment; docker ignore entry), but whoever merges second should expect a possible same-file conflict — flagging for the lead/user at push time.
 - **No dependency was added.** `tomli` (the acceptable 3.10-only fallback named in the task) is not needed: nothing in the tree imports `tomllib`.
+
+## Review
+
+a0e81a3 reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-python-310-support/reviewer-a0e81a3.json
+
+Checked: HEAD is a0e81a3 (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists only Owns files (`pyproject.toml`, `uv.lock`, `.github/workflows/ci.yml`, `.github/dependabot.yml`, this task file). `uv lock --check` resolves 36 packages; `.venv/bin/ruff check .` passes; the dependabot YAML parses with only the docker block gaining the `mccloud/subgen` ignore (all update types) and the #112 comment.
+
+- Python 3.10.22 in a fresh uv venv with pytest + pysubs2 + jellyfish: full suite `5374 passed, 1 skipped in 273.02s`; no 3.10 incompatibility needs a fix.
+- With `.venv/bin` (Python 3.13) first on PATH, `procoder check` on the changed files exits 0: `3 clean, 0 unformatted, 0 unchecked, 2 out of scope, 8 hygiene finding(s) (0 blocking)`; the test leg passes.
+- The CI workflow diff is the matrix line plus the two comments that named the old 3.11 floor; no other job or step changed. No findings.
