@@ -133,3 +133,9 @@ Checked: HEAD is 77cbc55 (matches REVIEW_SHA); criteria hash matches; `git diff 
 - **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5457 passed in 299.90s (0:04:59)`.
 - **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py .procoder/todo/20261214-asr-bakeoff-gemini.md` → `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 144 hygiene finding(s) (0 blocking)`.
 - `git diff --stat origin/main...HEAD` lists only the Owns files. No live API call was made.
+
+### Round 3 (reviewer 5e7d7dd)
+
+5e7d7dd reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-5e7d7dd.json
+
+Checked: HEAD is `5e7d7dd...` (matches REVIEW_SHA), tree clean, criteria hash matches; `git diff --stat origin/main...HEAD` lists only the four Owns files. `run_api` now uses the plain `base` for fixed chunks, the same `_ApiCache(out_path, name, base, chunk_s)` call as origin/main; only `silence_chunks=True` appends `|chunking=silence|min=<0.8*chunk_s>|max=<chunk_s>`. The pre-change cache test hand-writes an origin/main-format episode record and resumes with zero transport calls; the pre-change silence test makes the two expected requests and returns silence offsets, so fixed and silence records do not cross-reuse. The round 2 fixes still hold: the One Pace prompt parses to `Straw Hat` and `Gum-Gum Pistol`, the 1200-term vocabulary keeps all five honorifics within the 1000 cap, and the speaker-only part remains in `segment_rows`; the Qwen context/Gemini/API shared `--glossaries` path is intact. `.venv/bin/python -m pytest -q -o addopts= tests/test_asr_bakeoff.py` → `140 passed`; full suite with `.venv/bin` first on PATH → `5457 passed in 299.38s (0:04:59)`; a light-import check loads none of numpy/torch/transformers/faster_whisper/demucs, matching the coder's CI-only import result. No findings; no live API call made.
