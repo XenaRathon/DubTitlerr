@@ -1,6 +1,6 @@
 # feat(tools): IBM Granite Speech entrant and a speaker/SDH metric for the ASR bake-off (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-15
 Type: code
 Assigned: coder (code-coder3)
@@ -14,6 +14,7 @@ Checkout: this repo, branch `feat/asr-bakeoff-granite`, from origin/main bb3bbf4
 Another entrant for tools/asr_bakeoff.py, built the way the existing local entrants are (a lazy import of its own packages, strictly sequential loading, VRAM offload, a CI-only import with no heavy modules).
 
 **Read the current docs first.** Fetch the model card and the transformers documentation for **IBM Granite Speech 4.1 2B Plus** (`npx ctx7@latest library granite-speech "<question>"`, or the Hugging Face model card). Cite what you rely on in the Result. Don't build from memory.
+
 1. **Entrant:** load the model, transcribe 16 kHz audio in chunks sized to what the model supports (cite the limit), and parse what it returns into the harness's common run result:
    - words with timestamps, if the model returns them; if not, say which timing source you used;
    - speaker attribution, from the model's inline speaker tags;
@@ -31,35 +32,65 @@ Credit nothing and no one is required here. Run the full suite with `.venv/bin` 
 
 ## Acceptance criteria
 
-- [ ] A Granite entrant runs through the harness seams with a tag parser, no-punctuation scoring and, where supported, a keyword-biasing arm; each doc claim is cited.
-- [ ] The speaker/SDH metric is deferred to issue #134 after two review rounds found its design unsound; none of it remains in this branch (no dead code, no docs or CHANGELOG text promising it), and the Granite entrant still emits the speaker data the metric will need.
-- [ ] Tests need no network or model; the CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] A Granite entrant runs through the harness seams with a tag parser, no-punctuation scoring and, where supported, a keyword-biasing arm; each doc claim is cited.
+- [x] The speaker/SDH metric is deferred to issue #134 after two review rounds found its design unsound; none of it remains in this branch (no dead code, no docs or CHANGELOG text promising it), and the Granite entrant still emits the speaker data the metric will need.
+- [x] Tests need no network or model; the CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=57fa68cedf294fa426ef44fe46eaa5ef34d7b748041a6e419adbd6bb98b435b9 -->
+
+Head: 4c3b7262753a4b13b59835074b8488c068bae028
+Criteria sha256: 11eb4cdf0f3b64993055753bb7ed2cfe8ab6f273ec7de9f7541c989be9fa049d
+
+- reviewer: code-reviewer4; review_sha 4c3b7262753a4b13b59835074b8488c068bae028; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-asr-bakeoff-granite/reviewer-4c3b726.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 4c3b7262753a4b13b59835074b8488c068bae028; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-asr-bakeoff-granite/critic-4c3b726.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512489438/job/152430562743 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512489438/job/152430563304 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512489438/job/152430563346 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152430874201                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512495567/job/152430577215 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512495567/job/152430577528 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512495567/job/152430576744 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512495567/job/152430577218 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512495567/job/152430577221 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49512495567/job/152430577171 |
+
+<!-- close-gate:end -->
 
 ## Result
 
 > **Superseded in part:** the speaker/SDH metric described in this round-1 text, and the Kaguya reference finding behind it, was removed from this branch in round 3 and is deferred to issue #134. The Granite entrant text below stands.
 
-
 Implemented the IBM Granite Speech 4.1 2B Plus entrant and the speaker/SDH metric in `tools/asr_bakeoff.py`, with tests and docs.
 
 **Docs relied on**
+
 - Model card `https://huggingface.co/ibm-granite/granite-speech-4.1-2b-plus` (read 2026-12-15): natively supported in `transformers>=5.8` via `AutoProcessor` / `AutoModelForSpeechSeq2Seq` and `tokenizer.apply_chat_template`; exact Plus system prompt; `<|audio|> ` prompt content; SAA tags `[Speaker N]:` before turns (numbered by first appearance); timestamp tags `[T:N]` are **end** times in centiseconds modulo 1000 (10 s rollover) with silences written `_`; "works well with audio segments up to 9 minutes long for ASR and SAA, and up to 3.5 minutes for timestamps"; "the plus model doesn't provide punctuation and capitalization"; KWB is appended as `Keywords: ...`; no numeric keyword cap is stated.
 - `ibm-granite/granite-speech` source (`granite_speech/prompts.py`, `plus_output.py`): `prompts.py` confirms the exact prompt strings, keyword suffix formatting and separate `speaker_attributed` / `word_timestamps` prompt modes (no combined prompt is documented); `plus_output.py` confirms the tag/word-start parsing. The `[T:N]` rollover rule is from the model card, not `plus_output.py` (which has none). The entrant therefore chunks at 3.5 min (210 s, inside both evaluated limits) and runs both documented prompts per chunk, aligning the SAA turns onto the timestamped words.
 
 **Granite entrant**
+
 - `ibm-granite/...` routes to `run_granite`, which lazily imports torch/transformers, loads sequentially with `device_map=device` and fp16 on cuda (the model card uses bf16, which the homelab Pascal/Turing cards do not run natively), and offloads GPU tensors/chunks like the other local entrants. fp16 activations from bf16-trained weights can overflow; the first real run must be checked for empty or garbled chunks before trusting its WER.
 - `parse_granite_timestamps` implements the card's 10 s rollover and drops `_` silences; `parse_granite_speakers` handles inline `[Speaker N]:` turns, missing tags (speaker `None`, no ids), and unclosed tags; `assign_granite_speakers` aligns the two prompt passes with a word-level SequenceMatcher.
 - Text is scored through the existing `normalise_words`/`wer` normalisation; each Granite report entry records `text_style: "no punctuation or casing (model output; WER/agreement normalise case and punctuation)"`, `granite_bias`, `timing_source`, and the verdict caveat. The report label carries the arm setting: `(fp16, bias=none)` / `(fp16, bias=glossary)`.
 - `--granite-biasing {none,glossary}` defaults to `none` and logs the default. `glossary` reuses the Qwen glossary lookup and `glossary_asr_bakeoff.inventory_of` vocabulary, appends `Keywords: ...` to both prompts, and caps at 60 unique terms (the docs give no numeric cap) while logging truncation. Arm labeling stays distinct in merged reports.
 
 **Kaguya SDH reference finding and speaker metric**
+
 - Checked the Kaguya SDH reference (`kaguya-sdh.srt`) with the corrected name-like parser: `has_cues=True`; 2,535 cues, 388 dash-prefixed turn lines (194 cues with multiple turns), 528 name-like leading labels, 315 sound tags, 2,243 parsed turns (297 labelled). It carries speaker cues, so the metric was added.
 - `load_reference_speakers` parses dash-prefixed turn changes and name-like leading `[Name]` labels; sound tags such as `[sighs]`, `[music]`, `[door slams]` and `(sound)` are not speakers or cues. `speaker_metric` works for any entrant whose episode carries `speakers` turns or speaker-labelled words/segments (Gemini), regardless of family: reference boundaries are real speaker changes (dash turns or changed labels), a chunk needs at least two distinct labelled reference speakers, labelled coverage is reported, and speaker-attribution agreement uses a per-chunk best-case id mapping weighted by reference-labelled time. If chunk spans are absent the metric reports `within_chunks=False` and logs that fallback.
 - Entrants without speaker ids and references without speaker cues are skipped with a logged `speaker metric: skipped ...` reason. `--report-only` with `--ref` recomputes and prints the metric in merged reports.
 
 **Tests and evidence**
+
 - Added tests cover the tag parsers (inline, missing, unclosed, rollover, silence), no-punctuation scoring, fake-stack Granite runs (two passes/chunk, keyword arm, cap/logging, glossary integration), the CI-only import, the hand-built SDH metrics (boundaries/tolerance, best-case ids per chunk), skip logging, and merged `--report-only` output.
 - Merge of `origin/main` (`974d640`, publish-gate) resolved the `CHANGELOG.md` conflict keeping both Unreleased entries; no Gemini entrant had landed.
 - Full suite (`.venv/bin` first on PATH): `5598 passed in 352.89s (0:05:52)`
@@ -87,6 +118,7 @@ Implemented the IBM Granite Speech 4.1 2B Plus entrant and the speaker/SDH metri
 **Round 3 note (removal commit `054da74`)**: per the lead's split, removed the optional speaker/SDH metric from this PR and kept the Granite entrant. Removed `speaker_metric`, `load_reference_speakers`, `_reference_change_boundaries`, `_reference_speaker_label`, `_match_boundaries`, metric-only episode helpers, `--report-only` recompute/report fields, Gemini metric bridge/data additions, metric tests, and the README/CHANGELOG metric text. Kept `run_granite`, `parse_granite_speakers`, `assign_granite_speakers`, episode `speakers`/`chunks` data, fatal partial-entry label/`text_style`/`granite_bias`, and the dtype and load-time fatal CUDA tests.
 
 Design lessons for the follow-up speaker-metric issue:
+
 - R1 label carry-forward: compare a new label with the last known speaker label across unlabelled cues, not just the immediately preceding turn; otherwise `[Alice] … [Bob] … [Alice]` hidden behind unlabelled cues loses all changes.
 - R2 model boundaries: count model speaker-id changes, not every model turn start; a correct-id turn-per-cue model otherwise inflates boundary counts and destroys precision.
 - R3 sound tags: the name-like filter must also reject `-ing` and descriptor tags (`[laughing]`, `[sighing]`, `[chuckling]`, `[whispering]`, `[groaning]`, `[panting]`, `[Gasping]`, `[crowd murmuring]`, `[phone ringing]`, `[Indistinct chatter]`, `[in Japanese]`, `[Speaking Japanese]`), and they must not set `has_cues` or count toward the two-labelled-speaker gate.
@@ -105,6 +137,7 @@ Design lessons for the follow-up speaker-metric issue:
 Checked: HEAD is 2027025 (matches REVIEW_SHA); the criteria hash matches. Full suite with `.venv/bin` first on PATH: `5603 passed in 302.37s (0:05:02)`. `tests/test_asr_bakeoff.py` → `211 passed`. A plain import of the tool loads none of torch, transformers, numpy, faster_whisper, nemo, ctranslate2 or pysubs2.
 
 **The Granite entrant is right.** Checked against the model card and `granite_speech/prompts.py` and `plus_output.py`, fetched today:
+
 - system prompt, SAA and timestamp instructions, `<|audio|> ` prefix and the `Keywords: ` suffix rule are verbatim;
 - `max(256, tps × seconds)` with 16/48 tps, greedy decoding with `repetition_penalty=2.0`, and the decode slice match the card's `transcribe()`;
 - the rollover loop matches the card's reference code, `_` silences are dropped, and start = previous end as in `plus_output.py`;
@@ -116,6 +149,7 @@ Checked: HEAD is 2027025 (matches REVIEW_SHA); the criteria hash matches. Full s
 **Integration holds.** Granite re-raises fatal CUDA errors at load and per episode (`tools/asr_bakeoff.py:1876` and the episode handler), and `_entrant_family` knows it. The live report carries `granite_bias` and `text_style`. Routing still puts `gemini:` and then `api:` first. Every line main added is at HEAD, apart from six signature lines adapted to pass `speaker_refs`.
 
 **The speaker/SDH metric does not measure what it reports.** I probed it with a six-cue SDH file using the reference's conventions:
+
 - three plain cues from one speaker;
 - `[sighs] Fine, whatever.`;
 - a two-line dash cue;
@@ -142,13 +176,13 @@ Checked: HEAD is 2027025 (matches REVIEW_SHA); the criteria hash matches. Full s
   - Loading fp32 on cuda instead of fp16: 211 passed.
   - Mutations that do fail a test:
 
-    | Mutation | Result |
-    | --- | --- |
-    | rollover off | 1 failed |
-    | `_` kept | 1 failed |
-    | keyword cap removed | 2 failed |
-    | boundary tolerance 0 | 1 failed |
-    | skip line removed | 3 failed |
+    | Mutation                 | Result   |
+    | ------------------------ | -------- |
+    | rollover off             | 1 failed |
+    | `_` kept                 | 1 failed |
+    | keyword cap removed      | 2 failed |
+    | boundary tolerance 0     | 1 failed |
+    | skip line removed        | 3 failed |
     | `TRUNCATED` note removed | 1 failed |
 - [nit] N2: `_write_live_report` re-scores every entry on each write, so each non-speaker entrant's `speaker metric: skipped` line is printed again after every later entrant.
 - [info] I1: the Result says the granite-speech source confirms the rollover rule. `plus_output.py` applies no rollover; the model card does. The code follows the card, which is right.
@@ -166,21 +200,23 @@ Checked: HEAD ref is 20270253f98c5b9b6f2abad7fc90b72a1160d896 (matches REVIEW_SH
 
 Criterion 2 is not met because of F1 (with F2/F3 affecting the metric's definition). Tests and evidence otherwise check out: new tests use fake model seams/local fixtures with no network/model, the fresh-import test confirms no transformers/torch/numpy/pysubs2, Result pastes targeted `136 passed, 3 skipped in 2.35s`, full suite `5603 passed in 353.98s (0:05:53)`, and gate `4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 204 hygiene finding(s) (0 blocking)`; the unformatted file is the pre-existing task file per the Result.
 
-
 2ed1b5e critic @ critic: REJECT, verdict file reviews/20261215-asr-bakeoff-granite/critic-2ed1b5e.json
 
 **Checks:**
+
 - HEAD is 2ed1b5e, matching REVIEW_SHA, and the criteria hash is unchanged.
 - The full suite, run on a git-initialised snapshot with `.venv/bin` first on PATH: `5613 passed in 306.53s (0:05:06)`.
 - `git diff --stat origin/main...HEAD` lists only Owns files. CHANGELOG has the Granite line once, under [Unreleased].
 
 **Mutations (each one fails tests):**
+
 - fp32 on cuda: 2 failed.
 - Removing the load-time fatal re-raise: 1 failed.
 - Dropping `text_style` on fatal partial entries: 1 failed.
 - Counting every reference cue as a change: 1 failed.
 
 **Fixed:**
+
 - K3/F1: Gemini words now become speaker turns with chunk spans. In the probe, Gemini words scored against a labelled reference.
 - F3: `within_chunks` is False when no chunk spans are given.
 - F4/N1: distinct dtype sentinels, plus a load-time fatal CUDA test.
@@ -190,6 +226,7 @@ Criterion 2 is not met because of F1 (with F2/F3 affecting the metric's definiti
 - F2: repeated same-label cues are no longer changes. Alice 0-5 s then Alice 5-10 s plus Bob 10-15 s gives 1 reference boundary, at 10 s. A model split at 5 s counts as a false positive. Alice-only skips with the logged reason.
 
 **Still wrong (my probe, real SDH style, where a label appears only when the speaker changes):**
+
 - R1 should-fix, `tools/asr_bakeoff.py:409-415`: `_reference_change_boundaries` compares each turn only with the turn just before it, and an unlabelled continuation has speaker None. So a change across an unlabelled cue is never counted.
   - Probe: 10 cues, `[Alice]` at 0 s, `[Bob]` at 12 s, `[Alice]` at 21 s, the rest unlabelled. It gives `reference_boundaries: 0`.
   - A perfect model scores `speaker_change_accuracy 0.0`, the same as a model that turns at every cue (0.0).
@@ -222,6 +259,7 @@ Tests/evidence otherwise check out: new tests use fake model seams/local fixture
 66a23d3 critic @ critic: PASS, verdict file reviews/20261215-asr-bakeoff-granite/critic-66a23d3.json
 
 **Checks:**
+
 - HEAD is 66a23d3 (matches REVIEW_SHA), one commit on fb4b01d. The criteria hash is unchanged.
 - The full suite, run on a git-initialised snapshot with `.venv/bin` first on PATH: `5598 passed in 308.73s (0:05:08)`. `tests/test_asr_bakeoff.py`: `206 passed`. `ruff check` is clean on both files.
 - A plain import of the tool loads none of torch, torchaudio, transformers, numpy, faster_whisper, nemo, ctranslate2 or pysubs2.
@@ -229,12 +267,14 @@ Tests/evidence otherwise check out: new tests use fake model seams/local fixture
 - The commit message is one line, with no trailer, local path or personal name (`git log -p origin/main..HEAD`). The author is the noreply address.
 
 **The metric is gone.**
+
 - A grep of tools, tests, docs, CHANGELOG.md and README.md finds no `speaker_metric`, `load_reference_speakers`, `_reference_change_boundaries`, `_reference_speaker_label`, `has_cues`, `ref_bounds`, `speaker_refs`, `_episode_speaker_turns`, `_episode_chunk_spans` or `_match_boundaries`. The `SDH` and `--ref` hits are all text that was already on main.
 - `score_against_references` and `_write_live_report` are unchanged from main.
 - The Gemini changes from round 2 are gone. Only the README's "for the later speaker/SDH metric" phrase was dropped.
 - The CHANGELOG has one Granite line under [Unreleased] and promises no metric.
 
 **The entrant kept what it needs:**
+
 - `parse_granite_speakers` and `assign_granite_speakers`.
 - `ep["chunks"]` and `ep["speakers"]` (`tools/asr_bakeoff.py:1753-1754`).
 - The shared fatal-CUDA classifier, at load and per episode.
@@ -243,18 +283,20 @@ Tests/evidence otherwise check out: new tests use fake model seams/local fixture
 
 **Mutations (each one fails a test):**
 
-| Mutation | Result |
-| --- | --- |
+| Mutation                                              | Result   |
+| ----------------------------------------------------- | -------- |
 | partial entry uses the bare name instead of the label | 1 failed |
-| partial entry drops `granite_bias` | 1 failed |
-| episode drops `speakers` | 1 failed |
+| partial entry drops `granite_bias`                    | 1 failed |
+| episode drops `speakers`                              | 1 failed |
 
 **Result:** the rollover is credited to the model card, and the fp16 overflow warning is at Result lines 46 and 49, and in the README section.
 
 **Earlier findings:**
+
 - My round-2 R1, R2, R3 and I3, and the reviewer's R1, R2 and R3, were all in the metric code. That code is removed, so they no longer apply. The round-3 note keeps the design lessons for the follow-up issue.
 
 **Findings:**
+
 - I1 info, for the lead, criteria section line 35: criterion 2 still describes the metric. The Kaguya reference does carry cues (Result line 55), so taken literally the criterion asks for a metric this branch no longer has. I count it as met because of the lead's split. The lead should record the deferral, with a link to the follow-up issue, before close-gate ticks it.
 - N1 nit, task file Result lines 42 and 54-60: the round-1 Result still says the metric was implemented and describes it. The round-3 note at line 84 corrects this, but a reader of the opening line is misled.
 
@@ -263,3 +305,15 @@ Tests/evidence otherwise check out: new tests use fake model seams/local fixture
 Checked against commit 66a23d369f233c18126c6a91c90b7d6179961d37 (matches REVIEW_SHA); criteria hash matches `8145ab02a2127c8fb02bf4c58c2ec147ebd4adf003d719cf918525b063418daf`. The metric is gone: grep across tools/, tests/, docs/ and CHANGELOG.md finds none of `speaker_metric`, `load_reference_speakers`, `_reference_change_boundaries`, `_reference_speaker_label`, `has_cues`, `ref_bounds`, `speaker_refs`, `_episode_speaker_turns`, `_episode_chunk_spans` or `_match_boundaries`; `score_against_references`/`_write_live_report` are back to their main shape, Gemini has no metric bridge, and README/CHANGELOG promise no metric. The entrant keeps `parse_granite_speakers`, `assign_granite_speakers`, `granite_speaker_turns`, episode `speakers`/`chunks`, the shared fatal-CUDA classifier (at load and per episode with the partial entry keeping label/`text_style`/`granite_bias`), and the distinct fp16/fp32 sentinels plus load-time fatal test. Result attributes rollover to the model card and notes the fp16-overflow caveat. `git diff --name-only origin/main...66a23d3` lists only the five Owns files; `CHANGELOG.md` has the Granite line once under `[Unreleased]`; the single commit has no trailer, personal name, local path or address beyond the noreply author. Local runs: `tests/test_asr_bakeoff.py` -> `206 passed in 2.65s`; both fresh-import tests (`-k importing_the_tool`) -> `2 passed in 0.13s`.
 
 - **N1 — .procoder/todo/20261215-asr-bakeoff-granite.md:42 (nit):** the opening Result line still says the speaker/SDH metric was implemented and lines 54-57 still describe the Kaguya reference finding and `speaker_metric`, even though Round 3 note at line 84 removes the metric. Round 3 supersedes them, but a reader of the opening Result is misled; trim the old metric paragraphs or mark them historical. As with the critic info, criterion 2's metric remains deferred by the lead's split and should be recorded as such before close-gate ticks it.
+
+4c3b726 critic @ critic: PASS, verdict file reviews/20261215-asr-bakeoff-granite/critic-4c3b726.json
+
+- HEAD is 4c3b726 (matches REVIEW_SHA). The new criteria hash is 11eb4cdf…, read from close-gate.
+- `git diff 66a23d3 4c3b726` touches only this task file: criterion 2, the superseded note at the top of the Result, and the 66a23d3 review notes. The code is byte-identical to 66a23d3, which I passed: no metric code, tests or docs, and the entrant still writes `ep["speakers"]` and `ep["chunks"]`. So the new criterion 2 is true.
+- Issue #134 exists and is open: "ASR bake-off: speaker/SDH metric (deferred from the Granite entrant)".
+- The commit message is one line, with no trailer and no local paths.
+- My I1 and N1 from 66a23d3 are fixed by the new criterion and the superseded note.
+
+4c3b726 reviewer @ code-reviewer4: PASS, verdict file reviews/20261215-asr-bakeoff-granite/reviewer-4c3b726.json
+
+Micro re-check: `git diff 66a23d3 4c3b726` touches only this task file (new criterion 2, the superseded note at the top of Result, and the accumulated 66a23d3 review notes); the code is unchanged from 66a23d3, where no metric code/dead references or docs/CHANGELOG promises remain and the Granite entrant still emits `ep["speakers"]`/`ep["chunks"]`. Current criteria hash is `11eb4cdf0f3b64993055753bb7ed2cfe8ab6f273ec7de9f7541c989be9fa049d`; commit message is clean with no trailer or local path.
