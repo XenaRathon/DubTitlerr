@@ -1,0 +1,30 @@
+# fix(tools): strip speaker and sound-cue tags from hypothesis text before ASR bake-off scoring (#136)
+
+Status: open
+Created: 2026-12-15
+Type: code
+Assigned: coder (Freebuff)
+Reason: The fish-audio entrant scored 46.85% WER, but 4,253 insertions came from `<|speaker:N|>` tags and sound cues like `[swoosh sound]` that normalisation turned into words. With the tags stripped it is 18.87%, a tie with turbo. Scores for api entrants that emit such tags are wrong without this.
+Issue: XenaRathon/DubTitlerr#136
+Owns: tools/asr_bakeoff.py (normalise_words and the scoring path only), tests/test_asr_bakeoff.py, docs/asr-bakeoff/README.md (one sentence), CHANGELOG.md (one [Unreleased] > Fixed line), .procoder/todo/20261215-bakeoff-strip-tags.md
+Checkout: a worktree on branch `feat/bakeoff-strip-tags`, from origin/main
+
+## Description
+
+Other branches edit the same file, so keep the diff small and local; don't reformat or move anything else.
+
+1. Before WER scoring, strip `<|...|>`, `[...]` and `(...)` spans from the hypothesis text (the reference side already drops `[...]` cues near line 161; reuse that regex style). Do it where scoring normalises, so every entrant is treated the same.
+2. The raw text in the report stays untouched. The report records that stripping was applied (a short field, e.g. `scoring_strips_tags: true`), so the behaviour is visible (AGENTS.md: visible defaults).
+3. Tests (no network, no GPU): a tagged hypothesis (`<|speaker:1|> hello [swoosh sound] there (laughs)`) scores the same as `hello there`; an untagged hypothesis is unchanged; unbalanced brackets do not eat the rest of the line; a real word inside parentheses that is part of the speech is the accepted cost, so document it in the README sentence.
+4. Run the full suite with `.venv/bin` first on PATH, a single -q, paste the summary line exactly, and procoder check. Commit on the branch with NO trailer of any kind (no Co-authored-by, no Generated with), no personal names or local paths. Do not push.
+
+## Acceptance criteria
+
+- [ ] Hypothesis text has `<|...|>`, `[...]` and `(...)` spans removed before scoring, for every entrant; the raw report text is unchanged and the report says stripping applied.
+- [ ] Tests cover tagged, untagged and unbalanced input and fail without the change.
+- [ ] The full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+
+## Evidence
+
+## Result
+
