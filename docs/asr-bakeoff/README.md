@@ -51,6 +51,28 @@ python3 tools/asr_bakeoff.py --report-only --ref "$(basename "$KAGUYA")=$KAGUYA_
   - `--cohere-transcript-mode`: `clean` by default, which drops fillers like "uh"; `verbatim` keeps them.
 - **`unaligned_words`**, per episode and in total: words the aligner could not time. They cannot become subtitle cues.
 
+## Qwen3-ASR with per-show context
+
+`Qwen/Qwen3-ASR-1.7B` takes a free-text `context` string on `transcribe()`, which the package puts in the chat template's
+system message ahead of the audio; there is no separate hotword argument, so hotwords are terms written into that string.
+`--qwen-context` fills it per episode:
+
+- `none` (default, logged): no `context` argument at all, the call every earlier run made.
+- `glossary`: the show's glossary prompt, as `glossary.prompt_for` hands it to Whisper. The glossary is the first ancestor
+  directory of the episode with a `<name>.json` in `--glossaries`.
+- `glossary+baseline`: that, plus the episode's own fansub-track terms (the Baseline extractor of
+  `tools/glossary_asr_bakeoff.py`).
+
+```sh
+.venv-asr/bin/python tools/asr_bakeoff.py "$EP1" "$EP2" --models Qwen/Qwen3-ASR-1.7B \
+  --qwen-context glossary+baseline --glossaries /scratch/gbo/glossaries --out /scratch/qwen-ctx.json
+```
+
+The report label carries the mode (`Qwen/Qwen3-ASR-1.7B (fp16, ctx=glossary)`), so a run without context and runs with it merge
+into one report. The context is capped at 1500 characters: the package documents no limit on the string (the text model's
+window is 65536 tokens, shared with the audio), so this is the harness's own small budget. Baseline terms are dropped from the
+end, least frequent first, and every episode's log line says what was kept.
+
 ## Running an API entrant (OpenAI-compatible transcription)
 
 `--models api:<model>` sends the episode audio to an OpenAI-compatible `POST <base>/audio/transcriptions` endpoint,
