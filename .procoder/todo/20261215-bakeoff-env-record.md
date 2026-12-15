@@ -128,3 +128,10 @@ Checked: HEAD is 3e83fc7 (matches REVIEW_SHA); `git diff --name-status origin/ma
 - `docs/asr-bakeoff/README.md`: the "Environment record" section gains two sentences — only the first nvidia-smi GPU is recorded, so set `CUDA_VISIBLE_DEVICES` knowingly on a multi-GPU host; a merged `--report-only` report's own top-level `env` is the merging host's environment, separate from each input's env under `envs`.
 - Evidence: `5595 passed in 302.06s (0:05:02)` (full suite, `.venv/bin` first on PATH, single `-q` via config); targeted `tests/test_asr_bakeoff.py -q -k "env or report_only or merge"` green including the 2 new tests; `ruff check` and `ruff format --check` clean on both Python files; `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 223 hygiene finding(s) (1 blocking)` — the blocking item is the pre-existing environmental one (procoder's python-tests step uses system python3.14, where every test errors in conftest setup importing `review_auth`; the full suite passes under `.venv/bin`).
 - Escalations: none.
+
+## Result (Merge — Granite on main, ae2bd20)
+
+- `CHANGELOG.md`: only conflict — kept both sides under `## [Unreleased]` `### Added`: our env-record line plus main's Granite entrant line.
+- `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md`: auto-merged, both sides kept (our env-record blocks plus Granite entrant/docs/tests); no markers remain.
+- Evidence: `5615 passed in 306.30s (0:05:06)` (full suite, `.venv/bin` first on PATH, single `-q` via config).
+- Escalations: none.

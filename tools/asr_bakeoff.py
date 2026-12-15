@@ -1474,6 +1474,419 @@ def run_cohere(
     return run
 
 
+# ------------------------------------------------------------------- IBM Granite Speech
+#
+# Model card read 2026-12-15: https://huggingface.co/ibm-granite/granite-speech-4.1-2b-plus
+#   - supported natively in transformers>=5.8; AutoProcessor / AutoModelForSpeechSeq2Seq,
+#     tokenizer.apply_chat_template, processor(prompt_text, audio, device=..., return_tensors="pt"),
+#     model.generate(..., max_new_tokens, do_sample=False, num_beams=1, repetition_penalty=2.0),
+#     tokenizer.decode(new_tokens, add_special_tokens=False, skip_special_tokens=True).
+#   - fixed plus system prompt and "<|audio|> " user content.
+#   - SAA prompt: "Speaker attribution: Transcribe and denote who is speaking by adding
+#     [Speaker 1]: and [Speaker 2]: tags before speaker turns." Tags are [Speaker N]:.
+#   - timestamps prompt: "Timestamps: Transcribe the speech. After each word, add a timestamp tag
+#     showing the end time in centiseconds, e.g. hello [T:45] world [T:82]". [T:N] is end
+#     centiseconds modulo 1000 (10 s rollover); silences are written as _.
+#   - "works well with audio segments up to 9 minutes long for ASR and SAA, and up to 3.5 minutes
+#     for timestamps." Chunk at 3.5 min so both prompt modes stay in their evaluated range.
+#   - "the plus model doesn't provide punctuation and capitalization" -> scored through the
+#     harness's normalise_words (WER/agreement strip case and punctuation).
+#   - KWB: append "Keywords: a, b, ..." to the prompt instruction. The docs give no numeric cap;
+#     the harness caps at GRANITE_KEYWORDS_MAX and logs truncation.
+#   - https://github.com/ibm-granite/granite-speech/blob/main/granite_speech/prompts.py and
+#     plus_output.py confirm the prompt strings, the rollover conversion and that the two rich
+#     modes are separate prompt modes (the model card shows no combined SAA+timestamps prompt),
+#     so one chunk runs both documented prompts and this harness aligns the SAA turns to the
+#     timestamp words.
+GRANITE_SYSTEM_PROMPT = (
+    "Knowledge Cutoff Date: April 2024.\n"
+    "Today's Date: December 19, 2024.\n"
+    "You are Granite, developed by IBM. You are a helpful AI assistant"
+)
+GRANITE_SAA_INSTRUCTION = (
+    "Speaker attribution: Transcribe and denote who is speaking by adding [Speaker 1]: "
+    "and [Speaker 2]: tags before speaker turns."
+)
+GRANITE_TIMESTAMP_INSTRUCTION = (
+    "Timestamps: Transcribe the speech. After each word, add a timestamp tag showing "
+    "the end time in centiseconds, e.g. hello [T:45] world [T:82]"
+)
+GRANITE_CHUNK_S = 210.0  # 3.5 min, the model card's timestamp-mode segment limit (SAA supports 9 min)
+GRANITE_SAMPLE_RATE = 16000
+GRANITE_TS_TOKENS_PER_S = 48  # model-card recommendation for timestamp output
+GRANITE_SAA_TOKENS_PER_S = 16  # model-card recommendation for SAA output
+GRANITE_REPETITION_PENALTY = 2.0
+GRANITE_BIAS_MODES = ("none", "glossary")
+GRANITE_BIAS_DEFAULT = "none"
+GRANITE_KEYWORDS_MAX = 60  # harness cap: the docs state no numeric KWL limit
+_GRANITE_SPEAKER_TAG = re.compile(r"\[Speaker\s+([^\]\s:\n]+)\s*(?:\]\s*:?|:)\s*", re.IGNORECASE)
+_GRANITE_TS_TAG = re.compile(r"\[T:\s*([+-]?\d+(?:\.\d+)?)\s*\]", re.IGNORECASE)
+
+
+class GraniteRun(NemoRun):
+    """Result record for an IBM Granite Speech entrant (NemoRun shape plus per-episode speaker turns and chunk spans)."""
+
+    family = "granite-speech"
+
+
+def granite_prompt_content(instruction: str, keywords=()) -> str:
+    """The model-card prompt content: ``<|audio|> <instruction>`` with optional KWB keywords."""
+    content = instruction.rstrip()
+    terms = [str(k).strip() for k in (keywords or ()) if str(k).strip()]
+    if terms:
+        sep = " " if content.endswith((".", "!", "?")) else ". "
+        content = f"{content}{sep}Keywords: {', '.join(terms)}"
+    return f"<|audio|> {content}"
+
+
+def granite_chat_prompt(tokenizer, instruction: str, keywords=()) -> str:
+    """Apply the Granite Plus chat template (fixed system prompt + user prompt)."""
+    chat = [
+        {"role": "system", "content": GRANITE_SYSTEM_PROMPT},
+        {"role": "user", "content": granite_prompt_content(instruction, keywords)},
+    ]
+    return tokenizer.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
+
+
+def parse_granite_timestamps(text: str, offset: float = 0.0) -> dict:
+    """Parse timestamp-mode output into ``{"text", "words", "timing"}`` (word times unwrapped).
+
+    Follows the model card's rollover rule (``N = round(t*100) % 1000``; add 10 s whenever the
+    relative time falls behind the previous end). ``_`` silence tokens are dropped from words and
+    text; a response with no timestamp tags keeps its cleaned text and reports ``timing: text``."""
+    parts = _GRANITE_TS_TAG.split(text)
+    words: list[dict] = []
+    last_end = 0.0
+    rollover = 0.0
+    previous_end = 0.0
+    for word_part, ts_part in zip(parts[::2], parts[1::2], strict=False):
+        try:
+            relative_end = float(ts_part) / 100.0
+        except ValueError:
+            continue
+        while relative_end + rollover < last_end:
+            rollover += 10.0
+        end = relative_end + rollover
+        last_end = max(last_end, end)
+        cleaned = re.sub(r"<[^>]+>|\{[^}]*\}", "", word_part).strip()
+        if cleaned:
+            for token in cleaned.split():
+                if token == "_":
+                    continue
+                start = min(previous_end, end)
+                words.append({"text": token, "start": round(offset + start, 3), "end": round(offset + end, 3)})
+        previous_end = max(previous_end, end)
+    if words:
+        return {"text": " ".join(w["text"] for w in words), "words": words, "timing": "word"}
+    cleaned = re.sub(r"<[^>]+>|\{[^}]*\}", "", _GRANITE_TS_TAG.sub(" ", text))
+    cleaned = " ".join(token for token in cleaned.split() if token != "_")
+    return {"text": cleaned, "words": [], "timing": "text"}
+
+
+def parse_granite_speakers(text: str) -> dict:
+    """Parse SAA-mode output into ``{"text", "turns", "speakers"}`` turns keyed by ``[Speaker N]:``.
+
+    A missing tag leaves one turn with ``speaker=None`` and no speaker ids. Inline tags split
+    turns; trailing text belongs to the last tag. An unclosed tag with its colon
+    (``[Speaker 1: ...``) is recovered as a tag; a bare unclosed tag stays literal text."""
+    matches = list(_GRANITE_SPEAKER_TAG.finditer(text))
+    turns: list[dict] = []
+
+    def add(speaker, chunk):
+        cleaned = " ".join(re.sub(r"<[^>]+>|\{[^}]*\}", "", chunk).split())
+        if cleaned:
+            turns.append({"speaker": speaker, "text": cleaned})
+
+    if not matches:
+        add(None, text)
+    else:
+        add(None, text[: matches[0].start()])
+        for index, match in enumerate(matches):
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
+            add(f"Speaker {match.group(1).strip()}", text[match.end() : end])
+    ids: list[str] = []
+    for turn in turns:
+        if turn["speaker"] and turn["speaker"] not in ids:
+            ids.append(turn["speaker"])
+    return {"text": " ".join(t["text"] for t in turns), "turns": turns, "speakers": ids}
+
+
+def assign_granite_speakers(words: list[dict], speaker_turns: list[dict]) -> list[str | None]:
+    """Best-effort per-word speaker ids by aligning SAA turn words to the timestamp-pass words.
+
+    The two prompts are separate model passes, so their tokenisations can differ slightly; a
+    SequenceMatcher aligns matches and unmatched timestamp words inherit the neighbours' speaker."""
+    if not speaker_turns or not any(t.get("speaker") for t in speaker_turns):
+        return [None] * len(words)
+    sp_tokens: list[str] = []
+    sp_speakers: list[str | None] = []
+    for turn in speaker_turns:
+        for token in normalise_words(turn.get("text", "")):
+            sp_tokens.append(token)
+            sp_speakers.append(turn.get("speaker"))
+    ts_tokens = []
+    for word in words:
+        tokens = normalise_words(word.get("text", ""))
+        ts_tokens.append(tokens[0] if tokens else "")
+    assigned: list[str | None] = [None] * len(words)
+    import difflib
+
+    for a, b, size in difflib.SequenceMatcher(None, ts_tokens, sp_tokens, autojunk=False).get_matching_blocks():
+        for k in range(size):
+            if sp_speakers[b + k] is not None:
+                assigned[a + k] = sp_speakers[b + k]
+    last = None
+    for i, speaker in enumerate(assigned):
+        if speaker is not None:
+            last = speaker
+        elif last is not None:
+            assigned[i] = last
+    nxt = None
+    for i in range(len(assigned) - 1, -1, -1):
+        if assigned[i] is not None:
+            nxt = assigned[i]
+        elif nxt is not None:
+            assigned[i] = nxt
+    return assigned
+
+
+def granite_speaker_turns(
+    words: list[dict], speakers: list[str | None], *, chunk: int, chunk_start: float, chunk_end: float
+) -> list[dict]:
+    """Group consecutive words with one speaker into timed turns tagged with their model chunk."""
+    turns: list[dict] = []
+    previous_index = None
+    for index, (word, speaker) in enumerate(zip(words, speakers, strict=False)):
+        if speaker is None:
+            continue
+        if turns and previous_index == index - 1 and turns[-1]["speaker"] == speaker:
+            turns[-1]["end"] = word["end"]
+            turns[-1]["text"] = f"{turns[-1]['text']} {word['text']}".strip()
+        else:
+            turns.append(
+                {
+                    "speaker": speaker,
+                    "start": word["start"],
+                    "end": word["end"],
+                    "text": word["text"],
+                    "chunk": chunk,
+                    "chunk_start": round(chunk_start, 3),
+                    "chunk_end": round(chunk_end, 3),
+                }
+            )
+        previous_index = index
+    return turns
+
+
+def fit_granite_keywords(terms, max_terms: int = GRANITE_KEYWORDS_MAX) -> tuple[list[str], dict]:
+    """Deduplicate glossary terms and keep the first ``max_terms``; return (kept, info)."""
+    unique: list[str] = []
+    seen: set[str] = set()
+    for term in terms or ():
+        if not isinstance(term, str):
+            continue
+        cleaned = " ".join(term.split())
+        key = cleaned.casefold()
+        if not cleaned or key in seen:
+            continue
+        seen.add(key)
+        unique.append(cleaned)
+    kept = unique[:max_terms]
+    return kept, {"terms": len(unique), "kept": len(kept), "truncated": len(unique) > len(kept)}
+
+
+def make_granite_keywords_fn(mode: str, gloss_dir: str | None):
+    """Per-episode keyword list for ``--granite-biasing glossary``, reusing the glossary lookup and inventory."""
+    if mode == "none":
+        return None
+    if mode not in GRANITE_BIAS_MODES:
+        raise ValueError(f"--granite-biasing {mode!r}: expected one of {GRANITE_BIAS_MODES}")
+    if not gloss_dir:
+        raise ValueError(f"--granite-biasing {mode} needs --glossaries DIR (a directory of <show>.json glossaries)")
+    gab = _glossary_bakeoff()
+
+    def keywords_for(video: str) -> list[str]:
+        import glossary
+
+        found = gab.find_glossary(video, gloss_dir)
+        if found is None:
+            print(f"  granite biasing: no glossary for {os.path.basename(video)} in {gloss_dir}, no keywords", flush=True)
+            return []
+        show, path = found
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        terms = gab.inventory_of(glossary.load_dict(cfg), cfg)
+        kept, info = fit_granite_keywords(terms, max_terms=GRANITE_KEYWORDS_MAX)
+        note = f" TRUNCATED to {GRANITE_KEYWORDS_MAX}" if info["truncated"] else ""
+        print(
+            f"  granite biasing (glossary): {os.path.basename(video)}: show={show!r} "
+            f"keywords {info['kept']}/{info['terms']}{note}",
+            flush=True,
+        )
+        return kept
+
+    return keywords_for
+
+
+def granite_label(label: str, bias: str) -> str:
+    """The report label with the Granite biasing arm, so the arms stay distinct in a merged report."""
+    suffix = f"bias={bias}"
+    return f"{label[:-1]}, {suffix})" if label.endswith(")") else f"{label} ({suffix})"
+
+
+def _granite_generate(processor, model, tokenizer, audio, instruction, keywords, tokens_per_second, device, torch):
+    prompt = granite_chat_prompt(tokenizer, instruction, keywords)
+    inputs = processor(prompt, audio, device=device, return_tensors="pt")
+    if hasattr(inputs, "to"):
+        inputs = inputs.to(device)
+    input_ids = inputs["input_ids"]
+    try:
+        prompt_len = int(input_ids.shape[-1])
+    except AttributeError:
+        prompt_len = len(input_ids[0]) if input_ids and isinstance(input_ids[0], (list, tuple)) else len(input_ids)
+    duration = len(audio) / GRANITE_SAMPLE_RATE if hasattr(audio, "__len__") else 0.0
+    max_new_tokens = max(256, int(tokens_per_second * duration))
+    with torch.inference_mode():
+        outputs = model.generate(
+            **inputs,
+            max_new_tokens=max_new_tokens,
+            do_sample=False,
+            num_beams=1,
+            repetition_penalty=GRANITE_REPETITION_PENALTY,
+        )
+    new_tokens = outputs[0, prompt_len:]
+    return tokenizer.decode(new_tokens, add_special_tokens=False, skip_special_tokens=True)
+
+
+def run_granite(
+    model_name: str, videos: list[str], device: str, keywords_for=None, bias_mode: str = GRANITE_BIAS_DEFAULT
+) -> GraniteRun:
+    """Transcribe every episode with IBM Granite Speech (Plus) and unload it.
+
+    The model card documents SAA and word timestamps as two separate prompt modes, so each 3.5 min
+    chunk runs both documented prompts (timestamp pass for words/times, SAA pass for inline speaker
+    tags) and the speaker turns are aligned onto the timestamp words. The model emits no punctuation
+    or casing; the harness's normalise_words handles the scoring. fp16 on cuda follows the other
+    entrants (the homelab Pascal/Turing cards do not run the card's bf16 weights natively)."""
+    import torch  # lazy: GPU stack
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor  # lazy: transformers >= 5.8
+
+    run = GraniteRun(model_name)
+    run.label = granite_label(f"{model_name} (fp16)" if device == "cuda" else model_name, bias_mode)
+    run.text_style = "no punctuation or casing (model output; WER/agreement normalise case and punctuation)"
+    run.granite_bias = bias_mode
+    t_load = time.monotonic()
+    try:
+        processor = AutoProcessor.from_pretrained(model_name)
+        tokenizer = processor.tokenizer
+        model = AutoModelForSpeechSeq2Seq.from_pretrained(
+            model_name, dtype=torch.float16 if device == "cuda" else torch.float32, device_map=device
+        )
+        if hasattr(model, "eval"):
+            model.eval()
+    except Exception as e:
+        _reraise_if_fatal_cuda(e, run)
+        run.error = f"{type(e).__name__}: {e}"
+        print(f"  {model_name}: LOAD FAILED: {run.error[:150]}", flush=True)
+        return run
+    run.load_s = round(time.monotonic() - t_load, 1)
+    print(f"  {model_name}: bias={bias_mode} chunk={GRANITE_CHUNK_S:g}s two-pass=(timestamps+speakers)", flush=True)
+
+    peak = vram_used_mib() or 0
+    for v in videos:
+        ep: dict = {"episode": os.path.basename(v)}
+        t0 = time.monotonic()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                wav = _extract_dub_wav(v, td)
+                if wav is None:
+                    ep["error"] = "no-eng-dub-or-extract-failed"
+                else:
+                    keywords = keywords_for(v) if keywords_for else []
+                    ep_texts: list[str] = []
+                    ep_words: list[dict] = []
+                    ep_speakers: list[dict] = []
+                    ep_chunks: list[dict] = []
+                    for chunk_index, (offset, chunk_path) in enumerate(chunk_wav(wav, GRANITE_CHUNK_S, td)):
+                        audio = wav_to_float32(chunk_path)
+                        duration = len(audio) / GRANITE_SAMPLE_RATE if hasattr(audio, "__len__") else 0.0
+                        ts_raw = _granite_generate(
+                            processor,
+                            model,
+                            tokenizer,
+                            audio,
+                            GRANITE_TIMESTAMP_INSTRUCTION,
+                            keywords,
+                            GRANITE_TS_TOKENS_PER_S,
+                            device,
+                            torch,
+                        )
+                        saa_raw = _granite_generate(
+                            processor,
+                            model,
+                            tokenizer,
+                            audio,
+                            GRANITE_SAA_INSTRUCTION,
+                            keywords,
+                            GRANITE_SAA_TOKENS_PER_S,
+                            device,
+                            torch,
+                        )
+                        ts_info = parse_granite_timestamps(ts_raw, offset=offset)
+                        saa_info = parse_granite_speakers(saa_raw)
+                        chunk_words = ts_info["words"]
+                        speakers = assign_granite_speakers(chunk_words, saa_info["turns"])
+                        for word, speaker in zip(chunk_words, speakers, strict=False):
+                            record = dict(word)
+                            if speaker is not None:
+                                record["speaker"] = speaker
+                            ep_words.append(record)
+                        ep_speakers.extend(
+                            granite_speaker_turns(
+                                chunk_words,
+                                speakers,
+                                chunk=chunk_index,
+                                chunk_start=offset,
+                                chunk_end=offset + duration,
+                            )
+                        )
+                        ep_chunks.append({"start": round(offset, 3), "end": round(offset + duration, 3)})
+                        chunk_text = ts_info["text"] or saa_info["text"]
+                        if chunk_text:
+                            ep_texts.append(chunk_text)
+                        if device == "cuda":
+                            torch.cuda.empty_cache()
+                    run.has_timestamps = run.has_timestamps or bool(ep_words)
+                    run.words.extend(ep_words)
+                    for t in ep_texts:
+                        run.segments.append({"text": t})
+                    ep["segments"] = len(ep_texts)
+                    ep["text"] = " ".join(ep_texts)
+                    ep["timing"] = "word" if ep_words else "text"
+                    ep["chunks"] = ep_chunks
+                    ep["speakers"] = ep_speakers
+                    if not ep_texts:
+                        ep["error"] = "empty-transcript"
+        except Exception as e:
+            _reraise_if_fatal_cuda(e, run)
+            ep["error"] = f"{type(e).__name__}: {e}"
+        ep["wall_s"] = round(time.monotonic() - t0, 1)
+        if device == "cuda":
+            torch.cuda.empty_cache()
+        peak = max(peak, vram_used_mib() or 0)
+        run.episodes.append(ep)
+        status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep.get('timing', 'text')} timings"
+        print(f"  {model_name}: {ep['episode'][:50]} {ep['wall_s']}s [{status}]", flush=True)
+
+    run.peak_vram_mib = peak
+    del model, processor
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    time.sleep(3)
+    return run
+
+
 # ------------------------------------------------------ OpenAI-compatible transcription API entrant
 #
 # `--models api:<model>` sends each chunk of the episode's audio to an OpenAI-compatible
@@ -2562,6 +2975,11 @@ def is_cohere_name(name: str) -> bool:
     return name.lower().startswith("coherelabs/")
 
 
+def is_granite_name(name: str) -> bool:
+    """Route an --models entry to the IBM Granite Speech runner (HF org prefix, case-insensitive)."""
+    return name.lower().startswith("ibm-granite/")
+
+
 def run_entrant(
     name: str,
     videos: list[str],
@@ -2583,6 +3001,8 @@ def run_entrant(
     gemini_timeout_s: float | None = None,
     gemini_glossaries: str | None = None,
     out_path: str = "",
+    granite_biasing: str = GRANITE_BIAS_DEFAULT,
+    granite_keywords_for=None,
 ) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
 
@@ -2591,7 +3011,7 @@ def run_entrant(
     on cuda (neither has an int8 inference path -- see the module docstring), so two
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
-    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun
+    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun
     if is_gemini_name(name):
         run = run_gemini(
             name,
@@ -2605,7 +3025,7 @@ def run_entrant(
             timeout_s=gemini_timeout_s,
         )
         label = gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
-    elif is_api_name(name):  # first: an api: name can look like any other family
+    elif is_api_name(name):  # first after gemini: an api: name can look like any other family
         run = run_api(
             name,
             videos,
@@ -2625,6 +3045,9 @@ def run_entrant(
     elif is_cohere_name(name):
         run = run_cohere(name, videos, device, chunk_s=cohere_chunk_s, transcript_mode=cohere_transcript_mode)
         label = f"{name} (fp16)" if device == "cuda" else name
+    elif is_granite_name(name):
+        run = run_granite(name, videos, device, keywords_for=granite_keywords_for, bias_mode=granite_biasing)
+        label = granite_label(f"{name} (fp16)" if device == "cuda" else name, granite_biasing)
     else:
         run = run_nemo(name, videos, device)
         label = f"{name} (fp16)" if device == "cuda" else name
@@ -2639,6 +3062,13 @@ def run_entrant(
     }
     if isinstance(run, ApiRun):
         entry["api_base"] = getattr(run, "api_base", None)
+        timings = [ep["timing"] for ep in run.episodes if "timing" in ep and "error" not in ep]
+        entry["timing_source"] = max(timings, key=_TIMING_RANK.__getitem__) if timings else None
+    if isinstance(run, GraniteRun):
+        entry["text_style"] = getattr(
+            run, "text_style", "no punctuation or casing (model output; WER/agreement normalise case and punctuation)"
+        )
+        entry["granite_bias"] = getattr(run, "granite_bias", granite_biasing)
         timings = [ep["timing"] for ep in run.episodes if "timing" in ep and "error" not in ep]
         entry["timing_source"] = max(timings, key=_TIMING_RANK.__getitem__) if timings else None
     if getattr(run, "aligner_error", ""):
@@ -2787,6 +3217,12 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
             "upload, queueing and backoff (each episode's wait_s), so it is not comparable with a local GPU's; 'text only' "
             "means no timings came back and every word counts as unaligned."
         )
+    if any(e.get("family") == "granite-speech" for e in report["entrants"]):
+        print(
+            "\nCAVEAT: Granite Speech Plus emits no punctuation or casing, so WER/agreement normalise case and "
+            "punctuation; its speaker-attributed and word-timestamp prompts are separate passes per chunk, with "
+            "speakers aligned onto the timestamp words; speaker ids reset per chunk."
+        )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
     print("agreement numbers cannot see wrong-but-plausible words.")
 
@@ -2806,6 +3242,8 @@ def _entrant_family(name: str) -> str:
         return QwenRun.family
     if is_cohere_name(name):
         return CohereRun.family
+    if is_granite_name(name):
+        return GraniteRun.family
     return NemoRun.family
 
 
@@ -2814,7 +3252,7 @@ def _fatal_cuda_entry(name: str, exc: BaseException) -> dict:
     partial = getattr(exc, "run", None) or getattr(exc, "_bakeoff_partial_run", None)
     if partial is not None:
         episodes = list(getattr(partial, "episodes", []))
-        model = getattr(partial, "name", name)
+        model = getattr(partial, "label", None) or getattr(partial, "name", name)
         family = getattr(partial, "family", _entrant_family(name))
         words = list(getattr(partial, "words", []))
         segments = list(getattr(partial, "segments", []))
@@ -2830,6 +3268,10 @@ def _fatal_cuda_entry(name: str, exc: BaseException) -> dict:
             "texts": [s.get("text", "") for s in segments],
             "segments": len(segments),
         }
+        if getattr(partial, "text_style", None):
+            entry["text_style"] = partial.text_style
+        if getattr(partial, "granite_bias", None) is not None:
+            entry["granite_bias"] = partial.granite_bias
     else:
         episodes = list(getattr(exc, "episodes", []) or [])
         entry = {
@@ -2886,7 +3328,8 @@ def main(argv: list[str] | None = None) -> int:
         "--models",
         default="large-v3-turbo,nvidia/parakeet-tdt-0.6b-v3",
         help="comma-separated; whisper-family names -> faster-whisper, qwen/... -> qwen_asr, "
-        "coherelabs/... -> transformers (Cohere Transcribe 2), api:<model> -> an OpenAI-compatible transcription API, "
+        "coherelabs/... -> transformers (Cohere Transcribe 2), ibm-granite/... -> transformers (Granite Speech), "
+        "api:<model> -> an OpenAI-compatible transcription API, "
         "gemini:<model> -> Gemini batch transcription, everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
@@ -2921,7 +3364,17 @@ def main(argv: list[str] | None = None) -> int:
         "The two context modes need --glossaries",
     )
     ap.add_argument(
-        "--glossaries", default=None, metavar="DIR", help="glossary directory for --qwen-context and --gemini-arm vocab"
+        "--glossaries",
+        default=None,
+        metavar="DIR",
+        help="glossary directory for --qwen-context, --gemini-arm vocab and --granite-biasing",
+    )
+    ap.add_argument(
+        "--granite-biasing",
+        choices=GRANITE_BIAS_MODES,
+        default=None,
+        help="Granite entrants: keyword-biasing arm: none = no keywords, glossary = the show's glossary vocabulary "
+        f"as prompt Keywords; default {GRANITE_BIAS_DEFAULT}, logged. glossary needs --glossaries",
     )
     ap.add_argument(
         "--api-base",
@@ -3025,6 +3478,17 @@ def main(argv: list[str] | None = None) -> int:
         qwen_context_for = make_qwen_context_fn(qwen_context, args.glossaries) if any(is_qwen_name(n) for n in names) else None
     except ValueError as e:
         ap.error(str(e))
+    granite_biasing = args.granite_biasing
+    if granite_biasing is None:
+        granite_biasing = GRANITE_BIAS_DEFAULT
+        if any(is_granite_name(n) for n in names):
+            print(f"--granite-biasing not given: using the default, {GRANITE_BIAS_DEFAULT}", flush=True)
+    try:
+        granite_keywords_for = (
+            make_granite_keywords_fn(granite_biasing, args.glossaries) if any(is_granite_name(n) for n in names) else None
+        )
+    except ValueError as e:
+        ap.error(str(e))
     if any(is_whisper_name(n) and not is_api_name(n) and not is_gemini_name(n) for n in names):
         # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
         # which a non-whisper venv (the Cohere one) does not install. The glossary sets
@@ -3067,6 +3531,8 @@ def main(argv: list[str] | None = None) -> int:
                 gemini_timeout_s=args.gemini_timeout_s,
                 gemini_glossaries=args.glossaries,
                 out_path=out_path,
+                granite_biasing=granite_biasing,
+                granite_keywords_for=granite_keywords_for,
             )
         except Exception as e:
             if not is_fatal_cuda_error(e):

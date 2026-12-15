@@ -94,6 +94,31 @@ into one report. The context is capped at 1500 characters: the package documents
 window is 65536 tokens, shared with the audio), so this is the harness's own small budget. Baseline terms are dropped from the
 end, least frequent first, and every episode's log line says what was kept.
 
+## IBM Granite Speech 4.1 2B Plus
+
+`ibm-granite/granite-speech-4.1-2b-plus` runs through transformers ≥ 5.8 (`AutoProcessor` /
+`AutoModelForSpeechSeq2Seq`) in its own venv with torch and torchaudio. The
+[model card](https://huggingface.co/ibm-granite/granite-speech-4.1-2b-plus) documents speaker-attributed ASR and
+word-level timestamps as two prompt modes (`[Speaker N]:` tags and `[T:N]` end-centisecond tags, 10 s rollover), and
+says audio segments work well up to 9 minutes for ASR/SAA and 3.5 minutes for timestamps. The harness therefore chops at
+3.5 minutes and runs both documented prompts per chunk (speaker turns are aligned onto the timestamped words). The Plus
+model emits no punctuation or casing; WER/agreement use the harness's normalisation, and the report records that in
+`text_style`. The report label carries `(fp16, bias=...)`; fp16 follows the other local entrants because the
+homelab Pascal/Turing cards do not run bf16 natively. fp16 activations from bf16-trained weights can overflow, so the
+first real run should be checked for empty or garbled chunks (a `text` empty or timestamp words missing) before trusting
+its WER.
+
+```sh
+.venv-granite/bin/python tools/asr_bakeoff.py "$EP1" "$EP2" \
+  --models ibm-granite/granite-speech-4.1-2b-plus --granite-biasing glossary \
+  --glossaries /scratch/gbo/glossaries --out /scratch/granite.json
+```
+
+`--granite-biasing` is `none` (default, logged) or `glossary`: the glossary vocabulary (`names`, `phrases`, canonical
+`hard_fixes` values via `glossary_asr_bakeoff.inventory_of`) is appended as the model card's `Keywords: ...` prompt
+suffix. The docs state no numeric keyword cap; the harness keeps the first 60 unique terms and logs truncation. The two
+arms stay distinct in a merged report through the `bias=` label.
+
 ## Running an API entrant (OpenAI-compatible transcription)
 
 `--models api:<model>` sends the episode audio to an OpenAI-compatible `POST <base>/audio/transcriptions` endpoint,
@@ -196,7 +221,7 @@ python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
   keeps the fixed chunks).
 
 - **Speakers.** With `timing`, each returned word (and part segment) keeps its `speakerLabel` in the report's `words`
-  rows for the later speaker/SDH metric; diarization supports up to 8 speakers (3+ is experimental per the docs).
+  rows; diarization supports up to 8 speakers (3+ is experimental per the docs).
 - **Rate limits and resume.** Retries, `Retry-After`, redirect refusal, the chunk/episode JSONL cache and key redaction
   are shared with the `api:` entrant. Without an explicit `--gemini-key-env`, `GEMINI_API_KEY` is used and the default
   is logged. `--gemini-arm` defaults to `timing` and is logged.
