@@ -1,7 +1,6 @@
 """Tests for tools/separate_vocals.py: no GPU and no Demucs are needed."""
 
 import json
-import math
 import os
 import shutil
 import subprocess
@@ -22,16 +21,6 @@ def _write_wav(path, seconds=2.0, rate=16000, channels=1):
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(b"\0\0" * int(rate * channels * seconds))
-
-
-def _write_sine_wav(path, seconds, rate=16000, frequency=220.0, amplitude=10000):
-    frames = int(round(rate * seconds))
-    samples = array("h", (int(round(amplitude * math.sin(2 * math.pi * frequency * i / rate))) for i in range(frames)))
-    with wave.open(str(path), "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(rate)
-        w.writeframes(samples.tobytes())
 
 
 def _read_samples(path):
@@ -558,38 +547,127 @@ def test_long_audio_is_separated_in_overlapping_windows_and_streamed_to_disk(tmp
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == sorted([os.path.basename(wav), os.path.basename(cost_path)])
 
 
-def test_crossfade_keeps_a_sine_continuous_across_window_seams(tmp_path):
+def test_chunk_plan_rejects_an_overlap_bigger_than_half_the_window():
+    with pytest.raises(ValueError, match="at most half"):
+        sv.chunk_plan(12 * 16000, 16000, 0.1, 5.0)
+    assert sv.chunk_plan(12 * 16000, 16000, 0.1, 3.0) is not None  # exactly half is still fine
+
+
+def test_main_rejects_an_overlap_bigger_than_half_the_window(tmp_path, capsys):
+    with pytest.raises(SystemExit) as exc:
+        sv.main(["--out", str(tmp_path), "--chunk-min", "0.1", "--chunk-overlap", "5", "ep.mkv"])
+    assert exc.value.code == 2
+    assert "at most half" in capsys.readouterr().err
+
+
+class AlternatingSeparator:
+    """Hands each window back as a different constant tone, so a missing crossfade shows up."""
+
+    samplerate = 44100
+    TONES = (8000, -8000)
+
+    def __init__(self):
+        self.calls = []
+
+    def separate_audio_file(self, wav):
+        self.calls.append(wav)
+        with wave.open(wav, "rb") as w:
+            duration_s = w.getnframes() / w.getframerate()
+        value = self.TONES[(len(self.calls) - 1) % len(self.TONES)]
+        return object(), {"vocals": (value, int(round(duration_s * self.samplerate)))}
+
+
+class Constant44kApi:
+    """Writes the vocals the way demucs.api.save_audio does: 44.1 kHz stereo s16."""
+
+    def __init__(self):
+        self.saved = []
+
+    def save_audio(self, vocals, path, samplerate=None):
+        assert samplerate == 44100
+        value, frames = vocals
+        with wave.open(path, "wb") as w:
+            w.setnchannels(2)
+            w.setsampwidth(2)
+            w.setframerate(44100)
+            w.writeframes((array("h", [int(value)]) * (frames * 2)).tobytes())
+        self.saved.append(path)
+
+
+def resample_44k_stereo_to_16k_mono(src, dst, seen=None):
+    """A pure-Python stand-in for the ffmpeg step: downmix 44.1 kHz stereo to 16 kHz mono."""
+    with wave.open(src, "rb") as w:
+        channels, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
+        if seen is not None:
+            seen.append((channels, width, rate))
+        assert (channels, width, rate) == (2, 2, 44100)
+        frames = w.getnframes()
+        raw = array("h")
+        raw.frombytes(w.readframes(frames))
+    if sys.byteorder != "little":
+        raw.byteswap()
+    out_frames = int(round(frames * sv.OUTPUT_RATE / rate))
+    out = array("h", [0]) * out_frames
+    for i in range(out_frames):
+        pos = i * frames / out_frames
+        j = int(pos)
+        frac = pos - j
+        a = (raw[2 * j] + raw[2 * j + 1]) // 2
+        if j + 1 < frames:
+            b = (raw[2 * (j + 1)] + raw[2 * (j + 1) + 1]) // 2
+            out[i] = int(round(a * (1.0 - frac) + b * frac))
+        else:
+            out[i] = a
+    if sys.byteorder != "little":
+        out.byteswap()
+    with wave.open(dst, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(sv.OUTPUT_RATE)
+        w.writeframes(out.tobytes())
+
+
+def test_crossfade_blends_different_adjacent_windows_at_the_overlap_midpoint(tmp_path):
     seconds = 12.0
-    video = tmp_path / "sine.mkv"
+    video = tmp_path / "tones.mkv"
+    seen_rates = []
 
     def extract(_video, td):
         path = os.path.join(td, "a.wav")
-        _write_sine_wav(path, seconds)
+        _write_wav(path, seconds)
         return path
+
+    def convert(src, dst):
+        resample_44k_stereo_to_16k_mono(src, dst, seen_rates)
 
     assert (
         _run(
             tmp_path,
             [video],
-            separator=PassThroughSeparator(),
-            api=CopyingApi(),
+            separator=AlternatingSeparator(),
+            api=Constant44kApi(),
             extract=extract,
-            convert=copy_convert,
-            chunk_min=0.1,
+            convert=convert,
+            chunk_min=0.1,  # 6 s windows, 1 s overlap -> tones +8000, -8000, +8000
             chunk_overlap=1.0,
             torch=FakeTorch(FakeCuda(available=False)),
         )
         == 0
     )
+    assert len(seen_rates) == 3, "every window goes through the convert step"
+    assert all(rate == (2, 2, 44100) for rate in seen_rates), "the convert step sees 44.1 kHz stereo"
     wav, _ = sv.stem_paths(str(tmp_path / "out"), str(video), chunk_min=0.1, chunk_overlap=1.0)
     got = _read_samples(wav)
-    expected = array("h", (int(round(10000 * math.sin(2 * math.pi * 220.0 * i / 16000))) for i in range(int(seconds * 16000))))
-    assert len(got) == len(expected)
-    assert max(abs(int(a) - int(b)) for a, b in zip(got, expected, strict=False)) <= 2, "crossfade must preserve the sine"
-    for seam_s in (5, 10):
-        seam = seam_s * 16000
-        steps = [abs(int(got[i]) - int(got[i - 1])) for i in range(seam - 100, seam + 100)]
-        assert max(steps) <= 1000, "no step discontinuity at the window seam"
+    assert len(got) == int(seconds * 16000)
+    overlap = int(1.0 * 16000)
+    # Each seam blends +8000 into -8000 or back; the midpoint must be the 50/50 blend.
+    assert abs(int(got[80000 + overlap // 2])) <= 2
+    assert abs(int(got[160000 + overlap // 2])) <= 2
+    assert abs(int(got[80000]) - 8000) <= 2
+    assert abs(int(got[160000]) - (-8000)) <= 2
+    for seam in (80000, 160000):
+        steps = [abs(int(got[i]) - int(got[i - 1])) for i in range(seam, seam + overlap)]
+        assert max(steps) <= 4, "no step discontinuity across the crossfade"
 
 
 def test_peak_traced_memory_stays_flat_as_the_input_length_doubles(tmp_path):

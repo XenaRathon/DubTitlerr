@@ -181,8 +181,8 @@ def chunk_plan(total_frames: int, rate: int, chunk_min: float, chunk_overlap: fl
     overlap_frames = int(round(chunk_overlap * rate))
     if window_frames <= 0:
         raise ValueError("chunk window is too small for this sample rate")
-    if overlap_frames >= window_frames:
-        raise ValueError("chunk overlap must be shorter than the window")
+    if overlap_frames * 2 > window_frames:
+        raise ValueError("chunk overlap must be at most half the window (2 x overlap <= window)")
     if total_frames <= window_frames:
         return None
     stride = window_frames - overlap_frames
@@ -594,8 +594,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--chunk-min must be non-negative (0 disables chunking)")
     if chunk_overlap < 0:
         ap.error("--chunk-overlap must be non-negative")
-    if chunk_min > 0 and chunk_overlap >= chunk_min * 60:
-        ap.error("--chunk-overlap must be shorter than the --chunk-min window")
+    if chunk_min > 0 and chunk_overlap * 2 > chunk_min * 60:
+        ap.error("--chunk-overlap must be at most half the --chunk-min window (2 x overlap <= window)")
     try:
         demucs, demucs_api, torch = load_demucs()
     except MissingDependencies as e:

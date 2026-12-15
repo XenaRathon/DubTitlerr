@@ -35,12 +35,14 @@ No network or real model in tests: stub the Demucs call seam. Prove the full sui
 ## Result
 
 1. What changed
+
 - `tools/separate_vocals.py`: long inputs are separated in `--chunk-min` windows (default 10 min, `0` = unchunked) with a `--chunk-overlap`/`--overlap` crossfade (default 5 s); windows are copied from the extracted wav one at a time and each 16 kHz mono window stem is streamed into the output with a linear crossfade; short inputs keep the unchanged single-pass path. Cache keys now cover the path, model, segment and both chunking settings; cost files log/record `windows`, `chunk_min`, `chunk_overlap` and `peak_rss_bytes`.
 - `tests/test_separate_vocals.py`: added/updated tests for byte-identical short-audio single-pass output, chunked window counts/streaming, sine seam continuity, flat traced-memory peak as length doubles, per-window temp cleanup on success/failure, and cache-key settings.
 - `docs/asr-bakeoff/README.md`: added the separate_vocals section for the chunking flags and cache-key behavior.
 - `CHANGELOG.md`: one [Unreleased] Changed line for the chunked separation.
 
 2. Evidence
+
 - Targeted tests: `python -m pytest -o addopts="" -q tests/test_separate_vocals.py` → `21 passed in 0.76s`.
 - The tests cover: short audio uses one whole-file separator call and byte-identical output (`test_short_audio_takes_the_single_pass_path_byte_for_byte`); `chunk_min=0` stays single-pass; 12 s at 6 s windows/1 s overlap calls the separator on `[96000, 96000, 32000]`-frame windows and writes a 192000-frame stem; the sine seam stays within 2 samples of the source and no adjacent step exceeds 1000; `tracemalloc` peak grows <2 MiB when the input doubles from 300 s to 600 s; all per-window temp paths are gone on success and on failure.
 - `ruff check tools/separate_vocals.py tests/test_separate_vocals.py` → `All checks passed!`; `ruff format --check` on both files → `2 files already formatted`.
@@ -49,8 +51,44 @@ No network or real model in tests: stub the Demucs call seam. Prove the full sui
 - Diff scope: `git diff --stat origin/main...HEAD` lists only `tools/separate_vocals.py`, `tests/test_separate_vocals.py`, `docs/asr-bakeoff/README.md`, `CHANGELOG.md`, and this task file.
 
 3. Escalations
+
 - Resolved: `docs/asr-bakeoff/demucs.md` now documents the chunking flags and new cache key, with the peak-RAM note (~18.3 MiB per default window; CPU-stub test <2 MiB growth from 300 s to 600 s; a real 6 GiB run remains unverified).
 - No real Demucs/GPU run was attempted; per the task, the model seam is stubbed on CPU. The chunked path uses Demucs's own per-window separator call, unchanged from the single-pass call.
+
+### Round 2 — reviewer REJECT at 7e8237b, fixes F1–F4
+
+1. What changed
+
+- `docs/asr-bakeoff/demucs.md` (F1): the Peak RAM paragraph now uses htdemucs's 44.1 kHz stereo float32 rate — one
+  default 10-minute window is 201.9 MiB of input tensor plus 807.5 MiB for the four stems (≈1.0 GiB of tensor bytes
+  before activations) — and marks the model-activation share unverified. Tensor bytes scale at ~101 MiB per
+  window-minute, so the default probably fits the 6 GiB cap; `--chunk-min 2` (≈202 MiB of tensor bytes) is the
+  fallback if the GPU host runs out of memory, and a real run there will confirm the peak via the cost file.
+- `tools/separate_vocals.py` (F2): `chunk_plan` and `main` now reject `2 * overlap > window` with a clear message
+  ("at most half the window (2 x overlap <= window)"), so `--chunk-min 0.1 --chunk-overlap 5` fails before any
+  window runs instead of mid-episode. Audited `_separate_in_windows` for F1: `separated` is rebound every iteration
+  and the carry is PCM overlap only, so one window's tensors are alive at a time — no code change needed.
+- `tests/test_separate_vocals.py` (F2, F3): new tests for the half-window rejection (`chunk_plan` raises,
+  exactly-half passes, `main` exits 2); replaced the sine seam test with alternating `+8000`/`-8000` window tones
+  through a real pure-Python 44.1 kHz stereo to 16 kHz mono convert, asserting the 50/50 blend at both overlap
+  midpoints, the seam starts, and step continuity; the convert step asserts every window arrived as 44.1 kHz stereo.
+- This task file (F4): formatted with `procoder format`; the evidence below is the rerun on the final tree.
+
+2. Evidence
+
+- RED: both half-window tests failed before the fix (`DID NOT RAISE SystemExit`, reached the Demucs import); the new
+  crossfade test was proven by mutation — with `_crossfade` sabotaged to a hard cut, the midpoint assertion fails.
+- Targeted: `python -m pytest -o addopts="" -q tests/test_separate_vocals.py` → `23 passed in 0.65s`.
+- `ruff check tools/separate_vocals.py tests/test_separate_vocals.py` → `All checks passed!`; `ruff format --check` →
+  `2 files already formatted`.
+- Full suite with the worktree `.venv/bin` first on PATH: `python -m pytest` → `5441 passed in 299.05s (0:04:59)`.
+- Gate: `procoder gate: 5 clean, 1 unformatted, 0 unchecked, 0 out of scope, 41 hygiene finding(s) (0 blocking)` (the one unformatted file is the pre-existing `CHANGELOG.md` blank line; this task file is clean).
+- No real Demucs/GPU run was attempted; the model seam stays stubbed per the task.
+
+3. Escalations
+
+- `CHANGELOG.md` is still reported unformatted by the gate (the pre-existing missing blank line after `### Removed`,
+  outside this task's one-line edit); left untouched.
 
 ## Review
 
