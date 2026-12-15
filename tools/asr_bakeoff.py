@@ -1380,8 +1380,8 @@ def parse_api_response(doc: dict, offset: float) -> dict:
 class _ApiCache:
     """Append-only JSONL beside --out (the house idiom, unresolved.py): one line per finished chunk and per finished
     episode, so a run cut off by a quota resumes without re-sending what already landed. Keyed by the input file's
-    absolute-path hash, base URL and chunk length too, because a basename can repeat across folders and a chunk index
-    means nothing under another length."""
+    absolute-path hash, base URL, chunking mode/window and chunk length too, because a basename can repeat across folders,
+    a chunk index means nothing under another length, and fixed-chunk offsets must never be reused by a silence-cut run."""
 
     def __init__(self, out_path: str, name: str, base: str, chunk_s: float):
         slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
@@ -1475,7 +1475,10 @@ def run_api(
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
     url = f"{base}/audio/transcriptions"
-    cache = _ApiCache(out_path, name, base, chunk_s) if out_path else None
+    silence_min_s = chunk_s * 0.8
+    chunk_mode = f"silence|min={silence_min_s:g}|max={chunk_s:g}" if silence_chunks else "fixed"
+    cache_base = f"{base}|chunking={chunk_mode}"
+    cache = _ApiCache(out_path, name, cache_base, chunk_s) if out_path else None
     print(
         f"  {name}: POST {url} model={model} key from ${key_env} language={API_LANGUAGE} chunk={chunk_s:g}s "
         f"mode={'silence' if silence_chunks else 'fixed'} "
@@ -1512,7 +1515,7 @@ def run_api(
                 wav = _extract_dub_wav(v, td)
                 if wav is None:
                     raise ApiError("no-eng-dub-or-extract-failed")
-                chunk_kwargs = {"min_s": chunk_s * 0.8} if silence_chunks else {}
+                chunk_kwargs = {"min_s": silence_min_s} if silence_chunks else {}
                 for index, (offset, chunk_path) in enumerate(chunk_wav(wav, chunk_s, td, **chunk_kwargs)):
                     at_chunk = index
                     cached = cache.chunks.get((input_key, index)) if cache else None
@@ -1729,10 +1732,13 @@ def parse_gemini_response(doc: dict, offset: float, arm: str = "timing") -> dict
                 seg["speaker"] = str(speaker)
             if seg["text"]:
                 segments.append(seg)
+        elif part_text and speaker:
+            segments.append({"text": part_text, "speaker": str(speaker)})
     text = " ".join(t for t in texts if t).strip()
+    timed_segments = any(isinstance(s.get("start"), (int, float)) and isinstance(s.get("end"), (int, float)) for s in segments)
     if words:
         timing = "word"
-    elif segments:
+    elif timed_segments:
         timing = "segment"
     else:
         timing = "text"
@@ -1748,10 +1754,31 @@ def _glossary_bakeoff():
     return glossary_asr_bakeoff
 
 
+def _gemini_prompt_terms(prompt: str) -> list[str]:
+    """Terms after 'Spell names correctly:', split at sentence boundaries and commas, with labels stripped."""
+    marker = "Spell names correctly:"
+    if marker not in prompt:
+        return []
+    out = []
+    for sentence in re.split(r"(?<=[.!?;])\s+|\n+", prompt.split(marker, 1)[1].strip()):
+        sentence = sentence.strip().rstrip(".")
+        if not sentence:
+            continue
+        if ":" in sentence:
+            label, rest = sentence.rsplit(":", 1)
+            if label.strip() and rest.strip():
+                sentence = rest.strip()
+        for item in sentence.split(","):
+            item = item.strip().strip(".").strip()
+            if item:
+                out.append(item)
+    return out
+
+
 def build_gemini_vocabulary(
     gloss: dict, cfg: dict | None = None, show: str = "", max_terms: int = GEMINI_VOCAB_MAX_TERMS
 ) -> tuple[list[str], dict]:
-    """Glossary names, phrases, hard-fix values and prompt terms plus the Japanese honorifics, capped and deduplicated."""
+    """Glossary names, phrases, hard-fix values and prompt terms plus reserved Japanese honorifics, capped and deduplicated."""
     import glossary
 
     terms: list[str] = []
@@ -1775,15 +1802,21 @@ def build_gemini_vocabulary(
         add(v)
     for v in ((cfg or {}).get("hard_fixes") or {}).values():
         add(v)
-    prompt = glossary.prompt_for(gloss, show)
-    marker = "Spell names correctly:"
-    if marker in prompt:
-        for item in prompt.split(marker, 1)[1].strip().rstrip(".").split(","):
-            add(item)
-    for honorific in GEMINI_HONORIFICS:
-        add(honorific)
-    kept = terms[:max_terms]
-    info = {"total": len(terms), "kept": len(kept), "truncated": len(terms) > max_terms}
+    for item in _gemini_prompt_terms(glossary.prompt_for(gloss, show)):
+        add(item)
+    honorific_set = {h.lower() for h in GEMINI_HONORIFICS}
+    glossary_terms = [t for t in terms if t.lower() not in honorific_set]
+    reserved = list(GEMINI_HONORIFICS)[:max_terms]
+    budget = max(0, max_terms - len(reserved))
+    kept = glossary_terms[:budget] + reserved
+    dropped = glossary_terms[budget:]
+    info = {
+        "total": len(glossary_terms) + len(reserved),
+        "kept": len(kept),
+        "truncated": bool(dropped) or len(reserved) < len(GEMINI_HONORIFICS),
+        "dropped": len(dropped),
+        "dropped_sample": dropped[:5],
+    }
     return kept, info
 
 
@@ -1818,7 +1851,11 @@ def make_gemini_vocab_fn(gloss_dir: str | None):
             return vocab
         gloss = glossary.load_dict(raw)
         vocab, info = build_gemini_vocabulary(gloss, raw, show)
-        note = f" TRUNCATED to {GEMINI_VOCAB_MAX_TERMS} terms" if info["truncated"] else ""
+        if info["truncated"]:
+            sample = ", ".join(info["dropped_sample"])
+            note = f" TRUNCATED: dropped {info['dropped']} term(s) over {GEMINI_VOCAB_MAX_TERMS} (first: {sample})"
+        else:
+            note = ""
         print(
             f"  gemini vocab: {os.path.basename(video)}: show={show!r} {info['kept']}/{info['total']} terms{note}",
             flush=True,
@@ -1936,7 +1973,7 @@ def run_gemini(
             print(f"  {name}: NOT RUN: {run.error}", flush=True)
             return run
     url = f"{GEMINI_BASE}/models/{model}:generateContent"
-    cache_base = f"{url}|arm={arm}|min={min_s:g}|max={max_s:g}"
+    cache_base = f"{url}|arm={arm}|chunking=silence|min={min_s:g}|max={max_s:g}"
     cache = _ApiCache(out_path, f"{name}@{arm}", cache_base, max_s) if out_path else None
     print(
         f"  {name} arm={arm}: POST {url} model={model} key from ${key_env} language={GEMINI_LANGUAGE} "
@@ -2171,6 +2208,7 @@ def run_entrant(
     if isinstance(run, GeminiRun):
         entry["gemini_arm"] = run.gemini_arm
         entry["gemini_codec"] = run.codec
+        entry["segment_rows"] = run.segments
     if not run.ok:
         entry["error"] = run.error
         entry["verdict"] = "did not load"

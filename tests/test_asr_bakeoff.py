@@ -1320,6 +1320,29 @@ def test_api_silence_chunks_flag_defaults_to_fixed_chunks(monkeypatch, _no_netwo
     assert 11.0 < run_silence.words[-1]["start"] < 13.0
 
 
+def test_api_silence_run_does_not_reuse_fixed_chunk_cache(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "api.json")
+    fixed = _Transport(
+        _ok([{"word": "fixed-a", "start": 0, "end": 0.2}]),
+        _ok([{"word": "fixed-b", "start": 0, "end": 0.2}]),
+    )
+    run_fixed = _run_api(monkeypatch, fixed, seconds=23, chunk_s=14.0, out_path=out_path)
+    assert len(fixed.calls) == 2 and run_fixed.words[-1]["start"] == pytest.approx(14.0)
+
+    silence = _Transport(
+        _ok([{"word": "silence-a", "start": 0, "end": 0.2}]),
+        _ok([{"word": "silence-b", "start": 0, "end": 0.2}]),
+    )
+    run_silence = _run_api(monkeypatch, silence, seconds=23, chunk_s=14.0, silence_chunks=True, out_path=out_path)
+    assert len(silence.calls) == 2, "a silence run must not reuse the fixed-chunk episode/chunk cache"
+    assert [w["text"] for w in run_silence.words] == ["silence-a", "silence-b"]
+    assert 11.0 < run_silence.words[-1]["start"] < 13.0, "silence offsets, not the cached fixed 14.0 offset"
+    records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text().splitlines()]
+    bases = {rec["base"] for rec in records}
+    assert any("chunking=fixed" in b for b in bases)
+    assert any("chunking=silence" in b and "min=11.2" in b and "max=14" in b for b in bases)
+
+
 def _g_words(*words, speaker=None):
     return (
         200,
@@ -1364,6 +1387,18 @@ def _run_gemini(monkeypatch, transport, videos=("Show - S01E01.mkv",), seconds=2
     return (runner or ab.run_gemini)(
         kw.pop("name", GEMINI_MODEL), list(videos), transport=transport, sleep=sleeps.append, rng=random.Random(7), **kw
     )
+
+
+def test_gemini_cache_key_records_silence_mode_and_window(monkeypatch, tmp_path, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    out_path = str(tmp_path / "gem.json")
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1, out_path=out_path, chunk_min_s=1.0, chunk_max_s=2.0)
+    assert run.ok, run.error
+    records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text().splitlines()]
+    assert records
+    for rec in records:
+        assert "chunking=silence" in rec["base"]
+        assert "min=1" in rec["base"] and "max=2" in rec["base"]
 
 
 @pytest.mark.parametrize("model", ["gemini-transcribe-1", "gemini-3.5-transcribe"])
@@ -1429,6 +1464,8 @@ def test_gemini_vocab_request_uses_glossary_terms_and_honorifics(monkeypatch, tm
 
 
 def test_gemini_vocabulary_caps_at_1000_and_logs_truncation(tmp_path, capsys):
+    import glossary
+
     gloss_dir = tmp_path / "glossaries"
     gloss_dir.mkdir()
     show_dir = tmp_path / "lib" / "Huge"
@@ -1438,7 +1475,59 @@ def test_gemini_vocabulary_caps_at_1000_and_logs_truncation(tmp_path, capsys):
     vocab_for = ab.make_gemini_vocab_fn(str(gloss_dir))
     terms = vocab_for(str(show_dir / "ep.mkv"))
     assert len(terms) == ab.GEMINI_VOCAB_MAX_TERMS == 1000
-    assert "TRUNCATED" in capsys.readouterr().out
+    assert all(h in terms for h in ab.GEMINI_HONORIFICS), "honorifics are reserved before the cap"
+    out = capsys.readouterr().out
+    assert "TRUNCATED" in out and "dropped 205" in out and "Name995" in out
+    terms2, info = ab.build_gemini_vocabulary(glossary.load_dict(big), big, "Huge")
+    assert terms2[-5:] == list(ab.GEMINI_HONORIFICS)
+    assert info["truncated"] is True and info["dropped"] == 205
+
+
+def test_gemini_vocabulary_parses_one_pace_prompt_into_clean_terms():
+    import glossary
+
+    raw = json.load(open(os.path.join(REPO, "glossaries", "One Pace.json"), encoding="utf-8"))
+    gloss = glossary.load_dict({"show": raw["show"], "initial_prompt": raw["initial_prompt"]})
+    terms, info = ab.build_gemini_vocabulary(gloss, {}, raw["show"])
+    assert "Straw Hat" in terms and "Gum-Gum Pistol" in terms
+    assert "Straw Hat." not in terms
+    assert "Attack names: Gum-Gum Pistol" not in terms
+    assert "Straw Hat. Attack names: Gum-Gum Pistol" not in terms
+    assert not info["truncated"]
+
+
+def test_gemini_speaker_only_part_keeps_speaker_in_saved_report(monkeypatch, _no_network):
+    doc = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"audioTranscription": {"speakerLabel": "spk_1", "text": "No timing here."}},
+                        {
+                            "audioTranscription": {
+                                "speakerLabel": "spk_2",
+                                "words": [{"word": "Hi", "startOffset": "0.1s", "endOffset": "0.2s"}],
+                            }
+                        },
+                    ]
+                }
+            }
+        ]
+    }
+    t = _Transport((200, {}, doc))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=1, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    entry = ab.run_entrant("gemini:gemini-3.5-transcribe", ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing")
+    assert entry["verdict"] == "ok"
+    rows = entry["segment_rows"]
+    assert {"text": "No timing here.", "speaker": "spk_1"} in rows
+    assert any(r.get("speaker") == "spk_2" and r.get("text") == "Hi" and "start" in r for r in rows)
+    saved = json.dumps(entry)
+    assert "spk_1" in saved and "spk_2" in saved
 
 
 def test_gemini_response_keeps_word_and_segment_speaker_ids():
