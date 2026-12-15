@@ -292,8 +292,14 @@ def _separate_in_windows(
                 win16 = os.path.join(td, f"window-{index:04d}.16k.wav")
                 try:
                     _copy_window_frames(wav, win_in, start, frames)
-                    _, separated = separator.separate_audio_file(win_in)
-                    save_audio(separated["vocals"], raw, samplerate=separator.samplerate)
+                    # Drop the origin tensor immediately (index the returned pair instead of unpacking it) and
+                    # release the four stems as soon as vocals is written, so the next separator call never
+                    # runs while this window's tensors are still referenced.
+                    separated = separator.separate_audio_file(win_in)[1]
+                    try:
+                        save_audio(separated["vocals"], raw, samplerate=separator.samplerate)
+                    finally:
+                        del separated
                     convert(raw, win16)
                     carry = _append_window_wav(
                         out, win16, carry, overlap_frames, first=index == 0, last=index == len(windows) - 1

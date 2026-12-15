@@ -90,6 +90,23 @@ No network or real model in tests: stub the Demucs call seam. Prove the full sui
 - `CHANGELOG.md` is still reported unformatted by the gate (the pre-existing missing blank line after `### Removed`,
   outside this task's one-line edit); left untouched.
 
+### Round 3 — reviewer REJECT at 9bcf75d, fix F1
+
+1. What changed
+
+- `tools/separate_vocals.py`: `_separate_in_windows` now indexes the separator return (`separated = separator.separate_audio_file(win_in)[1]`, so the origin tensor is never bound) and deletes `separated` in a `finally` right after `save_audio(separated["vocals"], ...)` writes the stem, before `convert` and the next window's separator call. The round-2 audit saying `separated` was rebound each iteration was wrong (Python evaluates the RHS before rebinding the local); corrected.
+- `tests/test_separate_vocals.py`: `test_previous_window_stems_are_collected_before_the_next_separator_call` — a separator records weakrefs to the origin and all four returned stems for every window, checks at the start of each call that the previous window's objects have been collected, and the test asserts no leaks and all refs dead at the end.
+- `docs/asr-bakeoff/demucs.md`: the Peak RAM paragraph now states each window's returned stems (and origin tensor) are released as soon as the vocals stem is written, before the next separator call.
+
+2. Evidence
+
+- RED: the new test failed before the fix with `leaks == [5, 5]` (origin + four stems alive when each next call started).
+- GREEN: `python -m pytest -o addopts="" -q tests/test_separate_vocals.py` → `24 passed in 0.65s`.
+- `ruff check` → `All checks passed!`; `ruff format --check` → `2 files already formatted`.
+- Full suite (`.venv/bin` first on PATH, `python -m pytest`): `5442 passed in 298.18s (0:04:58)`.
+- Gate (`PATH=$PWD/.venv/bin:$PATH procoder check tools/separate_vocals.py tests/test_separate_vocals.py docs/asr-bakeoff/demucs.md .procoder/todo/20261214-demucs-chunked.md`): `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 42 hygiene finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only Owns files.
+
 ## Review
 
 7e8237b reviewer @ code-reviewer2: REJECT, verdict file reviews/20261214-demucs-chunked/reviewer-7e8237b.json

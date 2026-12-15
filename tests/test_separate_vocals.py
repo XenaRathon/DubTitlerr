@@ -1,5 +1,6 @@
 """Tests for tools/separate_vocals.py: no GPU and no Demucs are needed."""
 
+import gc
 import json
 import os
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import sys
 import tracemalloc
 import wave
+import weakref
 from array import array
 
 import pytest
@@ -545,6 +547,68 @@ def test_long_audio_is_separated_in_overlapping_windows_and_streamed_to_disk(tmp
     assert "windows=3" in out and "peak_rss_bytes=" in out
     assert not any(os.path.exists(path) for path in sep.calls + api.saved)
     assert sorted(p.name for p in (tmp_path / "out").iterdir()) == sorted([os.path.basename(wav), os.path.basename(cost_path)])
+
+
+class _ReturnedStem:
+    """A stand-in for a returned stem tensor that supports weak references."""
+
+    def __init__(self, path):
+        self.path = path
+
+
+class WeakrefSeparator:
+    """Records weakrefs to everything it returns, noting any previous-window object still alive at the next call."""
+
+    samplerate = 44100
+
+    def __init__(self):
+        self.calls = []
+        self.refs = []
+        self.leaks = []
+
+    def separate_audio_file(self, wav):
+        gc.collect()
+        if self.refs:
+            alive = sum(1 for r in self.refs[-1] if r() is not None)
+            if alive:
+                self.leaks.append(alive)
+        origin = _ReturnedStem(wav)
+        separated = {name: _ReturnedStem(wav) for name in ("drums", "bass", "other", "vocals")}
+        self.refs.append([weakref.ref(origin), *(weakref.ref(v) for v in separated.values())])
+        self.calls.append(wav)
+        return origin, separated
+
+
+class StemFileApi:
+    """Writes a stem file without retaining the returned stem object."""
+
+    def __init__(self):
+        self.saved = []
+
+    def save_audio(self, vocals, path, samplerate=None):
+        shutil.copyfile(vocals.path, path)
+        self.saved.append(path)
+
+
+def test_previous_window_stems_are_collected_before_the_next_separator_call(tmp_path):
+    """Only one window's tensors may be alive: each window's returned objects must be released once its stem
+    is written, before the next separator call runs."""
+    sep = WeakrefSeparator()
+    failures = _run(
+        tmp_path,
+        [tmp_path / "long.mkv"],
+        separator=sep,
+        api=StemFileApi(),
+        extract=make_extract(seconds=12.0),
+        convert=copy_convert,
+        chunk_min=0.1,  # 6 s windows, 1 s overlap -> 3 windows
+        chunk_overlap=1.0,
+        torch=FakeTorch(FakeCuda(available=False)),
+    )
+    gc.collect()
+    assert failures == 0 and len(sep.calls) == 3
+    assert sep.leaks == [], "previous window's returned objects were still alive when the next call started"
+    assert all(r() is None for refs in sep.refs for r in refs), "every window's returned objects are collected"
 
 
 def test_chunk_plan_rejects_an_overlap_bigger_than_half_the_window():

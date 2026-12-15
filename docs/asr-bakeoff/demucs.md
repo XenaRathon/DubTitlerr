@@ -65,8 +65,10 @@ entrants in the bake-off take the same 16 kHz mono wav format the harness extrac
 extracted wav, and htdemucs returns four stems. For the default 10-minute window the input tensor alone is
 `600 s × 44100 samples/s × 2 channels × 4 bytes = 211,680,000 B (201.9 MiB)`, and the four returned stems are
 about four times that (`807.5 MiB`), so one window holds roughly 1.0 GiB of tensor bytes before model activations.
-The extracted input and each converted window stem are streamed from disk one window at a time, so the peak follows
-one window, not the film — but the model's activation share is unverified here. The CPU-stub test
+The extracted input and each converted window stem are streamed from disk one window at a time, and each window's
+returned stems (and origin tensor) are released as soon as the vocals stem is written, before the next separator call,
+so only one window's tensors are live at a time and the peak follows one window, not the film — but the model's
+activation share is unverified here. The CPU-stub test
 `test_peak_traced_memory_stays_flat_as_the_input_length_doubles` only shows our own streaming overhead stays flat
 (under 2 MiB of traced-memory growth when the input doubles from 300 s to 600 s); it never allocates torch tensors,
 so it says nothing about the real peak. Tensor bytes scale linearly at about 101 MiB per window-minute, so the
