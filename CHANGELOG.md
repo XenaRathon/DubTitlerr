@@ -8,6 +8,10 @@ that shipped since.
 
 ## [Unreleased]
 
+### Added
+
+- Publish gate (`PUBLISH_GATE`, default `report`): default report logs and records findings beside the episode and still delivers; `enforce` refuses to deliver a subtitle that fails the coverage, name, punctuation and orphan checks (and records the refusal); ported from the SaxxyToo fork (thresholds are the fork's values, untuned on our library).
+
 ## 0.4.0 - 2026-12-15
 
 The sidecar release. DubTitlerr now leaves the finished subtitle beside the video by default and rewrites a video only when you ask it to. This release also adds season ranges and a live status line to the Runs page, a working `/healthz`, a backup and free-space policy for mux mode, and optional tools for comparing speech models.
