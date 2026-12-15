@@ -1,6 +1,6 @@
 # ci: support Python 3.10, the image's interpreter, until #112 (#102)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder (Freebuff, round 1); coder@cmd-deepseek (code-coder, round 2)
@@ -26,11 +26,24 @@ Commit on the branch. Don't push: this edits a workflow file, which the lead's t
 
 ## Acceptance criteria
 
-- [ ] requires-python stays >=3.11 and pyproject.toml and uv.lock equal origin/main (lead decision, round 3: a 3.10 lock would pull a vulnerable filelock); the CI matrix has 3.10, 3.11 and 3.13, with only the matrix and its comment changed, and the comment says 3.10 is tested for the image, not as a source floor.
-- [ ] The full suite passes on Python 3.10 installed as CI does (pytest, pysubs2 and jellyfish only) and on 3.11+ (outputs pasted, with interpreter versions).
-- [ ] Dependabot ignores mccloud/subgen in the docker block only; ruff passes; the gate passes; `git diff --stat origin/main...HEAD` lists only ci.yml, dependabot.yml and this task file.
+- [x] requires-python stays >=3.11 and pyproject.toml and uv.lock equal origin/main (lead decision, round 3: a 3.10 lock would pull a vulnerable filelock); the CI matrix has 3.10, 3.11 and 3.13, with only the matrix and its comment changed, and the comment says 3.10 is tested for the image, not as a source floor.
+- [x] The full suite passes on Python 3.10 installed as CI does (pytest, pysubs2 and jellyfish only) and on 3.11+ (outputs pasted, with interpreter versions).
+- [x] Dependabot ignores mccloud/subgen in the docker block only; ruff passes; the gate passes; `git diff --stat origin/main...HEAD` lists only ci.yml, dependabot.yml and this task file.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=7520fcb6fafb3f8646e3adeb99443c1528a96997670a8ada9b431456468fc8dc -->
+
+Head: f81b53bda0c630bbd2f5ef2697b6f70dc5643491
+Criteria sha256: e6907615946f5a29702aea666eec2658c1d6d424a60bc3f18c66b4c084ffd305
+
+- reviewer: code-reviewer3; review_sha 7e45dd4edc0932119b3a989a62325d7bfb115cbf; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-python-310-support/reviewer-7e45dd4.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha 6fc382e85fe433f5023969c2fb0fdf207ffadd63; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-python-310-support/critic-6fc382e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI: none (edits .github/workflows; lead token lacks Workflows scope, so the user pushes and CI runs on her PR)
+<!-- close-gate:end -->
 
 ## Result
 
