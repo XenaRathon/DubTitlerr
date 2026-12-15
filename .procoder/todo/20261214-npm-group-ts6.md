@@ -1,6 +1,6 @@
 # chore(web): land Dependabot's npm group (#100) with TypeScript held at 6; supersedes #86
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder (Freebuff, Muse Ember 1.1)
@@ -33,11 +33,33 @@ Commit on the branch. Don't push and don't touch GitHub: the lead pushes, then c
 
 ## Acceptance criteria
 
-- [ ] From a clean tree in web/: npm ci, npm run format:check, npm run check, npm test and npm run build all pass (outputs pasted); npm ls typescript typescript-eslint svelte-check exits 0.
-- [ ] typescript resolves to 6.x and the other ten packages to the listed versions or later (npm ls output pasted); minimatch is 11.0.7 or later.
-- [ ] dependabot.yml ignores typescript semver-major in the npm block, with the removal comment; `git diff --stat origin/main...HEAD` lists only Owns files (plus any listed prettier-reformatted web/ files).
+- [x] From a clean tree in web/: npm ci, npm run format:check, npm run check, npm test and npm run build all pass (outputs pasted); npm ls typescript typescript-eslint svelte-check exits 0.
+- [x] typescript resolves to 6.x and the other ten packages to the listed versions or later (npm ls output pasted); minimatch is 11.0.7 or later.
+- [x] dependabot.yml ignores typescript semver-major in the npm block, with the removal comment; `git diff --stat origin/main...HEAD` lists only Owns files (plus any listed prettier-reformatted web/ files).
 
 ## Evidence
+
+<!-- close-gate:begin sha256=4708758ece56910127d14fed78eacd865e21c25a074e4ba4c8f4074564438b45 -->
+
+Head: 746db6fc576f98ee985577986e376917aa11c1ef
+Criteria sha256: 07707a4714fcf1797f07a3d077b27da1f6823632d205cdda1f77daa27c7bddd5
+
+- reviewer: code-reviewer2; review_sha 12997b0220ba640d2556915d6feb7338b000c5cb; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-npm-group-ts6/reviewer-12997b0.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 8adce3a0250e57adc5abe7cc6ebde676cc2273af; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-npm-group-ts6/critic-8adce3a.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49428065746/job/152145613820 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49428065746/job/152145613744 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49428065746/job/152145613881 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49428065746/job/152145614251 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49428065746/job/152145613175 |
+
+<!-- close-gate:end -->
 
 ## Result
 
