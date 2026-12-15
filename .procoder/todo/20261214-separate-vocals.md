@@ -90,3 +90,32 @@ Checked: HEAD is 6fdcda3 (matches REVIEW_SHA); criteria hash matches; `git diff 
 - Cache key is `sha256(os.path.abspath(video))[:16]`; skip requires both stem and an error-free cost file, `--force` overrides it, and a failure writes an error cost without stopping later videos and is retried next run.
 - `--summary` prints per-episode rows and a mean row per device, excluding error rows from means; error rows stay in the table.
 - `.venv/bin/python -m pytest -q tests/test_separate_vocals.py` → 15 passed. Fresh Python 3.11.17 CI-only venv (pytest, pysubs2, jellyfish; no numpy): import succeeds with none of numpy/torch/demucs loaded, and the 15 tests pass. `procoder check` on the three files with `.venv/bin` first on PATH exits 0: `3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 28 hygiene finding(s) (0 blocking)`. No findings.
+
+3bc2bf9 critic @ critic: PASS, verdict file reviews/20261214-separate-vocals/critic-3bc2bf9.json
+
+Checked:
+- HEAD is 3bc2bf9 (matches REVIEW_SHA); the criteria hash matches. 6fdcda3..3bc2bf9 touches only this task file.
+- `git diff --stat origin/main...HEAD` lists the tool, its test, `docs/asr-bakeoff/demucs.md` and this task file; `tools/asr_bakeoff.py` is untouched.
+- `tests/test_separate_vocals.py` → `15 passed`.
+- Without Demucs, `separate_vocals.py --out … x.mkv` prints the one install line naming `pip install -U demucs` and the doc, then exits 1.
+
+- **Demucs API, checked against the published 4.1.0 wheel's `demucs/api.py`** (PyPI, 2026-07-11; 4.0.1 has no `api` module, so `pip install -U demucs` is the right instruction):
+  - `Separator(model, device, split, segment, progress)` exists with those keywords;
+  - `separate_audio_file` returns `(wav, {source: tensor})`, so `separated["vocals"]` is right;
+  - `samplerate` is a property;
+  - `save_audio` is re-exported from `demucs.audio`.
+  - Segment 7.8 is within htdemucs's maximum.
+- **VRAM on a 6 GB card:**
+  - With `split=True`, `apply_model` moves only each padded chunk to `device` and accumulates the full tracks on `mix.device`, the CPU (`apply.py:259`, `:313`; the docstring says "only local computations will be on `device`").
+  - So VRAM is set by `--segment`, not episode length. The 7.8 s default and the `PYTORCH_NO_CUDA_MEMORY_CACHING` / smaller-segment fallback in the doc are the right levers.
+  - `get_device_name(0)` names the right card under `CUDA_VISIBLE_DEVICES`.
+- **Atomic writes and resume:**
+  - The stem goes raw temp → ffmpeg temp → chmod → `os.replace` in `--out`, and the cost file goes through `write_json_atomic`.
+  - Skip needs both files and an error-free cost, so a crash between the stem and the cost redoes the episode.
+  - The two cards use separate `--out` directories in the doc.
+- **Per-episode isolation:** any exception becomes that episode's error cost; the loop continues and the exit code is nonzero.
+- [info] I1: host RAM, not VRAM, is the limit on long inputs. The full track and every source stay on the CPU as float32 at 44.1 kHz stereo, roughly 2.6 GB per hour per tensor; the four-source output is 4× that, and `apply_model`/`separate_tensor` hold more than one copy. **Estimated, unverified:** a 142-minute film needs tens of GB of host RAM. An OOM kill there is a process death, not an exception, so isolation doesn't cover it, though the next run resumes past finished episodes. Worth a line in the doc before homelab runs films.
+- [info] I2: the input is the harness's 16 kHz mono extraction (as the spec requires), which Demucs upsamples to 44.1 kHz stereo. The stems are therefore separated from band-limited audio. That's fine for an ASR bake-off on 16 kHz entrants, but say so in the part-2 results.
+- [info] I3:
+  - The cache skip doesn't compare `model`/`segment` with the existing cost file. Rerunning into the same `--out` with another `--model` silently reuses the old stems; `--force` or a per-setting `--out` avoids it.
+  - A SIGKILL mid-episode leaves `.vocals-raw-*.wav` / `.vocals-16k-*.wav` temps in `--out`, which nothing sweeps.
