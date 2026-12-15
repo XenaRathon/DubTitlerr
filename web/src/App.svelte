@@ -664,21 +664,25 @@
           class="icon-button mobile-menu"
           aria-label="Toggle navigation"
           bind:this={toggleBtn}
-          onclick={() => (mobileNav = !mobileNav)}><Menu size={20} /></button
-        >{#if authenticated}<span>Workspace</span><ChevronRight size={14} /><strong
-            >{VIEW_TITLES[view]}</strong
-          >{:else}<strong>Sign in</strong>{/if}
+          onclick={() => (mobileNav = !mobileNav)}
+        >
+          <Menu size={20} />
+        </button>{#if authenticated}<span>Workspace</span><ChevronRight size={14} /><strong>
+            {VIEW_TITLES[view]}
+          </strong>{:else}<strong>Sign in</strong>{/if}
       </div>
       <div class="topbar-actions">
-        <span class="health"
-          ><span class:warning={health !== 'Healthy'} class="status-dot"></span>{authenticated
+        <span class="health">
+          <span class:warning={health !== 'Healthy'} class="status-dot"></span>{authenticated
             ? health
-            : 'Sign in required'}</span
-        >{#if view === 'inbox' || view === 'shared'}<button
+            : 'Sign in required'}
+        </span>{#if view === 'inbox' || view === 'shared'}<button
             class="icon-button"
             aria-label="Keyboard shortcuts"
-            onclick={() => (showHelp = !showHelp)}><CircleHelp size={19} /></button
-          >{/if}{#if authenticated}<AccountMenu
+            onclick={() => (showHelp = !showHelp)}
+          >
+            <CircleHelp size={19} />
+          </button>{/if}{#if authenticated}<AccountMenu
             username={account.username}
             role={account.role}
             onlogout={logout}
@@ -723,24 +727,28 @@
       {:else}
         <header class="page-header">
           <h1 tabindex="-1">{view === 'shared' ? 'Shared lines' : 'Review inbox'}</h1>
-          <button class="secondary" onclick={refresh} disabled={loading || saving}
-            ><RefreshCw size={16} class={loading ? 'spin' : ''} />Refresh queue</button
-          >
+          <button class="secondary" onclick={refresh} disabled={loading || saving}>
+            <RefreshCw size={16} class={loading ? 'spin' : ''} />Refresh queue
+          </button>
         </header>
         <p class="page-sub">{loading && !episodes.length ? 'Loading the review queue…' : queueSummary}</p>
         {#if message}<div class="notice success" role="status">
             <Check size={18} /><span>{message}</span><button
               class="icon-button"
               aria-label="Dismiss message"
-              onclick={() => (message = '')}><X size={16} /></button
+              onclick={() => (message = '')}
             >
+              <X size={16} />
+            </button>
           </div>{/if}
         {#if error}<div class="notice failure" role="alert">
             <ShieldCheck size={18} /><span>{error}</span><button
               class="icon-button"
               aria-label="Dismiss error"
-              onclick={() => (error = '')}><X size={16} /></button
+              onclick={() => (error = '')}
             >
+              <X size={16} />
+            </button>
           </div>{/if}
 
         <div class="workspace" class:shared-workspace={view === 'shared'}>
@@ -750,44 +758,45 @@
                 <h2>Episodes</h2>
                 <span class="badge neutral">{filteredEpisodes.length}</span>
               </div>
-              <label class="search-field"
-                ><Search size={16} /><input
+              <label class="search-field">
+                <Search size={16} /><input
                   aria-label="Search episodes"
                   bind:value={query}
                   placeholder="Search shows or episodes…"
-                /></label
-              ><select class="show-select" aria-label="Filter by show" bind:value={show}
-                ><option value="all">All shows</option>{#each shows as name (name)}<option value={name}
-                    >{name}</option
-                  >{/each}</select
-              ><select
+                />
+              </label><select class="show-select" aria-label="Filter by show" bind:value={show}>
+                <option value="all">All shows</option>{#each shows as name (name)}<option value={name}>
+                    {name}
+                  </option>{/each}
+              </select><select
                 class="show-select"
                 aria-label="Sort episodes"
                 bind:value={episodeOrder}
                 onchange={() => writeSortPref(storage(), EPISODE_SORT_KEY, episodeOrder)}
-                ><option value="default">Default order</option><option value="episode">Episode order</option
-                ><option value="pending">Most repairs to check</option><option value="oldest"
-                  >Oldest pending first</option
-                ></select
-              ><label class="toggle"
-                ><input type="checkbox" bind:checked={showRefused} /><span
-                  >Include episodes where every repair was turned down</span
-                ></label
               >
+                <option value="default">Default order</option><option value="episode">
+                  Episode order
+                </option><option value="pending">Most repairs to check</option><option value="oldest">
+                  Oldest pending first
+                </option>
+              </select><label class="toggle">
+                <input type="checkbox" bind:checked={showRefused} /><span>
+                  Include episodes where every repair was turned down
+                </span>
+              </label>
               <div class="episode-list">
                 {#each filteredEpisodes as ep (ep.stem)}<button
                     class="episode"
                     class:selected={selected?.stem === ep.stem}
                     onclick={() => selectEpisode(ep)}
                     disabled={saving || loading}
-                    ><span class="episode-copy"
-                      ><strong>{ep.name}</strong><small
-                        >{ep.season}, {ep.admitted} to check{ep.refused
-                          ? `, ${ep.refused} turned down`
-                          : ''}</small
-                      ></span
-                    ><ChevronRight size={15} /></button
-                  >{:else}<div class="empty-small">
+                  >
+                    <span class="episode-copy">
+                      <strong>{ep.name}</strong><small>
+                        {ep.season}, {ep.admitted} to check{ep.refused ? `, ${ep.refused} turned down` : ''}
+                      </small>
+                    </span><ChevronRight size={15} />
+                  </button>{:else}<div class="empty-small">
                     <Inbox size={28} />
                     <p>No episodes match.</p>
                     <small>Try another filter, or include episodes where every repair was turned down.</small>
@@ -820,31 +829,32 @@
               </div>
             {:else}
               <div class="review-toolbar">
-                <label class="search-field"
-                  ><Search size={15} /><input
+                <label class="search-field">
+                  <Search size={15} /><input
                     aria-label="Search review lines"
                     bind:value={lineQuery}
                     placeholder="Find a line…"
-                  /></label
-                ><label class="filter-control"
-                  ><Filter size={14} /><select aria-label="Filter by risk" bind:value={risk}
-                    ><option value="all">All changes</option><option value="words"
-                      >Added / dropped words</option
-                    ><option value="substitution">Substitutions</option><option value="punctuation"
-                      >Punctuation / case</option
-                    ></select
-                  ></label
-                ><select
+                  />
+                </label><label class="filter-control">
+                  <Filter size={14} /><select aria-label="Filter by risk" bind:value={risk}>
+                    <option value="all">All changes</option><option value="words">
+                      Added / dropped words
+                    </option><option value="substitution">Substitutions</option><option value="punctuation">
+                      Punctuation / case
+                    </option>
+                  </select>
+                </label><select
                   aria-label="Sort review lines"
                   bind:value={order}
                   onchange={() => {
                     // The shared view's order is its own; only the inbox choice is remembered.
                     if (view === 'inbox') writeSortPref(storage(), LINE_SORT_KEY, order);
                   }}
-                  ><option value="risk">Risk first</option>{#if view === 'shared'}<option value="repeated"
-                      >Most repeated</option
-                    >{:else}<option value="time">Time order</option>{/if}</select
                 >
+                  <option value="risk">Risk first</option>{#if view === 'shared'}<option value="repeated">
+                      Most repeated
+                    </option>{:else}<option value="time">Time order</option>{/if}
+                </select>
               </div>
               {#if current}
                 <div class="line-strip" aria-label="Review lines">
@@ -854,8 +864,9 @@
                       onclick={() => activate(e.id)}
                       aria-label={`Review line ${i + 1}${drafts[e.id] ? ', staged' : ''}`}
                       aria-pressed={current.id === e.id}
-                      >{#if drafts[e.id]}<Check size={13} />{:else}{i + 1}{/if}</button
-                    >{/each}
+                    >
+                      {#if drafts[e.id]}<Check size={13} />{:else}{i + 1}{/if}
+                    </button>{/each}
                 </div>
                 <div class="evidence" data-testid="evidence">
                   <div class="card-meta">
@@ -874,23 +885,24 @@
                   </div>
                   {#if 'show' in current}<div class="shared-show">{current.show}</div>{/if}
                   {#if 'starts' in current && current.starts.length}<div class="audio-row">
-                      <button class="listen" onclick={playClip} disabled={audioLoading}
-                        >{#if audioLoading}<LoaderCircle size={17} class="spin" />{:else}<Play
+                      <button class="listen" onclick={playClip} disabled={audioLoading}>
+                        {#if audioLoading}<LoaderCircle size={17} class="spin" />{:else}<Play
                             size={17}
-                          />{/if}{audioLoading ? 'Preparing clip…' : 'Listen to dub'}<kbd>Space</kbd></button
-                      ><span class="timecode"
-                        >{timecode(current.starts[occurrence] ?? current.starts[0])}</span
-                      >{#if current.starts.length > 1}<select
+                          />{/if}{audioLoading ? 'Preparing clip…' : 'Listen to dub'}<kbd>Space</kbd>
+                      </button><span class="timecode">
+                        {timecode(current.starts[occurrence] ?? current.starts[0])}
+                      </span>{#if current.starts.length > 1}<select
                           aria-label="Audio occurrence"
                           value={occurrence}
                           onchange={(e) => {
                             stopAudio();
                             occurrence = Number(e.currentTarget.value);
                           }}
-                          >{#each current.starts as start, i}<option value={i}
-                              >Occurrence {i + 1} · {timecode(start)}</option
-                            >{/each}</select
-                        >{/if}<small>Up to 20s · English track</small>
+                        >
+                          {#each current.starts as start, i}<option value={i}>
+                              Occurrence {i + 1} · {timecode(start)}
+                            </option>{/each}
+                        </select>{/if}<small>Up to 20s · English track</small>
                     </div>{/if}
                   {#if audioUrl}<audio
                       bind:this={player}
@@ -906,17 +918,17 @@
                     <div class="diff-box original">
                       <div class="diff-label"><span class="tiny-dot"></span>Original transcript</div>
                       <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del
-                              >{part.value}</del
-                            >{:else}{part.value}{/if}{/each}
+                        {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del>
+                              {part.value}
+                            </del>{:else}{part.value}{/if}{/each}
                       </p>
                     </div>
                     <div class="diff-box proposed">
                       <div class="diff-label"><Sparkles size={13} />Proposed repair</div>
                       <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins
-                              >{part.value}</ins
-                            >{:else}{part.value}{/if}{/each}
+                        {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins>
+                              {part.value}
+                            </ins>{:else}{part.value}{/if}{/each}
                       </p>
                     </div>
                   </div>
@@ -950,26 +962,27 @@
                         onclick={() => choose(verdict)}
                         disabled={saving}
                         aria-pressed={draft?.verdict === verdict}
-                        >{#if verdict === 'accept'}<Check
+                      >
+                        {#if verdict === 'accept'}<Check
                             size={17}
                           />{:else if verdict === 'reject'}<ShieldCheck
                             size={17}
                           />{:else if verdict === 'force'}<LockKeyhole size={17} />{:else}<ClipboardCheck
                             size={17}
-                          />{/if}{verdictLabels[verdict]}<kbd
-                          >{verdict === 'accept'
+                          />{/if}{verdictLabels[verdict]}<kbd>
+                          {verdict === 'accept'
                             ? 'A'
                             : verdict === 'reject'
                               ? 'R'
                               : verdict === 'correct'
                                 ? 'C'
-                                : '!'}</kbd
-                        ></button
-                      >{/each}
+                                : '!'}
+                        </kbd>
+                      </button>{/each}
                   </div>
-                  {#if draft?.verdict === 'correct'}<label class="correction-label" for="correction"
-                      >Corrected subtitle</label
-                    ><textarea
+                  {#if draft?.verdict === 'correct'}<label class="correction-label" for="correction">
+                      Corrected subtitle
+                    </label><textarea
                       id="correction"
                       bind:this={correction}
                       value={draft.text}
@@ -984,18 +997,20 @@
                           oninput={(e) => editDraft('note', e.currentTarget.value)}
                           placeholder="Optional note for the audit trail"
                           disabled={saving}
-                        />{/if}<button class="text-button" onclick={clearChoice} disabled={saving}
-                        ><X size={14} />Clear choice</button
-                      >
+                        />{/if}<button class="text-button" onclick={clearChoice} disabled={saving}>
+                        <X size={14} />Clear choice
+                      </button>
                     </div>{/if}
                   <div class="card-navigation">
-                    <button class="secondary" onclick={() => move(-1)} disabled={visible.length < 2}
-                      ><ChevronLeft size={16} />Previous<kbd>K</kbd></button
-                    ><span>{remaining} still to decide</span><button
+                    <button class="secondary" onclick={() => move(-1)} disabled={visible.length < 2}>
+                      <ChevronLeft size={16} />Previous<kbd>K</kbd>
+                    </button><span>{remaining} still to decide</span><button
                       class="secondary"
                       onclick={() => move(1)}
-                      disabled={visible.length < 2}>Next line<kbd>J</kbd><ChevronRight size={16} /></button
+                      disabled={visible.length < 2}
                     >
+                      Next line<kbd>J</kbd><ChevronRight size={16} />
+                    </button>
                   </div>
                 </div>
               {:else}<div class="empty-state">
@@ -1012,32 +1027,38 @@
               <div>
                 <span class="save-count">{staged}</span>
                 <div>
-                  <strong>choices staged</strong><small
-                    >Saving records verdicts. Applying queues a remux.</small
-                  >
+                  <strong>choices staged</strong><small>
+                    Saving records verdicts. Applying queues a remux.
+                  </small>
                 </div>
               </div>
               <div>
                 {#if view === 'inbox' && selected}<button
                     class="secondary apply-button"
                     onclick={apply}
-                    disabled={saving || loading}>Apply saved decisions</button
-                  >{/if}<button class="primary" onclick={save} disabled={!staged || saving || loading}
-                  >{#if saving}<LoaderCircle size={16} class="spin" />{:else}<Save size={16} />{/if}{saving
-                    ? 'Working…'
-                    : `Save ${staged || ''} choice${staged === 1 ? '' : 's'}`}<kbd>⌘ / Ctrl S</kbd></button
+                    disabled={saving || loading}
+                  >
+                    Apply saved decisions
+                  </button>{/if}<button
+                  class="primary"
+                  onclick={save}
+                  disabled={!staged || saving || loading}
                 >
+                  {#if saving}<LoaderCircle size={16} class="spin" />{:else}<Save size={16} />{/if}{saving
+                    ? 'Working…'
+                    : `Save ${staged || ''} choice${staged === 1 ? '' : 's'}`}<kbd>⌘ / Ctrl S</kbd>
+                </button>
               </div>
             </footer>
           </section>
         </div>
         <div class="workspace-footnote">
-          <ShieldCheck size={14} /><span
-            >Human decisions are show-wide. Review the exact wording; a saved verdict may settle the same line
-            in other episodes.</span
-          ><button class="text-button" onclick={() => (showHelp = true)}
-            >Keyboard shortcuts <kbd>?</kbd></button
-          >
+          <ShieldCheck size={14} /><span>
+            Human decisions are show-wide. Review the exact wording; a saved verdict may settle the same line
+            in other episodes.
+          </span><button class="text-button" onclick={() => (showHelp = true)}>
+            Keyboard shortcuts <kbd>?</kbd>
+          </button>
         </div>
       {/if}
     </main>
@@ -1052,9 +1073,9 @@
   >
     <div class="panel-title">
       <h2 id="help-title">Keep your hands on the keyboard</h2>
-      <button class="icon-button" aria-label="Close keyboard shortcuts" onclick={() => (showHelp = false)}
-        ><X size={20} /></button
-      >
+      <button class="icon-button" aria-label="Close keyboard shortcuts" onclick={() => (showHelp = false)}>
+        <X size={20} />
+      </button>
     </div>
     <p>Shortcuts work outside form controls. Choices are staged, never auto-saved.</p>
     {#each [['J / ↓', 'Next line'], ['K / ↑', 'Previous line'], ['A', 'Keep repair (when offered)'], ['R', 'Keep original'], ['C', 'Write correction'], ['Space', 'Play / pause dub preview'], ['Escape', 'Clear current choice'], ['Ctrl / ⌘ S', 'Save staged choices']] as item (item[0])}<div

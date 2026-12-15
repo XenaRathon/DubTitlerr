@@ -34,7 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import reflow
 import unresolved
-from common import STAMP_SUFFIX, TRACK_NAME, read_stamp, stamp_valid, ts_srt
+from common import STAMP_SUFFIX, TRACK_NAME, out_path, read_stamp, stamp_valid, ts_srt
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
@@ -82,7 +82,7 @@ def dialogue_srt(stem: str) -> str | None:
     the file is missing or unparseable -- this runs inside a loop over hundreds of real
     episodes and one bad conf.json must not abort the batch."""
     try:
-        with open(stem + CONF_SUFFIX, encoding="utf-8") as f:
+        with open(out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:  # generate.py wrote it through out_for()
             cards = json.load(f)
     except (OSError, ValueError):
         return None

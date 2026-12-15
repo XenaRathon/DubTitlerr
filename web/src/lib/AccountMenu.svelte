@@ -55,8 +55,10 @@
     aria-label="Account menu"
     aria-expanded={open}
     aria-controls="account-menu"
-    onclick={() => (open = !open)}><CircleUser size={19} /></button
+    onclick={() => (open = !open)}
   >
+    <CircleUser size={19} />
+  </button>
   {#if open}
     <div id="account-menu" class="account-menu" role="region" aria-label="Account">
       <p><strong>{username}</strong> <span class="account-role">{role}</span></p>
@@ -71,9 +73,9 @@
         {#if error}<p class="inline-error" role="alert">{error}</p>{/if}
         {#if done}<p class="notice success" role="status">{done}</p>{/if}
       </form>
-      <button class="secondary" type="button" {disabled} onclick={onlogout}
-        ><LogOut size={16} />Sign out</button
-      >
+      <button class="secondary" type="button" {disabled} onclick={onlogout}>
+        <LogOut size={16} />Sign out
+      </button>
     </div>
   {/if}
 </div>

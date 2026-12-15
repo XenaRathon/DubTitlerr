@@ -696,11 +696,50 @@ def held_for_review(stem):
 
 def sub_source(stem):
     """The subtitle sidecar to embed: the merged .ass (mkv w/ signs) else the terminal
-    .srt (mp4, dialogue only). None if neither exists yet."""
+    .srt (mp4, dialogue only). None if neither exists yet.
+
+    Looked up where the writers put it. generate.py, repair.py and dub_signs_merge.py all write through ``out_for``, which
+    redirects onto OUTPUT_ROOT when that is set, so the lookup goes through ``out_path`` (the reader's twin of ``out_for``).
+    With OUTPUT_ROOT empty, or a stem outside MEDIA_ROOT, ``out_path`` is the identity and this is the plain beside-the-video
+    lookup it always was. The returned path is where the file is, which is not necessarily beside the video."""
     for suff in (ASS_SUFFIX, SRT_SUFFIX):
-        if os.path.exists(stem + suff):
-            return stem + suff
+        path = out_path(stem + suff)
+        if os.path.exists(path):
+            return path
     return None
+
+
+def drop_built_subtitles(stem):
+    """Remove the assembled subtitle artifacts (and a signs-merge ``.part`` a SIGKILL left) once they are embedded, from where
+    the writers put them."""
+    for suff in (ASS_SUFFIX, SRT_SUFFIX, ASS_SUFFIX + ".part"):
+        try:
+            os.remove(out_path(stem + suff))
+        except OSError:
+            pass
+
+
+def _move_into_place(src, dest):
+    """Atomically put ``src`` at ``dest``. Beside the video that is one ``os.replace``; when ``src`` sits under OUTPUT_ROOT on
+    another filesystem it raises EXDEV, so copy to a temp name in dest's directory, replace that onto dest (never a half-written
+    dest), then drop the source."""
+    try:
+        os.replace(src, dest)
+        return
+    except OSError as e:
+        if e.errno != errno.EXDEV:
+            raise
+    tmp = dest + ".tmp"
+    try:
+        shutil.copyfile(src, tmp)
+        os.replace(tmp, dest)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+    os.remove(src)
 
 
 def _keep_foreign_subtitle(dest, stamp, video_stat):
@@ -785,7 +824,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
                 os.chown(src, st.st_uid or MEDIA_UID, st.st_gid or MEDIA_GID)
             except OSError as e:
                 log(f"  WARNING: could not set ownership on {os.path.basename(src)} ({e})")
-            os.replace(src, dest)  # same directory, so the swap is atomic
+            _move_into_place(src, dest)  # atomic; a copy first when src is under OUTPUT_ROOT on another filesystem
         write_stamp(stamp, orig, stages=stages, mode="sidecar", sidecar=os.path.basename(dest))
         # One English sidecar, never two: what the last delivery left under another name or extension (.ass -> .srt, a changed
         # OUTPUT_SUFFIX) is out of date now.
@@ -797,7 +836,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
         if renamed:
             try:
                 if os.path.exists(dest) and not os.path.exists(src):
-                    os.replace(dest, src)
+                    _move_into_place(dest, src)
             except OSError:
                 pass
         log(f"  ERROR: sidecar delivery failed ({e}); video untouched, retried next pass")
@@ -1096,11 +1135,7 @@ def process(orig, apply):
             # ASS_SUFFIX + ".part": left by a SIGKILL during dub_signs_merge's install
             _remove_old_deliveries(stem, previous)
             _drop_backup_if_not_retained(orig)
-            for suff in (ASS_SUFFIX, SRT_SUFFIX, ASS_SUFFIX + ".part"):
-                try:
-                    os.remove(stem + suff)
-                except OSError:
-                    pass
+            drop_built_subtitles(stem)
             with open(stem + ".dubtitles.mux.log", "w") as f:
                 f.write(f"muxed {os.path.basename(orig)} -> mkv; eng audio + Dubtitles default\n")
                 f.write("dropped non-keep tracks: " + ", ".join(dropped) + "\n")

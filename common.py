@@ -556,6 +556,45 @@ def atomic_write(path, render, mode=SIDECAR_MODE, newline=None):
                 pass
 
 
+def write_json_atomic(path, obj, *, mode=None, trailing_newline=False, **dump_kwargs):
+    """Write ``obj`` to ``path`` as JSON so a reader (or a crash) never sees a half-written file.
+
+    A unique temp file in the target's directory (two writers never share a temp name), then flush, fsync, close and
+    os.replace. If anything fails (serialising included) the temp file is removed and the old file is left exactly as it was.
+    ``dump_kwargs`` go to json.dump unchanged, so each caller keeps its own formatting (indent, ensure_ascii, sort_keys) and the
+    bytes written are the ones its old in-place dump wrote. The file is UTF-8, which equals the old
+    default for every caller whose output is ASCII (json's default) and is what the ensure_ascii=False callers already used.
+
+    ``trailing_newline`` ends the file with "\n" (a glossary: prettier flags one without it). ``mode`` is the permission of the
+    new file; when None the target's current permission is kept, and a file that does not exist yet gets 0644 (mkstemp makes
+    0600, which would strip read access from the review container). Raises what os/json raise; the caller decides whether a
+    failed write matters (a cache that cannot be written costs a refetch)."""
+    d = os.path.dirname(path) or "."
+    if mode is None:
+        try:
+            mode = os.stat(path).st_mode & 0o777
+        except OSError:
+            mode = 0o644
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=d, prefix=os.path.basename(path) + ".", suffix=".tmp")
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(obj, f, **dump_kwargs)
+            if trailing_newline:
+                f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
 def write_text_build(stem: str) -> None:
     """Record, beside the conf the text stage just wrote, which TEXT_VERSION built it."""
     atomic_write(
@@ -815,11 +854,7 @@ def write_stage(stem: str, stage: str, outcome: str, detail: str = "") -> None:
     data[stage] = {"outcome": outcome, "at": time.time()}
     if detail:
         data[stage]["detail"] = detail
-    # atomic write
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    write_json_atomic(path, data, mode=SIDECAR_MODE)
 
 
 def read_stages(stem: str) -> dict:
@@ -834,8 +869,9 @@ def read_stages(stem: str) -> dict:
 def clear_stage(stem: str, *stages: str) -> None:
     """Remove these stages' records from the sidecar (atomic: temp + os.replace).
 
-    A no-op when the sidecar or a key is missing; never creates a sidecar."""
-    path = _stages_path(stem)
+    A no-op when the sidecar or a key is missing; never creates a sidecar, nor (under OUTPUT_ROOT) its directory: the
+    path is resolved with out_path, since a sidecar that exists already has its directory."""
+    path = _stages_path(stem, create=False)
     try:
         with open(path) as f:
             data = json.load(f)
@@ -845,10 +881,7 @@ def clear_stage(stem: str, *stages: str) -> None:
         return
     for st in stages:
         data.pop(st, None)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f)
-    os.replace(tmp, path)
+    write_json_atomic(path, data, mode=SIDECAR_MODE)
 
 
 def failed_stage(stem: str, only=None) -> str | None:
