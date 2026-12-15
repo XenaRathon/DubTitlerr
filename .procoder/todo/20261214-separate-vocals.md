@@ -1,6 +1,6 @@
 # feat(tools): separate_vocals.py, cached Demucs vocal stems with per-episode cost, for the bake-off (#111)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder@cmd-deepseek (code-coder2)
@@ -25,7 +25,7 @@ Usage: `separate_vocals.py --out <dir> [--model htdemucs] [--device cuda|cpu] [-
    - audio_s and wall_s;
    - peak VRAM (`torch.cuda.max_memory_allocated`, reset per episode);
    - the segment setting.
-   Write atomically (`common.write_json_atomic`, or temp plus `os.replace` for the wav).
+     Write atomically (`common.write_json_atomic`, or temp plus `os.replace` for the wav).
 4. **Persist per episode**, and skip episodes whose stem and cost already exist, unless `--force` is given. A failure on one episode is logged in its cost file as an error and doesn't stop the rest.
 5. **`--summary`** prints a markdown table from the cost files: per episode, then the mean, for each device.
 6. **Tests** without a GPU or Demucs:
@@ -36,16 +36,38 @@ Usage: `separate_vocals.py --out <dir> [--model htdemucs] [--device cuda|cpu] [-
    - the cost fields;
    - the summary;
    - the lazy-import error message.
-   Run them in a CI-only venv (pytest, pysubs2, jellyfish) and paste the output.
+     Run them in a CI-only venv (pytest, pysubs2, jellyfish) and paste the output.
 7. **Docs:** `docs/asr-bakeoff/demucs.md` covers how homelab installs Demucs (its own venv is fine), the commands for the 1060 and the 2070S, and how the stems will feed the bake-off (part 2, after merge).
 
 ## Acceptance criteria
 
-- [ ] separate_vocals.py writes cached 16 kHz mono vocal stems keyed by path hash, plus a per-episode cost JSON (fields above), atomically, resumable, with per-episode error isolation; Demucs usage cited from current docs; Demucs/torch optional with a clear message.
-- [ ] --summary table; tests pass in .venv and in a CI-only venv (outputs pasted); full suite and gate pass (pasted).
-- [ ] docs/asr-bakeoff/demucs.md; tools/asr_bakeoff.py untouched; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] separate_vocals.py writes cached 16 kHz mono vocal stems keyed by path hash, plus a per-episode cost JSON (fields above), atomically, resumable, with per-episode error isolation; Demucs usage cited from current docs; Demucs/torch optional with a clear message.
+- [x] --summary table; tests pass in .venv and in a CI-only venv (outputs pasted); full suite and gate pass (pasted).
+- [x] docs/asr-bakeoff/demucs.md; tools/asr_bakeoff.py untouched; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=ded4961b89520439cc282291165a3c60dc432183f2e16f935598f128a70a5a31 -->
+
+Head: 78b8574a1d3aa4352ee433b6ebbc73b21b3484f5
+Criteria sha256: 3f7b7b0fe77b2519dea944de8410cdb8d324e8fd4d8867431f9e06984f56a896
+
+- reviewer: code-reviewer2; review_sha 6fdcda343a1e1f41187b70494cef8ca862f571c1; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-separate-vocals/reviewer-6fdcda3.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 3bc2bf9b59a47528efc2f3efb025bcdbee9616ac; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-separate-vocals/critic-3bc2bf9.json; findings: 0 blocker, 0 should-fix, 0 nit, 3 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49435131187/job/152169967531 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49435131187/job/152169967137 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49435131187/job/152169967534 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49435131187/job/152169967506 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49435131187/job/152169967554 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -94,6 +116,7 @@ Checked: HEAD is 6fdcda3 (matches REVIEW_SHA); criteria hash matches; `git diff 
 3bc2bf9 critic @ critic: PASS, verdict file reviews/20261214-separate-vocals/critic-3bc2bf9.json
 
 Checked:
+
 - HEAD is 3bc2bf9 (matches REVIEW_SHA); the criteria hash matches. 6fdcda3..3bc2bf9 touches only this task file.
 - `git diff --stat origin/main...HEAD` lists the tool, its test, `docs/asr-bakeoff/demucs.md` and this task file; `tools/asr_bakeoff.py` is untouched.
 - `tests/test_separate_vocals.py` → `15 passed`.
