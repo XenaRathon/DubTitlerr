@@ -33,13 +33,13 @@ Run the full suite and the gate with `.venv/bin` first on PATH. Commit on the br
 
 ## Evidence
 
-<!-- close-gate:begin sha256=d5b782dc8479d39dc8172f231e837852246aa579c49f47fd0c093ce69ded6d23 -->
+<!-- close-gate:begin sha256=1b71f95e78170b18e8f35dbb36d9e3b3b81a4d7c090ee3903800791f2166b22d -->
 
-Head: b0443f170851e86e54b3b76f723445a8da129acc
+Head: da1ffcab4f79a01375a1f4cd982d1fa2d733ff69
 Criteria sha256: c99ee89642d3ca3b20c9974b5e66c9439e91fb47b9bb8d86bf5106194c8a6525
 
-- reviewer: code-reviewer3; review_sha d20519d0fd68a53a0bd1e08d0bf49ebe89b2c8f9; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-publish-gate/reviewer-d20519d.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
-- critic: critic; review_sha 5de880c7f79406444ced484a879c5b4c6c243162; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-publish-gate/critic-5de880c.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- reviewer: code-reviewer3; review_sha 4b36f4e902511119e2a7bb9953333ef0f2ca5f94; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-publish-gate/reviewer-4b36f4e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 4b36f4e902511119e2a7bb9953333ef0f2ca5f94; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-publish-gate/critic-4b36f4e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
 
 Tree equality: the head equals each reviewed commit outside the task file.
 
@@ -47,15 +47,17 @@ CI source: gh api XenaRathon/DubTitlerr
 
 | Check                           | Conclusion | URL                                                                                |
 | ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
-| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459066397/job/152251320081 |
-| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459066397/job/152251320518 |
-| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459066397/job/152251320401 |
-| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152251522180                         |
-| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459064549/job/152251307151 |
-| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459064549/job/152251307396 |
-| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459064549/job/152251306925 |
-| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459064549/job/152251307375 |
-| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49459064549/job/152251307161 |
+| .github/dependabot.yml          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152261244748                         |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462045967/job/152261253421 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462045967/job/152261254530 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462045967/job/152261252998 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152261475458                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462050713/job/152261261423 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462050713/job/152261261774 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462050713/job/152261261211 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462050713/job/152261261459 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462050713/job/152261261841 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49462050713/job/152261261702 |
 
 <!-- close-gate:end -->
 
