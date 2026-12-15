@@ -1,6 +1,6 @@
 # feat(tools): separate_vocals.py separates long audio in overlapping chunks, so a 142-min film fits a 6 GiB RAM cap (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder (code-coder3)
@@ -26,11 +26,38 @@ No network or real model in tests: stub the Demucs call seam. Prove the full sui
 
 ## Acceptance criteria
 
-- [ ] Long audio is separated in overlapping windows streamed to disk with a crossfade; short audio keeps the single-pass output byte-identical; --chunk-min and overlap flags exist.
-- [ ] A test shows peak RAM stays flat as input length doubles; seam continuity and temp-file cleanup are tested; the cache key covers chunking, model and segment.
-- [ ] Full-suite summary line and gate pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] Long audio is separated in overlapping windows streamed to disk with a crossfade; short audio keeps the single-pass output byte-identical; --chunk-min and overlap flags exist.
+- [x] A test shows peak RAM stays flat as input length doubles; seam continuity and temp-file cleanup are tested; the cache key covers chunking, model and segment.
+- [x] Full-suite summary line and gate pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=a69287d261ba030b1984bc1ac3a8f91706fbdde514023aacf28ee34d767f3ffd -->
+
+Head: 8c876aab606d96f0489a649d87224a121d216a58
+Criteria sha256: f5ed1768f321a1b875856aba7948f87b5b02099176e1ea723c20c5be61eca504
+
+- reviewer: code-reviewer3; review_sha 6c0a6521d92f3e107e220bed6b26cd2e508af66a; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-demucs-chunked/reviewer-6c0a652.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 6c0a6521d92f3e107e220bed6b26cd2e508af66a; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-demucs-chunked/critic-6c0a652.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465218324/job/152271878186 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465218324/job/152271877797 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465218324/job/152271878050 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152272089456                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465221400/job/152271881455 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465221400/job/152271881498 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465221400/job/152271881682 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465221400/job/152271881241 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465221400/job/152271881446 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49465221400/job/152271881316 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -138,6 +165,7 @@ Checked: HEAD is 6c0a652 (matches REVIEW_SHA); criteria hash matches. `git diff 
 6c0a652 critic @ critic: PASS, verdict file reviews/20261214-demucs-chunked/critic-6c0a652.json
 
 Checked: HEAD is 6c0a652 (matches the updated REVIEW_SHA); the criteria hash matches.
+
 - **The merge is clean.** Excluding `CHANGELOG.md` and this task file, `git diff HEAD^2 HEAD` is byte-identical to the branch diff at 15edde7, and `git diff HEAD^1 HEAD` is byte-identical to main's changes. `tools/separate_vocals.py`, `tests/test_separate_vocals.py` and `docs/asr-bakeoff` are unchanged since 15edde7. The CHANGELOG has one `[Unreleased]` with our line added.
 - `tests/test_separate_vocals.py` → `24 passed`.
 
@@ -148,6 +176,7 @@ Checked: HEAD is 6c0a652 (matches the updated REVIEW_SHA); the criteria hash mat
   - 5W+123.
 
   Each output was byte-identical to the input, with the same frame count, and nothing was left in the temp dir. The planner's last window is always longer than the overlap: the loop stops only once a window reaches the end, so the last start is at most total-O-1.
+
 - **Nothing holds the whole file or stem.** Windows are copied from the extracted wav in 65,536-frame reads, the stem is streamed into one temp file, and only an overlap-sized carry (5 s at 16 kHz) is kept. The tracemalloc test holds peak traced memory flat as the input doubles, and the weakref test shows each window's stems freed before the next call.
 - **The cache key** covers path, model, segment, `chunk_min` and `chunk_overlap`. Dropping the chunk fields fails a test.
 - **Cleanup on failure:** per-window files are unlinked in a `finally`, the output temp is unlinked unless it was replaced, and the extraction dir is a `TemporaryDirectory`. Removing the output-temp unlink fails a test.
