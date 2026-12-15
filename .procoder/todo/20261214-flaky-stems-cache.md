@@ -1,6 +1,6 @@
 # fix(tests): test_known_stems_only_finds_episodes_under_the_configured_roots reads a stale cache (#120)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder@cmd-deepseek (code-coder3)
@@ -19,11 +19,38 @@ Checkout: /home/xena/work/code/DubTitlerr-flaky120, branch `fix/flaky-stems-cach
 
 ## Acceptance criteria
 
-- [ ] Polluter identified and the flake reproduced (failure rate pasted); root cause stated (test isolation vs production cache keying, with file:line).
-- [ ] Fix at the right layer (production keying with a test if the cache ignores roots; else a fixture reset); 0 failures over the loop (pasted).
-- [ ] Full suite and gate pass (pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] Polluter identified and the flake reproduced (failure rate pasted); root cause stated (test isolation vs production cache keying, with file:line).
+- [x] Fix at the right layer (production keying with a test if the cache ignores roots; else a fixture reset); 0 failures over the loop (pasted).
+- [x] Full suite and gate pass (pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=e317f60c58bb3c116727f9e1e54e7217c0c87cfe0f4b65019272e30d64c71737 -->
+
+Head: 559cb38e774ef22c8159110e8fcfa281267c5a0d
+Criteria sha256: e5a2cb24109a6ca9562dbb0f06ccbc36783ac9a56443b2da1ca892317ad040c9
+
+- reviewer: code-reviewer3; review_sha 00df9cd39c26a206946ad6c4e23a49dafb6b09e7; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-flaky-stems-cache/reviewer-00df9cd.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 9e16ef484093b35eb2d632f84835d271feb960bd; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-flaky-stems-cache/critic-9e16ef4.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454183722/job/152234905205 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454183722/job/152234904948 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454183722/job/152234905401 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152235121815                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454191791/job/152234926308 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454191791/job/152234925778 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454191791/job/152234926246 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454191791/job/152234926177 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454191791/job/152234926409 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49454191791/job/152234926338 |
+
+<!-- close-gate:end -->
 
 ## Result
 
