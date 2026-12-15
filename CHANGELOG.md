@@ -8,11 +8,34 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.4.1 - 2026-12-15
+
+A patch release on 0.4.0. It adds an optional publish gate that checks a subtitle before it is delivered, fixes possessive names such as `Freeran's`, and extends the optional tools for comparing speech models. There are no upgrade notes: nothing in 0.4.1 changes where your files go, bumps `TEXT_VERSION`, or needs a setting changed first, and the publish gate only reports by default.
+
 ### Added
 
-- Publish gate (`PUBLISH_GATE`, default `report`): default report logs and records findings beside the episode and still delivers; `enforce` refuses to deliver a subtitle that fails the coverage, name, punctuation and orphan checks (and records the refusal); ported from the SaxxyToo fork (thresholds are the fork's values, untuned on our library).
-- `tools/asr_bakeoff.py`: the Cohere entrant catches a per-chunk aligner failure and keeps the text (counting its words unaligned, with `align_errors` and a detailed log line), checks the alignment tokenizer's blank id against the CTC class count and retries the subfolder tokenizer or disables the aligner with a reported reason, and a fatal CUDA error stops remaining GPU entrants while the report written after every entrant keeps finished work and non-GPU entrants still run.
-- `tools/separate_vocals.py` separates long audio in overlapping windows (`--chunk-min`, default 10; `--chunk-overlap`, default 5 s), bounding peak RAM by the window; cache keys now include model, segment and chunking parameters.
+- **Publish gate.** Before a subtitle is delivered, in sidecar and mux mode alike, the merge pass can check it. `PUBLISH_GATE` is `report` (the default), `enforce` or `off`:
+  - `report` logs each finding (`publish gate: FAIL` with the episode and the reasons, or `ok`), writes a record beside the episode (`<video name>.dubtitles.publish_gate.json`) and delivers anyway.
+  - `enforce` also refuses to deliver a subtitle that fails: the episode's mux stage records `refused` with a detail that starts `publish-gate:`, the video is untouched, and the refusal holds, with no repair or signs re-run, until the subtitle changes or you change the mode or a threshold.
+  - `off` skips the check.
+  - Any other value, or a threshold that is not a number, stops the merge pass before any stage.
+  - The checks: the last cue ends within `PUBLISH_GATE_MIN_COVER` (0.9) of the episode's length, at least `PUBLISH_GATE_MIN_CARDS_PER_MIN` (6) cards a minute, no line over `PUBLISH_GATE_MAX_LINE` (46) characters or card over `PUBLISH_GATE_MAX_CHARS` (88) or `PUBLISH_GATE_MAX_DUR` (7.5) seconds, at least `PUBLISH_GATE_MIN_PUNCT_ENDED` (0.5) of sentence-final cards ending on punctuation, no more than `PUBLISH_GATE_MAX_ORPHAN` (0.15) lowercase cards after a sentence end, a first cue no later than 290 s, and no known mishearing from the show's glossary (keys of at least `PUBLISH_GATE_MIN_NAME_LEN`, default 3, characters). Song lyrics are left out of the checks.
+  - **The thresholds are the SaxxyToo fork's values, measured on their library and not tuned on ours.** Run in `report` mode first and read the findings before you switch to `enforce`. Set the gate in the container environment: the Settings page lists it read-only.
+  - Ported from SaxxyToo's fork. Thank you, SaxxyToo.
+- **Gemini entrant for the speech-model bake-off.** `tools/asr_bakeoff.py --models gemini:<model>` transcribes through Gemini's batch endpoint, with the key read from `GEMINI_API_KEY` (or the variable `--gemini-key-env` names). `--gemini-arm` picks `timing` (word timestamps and speakers) or `vocab` (a custom vocabulary from the show glossary, which needs `--glossaries DIR`). **It uploads the episode's dub audio to Google**; on the free tier Google may use it to improve its products and have people review it. A developer tool, not part of the pipeline. See `docs/asr-bakeoff/README.md`.
+- `--api-silence-chunks` lets the `api:` entrant cut its chunks at the quietest gap instead of at fixed lengths (off by default).
+- `tools/separate_vocals.py` separates long audio in overlapping windows (`--chunk-min`, default 10, with `0` for the old single pass; `--chunk-overlap`, default 5 seconds), so peak memory follows the window and not the film. Cache keys now include the model, segment and chunking settings, and the cost file records `peak_rss_bytes`, `chunk_min`, `chunk_overlap` and `windows`.
+
+### Changed
+
+- CI also tests on Python 3.10, the version the image runs. Source installs still need 3.11 or newer (`requires-python >=3.11`) until [#112](https://github.com/XenaRathon/DubTitlerr/issues/112) replaces the base image. Dependabot ignores the old base image meanwhile.
+- The mux tests no longer read the host's real free disk space, so they pass on a nearly full disk. A test-only change; mux itself behaves as before.
+
+### Fixed
+
+- **Glossary hard fixes now match possessive forms.** A token fix for `Frieren` also fixes `Freeran's`, `Freerens'` and their curly-apostrophe forms, and keeps the suffix exactly as written. A bare plural or a match inside a longer word is left alone. Ported from the SaxxyToo fork (`64b318b`). `TEXT_VERSION` stays 12, so an episode that is already built keeps its old wording until it is rebuilt.
+- **The review server's episode list follows the configured roots** (#120). It was cached for up to an hour without remembering which `MEDIA_ROOT`, `OUTPUT_ROOT` or merge roots it was built for, so a changed root could keep serving the old list; it is rebuilt when they change. This also fixes a test that failed depending on the order the tests ran in.
+- **The bake-off survives faults** (`tools/asr_bakeoff.py`). The Cohere entrant keeps a chunk's text when its aligner fails (counting the words as `unaligned_words` and recording `align_errors`), checks the alignment tokenizer against the model's class count and retries or turns the aligner off with a reported reason, and a fatal CUDA error stops the remaining GPU entrants while the report, written after every entrant, keeps finished work and `api:` and `gemini:` entrants still run.
 
 ## 0.4.0 - 2026-12-15
 
@@ -74,10 +97,6 @@ Read these before you pull 0.4.0.
 - Bump `certifi` to 2026.10.19 for GHSA-6q48-6c7w-9gw2.
 - Grouped version updates of the uv and npm dependencies (three Python packages; the web toolchain, with TypeScript held at 6).
 - The bake-off API runner refuses redirects, reads its key from the environment only, and never logs or writes it.
-
-### Fixed
-
-- **Glossary hard fixes now match possessive forms** — a token fix for `Frieren` also fixes `Freeran's`, `Freerens'` and their curly-apostrophe forms, keeping the suffix byte-for-byte; ported from the SaxxyToo fork (`64b318b`).
 
 ### Removed
 

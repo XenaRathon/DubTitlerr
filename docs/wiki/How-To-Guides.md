@@ -251,6 +251,18 @@ Empty by default: an install that has not opted in behaves exactly as before.
 
 ---
 
+## Check subtitles before they are delivered
+
+**Problem:** you want to know when a finished subtitle looks wrong (cut short, no punctuation, a known misheard name) before it reaches your player. The publish gate checks each subtitle just before delivery, in sidecar and mux mode.
+
+1. **Leave it on `report` first.** That is the default. Set in the container environment (Settings lists it read-only), `PUBLISH_GATE: report` logs a `publish gate: FAIL` line with the episode and the reasons, saves them in `<video name>.dubtitles.publish_gate.json`, and delivers the subtitle anyway. A passing episode logs `publish gate: ok`.
+2. **Read a few findings.** The thresholds come from the SaxxyToo fork, measured on their library, and nobody has tuned them on ours. A show with long cards or little dialogue may fail checks that do not matter to you. Each threshold and its default is in [Publish gate](Reference.md#publish-gate).
+3. **Then pick.** To refuse failing subtitles, set `PUBLISH_GATE: enforce`. The episode's `mux` stage then shows `refused` with a detail that starts `publish-gate:`, the video is not touched, and the merge pass leaves the episode alone until its subtitle changes or you change the mode or a threshold. To loosen one check, change its `PUBLISH_GATE_*` value. To stop checking, set `PUBLISH_GATE: off`.
+
+A mistyped mode or threshold stops the merge pass before any stage, with a `FATAL: configuration error` line naming the value.
+
+---
+
 ## Fix a repair stage that silently does nothing
 
 **Problem:** the pipeline runs, the log shows repair targets, and every line comes back
@@ -712,6 +724,25 @@ The admin API key is deliberately stored **beside** `DECISIONS_DIR` (at `/config
 credential never rides along with a directory you publish.
 
 Community glossaries live in their own repository with a pull-request path for contributions.
+
+---
+
+## Compare speech models (developer tools)
+
+**Problem:** you want to try another speech model on your own episodes before you change `WHISPER_MODEL`. These tools are for people working on DubTitlerr or testing models. A normal install never runs them, and they need their own virtual environment (see `docs/asr-bakeoff/README.md` in the repository).
+
+- **The harness:** `tools/asr_bakeoff.py` runs each model you name over the episodes you give it and writes a metrics report (word error rate against a reference, memory, time). Local models, Cohere Transcribe 2, an OpenAI-compatible `api:<model>` endpoint and `gemini:<model>` are supported.
+- **Gemini:** put your key in `GEMINI_API_KEY` (or name another variable with `--gemini-key-env`) and run, for example:
+
+  ```sh
+  python3 tools/asr_bakeoff.py "$EP1" "$EP2" --models gemini:gemini-3.5-transcribe \
+    --gemini-arm timing --out /scratch/gemini/timing.json
+  ```
+
+  `--gemini-arm timing` asks for word timestamps and speakers; `--gemini-arm vocab` sends a custom vocabulary built from the show's glossary and needs `--glossaries DIR`. The API refuses both together, so compare them in two runs. **This uploads the episode's dub audio, a commercial recording, to Google.** On the free tier Google may use the audio to improve its products, and people may review it. Run it only on audio you may send, and use a paid project if that is not acceptable. A rerun continues from the chunks already finished.
+
+- **Long films and memory:** `tools/separate_vocals.py` splits the dub track into overlapping windows, so memory follows the window and not the film. `--chunk-min` is the window in minutes (default 10; `0` goes back to one pass) and `--chunk-overlap` the crossfade in seconds (default 5). If a GPU still runs out of memory, try `--chunk-min 2`.
+- **Results:** measured numbers for the newer models are not published yet. [Choosing an ASR model](Choosing-an-ASR-Model.md) has the measured evidence behind today's defaults.
 
 ---
 
