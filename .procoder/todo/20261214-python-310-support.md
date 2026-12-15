@@ -26,9 +26,9 @@ Commit on the branch. Don't push: this edits a workflow file, which the lead's t
 
 ## Acceptance criteria
 
-- [ ] requires-python is >=3.10; the CI matrix has 3.10, 3.11 and 3.13 and nothing else in the workflow changed.
-- [ ] The full suite passes under Python 3.10 and under 3.11+ (both outputs pasted, with interpreter versions); every 3.10 fix is listed with its file:line and the 3.11 feature it replaced.
-- [ ] Dependabot ignores mccloud/subgen in the docker block only; ruff passes; the gate passes; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [ ] requires-python stays >=3.11 and pyproject.toml and uv.lock equal origin/main (lead decision, round 3: a 3.10 lock would pull a vulnerable filelock); the CI matrix has 3.10, 3.11 and 3.13, with only the matrix and its comment changed, and the comment says 3.10 is tested for the image, not as a source floor.
+- [ ] The full suite passes on Python 3.10 installed as CI does (pytest, pysubs2 and jellyfish only) and on 3.11+ (outputs pasted, with interpreter versions).
+- [ ] Dependabot ignores mccloud/subgen in the docker block only; ruff passes; the gate passes; `git diff --stat origin/main...HEAD` lists only ci.yml, dependabot.yml and this task file.
 
 ## Evidence
 
