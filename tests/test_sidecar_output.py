@@ -231,6 +231,8 @@ def _pass(tmp_path, root, **env_extra):
     env["PATH"] = bindir + os.pathsep + env["PATH"]
     for key in ("OUTPUT_MODE", "OUTPUT_SUFFIX"):
         env.pop(key, None)
+    env["MIN_FREE_GB"] = "0"  # no host free-space dependence in these subprocess calls
+    env["MUX_BACKUP_MIN_FREE_PCT"] = "0"
     env.update(MERGE_ROOTS=str(root), APP_DIR=str(app), PYTHONPATH=REPO, CALLLOG=str(tmp_path / "calls.log"))
     env.update({k: str(v) for k, v in env_extra.items()})
     res = subprocess.run(["/bin/sh", MERGE_PASS], env=env, cwd=str(root), capture_output=True, text=True, timeout=120)
