@@ -10,6 +10,7 @@ that shipped since.
 
 ### Added
 
+- `tools/asr_bakeoff.py` adds a `moss:<model>` entrant for an operator-run MOSS-Transcribe-Diarize server (SGLang or vLLM) over the OpenAI-compatible transcription endpoint: `verbose_json` speaker segments where the server returns them, else the model's canonical `[start][Sxx]text[end]` spans, with speaker turns and chunk spans in the Granite shape and per-chunk speaker ids.
 - `tools/asr_bakeoff.py`: the Gemini entrant sends `generationConfig.maxOutputTokens` (`--gemini-max-output-tokens`, default 262144, logged and recorded) and writes a non-STOP response's `finishReason`, `usageMetadata` and text to `<cache dir>/failed/<episode>-chunk<N>-<UTC timestamp>.json` without caching the chunk.
 - **ASR bake-off reports record their environment.** Every `tools/asr_bakeoff.py` report now carries an `env` block (Python, OS, package versions, CUDA, GPU), and a merged `--report-only` report flags same-package version mismatches across its inputs in one line.
 - `tools/asr_bakeoff.py` adds an IBM Granite Speech 4.1 2B Plus entrant (two documented prompt passes per 3.5 min chunk, glossary keyword-biasing arm, no-punctuation scoring).

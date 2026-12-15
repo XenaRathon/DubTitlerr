@@ -3456,3 +3456,237 @@ def test_gemini_incomplete_response_exits_nonzero_naming_reason_episode_and_chun
     seen = capsys.readouterr()
     text = seen.out + seen.err
     assert "MAX_TOKENS" in text and "ep1.mkv" in text and "chunk 1" in text
+
+
+# ------------------------------------------ MOSS-Transcribe-Diarize entrant (moss:<model>)
+# No test reaches the network: every one runs a scripted transport, and urlopen itself is made to fail (_no_network).
+
+MOSS = "moss:OpenMOSS-Team/MOSS-Transcribe-Diarize"
+MOSS_CANON_0 = "[0.10][S01]Hello there[0.40][0.50][S02]General Kenobi[0.90]"
+MOSS_CANON_1 = "[0.10][S01]You are bold[0.50]"
+
+
+def _ok_moss(text):
+    return (200, {}, {"text": text})
+
+
+def _run_moss(monkeypatch, transport, **kw):
+    monkeypatch.delenv("MOSS_API_KEY", raising=False)  # the local-server case sends no key
+    kw.setdefault("name", MOSS)
+    return _run_api(monkeypatch, transport, runner=ab.run_moss, **kw)
+
+
+def test_moss_names_route_to_moss_even_when_the_model_looks_like_whisper(monkeypatch):
+    def fake_run_moss(name, videos, **kw):
+        run = ab.MossRun(name)
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_moss", fake_run_moss)
+    entry = ab.run_entrant("moss:openai/whisper-large-v3", ["x.mkv"], "int8", "/models", "cuda")
+    assert entry["family"] == "moss-transcribe-diarize"
+    assert ab.is_moss_name("moss:openai/whisper-large-v3")
+    assert not ab.is_api_name("moss:openai/whisper-large-v3")
+    assert ab.moss_model(MOSS) == "OpenMOSS-Team/MOSS-Transcribe-Diarize"  # only the prefix is removed
+
+
+def test_moss_run_is_an_api_run_shape_with_its_own_family_label():
+    run = ab.MossRun(MOSS)
+    assert isinstance(run, ab.ApiRun)
+    assert run.family == "moss-transcribe-diarize"
+
+
+def test_parse_moss_uses_verbose_json_segments_with_speaker_keys():
+    doc = {
+        "text": "Welcome everyone To the show",
+        "segments": [
+            {"start": 0.48, "end": 1.66, "text": "Welcome everyone", "speaker": "S01"},
+            {"start": 12.26, "end": 13.90, "text": "To the show", "speaker": "S02"},
+        ],
+    }
+    out = ab.parse_moss_response(doc, 10.0)
+    assert out["timing"] == "segment" and out["unaligned"] == 0
+    assert out["text"] == "Welcome everyone To the show"
+    assert [(s["text"], s["speaker"]) for s in out["segments"]] == [("Welcome everyone", "S01"), ("To the show", "S02")]
+    assert [s["start"] for s in out["segments"]] == pytest.approx([10.48, 22.26])
+    assert [s["end"] for s in out["segments"]] == pytest.approx([11.66, 23.90])
+
+
+def test_parse_moss_reads_canonical_text_spans():
+    out = ab.parse_moss_response({"text": "[0.48][S01]Welcome everyone[1.66][12.26][S02]To the show[13.90]"}, 0.0)
+    assert out["timing"] == "segment" and out["unaligned"] == 0
+    assert out["text"] == "Welcome everyone To the show"  # tags and timestamps are not words
+    assert [(s["text"], s["speaker"], s["start"], s["end"]) for s in out["segments"]] == [
+        ("Welcome everyone", "S01", 0.48, 1.66),
+        ("To the show", "S02", 12.26, 13.90),
+    ]
+
+
+def test_parse_moss_handles_missing_tag_unclosed_backwards_and_unreadable(monkeypatch, capsys, _no_network):
+    text = "\n".join(
+        [
+            "[0.50]untagged hello[1.00]",  # no speaker tag: times still count, no speaker key
+            "[2.00][S01]trailing words",  # unclosed: text kept, no times
+            "[5.00][S02]backwards[4.00]",  # end before start: text kept untimed
+            "just some words no markers",  # unreadable: dropped, counted, logged
+        ]
+    )
+    out = ab.parse_moss_response({"text": text}, 0.0)
+    assert out["timing"] == "segment"  # the one timed span still sets the timing
+    assert out["segments"][0] == {"text": "untagged hello", "start": 0.5, "end": 1.0}
+    assert out["segments"][1] == {"text": "trailing words", "speaker": "S01"}
+    assert out["segments"][1]["text"] == "trailing words" and "start" not in out["segments"][1]
+    assert out["segments"][2]["text"] == "backwards" and "start" not in out["segments"][2]
+    assert len(out["segments"]) == 3  # the unreadable line yields no segment
+    # trailing words (2) + backwards (1) + the unreadable line's words (5): none can become cues
+    assert out["unaligned"] == 2 + 1 + 5
+    assert out["unreadable"] == 1
+    logged = capsys.readouterr().out
+    assert "unclosed" in logged and "backwards" in logged and "unreadable" in logged
+
+
+def test_moss_speaker_tags_and_timestamps_never_reach_scoring():
+    assert ab.normalise_words("[S01] hello") == ["hello"]
+    assert ab.wer("hello there", "[0.48][S01]hello there[1.66]") == 0.0
+
+
+def test_run_moss_emits_speaker_turns_and_chunk_spans_like_granite(monkeypatch, _no_network):
+    t = _Transport(_ok_moss(MOSS_CANON_0), _ok_moss(MOSS_CANON_1))
+    run = _run_moss(monkeypatch, t, seconds=2)
+    assert run.ok, run.error
+    (call,) = t.calls[:1]
+    assert call["url"] == "http://localhost:8000/audio/transcriptions"
+    assert "Authorization" not in call["headers"]  # no key configured: a local server needs none
+    form = t.form(0)
+    assert form["model"] == b"OpenMOSS-Team/MOSS-Transcribe-Diarize"
+    assert form["response_format"] == b"verbose_json"
+    assert form["max_new_tokens"] == str(ab.MOSS_MAX_NEW_TOKENS_DEFAULT).encode()
+    ep = run.episodes[0]
+    assert "error" not in ep and ep["timing"] == "segment"
+    assert ep["text"] == "Hello there General Kenobi You are bold"
+    assert run.words == []  # canonical spans carry no word timings
+    assert ep["chunks"] == [{"start": 0.0, "end": 1.0}, {"start": 1.0, "end": 2.0}]
+    assert [(s["speaker"], s["chunk"]) for s in ep["speakers"]] == [("S01", 0), ("S02", 0), ("S01", 1)]
+    first = ep["speakers"][0]
+    assert first["text"] == "Hello there" and first["start"] == pytest.approx(0.10) and first["end"] == pytest.approx(0.40)
+    assert first["chunk_start"] == 0.0 and first["chunk_end"] == 1.0
+    last = ep["speakers"][-1]
+    assert last["start"] == pytest.approx(1.10) and last["end"] == pytest.approx(1.50)
+    assert last["chunk_start"] == 1.0 and last["chunk_end"] == 2.0
+
+
+def test_run_moss_sends_bearer_and_redacts_the_key(monkeypatch, _no_network):
+    monkeypatch.setenv("MOSS_API_KEY", API_KEY)
+    down = [(503, {}, {"error": {"message": "down"}})] * (ab.API_MAX_RETRIES + 1)
+    t = _Transport(*down)
+    run = _run_api(monkeypatch, t, runner=ab.run_moss, name=MOSS, seconds=1, sleeps=[])
+    assert t.calls[0]["headers"]["Authorization"] == f"Bearer {API_KEY}"
+    err = run.episodes[0]["error"]
+    assert err.startswith("chunk 0:") and API_KEY not in err
+
+
+def test_moss_verbose_json_refusal_falls_back_to_canonical_text(monkeypatch, capsys, _no_network):
+    t = _Transport(
+        (400, {}, {"error": {"code": 400, "message": "verbose_json is not supported"}}),
+        _ok_moss(MOSS_CANON_0),
+        _ok_moss(MOSS_CANON_1),
+    )
+    run = _run_moss(monkeypatch, t, seconds=2)
+    ep = run.episodes[0]
+    assert "error" not in ep and ep["timing"] == "segment"
+    assert [(s["speaker"], s["chunk"]) for s in ep["speakers"]] == [("S01", 0), ("S02", 0), ("S01", 1)]
+    assert [t.form(i)["response_format"] for i in (0, 1, 2)] == [b"verbose_json", b"json", b"json"]
+    assert "verbose_json" in capsys.readouterr().out  # the downgrade is logged
+
+
+def test_moss_failed_chunk_names_the_chunk_and_caches_finished_ones(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "m.json")
+    down = [(503, {}, {"error": {"message": "down"}})] * (ab.API_MAX_RETRIES + 1)
+    t1 = _Transport(_ok_moss(MOSS_CANON_0), *down)
+    run1 = _run_moss(monkeypatch, t1, seconds=2, out_path=out_path, sleeps=[])
+    assert run1.episodes[0]["error"].startswith("chunk 1:")
+    t2 = _Transport(_ok_moss(MOSS_CANON_1))
+    run2 = _run_moss(monkeypatch, t2, seconds=2, out_path=out_path)
+    assert len(t2.calls) == 1  # chunk 0 came from the cache
+    ep = run2.episodes[0]
+    assert "error" not in ep and ep["text"] == "Hello there General Kenobi You are bold"
+
+
+def test_moss_cache_records_do_not_reuse_api_records(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "m.json")
+    api_t = _Transport(_ok([{"word": "A", "start": 0, "end": 0.2}]))
+    _run_api(monkeypatch, api_t, seconds=1, out_path=out_path)
+    moss_t = _Transport(_ok_moss(MOSS_CANON_0))
+    run = _run_moss(monkeypatch, moss_t, seconds=1, out_path=out_path)
+    assert run.ok and len(moss_t.calls) == 1  # the api: chunk is not a hit for moss:
+    bases = {json.loads(line)["base"] for line in next(tmp_path.glob("*.jsonl")).read_text().splitlines()}
+    assert any("parser=moss" in b for b in bases)
+
+
+def test_run_entrant_labels_moss_with_chunk_and_token_budget(monkeypatch):
+    seen = []
+
+    def fake(name, videos, **kw):
+        seen.append(kw)
+        run = ab.MossRun(name)
+        run.moss_chunk_s = kw.get("chunk_s") or ab.MOSS_CHUNK_S_DEFAULT
+        run.moss_max_new_tokens = kw.get("max_new_tokens") or ab.MOSS_MAX_NEW_TOKENS_DEFAULT
+        run.episodes = [{"episode": "e.mkv", "timing": "segment"}]
+        return run
+
+    monkeypatch.setattr(ab, "run_moss", fake)
+    entry = ab.run_entrant(MOSS, ["e.mkv"], "int8", "/m", "cuda", moss_chunk_s=600.0, moss_max_new_tokens=4096)
+    assert entry["model"] == f"{MOSS} (chunk=600s, max_new_tokens=4096)"
+    assert entry["family"] == "moss-transcribe-diarize"
+    assert entry["timing_source"] == "segment"
+    assert entry["speaker_id_scope"] == "per-chunk"
+    assert entry["moss_chunk_s"] == 600.0 and entry["moss_max_new_tokens"] == 4096
+    assert seen[0]["moss_base"] is None and seen[0]["moss_key_env"] is None
+
+
+def test_moss_defaults_are_logged_and_the_window_is_capped(monkeypatch, capsys, _no_network):
+    run = _run_moss(monkeypatch, _Transport(_ok_moss(MOSS_CANON_0)), seconds=1, chunk_s=None)
+    assert run.ok, run.error
+    out = capsys.readouterr().out
+    assert "--moss-base unset" in out and "--moss-chunk-s unset" in out and "--moss-max-new-tokens unset" in out
+    assert ab.MOSS_CHUNK_S_DEFAULT == 600.0 <= ab.API_MAX_CHUNK_S  # inside the multipart cap
+    bad = _run_moss(monkeypatch, _Transport(), seconds=1, chunk_s=1000.0)
+    assert "outside 1.." in bad.error and bad.episodes == []
+    bad_tokens = _run_moss(monkeypatch, _Transport(), seconds=1, max_new_tokens=0)
+    assert bad_tokens.error == "--moss-max-new-tokens 0 must be positive"
+
+
+def test_moss_is_a_non_gpu_entrant_with_its_own_family():
+    assert ab._is_non_gpu_entrant(MOSS)
+    assert ab._entrant_family(MOSS) == "moss-transcribe-diarize"
+
+
+def test_a_moss_only_run_never_imports_generate_or_torch(monkeypatch, tmp_path, _no_network):
+    monkeypatch.setitem(sys.modules, "generate", None)  # `import generate` would raise ImportError
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    _local_audio(monkeypatch, seconds=1)
+    real = ab.run_moss
+    monkeypatch.setattr(ab, "run_moss", lambda n, v, **kw: _run_api(monkeypatch, _Transport(), runner=real, **kw))
+    out = tmp_path / "r.json"
+    argv = ["e1.mkv", "--models", MOSS, "--moss-chunk-s", "1", "--out", str(out)]
+    assert ab.main(argv) == 0
+
+
+def test_print_verdict_says_moss_speaker_ids_reset_per_chunk(capsys):
+    moss = {**_verdict_entry(MOSS), "family": "moss-transcribe-diarize", "timing_source": "segment"}
+    ab.print_verdict(ab.shape_report([moss], {}))
+    out = capsys.readouterr().out
+    assert "segment timings" in out and "speaker" in out and "per chunk" in out
+
+
+def test_cli_logs_the_moss_defaults(monkeypatch, capsys):
+    monkeypatch.setattr(ab, "run_entrant", lambda *a, **k: {"model": "x", "episodes": [], "verdict": "did not load"})
+    monkeypatch.setattr(ab, "shape_report", lambda e, p: {"entrants": e})
+    monkeypatch.setattr(ab, "pairwise_agreement", lambda e: {})
+    monkeypatch.setattr(ab, "print_verdict", lambda r: None)
+    monkeypatch.setattr(ab, "score_against_references", lambda e, r: None)
+    assert ab.main(["e.mkv", "--models", MOSS]) == 0
+    out = capsys.readouterr().out
+    assert "--moss-base not given: using the default" in out
+

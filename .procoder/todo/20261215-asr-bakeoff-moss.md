@@ -37,3 +37,23 @@ No credit lines are required. Run the full suite with `.venv/bin` first on PATH 
 ## Evidence
 
 ## Result
+
+Done on branch `feat/asr-bakeoff-moss` (commit `675ac3f`), not pushed. `git diff --stat origin/main...HEAD` lists only the Owns files (CHANGELOG, README MOSS section, bakeoff tool + tests). origin/main was already merged in (nothing to resolve).
+
+What was relied on, from the docs (not memory):
+
+- Model card: MOSS-Transcribe-Diarize is a 0.9B joint ASR+diarization model (Apache-2.0, 50+ languages); its spans print as `[start][Sxx]text[end]` and the ids are relative to that input; one pass handles up to 90 minutes. https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize
+- Serving: SGLang (default port 8000) or a pinned vLLM nightly over the OpenAI-compatible transcription endpoint; an SGLang omni server returns `verbose_json` parsed speaker segments while `json` returns text only; the long-audio curl example budgets 65536 new tokens. https://github.com/OpenMOSS/MOSS-Transcribe-Diarize
+
+What the entrant does (`moss:<model>`, `--moss-base` default `http://localhost:8000`, `--moss-key-env` default `MOSS_API_KEY`, `--moss-chunk-s` default 600 capped at 779, `--moss-max-new-tokens` default 65536 sent as a form field):
+
+- Shares the `api:` transport via a generalized `_run_chunked_api` (retry/backoff/auth-stop, episode/chunk JSONL resume); `run_api` is a thin wrapper with identical behavior. stdlib HTTP only, no model in-process, key optional (no `Authorization` header when empty).
+- 600 s chunks sit far inside the model's own 90-minute window, bounding per-request latency/memory; the 779 s cap stays the shared 25 MB multipart one. Socket timeout is max(180 s, 3x chunk).
+- `verbose_json` segments land with their `speaker` keys; anything else is parsed as canonical spans (multi-span lines, tag-less spans keep times, unclosed/backwards spans keep text untimed, unreadable lines counted + logged, never silent). Tags/timestamps never reach scored text; `test_moss_speaker_tag_cannot_count_as_a_word` proves `[S01]` is not a word.
+- Episodes carry Granite-shaped `speakers` turns + `chunks` spans for #134; `speaker_id_scope: per-chunk` is on the entry and in the verdict CAVEAT. Cache base carries `parser=moss|max_new_tokens`, so moss: chunks never reuse api: records. Failed chunks are named with the server error; finished chunks persist per completion.
+
+Evidence:
+
+- 17 new tests, all stubbed-transport, no network/model (parser cases, turns/chunks shape, bearer/redaction, verbose fallback, failed-chunk name + resume, cache isolation, entry label, defaults/caps, non-gpu/family, no-heavy-import, verdict caveat, CLI defaults). Focused: `tests/test_asr_bakeoff.py` 180 passed (exit 0).
+- Full suite (`.venv/bin` first on PATH, single `-q`): 5725 collected (5708 + 17 new), exit 0, no failures. Note: this pytest setup prints dots with no summary line, so there is no summary line to paste; the exit code is the verdict.
+- `procoder check`: 4 clean, 0 unformatted, 284 hygiene findings (all info/maintain/docstring style, e.g. C901 on the shared runner). 1 blocking remains: the gate's `python tests` step, which runs without the venv and fails collection on the pristine tree too (`ModuleNotFoundError: No module named 'pysubs2'`, verified via `git stash`) — pre-existing and environmental, not from this change. Fixed along the way: 4 blocking lint findings of mine (3 E501 wraps, 1 explicit `strict=False`) and the formatter diffs.
