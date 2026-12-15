@@ -52,9 +52,9 @@
     spellcheck="false"
   />
   <div class="settings-actions">
-    <button class="secondary" type="button" onclick={() => (shown = !shown)}
-      >{shown ? 'Hide key' : 'Show key'}</button
-    >
+    <button class="secondary" type="button" onclick={() => (shown = !shown)}>
+      {shown ? 'Hide key' : 'Show key'}
+    </button>
     <button class="secondary" type="button" onclick={copy}>Copy</button>
     <button class="secondary" type="button" onclick={reset}>Reset key</button>
   </div>

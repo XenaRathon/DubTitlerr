@@ -55,15 +55,15 @@
       bind:value={password}
       autocomplete="current-password"
     />
-    <label class="remember" for="remember"
-      ><input id="remember" type="checkbox" bind:checked={remember} /> Keep me signed in for 30 days</label
-    >
-    <button class="primary" disabled={busy}
-      >{#if busy}<LoaderCircle class="spin" size={17} />{:else}<ChevronRight size={17} />{/if}{busy
+    <label class="remember" for="remember">
+      <input id="remember" type="checkbox" bind:checked={remember} /> Keep me signed in for 30 days
+    </label>
+    <button class="primary" disabled={busy}>
+      {#if busy}<LoaderCircle class="spin" size={17} />{:else}<ChevronRight size={17} />{/if}{busy
         ? 'Signing in…'
-        : 'Sign in'}</button
-    >{#if error || notice}<p class="inline-error" role="alert">{error || notice}</p>{/if}<small
-      ><ShieldCheck size={14} />Your session stays in this browser. No external services.</small
-    >
+        : 'Sign in'}
+    </button>{#if error || notice}<p class="inline-error" role="alert">{error || notice}</p>{/if}<small>
+      <ShieldCheck size={14} />Your session stays in this browser. No external services.
+    </small>
   </form>
 </section>

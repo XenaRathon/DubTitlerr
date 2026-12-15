@@ -260,8 +260,10 @@
       onclick={() => {
         void load();
         void loadCurrent();
-      }}>Refresh</button
+      }}
     >
+      Refresh
+    </button>
   </header>
   <p class="page-sub">{queueSummary}</p>
 
@@ -316,9 +318,9 @@
         spellcheck="false"
         aria-describedby={showsFailed ? 'runs-show-hint' : undefined}
       />
-      {#if showsFailed}<small id="runs-show-hint" class="runs-hint"
-          >Show list unavailable; type the directory name.</small
-        >{/if}
+      {#if showsFailed}<small id="runs-show-hint" class="runs-hint">
+          Show list unavailable; type the directory name.
+        </small>{/if}
       <datalist id="runs-show-options">
         {#each shows as name (name)}<option value={name}></option>{/each}
       </datalist>
@@ -346,9 +348,9 @@
         autocomplete="off"
         spellcheck="false"
       />
-      <label class="runs-check"
-        ><input type="checkbox" bind:checked={requireEng} />Require English audio</label
-      >
+      <label class="runs-check">
+        <input type="checkbox" bind:checked={requireEng} />Require English audio
+      </label>
       <div class="runs-actions">
         <button class="primary" type="submit" disabled={queuing}>Queue run</button>
       </div>
@@ -416,8 +418,9 @@
             void saveSchedule();
           }}
         >
-          <label class="runs-check"><input type="checkbox" bind:checked={schedEnabled} />Window enabled</label
-          >
+          <label class="runs-check">
+            <input type="checkbox" bind:checked={schedEnabled} />Window enabled
+          </label>
           <!-- With the window off the times are kept but not editable, so it is clear they do nothing yet. -->
           <label for="runs-open">Open</label>
           <input id="runs-open" type="time" bind:value={schedOpen} disabled={!schedEnabled} />

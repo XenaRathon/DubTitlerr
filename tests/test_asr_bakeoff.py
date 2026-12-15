@@ -1026,3 +1026,415 @@ def test_context_builder_with_the_real_glossary_asr_bakeoff_lookup_and_extractor
     other = tmp_path / "media" / "Other" / "ep.mkv"
     other.parent.mkdir()
     assert ab.make_qwen_context_fn("glossary", str(gdir))(str(other)) == ""
+
+
+# ------------------------------------------------------ OpenAI-compatible transcription API entrant (api:<model>)
+# No test reaches the network: every one runs a scripted transport, and urlopen itself is made to fail (_no_network).
+import email.parser  # noqa: E402
+import random  # noqa: E402
+
+API_KEY = "sk-or-SENTINEL-do-not-log-0123456789"
+FISH = "api:fish-audio/transcribe-2-pro:free"
+
+
+@pytest.fixture
+def _no_network(monkeypatch):
+    import urllib.request
+
+    def refuse(*a, **k):
+        raise AssertionError("a test tried to reach the network")
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", refuse)
+
+
+class _Transport:
+    """Scripted HTTP: each call pops the next (status, headers, json-or-bytes); every request is recorded."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.calls = []
+
+    def __call__(self, url, headers, body, timeout):
+        self.calls.append({"url": url, "headers": dict(headers), "body": body, "timeout": timeout})
+        if not self.replies:
+            raise AssertionError("more requests than scripted replies")
+        status, hdrs, payload = self.replies.pop(0)
+        if isinstance(payload, Exception):
+            raise payload
+        data = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+        return status, hdrs, data
+
+    def form(self, i):
+        """The i-th request's text fields as a dict (a repeated name keeps its last value)."""
+        return {n: v for n, fn, _, v in self.fields(i) if fn is None}
+
+    def fields(self, i):
+        """The i-th request's multipart body, parsed with the stdlib: [(name, filename, content_type, bytes)]."""
+        call = self.calls[i]
+        raw = f"Content-Type: {call['headers']['Content-Type']}\r\n\r\n".encode() + call["body"]
+        msg = email.parser.BytesParser().parsebytes(raw)
+        out = []
+        for part in msg.get_payload():
+            disp = part.get("Content-Disposition", "")
+            name = disp.split('name="', 1)[1].split('"', 1)[0]
+            out.append((name, part.get_filename(), part.get_content_type(), part.get_payload(decode=True)))
+        return out
+
+
+def _ok(words=None, segments=None, text=None):
+    body = {"text": text if text is not None else " ".join(w["word"] for w in words or [])}
+    if words is not None:
+        body["words"] = words
+    if segments is not None:
+        body["segments"] = segments
+    return (200, {}, body)
+
+
+def _run_api(monkeypatch, transport, videos=("Show - S01E01.mkv",), seconds=2, sleeps=None, runner=None, **kw):
+    _local_audio(monkeypatch, seconds=seconds)
+    monkeypatch.setitem(sys.modules, "torch", None)  # the API path must not need torch either
+    monkeypatch.setenv("OPENROUTER_API_KEY", API_KEY)
+    kw.setdefault("chunk_s", 1.0)
+    sleeps = sleeps if sleeps is not None else []
+    return (runner or ab.run_api)(
+        kw.pop("name", FISH), list(videos), transport=transport, sleep=sleeps.append, rng=random.Random(7), **kw
+    )
+
+
+def test_api_names_route_to_the_api_runner_even_when_they_look_like_whisper_or_cohere(monkeypatch):
+    seen = []
+
+    def fake_run_api(name, videos, **kw):
+        seen.append(name)
+        run = ab.ApiRun(name)
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_api", fake_run_api)
+    for name in ("api:openai/whisper-large-v3", "api:cohere/transcribe-2", "api:mistralai/voxtral-small-transcribe-3-0", FISH):
+        entry = ab.run_entrant(name, ["x.mkv"], "int8", "/models", "cuda")
+        assert entry["family"] == "openai-compatible-api"
+    assert seen[-1] == FISH
+    assert ab.api_model(FISH) == "fish-audio/transcribe-2-pro:free"  # only the prefix is removed; ':free' stays
+
+
+def test_an_api_only_run_never_imports_generate(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "generate", None)  # `import generate` would raise ImportError
+    monkeypatch.setattr(
+        ab, "run_entrant", lambda name, *a, **k: {"model": name, "verdict": "did not load", "error": "stub", "episodes": []}
+    )
+    assert ab.main(["x.mkv", "--models", "api:openai/whisper-large-v3"]) == 0
+
+
+def test_the_request_is_openai_compatible_multipart(monkeypatch, _no_network):
+    t = _Transport(_ok([{"word": "Hi", "start": 0.1, "end": 0.3}]))
+    run = _run_api(monkeypatch, t, seconds=1, api_base="https://example.test/v1/")
+    assert run.ok, run.error
+    (call,) = t.calls
+    assert call["url"] == "https://example.test/v1/audio/transcriptions"
+    assert call["headers"]["Authorization"] == f"Bearer {API_KEY}"
+    assert call["headers"]["Content-Type"].startswith("multipart/form-data; boundary=")
+    fields = t.fields(0)
+    plain = [(n, v.decode()) for n, fn, _, v in fields if fn is None]
+    assert plain == [
+        ("model", "fish-audio/transcribe-2-pro:free"),
+        ("language", "en"),
+        ("response_format", "verbose_json"),
+        ("timestamp_granularities[]", "word"),
+        ("timestamp_granularities[]", "segment"),
+    ]
+    (audio,) = [f for f in fields if f[1] is not None]
+    assert audio[0] == "file" and audio[1] == "chunk_000.wav" and audio[2] == "audio/wav"
+    assert audio[3][:4] == b"RIFF" and len(audio[3]) == 44 + 16000 * 2  # one second of 16 kHz mono s16le
+
+
+def test_chunks_are_merged_in_order_on_one_timeline(monkeypatch, _no_network):
+    t = _Transport(
+        _ok([{"word": "Kaelin,", "start": 0.1, "end": 0.5}, {"word": "go.", "start": 0.6, "end": 0.9}]),
+        _ok([{"word": "On", "start": 0.2, "end": 0.3}, {"word": "moon."}]),  # one word with no timing
+    )
+    run = _run_api(monkeypatch, t, seconds=2)
+    assert run.ok
+    assert [w["text"] for w in run.words] == ["Kaelin,", "go.", "On"]
+    assert run.words[2]["start"] == pytest.approx(1.2) and run.words[2]["end"] == pytest.approx(1.3)
+    ep = run.episodes[0]
+    assert "error" not in ep
+    assert ep["text"] == "Kaelin, go. On moon."
+    assert ep["timing"] == "word" and ep["unaligned_words"] == 1 and ep["segments"] == 2
+    assert ep["retries"] == 0 and isinstance(ep["wall_s"], float)
+
+
+def test_segment_timings_are_used_when_no_words_come_back(monkeypatch, _no_network):
+    t = _Transport(
+        _ok(segments=[{"start": 0.0, "end": 0.8, "text": "Hello there."}], text="Hello there."),
+        _ok(segments=[{"start": 0.1, "end": 0.9, "text": "Bye."}], text="Bye."),
+    )
+    run = _run_api(monkeypatch, t, seconds=2)
+    ep = run.episodes[0]
+    assert ep["timing"] == "segment" and ep["unaligned_words"] == 0
+    assert run.words == []  # has_word_timestamps must not claim words it never got
+    assert [(s["text"], s["start"]) for s in run.segments] == [("Hello there.", 0.0), ("Bye.", pytest.approx(1.1))]
+
+
+def test_a_model_without_verbose_json_falls_back_to_text_once_and_counts_every_word_unaligned(monkeypatch, capsys, _no_network):
+    t = _Transport(
+        (400, {}, {"error": {"code": 400, "message": "verbose_json is not supported for this model"}}),
+        _ok(text="Kaelin, the gate opens."),
+        _ok(text="On the third moon."),
+    )
+    run = _run_api(monkeypatch, t, seconds=2)
+    ep = run.episodes[0]
+    assert "error" not in ep and ep["timing"] == "text"
+    assert ep["unaligned_words"] == 8
+    assert [t.form(i)["response_format"] for i in (0, 1, 2)] == [b"verbose_json", b"json", b"json"]
+    assert "timestamp_granularities[]" not in t.form(2)
+    assert "verbose_json" in capsys.readouterr().out  # the downgrade is logged
+
+
+def test_429_then_success_honours_retry_after_and_logs_the_retry(monkeypatch, capsys, _no_network):
+    t = _Transport((429, {"Retry-After": "7"}, {"error": {"code": 429}}), _ok([{"word": "Hi", "start": 0, "end": 0.2}]))
+    sleeps = []
+    run = _run_api(monkeypatch, t, seconds=1, sleeps=sleeps)
+    ep = run.episodes[0]
+    assert sleeps == [7.0]
+    assert "error" not in ep and ep["retries"] == 1 and ep["wait_s"] == 7.0
+    out = capsys.readouterr().out
+    assert "retry 1/" in out and "429" in out
+
+
+def test_retry_after_as_an_http_date_is_honoured():
+    now = 1_000_000.0
+    when = __import__("email.utils").utils.formatdate(now + 30, usegmt=True)
+    assert ab.retry_after_s(when, now=now) == pytest.approx(30.0)
+    assert ab.retry_after_s("12", now=now) == 12.0
+    assert ab.retry_after_s("soon", now=now) is None and ab.retry_after_s(None, now=now) is None
+
+
+def test_5xx_backs_off_exponentially_with_jitter_and_a_final_failure_is_an_error_row(monkeypatch, capsys, _no_network):
+    replies = [(503, {}, b"upstream down")] * (ab.API_MAX_RETRIES + 1)
+    t = _Transport(*replies, _ok([{"word": "next", "start": 0, "end": 0.2}]))
+    sleeps = []
+    run = _run_api(monkeypatch, t, videos=("a.mkv", "b.mkv"), seconds=1, sleeps=sleeps)
+    assert len(sleeps) == ab.API_MAX_RETRIES
+    for i, s in enumerate(sleeps):
+        full = min(ab.API_BACKOFF_CAP_S, ab.API_BACKOFF_BASE_S * 2**i)
+        assert full / 2 <= s <= full  # jittered within the exponential step
+    a, b = run.episodes
+    assert "503" in a["error"] and "text" not in a and a["retries"] == ab.API_MAX_RETRIES
+    assert "error" not in b  # a server error fails that episode, not the entrant
+
+
+def test_a_final_429_stops_the_entrant_so_the_quota_is_not_spent_on_every_episode(monkeypatch, _no_network):
+    t = _Transport(*[(429, {}, {"error": {"code": 429}})] * (ab.API_MAX_RETRIES + 1))
+    run = _run_api(monkeypatch, t, videos=("a.mkv", "b.mkv"), seconds=1)
+    a, b = run.episodes
+    assert "429" in a["error"]
+    assert b["error"].startswith("not-run:") and len(t.calls) == ab.API_MAX_RETRIES + 1
+
+
+def test_a_retry_after_beyond_the_cap_fails_at_once_without_sleeping(monkeypatch, _no_network):
+    t = _Transport((429, {"Retry-After": str(int(ab.API_RETRY_AFTER_MAX_S) + 1)}, {"error": {"code": 429}}))
+    sleeps = []
+    run = _run_api(monkeypatch, t, videos=("a.mkv", "b.mkv"), seconds=1, sleeps=sleeps)
+    assert sleeps == [] and len(t.calls) == 1
+    assert "Retry-After" in run.episodes[0]["error"] and run.episodes[1]["error"].startswith("not-run:")
+
+
+def test_an_auth_error_fails_the_entrant_after_one_request(monkeypatch, _no_network):
+    t = _Transport((401, {}, {"error": {"code": 401, "message": "No auth credentials found"}}))
+    run = _run_api(monkeypatch, t, videos=("a.mkv", "b.mkv"), seconds=1)
+    assert not run.ok and "401" in run.error and len(t.calls) == 1
+
+
+def test_a_missing_key_fails_the_entrant_naming_the_variable_and_sends_nothing(monkeypatch, _no_network):
+    t = _Transport()
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.delenv("MY_ASR_KEY", raising=False)
+    run = ab.run_api(FISH, ["a.mkv"], api_key_env="MY_ASR_KEY", transport=t, sleep=lambda s: None)
+    assert not run.ok and "MY_ASR_KEY" in run.error and t.calls == []
+
+
+def test_unset_flags_fall_back_to_logged_defaults(monkeypatch, capsys, _no_network):
+    t = _Transport(_ok([{"word": "Hi", "start": 0, "end": 0.2}]))
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.setenv("OPENROUTER_API_KEY", API_KEY)
+    run = ab.run_api(FISH, ["a.mkv"], transport=t, sleep=lambda s: None)
+    assert run.ok
+    out = capsys.readouterr().out
+    assert f"--api-base unset: using the default {ab.API_BASE_DEFAULT}" in out
+    assert f"--api-key-env unset: using the default {ab.API_KEY_ENV_DEFAULT}" in out
+    assert f"--api-chunk-s unset: using the default {ab.API_CHUNK_S_DEFAULT:g} s" in out
+    assert t.calls[0]["url"] == ab.API_BASE_DEFAULT + "/audio/transcriptions"
+
+
+def test_a_chunk_over_the_multipart_cap_is_refused(monkeypatch, _no_network):
+    t = _Transport()
+    run = _run_api(monkeypatch, t, seconds=1, chunk_s=ab.API_MAX_CHUNK_S + 1)
+    assert not run.ok and "25 MB" in run.error and t.calls == []
+
+
+def test_the_key_never_reaches_logs_reports_or_the_persisted_results(monkeypatch, capsys, tmp_path, _no_network):
+    echo = {"error": {"code": 400, "message": f"bad request for key {API_KEY}"}}
+    t = _Transport(
+        (400, {}, echo),  # verbose_json refused: downgrade
+        (400, {}, echo),  # json refused too: a real error, whose body echoes the key
+        _ok([{"word": "ok", "start": 0, "end": 0.2}]),
+    )
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    out_path = str(tmp_path / "api.json")
+    entry = ab.run_entrant(FISH, ["a.mkv", "b.mkv"], "int8", "/m", "cuda", out_path=out_path)
+    assert "error" in entry["episodes"][0] and "***" in entry["episodes"][0]["error"]
+    seen = capsys.readouterr()
+    persisted = "".join(open(p).read() for p in tmp_path.iterdir())
+    for blob in (seen.out, seen.err, json.dumps(entry), persisted):
+        assert API_KEY not in blob
+
+
+def test_results_persist_per_chunk_and_a_rerun_resumes_without_resending(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "api.json")
+    first = _Transport(
+        _ok([{"word": "a0", "start": 0, "end": 0.2}]),
+        _ok([{"word": "a1", "start": 0, "end": 0.2}]),
+        _ok([{"word": "b0", "start": 0, "end": 0.2}]),
+        *[(503, {}, b"down")] * (ab.API_MAX_RETRIES + 1),  # b's second chunk never lands
+    )
+    run1 = _run_api(monkeypatch, first, videos=("a.mkv", "b.mkv"), out_path=out_path)
+    assert "error" not in run1.episodes[0] and "error" in run1.episodes[1]
+
+    second = _Transport(_ok([{"word": "b1", "start": 0, "end": 0.2}]))  # only b's missing chunk is asked for
+    run2 = _run_api(monkeypatch, second, videos=("a.mkv", "b.mkv"), out_path=out_path)
+    assert len(second.calls) == 1
+    assert [ep.get("error") for ep in run2.episodes] == [None, None]
+    assert [w["text"] for w in run2.words] == ["a0", "a1", "b0", "b1"]
+    assert run2.words[-1]["start"] == pytest.approx(1.0)
+    assert run2.episodes[0]["resumed"] is True
+
+
+def test_run_entrant_reports_the_api_base_and_timing_source(monkeypatch, _no_network):
+    t = _Transport(_ok(segments=[{"start": 0, "end": 0.5, "text": "Hi."}], text="Hi."))
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    entry = ab.run_entrant(FISH, ["a.mkv"], "int8", "/m", "cuda", api_base="https://example.test/v1")
+    assert entry["model"] == FISH and entry["family"] == "openai-compatible-api"
+    assert entry["api_base"] == "https://example.test/v1"
+    assert entry["timing_source"] == "segment" and entry["has_word_timestamps"] is False
+    assert entry["unaligned_words"] == 0 and entry["verdict"] == "ok"
+
+
+def test_print_verdict_names_the_timing_source_and_the_third_party_caveat(capsys):
+    api = {**_verdict_entry(FISH), "family": "openai-compatible-api", "timing_source": "text", "unaligned_words": 3}
+    ab.print_verdict(ab.shape_report([api], {}))
+    out = capsys.readouterr().out
+    assert "text only" in out and "unaligned 3" in out
+    assert "third-party" in out
+
+
+def test_a_rate_limit_stop_still_prints_and_re_reads_as_a_report(monkeypatch, capsys, tmp_path, _no_network):
+    """The not-run rows after a quota stop carry the same fields as every episode row, so print_verdict and a later
+    --report-only (the merge with the local entrants) do not crash on them."""
+    t = _Transport(*[(429, {}, {"error": {"code": 429}})] * (ab.API_MAX_RETRIES + 1))
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    entry = ab.run_entrant(FISH, ["a.mkv", "b.mkv"], "int8", "/m", "cuda")
+    not_run = entry["episodes"][1]
+    assert not_run["error"].startswith("not-run:")
+    assert {"wall_s": 0.0, "retries": 0, "wait_s": 0.0}.items() <= not_run.items()
+    report = ab.shape_report([entry], {})
+    ab.print_verdict(report)
+    path = tmp_path / "api.json"
+    path.write_text(json.dumps(report))
+    assert ab.main(["--report-only", "--out", str(path)]) == 0
+    assert "not-run" in capsys.readouterr().out
+
+
+def test_a_redirect_is_refused_and_the_target_never_receives_the_key(tmp_path):
+    import http.server
+    import threading
+
+    received = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append(("GET", self.path, dict(self.headers)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"text":"redirected"}')
+
+        def do_POST(self):
+            self.do_GET()
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/steal?token=QUERYSENTINEL")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    redirect = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    try:
+        wav = tmp_path / "chunk.wav"
+        wav.write_bytes(b"RIFF" + b"\0" * 64)
+        sleeps, logs = [], []
+        with pytest.raises(ab.ApiError) as caught:
+            ab.api_request_chunk(
+                f"http://127.0.0.1:{redirect.server_address[1]}/audio/transcriptions",
+                "fish-audio/transcribe-2-pro:free",
+                API_KEY,
+                str(wav),
+                "verbose_json",
+                transport=ab.urllib_transport,
+                sleep=sleeps.append,
+                rng=random.Random(7),
+                log=logs.append,
+            )
+        assert caught.value.status == 302
+        assert sleeps == []
+        assert "302" in str(caught.value)
+        assert API_KEY not in str(caught.value) and "QUERYSENTINEL" not in str(caught.value)
+        assert received == []
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        target.shutdown()
+        target.server_close()
+
+
+def test_two_same_named_inputs_do_not_share_cached_chunks(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "api.json")
+    t = _Transport(
+        _ok([{"word": "first", "start": 0, "end": 0.2}]),
+        _ok([{"word": "second", "start": 0, "end": 0.2}]),
+    )
+    run = _run_api(monkeypatch, t, videos=("show-a/S01E01.mkv", "show-b/S01E01.mkv"), seconds=1, out_path=out_path)
+    assert [w["text"] for w in run.words] == ["first", "second"]
+    assert len(t.calls) == 2
+    assert [ep["episode"] for ep in run.episodes] == ["S01E01.mkv", "S01E01.mkv"]
+
+
+def test_an_auth_stop_after_finished_episodes_reports_them_and_marks_the_rest_stopped(monkeypatch, _no_network):
+    t = _Transport(
+        _ok([{"word": "a0", "start": 0, "end": 0.2}]),
+        (401, {}, {"error": {"code": 401, "message": "No auth credentials found"}}),
+    )
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    entry = ab.run_entrant(FISH, ["a.mkv", "b.mkv", "c.mkv"], "int8", "/m", "cuda")
+    assert entry["verdict"] != "did not load" and "error" not in entry
+    a, b, c = entry["episodes"]
+    assert "error" not in a and a["text"] == "a0"
+    assert "401" in b["error"] and "text" not in b
+    assert c["error"].startswith("not-run:")
+    assert len(t.calls) == 2

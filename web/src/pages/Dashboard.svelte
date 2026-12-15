@@ -201,29 +201,30 @@
   <section class="stats dashboard-stats" aria-label="Builder heartbeat">
     <article>
       <div>
-        <span>Builder heartbeat</span><strong>{formatAge(header?.builder_heartbeat_age_s ?? null)}</strong
-        ><small>Time since the builder last checked in</small>
+        <span>Builder heartbeat</span><strong>
+          {formatAge(header?.builder_heartbeat_age_s ?? null)}
+        </strong><small>Time since the builder last checked in</small>
       </div>
     </article>
     <article>
       <div>
-        <span>Last sweep end</span><strong title={formatTime(header?.last_sweep_end ?? null)}
-          >{formatAgo(header?.last_sweep_end ?? null)}</strong
-        ><small>When the last sweep finished</small>
+        <span>Last sweep end</span><strong title={formatTime(header?.last_sweep_end ?? null)}>
+          {formatAgo(header?.last_sweep_end ?? null)}
+        </strong><small>When the last sweep finished</small>
       </div>
     </article>
     <article>
       <div>
-        <span>Index cache age</span><strong>{formatAge(header?.cache_age_s ?? null)}</strong><small
-          >How old the library index is</small
-        >
+        <span>Index cache age</span><strong>{formatAge(header?.cache_age_s ?? null)}</strong><small>
+          How old the library index is
+        </small>
       </div>
     </article>
     <article>
       <div>
-        <span>Current show</span><strong class:unset={!header?.current_show}
-          >{header?.current_show || 'not reported'}</strong
-        ><small>What the builder is working on</small>
+        <span>Current show</span><strong class:unset={!header?.current_show}>
+          {header?.current_show || 'not reported'}
+        </strong><small>What the builder is working on</small>
       </div>
     </article>
   </section>
@@ -315,23 +316,29 @@
         type="button"
         aria-label="Previous page"
         disabled={loading || page <= 1}
-        onclick={() => goto(page - 1)}>Previous</button
+        onclick={() => goto(page - 1)}
       >
+        Previous
+      </button>
       {#each window_ as p (p)}<button
           class="secondary"
           type="button"
           aria-label={`Go to page ${p}`}
           aria-current={p === page ? 'page' : undefined}
           disabled={loading || p === page}
-          onclick={() => goto(p)}>{p}</button
-        >{/each}
+          onclick={() => goto(p)}
+        >
+          {p}
+        </button>{/each}
       <button
         class="secondary"
         type="button"
         aria-label="Next page"
         disabled={loading || page >= pages}
-        onclick={() => goto(page + 1)}>Next</button
+        onclick={() => goto(page + 1)}
       >
+        Next
+      </button>
     </nav>
   {/if}
 </section>

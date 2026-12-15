@@ -140,8 +140,9 @@
           value={c.kind}
           onchange={(e) => update(i, { kind: e.currentTarget.value })}
         >
-          {#each rules?.kinds ?? [] as kind (kind)}<option value={kind}>{KIND_LABELS[kind] ?? kind}</option
-            >{/each}
+          {#each rules?.kinds ?? [] as kind (kind)}<option value={kind}>
+              {KIND_LABELS[kind] ?? kind}
+            </option>{/each}
         </select>
         {#if fieldError(c, i, 'kind')}<p class="field-error" role="alert">{fieldError(c, i, 'kind')}</p>{/if}
       </div>
@@ -190,9 +191,9 @@
                 update(i, { key: e.currentTarget.value === '' ? undefined : e.currentTarget.value })}
             />
             {#if c.api_key?.set && c.key !== CLEAR}
-              <button class="secondary" type="button" onclick={() => update(i, { key: CLEAR })}
-                >Clear key</button
-              >
+              <button class="secondary" type="button" onclick={() => update(i, { key: CLEAR })}>
+                Clear key
+              </button>
             {/if}
             {#if c.key === CLEAR}<span class="hint">The key is cleared when you save.</span>{/if}
           {:else}
@@ -254,14 +255,17 @@
             disabled={!testable(c) || testing[`conn:${c.name}`]}
             title={testable(c) ? '' : 'Save this connection first'}
             onclick={() => void run(`conn:${c.name}`, { connection: c.name })}
-            >Test connection {c.name}</button
           >
+            Test connection {c.name}
+          </button>
           <button
             class="secondary"
             type="button"
             aria-label={`Remove connection ${c.name || 'new'}`}
-            onclick={() => remove(i)}>Remove</button
+            onclick={() => remove(i)}
           >
+            Remove
+          </button>
         {/if}
       </div>
       {#if results[`conn:${c.name}`]}
@@ -298,14 +302,17 @@
             type="button"
             disabled={testing[`env:${stage}`]}
             onclick={() => void run(`env:${stage}`, { backend: stage })}
-            >Test {stage} environment settings</button
           >
+            Test {stage} environment settings
+          </button>
           {#if results[`env:${stage}`]}
             <span
               id={`env-result-${stage}`}
               class={results[`env:${stage}`].ok ? 'ok' : 'bad'}
-              role={results[`env:${stage}`].ok ? 'status' : 'alert'}>{results[`env:${stage}`].text}</span
+              role={results[`env:${stage}`].ok ? 'status' : 'alert'}
             >
+              {results[`env:${stage}`].text}
+            </span>
           {/if}
         {/if}
         {#if errors[`stages.${stage}`]}<p class="field-error" role="alert">

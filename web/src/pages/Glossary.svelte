@@ -236,8 +236,9 @@
     <h1 tabindex="-1">Glossary</h1>
   </header>
   <p class="page-sub">
-    {#if show}Editing {show}{#if version}, version <span title={version}>{version.slice(0, 12)}</span
-        >{/if}{:else}Names, phrases and hard fixes for each show.{/if}
+    {#if show}Editing {show}{#if version}, version <span title={version}>
+          {version.slice(0, 12)}
+        </span>{/if}{:else}Names, phrases and hard fixes for each show.{/if}
   </p>
 
   {#if errorMsg}<p class="notice failure" role="alert">{errorMsg}</p>{/if}
@@ -266,17 +267,19 @@
             onclick={() => {
               tab = key;
               editTerm = null;
-            }}>{TAB_LABELS[key]}</button
-          >{/each}
+            }}
+          >
+            {TAB_LABELS[key]}
+          </button>{/each}
       </div>
-      <label class="search-field glossary-search"
-        ><Search size={16} aria-hidden="true" /><input
+      <label class="search-field glossary-search">
+        <Search size={16} aria-hidden="true" /><input
           bind:this={searchEl}
           bind:value={query}
           placeholder="Filter terms…"
           aria-label="Search terms"
-        /></label
-      >
+        />
+      </label>
     </div>
 
     {#if loading}
@@ -304,11 +307,13 @@
               class="secondary"
               type="button"
               disabled={wikiBusy || saving || !wikiDraft.trim()}
-              onclick={() => void testWiki()}>Test wiki</button
+              onclick={() => void testWiki()}
             >
-            <button class="primary" type="submit" disabled={saving || wikiBusy || wikiDraft.trim() === wiki}
-              >Save wiki</button
-            >
+              Test wiki
+            </button>
+            <button class="primary" type="submit" disabled={saving || wikiBusy || wikiDraft.trim() === wiki}>
+              Save wiki
+            </button>
           </form>
         {:else}
           <p><span class="wiki-label">Wiki</span> {wiki || 'auto-detect'}</p>
@@ -353,10 +358,9 @@
 
       {#if tab === 'hard_fixes'}
         <table class="data-table glossary-table">
-          <thead
-            ><tr><th scope="col">Misheard</th><th scope="col">Replacement</th><th scope="col">Actions</th></tr
-            ></thead
-          >
+          <thead>
+            <tr><th scope="col">Misheard</th><th scope="col">Replacement</th><th scope="col">Actions</th></tr>
+          </thead>
           <tbody>
             {#each pairRows as [term, value], i (term)}
               <tr>
@@ -373,29 +377,33 @@
                     />
                   </td>
                   <td>
-                    <button class="primary" type="button" disabled={saving} onclick={() => void saveEdit()}
-                      >Save</button
-                    >
+                    <button class="primary" type="button" disabled={saving} onclick={() => void saveEdit()}>
+                      Save
+                    </button>
                     <button
                       class="secondary"
                       type="button"
                       disabled={saving}
-                      onclick={() => (editTerm = null)}>Cancel</button
+                      onclick={() => (editTerm = null)}
                     >
+                      Cancel
+                    </button>
                   </td>
                 {:else}
                   <td>{term}</td>
                   <td>{value}</td>
                   <td>
-                    <button class="secondary" type="button" disabled={saving} onclick={() => startEdit(term)}
-                      >Edit</button
-                    >
+                    <button class="secondary" type="button" disabled={saving} onclick={() => startEdit(term)}>
+                      Edit
+                    </button>
                     <button
                       class="secondary danger"
                       type="button"
                       disabled={saving}
-                      onclick={() => void remove(term)}>Delete</button
+                      onclick={() => void remove(term)}
                     >
+                      Delete
+                    </button>
                   </td>
                 {/if}
               </tr>
@@ -422,28 +430,32 @@
                     />
                   </td>
                   <td>
-                    <button class="primary" type="button" disabled={saving} onclick={() => void saveEdit()}
-                      >Save</button
-                    >
+                    <button class="primary" type="button" disabled={saving} onclick={() => void saveEdit()}>
+                      Save
+                    </button>
                     <button
                       class="secondary"
                       type="button"
                       disabled={saving}
-                      onclick={() => (editTerm = null)}>Cancel</button
+                      onclick={() => (editTerm = null)}
                     >
+                      Cancel
+                    </button>
                   </td>
                 {:else}
                   <td>{term}</td>
                   <td>
-                    <button class="secondary" type="button" disabled={saving} onclick={() => startEdit(term)}
-                      >Edit</button
-                    >
+                    <button class="secondary" type="button" disabled={saving} onclick={() => startEdit(term)}>
+                      Edit
+                    </button>
                     <button
                       class="secondary danger"
                       type="button"
                       disabled={saving}
-                      onclick={() => void remove(term)}>Delete</button
+                      onclick={() => void remove(term)}
                     >
+                      Delete
+                    </button>
                   </td>
                 {/if}
               </tr>

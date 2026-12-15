@@ -72,3 +72,49 @@ The report label carries the mode (`Qwen/Qwen3-ASR-1.7B (fp16, ctx=glossary)`), 
 into one report. The context is capped at 1500 characters: the package documents no limit on the string (the text model's
 window is 65536 tokens, shared with the audio), so this is the harness's own small budget. Baseline terms are dropped from the
 end, least frequent first, and every episode's log line says what was kept.
+
+## Running an API entrant (OpenAI-compatible transcription)
+
+`--models api:<model>` sends the episode audio to an OpenAI-compatible `POST <base>/audio/transcriptions` endpoint,
+[OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/stt) by default. It needs no GPU and no extra packages
+(stdlib HTTP), so it runs in any venv that runs the harness.
+
+```sh
+export OPENROUTER_API_KEY=...   # your key; the harness reads it from the environment only and never prints it
+python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
+  --models api:fish-audio/transcribe-2-pro:free \
+  --ref "$(basename "$KAGUYA")=$KAGUYA_SDH_SRT" --out /scratch/api/fish.json
+# merge with the local entrants' reports, as for Cohere:
+python3 tools/asr_bakeoff.py --report-only --out /scratch/cohere/whisper-$CARD.json --out /scratch/api/fish.json
+```
+
+Other models on OpenRouter run the same way by name alone, for example `api:cohere/transcribe-2`,
+`api:openai/whisper-large-v3`, `api:nvidia/nemotron-3.5-transcribe` or `api:google/gemini-3.5-transcribe`.
+Settings are flags, and the default is logged when a flag is not given:
+
+- `--api-base`: the base URL, default `https://openrouter.ai/api/v1`. Any OpenAI-compatible server works, a local one
+  included.
+- `--api-key-env`: the **name** of the environment variable holding the key, default `OPENROUTER_API_KEY`. The key
+  itself is never a flag.
+- `--api-chunk-s`: seconds of audio per request, default 300, at most 779. Requests are multipart uploads, capped at
+  25 MB, and the harness's 16 kHz mono WAV is 32 kB/s. Upstream providers also time out after 60 s per request; a model
+  that keeps timing out needs smaller chunks.
+
+**Request budget.** Each chunk is one request: ceil(episode minutes × 60 / chunk seconds) per episode. At the default,
+a 24-minute episode is 5 requests and a 142-minute film 29. OpenRouter's `:free` variants allow 20 requests a minute and
+50 a day (1,000 a day once 10 credits have been bought), so a free run covers about ten TV episodes a day.
+
+- **Rate limits and errors.** A 429, a 5xx or a network error is retried up to 5 times with exponential backoff and
+  jitter, honouring `Retry-After`; each retry is logged. A chunk that still fails makes that episode an error row, never
+  a partial transcript. A final 429, or a `Retry-After` beyond 5 minutes (a daily quota), stops the entrant, and the rest
+  of the episodes read `not-run`. A 401, 402 or 403 stops it at once.
+- **Resume.** With `--out`, every finished chunk and episode is appended to `<out>.<model>.jsonl`. Re-run the same
+  command the next day and only what is missing is sent.
+- **Timings.** The harness asks for word and segment timestamps (`verbose_json`). The report's `timing_source` says what
+  came back: `word`, `segment`, or `text` when the model returns text only. A model that refuses `verbose_json` is asked
+  for plain text from then on, and every word counts in `unaligned_words`, because it cannot become a cue.
+- **Wall time** includes upload, queueing and backoff (`wait_s` per episode), so it is not comparable with a local GPU's.
+
+**Privacy.** An API entrant uploads the episode's dub audio, a commercial recording, to a third-party provider, and
+through OpenRouter to whichever upstream provider serves the model. Free tiers may log or keep the inputs. Run it only on
+audio you are willing to send to that provider, and check the provider's data policy first.

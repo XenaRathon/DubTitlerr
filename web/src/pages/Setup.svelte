@@ -68,12 +68,12 @@
       autocomplete="new-password"
     />
     <small>At least 10 characters.</small>
-    <button class="primary" disabled={busy}
-      >{#if busy}<LoaderCircle class="spin" size={17} />{:else}<ChevronRight size={17} />{/if}{busy
+    <button class="primary" disabled={busy}>
+      {#if busy}<LoaderCircle class="spin" size={17} />{:else}<ChevronRight size={17} />{/if}{busy
         ? 'Creating…'
-        : 'Create account'}</button
-    >{#if error}<p class="inline-error" role="alert">{error}</p>{/if}<small
-      ><ShieldCheck size={14} />Stored as a salted scrypt hash on the config volume.</small
-    >
+        : 'Create account'}
+    </button>{#if error}<p class="inline-error" role="alert">{error}</p>{/if}<small>
+      <ShieldCheck size={14} />Stored as a salted scrypt hash on the config volume.
+    </small>
   </form>
 </section>
