@@ -16,6 +16,7 @@ that shipped since.
 
 ### Changed
 
+- `tools/separate_vocals.py` separates long audio in overlapping windows (`--chunk-min`, default 10; `--chunk-overlap`, default 5 s), bounding peak RAM by the window; cache keys now include model, segment and chunking parameters.
 - The glossary bake-off measures `LongCat-2.5` (the preview-suffixed model id is gone and the older entry is dropped), and the compose repair example pins the same model on the same endpoint and key variable.
 
 ### Removed

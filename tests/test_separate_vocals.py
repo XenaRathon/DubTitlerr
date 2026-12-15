@@ -1,10 +1,14 @@
 """Tests for tools/separate_vocals.py: no GPU and no Demucs are needed."""
 
 import json
+import math
 import os
+import shutil
 import subprocess
 import sys
+import tracemalloc
 import wave
+from array import array
 
 import pytest
 
@@ -18,6 +22,26 @@ def _write_wav(path, seconds=2.0, rate=16000, channels=1):
         w.setsampwidth(2)
         w.setframerate(rate)
         w.writeframes(b"\0\0" * int(rate * channels * seconds))
+
+
+def _write_sine_wav(path, seconds, rate=16000, frequency=220.0, amplitude=10000):
+    frames = int(round(rate * seconds))
+    samples = array("h", (int(round(amplitude * math.sin(2 * math.pi * frequency * i / rate))) for i in range(frames)))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(samples.tobytes())
+
+
+def _read_samples(path):
+    with wave.open(str(path), "rb") as w:
+        assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 16000)
+        samples = array("h")
+        samples.frombytes(w.readframes(w.getnframes()))
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return samples
 
 
 class FakeCuda:
@@ -93,7 +117,50 @@ def fake_convert(src, dst):
     _write_wav(dst, 0.5)
 
 
-def _run(tmp_path, videos, extract=None, convert=None, force=False, separator=None, torch=None, api=None):
+class PassThroughSeparator:
+    """A CPU stand-in for Demucs that hands the window's audio back as its vocals stem."""
+
+    samplerate = 44100
+
+    def __init__(self, fail_on=None):
+        self.fail_on = fail_on
+        self.calls = []
+        self.window_frames = []
+
+    def separate_audio_file(self, wav):
+        self.calls.append(wav)
+        with wave.open(wav, "rb") as w:
+            self.window_frames.append(w.getnframes())
+        if self.fail_on is not None and len(self.calls) == self.fail_on:
+            raise RuntimeError("separator exploded")
+        return object(), {"vocals": wav}
+
+
+class CopyingApi:
+    def __init__(self):
+        self.saved = []
+
+    def save_audio(self, wav, path, samplerate=None):
+        self.saved.append(path)
+        shutil.copyfile(wav, path)
+
+
+def copy_convert(src, dst):
+    shutil.copyfile(src, dst)
+
+
+def _run(
+    tmp_path,
+    videos,
+    extract=None,
+    convert=None,
+    force=False,
+    separator=None,
+    torch=None,
+    api=None,
+    chunk_min=sv.CHUNK_MIN_DEFAULT,
+    chunk_overlap=sv.CHUNK_OVERLAP_DEFAULT,
+):
     out = tmp_path / "out"
     return sv.separate_episodes(
         [str(v) for v in videos],
@@ -101,6 +168,8 @@ def _run(tmp_path, videos, extract=None, convert=None, force=False, separator=No
         model="htdemucs",
         device="cuda",
         segment=7.8,
+        chunk_min=chunk_min,
+        chunk_overlap=chunk_overlap,
         force=force,
         separator=separator or FakeSeparator(),
         demucs=FakeDemucs(),
@@ -120,8 +189,12 @@ def test_cache_key_is_the_absolute_path_hash_not_the_basename(tmp_path):
     b = tmp_path / "b" / "S01E01.mkv"
     ka, kb = sv.cache_key(str(a)), sv.cache_key(str(b))
     assert ka != kb and len(ka) == 16 and len(bytes.fromhex(ka)) == 8
-    assert ka == __import__("hashlib").sha256(os.path.abspath(str(a)).encode("utf-8")).hexdigest()[:16]
     assert sv.cache_key(os.path.relpath(a)) == ka
+    assert sv.cache_key(str(a), model="other") != ka
+    assert sv.cache_key(str(a), segment=8.0) != ka
+    assert sv.cache_key(str(a), chunk_min=5.0) != ka
+    assert sv.cache_key(str(a), chunk_overlap=1.0) != ka
+    assert sv.cache_key(str(a), chunk_min=0) != ka  # unchunked is its own key
 
 
 def test_separation_writes_a_stem_and_a_cost_file_with_all_fields(tmp_path):
@@ -156,7 +229,11 @@ def test_separation_writes_a_stem_and_a_cost_file_with_all_fields(tmp_path):
     assert cost["audio_s"] == pytest.approx(2.0)
     assert cost["wall_s"] >= 0
     assert cost["peak_vram_bytes"] == 123456789
+    assert cost["peak_rss_bytes"] > 0
     assert cost["segment"] == 7.8
+    assert cost["chunk_min"] == sv.CHUNK_MIN_DEFAULT
+    assert cost["chunk_overlap"] == sv.CHUNK_OVERLAP_DEFAULT
+    assert cost["windows"] == 1
     assert "error" not in cost
     assert cuda.reset_calls == 1
 
@@ -284,7 +361,11 @@ def test_one_episode_failure_is_logged_and_does_not_stop_the_rest(tmp_path, caps
             "audio_s",
             "wall_s",
             "peak_vram_bytes",
+            "peak_rss_bytes",
             "segment",
+            "chunk_min",
+            "chunk_overlap",
+            "windows",
         ):
             assert field in cost
     assert "b.mkv" in capsys.readouterr().out
@@ -401,17 +482,236 @@ def test_unset_flags_log_their_defaults(monkeypatch, tmp_path, capsys):
         lambda: (FakeDemucs(), FakeDemucsApi(), FakeTorch(FakeCuda(available=False))),
     )
     seen = {}
+    seen_sep = {}
 
     def fake_make(api, **kwargs):
         seen.update(kwargs)
         return FakeSeparator()
 
+    def fake_separate(*a, **k):
+        seen_sep.update(k)
+        return 0
+
     monkeypatch.setattr(sv, "make_separator", fake_make)
-    monkeypatch.setattr(sv, "separate_episodes", lambda *a, **k: 0)
+    monkeypatch.setattr(sv, "separate_episodes", fake_separate)
     rc = sv.main(["--out", str(tmp_path), "ep.mkv"])
     out = capsys.readouterr().out
     assert rc == 0
     assert "--model unset: using the default htdemucs" in out
     assert "--device unset: using the default cuda" in out
     assert "--segment unset: using the default 7.8 s" in out
+    assert "--chunk-min unset: using the default 10 min" in out
+    assert "--chunk-overlap unset: using the default 5 s" in out
     assert seen["model"] == "htdemucs" and seen["device"] == "cuda" and seen["segment"] == 7.8
+    assert seen_sep["chunk_min"] == sv.CHUNK_MIN_DEFAULT and seen_sep["chunk_overlap"] == sv.CHUNK_OVERLAP_DEFAULT
+
+
+def test_short_audio_takes_the_single_pass_path_byte_for_byte(tmp_path):
+    video = tmp_path / "short.mkv"
+    sep = FakeSeparator()
+    api = FakeDemucsApi()
+    expected = tmp_path / "expected.vocals.wav"
+    sv.write_vocals_wav("VOCALS", 44100, str(expected), api.save_audio, fake_convert)
+
+    assert _run(tmp_path, [video], separator=sep, api=api, extract=make_extract(seconds=2.0), convert=fake_convert) == 0
+
+    wav, cost_path = sv.stem_paths(str(tmp_path / "out"), str(video))
+    assert open(wav, "rb").read() == expected.read_bytes()
+    assert len(sep.calls) == 1 and os.path.basename(sep.calls[0]) == "a.wav", "the whole extracted wav is the one call"
+    assert json.loads(open(cost_path, encoding="utf-8").read())["windows"] == 1
+
+
+def test_chunk_min_zero_keeps_long_audio_on_the_single_pass_path(tmp_path):
+    video = tmp_path / "long.mkv"
+    sep = FakeSeparator()
+    assert _run(tmp_path, [video], separator=sep, extract=make_extract(seconds=12.0), chunk_min=0) == 0
+    assert len(sep.calls) == 1 and os.path.basename(sep.calls[0]) == "a.wav"
+    _, cost_path = sv.stem_paths(str(tmp_path / "out"), str(video), chunk_min=0)
+    assert json.loads(open(cost_path, encoding="utf-8").read())["windows"] == 1
+
+
+def test_long_audio_is_separated_in_overlapping_windows_and_streamed_to_disk(tmp_path, capsys):
+    video = tmp_path / "long.mkv"
+    sep = PassThroughSeparator()
+    api = CopyingApi()
+    failures = _run(
+        tmp_path,
+        [video],
+        separator=sep,
+        api=api,
+        extract=make_extract(seconds=12.0),
+        convert=copy_convert,
+        chunk_min=0.1,  # 6 s windows, 1 s overlap -> [0,6], [5,11], [10,12]
+        chunk_overlap=1.0,
+        torch=FakeTorch(FakeCuda(available=False)),
+    )
+    assert failures == 0
+    assert sep.window_frames == [96000, 96000, 32000]
+    assert all(os.path.basename(path).startswith("window-") for path in sep.calls)
+    wav, cost_path = sv.stem_paths(str(tmp_path / "out"), str(video), chunk_min=0.1, chunk_overlap=1.0)
+    assert len(_read_samples(wav)) == 12 * 16000
+    cost = json.loads(open(cost_path, encoding="utf-8").read())
+    assert cost["windows"] == 3 and cost["chunk_min"] == 0.1 and cost["chunk_overlap"] == 1.0
+    out = capsys.readouterr().out
+    assert "windows=3" in out and "peak_rss_bytes=" in out
+    assert not any(os.path.exists(path) for path in sep.calls + api.saved)
+    assert sorted(p.name for p in (tmp_path / "out").iterdir()) == sorted([os.path.basename(wav), os.path.basename(cost_path)])
+
+
+def test_crossfade_keeps_a_sine_continuous_across_window_seams(tmp_path):
+    seconds = 12.0
+    video = tmp_path / "sine.mkv"
+
+    def extract(_video, td):
+        path = os.path.join(td, "a.wav")
+        _write_sine_wav(path, seconds)
+        return path
+
+    assert (
+        _run(
+            tmp_path,
+            [video],
+            separator=PassThroughSeparator(),
+            api=CopyingApi(),
+            extract=extract,
+            convert=copy_convert,
+            chunk_min=0.1,
+            chunk_overlap=1.0,
+            torch=FakeTorch(FakeCuda(available=False)),
+        )
+        == 0
+    )
+    wav, _ = sv.stem_paths(str(tmp_path / "out"), str(video), chunk_min=0.1, chunk_overlap=1.0)
+    got = _read_samples(wav)
+    expected = array("h", (int(round(10000 * math.sin(2 * math.pi * 220.0 * i / 16000))) for i in range(int(seconds * 16000))))
+    assert len(got) == len(expected)
+    assert max(abs(int(a) - int(b)) for a, b in zip(got, expected, strict=False)) <= 2, "crossfade must preserve the sine"
+    for seam_s in (5, 10):
+        seam = seam_s * 16000
+        steps = [abs(int(got[i]) - int(got[i - 1])) for i in range(seam - 100, seam + 100)]
+        assert max(steps) <= 1000, "no step discontinuity at the window seam"
+
+
+def test_peak_traced_memory_stays_flat_as_the_input_length_doubles(tmp_path):
+    def trial(name, seconds):
+        root = tmp_path / name
+        root.mkdir()
+
+        def extract(_video, td):
+            path = os.path.join(td, "a.wav")
+            with wave.open(path, "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(16000)
+                left = int(seconds * 16000)
+                chunk = b"\0\0" * 65536
+                while left:
+                    frames = min(left, 65536)
+                    w.writeframes(chunk[: frames * 2])
+                    left -= frames
+            return path
+
+        class WindowModel:
+            samplerate = 44100
+
+            def separate_audio_file(self, wav):
+                with wave.open(wav, "rb") as w:
+                    frames = w.getnframes()
+                    w.readframes(frames)  # what the model holds in RAM is the window, never the film
+                return object(), {"vocals": frames}
+
+        class BlankApi:
+            def save_audio(self, frames, path, samplerate=None):
+                with wave.open(path, "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(16000)
+                    chunk = b"\0\0" * 65536
+                    left = frames
+                    while left:
+                        n = min(left, 65536)
+                        w.writeframes(chunk[: n * 2])
+                        left -= n
+
+        tracemalloc.start()
+        try:
+            failures = sv.separate_episodes(
+                [str(root / "synthetic.mkv")],
+                str(root / "out"),
+                model="htdemucs",
+                device="cpu",
+                segment=7.8,
+                chunk_min=0.5,
+                chunk_overlap=0.5,
+                separator=WindowModel(),
+                demucs=FakeDemucs(),
+                demucs_api=BlankApi(),
+                torch=FakeTorch(FakeCuda(available=False)),
+                extract=extract,
+                convert=copy_convert,
+            )
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert failures == 0
+        return peak
+
+    short, long = trial("short", 300.0), trial("long", 600.0)
+    assert long - short < 2 * 1024 * 1024, f"peak traced memory grew with input length: short={short} long={long}"
+
+
+def test_window_temp_files_are_removed_on_success_and_failure(tmp_path, monkeypatch):
+    td = tmp_path / "td"
+
+    class KeepTd:
+        def __enter__(self):
+            td.mkdir(exist_ok=True)
+            return str(td)
+
+        def __exit__(self, *exc):
+            return False
+
+    monkeypatch.setattr(sv.tempfile, "TemporaryDirectory", KeepTd)
+
+    def extract(_video, td_path):
+        path = os.path.join(td_path, "a.wav")
+        _write_wav(path, 12.0)
+        return path
+
+    sep, api = PassThroughSeparator(), CopyingApi()
+    assert (
+        _run(
+            tmp_path,
+            [tmp_path / "ok.mkv"],
+            separator=sep,
+            api=api,
+            extract=extract,
+            convert=copy_convert,
+            chunk_min=0.1,
+            chunk_overlap=1.0,
+            torch=FakeTorch(FakeCuda(available=False)),
+        )
+        == 0
+    )
+    assert not any(os.path.exists(path) for path in sep.calls + api.saved)
+    assert not list(td.glob("window-*"))
+    assert not [p for p in (tmp_path / "out").iterdir() if p.name.startswith(".vocals-")]
+
+    sep2, api2 = PassThroughSeparator(fail_on=2), CopyingApi()
+    assert (
+        _run(
+            tmp_path,
+            [tmp_path / "fails.mkv"],
+            separator=sep2,
+            api=api2,
+            extract=extract,
+            convert=copy_convert,
+            chunk_min=0.1,
+            chunk_overlap=1.0,
+            torch=FakeTorch(FakeCuda(available=False)),
+        )
+        == 1
+    )
+    assert not any(os.path.exists(path) for path in sep2.calls + api2.saved)
+    assert not list(td.glob("window-*"))
+    assert not [p for p in (tmp_path / "out").iterdir() if p.name.startswith(".vocals-")]

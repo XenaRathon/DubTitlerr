@@ -2,8 +2,10 @@
 """Separate the English dub track into a cached vocals stem for the ASR bake-off (#111, part 1).
 
 The tool extracts the dub the way ``tools/asr_bakeoff.py`` does (imported, not copied), runs Demucs, and writes
-``<out>/<sha256(abspath)[:16]>.vocals.wav`` at 16 kHz mono plus a ``.vocals.cost.json`` sidecar with the timing, VRAM
-and version facts the bake-off needs to judge whether vocal separation earns its cost.
+``<out>/<key>.vocals.wav`` at 16 kHz mono plus a ``.vocals.cost.json`` sidecar with the timing, VRAM and version facts the
+bake-off needs to judge whether vocal separation earns its cost. Audio longer than one window is separated in overlapping
+windows streamed to disk, so peak RAM is bounded by the window; audio that fits one window uses the unchanged single-pass
+path. ``key`` covers the video path, model, segment and chunking settings.
 
 Demucs docs read 2026-12-15 (ctx7 /adefossez/demucs and /facebookresearch/demucs):
 
@@ -35,6 +37,7 @@ import sys
 import tempfile
 import time
 import wave
+from array import array
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -46,6 +49,10 @@ DEVICE_DEFAULT = "cuda"
 # htdemucs max segment is 7.8 s per the Demucs README; the same docs recommend 8 s for a 3 GB card, so 7.8 keeps the
 # split small enough for 6 GB cards while respecting the model's maximum.
 SEGMENT_DEFAULT = 7.8
+CHUNK_MIN_DEFAULT = 10.0
+CHUNK_OVERLAP_DEFAULT = 5.0
+OUTPUT_RATE = 16000
+_COPY_FRAMES = 65536
 FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT", "1800"))
 SIDECAR_SUFFIX = ".vocals.cost.json"
 STEM_SUFFIX = ".vocals.wav"
@@ -55,14 +62,30 @@ class MissingDependencies(RuntimeError):
     """Demucs or torch is not installed in this venv."""
 
 
-def cache_key(video: str) -> str:
-    """The first 16 hex chars of sha256(os.path.abspath(video)), the cache key shared with part 2."""
-    return hashlib.sha256(os.path.abspath(video).encode("utf-8")).hexdigest()[:16]
+def cache_key(
+    video: str,
+    model: str = MODEL_DEFAULT,
+    segment: float = SEGMENT_DEFAULT,
+    chunk_min: float = CHUNK_MIN_DEFAULT,
+    chunk_overlap: float = CHUNK_OVERLAP_DEFAULT,
+) -> str:
+    """The first 16 hex chars of sha256(abs path, model, segment, chunking), so stems for different settings never collide.
+
+    chunk_min=0 is the unchunked mode and keys differently from any chunked setting."""
+    descriptor = "\0".join((os.path.abspath(video), model, f"{segment:g}", f"{chunk_min:g}", f"{chunk_overlap:g}"))
+    return hashlib.sha256(descriptor.encode("utf-8")).hexdigest()[:16]
 
 
-def stem_paths(out_dir: str, video: str) -> tuple[str, str]:
+def stem_paths(
+    out_dir: str,
+    video: str,
+    model: str = MODEL_DEFAULT,
+    segment: float = SEGMENT_DEFAULT,
+    chunk_min: float = CHUNK_MIN_DEFAULT,
+    chunk_overlap: float = CHUNK_OVERLAP_DEFAULT,
+) -> tuple[str, str]:
     """The stem wav and its cost sidecar for one video."""
-    base = os.path.join(out_dir, cache_key(video))
+    base = os.path.join(out_dir, cache_key(video, model, segment, chunk_min, chunk_overlap))
     return base + STEM_SUFFIX, base + SIDECAR_SUFFIX
 
 
@@ -135,6 +158,163 @@ def audio_duration_s(wav_path: str) -> float:
         return w.getnframes() / rate if rate else 0.0
 
 
+def peak_rss_bytes() -> int:
+    """This process's peak RSS in bytes (Linux reports ru_maxrss in KiB; macOS in bytes)."""
+    try:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    except Exception:
+        return 0
+    return int(rss if sys.platform == "darwin" else rss * 1024)
+
+
+def chunk_plan(total_frames: int, rate: int, chunk_min: float, chunk_overlap: float):
+    """(start_frame, frames) windows and the crossfade frames, or None for the single-pass path.
+
+    Audio that fits one window, and chunk_min=0 (unchunked), both take the single-pass path."""
+    if chunk_overlap < 0:
+        raise ValueError("chunk overlap must be non-negative")
+    if chunk_min <= 0:
+        return None
+    window_frames = int(round(chunk_min * 60.0 * rate))
+    overlap_frames = int(round(chunk_overlap * rate))
+    if window_frames <= 0:
+        raise ValueError("chunk window is too small for this sample rate")
+    if overlap_frames >= window_frames:
+        raise ValueError("chunk overlap must be shorter than the window")
+    if total_frames <= window_frames:
+        return None
+    stride = window_frames - overlap_frames
+    windows = []
+    start = 0
+    while start < total_frames:
+        frames = min(window_frames, total_frames - start)
+        windows.append((start, frames))
+        if start + frames >= total_frames:
+            break
+        start += stride
+    return windows, overlap_frames
+
+
+def _copy_window_frames(src_wav: str, dst_wav: str, start_frame: int, frames: int) -> None:
+    """Copy one window out of the extracted wav without reading the whole file into memory."""
+    with wave.open(src_wav, "rb") as src:
+        channels, width, rate = src.getnchannels(), src.getsampwidth(), src.getframerate()
+        bytes_per_frame = channels * width
+        src.setpos(start_frame)
+        with wave.open(dst_wav, "wb") as dst:
+            dst.setnchannels(channels)
+            dst.setsampwidth(width)
+            dst.setframerate(rate)
+            remaining = frames
+            while remaining > 0:
+                data = src.readframes(min(_COPY_FRAMES, remaining))
+                if not data:
+                    raise RuntimeError("window read past the end of the extracted wav")
+                dst.writeframes(data)
+                remaining -= len(data) // bytes_per_frame
+
+
+def _crossfade(prev: bytes, nxt: bytes, frames: int) -> bytes:
+    """A linear crossfade of two equally long s16le windows: 1 -> 0 and 0 -> 1."""
+    a, b = array("h"), array("h")
+    a.frombytes(prev)
+    b.frombytes(nxt)
+    if sys.byteorder != "little":
+        a.byteswap()
+        b.byteswap()
+    if len(a) != frames or len(b) != frames:
+        raise RuntimeError("crossfade windows do not match the overlap length")
+    out = array("h", [0]) * frames
+    for i in range(frames):
+        weight = i / frames
+        out[i] = max(-32768, min(32767, int(round(a[i] * (1.0 - weight) + b[i] * weight))))
+    if sys.byteorder != "little":
+        out.byteswap()
+    return out.tobytes()
+
+
+def _append_window_wav(out, win_path: str, carry: bytes, overlap_frames: int, *, first: bool, last: bool) -> bytes:
+    """Stream one converted 16 kHz mono window into ``out``; return the tail to crossfade with the next window."""
+    with wave.open(win_path, "rb") as win:
+        if (win.getnchannels(), win.getsampwidth(), win.getframerate()) != (1, 2, OUTPUT_RATE):
+            raise RuntimeError("window stem is not 16 kHz mono s16le")
+        frames = win.getnframes()
+        head = 0 if first else overlap_frames
+        tail = 0 if last else overlap_frames
+        if frames < head + tail:
+            raise RuntimeError("window stem is shorter than its crossfade overlap")
+        if head:
+            if len(carry) != overlap_frames * 2:
+                raise RuntimeError("missing the previous window's crossfade tail")
+            out.writeframes(_crossfade(carry, win.readframes(head), overlap_frames))
+        remaining = frames - head - tail
+        while remaining > 0:
+            data = win.readframes(min(_COPY_FRAMES, remaining))
+            if not data:
+                raise RuntimeError("window stem ended early")
+            out.writeframes(data)
+            remaining -= len(data) // 2
+        if tail:
+            data = win.readframes(tail)
+            if len(data) != tail * 2:
+                raise RuntimeError("window stem ended before its crossfade tail")
+            return data
+    return b""
+
+
+def _separate_in_windows(
+    wav: str,
+    stem_file: str,
+    windows: list[tuple[int, int]],
+    overlap_frames: int,
+    *,
+    separator,
+    save_audio,
+    convert,
+    td: str,
+) -> None:
+    """Run the separator one window at a time and stream the crossfaded stem into an atomic output file."""
+    out_dir = os.path.dirname(stem_file) or "."
+    os.makedirs(out_dir, exist_ok=True)
+    fd, out_tmp = tempfile.mkstemp(dir=out_dir, prefix=".vocals-16k-", suffix=".wav")
+    os.close(fd)
+    carry = b""
+    try:
+        with wave.open(out_tmp, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(OUTPUT_RATE)
+            for index, (start, frames) in enumerate(windows):
+                win_in = os.path.join(td, f"window-{index:04d}.wav")
+                raw = os.path.join(td, f"window-{index:04d}.raw.wav")
+                win16 = os.path.join(td, f"window-{index:04d}.16k.wav")
+                try:
+                    _copy_window_frames(wav, win_in, start, frames)
+                    _, separated = separator.separate_audio_file(win_in)
+                    save_audio(separated["vocals"], raw, samplerate=separator.samplerate)
+                    convert(raw, win16)
+                    carry = _append_window_wav(
+                        out, win16, carry, overlap_frames, first=index == 0, last=index == len(windows) - 1
+                    )
+                finally:
+                    for path in (win_in, raw, win16):
+                        try:
+                            os.unlink(path)
+                        except OSError:
+                            pass
+        os.chmod(out_tmp, common.SIDECAR_MODE)
+        os.replace(out_tmp, stem_file)
+        out_tmp = None
+    finally:
+        if out_tmp is not None:
+            try:
+                os.unlink(out_tmp)
+            except OSError:
+                pass
+
+
 def _ffmpeg_to_16k_mono(src: str, dst: str) -> None:
     """Downmix and resample a Demucs stem to the 16 kHz mono s16le format the entrants take."""
     cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", src, "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", dst]
@@ -185,6 +365,8 @@ def separate_episodes(
     model: str,
     device: str,
     segment: float,
+    chunk_min: float = CHUNK_MIN_DEFAULT,
+    chunk_overlap: float = CHUNK_OVERLAP_DEFAULT,
     force: bool = False,
     separator,
     demucs,
@@ -202,9 +384,9 @@ def separate_episodes(
     gpu_name = _gpu_name(torch, device)
     failures = 0
     for video in videos:
-        key = cache_key(video)
+        key = cache_key(video, model, segment, chunk_min, chunk_overlap)
         basename = os.path.basename(video)
-        stem_file, cost_file = stem_paths(out_dir, video)
+        stem_file, cost_file = stem_paths(out_dir, video, model, segment, chunk_min, chunk_overlap)
         if not force and os.path.exists(stem_file) and os.path.exists(cost_file) and _cost_ok(cost_file):
             print(f"{key} {basename}: cached (stem and cost exist); use --force to redo", flush=True)
             continue
@@ -219,22 +401,49 @@ def separate_episodes(
             "audio_s": None,
             "wall_s": None,
             "peak_vram_bytes": 0,
+            "peak_rss_bytes": 0,
             "segment": segment,
+            "chunk_min": chunk_min,
+            "chunk_overlap": chunk_overlap,
+            "windows": 0,
         }
         try:
             with tempfile.TemporaryDirectory() as td:
                 wav = extract(str(video), td)
                 if wav is None:
                     raise RuntimeError("no-eng-dub-or-extract-failed")
-                cost["audio_s"] = round(audio_duration_s(wav), 3)
+                with wave.open(wav, "rb") as extracted:
+                    rate = extracted.getframerate()
+                    total_frames = extracted.getnframes()
+                cost["audio_s"] = round(total_frames / rate if rate else 0.0, 3)
+                plan = chunk_plan(total_frames, rate, chunk_min, chunk_overlap)
                 _reset_peak(torch, device)
-                _, separated = separator.separate_audio_file(wav)
-                cost["peak_vram_bytes"] = _peak_vram_bytes(torch, device)
-                write_vocals_wav(separated["vocals"], separator.samplerate, stem_file, demucs_api.save_audio, convert)
+                if plan is None:
+                    cost["windows"] = 1
+                    _, separated = separator.separate_audio_file(wav)
+                    cost["peak_vram_bytes"] = _peak_vram_bytes(torch, device)
+                    write_vocals_wav(separated["vocals"], separator.samplerate, stem_file, demucs_api.save_audio, convert)
+                else:
+                    windows, overlap_frames = plan
+                    cost["windows"] = len(windows)
+                    _separate_in_windows(
+                        wav,
+                        stem_file,
+                        windows,
+                        overlap_frames,
+                        separator=separator,
+                        save_audio=demucs_api.save_audio,
+                        convert=convert,
+                        td=td,
+                    )
+                    cost["peak_vram_bytes"] = _peak_vram_bytes(torch, device)
+                cost["peak_rss_bytes"] = peak_rss_bytes()
             cost["wall_s"] = round(time.monotonic() - t0, 3)
             common.write_json_atomic(cost_file, cost, indent=2, trailing_newline=True)
             print(
-                f"{key} {basename}: ok audio={cost['audio_s']}s wall={cost['wall_s']}s peak_vram={cost['peak_vram_bytes']}B",
+                f"{key} {basename}: ok audio={cost['audio_s']}s wall={cost['wall_s']}s "
+                f"peak_vram={cost['peak_vram_bytes']}B windows={cost['windows']} "
+                f"peak_rss_bytes={cost['peak_rss_bytes']}",
                 flush=True,
             )
         except Exception as e:
@@ -242,6 +451,10 @@ def separate_episodes(
             cost["wall_s"] = round(time.monotonic() - t0, 3)
             try:
                 cost["peak_vram_bytes"] = _peak_vram_bytes(torch, device)
+            except Exception:
+                pass
+            try:
+                cost["peak_rss_bytes"] = peak_rss_bytes()
             except Exception:
                 pass
             cost["error"] = f"{type(e).__name__}: {e}"
@@ -342,6 +555,20 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--model", default=None, help=f"Demucs model (default: {MODEL_DEFAULT})")
     ap.add_argument("--device", choices=("cuda", "cpu"), default=None, help=f"torch device (default: {DEVICE_DEFAULT})")
     ap.add_argument("--segment", type=float, default=None, help=f"Demucs split length in seconds (default: {SEGMENT_DEFAULT:g})")
+    ap.add_argument(
+        "--chunk-min",
+        type=float,
+        default=None,
+        help=f"minutes of audio per window (default: {CHUNK_MIN_DEFAULT:g}; 0 disables chunking)",
+    )
+    ap.add_argument(
+        "--chunk-overlap",
+        "--overlap",
+        dest="chunk_overlap",
+        type=float,
+        default=None,
+        help=f"seconds of linear crossfade between windows (default: {CHUNK_OVERLAP_DEFAULT:g})",
+    )
     ap.add_argument("--force", action="store_true", help="redo episodes even when stem and cost already exist")
     ap.add_argument("--summary", action="store_true", help="print a markdown cost table from --out and exit")
     ap.add_argument("videos", nargs="*", help="video files to separate")
@@ -359,8 +586,16 @@ def main(argv: list[str] | None = None) -> int:
     model = args.model if args.model is not None else MODEL_DEFAULT
     device = args.device if args.device is not None else DEVICE_DEFAULT
     segment = args.segment if args.segment is not None else SEGMENT_DEFAULT
+    chunk_min = args.chunk_min if args.chunk_min is not None else CHUNK_MIN_DEFAULT
+    chunk_overlap = args.chunk_overlap if args.chunk_overlap is not None else CHUNK_OVERLAP_DEFAULT
     if segment <= 0:
         ap.error("--segment must be positive")
+    if chunk_min < 0:
+        ap.error("--chunk-min must be non-negative (0 disables chunking)")
+    if chunk_overlap < 0:
+        ap.error("--chunk-overlap must be non-negative")
+    if chunk_min > 0 and chunk_overlap >= chunk_min * 60:
+        ap.error("--chunk-overlap must be shorter than the --chunk-min window")
     try:
         demucs, demucs_api, torch = load_demucs()
     except MissingDependencies as e:
@@ -372,6 +607,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"--device unset: using the default {DEVICE_DEFAULT}", flush=True)
     if args.segment is None:
         print(f"--segment unset: using the default {SEGMENT_DEFAULT:g} s", flush=True)
+    if args.chunk_min is None:
+        print(f"--chunk-min unset: using the default {CHUNK_MIN_DEFAULT:g} min", flush=True)
+    if args.chunk_overlap is None:
+        print(f"--chunk-overlap unset: using the default {CHUNK_OVERLAP_DEFAULT:g} s", flush=True)
     try:
         separator = make_separator(demucs_api, model=model, device=device, segment=segment)
     except Exception as e:
@@ -383,6 +622,8 @@ def main(argv: list[str] | None = None) -> int:
         model=model,
         device=device,
         segment=segment,
+        chunk_min=chunk_min,
+        chunk_overlap=chunk_overlap,
         force=args.force,
         separator=separator,
         demucs=demucs,

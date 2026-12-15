@@ -118,3 +118,16 @@ a 24-minute episode is 5 requests and a 142-minute film 29. OpenRouter's `:free`
 **Privacy.** An API entrant uploads the episode's dub audio, a commercial recording, to a third-party provider, and
 through OpenRouter to whichever upstream provider serves the model. Free tiers may log or keep the inputs. Run it only on
 audio you are willing to send to that provider, and check the provider's data policy first.
+
+## Vocal separation for the bake-off
+
+`tools/separate_vocals.py` caches 16 kHz mono vocals stems for the bake-off (setup and outputs in
+[demucs.md](demucs.md)). Long audio is separated in overlapping windows, so peak RAM follows the window rather than the
+film:
+
+- `--chunk-min`: minutes of audio per window, default 10; `0` keeps the single-pass path for every length.
+- `--chunk-overlap` (alias `--overlap`): seconds of linear crossfade between windows, default 5.
+
+Windows are read from and streamed to disk one at a time. Audio that fits one window takes the unchanged single-pass
+path; the cache key includes the video path, model, segment and both chunking settings, so chunked and unchunked stems
+never reuse each other.
