@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import ssl
 import threading
 import time
 import urllib.request
@@ -728,6 +729,9 @@ def test_a_rebinding_resolver_still_connects_to_the_first_vetted_ip(monkeypatch)
         return FakeSock()
 
     class FakeCtx:
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
         def wrap_socket(self, sock, server_hostname=None):
             seen["sni"] = server_hostname
             return sock
@@ -863,7 +867,7 @@ class _FakeSSLSocket:
 
 
 class _FakeSSLContext:
-    verify_mode = 0
+    verify_mode = ssl.CERT_REQUIRED
     check_hostname = True
     post_handshake_auth = None
 

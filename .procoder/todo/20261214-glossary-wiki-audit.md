@@ -133,6 +133,13 @@ Evidence:
 - Full suite (`.venv/bin` first on PATH, single `-q`): `5679 passed in 308.95s (0:05:08)`
 - `procoder lint glossary_verify.py tests/test_glossary_verify.py CHANGELOG.md`: `procoder lint: 0 finding(s) (0 blocking)`
 
+### Round 6 (Python 3.10/3.11 SSL context compatibility)
+
+Tests only in `tests/test_glossary_verify.py`: imported `ssl`; `FakeCtx` in `test_a_rebinding_resolver_still_connects_to_the_first_vetted_ip` now exposes `verify_mode = ssl.CERT_REQUIRED` and `check_hostname = True`, and `_FakeSSLContext` now uses `ssl.CERT_REQUIRED` instead of `0` (CERT_NONE) while keeping `check_hostname = True`. That satisfies `http.client.HTTPSConnection.__init__` on Python 3.10/3.11, which reads `context.verify_mode` and `context.check_hostname` (`Lib/http/client.py:1477-1482`) and otherwise raised `AttributeError` / `ValueError`. Verification stays on; production `_PinnedHTTPSConnection` needed no change (it uses a real verifying SSL context with `wrap_socket(server_hostname=self.host)` over `socket.create_connection`, using attributes available on 3.10-3.13). No 3.10/3.11 interpreter was installed locally (only 3.14), so compatibility was checked against the CPython 3.10/3.11 `http/client.py` source.
+
+- Full suite (`.venv/bin` first on PATH, single `-q`): `5696 passed in 306.99s (0:05:06)`
+- `procoder lint tests/test_glossary_verify.py`: `procoder lint: 0 finding(s) (0 blocking)`
+
 ## Review
 
 23081c1 reviewer @ code-reviewer4: REJECT, verdict file reviews/20261214-glossary-wiki-audit/reviewer-23081c1.json
@@ -179,3 +186,72 @@ Checked: REVIEW_SHA 029eb81 and the criteria hash match. The full suite ran on a
   | only the first address checked | 1 failed |
   | redirect guard swapped for `_wiki_url_problem` | 2 failed |
   | CGNAT check removed | survives (equivalent, see I1) |
+
+7677dab critic @ critic: PASS, verdict file reviews/20261214-glossary-wiki-audit/critic-7677dab.json
+
+**Checks:**
+
+- HEAD is 7677dab, matching REVIEW_SHA. The criteria hash is ddf56cef…
+- 7677dab is one commit on ae2bd20. Its tree equals 2c27818 except for the one scrubbed line in the task file. Against 029eb81 (my last full review), the guard code changed only in two places: `_urlopen` and the removed CGNAT check.
+- History: the only trailer is the SaxxyToo noreply Co-authored-by. Scanning `git log -p` for local paths finds nothing. The only addresses are the two noreply ones, plus test userinfo URLs.
+- Main's side was kept. Of the touched files, main changed only CHANGELOG.md, docs/wiki/Reference.md and settings_registry.py since the branch point. In each, the branch rewrites only the `WIKI_HOST_ALLOW` row.
+- CHANGELOG `[Unreleased]` › Added has the Granite line, then the one glossary_audit line.
+- Full suite on a git-initialised 7677dab snapshot, `.venv/bin` first on PATH: `5679 passed in 304.30s (0:05:04)`. This matches the pasted line.
+
+**Prior findings:**
+
+- R1 (reviewer 029eb81) and K1 (critic 029eb81): fixed. `ProxyHandler({})` and the pinned handler are built only in `WIKI_HOST_ALLOW=*` mode. The default and allowlist modes build `build_opener(_GuardedRedirect)`, byte-identical to origin/main's opener. Tests cover both modes.
+- I1 (critic 029eb81): fixed. The redundant CGNAT check is removed.
+
+**Mutations** (320 targeted tests, all passing on the unmutated copy):
+
+| Mutation | Result |
+| --- | --- |
+| Proxy condition flipped | 4 failed |
+| `ProxyHandler({})` in default mode too | 2 failed |
+| `ProxyHandler` dropped in wildcard mode | 1 failed |
+| Default mode uses the round-3 proxy-free pinned opener | 2 failed |
+| Unpinned connect | 3 failed |
+| Only the first resolved address vetted | 1 failed |
+| `_is_public_ip` always true | 15 failed |
+| Redirect not re-vetted | 1 failed |
+| Plain http allowed in wildcard mode | 2 failed |
+| Port check off | 2 failed |
+| Userinfo allowed | 5 failed |
+| Allowlist off | 5 failed |
+| Scheme gate off | 10 failed |
+| `is_link_local` dropped | survives (equivalent, see I1) |
+
+**New findings:**
+
+- N1 nit, `CHANGELOG.md:180`: the `WIKI_HOST_ALLOW` row in the released 0.3.0 optional-flags table now says `*` allows any public host. 0.3.0 had no such mode, and that table has not been edited since 0.3.0 shipped. The `[Unreleased]` line already documents `*`.
+- N2 nit, the round-5 Result: it pastes the full-suite line and a `procoder lint` line, but no `procoder check` gate line for the final tree.
+- I1 info, `glossary_verify.py:925`: `is_link_local` is redundant with `is_global`, which is already False for 169.254.169.254 and fe80::1.
+- I2 info, `tests/test_glossary_verify.py:952`: the default-mode proxy test uses a real 127.0.0.1 listener instead of a stub. It never leaves the host.
+
+7677dab reviewer @ code-reviewer4: PASS, verdict file reviews/20261214-glossary-wiki-audit/reviewer-7677dab.json
+
+Checked: HEAD is 7677dab4e3ab14a55b4ede494eccf59fdc7268fc (matches REVIEW_SHA), one squashed commit on origin/main ae2bd20; criteria hash matches `ddf56cefad89faaf5089c640a6b958af66a89c1508b8d051c9890c2de7f029a7`. K1/R1 is fixed: `_urlopen` builds `ProxyHandler({})` + `_GuardedRedirect` + `_WikiHTTPSHandler` only when `WIKI_HOST_ALLOW=*`; default and allowlist modes keep `build_opener(_GuardedRedirect)` with urllib's normal proxy handler. Tests cover both modes (`test_https_proxy_env_does_not_redirect_the_pinned_connection` and the parametrized default/allowlist local-proxy test); I ran `tests/test_glossary_verify.py` -> `91 passed`, including `5 passed` for proxy/pinning, and flipping the condition fails the proxy tests. SSRF guards still hold: allowlist/default, https-only outside the test switch, port 443, no userinfo/IP literals/internal hosts, wildcard DNS resolution vetting every address, pinned IP connection with SNI/Host/cert verification, and redirect re-vetting. The merge keeps main's Granite CHANGELOG line plus the one glossary_audit line under `[Unreleased]` › Added; diff lists only the 14 expected Owns/escalated files. History is one commit with noreply author/committer and only the SaxxyToo noreply Co-authored-by trailer; no personal data or local paths found in `git log -p` or the scrubbed task file.
+
+- **N1 — CHANGELOG.md:180 (nit):** the released 0.3.0 optional-flags table's `WIKI_HOST_ALLOW` row was edited to document `*`, a mode 0.3.0 did not have; keep the historical row as shipped (the `[Unreleased]` line already documents `*`).
+- **N2 — .procoder/todo/20261214-glossary-wiki-audit.md:133 (nit):** Round 5's Result has the full-suite and lint lines but no `procoder check` gate line for the final merged tree; the earlier gate line is from Round 4. Paste the final gate line before closing.
+
+13c9de1 critic @ critic: PASS, verdict file reviews/20261214-glossary-wiki-audit/critic-13c9de1.json
+
+**Checks:**
+
+- HEAD is 13c9de1, matching REVIEW_SHA. It is a merge of 7677dab and a988174. The criteria hash is unchanged (ddf56cef…).
+- The diff from a988174 to 13c9de1 equals the diff from ae2bd20 to 7677dab line for line, so none of our code changed.
+- Every file main changed is byte-identical to a988174 except CHANGELOG.md. Its `[Unreleased]` › Added has three lines: env record, Granite, glossary_audit. The glossary_audit line appears once.
+- The merge commit has no trailer. The only trailer on the branch is still the SaxxyToo noreply credit. The merge adds no local paths of ours.
+- Full suite on a git-initialised 13c9de1 snapshot, `.venv/bin` first on PATH: `5696 passed in 309.57s (0:05:09)`.
+
+**Prior findings (critic 7677dab):** N1 (the 0.3.0 table row, now `CHANGELOG.md:181`), N2, I1 and I2 all still stand, unchanged. None blocks.
+
+**New finding:**
+
+- I3 info: main's closed env-record task file, brought in by this merge, has absolute local verdict-file paths from the close trail (`.procoder/todo/20261215-bakeoff-env-record.md:41-42`). Those lines are already on main.
+
+13c9de1 reviewer @ code-reviewer4: PASS, verdict file reviews/20261214-glossary-wiki-audit/reviewer-13c9de1.json
+
+Narrow merge re-check: `git diff 7677dab..13c9de1` contains only main's env-record changes (`.procoder/todo/20261215-bakeoff-env-record.md`, CHANGELOG, asr-bakeoff README/tests/tool); our branch code, tests, settings, wiki_scope and reference docs are untouched. CHANGELOG `[Unreleased]` › Added has the env-record, Granite, and single glossary_audit line (line 15, no duplicate). The merge commit adds no trailer or local paths; the only branch trailer remains SaxxyToo's noreply Co-authored-by. Full suite on the merged tree with `.venv/bin` first on PATH: `5696 passed in 309.90s (0:05:09)`. Prior nits N1/N2 remain unchanged and non-blocking.
