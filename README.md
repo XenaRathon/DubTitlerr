@@ -65,21 +65,21 @@ curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.en
 docker compose up -d
 ```
 
-Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass`; your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first muxed show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
+Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
 ## Requirements
 
 - An NVIDIA GPU with CUDA for transcription; 6 GB is enough for either Whisper model at the default int8.
 - Docker with the NVIDIA container runtime (install nvidia-container-toolkit on the host, or transcription falls back to CPU).
 - An OpenAI-compatible endpoint for repair: llama.cpp serving qwen3-4b-instruct is the default, or use a hosted API with a key ([Repair with a hosted model](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#repair-with-a-hosted-model)). A hosted API receives the lines it repairs.
-- Everything else (ffmpeg, Python packages) is baked into the image, so there is nothing else to install.
+- Everything else (ffmpeg, Python packages) is baked into the image, so there is nothing else to install. The image runs Python 3.10; a source install needs Python 3.11 or newer (until #112).
 
 ## Documentation
 
 | Page                                                                                         | What is there                                                             |
 | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [Home](https://github.com/XenaRathon/DubTitlerr/wiki/Home)                                   | Start here: install path, per-episode pipeline, requirements.             |
-| [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show)             | Full walkthrough: one season from model server to muxed track.            |
+| [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show)             | Full walkthrough: one season from model server to finished subtitle.      |
 | [How-to guides](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides)                 | Recipes for one problem each (queue, repair backend, accounts, webhooks). |
 | [Reference](https://github.com/XenaRathon/DubTitlerr/wiki/Reference)                         | Every variable, glossary field, sidecar, stage outcome, and route.        |
 | [Why it works this way](https://github.com/XenaRathon/DubTitlerr/wiki/Why-It-Works-This-Way) | The reasoning behind the guards, queues, and defaults.                    |

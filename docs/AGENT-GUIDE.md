@@ -115,6 +115,7 @@ For a minimum run, set `MEDIA_ROOT`, `CONFIG_ROOT` and a reachable repair endpoi
 | `review_server.py`                                                                       | Authenticated repair-review HTTP interface, `/healthz`, `/api/runs/current`                                                                                                                                                                                                                |
 | `review_requests.py`                                                                     | Run requests, season ranges and their duplicate check                                                                                                                                                                                                                                      |
 | `tools/bakeoff.py`                                                                       | Compare repair models on real transcript targets                                                                                                                                                                                                                                           |
+| `tools/separate_vocals.py`                                                               | Optional: caches a Demucs vocal stem per episode with its cost, for the bake-off (`docs/asr-bakeoff/demucs.md`). Demucs is not a project dependency                                                                                                                                        |
 | `tools/asr_bakeoff.py`, `tools/glossary_asr_bakeoff.py`                                  | Optional speech-model comparisons (Whisper, Cohere Transcribe 2, an OpenAI-compatible `api:<model>` entrant; full-glossary against per-episode prompts). Developer tools, not part of the pipeline; a normal install never runs them. Notes: `docs/asr-bakeoff/`, `docs/glossary-bakeoff/` |
 | `container_run.sh`, `gen_loop.sh`, `merge_pass.sh`, `shell/lib.sh`                       | Container supervisor, generation loop, merge loop, shared shell helpers                                                                                                                                                                                                                    |
 | `settings_registry.py`                                                                   | The one list of settings: type, range, default, scope, when it applies, first wave or read-only                                                                                                                                                                                            |
@@ -133,7 +134,7 @@ To add a setting:
 
 Done when `tests/test_settings_registry_scan.py` (it fails on any variable the code reads that the registry lacks) and `tests/test_settings_registry.py` pass, and the row appears on its category page.
 
-CI runs Python `3.11` and `3.13`. Run the same checks locally:
+The image runs Python 3.10, and source installs need Python 3.11 or newer (`requires-python >=3.11`, until [#112](https://github.com/XenaRathon/DubTitlerr/issues/112)). CI runs Python `3.11` and `3.13`. Run the same checks locally:
 
 ```sh
 pip install pytest pysubs2 jellyfish

@@ -616,7 +616,7 @@ A range holds at most 50 seasons, and the first season may not be above the last
 
 **Problem:** you upgraded to 0.4.0 and your library used to be muxed, or you changed your mind.
 
-- **Keep muxing:** set `OUTPUT_MODE=mux` (Settings > Output, or the container environment) **before** you upgrade. Old stamps read as `mux`, so nothing is redone.
+- **Keep muxing:** set `OUTPUT_MODE=mux` (Settings > Output, or the container environment) **before** you upgrade. Old stamps read as `mux`, so the mode change redelivers nothing. `TEXT_VERSION` 12 still re-muxes each episode once.
 - **Switch to sidecar:** set `OUTPUT_MODE=sidecar` (the default). Every stamped episode is delivered again as a file beside the video. The old embedded `Dubtitles` track stays inside each already-muxed video, so your player may list both.
 - **Switch back to mux:** each episode is muxed again and gets a backup, `.<video name>.dubtitlerr-orig`, kept `MUX_BACKUP_DAYS` days (14). Plan for the backups' disk; `MUX_BACKUP_MIN_FREE_PCT` gives them up when the disk runs low.
 
@@ -633,12 +633,6 @@ A range holds at most 50 seasons, and the first season may not be above the last
 3. Markers left by 0.3.0 or earlier stay. Delete them by hand: `find "/media/Anime Library" -name '*.dubtitles.fail' -delete` clears them all. List them first without `-delete` if you are unsure.
 
 `float16` needs more VRAM than `int8`; see [choosing a quantisation](#choose-a-quantisation-for-your-card) for the model sizes.
-
----
-
-## Report a problem or ask for a feature
-
-Open an issue at [github.com/XenaRathon/DubTitlerr/issues](https://github.com/XenaRathon/DubTitlerr/issues). Pick **Bug report** or **Feature request**; each is a short form. A bug report asks for your version or image tag, how you installed, your GPU, `COMPUTE_TYPE` if you changed it, what happened, and your logs (remove paths and keys first). Usage questions go to the docs site, not issues.
 
 ---
 
@@ -721,9 +715,11 @@ Community glossaries live in their own repository with a pull-request path for c
 
 ---
 
-## Report a problem
+## Report a problem or ask for a feature
 
-Include:
+Open an issue at [github.com/XenaRathon/DubTitlerr/issues](https://github.com/XenaRathon/DubTitlerr/issues) and pick **Bug report** or **Feature request**; each is a short form. A bug report asks for your version or image tag, how you installed, your GPU, `COMPUTE_TYPE` if you changed it, what happened, and your logs (remove paths and keys first). Usage questions go to the docs site, not issues.
+
+For a bug in subtitle quality or repair, include:
 
 1. The **log lines around the failure**.
 2. `.dubtitles.repair-summary.json` — it names the model, the rules and the counts.
