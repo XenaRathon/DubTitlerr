@@ -1706,6 +1706,27 @@ def test_report_only_with_matching_envs_says_envs_match(tmp_path, capsys):
     assert "MISMATCH" not in out
 
 
+def test_report_only_merge_with_a_pre_124_input_says_the_comparison_is_incomplete(tmp_path, capsys):
+    # old.json predates #124 and carries no env: the merge must name it, say the
+    # comparison is incomplete, and never claim the envs match. Dropping the
+    # env-less input from the comparison would lose the "no env record" line.
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"entrants": [_ok_entrant("large-v3 (int8)", ["x"])], "agreement_wer": {}}))
+    new = _env_report(tmp_path / "new.json", {"torch": "2.6.0"}, "CohereLabs/cohere-transcribe-2.0 (fp16)")
+    assert ab.main(["--report-only", "--out", str(old), "--out", new]) == 0
+    out = capsys.readouterr().out
+    assert "old.json: no env record" in out
+    assert "incomplete" in out and "old.json" in out
+    assert "envs match" not in out
+
+
+def test_report_only_single_pre_124_input_prints_no_env_record(tmp_path, capsys):
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"entrants": [_ok_entrant("large-v3 (int8)", ["x"])], "agreement_wer": {}}))
+    assert ab.main(["--report-only", "--out", str(old)]) == 0
+    assert "old.json: no env record" in capsys.readouterr().out
+
+
 # --- round 3: aligner fault tolerance, tokenizer guard, fatal CUDA, incremental reports ---
 
 

@@ -163,16 +163,12 @@ def environment_record() -> dict:
     if torch_mod is None:
         cuda = None
     else:
-        get_driver = getattr(getattr(torch_mod, "cuda", None), "get_driver_version", None)
-        driver = None
-        if callable(get_driver):
-            try:
-                driver = get_driver()
-            except Exception:
-                driver = None
-        if driver is None and gpu is not None:
-            driver = gpu["driver_version"]
-        cuda = {"runtime": getattr(getattr(torch_mod, "version", None), "cuda", None), "driver": driver}
+        # torch exposes no driver version (no torch.cuda.get_driver_version), so the
+        # driver is the nvidia-smi one, or null where nvidia-smi is unavailable.
+        cuda = {
+            "runtime": getattr(getattr(torch_mod, "version", None), "cuda", None),
+            "driver": gpu["driver_version"] if gpu is not None else None,
+        }
 
     packages = {}
     for dist in ENV_PACKAGES:
@@ -2756,17 +2752,20 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
             a, b = pair.split("|", 1)
             print(f"  {a} <-> {b}: {'n/a (different episode sets)' if w is None else f'{w:.2%}'}")
     envs = report.get("envs")
-    if envs is None and env_names and isinstance(report.get("env"), dict):
-        envs = [report["env"]]  # a single --report-only input: still worth one line
+    if envs is None and env_names:
+        envs = [report.get("env")]  # a single --report-only input: still worth one line, even pre-#124
     if envs is not None:
         names = list(env_names) if env_names else [f"report {i + 1}" for i in range(len(envs))]
         for line in env_summary_lines(envs, names):
             print(line)
         if len(envs) > 1:
+            missing = [name for name, e in zip(names, envs, strict=False) if not isinstance(e, dict)]
+            if missing:
+                print(f"env comparison incomplete: {len(missing)} of {len(envs)} inputs have no env record: {', '.join(missing)}")
             mismatch = env_mismatch_line(envs)
             if mismatch:
                 print(mismatch)
-            elif any(isinstance(e, dict) for e in envs):
+            elif not missing:
                 print("envs match")
     models = [e["model"] for e in report["entrants"]]
     if any("(fp16)" in m for m in models) and any("(int8)" in m for m in models):

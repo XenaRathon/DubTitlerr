@@ -73,3 +73,58 @@ Checked: HEAD is 110118e (matches REVIEW_SHA). `environment_record()` (`tools/as
 - `tests/test_asr_bakeoff.py`: new test `test_live_report_written_after_each_entrant_carries_the_env_block` calls `_write_live_report()` directly and asserts the written file carries the stubbed `env` (torch 2.6.0, GTX 1060), beside the existing `test_cuda_fatal_partial_report_carries_the_env_block`.
 - Evidence: `5593 passed in 303.36s (0:05:03)` (full suite, `.venv/bin` first on PATH, single `-q` via config); targeted file `201 passed in 3.13s`; `ruff check` and `ruff format --check` clean on both Python files; `procoder gate: 10 clean, 0 unformatted, 0 unchecked, 3 out of scope, 297 hygiene finding(s) (2 blocking)` — blocking items: (1) the pre-existing environmental one (procoder's python-tests step uses system python3.14, 0 passed/0 failed at collection; the full suite passes under `.venv/bin`); (2) commit `c620459` still carries the AI-attribution trailer from the earlier session — left in place (rewriting it mid-merge would risk the merge; branch unpushed); this merge commit itself carries no such trailer.
 - Escalations: none.
+
+3e83fc7 critic @ critic: REJECT, verdict file reviews/20261215-bakeoff-env-record/critic-3e83fc7.json
+
+**Checks:**
+
+- HEAD is 3e83fc7, matching REVIEW_SHA. The criteria hash is f1534df2…
+- The full suite, run on a git-initialised snapshot with `.venv/bin` first on PATH: `5593 passed in 307.91s (0:05:07)`.
+- A plain import of the tool loads none of torch, transformers, numpy, faster_whisper, nemo, ctranslate2, pysubs2 or jellyfish.
+- The diff touches only the five Owns files.
+- The commit message is one line with no trailer. The author is the noreply address. The diff has no local paths or emails.
+
+**Reviewer N1 (110118e): fixed.** `--report-only` now prints one summary line per input, and `ENV MISMATCH` or `envs match`.
+
+**Report paths:**
+
+- Every report goes through `shape_report` (`tools/asr_bakeoff.py:2702`): the final report, the live report after each entrant (`_write_live_report`), the CUDA-fatal partial report, and Gemini/`api:` entrants alike. Tests cover the live and fatal paths.
+
+**Secrets:**
+
+- On this host the record is python, a `platform.platform()` string (kernel release and glibc only), package versions, and `cuda`/`gpu` null.
+- It holds no environment variables, hostname, username or path.
+- The nvidia-smi failure log prints only the exception class.
+
+**Mutations:**
+
+| Mutation                                 | Result                                         |
+| ---------------------------------------- | ---------------------------------------------- |
+| drop `env` from `shape_report`           | 3 failed                                       |
+| mismatch threshold `> 1` to `> 2`        | 2 failed                                       |
+| `"not installed"` to None                | 1 failed                                       |
+| `import torch` in the helper             | 28 failed                                      |
+| drop inputs that have no env from `envs` | **survives** (no test merges a pre-#124 input) |
+
+**Findings:**
+
+- K1 should-fix, `tools/asr_bakeoff.py:2770`: `envs match` prints when any input has an env and no package differs, even if the other inputs have none.
+  - Probe: merging a pre-#124 report with a new one prints `old.json: no env record`, then `envs match`.
+  - That is the exact case #124 exists for: a homelab re-run merged with a 09-04 report is told the environments match, when one was never recorded.
+  - Fix: print `envs match` only when every input has an env. Otherwise say the comparison is incomplete (for example `envs: N of M inputs have no record`). Add a test merging a report without `env`; that test also kills the surviving mutation.
+- N1 nit, `tools/asr_bakeoff.py:2760`: a single pre-#124 `--report-only` input prints no env line at all. The brief expects `no env record`. Fix: let the single-input branch pass `[report.get("env")]` to the summary.
+- N2 nit, `tools/asr_bakeoff.py:2702,2720`: `merge_reports` goes through `shape_report`, so the merged dict also gets a top-level `env`. That is the merging machine's environment, not any input's. It also runs nvidia-smi (and logs "nvidia-smi unavailable") on a plain `--report-only`. Keep the inputs' `envs` only, or label the extra block as the merging host.
+- I1 info, `tools/asr_bakeoff.py:166`: `torch.cuda.get_driver_version` does not exist in torch. I checked torch/cuda/**init**.py on pytorch main: no such function. So `cuda.driver` is always the NVIDIA driver from nvidia-smi, or null when nvidia-smi is missing, and the getattr branch is dead. The value is still useful; the README's "CUDA runtime and driver" is accurate in that sense.
+- I2 info, `tools/asr_bakeoff.py:140`: only the first nvidia-smi row is recorded. On a multi-GPU host with `CUDA_VISIBLE_DEVICES` set, that may not be the GPU the entrants used.
+
+3e83fc7 reviewer @ code-reviewer3: REJECT, verdict file reviews/20261215-bakeoff-env-record/reviewer-3e83fc7.json
+
+Checked: HEAD is 3e83fc7 (matches REVIEW_SHA); `git diff --name-status origin/main...HEAD` lists only the five Owns files; the commit body is one line with no trailer; `git log --format=%B` and the diff contain no personal path or address. `environment_record()` records python, the platform string, the 11 requested package versions with `"not installed"` fallbacks, cuda only from an already-imported torch, and the first nvidia-smi GPU with a bounded timeout; it imports no torch, and a real call on this host produced no hostname, username or path. The final report, every per-entrant live report, the CUDA-fatal partial report and the generic Gemini/api path all go through `shape_report()`. Full suite on a clean copy of 3e83fc7: all tests passed; targeted `tests/test_asr_bakeoff.py`: 201 passed. Three mutations were killed: dropping `env` from `shape_report` failed the three report-path tests, replacing the `sys.modules` lookup with `import torch` failed the no-torch test, and raising the mismatch threshold to `>2` failed the merge test. Findings: **K1 [should-fix] `tools/asr_bakeoff.py:2770`** prints `envs match` when one input has no env (a pre-#124 report merged with a new one prints `old.json: no env record` then `envs match`); print it only when every input has an env, otherwise name the missing inputs, and add a test. **N1 [nit] `tools/asr_bakeoff.py:2758-2760`** prints no line for a single pre-#124 `--report-only` input; the brief expects `no env record`. **N2 [nit] `tools/asr_bakeoff.py:2702,2720`** adds a top-level `env` for the merging host to every merged report and runs nvidia-smi during `--report-only`; label it or keep only the input `envs`.
+
+## Result (Round 3 — critic K1/N1 + I1/I2 fixes)
+
+- `tools/asr_bakeoff.py`: `print_verdict()` prints `envs match` only when every merged input carries an env; when any input lacks one it prints `env comparison incomplete: N of M inputs have no env record: <names>` naming the missing inputs (plus `ENV MISMATCH` when the recorded envs differ), and never `envs match`. The single-input branch builds `envs` from `report.get("env")` even when None, so a single pre-#124 `--report-only` input prints `no env record`. `environment_record()` drops the dead `torch.cuda.get_driver_version` branch (no such function): `cuda.driver` is the nvidia-smi driver, or null where nvidia-smi is unavailable.
+- `tests/test_asr_bakeoff.py`: 2 new tests — a pre-#124 report merged with a new one prints `old.json: no env record`, names old.json in the incomplete line, and never prints `envs match` (dropping the env-less input from the comparison loses the `no env record` line, so this kills the surviving mutation); a single pre-#124 `--report-only` input prints `no env record`.
+- `docs/asr-bakeoff/README.md`: the "Environment record" section gains two sentences — only the first nvidia-smi GPU is recorded, so set `CUDA_VISIBLE_DEVICES` knowingly on a multi-GPU host; a merged `--report-only` report's own top-level `env` is the merging host's environment, separate from each input's env under `envs`.
+- Evidence: `5595 passed in 302.06s (0:05:02)` (full suite, `.venv/bin` first on PATH, single `-q` via config); targeted `tests/test_asr_bakeoff.py -q -k "env or report_only or merge"` green including the 2 new tests; `ruff check` and `ruff format --check` clean on both Python files; `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 223 hygiene finding(s) (1 blocking)` — the blocking item is the pre-existing environmental one (procoder's python-tests step uses system python3.14, where every test errors in conftest setup importing `review_auth`; the full suite passes under `.venv/bin`).
+- Escalations: none.
