@@ -189,3 +189,15 @@ Checked: HEAD is 5de880c (matches REVIEW_SHA); the criteria hash matches; 1ef2a9
   - The hold drops when a threshold changes or the subtitle bytes change, and switching to report delivers.
   - `merge_pass.sh` checks the hold before the assemble branch. The seam test shows the second pass running neither repair nor signs, and a subtitle or threshold change re-running both.
 - [info] I1: in enforce, a transient gate error (for example, a read error on the artifact) is recorded as a refusal, and that refusal holds until the subtitle or a setting changes. That's fail-closed by design, but a one-off I/O hiccup then needs a touch of the subtitle or a threshold to retry. Holding only content failures, not `gate-error` ones, would avoid it.
+
+4b36f4e critic @ critic: PASS, verdict file reviews/20261214-publish-gate/critic-4b36f4e.json
+
+Narrow re-check of the main merge. HEAD is 4b36f4e (matches REVIEW_SHA); the criteria hash matches. HEAD^2 is origin/main (bb3bbf4), and 5de880c..HEAD^1 is only the two task-file commits.
+
+- **Only the intended merge.** Excluding `CHANGELOG.md` and `.procoder`, `git diff HEAD^2 HEAD` is byte-identical to the branch's own diff at my 5de880c PASS (merge-base..5de880c). On the other side, `git diff HEAD^1 HEAD` is byte-identical to main's changes (merge-base..HEAD^2). `git diff 5de880c HEAD` on every code, test and fixture file this task owns is empty.
+- **The CHANGELOG reads right.** One `## [Unreleased]` sits on top, with our `### Added` publish-gate line, then main's `## 0.4.0 - 2026-12-15` section unchanged. The entry appears once.
+- **Tests:** `tests/test_publish_gate.py tests/test_sidecar_output.py tests/test_review_server.py` with `.venv/bin` first on PATH → `270 passed`.
+
+4b36f4e reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-publish-gate/reviewer-4b36f4e.json
+
+Checked: HEAD is 4b36f4e (matches REVIEW_SHA); criteria hash matches. `git diff HEAD^2..HEAD --name-status` lists only the publish-gate feature files, the CHANGELOG entry and the task file. `git diff d20519d HEAD` on every feature code, test and fixture file is empty, so our files are untouched since the prior PASS. `git diff HEAD^2..HEAD -- CHANGELOG.md` adds only the `### Added` publish-gate line under `## [Unreleased]`, above the unchanged 0.4.0 section. The targeted tests with `.venv/bin` first on `PATH` pass: `270 passed in 23.44s`.
