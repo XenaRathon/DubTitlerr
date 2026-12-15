@@ -11,6 +11,7 @@ that shipped since.
 ### Added
 
 - Publish gate (`PUBLISH_GATE`, default `report`): default report logs and records findings beside the episode and still delivers; `enforce` refuses to deliver a subtitle that fails the coverage, name, punctuation and orphan checks (and records the refusal); ported from the SaxxyToo fork (thresholds are the fork's values, untuned on our library).
+- `tools/separate_vocals.py` separates long audio in overlapping windows (`--chunk-min`, default 10; `--chunk-overlap`, default 5 s), bounding peak RAM by the window; cache keys now include model, segment and chunking parameters.
 
 ## 0.4.0 - 2026-12-15
 

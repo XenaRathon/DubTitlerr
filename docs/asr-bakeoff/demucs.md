@@ -48,14 +48,34 @@ entrants in the bake-off take the same 16 kHz mono wav format the harness extrac
 ## Run
 
 ```sh
-.venv-demucs/bin/python tools/separate_vocals.py --out DIR [--model htdemucs] [--device cuda|cpu] [--segment S] VIDEO...
+.venv-demucs/bin/python tools/separate_vocals.py --out DIR [--model htdemucs] [--device cuda|cpu] [--segment S] \
+  [--chunk-min MIN] [--chunk-overlap S] VIDEO...
 ```
 
 - `--model` defaults to `htdemucs`, `--device` to `cuda`, and `--segment` to `7.8` (the htdemucs maximum and the
   split size the README's low-memory note points at). Each unset default is logged.
+- `--chunk-min` is the length of each separation window in minutes (default `10`; `0` disables chunking and keeps the
+  single-pass path). `--chunk-overlap` (alias `--overlap`) is the linear crossfade in seconds (default `5`). Audio that
+  fits one window takes the unchanged single-pass path.
 - `--force` redoes episodes whose stem and cost file already exist.
 - `--summary` prints a markdown table from the `*.vocals.cost.json` files in `--out`: one row per episode, then a mean
   row for each device. It needs no Demucs/torch import.
+
+**Peak RAM.** Demucs processes each window at 44.1 kHz stereo float32, not at the 16 kHz mono s16 of the
+extracted wav, and htdemucs returns four stems. For the default 10-minute window the input tensor alone is
+`600 s × 44100 samples/s × 2 channels × 4 bytes = 211,680,000 B (201.9 MiB)`, and the four returned stems are
+about four times that (`807.5 MiB`), so one window holds roughly 1.0 GiB of tensor bytes before model activations.
+The extracted input and each converted window stem are streamed from disk one window at a time, and each window's
+returned stems (and origin tensor) are released as soon as the vocals stem is written, before the next separator call,
+so only one window's tensors are live at a time and the peak follows one window, not the film — but the model's
+activation share is unverified here. The CPU-stub test
+`test_peak_traced_memory_stays_flat_as_the_input_length_doubles` only shows our own streaming overhead stays flat
+(under 2 MiB of traced-memory growth when the input doubles from 300 s to 600 s); it never allocates torch tensors,
+so it says nothing about the real peak. Tensor bytes scale linearly at about 101 MiB per window-minute, so the
+default 10-minute window (≈1.0 GiB of tensor bytes) probably fits the 6 GiB cap with room left for activations;
+if the GPU host still runs out of memory, `--chunk-min 2` (≈202 MiB of tensor bytes) almost certainly fits. A real
+run on the GPU host will confirm the peak — read `peak_rss_bytes` and `peak_vram_bytes` from the episode's
+`.vocals.cost.json`.
 
 ### GTX 1060 6 GB and RTX 2070 Super 8 GB
 
@@ -78,13 +98,17 @@ split stays on (`split=True`); `--device cpu` avoids VRAM at roughly 1.5× track
 
 ## Outputs and resume
 
-For each video, with `key = sha256(os.path.abspath(video))[:16]`:
+For each video, with
+`key = sha256(os.path.abspath(video), model, segment, chunk_min, chunk_overlap)[:16]`
+(the absolute path plus the separation settings, so a chunked stem, an unchunked stem, another model or another segment
+size never reuse each other's cache entry; `chunk_min=0` is the unchunked mode):
 
 - `<out>/<key>.vocals.wav` — 16 kHz mono s16le WAV, the format the entrants take; written through a temp file in
-  `--out` and `os.replace`.
+  `--out` and `os.replace`. Long audio is streamed window by window and joined with the configured linear crossfade.
 - `<out>/<key>.vocals.cost.json` — written with `common.write_json_atomic`; fields:
   `input` (absolute path), `model`, `device`, `gpu_name`, `torch_version`, `demucs_version`, `audio_s`, `wall_s`,
-  `peak_vram_bytes` (`torch.cuda.max_memory_allocated()`, reset per episode), and `segment`.
+  `peak_vram_bytes` (`torch.cuda.max_memory_allocated()`, reset per episode), `peak_rss_bytes`, `segment`, `chunk_min`,
+  `chunk_overlap`, and `windows` (separator calls for that episode; `1` for the single-pass path).
 
 A run skips an episode only when both files exist and the cost file has no `error`; `--force` redoes it. A failure on
 one episode (missing English dub, extraction failure, separator error, conversion error) is written as `error` in that
