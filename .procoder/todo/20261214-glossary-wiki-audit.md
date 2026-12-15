@@ -1,6 +1,6 @@
 # feat(glossary): MediaWiki glossary audit and fix pass, any https wiki, redirects resolved (port 7 of #117)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Review: single
@@ -35,11 +35,37 @@ Fetch with `git fetch --no-tags https://github.com/SaxxyToo/DubTitlerr main`; ne
 
 ## Acceptance criteria
 
-- [ ] glossary_audit.py reports junk entries (rule cited), --fix writes atomically with a .bak, default report-only; any https MediaWiki is in scope under the existing SSRF and redirect guards.
-- [ ] Redirects resolve both ways; API errors never verify (tests); fork cases ported plus ours; no network in tests.
-- [ ] SaxxyToo credited (noreply trailer, CHANGELOG line), no personal data; full-suite summary line and gate pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] glossary_audit.py reports junk entries (rule cited), --fix writes atomically with a .bak, default report-only; any https MediaWiki is in scope under the existing SSRF and redirect guards.
+- [x] Redirects resolve both ways; API errors never verify (tests); fork cases ported plus ours; no network in tests.
+- [x] SaxxyToo credited (noreply trailer, CHANGELOG line), no personal data; full-suite summary line and gate pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=b5477c10b3ab2a11e06849101949cb52cf9cfb3b4e01f5358187572274eee558 -->
+
+Head: 228d6f44a78711b02381694a8679d08b84bd9045
+Criteria sha256: ddf56cefad89faaf5089c640a6b958af66a89c1508b8d051c9890c2de7f029a7
+
+- reviewer: code-reviewer4; review_sha 228d6f44a78711b02381694a8679d08b84bd9045; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-glossary-wiki-audit/reviewer-228d6f4.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581107578/job/152672469140 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581107578/job/152672469805 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581107578/job/152672469750 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152672900088                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581125971/job/152672518510 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581125971/job/152672517763 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581125971/job/152672518500 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581125971/job/152672518694 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581125971/job/152672518550 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49581125971/job/152672518908 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -178,15 +204,15 @@ Checked: REVIEW_SHA 029eb81 and the criteria hash match. The full suite ran on a
 - **The SSRF guard otherwise holds.** In wildcard mode each hop resolves the host once and connects to the vetted IP: I found no second resolution. Plain HTTP is refused, only port 443 is allowed, and IP literals are refused, including legacy and IPv6 forms. Redirects are re-vetted.
 - Mutations, each against 318 targeted tests (base 318 passed):
 
-  | Mutation | Result |
-  | --- | --- |
-  | unpinned connect | 3 failed |
-  | ProxyHandler dropped | 1 failed |
-  | wildcard HTTP rule off | 2 failed |
-  | redirect not vetted, plus https fallback | 2 failed |
-  | only the first address checked | 1 failed |
-  | redirect guard swapped for `_wiki_url_problem` | 2 failed |
-  | CGNAT check removed | survives (equivalent, see I1) |
+  | Mutation                                       | Result                        |
+  | ---------------------------------------------- | ----------------------------- |
+  | unpinned connect                               | 3 failed                      |
+  | ProxyHandler dropped                           | 1 failed                      |
+  | wildcard HTTP rule off                         | 2 failed                      |
+  | redirect not vetted, plus https fallback       | 2 failed                      |
+  | only the first address checked                 | 1 failed                      |
+  | redirect guard swapped for `_wiki_url_problem` | 2 failed                      |
+  | CGNAT check removed                            | survives (equivalent, see I1) |
 
 7677dab critic @ critic: PASS, verdict file reviews/20261214-glossary-wiki-audit/critic-7677dab.json
 
@@ -206,22 +232,22 @@ Checked: REVIEW_SHA 029eb81 and the criteria hash match. The full suite ran on a
 
 **Mutations** (320 targeted tests, all passing on the unmutated copy):
 
-| Mutation | Result |
-| --- | --- |
-| Proxy condition flipped | 4 failed |
-| `ProxyHandler({})` in default mode too | 2 failed |
-| `ProxyHandler` dropped in wildcard mode | 1 failed |
-| Default mode uses the round-3 proxy-free pinned opener | 2 failed |
-| Unpinned connect | 3 failed |
-| Only the first resolved address vetted | 1 failed |
-| `_is_public_ip` always true | 15 failed |
-| Redirect not re-vetted | 1 failed |
-| Plain http allowed in wildcard mode | 2 failed |
-| Port check off | 2 failed |
-| Userinfo allowed | 5 failed |
-| Allowlist off | 5 failed |
-| Scheme gate off | 10 failed |
-| `is_link_local` dropped | survives (equivalent, see I1) |
+| Mutation                                               | Result                        |
+| ------------------------------------------------------ | ----------------------------- |
+| Proxy condition flipped                                | 4 failed                      |
+| `ProxyHandler({})` in default mode too                 | 2 failed                      |
+| `ProxyHandler` dropped in wildcard mode                | 1 failed                      |
+| Default mode uses the round-3 proxy-free pinned opener | 2 failed                      |
+| Unpinned connect                                       | 3 failed                      |
+| Only the first resolved address vetted                 | 1 failed                      |
+| `_is_public_ip` always true                            | 15 failed                     |
+| Redirect not re-vetted                                 | 1 failed                      |
+| Plain http allowed in wildcard mode                    | 2 failed                      |
+| Port check off                                         | 2 failed                      |
+| Userinfo allowed                                       | 5 failed                      |
+| Allowlist off                                          | 5 failed                      |
+| Scheme gate off                                        | 10 failed                     |
+| `is_link_local` dropped                                | survives (equivalent, see I1) |
 
 **New findings:**
 
@@ -256,3 +282,7 @@ Checked: HEAD is 7677dab4e3ab14a55b4ede494eccf59fdc7268fc (matches REVIEW_SHA), 
 13c9de1 reviewer @ code-reviewer4: PASS, verdict file reviews/20261214-glossary-wiki-audit/reviewer-13c9de1.json
 
 Narrow merge re-check: `git diff 7677dab..13c9de1` contains only main's env-record changes (`.procoder/todo/20261215-bakeoff-env-record.md`, CHANGELOG, asr-bakeoff README/tests/tool); our branch code, tests, settings, wiki_scope and reference docs are untouched. CHANGELOG `[Unreleased]` › Added has the env-record, Granite, and single glossary_audit line (line 15, no duplicate). The merge commit adds no trailer or local paths; the only branch trailer remains SaxxyToo's noreply Co-authored-by. Full suite on the merged tree with `.venv/bin` first on PATH: `5696 passed in 309.90s (0:05:09)`. Prior nits N1/N2 remain unchanged and non-blocking.
+
+228d6f4 reviewer @ code-reviewer4: PASS, verdict file reviews/20261214-glossary-wiki-audit/reviewer-228d6f4.json
+
+Narrow SSL-context re-check: `git diff 13c9de1..228d6f4` touches only `tests/test_glossary_verify.py` and this task file. The tests now give `FakeCtx` and `_FakeSSLContext` `verify_mode = ssl.CERT_REQUIRED` and `check_hostname = True`; no production code or security setting changed, and grep finds no `CERT_NONE` or `check_hostname = False` in `glossary_verify.py`, `wiki_scope.py` or `glossary_audit.py`. The three tests remain meaningful with their pinned-IP/SNI/Host assertions intact. Full suite with `.venv/bin` first on PATH: `5696 passed in 307.86s (0:05:07)`. Prior nits N1/N2 unchanged and non-blocking.
