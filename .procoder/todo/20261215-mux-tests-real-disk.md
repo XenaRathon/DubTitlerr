@@ -26,3 +26,51 @@ Checkout: /home/xena/work/code/DubTitlerr-mux-disk, branch `fix/mux-tests-real-d
 ## Evidence
 
 ## Result
+
+**Fix (tests only; no production code changed).**
+
+- `conftest.py:53-65`: added autouse `_ample_free_space_for_mux` fixture that patches `mux.os.statvfs` to report a 100%-free faked filesystem. Both free-space seams use `os.statvfs`: `_fs_space` (`mux.py:253`, for `enforce_free_space_floor`) and `_free_bytes` (`mux.py:852`, for `has_room`, including `mux.py:194` backup-copy and `mux.py:1033` mux preflight). Floor tests override `mux._fs_space`, `mux._free_bytes`, or `mux.os.statvfs` explicitly after this fixture, so their readings stay their own.
+- `tests/test_mux_backup.py:617-619`: the generated `mux.py` wrapper used by the end-to-end pass test now gives the pass-start prune an explicit ample reading (`1_000_000 / 1_000_000`) and the per-episode check an explicit below-floor reading (`96_000 / 1_000_000`); neither reads the host.
+- `tests/test_mux_backup.py:244-245` (`_merge_pass` helper) and `tests/test_sidecar_output.py:231-232` (`_pass` helper): subprocess mux runs that are not about the floor set `MIN_FREE_GB=0` and `MUX_BACKUP_MIN_FREE_PCT=0` so they cannot return `skip-no-room` because of the host disk.
+- Other tests files exercising the mux free-space path: `tests/test_mux_backup.py`, `tests/test_sidecar_output.py` (both in Owns' "any other tests/" allowance). `tests/test_mux.py` itself needed no edit because the shared fixture covers it.
+
+**Tests reaching the free-space check (file:line of test function).**
+
+Production seams cited above: `mux.py:253` (`_fs_space`, `os.statvfs`), `mux.py:852` (`_free_bytes`, `os.statvfs`), `mux.py:259` (`enforce_free_space_floor`, calls `_fs_space` at `mux.py:278`), `mux.py:194` (`make_backup` calls `has_room(_free_bytes(...))`), `mux.py:1033` (`process` calls `has_room(_free_bytes(...))`).
+
+- `tests/test_mux.py`: `:274` test_process_remuxes_a_file_that_already_has_a_dubtitles_track; `:288` test_process_remuxes_a_file_whose_stamp_is_from_an_older_pipeline_version; `:317` test_process_reports_a_failed_stamp_write_and_keeps_the_sidecar; `:341` test_mp4_stamp_write_failure_keeps_orig_and_creates_no_final; `:392` test_mkv_stamp_write_failure_never_deletes_the_only_copy; `:405` test_mp4_stamp_write_failure_leaves_orig_and_no_mkv; `:418` test_stamp_written_from_the_temp_file_matches_the_final_file; `:458` test_failed_cross_device_copy_keeps_temp_output_and_drops_stamp; `:491` test_finalize_failure_removes_the_stamp_written_this_run; `:506` test_failure_after_a_completed_rename_keeps_the_valid_stamp; `:564` test_failed_finalize_rename_fails_marker_blocks_next_sweep; `:585` test_failed_finalize_rename_succeeds_marker_blocks_next_sweep; `:603` test_normal_mux_and_stamp_failure_write_no_recovery_marker; `:615` test_recovery_marker_wins_over_a_valid_stamp; `:624` test_plain_rename_failure_takes_no_recovery_path_and_retries; `:650` test_mp4_recovery_warning_says_original_is_intact; `:660` test_unwritable_recovery_marker_log_is_accurate; `:684` test_mkv_source_never_removes_orig; `:710` test_process_records_verification_failure_as_mux_build_error; `:769` test_genuinely_signs_free_episode_muxes_normally; `:1006` test_a_gated_show_holds_an_episode_with_a_pending_accepted_repair; `:1024` test_a_gate_holds_only_on_accepted_repairs_not_on_guard_rejections; `:1102` test_an_opted_in_operator_is_told_when_a_show_cannot_be_resolved; `:1119` test_the_unresolved_warning_is_not_repeated_per_episode; `:1134` test_a_listed_show_that_never_matches_anything_is_reported; `:1154` test_a_queued_line_that_already_has_a_verdict_does_not_hold_the_episode; `:1182` test_an_entry_orphaned_by_a_version_bump_does_not_hold_the_episode; `:1249` test_process_records_unexpected_mux_exception_as_crashed; `:1278` test_process_post_stamp_cleanup_failure_still_records_ok; `:1306` test_process_orig_removal_failure_still_removes_sidecars; `:1340` test_process_post_stamp_cleanup_removes_a_stale_ass_part; `:1402` test_source_changed_mid_mux_is_not_overwritten; `:1424` test_two_concurrent_mux_runs_loser_returns_already_muxed; `:1452` test_two_concurrent_mux_runs_both_outcomes_muxed_and_already_muxed; `:1489` test_race_interleaving_second_check_keeps_winner_stamp; `:1521` test_process_cleans_up_old_unique_temps_for_stem.
+- `tests/test_mux_backup.py`: `:66` test_a_mux_leaves_a_hardlink_with_the_original_inode_and_bytes; `:77` test_an_mp4_original_keeps_its_own_name_in_the_backup; `:84` test_a_dry_run_makes_no_backup; `:98` test_a_remux_replaces_the_backup_so_there_is_one_slot_per_video; `:108` test_a_link_failure_falls_back_to_a_copy_when_there_is_room; `:123` test_a_link_failure_with_no_room_refuses_the_mux_and_leaves_the_original_untouched; `:144` test_a_failed_copy_refuses_too; `:199` test_main_prune_backups_flag; `:278` test_muxing_removes_the_sidecar_a_previous_sidecar_delivery_left; `:317` test_the_exdev_copy_fallback_leaves_the_backup_holding_the_original_bytes; `:326` test_a_failed_exdev_copy_leaves_the_original_intact_and_the_backup_too; `:423` test_days_zero_deletes_the_backup_right_after_a_verified_mux; `:440` test_days_zero_keeps_the_backup_when_the_mux_does_not_succeed; `:449` test_the_default_14_days_keeps_the_backup_after_a_mux; `:491` test_below_the_floor_the_oldest_backups_go_first_until_it_is_cleared; `:502` test_above_the_floor_nothing_is_deleted; `:510` test_floor_zero_turns_it_off; `:518` test_a_backup_held_by_a_recovery_marker_is_never_deleted; `:528` test_the_backup_of_the_video_being_muxed_is_protected; `:536` test_a_backup_that_still_shares_an_inode_with_a_live_file_frees_nothing_and_is_kept; `:549` test_an_unreachable_floor_is_reported_once_by_the_pass_and_not_by_the_per_backup_call; `:561` test_only_the_filesystem_below_the_floor_is_touched; `:573` test_a_new_backup_makes_room_first_without_touching_its_own_slot; `:587` test_the_pass_hands_its_root_to_the_per_episode_mux_call_only; `:673` test_a_sigkill_mid_copy_leaves_a_marker_and_every_delete_path_keeps_the_backup; `:695` test_the_marker_is_gone_once_the_copy_has_succeeded_and_been_verified; `:702` test_a_short_copy_is_a_failed_copy_and_keeps_the_marker; `:710` test_a_same_device_rename_writes_no_marker_at_all; `:722` test_a_renamed_or_sidecar_redelivered_episodes_backup_ages_out; `:783` test_the_floor_measures_once_and_pays_the_deficit_with_each_deleted_backups_allocated_size; `:798` test_a_filesystem_that_cannot_be_measured_is_reported_once_per_pass_and_nothing_is_deleted.
+- `tests/test_sidecar_output.py`: `:342` test_mux_redelivers_a_legacy_stamp_in_sidecar_mode_and_a_sidecar_stamp_in_mux_mode; `:409` test_a_stamp_for_the_other_mode_does_not_skip_the_episode (subprocess `_pass` with `OUTPUT_MODE=mux` at `:414`/`:419`).
+
+**Floor tests set free space explicitly (above/below, never host).**
+
+- `tests/test_mux.py:68` test_has_room_boundary: pure `has_room` values above and below (`10 GB` and `2 GB` against a `1 GB` source; no disk read).
+- `tests/test_mux_backup.py:108` (`_free_bytes` ample at `:116`), `:123` (`_free_bytes` ample then zero at `:132`), `:144` (`_free_bytes` ample at `:156`).
+- `tests/test_mux_backup.py:491` below floor (`_fake_free` at `:494`); `:502` at/above floor (`:505`); `:510` floor off with below-floor reading (`:513`); `:518` below floor (`:522`); `:528` below floor (`:531`); `:536` below floor (`:544`); `:549` unreachable below floor (`:552`); `:561` one root above, one below (`:568`); `:573` below floor (`:580`); `:587` subprocess prune ample at `:617` and per-episode below floor at `:619`; `:673` below floor (`:689`); `:722` below floor (`:740`); `:783` below floor (`:792`); `:798` unmeasurable `statvfs` (`:805`).
+- `tests/test_sidecar_output.py:342` skip-no-room via explicit `has_room` false at `:355`; `:409` subprocess mux with `MIN_FREE_GB=0` / `MUX_BACKUP_MIN_FREE_PCT=0` from `_pass` at `:231-232`.
+- `tests/test_mux_backup.py` `_merge_pass` helper (`:211`) sets `MIN_FREE_GB=0` and `MUX_BACKUP_MIN_FREE_PCT=0` at `:244-245` for the age/prune subprocess tests.
+
+**5%-free proof.**
+
+Simulated disk: `os.statvfs` patched to total 1,000,000,000 bytes with 50,000,000 free (5%). Ran from a detached temporary worktree of `origin/main` (6b0efef).
+
+`origin/main`, named test:
+```
+FAILED tests/test_mux.py::test_process_remuxes_a_file_that_already_has_a_dubtitles_track
+E       AssertionError: assert 'skip-no-room' == 'plan'
+tests/test_mux.py:279: AssertionError
+  skip (low disk): ep.mkv
+1 failed in 0.42s
+```
+
+Fixed branch, full mux suite (`tests/test_mux.py tests/test_mux_backup.py tests/test_mux_sub_source.py tests/test_sidecar_output.py`), same 5%-free patch:
+```
+305 passed in 19.24s
+```
+
+**Verification.**
+
+- Full suite (`.venv/bin` first on PATH): `5445 passed in 316.60s (0:05:16)`
+- `procoder lint conftest.py tests/test_mux_backup.py tests/test_sidecar_output.py`: `procoder lint: 0 finding(s) (0 blocking)`
+- `procoder check` (`.venv/bin` first on PATH): `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 103 hygiene finding(s) (0 blocking)`
+- `git diff --stat origin/main...HEAD` after this commit (Owns files only): `conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py`, `.procoder/todo/20261215-mux-tests-real-disk.md` (the pre-existing dispatch commit plus this Result). No production file changed.

@@ -241,6 +241,7 @@ def _merge_pass(tmp_path, days_later, **extra_env):
         MERGE_ROOTS=str(root),
         APP_DIR=str(app),
         PYTHONPATH=os.pathsep.join((str(clock), REPO)),
+        MIN_FREE_GB="0",
         MUX_BACKUP_MIN_FREE_PCT="0",  # these tests are about age; the floor has its own below
     )
     for k in ("MUX_BACKUP_DAYS",):
@@ -613,6 +614,7 @@ sys.path.insert(0, {REPO!r})
 os.environ.pop("MERGE_ROOTS", None)  # unset where mux.py runs, as when it is only the script's shell default
 import mux
 if "--prune-backups" in sys.argv:
+    mux._fs_space = lambda p: (1000000, 1000000)  # ample: the pass-start prune is not the floor case under test
     sys.exit(mux.main())
 mux._fs_space = lambda p: (96000, 1000000)  # 4000 bytes under a 10% floor, and it never shows freed space
 n = mux.enforce_free_space_floor(mux.floor_roots())
