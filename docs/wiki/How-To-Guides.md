@@ -91,9 +91,9 @@ When you move further along, bump the number and restart the container.
 
 ## Redo an episode from scratch
 
-The pipeline never reads its own previous output here: stages that look at embedded subtitles skip the track named `Dubtitles`, and the mux replaces the old `Dubtitles` track in the same pass that adds the new one, so re-running needs no separate strip step for the old track.
+The pipeline never reads its own previous output here: stages that look at embedded subtitles skip the track named `Dubtitles`, and in mux mode the mux replaces the old `Dubtitles` track in the same pass that adds the new one, so re-running needs no separate strip step for the old track. In sidecar mode the new file replaces the old one.
 
-Library-wide regeneration follows the pipeline's version stamps, `TRANSCRIBE_VERSION` and `TEXT_VERSION` in `common.py`. When a release raises one, episodes whose stamp records an older version are redone on later sweeps and their track is replaced in place; a failed run leaves the old track untouched. The [CHANGELOG](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md) says which releases changed them.
+Library-wide regeneration follows the pipeline's version stamps, `TRANSCRIBE_VERSION` and `TEXT_VERSION` in `common.py`. When a release raises one, episodes whose stamp records an older version are redone on later sweeps and their subtitle is replaced in place; a failed run leaves the old one untouched. The [CHANGELOG](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md) says which releases changed them.
 
 Delete its sidecars and completion stamp:
 
@@ -109,7 +109,7 @@ The next sweep re-transcribes it.
 **To redo only the text, not the audio pass**, keep `.dubtitles.words.json`. Word-level
 confidences live there, so the text tier replays without the GPU.
 
-**This does not remove the already-muxed track.** To strip it from the video first:
+**This does not remove a track that an earlier mux put inside the video.** To strip it first:
 
 ```sh
 mkvmerge -o out.mkv --subtitle-tracks '!<id>' in.mkv
@@ -587,7 +587,52 @@ If `users.json` is unreadable or corrupt, the tool moves the file aside as `user
 - The generation loop disables root library walks and only processes requests waiting in the run queue.
 - The merge pass only checks show directories with requests that are pending, running, or finished in the last 7 days, leaving the rest of the library untouched.
 
-**3. Queue episodes.** Open the **Runs** page (`#/runs`) to queue a show, season, or episode regex, or trigger runs automatically through Sonarr and Radarr webhooks.
+**3. Queue episodes.** Open the **Runs** page (`#/runs`) to queue a show, a season, a range of seasons, or an episode regex, or trigger runs automatically through Sonarr and Radarr webhooks. Scryer has no webhook yet; see the [roadmap](Home.md#roadmap).
+
+---
+
+## Queue a range of seasons
+
+**Problem:** you want the early arcs of a long show without one request per season.
+
+1. Open the **Runs** page (`#/runs`).
+2. Pick the show and enter the first season in **Season**. Enter the last in **to season**. Leave **to season** blank for a single season.
+3. Queue it. The table shows a range as `S1–S3`.
+
+A range holds at most 50 seasons, and the first season may not be above the last. Seasons 1 to 3 do not match `S10` or `S13`. Over the API, send `"season": {"from": 1, "to": 3}`; see [Run requests](Reference.md#run-requests).
+
+---
+
+## Check what the builder is doing
+
+**Problem:** you want to know whether DubTitlerr is working, idle, or stuck.
+
+- **Runs page, "Now running":** one row for Generate and one for Merge, with the show, episode and stage, or _idle_, _unknown_ (no status file yet) or _stale since …_ (a running row with no update for 45 minutes). It refreshes every 15 seconds.
+- **`/healthz`:** `curl -i http://<host>:8842/healthz` answers 200 while the builder is alive and 503 with the reasons when it is not. A long first sweep is healthy; it is the sign-of-life time that counts. See [Health and run status](Reference.md#health-and-run-status). Point an uptime monitor at it.
+
+---
+
+## Switch between sidecar and mux
+
+**Problem:** you upgraded to 0.4.0 and your library used to be muxed, or you changed your mind.
+
+- **Keep muxing:** **before** you pull 0.4.0, add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. Compose passes only the variables listed there, and 0.3.0's Settings page has no such setting, so this is the only place that works before the upgrade. Old stamps read as `mux`, so the mode change redelivers nothing. `TEXT_VERSION` 12 still re-muxes each episode once. Once you are on 0.4.0, Settings > Output also sets it.
+- **Switch to sidecar:** set `OUTPUT_MODE=sidecar` (the default). Every stamped episode is delivered again as a file beside the video. The old embedded `Dubtitles` track stays inside each already-muxed video, so your player may list both.
+- **Switch back to mux:** each episode is muxed again and gets a backup, `.<video name>.dubtitlerr-orig`, kept `MUX_BACKUP_DAYS` days (14). Plan for the backups' disk; `MUX_BACKUP_MIN_FREE_PCT` gives them up when the disk runs low.
+
+0.4.0 also bumps `TEXT_VERSION`, so a muxed library that stays on mux re-muxes every video once, and that re-mux applies the new `KEEP_LANGS` default to all of them. `KEEP_LANGS` no longer keeps Dutch, so a video loses its Dutch tracks in that re-mux. To keep Dutch or other tracks, set `KEEP_LANGS` **before** you upgrade, in the same `environment:` block (`KEEP_LANGS: eng,en,dut,nld,nl,und,`; in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Both appear in the [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15).
+
+---
+
+## Fix a GPU that has no int8 path
+
+**Problem:** transcription stops and the log says "This GPU has no int8 path. Set COMPUTE_TYPE=float16 in Settings and restart." Newer cards (Blackwell, for example) crash in ctranslate2 with a cuBLAS error when `COMPUTE_TYPE` is `int8`, an int8 variant or `auto`.
+
+1. Set `COMPUTE_TYPE` to `float16` in Settings > Transcription, and restart the container.
+2. Since 0.4.0 the failing episode keeps no `.dubtitles.fail` marker, and the generate loop stops starting more work for that pass and tries again on the next one. A request you queued goes back in the queue.
+3. Markers left by 0.3.0 or earlier stay. Delete them by hand: `find "/media/Anime Library" -name '*.dubtitles.fail' -delete` clears them all. List them first without `-delete` if you are unsure.
+
+`float16` needs more VRAM than `int8`; see [choosing a quantisation](#choose-a-quantisation-for-your-card) for the model sizes.
 
 ---
 
@@ -670,9 +715,11 @@ Community glossaries live in their own repository with a pull-request path for c
 
 ---
 
-## Report a problem
+## Report a problem or ask for a feature
 
-Include:
+Open an issue at [github.com/XenaRathon/DubTitlerr/issues](https://github.com/XenaRathon/DubTitlerr/issues) and pick **Bug report** or **Feature request**; each is a short form. A bug report asks for your version or image tag, how you installed, your GPU, `COMPUTE_TYPE` if you changed it, what happened, and your logs (remove paths and keys first). Usage questions go to the docs site, not issues.
+
+For a bug in subtitle quality or repair, include:
 
 1. The **log lines around the failure**.
 2. `.dubtitles.repair-summary.json` — it names the model, the rules and the counts.

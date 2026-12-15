@@ -40,8 +40,11 @@ It runs as one container, per episode, incrementally.
 4. **Gate** the result — drop hallucinated music and silence lines, collapse runaway
    repetition, and flag what it is unsure about for you to read.
 5. **Merge** the on-screen signs and song lyrics back in.
-6. **Mux** the finished track into the file with its original fonts, so signs render in their
-   real typeface.
+6. **Deliver** the finished track. By default it is saved beside the video as
+   `<video name>.eng.dubtitles.ass` (or `.srt`), and the video is never touched. If you set
+   `OUTPUT_MODE=mux`, it is written into the file as the default `Dubtitles` track with the
+   original fonts instead, so signs render in their real typeface, and the original video is
+   kept as a backup for 14 days.
 
 Then it stops and waits for you. The lines it was unsure about are queued at
 **http://localhost:8842**, and a verdict you give there applies to that line everywhere in
@@ -54,8 +57,9 @@ the show.
 - It does not translate. It transcribes English audio.
 - It does not proofread. The review queue holds the lines the pipeline **doubted** — the ones
   it was confident about were never shown to anyone, and some are wrong.
-- It does not re-mux an episode because you saved a verdict. That is a separate button, on
+- It does not redeliver an episode because you saved a verdict. That is a separate button, on
   purpose.
+- It does not rewrite your videos unless you set `OUTPUT_MODE=mux`.
 
 ---
 
@@ -68,23 +72,22 @@ the show.
   API with a key (see [Repair with a hosted model](How-To-Guides.md#repair-with-a-hosted-model)).
 - A library with English dub audio, laid out as `Show Name (Year)/Season 01/…S01E01…`.
 
-**Image:** `ghcr.io/xenarathon/dubtitlerr`
+**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.0` rather than
+`:latest`; [Your first show](Your-First-Show.md) shows where. Upgrading from 0.3.0? Read the
+[0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
+the default output changed from muxing to a sidecar file.
 
 ---
 
 ## Roadmap
 
-- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists.
+- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; today only the Sonarr and Radarr webhooks exist.
+- **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library.
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
-- **Season ranges in run requests** - a request on the Runs page targets one season or the whole
-  show. It should also take a range of seasons, so queueing a show's early arcs is one request
-  instead of one per season.
 - **Remove a queued request** - queued requests can be added but not withdrawn yet. The Runs page
   should let you remove one before it starts.
-- **What the current run is doing** - a status section on the Runs page showing the show, episode
-  and stage being worked on right now.
 - **Wiki scope for more shows** - the scoped wiki lookup is built and tested live against Naruto,
   Pokémon and two one-season shows. What is left is trying it on each show's real library and
   writing the `wiki_scope` block for the shows people actually run.
@@ -95,6 +98,14 @@ the show.
   first blind test on three episodes of one arc preferred the referenced output over the
   glossary-only output on 34 of 65 contested lines, against 7 the other way. It needs a wider test
   and a spot-check before it is built.
+- **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
+  and finished subtitles instead of building everything yourself. The glossary repository
+  below is the first piece, and community glossary sync is tracked in
+  [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
+- **The repair and decision backend as a setting, with no bundled model** - choose the endpoint and
+  model yourself in Settings, and the image ships none (#112).
+- **Porting from the SaxxyToo fork** - bring over more of the fork's changes (#117). Sidecar output
+  and its safety fixes are already in 0.4.0.
 - **Community glossary repo** - [XenaRathon/DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries)
   is the shared repository of per-show glossaries. Planned for v1.0.0 or a later 1.x release:
   downloading glossaries from it and uploading yours back, from inside the app. Downloads will

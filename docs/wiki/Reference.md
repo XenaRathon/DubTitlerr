@@ -11,24 +11,24 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.2.2`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.4.0`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
 
-| Loop     | Script             | Cadence                                   | Work                                              |
-| -------- | ------------------ | ----------------------------------------- | ------------------------------------------------- |
-| Generate | `gen_loop.sh`      | continuous, then `RESCAN_INTERVAL` idle   | GPU: mine, acquire, verify, transcribe            |
-| Merge    | `merge_pass.sh`    | every `MERGE_INTERVAL`                    | CPU + LLM: repair, merge signs, mux, Plex refresh |
-| Review   | `review_server.py` | restarts after `REVIEW_RESTART` s on exit | HTTP review UI                                    |
+| Loop     | Script             | Cadence                                   | Work                                                  |
+| -------- | ------------------ | ----------------------------------------- | ----------------------------------------------------- |
+| Generate | `gen_loop.sh`      | continuous, then `RESCAN_INTERVAL` idle   | GPU: mine, acquire, verify, transcribe                |
+| Merge    | `merge_pass.sh`    | every `MERGE_INTERVAL`                    | CPU + LLM: repair, merge signs, deliver, Plex refresh |
+| Review   | `review_server.py` | restarts after `REVIEW_RESTART` s on exit | HTTP review UI                                        |
 
 **Stage order within `gen_loop.sh`:** `watch_queue.py` → `mine_glossary.py` →
 `glossary_acquire.py` → `glossary_verify.py` → `generate.py`
 
-**Stage order within `merge_pass.sh`:** `repair.py` → `dub_signs_merge.py` → `mux.py` →
-`plex_refresh.py`
+**Stage order within `merge_pass.sh`:** `repair.py` → `dub_signs_merge.py` → `mux.py` (delivery:
+a sidecar by default, a mux with `OUTPUT_MODE=mux`) → `plex_refresh.py`
 
-A failed repair or signs stage skips mux for that episode. The episode is retried on the next
+A failed repair or signs stage skips delivery for that episode. The episode is retried on the next
 pass. See [Stage outcomes](#stage-outcomes).
 
 **Stopping:** the entrypoint traps SIGTERM and SIGINT and does not forward them to the work. It
@@ -48,25 +48,31 @@ The container runs as **root**, so `generate.py` can chown into the media tree. 
 
 ## Per-episode files
 
-All are written beside the video, sharing its basename. The merged `.ass` keeps the same `...eng.dubtitles.*` name, so it still shows up as the Dubtitles track with signs included. If the sidecar came from subgen with `SKIP_IF_EXTERNAL_SUBTITLES_EXIST`, replacing the `.srt` with the merged `.ass` does not trigger a re-transcribe loop.
+All are written beside the video, sharing its basename, unless `OUTPUT_ROOT` is set (see [Output root](#output-root)). In the default sidecar mode the delivered subtitle stays beside the video as `<video name><OUTPUT_SUFFIX>.ass` or `.srt` (default suffix `.eng.dubtitles`). It is the file your player loads, so it keeps the working name unless you change `OUTPUT_SUFFIX`. If the sidecar came from subgen with `SKIP_IF_EXTERNAL_SUBTITLES_EXIST`, replacing the `.srt` with the merged `.ass` does not trigger a re-transcribe loop.
 
-| Suffix                           | Written by                                                   | Read by                                      | Contents                                                                                                            |
-| -------------------------------- | ------------------------------------------------------------ | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `.eng.dubtitles.srt`             | `generate.py`, `repair.py`, `review_apply.py`                | `dub_signs_merge.py`, `mux.py`               | The dialogue transcript from the dub audio                                                                          |
-| `.eng.dubtitles.ass`             | `dub_signs_merge.py`, `review_apply.py`                      | `mux.py`                                     | Dialogue plus signs, songs and credits                                                                              |
-| `.dubtitles.conf.json`           | `generate.py`, `repair.py`                                   | `repair.py`, `glossary_acquire.py`, `mux.py` | Per-cue `avg_logprob` and `no_speech_prob`                                                                          |
-| `.dubtitles.words.json`          | `generate.py`                                                | `generate.py`                                | Per-word confidences and audio duration; lets a text-tier re-run skip the GPU                                       |
-| `.dubtitles.done`                | `common.py`, `mux.py`                                        | `generate.py`, `mux.py`                      | Completion stamp: muxed size, mtime, tier versions                                                                  |
-| `.dubtitles.fail`                | `generate.py`                                                | `generate.py`                                | Poison marker after a hard crash. Delete it to retry. Stopping the container no longer leaves one (0.2.2 and later) |
-| `.dubtitles.stages.json`         | `repair.py`, `dub_signs_merge.py`, `mux.py`, `merge_pass.sh` | `merge_pass.sh`, `mux.py`                    | One outcome per stage (repair, signs, mux). See [Stage outcomes](#stage-outcomes)                                   |
-| `.dubtitles.mux-recovery`        | `mux.py`                                                     | `mux.py`                                     | Written when a failed cross-device copy may have damaged the episode. While it exists, mux refuses that episode     |
-| `.muxtmp.mkv.recovered`          | `mux.py`                                                     | you                                          | The complete muxed file that failed copy kept. The marker names its path                                            |
-| `.dubtitles.crash.json`          | `generate.py`                                                | -                                            | Exception type, message and time from that crash                                                                    |
-| `.dubtitles.qc.json`             | `generate.py`                                                | `mux.py`                                     | Quality counters, cps quantiles, layout violations, and duration flags (schema version 5: overlong and drip_chain)  |
-| `.dubtitles.repair.csv`          | `repair.py`                                                  | -                                            | Audit trail: original, repaired, reference, latency                                                                 |
-| `.dubtitles.repair-summary.json` | `repair.py`                                                  | `mux.py`                                     | Targets, repaired, skipped, latency, model, rules                                                                   |
-| `.dubtitles.unresolved.jsonl`    | `unresolved.py`                                              | `unresolved.py`, `review_server.py`          | Rejections awaiting human triage (the review queue)                                                                 |
-| `.dubtitles.mux.log`             | `mux.py`                                                     | -                                            | Tracks dropped, defaults set                                                                                        |
+| Suffix                           | Written by                                                   | Read by                                      | Contents                                                                                                                |
+| -------------------------------- | ------------------------------------------------------------ | -------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `.eng.dubtitles.srt`             | `generate.py`, `repair.py`, `review_apply.py`                | `dub_signs_merge.py`, `mux.py`               | The dialogue transcript from the dub audio                                                                              |
+| `.eng.dubtitles.ass`             | `dub_signs_merge.py`, `review_apply.py`                      | `mux.py`                                     | Dialogue plus signs, songs and credits                                                                                  |
+| `.dubtitles.conf.json`           | `generate.py`, `repair.py`                                   | `repair.py`, `glossary_acquire.py`, `mux.py` | Per-cue `avg_logprob` and `no_speech_prob`                                                                              |
+| `.dubtitles.words.json`          | `generate.py`                                                | `generate.py`                                | Per-word confidences and audio duration; lets a text-tier re-run skip the GPU                                           |
+| `.dubtitles.done`                | `common.py`, `mux.py`                                        | `generate.py`, `mux.py`                      | Completion stamp: delivery mode, size, mtime, tier versions. A stamp with no mode (written before 0.4.0) reads as `mux` |
+| `.dubtitles.text-build`          | `generate.py`                                                | `common.py`                                  | The `TEXT_VERSION` that built the cards, so an episode built before a bump is not stamped current                       |
+| `.dubtitles.fail`                | `generate.py`                                                | `generate.py`                                | Poison marker after a hard crash. Delete it to retry. Stopping the container no longer leaves one (0.2.2 and later)     |
+| `.dubtitles.stages.json`         | `repair.py`, `dub_signs_merge.py`, `mux.py`, `merge_pass.sh` | `merge_pass.sh`, `mux.py`                    | One outcome per stage (repair, signs, mux). See [Stage outcomes](#stage-outcomes)                                       |
+| `.dubtitles.mux-recovery`        | `mux.py`                                                     | `mux.py`                                     | Written when a failed cross-device copy may have damaged the episode. While it exists, mux refuses that episode         |
+| `.muxtmp.mkv.recovered`          | `mux.py`                                                     | you                                          | The complete muxed file that failed copy kept. The marker names its path                                                |
+| `.dubtitles.crash.json`          | `generate.py`                                                | -                                            | Exception type, message and time from that crash                                                                        |
+| `.dubtitles.qc.json`             | `generate.py`                                                | `mux.py`                                     | Quality counters, cps quantiles, layout violations, and duration flags (schema version 5: overlong and drip_chain)      |
+| `.dubtitles.repair.csv`          | `repair.py`                                                  | -                                            | Audit trail: original, repaired, reference, latency                                                                     |
+| `.dubtitles.repair-summary.json` | `repair.py`                                                  | `mux.py`                                     | Targets, repaired, skipped, latency, model, rules                                                                       |
+| `.dubtitles.unresolved.jsonl`    | `unresolved.py`                                              | `unresolved.py`, `review_server.py`          | Rejections awaiting human triage (the review queue)                                                                     |
+| `.<video name>.dubtitlerr-orig`  | `mux.py`                                                     | `mux.py`                                     | Mux mode only: a hidden hardlink to the original video, made right before the replace. Pruned after `MUX_BACKUP_DAYS`   |
+| `<sidecar name>.bak`             | `mux.py`                                                     | you                                          | A different subtitle file that was already at the sidecar's destination, moved aside instead of overwritten             |
+| `.dubtitles.mux.log`             | `mux.py`                                                     | -                                            | Tracks dropped, defaults set                                                                                            |
+
+Two status files are not per episode: `run-status-gen.json` and `run-status-merge.json` sit in the directory of
+`HEARTBEAT_PATH` (`/config` by default), and each loop rewrites only its own. See [Run status](#run-status).
 
 A `.stale` suffix is appended to prior-version output during a version upgrade, e.g.
 `.eng.dubtitles.srt.stale`. The `.dubtitles.done` stamp is the only already-done signal: an embedded Dubtitles track alone does not count, so episodes muxed before stamps existed regenerate on the first sweep. Run `scripts/migrate_write_v1_stamps.py` first (dry run by default, `--apply` to write); it writes sidecar stamps only, never touches media, and never overwrites an existing stamp.
@@ -139,23 +145,42 @@ line for review, and the stage still records `ok`.
 
 ### Paths and roots
 
-| Var              | Default                     | Meaning                                            |
-| ---------------- | --------------------------- | -------------------------------------------------- |
-| `MEDIA_ROOT`     | `/media`                    | Media mount                                        |
-| `OUTPUT_ROOT`    | _(empty)_                   | Write sidecars elsewhere than beside the video     |
-| `ANIME_ROOT`     | `/media/Anime Library`      | Root the generate loop walks                       |
-| `MERGE_ROOTS`    | `/data/Media/Anime Library` | Roots the merge pass walks (colon-separated)       |
-| `MUX_ROOTS`      | `/data/Media/Anime Library` | Roots `mux.py` walks                               |
-| `ANIME_ORDER`    | `/config/anime_order.txt`   | Show order file                                    |
-| `GLOSSARY_DIR`   | `/config/glossaries`        | Per-show glossaries                                |
-| `DECISIONS_DIR`  | `/config/decisions`         | Per-show verdict stores                            |
-| `WIKI_CACHE_DIR` | `/config/wiki_cache`        | Cached Fandom wiki responses                       |
-| `MODEL_DIR`      | `/subgen/models`            | Whisper model directory                            |
-| `HARDLINK_ROOTS` | _(unset)_                   | Roots to search when preserving download hardlinks |
+| Var              | Default                     | Meaning                                                                                 |
+| ---------------- | --------------------------- | --------------------------------------------------------------------------------------- |
+| `MEDIA_ROOT`     | `/media`                    | Media mount                                                                             |
+| `OUTPUT_ROOT`    | _(empty)_                   | Write generated files here instead of beside the video; see [Output root](#output-root) |
+| `ANIME_ROOT`     | `/media/Anime Library`      | Root the generate loop walks                                                            |
+| `MERGE_ROOTS`    | `/data/Media/Anime Library` | Roots the merge pass walks (colon-separated)                                            |
+| `MUX_ROOTS`      | `/data/Media/Anime Library` | Roots `mux.py` walks                                                                    |
+| `ANIME_ORDER`    | `/config/anime_order.txt`   | Show order file                                                                         |
+| `GLOSSARY_DIR`   | `/config/glossaries`        | Per-show glossaries                                                                     |
+| `DECISIONS_DIR`  | `/config/decisions`         | Per-show verdict stores                                                                 |
+| `WIKI_CACHE_DIR` | `/config/wiki_cache`        | Cached Fandom wiki responses                                                            |
+| `MODEL_DIR`      | `/subgen/models`            | Whisper model directory                                                                 |
+| `HARDLINK_ROOTS` | _(unset)_                   | Roots to search when preserving download hardlinks                                      |
 
 > **`ANIME_ROOT` and `MERGE_ROOTS` have different defaults.** The generate loop defaults to
 > `/media/Anime Library` and the merge pass to `/data/Media/Anime Library`. Set both
 > explicitly; do not rely on either default lining up with the other.
+
+### Output
+
+| Var                       | Default          | Meaning                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OUTPUT_MODE`             | `sidecar`        | `sidecar` leaves the finished subtitle beside the video and never opens the video for writing. `mux` embeds it as the default `Dubtitles` track and keeps a backup. Any other value is fatal: the generate and merge loops print `FATAL ... configuration error` and exit before any work. Changing it delivers every episode again in the new mode |
+| `OUTPUT_SUFFIX`           | `.eng.dubtitles` | Sidecar file name after the video name; the extension (`.ass` when signs and songs were merged, else `.srt`) follows the artifact. Empty, or a dot plus up to 63 characters from `A-Z a-z 0-9 . _ -`                                                                                                                                                |
+| `MUX_BACKUP_DAYS`         | `14`             | Mux mode: days a `.dubtitlerr-orig` backup is kept, 0 to 365. `0` deletes it once the mux is verified                                                                                                                                                                                                                                               |
+| `MUX_BACKUP_MIN_FREE_PCT` | `10`             | Mux mode: when the disk holding backups has less free space than this percent (0 to 50, `0` is off), the oldest backups are deleted first. A deleted backup cannot restore the original                                                                                                                                                             |
+
+A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal before any stage runs, with no fallback.
+`OUTPUT_MODE` and `OUTPUT_SUFFIX` are first-wave settings under Settings > Output.
+
+#### Output root
+
+`OUTPUT_ROOT` redirects the files the pipeline writes (the stage record, repair summary, quality counters, the `.srt` and `.ass` it builds) onto another branch of the same pooled filesystem, so they land on a disk with space. The video and the stamp stay at the media path. Know its limits in 0.4.0:
+
+- Reads follow writes for the sidecars listed above, but it is built for a mergerfs-style pool where both paths name one file. On two unrelated mounts, a delivered sidecar is moved across with a copy and an atomic replace.
+- One check still looks only at the media path: the "awaiting regeneration" hold in `common.delivery_state`. After a failed cleanup under `OUTPUT_ROOT`, a leftover built subtitle can be delivered and stamped current after a version bump. This is open as [#107](https://github.com/XenaRathon/DubTitlerr/issues/107).
 
 ### Transcription
 
@@ -179,7 +204,7 @@ line for review, and the stage still records `ok`.
 | `REPAIR_LLAMACPP_URL`                | `http://127.0.0.1:8090/v1/chat/completions`        | llama.cpp chat endpoint. The server behind it **must** be started with `--jinja`, or `chat_template_kwargs.enable_thinking=false` is silently ignored and a thinking-capable model burns its whole budget on reasoning and returns empty content                                                                    |
 | `OLLAMA_URL`                         | `http://127.0.0.1:11434/api/generate`              | Ollama endpoint                                                                                                                                                                                                                                                                                                     |
 | `REPAIR_MODEL_SECONDARY`             | _(same as primary)_                                | Second-opinion model for name changes                                                                                                                                                                                                                                                                               |
-| `REPAIR_UNANCHORED`                  | `1` (deployed 2026-09-06 on the reference install) | Global override; per-show glossary field preferred for new installs (see How-To-Guides.md)                                                                                                                                                                                                                          |
+| `REPAIR_UNANCHORED`                  | `0` (off; `1` on the 2026-09-06 reference install) | Global override; per-show glossary field preferred for new installs (see How-To-Guides.md)                                                                                                                                                                                                                          |
 | `DECISIONS_APPLY`                    | `1`                                                | Apply stored human verdicts during repair                                                                                                                                                                                                                                                                           |
 | `LOGPROB_MIN`                        | `-0.4`                                             | Below this average logprob, a line is a repair target                                                                                                                                                                                                                                                               |
 | `NSP_MAX`                            | `0.5`                                              | Above this no-speech probability, a line is skipped                                                                                                                                                                                                                                                                 |
@@ -336,18 +361,18 @@ Every wiki fetch is https-only. A redirect to another scheme is refused before t
 
 ### Mux
 
-| Var                       | Default                  | Meaning                                                                                           |
-| ------------------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
-| `KEEP_LANGS`              | `eng,en,dut,nld,nl,und,` | Audio and subtitle languages kept                                                                 |
-| `SUB_LANGS`               | `eng,en,und,`            | Subtitle languages considered as a reference                                                      |
-| `MIN_FREE_GB`             | `5`                      | Skip a mux below this free space rather than failing                                              |
-| `DUR_TOL`                 | `2`                      | Seconds of duration mismatch tolerated                                                            |
-| `DUB_SUFFIX`              | `.eng.dubtitles.srt`     | Sidecar the merge step looks for                                                                  |
-| `REVIEW_GATE_SHOWS`       | _(empty)_                | Shows whose episodes wait for review before muxing                                                |
-| `REVIEW_GATE_STALE_DAYS`  | `7`                      | A hold older than this is reported loudly and **stays held**. It buys a log line, never a release |
-| `MEDIA_UID` / `MEDIA_GID` | `1000` / `100`           | Ownership set on written files                                                                    |
+| Var                       | Default              | Meaning                                                                                           |
+| ------------------------- | -------------------- | ------------------------------------------------------------------------------------------------- |
+| `KEEP_LANGS`              | `eng,en,und,`        | Mux mode: audio and subtitle languages kept (Dutch was dropped from the default in 0.4.0)         |
+| `SUB_LANGS`               | `eng,en,und,`        | Subtitle languages considered as a reference                                                      |
+| `MIN_FREE_GB`             | `5`                  | Skip a mux below this free space rather than failing                                              |
+| `DUR_TOL`                 | `2`                  | Seconds of duration mismatch tolerated                                                            |
+| `DUB_SUFFIX`              | `.eng.dubtitles.srt` | Sidecar the merge step looks for                                                                  |
+| `REVIEW_GATE_SHOWS`       | _(empty)_            | Show folder names whose episodes are held back from delivery while repairs wait for review        |
+| `REVIEW_GATE_STALE_DAYS`  | `7`                  | A hold older than this is reported loudly and **stays held**. It buys a log line, never a release |
+| `MEDIA_UID` / `MEDIA_GID` | `1000` / `100`       | Ownership set on written files                                                                    |
 
-The muxed `Dubtitles` track is appended last and flagged default, so the relative order of the other subtitle tracks is unchanged while players pick it up through the default flag. An MP4 or M4V source is removed only after the remuxed MKV verifies and the stamp writes. If the stamp write itself fails, the new MKV is rolled back and the original file is left untouched, so a failed run always leaves something complete on disk. Plex reads `.ass` sidecars and renders styling and positioning on direct-play clients; transcoding clients burn them in.
+Mux mode only: the muxed `Dubtitles` track is appended last and flagged default, so the relative order of the other subtitle tracks is unchanged while players pick it up through the default flag. An MP4 or M4V source is removed only after the remuxed MKV verifies and the stamp writes. If the stamp write itself fails, the new MKV is rolled back and the original file is left untouched, so a failed run always leaves something complete on disk. Plex reads `.ass` sidecars and renders styling and positioning on direct-play clients; transcoding clients burn them in.
 
 ### Review server
 
@@ -557,48 +582,61 @@ never the card-fit check, because card timing is immutable.
 The review server is started by `container_run.sh` and listens on `REVIEW_BIND` and `REVIEW_PORT` (default `0.0.0.0:8842`).
 Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `public`, `user`, or `admin`. Unlisted routes fail closed and require `admin`.
 
-| Method | Path                      | Role      | Purpose                                                                  |
-| ------ | ------------------------- | --------- | ------------------------------------------------------------------------ |
-| GET    | `/healthz`                | `public`  | Health check probe                                                       |
-| GET    | `/api/auth-mode`          | `public`  | Return setup_required and accounts_ok status                             |
-| POST   | `/api/login`              | `public`  | Authenticate with username and password; sets session cookie             |
-| POST   | `/api/setup`              | `public`  | Create initial administrator account (409 if already set up)             |
-| GET    | `/review`, `/review/*`    | `public`  | Single-page application assets and review workspace                      |
-| POST   | `/api/webhook/sonarr`     | `public`* | Sonarr webhook receiver (*requires `WEBHOOK_TOKEN` header or query)      |
-| POST   | `/api/webhook/radarr`     | `public`* | Radarr webhook receiver (*requires `WEBHOOK_TOKEN` header or query)      |
-| GET    | `/`, `/index.html`        | `user`    | Classic review page; `?stem=<episode>` filters to one episode            |
-| GET    | `/shared`                 | `user`    | Lines appearing in two or more episodes                                  |
-| GET    | `/api/audio`              | `user`    | Audio dialogue clip playback for cue review                              |
-| GET    | `/api/episodes`           | `user`    | List episodes with pending review items                                  |
-| GET    | `/api/shows`              | `user`    | List library shows                                                       |
-| GET    | `/api/episode`            | `user`    | One episode's queue in decision order                                    |
-| POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                    |
-| GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                          |
-| POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                          |
-| POST   | `/api/apply`              | `user`    | Rewrite subtitle and drop done stamp for re-mux                          |
-| GET    | `/api/requests`           | `user`    | List queued and recent run requests                                      |
-| GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                       |
-| GET    | `/api/settings`           | `user`    | Read effective settings values                                           |
-| GET    | `/api/settings/schema`    | `user`    | Read settings registry schema metadata                                   |
-| GET    | `/api/status`             | `user`    | Read builder status, active sweeps, and heartbeat                        |
-| GET    | `/api/glossary`           | `user`    | List glossary shows or read one show glossary                            |
-| POST   | `/api/glossary`           | `user`*   | Add, update, or delete glossary terms (*editing `wiki` requires `admin`) |
-| GET    | `/api/me`                 | `user`    | Return authenticated username and role                                   |
-| PUT    | `/api/me/password`        | `user`    | Self-service password change for currently signed-in user                |
-| POST   | `/api/logout`             | `user`    | End session and revoke session token                                     |
-| POST   | `/api/glossary/wiki-test` | `admin`   | Probe MediaWiki siteinfo for a wiki URL override                         |
-| POST   | `/api/requests`           | `admin`   | Enqueue a new run request                                                |
-| PUT    | `/api/schedule`           | `admin`   | Update schedule window settings                                          |
-| PUT    | `/api/settings`           | `admin`   | Save setting values, connections, and stage assignments                  |
-| POST   | `/api/settings/reset`     | `admin`   | Reset settings to environment or built-in defaults                       |
-| POST   | `/api/settings/test`      | `admin`   | Test an LLM connection endpoint                                          |
-| POST   | `/api/system/restart`     | `admin`   | Trigger a soft stop and restart of the builder container                 |
-| GET    | `/api/apikey`             | `admin`   | Retrieve current administrator API key                                   |
-| POST   | `/api/apikey/reset`       | `admin`   | Rotate administrator API key                                             |
-| GET    | `/api/users`              | `admin`   | List user accounts and roles                                             |
-| POST   | `/api/users`              | `admin`   | Create a new user account                                                |
-| PUT    | `/api/users/*`            | `admin`   | Update a user's role or password                                         |
-| DELETE | `/api/users/*`            | `admin`   | Delete a user account                                                    |
+| Method | Path                      | Role      | Purpose                                                                                                      |
+| ------ | ------------------------- | --------- | ------------------------------------------------------------------------------------------------------------ |
+| GET    | `/healthz`                | `public`  | Health probe: 200 `{"ok": true}`, or 503 with `reasons`. See [Health and run status](#health-and-run-status) |
+| GET    | `/api/auth-mode`          | `public`  | Return setup_required and accounts_ok status                                                                 |
+| POST   | `/api/login`              | `public`  | Authenticate with username and password; sets session cookie                                                 |
+| POST   | `/api/setup`              | `public`  | Create initial administrator account (409 if already set up)                                                 |
+| GET    | `/review`, `/review/*`    | `public`  | Single-page application assets and review workspace                                                          |
+| POST   | `/api/webhook/sonarr`     | `public`* | Sonarr webhook receiver (*requires `WEBHOOK_TOKEN` header or query)                                          |
+| POST   | `/api/webhook/radarr`     | `public`* | Radarr webhook receiver (*requires `WEBHOOK_TOKEN` header or query)                                          |
+| GET    | `/`, `/index.html`        | `user`    | Classic review page; `?stem=<episode>` filters to one episode                                                |
+| GET    | `/shared`                 | `user`    | Lines appearing in two or more episodes                                                                      |
+| GET    | `/api/audio`              | `user`    | Audio dialogue clip playback for cue review                                                                  |
+| GET    | `/api/episodes`           | `user`    | List episodes with pending review items                                                                      |
+| GET    | `/api/shows`              | `user`    | List library shows                                                                                           |
+| GET    | `/api/episode`            | `user`    | One episode's queue in decision order                                                                        |
+| POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
+| GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
+| POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
+| POST   | `/api/apply`              | `user`    | Rewrite subtitle and drop done stamp for re-mux                                                              |
+| GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
+| GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |
+| GET    | `/api/settings`           | `user`    | Read effective settings values                                                                               |
+| GET    | `/api/settings/schema`    | `user`    | Read settings registry schema metadata                                                                       |
+| GET    | `/api/status`             | `user`    | Read builder status, active sweeps, and heartbeat                                                            |
+| GET    | `/api/runs/current`       | `user`    | What the generate and merge loops are doing now                                                              |
+| GET    | `/api/glossary`           | `user`    | List glossary shows or read one show glossary                                                                |
+| POST   | `/api/glossary`           | `user`*   | Add, update, or delete glossary terms (*editing `wiki` requires `admin`)                                     |
+| GET    | `/api/me`                 | `user`    | Return authenticated username and role                                                                       |
+| PUT    | `/api/me/password`        | `user`    | Self-service password change for currently signed-in user                                                    |
+| POST   | `/api/logout`             | `user`    | End session and revoke session token                                                                         |
+| POST   | `/api/glossary/wiki-test` | `admin`   | Probe MediaWiki siteinfo for a wiki URL override                                                             |
+| POST   | `/api/requests`           | `admin`   | Enqueue a new run request                                                                                    |
+| PUT    | `/api/schedule`           | `admin`   | Update schedule window settings                                                                              |
+| PUT    | `/api/settings`           | `admin`   | Save setting values, connections, and stage assignments                                                      |
+| POST   | `/api/settings/reset`     | `admin`   | Reset settings to environment or built-in defaults                                                           |
+| POST   | `/api/settings/test`      | `admin`   | Test an LLM connection endpoint                                                                              |
+| POST   | `/api/system/restart`     | `admin`   | Trigger a soft stop and restart of the builder container                                                     |
+| GET    | `/api/apikey`             | `admin`   | Retrieve current administrator API key                                                                       |
+| POST   | `/api/apikey/reset`       | `admin`   | Rotate administrator API key                                                                                 |
+| GET    | `/api/users`              | `admin`   | List user accounts and roles                                                                                 |
+| POST   | `/api/users`              | `admin`   | Create a new user account                                                                                    |
+| PUT    | `/api/users/*`            | `admin`   | Update a user's role or password                                                                             |
+| DELETE | `/api/users/*`            | `admin`   | Delete a user account                                                                                        |
+
+### Health and run status
+
+`/healthz` reads the heartbeat file (`HEARTBEAT_PATH`, default `/config/heartbeat.json`) that `gen_loop.sh` writes: `last_sweep_start`, `last_sweep_end`, `alive_at`, `roots_readable` and `order_file_present`. A pass counts even when `LIBRARY_SWEEP` is off. It answers 503 when there is no heartbeat yet, when `roots_readable` or `order_file_present` is false, or when `max(last_sweep_end, alive_at)` is older than three times `RESCAN_INTERVAL` (18 hours by default). `alive_at` moves at every stage, every episode, and while the loop waits for its schedule window, so a long first sweep or a closed window is healthy. The response never contains a filesystem path.
+
+#### Run status
+
+`GET /api/runs/current` (role `user`) returns one row per loop, `generate` and `merge`, read from `run-status-gen.json` and `run-status-merge.json` in the heartbeat file's directory. A running row has the show (generate only), episode, stage and times. Generate stages are `mine`, `acquire`, `verify` and `generate`; merge stages are `repair`, `signs` and `mux`. A loop between passes reads `{"state": "idle"}`, an unreadable or missing file reads `{"state": "unknown"}`, and a running row not updated for 45 minutes carries `"stale": true`. The Runs page shows the same rows under "Now running".
+
+### Run requests
+
+`POST /api/requests` (role `admin`) takes `season` as `null`, a positive integer, or `{"from": a, "to": b}` with `1 <= a <= b` and `b - a <= 49`. The request document stores `season_from` and `season_to`; an older document with only `season` reads as one season. Two pending requests are duplicates only when the show, season range, episode pattern and `force` all match. A range never matches the wrong season: 1 to 3 matches S01 to S03 and not S10 or S13.
 
 ### Authentication and security
 

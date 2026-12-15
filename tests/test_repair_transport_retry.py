@@ -330,9 +330,12 @@ def _loopback_server(received):
     import threading
     from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+    received_event = threading.Event()
+
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             received.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
+            received_event.set()
             out = json.dumps(OK).encode()
             self.send_response(200)
             self.send_header("Content-Length", str(len(out)))
@@ -346,14 +349,14 @@ def _loopback_server(received):
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    return server, thread
+    return server, thread, received_event
 
 
 def test_a_send_failure_after_the_body_reached_the_server_is_not_resent(env, monkeypatch):
     """Sol's probe: HTTPConnection.send forwards the complete body, then raises OSError before conn.request returns. The server
     HAS the request (and may bill it), so it must not be sent again."""
     received = []
-    server, thread = _loopback_server(received)
+    server, thread, received_event = _loopback_server(received)
     base = http.client.HTTPConnection
     failed = []
 
@@ -369,6 +372,7 @@ def test_a_send_failure_after_the_body_reached_the_server_is_not_resent(env, mon
         monkeypatch.setenv("REPAIR_TRANSPORT_RETRIES", "2")
         monkeypatch.setattr(repair.http.client, "HTTPConnection", AmbiguousSend)
         result = repair.llm_openai("exact duplicated prompt", None)
+        assert received_event.wait(5), "the loopback handler never received the request"
     finally:
         server.shutdown()
         server.server_close()

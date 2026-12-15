@@ -1,6 +1,7 @@
 """Unit tests for glossary.py (C1). Pure functions; wordlist from the bundled fallback."""
 
 import json
+import os
 
 import glossary
 
@@ -399,3 +400,108 @@ def test_tag_names_by_arc_ignores_an_empty_title_set():
     glossary.tag_names_by_arc(g, "Dressrosa", {"Donquixote Doflamingo"})
     glossary.tag_names_by_arc(g, "Gaimon", set())
     assert g["arc_tags"]["doflamingo"] == ["Dressrosa"]
+
+
+# --- possessive hard_fix forms (ported from SaxxyToo fork 64b318b, Frieren S01E27) -------------
+#
+# The apostrophe sits INTERNAL to the token ("Freeran's"), so the exact-token map keyed on
+# "freeran" never matched. Only the four possessive suffixes are recognised, the suffix is
+# carried through byte-for-byte, and there is no match inside a longer word or bare plural.
+
+FRIEREN_FIXES = {"Freeran": "Frieren", "Zeria": "Serie"}
+FIXTURE_ASS = os.path.join(os.path.dirname(__file__), "fixtures", "frieren_s01e27_possessives.ass")
+
+
+def test_possessive_singular_straight_apostrophe():
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    assert glossary.correct("Look who it is. Freeran's kid.", g) == ("Look who it is. Frieren's kid.", 1)
+
+
+def test_possessive_singular_curly_apostrophe_preserved_byte_for_byte():
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    out, n = glossary.correct("The fault here is all Freeran\u2019s.", g)
+    assert out == "The fault here is all Frieren\u2019s."
+    assert "\u2019" in out and "'" not in out
+    assert n == 1
+
+
+def test_possessive_plural_straight_apostrophe():
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    assert glossary.correct("Freerans' house", g) == ("Frierens' house", 1)
+
+
+def test_possessive_plural_curly_apostrophe_preserved_byte_for_byte():
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    out, n = glossary.correct("Freerans\u2019 house", g)
+    assert out == "Frierens\u2019 house"
+    assert "\u2019" in out and "'" not in out
+    assert n == 1
+
+
+def test_possessive_match_is_case_insensitive_and_keeps_the_suffix():
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    assert glossary.correct("freeran's kid", g) == ("Frieren's kid", 1)
+    assert glossary.correct("FREERAN's kid", g) == ("Frieren's kid", 1)
+    assert glossary.correct("Zeria's intuition", g) == ("Serie's intuition", 1)
+
+
+def test_possessive_keeps_surrounding_punctuation_and_quotes():
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    assert glossary.correct('"Freeran\'s."', g) == ('"Frieren\'s."', 1)
+    assert glossary.correct("(Freeran's)", g) == ("(Frieren's)", 1)
+
+
+def test_possessive_never_fires_without_a_possessive_suffix():
+    """No match inside a longer word, and the bare plural is left alone."""
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    for line in ["Freeranx", "Freerans", "Freeranarchy", "xFreeran's", "Freeran'sx"]:
+        assert glossary.correct(line, g) == (line, 0)
+
+
+def test_possessive_leaves_an_already_correct_name_alone():
+    g = gloss(hard_fixes=FRIEREN_FIXES, names=["Frieren", "Serie"])
+    for line in ["Frieren's kid.", "Frieren\u2019s intuition", "Serie's exam"]:
+        assert glossary.correct(line, g) == (line, 0)
+
+
+def test_possessive_still_applies_the_plain_exact_token_fix():
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    assert glossary.correct("Said Freeran quietly", g) == ("Said Frieren quietly", 1)
+    assert glossary.correct("Frieren? No, Freeran.", g) == ("Frieren? No, Frieren.", 1)
+    assert glossary.correct("It is Freeran", g) == ("It is Frieren", 1)
+
+
+def test_phrase_fix_word_boundary_already_covers_possessives():
+    g = gloss(hard_fixes={"graaf granat": "Graf Granat"})
+    assert glossary.correct("Graf Granat's men", g) == ("Graf Granat's men", 0)
+    assert glossary.correct("graaf granat's men", g) == ("Graf Granat's men", 1)
+    assert glossary.correct("graaf granat\u2019s men", g) == ("Graf Granat\u2019s men", 1)
+
+
+def _correct_body(body, g):
+    """Correct one cue body line by line, so the fixture's \\N break survives."""
+    fixed, n = zip(*(glossary.correct(line, g) for line in body.split("\n")), strict=True)
+    return "\n".join(fixed), sum(n)
+
+
+def test_e27_fixture_lines_all_get_corrected():
+    """The three live survivors, byte-for-byte from the shipped sidecar."""
+    lines = []
+    for raw in open(FIXTURE_ASS, encoding="utf-8"):
+        if raw.startswith("Dialogue:"):
+            lines.append(raw.split(",", 9)[9].rstrip("\n").replace("\\N", "\n"))
+    assert lines == [
+        "Look who it is. Freeran's kid.",
+        "The fault here is all Freeran's.",
+        "Like I said, Zeria's intuition\nis always right, after all.",
+    ]
+    g = gloss(hard_fixes=FRIEREN_FIXES)
+    fixed = [_correct_body(body, g) for body in lines]
+    assert [f[0] for f in fixed] == [
+        "Look who it is. Frieren's kid.",
+        "The fault here is all Frieren's.",
+        "Like I said, Serie's intuition\nis always right, after all.",
+    ]
+    assert [f[1] for f in fixed] == [1, 1, 1]
+    corrected = "\n".join(f[0] for f in fixed)
+    assert "Freeran" not in corrected and "Zeria" not in corrected

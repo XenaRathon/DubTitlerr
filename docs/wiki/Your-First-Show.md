@@ -103,7 +103,7 @@ Save this as `docker-compose.yml`:
 ```yaml
 services:
   dubtitlerr:
-    image: ghcr.io/xenarathon/dubtitlerr:latest
+    image: ghcr.io/xenarathon/dubtitlerr:v0.4.0
     restart: unless-stopped
     ports:
       - "8842:8842"
@@ -167,11 +167,13 @@ In the log you will see, in order:
 2. **Verification** — those names checked against the show's Fandom wiki.
 3. **Transcription** — Whisper on the English dub audio. This is the slow part.
 4. **Repair** — the low-confidence and name-suspect lines sent to your model.
-5. **Merge and mux** — signs and songs folded in, then written into the MKV as a default
-   track named _Dubtitles_.
+5. **Merge and deliver** — signs and songs folded in, then saved beside the video as
+   `<video name>.eng.dubtitles.ass` (or `.srt` when the episode has no signs). Your video file
+   is not touched.
 
-Then open the episode in your player. There is a subtitle track called **Dubtitles**. Play a
-scene with dialogue.
+Then open the episode in your player, refresh the library if the subtitle is not listed, and
+pick the subtitle next to the video. Play a scene with dialogue. (To embed the track in the
+video instead, see [Switch between sidecar and mux](How-To-Guides.md#switch-between-sidecar-and-mux).)
 
 **That is the lesson's goal, reached.** Everything below makes it better.
 
@@ -201,14 +203,15 @@ Then press **Save**.
 ## Step 6 — Put your verdicts into the video
 
 Saving is not enough. Saving records your judgement and changes what the _next_ repair run
-ships. The video on disk has not changed.
+ships. The subtitle your player reads has not changed.
 
 Press **Apply decisions to this episode**.
 
-That rewrites the subtitle, drops the completion stamp, and lets the merge loop re-mux the
-file. Wait for the next merge pass (default: every 10 minutes), then reopen the episode.
+That rewrites the subtitle, drops the completion stamp, and lets the merge loop deliver the
+episode again: it replaces the sidecar file, or re-muxes the video in `OUTPUT_MODE=mux`. Wait
+for the next merge pass (default: every 10 minutes), then reopen the episode.
 
-Your corrections are in the track.
+Your corrections are in the subtitle.
 
 ---
 
