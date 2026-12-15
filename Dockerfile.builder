@@ -79,7 +79,7 @@ WORKDIR /app
 # "skip" when the srt is absent -- so a model/prompt change cannot be rolled out to the
 # existing library without this in the image.
 COPY generate.py reflow.py glossary.py glossary_verify.py glossary_acquire.py hallucination.py ordering.py common.py common_words.txt \
-     repair.py dub_signs_merge.py mux.py plex_refresh.py mine_glossary.py recreate_srt.py merge_pass.sh card_split.py \
+     repair.py dub_signs_merge.py mux.py publish_gate.py plex_refresh.py mine_glossary.py recreate_srt.py merge_pass.sh card_split.py \
      qc.py punctuation.py unresolved.py decisions.py review_apply.py review_server.py review_glossary.py review_auth.py settings_registry.py settings_store.py settings_api.py settings_connections.py settings_migrate.py review_users.py review_status.py review_requests.py review_settings.py review_settings_write.py review_webhooks.py watch_queue.py acquire_cache.py adjudication_journal.py decision_client.py glossary_decision.py glossary_lock.py wiki_scope.py gen_loop.sh container_run.sh /app/
 COPY data/ /app/data/
 COPY shell/ /app/shell/

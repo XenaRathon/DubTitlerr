@@ -332,6 +332,22 @@ def _one_indel(a: str, b: str) -> bool:
 
 
 _TOKEN_RE = re.compile(r"^([^\w']*)([\w'][\w'-]*?)([^\w']*)$")
+# A token hard_fix must also match the name when ASR attached a possessive suffix, because the
+# apostrophe makes it part of the same token ("Freeran's"). Keep this narrow: only the four
+# singular/plural possessive forms (straight or curly apostrophe), never a bare plural, and
+# keep the suffix byte-for-byte. A separate pattern is used because U+2019 is not \w, so
+# widening _TOKEN_RE would also hand every curly contraction to name_suspect().
+_POSSESSIVE_RE = re.compile(r"^([^\w'\u2019]*)([^\W\d_][\w-]*)(['\u2019]s|s['\u2019])([^\w'\u2019]*)$")
+
+
+def _fix_possessive(tok: str, token_fixes: dict) -> str | None:
+    """Return the possessive token with its stem fixed, or None if it is not a mapped possessive."""
+    m = _POSSESSIVE_RE.match(tok)
+    if not m:
+        return None
+    pre, stem, suffix, post = m.groups()
+    fixed = token_fixes.get(stem.lower())
+    return None if fixed is None else pre + fixed + suffix + post
 
 
 def _phonetic_match(token: str, names: list[str]) -> str | None:
@@ -359,12 +375,20 @@ def _phonetic_match(token: str, names: list[str]) -> str | None:
 
 def _fix_token(tok: str, names: list[str], token_fixes: dict) -> tuple[str, int]:
     m = _TOKEN_RE.match(tok)
+    if m:
+        pre, core, post = m.groups()
+        low = core.lower()
+        # Exact-token wins first, so an existing map keyed on the whole token is untouched.
+        if low in token_fixes:
+            return pre + token_fixes[low] + post, 1
+    else:
+        pre, core, post = "", "", ""
+        low = ""
+    possessive = _fix_possessive(tok, token_fixes)
+    if possessive is not None:
+        return possessive, 1
     if not m:
         return tok, 0
-    pre, core, post = m.groups()
-    low = core.lower()
-    if low in token_fixes:
-        return pre + token_fixes[low] + post, 1
     if any(low == nm.lower() for nm in names):  # already a correct name -> leave
         return tok, 0
     if len(core) < MIN_FUZZY_LEN or "'" in core or is_english(low):
