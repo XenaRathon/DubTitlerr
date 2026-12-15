@@ -48,14 +48,24 @@ entrants in the bake-off take the same 16 kHz mono wav format the harness extrac
 ## Run
 
 ```sh
-.venv-demucs/bin/python tools/separate_vocals.py --out DIR [--model htdemucs] [--device cuda|cpu] [--segment S] VIDEO...
+.venv-demucs/bin/python tools/separate_vocals.py --out DIR [--model htdemucs] [--device cuda|cpu] [--segment S] \
+  [--chunk-min MIN] [--chunk-overlap S] VIDEO...
 ```
 
 - `--model` defaults to `htdemucs`, `--device` to `cuda`, and `--segment` to `7.8` (the htdemucs maximum and the
   split size the README's low-memory note points at). Each unset default is logged.
+- `--chunk-min` is the length of each separation window in minutes (default `10`; `0` disables chunking and keeps the
+  single-pass path). `--chunk-overlap` (alias `--overlap`) is the linear crossfade in seconds (default `5`). Audio that
+  fits one window takes the unchanged single-pass path.
 - `--force` redoes episodes whose stem and cost file already exist.
 - `--summary` prints a markdown table from the `*.vocals.cost.json` files in `--out`: one row per episode, then a mean
   row for each device. It needs no Demucs/torch import.
+
+**Peak RAM.** A default 10-minute window at 16 kHz mono s16 is `600 s × 16000 samples/s × 2 bytes = 18.3 MiB` of PCM;
+the extracted input and each window stem are streamed from disk, so peak memory follows one window (plus Demucs's own
+working set), not the film. A 142-minute film does not add its ~272 MB of PCM to the peak. The CPU-stub test
+`test_peak_traced_memory_stays_flat_as_the_input_length_doubles` measured less than 2 MiB of traced-memory growth when the
+input doubled from 300 s to 600 s. A real Demucs run at the defaults under the 6 GiB cap is unverified here.
 
 ### GTX 1060 6 GB and RTX 2070 Super 8 GB
 
@@ -78,13 +88,17 @@ split stays on (`split=True`); `--device cpu` avoids VRAM at roughly 1.5× track
 
 ## Outputs and resume
 
-For each video, with `key = sha256(os.path.abspath(video))[:16]`:
+For each video, with
+`key = sha256(os.path.abspath(video), model, segment, chunk_min, chunk_overlap)[:16]`
+(the absolute path plus the separation settings, so a chunked stem, an unchunked stem, another model or another segment
+size never reuse each other's cache entry; `chunk_min=0` is the unchunked mode):
 
 - `<out>/<key>.vocals.wav` — 16 kHz mono s16le WAV, the format the entrants take; written through a temp file in
-  `--out` and `os.replace`.
+  `--out` and `os.replace`. Long audio is streamed window by window and joined with the configured linear crossfade.
 - `<out>/<key>.vocals.cost.json` — written with `common.write_json_atomic`; fields:
   `input` (absolute path), `model`, `device`, `gpu_name`, `torch_version`, `demucs_version`, `audio_s`, `wall_s`,
-  `peak_vram_bytes` (`torch.cuda.max_memory_allocated()`, reset per episode), and `segment`.
+  `peak_vram_bytes` (`torch.cuda.max_memory_allocated()`, reset per episode), `peak_rss_bytes`, `segment`, `chunk_min`,
+  `chunk_overlap`, and `windows` (separator calls for that episode; `1` for the single-pass path).
 
 A run skips an episode only when both files exist and the cost file has no `error`; `--force` redoes it. A failure on
 one episode (missing English dub, extraction failure, separator error, conversion error) is written as `error` in that

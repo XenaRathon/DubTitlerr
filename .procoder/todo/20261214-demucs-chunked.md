@@ -49,5 +49,5 @@ No network or real model in tests: stub the Demucs call seam. Prove the full sui
 - Diff scope: `git diff --stat origin/main...HEAD` lists only `tools/separate_vocals.py`, `tests/test_separate_vocals.py`, `docs/asr-bakeoff/README.md`, `CHANGELOG.md`, and this task file.
 
 3. Escalations
-- `docs/asr-bakeoff/demucs.md` (not in Owns) still documents the old path-hash cache key and does not mention `--chunk-min`/`--chunk-overlap`; it should be updated in a docs pass. `docs/asr-bakeoff/README.md` now points to it for setup/outputs.
+- Resolved: `docs/asr-bakeoff/demucs.md` now documents the chunking flags and new cache key, with the peak-RAM note (~18.3 MiB per default window; CPU-stub test <2 MiB growth from 300 s to 600 s; a real 6 GiB run remains unverified).
 - No real Demucs/GPU run was attempted; per the task, the model seam is stubbed on CPU. The chunked path uses Demucs's own per-window separator call, unchanged from the single-pass call.
