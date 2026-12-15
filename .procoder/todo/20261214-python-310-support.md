@@ -103,3 +103,20 @@ Checked: HEAD is a0e81a3 (matches REVIEW_SHA); criteria hash matches; `git diff 
 - Python 3.10.22 in a fresh uv venv with pytest + pysubs2 + jellyfish: full suite `5374 passed, 1 skipped in 273.02s`; no 3.10 incompatibility needs a fix.
 - With `.venv/bin` (Python 3.13) first on PATH, `procoder check` on the changed files exits 0: `3 clean, 0 unformatted, 0 unchecked, 2 out of scope, 8 hygiene finding(s) (0 blocking)`; the test leg passes.
 - The CI workflow diff is the matrix line plus the two comments that named the old 3.11 floor; no other job or step changed. No findings.
+
+c7c2c2c critic @ critic: REJECT, verdict file reviews/20261214-python-310-support/critic-c7c2c2c.json
+
+Checked: HEAD is c7c2c2c (matches REVIEW_SHA); the criteria hash matches; a0e81a3..c7c2c2c touches only this task file. `git diff --stat origin/main...HEAD` lists Owns files only. The workflow diff is the matrix line and its comments. The Dependabot ignore sits in the docker block only.
+
+- **The code claim holds: nothing in the source needs 3.11.** Probed independently on Python 3.10.22 (fresh uv venv with CI's `pytest pysubs2 jellyfish`, temp HOME):
+  - `py_compile` on every tracked `.py` passes;
+  - every top-level module and every `tools/`/`scripts/` module imports, apart from missing GPU-only packages and `plex_refresh`'s own `PLEX_URL not set` exit;
+  - the full suite gives `5374 passed, 1 skipped`;
+  - a grep for 3.11-only APIs beyond the task's list (`fromisoformat` with `Z`/basic formats, `typing.Self/Never/NotRequired`, `contextlib.chdir`, `asyncio.timeout`, `itertools.batched`, atomic regex groups and possessive quantifiers) finds one real use: `review_webhooks.py:259`. Its only input is `created_at = dt.isoformat()` (`review_requests.py:479`), which 3.10 parses.
+- **K1 [should-fix] The declared floor cannot be satisfied, and the lock was hand-edited to say it can.**
+  - **The contradiction:** `pyproject.toml` keeps `jellyfish>=1.3.0`, and jellyfish 1.3.0 is `requires_python >=3.11` (PyPI). So `requires-python = ">=3.10"` makes the project's own metadata unresolvable on 3.10.
+  - **Fresh resolve fails:** in a scratch copy, a fresh `uv lock --python 3.10` fails with "jellyfish==1.3.0 only supports >=3.11. Consider using a more restrictive `requires-python` value".
+  - **The edited lock passes its check but can't install:** `uv lock --check` passes only because uv keeps the existing lock, whose one changed line is `requires-python`. That lock still pins, for every Python below 3.12, numpy 2.4.6 and onnxruntime 1.32.0 (both `>=3.11`) and ctranslate2 4.8.1 (no cp310 wheel). `uv sync --frozen --python 3.10 --dry-run` fails: "`ctranslate2` (v4.8.1) only has wheels with … `cp311`, `cp312`, `cp313`, `cp314`".
+  - **Why the tests passed anyway:** CI's 3.10 leg passes because it pip-installs bare `jellyfish`, which picks 1.2.1, so the leg doesn't test what the metadata declares.
+  - **Dependabot will break:** its uv updater re-locks, and that resolve fails the same way.
+  - **Fix:** relax the floor to what 3.10 has (`jellyfish>=1.2.1`, or a `python_version` marker split; 1.3.0 came from a Dependabot bump, 2ffc1fb, not a feature need). Then regenerate the lock with a real `uv lock`, not a hand edit, and show `uv sync --python 3.10 --dry-run`. If faster-whisper's stack (ctranslate2) can't install on 3.10 at all, that's a call for the lead and user: a marker, or accepting that only the image's pip path supports 3.10. Write it down either way.
