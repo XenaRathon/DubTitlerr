@@ -51,6 +51,12 @@ python3 tools/asr_bakeoff.py --report-only --ref "$(basename "$KAGUYA")=$KAGUYA_
   - `--cohere-transcript-mode`: `clean` by default, which drops fillers like "uh"; `verbatim` keeps them.
 - **`unaligned_words`**, per episode and in total: words the aligner could not time. They cannot become subtitle cues.
 
+## Resilience on GPU runs
+
+- **Cohere alignment tokenizer.** The Cohere entrant needs one online `AutoProcessor` load per model to cache the alignment tokenizer; an offline run otherwise falls back to the root tokenizer (16384 ids, blank 13764) against the 14965-class CTC head, so the harness retries `alignment_tokenizer` from the subfolder and disables the aligner for that run with a logged/reported `aligner-disabled` reason if it still disagrees (the transcript text is kept).
+- **Per-chunk aligner failures.** A failed Cohere `align_word_timestamps` call keeps that chunk's text, counts its words as `unaligned_words`, records `align_errors` (`count` and first message) in the report, and logs the episode, chunk index, text length, sorted non-ASCII characters `repr`, and exception.
+- **Fatal CUDA errors.** An illegal memory access / device-side assert / `AcceleratorError` / `CUBLAS_STATUS_EXECUTION_FAILED` stops remaining GPU entrants as `not-run: cuda-fatal earlier`, still lets `api:` and `gemini:` entrants run, writes the report after every entrant, and exits non-zero telling you to re-run the rest in a fresh process.
+
 ## Qwen3-ASR with per-show context
 
 `Qwen/Qwen3-ASR-1.7B` takes a free-text `context` string on `transcribe()`, which the package puts in the chat template's

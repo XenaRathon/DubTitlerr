@@ -521,10 +521,41 @@ class _Inputs(dict):
         return self
 
 
-def _fake_cohere_stack(monkeypatch, chunks, fail_load=False):
+class _FakeAlignTokenizer:
+    def __init__(self, size, blank_id):
+        self._size = size
+        self._blank = blank_id
+
+    def __len__(self):
+        return self._size
+
+    def convert_tokens_to_ids(self, token):
+        return self._blank
+
+
+def _fake_cohere_stack(
+    monkeypatch,
+    chunks,
+    fail_load=False,
+    align_fail=None,
+    align_tok_size=14716,
+    align_blank=14964,
+    ctc_vocab=14965,
+    explicit_tok=(14716, 14964),
+    explicit_fails=False,
+):
     """Install fake torch/transformers modules. `chunks` is one (text, aligned) per audio chunk."""
-    calls = {"generate": [], "requests": [], "empty_cache": 0, "loaded_dtype": None}
+    calls = {
+        "generate": [],
+        "requests": [],
+        "empty_cache": 0,
+        "loaded_dtype": None,
+        "align_texts": [],
+        "align_calls": 0,
+        "explicit_align_loads": [],
+    }
     queue = list(chunks)
+    align_fail = set(align_fail or ())
 
     torch = types.ModuleType("torch")
     torch.float16, torch.float32 = "fp16", "fp32"
@@ -540,6 +571,9 @@ def _fake_cohere_stack(monkeypatch, chunks, fail_load=False):
     torch.cuda = types.SimpleNamespace(empty_cache=lambda: calls.__setitem__("empty_cache", calls["empty_cache"] + 1))
 
     class Processor:
+        def __init__(self):
+            self.alignment_tokenizer = _FakeAlignTokenizer(align_tok_size, align_blank)
+
         def apply_transcription_request(self, audio, language=None, transcript_mode=None):
             calls["requests"].append((audio, language, transcript_mode))
             return _Inputs(input_features="f", attention_mask="m", audio_chunk_index=[0])
@@ -548,10 +582,16 @@ def _fake_cohere_stack(monkeypatch, chunks, fail_load=False):
             return [seqs]
 
         def align_word_timestamps(self, texts, logits, mask, language=None, audio_chunk_index=None):
+            calls["align_texts"].append(list(texts) if isinstance(texts, (list, tuple)) else texts)
+            idx = calls["align_calls"]
+            calls["align_calls"] += 1
+            if idx in align_fail:
+                raise ValueError("targets values must be less than the CTC dimension")
             return [logits]
 
     class Model:
         device, dtype = "cuda", "fp16"
+        config = types.SimpleNamespace(alignment_head_config=types.SimpleNamespace(vocab_size=ctc_vocab))
 
         def generate(self, **kw):
             calls["generate"].append({k: v for k, v in kw.items() if k not in ("input_features", "attention_mask")})
@@ -564,9 +604,18 @@ def _fake_cohere_stack(monkeypatch, chunks, fail_load=False):
         calls["loaded_dtype"] = dtype
         return Model()
 
+    class PreTrainedTokenizerFast:
+        @staticmethod
+        def from_pretrained(name, subfolder=None, **kw):
+            calls["explicit_align_loads"].append((name, subfolder))
+            if explicit_fails:
+                raise OSError("could not connect to huggingface.co")
+            return _FakeAlignTokenizer(*explicit_tok)
+
     transformers = types.ModuleType("transformers")
     transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=lambda name: Processor())
     transformers.AutoModelForSpeechSeq2Seq = types.SimpleNamespace(from_pretrained=load_model)
+    transformers.PreTrainedTokenizerFast = PreTrainedTokenizerFast
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "transformers", transformers)
     monkeypatch.setattr(ab.time, "sleep", lambda s: None)
@@ -1438,3 +1487,201 @@ def test_an_auth_stop_after_finished_episodes_reports_them_and_marks_the_rest_st
     assert "401" in b["error"] and "text" not in b
     assert c["error"].startswith("not-run:")
     assert len(t.calls) == 2
+
+
+# --- round 3: aligner fault tolerance, tokenizer guard, fatal CUDA, incremental reports ---
+
+
+def test_run_cohere_aligner_failure_keeps_texts_and_marks_that_chunk_unaligned(monkeypatch, capsys):
+    _local_audio(monkeypatch, seconds=2)
+    first_text = "Kaelin, the gate — opens."
+    calls = _fake_cohere_stack(
+        monkeypatch,
+        [
+            (first_text, {"chunks": [{"text": "never", "timestamp": (0.0, 0.2)}]}),
+            ("On the third moon.", {"chunks": [{"text": "On", "timestamp": (0.2, 0.3)}], "unaligned_words": [{"text": "moon."}]}),
+        ],
+        align_fail={0},
+    )
+    entry = ab.run_entrant(
+        "CohereLabs/cohere-transcribe-2.0-nano", ["Show - S01E01.mkv"], "int8", "/models", "cuda", cohere_chunk_s=1.0
+    )
+    ep = entry["episodes"][0]
+    assert ep["text"] == f"{first_text} On the third moon."
+    assert ep["align_errors"]["count"] == 1
+    assert "ValueError: targets values must be less than the CTC dimension" in ep["align_errors"]["first"]
+    assert entry["align_errors"] == ep["align_errors"]
+    assert ep["unaligned_words"] == 5  # 4 words in the failed chunk + moon. from the second
+    assert [w["text"] for w in entry["words"]] == ["On"]
+    assert calls["align_calls"] == 2
+    log = capsys.readouterr().out
+    assert "chunk 0" in log and "aligner failed" in log
+    assert f"chunk text len={len(first_text)}" in log
+    assert "non-ascii=['—']" in log
+    assert "ValueError: targets values must be less than the CTC dimension" in log
+    ab.print_verdict(ab.shape_report([entry], {}))
+    assert "aligner errors 1" in capsys.readouterr().out
+
+
+def test_cohere_aligner_used_when_tokenizer_matches_the_ctc_head(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    calls = _fake_cohere_stack(
+        monkeypatch,
+        [("Hi.", {"chunks": [{"text": "Hi", "timestamp": (0.0, 0.4)}]})],
+        align_tok_size=14716,
+        align_blank=14964,
+        ctc_vocab=14965,
+    )
+    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0-nano", ["e1.mkv"], "int8", "/m", "cuda", cohere_chunk_s=1.0)
+    assert calls["explicit_align_loads"] == []
+    assert calls["align_calls"] == 1
+    assert "aligner_error" not in entry
+    assert [w["text"] for w in entry["words"]] == ["Hi"]
+
+
+def test_cohere_aligner_mismatch_is_fixed_by_explicit_subfolder_load(monkeypatch, capsys):
+    _local_audio(monkeypatch, seconds=1)
+    calls = _fake_cohere_stack(
+        monkeypatch,
+        [("Hi.", {"chunks": [{"text": "Hi", "timestamp": (0.0, 0.4)}]})],
+        align_tok_size=16384,
+        align_blank=13764,
+        ctc_vocab=14965,
+        explicit_tok=(14716, 14964),
+    )
+    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0-nano", ["e1.mkv"], "int8", "/m", "cuda", cohere_chunk_s=1.0)
+    assert calls["explicit_align_loads"] == [("CohereLabs/cohere-transcribe-2.0-nano", "alignment_tokenizer")]
+    assert calls["align_calls"] == 1
+    assert "aligner_error" not in entry
+    assert [w["text"] for w in entry["words"]] == ["Hi"]
+    out = capsys.readouterr().out
+    assert "alignment tokenizer mismatch" in out and "loaded subfolder alignment_tokenizer" in out
+
+
+@pytest.mark.parametrize(
+    "explicit_fails, explicit_tok",
+    [(True, (14716, 14964)), (False, (16384, 13764))],
+)
+def test_cohere_aligner_mismatch_not_fixable_disables_aligner_and_keeps_text(monkeypatch, capsys, explicit_fails, explicit_tok):
+    _local_audio(monkeypatch, seconds=2)
+    calls = _fake_cohere_stack(
+        monkeypatch,
+        [("Kaelin, the gate opens.", {}), ("On the third moon.", {})],
+        align_tok_size=16384,
+        align_blank=13764,
+        ctc_vocab=14965,
+        explicit_tok=explicit_tok,
+        explicit_fails=explicit_fails,
+    )
+    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0-nano", ["e1.mkv"], "int8", "/m", "cuda", cohere_chunk_s=1.0)
+    assert calls["explicit_align_loads"] == [("CohereLabs/cohere-transcribe-2.0-nano", "alignment_tokenizer")]
+    assert calls["align_calls"] == 0
+    assert entry["aligner_error"] == "aligner-disabled: alignment tokenizer mismatch (13764 vs 14965; tokenizer len 16384)"
+    ep = entry["episodes"][0]
+    assert ep["text"] == "Kaelin, the gate opens. On the third moon."
+    assert ep["unaligned_words"] == 8
+    assert entry["word_count"] == 0 and entry["words"] == []
+    out = capsys.readouterr().out
+    assert out.count("aligner-disabled: alignment tokenizer mismatch") == 1
+    assert "WER keeps the text" in out
+    ab.print_verdict(ab.shape_report([entry], {}))
+    assert "aligner: aligner-disabled: alignment tokenizer mismatch" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("CUDA error: an illegal memory access was encountered"),
+        RuntimeError("cudaErrorIllegalAddress: driver error"),
+        RuntimeError("CUDA error: device-side assert triggered"),
+        RuntimeError("CUBLAS_STATUS_EXECUTION_FAILED"),
+        RuntimeError("cudaErrorMisalignedAddress"),
+        type("AcceleratorError", (RuntimeError,), {})("something failed"),
+    ],
+)
+def test_is_fatal_cuda_error_matches_sticky_cuda_failures(exc):
+    assert ab.is_fatal_cuda_error(exc)
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("CUDA out of memory"),
+        ValueError("targets values must be less than the CTC dimension"),
+        OSError("network down"),
+    ],
+)
+def test_is_fatal_cuda_error_does_not_match_ordinary_failures(exc):
+    assert not ab.is_fatal_cuda_error(exc)
+
+
+def _ok_main_entry(model, text="hello"):
+    return {
+        "model": model,
+        "family": ab._entrant_family(model),
+        "load_s": 0.1,
+        "peak_vram_mib": 10,
+        "has_word_timestamps": False,
+        "episodes": [{"episode": "e1.mkv", "wall_s": 0.1, "text": text}],
+        "words": [],
+        "word_count": 0,
+        "texts": [text],
+        "segments": 1,
+        "blocklist_hits": 0,
+        "verdict": "ok",
+    }
+
+
+def test_fatal_cuda_error_stops_remaining_gpu_entrants_writes_report_and_runs_api(tmp_path, monkeypatch, capsys):
+    models = [
+        "CohereLabs/cohere-transcribe-2.0-nano",
+        "nvidia/parakeet-tdt-0.6b-v3",
+        "nvidia/canary-1b-v2",
+        FISH,
+    ]
+    calls = []
+
+    def fake_run_entrant(name, *a, **k):
+        calls.append(name)
+        if name == "nvidia/parakeet-tdt-0.6b-v3":
+            exc = RuntimeError("CUDA error: an illegal memory access was encountered")
+            exc.episodes = [{"episode": "done.mkv", "wall_s": 0.1, "text": "finished before the crash"}]
+            raise exc
+        return _ok_main_entry(name, f"text from {name}")
+
+    monkeypatch.setattr(ab, "run_entrant", fake_run_entrant)
+    out = tmp_path / "report.json"
+    rc = ab.main(["e1.mkv", "--models", ",".join(models), "--out", str(out)])
+    assert rc != 0
+    assert calls == [models[0], models[1], FISH]
+    report = json.loads(out.read_text())
+    by_model = {e["model"]: e for e in report["entrants"]}
+    assert by_model[models[0]]["verdict"] == "ok"
+    fatal = by_model[models[1]]
+    assert fatal["verdict"] == "error" and fatal["error"].startswith("cuda-fatal:")
+    assert "illegal memory access" in fatal["error"]
+    assert fatal["episodes"] == [{"episode": "done.mkv", "wall_s": 0.1, "text": "finished before the crash"}]
+    assert by_model["nvidia/canary-1b-v2"]["error"] == "not-run: cuda-fatal earlier"
+    assert by_model[FISH]["verdict"] == "ok"
+    assert "fresh process" in capsys.readouterr().out
+
+
+def test_report_is_written_after_each_entrant_before_a_second_raises(tmp_path, monkeypatch):
+    first = "CohereLabs/cohere-transcribe-2.0-nano"
+    second = "nvidia/parakeet-tdt-0.6b-v3"
+    out = tmp_path / "report.json"
+    calls = []
+
+    def fake_run_entrant(name, *a, **k):
+        calls.append(name)
+        if name == second:
+            assert [e["model"] for e in json.loads(out.read_text())["entrants"]] == [first]
+            raise RuntimeError("boom")
+        return _ok_main_entry(name)
+
+    monkeypatch.setattr(ab, "run_entrant", fake_run_entrant)
+    with pytest.raises(RuntimeError, match="boom"):
+        ab.main(["e1.mkv", "--models", f"{first},{second}", "--out", str(out)])
+    assert calls == [first, second]
+    assert [e["model"] for e in json.loads(out.read_text())["entrants"]] == [first]
+    assert not [p for p in tmp_path.iterdir() if p.name.endswith(".tmp")]
