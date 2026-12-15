@@ -96,3 +96,71 @@ a 24-minute episode is 5 requests and a 142-minute film 29. OpenRouter's `:free`
 **Privacy.** An API entrant uploads the episode's dub audio, a commercial recording, to a third-party provider, and
 through OpenRouter to whichever upstream provider serves the model. Free tiers may log or keep the inputs. Run it only on
 audio you are willing to send to that provider, and check the provider's data policy first.
+
+## Running a Gemini entrant (`gemini:<model>`)
+
+`--models gemini:<model>` calls Gemini's batch transcription endpoint,
+`POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent`, with the key in the
+`x-goog-api-key` header (never a URL query). Batch models only; the `-live` models are rejected. Docs read 2026-12-15:
+[Gemini Transcribe 3.5 API guide](https://ai.google.dev/gemini-api/docs/generate-content/transcribe),
+[Gemini Transcribe 1 model page](https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1),
+[audio input limits](https://ai.google.dev/gemini-api/docs/audio),
+[pricing](https://ai.google.dev/gemini-api/docs/pricing) and
+[data logs policy](https://ai.google.dev/gemini-api/docs/logs-policy).
+
+```sh
+export GEMINI_API_KEY=...   # or name another variable with --gemini-key-env
+
+# Arm (a) timing: word_timestamp + diarization, mode VERBATIM
+python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
+  --models gemini:gemini-transcribe-1,gemini:gemini-3.5-transcribe \
+  --gemini-arm timing \
+  --ref "$(basename "$KAGUYA")=$KAGUYA_SDH_SRT" --out /scratch/gemini/timing.json
+
+# Arm (b) vocab: custom_vocabulary from the show glossary + honorifics
+python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
+  --models gemini:gemini-transcribe-1,gemini:gemini-3.5-transcribe \
+  --gemini-arm vocab --glossaries glossaries \
+  --ref "$(basename "$KAGUYA")=$KAGUYA_SDH_SRT" --out /scratch/gemini/vocab.json
+```
+
+- **Two arms, because the API forbids mixing them.** `custom_vocabulary` cannot be combined with word timestamps or
+  diarization, so arm `timing` turns on `wordTimestamp` and `diarization` with `mode: "VERBATIM"` (required for
+  timestamps), and arm `vocab` sends `customVocabulary` only. The report label carries the model, arm and codec, e.g.
+  `gemini:gemini-3.5-transcribe (arm=timing, codec=flac)`.
+- **Vocabulary arm.** Terms come from the show's glossary (names, phrases, hard-fix values and terms in the stored
+  prompt), found with `find_glossary` and `prompt_for` the same way the Qwen context option does, plus `-san`, `-kun`,
+  `-sama`, `-senpai` and `-chan`. The list is deduplicated, capped at the documented 1000 terms (the API's best results
+  are up to 100, though; a cap truncation is logged).
+- **Request and audio.** Each chunk is sent inline as `contents[].parts[].inlineData` (base64) with
+  `generationConfig.audioTranscriptionConfig`; `languageCodes` is `["en-US"]`. The inline request limit is 20 MB total,
+  so the harness prefers 16 kHz mono FLAC and falls back to MP3 at 96 then 64 kbps until the request fits; the codec
+  used is recorded in the label and episode cost. Larger inputs would need the Files API, which this entrant does not use
+  because its chunks stay under 20 MB. Supported input formats include FLAC (`audio/flac`), MP3 (`audio/mp3`) and WAV.
+- **Chunking, quietest gap first.** The shared chunker cuts at the centre of the quietest 0.5 s gap inside a 10-14 minute
+  window (default `--gemini-chunk-min-s 600 --gemini-chunk-max-s 840`), which catches the eyecatch on a ~23 minute
+  episode instead of cutting mid-dialogue; later chunks are shifted onto one timeline by their offset. The window is
+  clamped to the documented model/arm limits:
+
+  | Model                   | Arm                                  | Documented limit                          | Harness cap          |
+  | ----------------------- | ------------------------------------ | ----------------------------------------- | -------------------- |
+  | `gemini-transcribe-1`   | `timing` (diarization)               | up to 15 min with speaker diarization     | 14:59 (below 15 min) |
+  | `gemini-transcribe-1`   | `vocab`                              | up to 8 h transcription / word timestamps | 8 h                  |
+  | `gemini-3.5-transcribe` | `timing` (timestamps or diarization) | 30 min                                    | 30 min               |
+  | `gemini-3.5-transcribe` | `vocab`                              | 1 h unary audio                           | 1 h                  |
+
+  The same silence-cut helper is available to the `api:` entrant with `--api-silence-chunks` (off by default, which
+  keeps the fixed chunks).
+
+- **Speakers.** With `timing`, each returned word (and part segment) keeps its `speakerLabel` in the report's `words`
+  rows for the later speaker/SDH metric; diarization supports up to 8 speakers (3+ is experimental per the docs).
+- **Rate limits and resume.** Retries, `Retry-After`, redirect refusal, the chunk/episode JSONL cache and key redaction
+  are shared with the `api:` entrant. Without an explicit `--gemini-key-env`, `GEMINI_API_KEY` is used and the default
+  is logged. `--gemini-arm` defaults to `timing` and is logged.
+- **Free-tier limits (unverified).** The homelab's figures are 30 requests/minute, 100k tokens/minute and 300
+  requests/day. The rate-limit docs read on 2026-12-15 describe the RPM/TPM/RPD dimensions but did not show this
+  model's numeric row, so treat those numbers as unverified and check AI Studio before a run.
+
+**Privacy.** A Gemini entrant uploads the episode's dub audio, a commercial recording, to Google. On the free tier the
+pricing page marks "Used to improve our products: Yes"; the logs policy says unpaid-services data may be reviewed by
+humans. Only run it on audio you may send to Google, and use a paid project if that is not acceptable.

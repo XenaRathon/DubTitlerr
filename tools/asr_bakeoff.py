@@ -422,14 +422,106 @@ NEMO_CHUNK_S = 300.0
 NEMO_CANARY_CHUNK_S = 40.0
 
 
-def chunk_wav(wav_path: str, chunk_s: float, out_dir: str) -> list[tuple[float, str]]:
-    """Split a wav into fixed-length pieces, returning (offset_s, chunk_path) pairs.
+def _quietest_cut_frame(
+    src, *, search_start: int, search_end: int, rate: int, channels: int, sampwidth: int, gap_s: float
+) -> int:
+    """The centre of the quietest ``gap_s`` window in [search_start, search_end), as an absolute frame index."""
+    import array
+
+    if search_end <= search_start or sampwidth != 2:
+        return search_end
+    src.setpos(search_start)
+    raw = src.readframes(search_end - search_start)
+    vals = array.array("h")
+    vals.frombytes(raw)
+    if sys.byteorder == "big":
+        vals.byteswap()
+    if channels > 1:
+        vals = array.array("h", vals[0::channels])
+    gap_frames = max(1, int(round(gap_s * rate)))
+    step_frames = max(1, int(round(0.05 * rate)))
+    if len(vals) <= gap_frames or len(vals) < step_frames:
+        return search_end
+    n_blocks = len(vals) // step_frames
+    energies = []
+    for i in range(n_blocks):
+        block = vals[i * step_frames : (i + 1) * step_frames]
+        energies.append(sum(x * x for x in block))
+    gap_blocks = max(1, int(round(gap_frames / step_frames)))
+    if len(energies) < gap_blocks:
+        return search_end
+    window = sum(energies[:gap_blocks])
+    best, best_i = window, 0
+    for i in range(1, len(energies) - gap_blocks + 1):
+        window += energies[i + gap_blocks - 1] - energies[i - 1]
+        if window < best:
+            best, best_i = window, i
+    cut = search_start + best_i * step_frames + gap_frames // 2
+    return max(search_start, min(search_end, cut))
+
+
+def _silence_chunk_wav(wav_path: str, chunk_s: float, out_dir: str, min_s: float, gap_s: float) -> list[tuple[float, str]]:
+    """Split a wav at the quietest gap in each [min_s, chunk_s] window (chunk_s is the maximum)."""
+    import wave
+
+    chunks: list[tuple[float, str]] = []
+    with wave.open(wav_path, "rb") as src:
+        rate, channels, sampwidth, nframes = (
+            src.getframerate(),
+            src.getnchannels(),
+            src.getsampwidth(),
+            src.getnframes(),
+        )
+        max_frames = max(1, int(round(chunk_s * rate)))
+        min_frames = max(0, int(round(min_s * rate)))
+        if min_frames >= max_frames:
+            min_frames = int(max_frames * 0.8)
+        start, i = 0, 0
+        while start < nframes:
+            if nframes - start <= max_frames:
+                end = nframes
+            else:
+                search_start, search_end = start + min_frames, start + max_frames
+                end = _quietest_cut_frame(
+                    src,
+                    search_start=search_start,
+                    search_end=search_end,
+                    rate=rate,
+                    channels=channels,
+                    sampwidth=sampwidth,
+                    gap_s=gap_s,
+                )
+                if end <= start:
+                    end = min(nframes, start + max_frames)
+            src.setpos(start)
+            frames = src.readframes(end - start)
+            out_path = os.path.join(out_dir, f"chunk_{i:03d}.wav")
+            with wave.open(out_path, "wb") as dst:
+                dst.setnchannels(channels)
+                dst.setsampwidth(sampwidth)
+                dst.setframerate(rate)
+                dst.writeframes(frames)
+            chunks.append((start / rate, out_path))
+            start, i = end, i + 1
+    return chunks
+
+
+def chunk_wav(
+    wav_path: str, chunk_s: float, out_dir: str, *, min_s: float | None = None, gap_s: float = 0.5
+) -> list[tuple[float, str]]:
+    """Split a wav into pieces, returning (offset_s, chunk_path) pairs.
+
+    Without ``min_s`` this is the fixed-length split: every chunk is ``chunk_s`` seconds except the last. With ``min_s``
+    it is the shared silence-cut mode: each chunk is cut at the centre of the quietest ``gap_s`` window inside
+    [``min_s``, ``chunk_s``] (the maximum), which catches a quiet eyecatch instead of slicing mid-dialogue.
 
     stdlib ``wave``, not ffmpeg: the input is always this pipeline's own 16k mono PCM
     extraction, so a chunk is a frame-range copy that needs no decoder and no subprocess.
     That also retires an ffmpeg trap this function was first written around -- with
     ``-c copy``, input seeking (``-ss`` before ``-i``) silently produced a 0-byte file with
     rc=0 at every offset tried, so the arguments had to be ordered for output seeking."""
+    if min_s is not None:
+        return _silence_chunk_wav(wav_path, chunk_s, out_dir, min_s, gap_s)
     import wave
 
     chunks: list[tuple[float, str]] = []
@@ -1172,19 +1264,23 @@ def _error_text(body: bytes, key: str) -> str:
     return _redact(text.strip(), key)[:200]
 
 
-def api_request_chunk(
-    url: str, model: str, key: str, wav_path: str, response_format: str, *, transport, sleep, rng, log
+def _request_json(
+    url: str,
+    headers: dict,
+    body: bytes,
+    *,
+    key: str,
+    transport,
+    sleep,
+    rng,
+    log,
+    verbose_json_on_400: bool = False,
 ) -> tuple[dict, int, float]:
-    """One chunk -> (response JSON, retries, seconds waited). Retries 429, 5xx and network errors with exponential
-    backoff and full-range jitter in [step/2, step], honouring Retry-After; raises an ApiError subclass otherwise."""
-    fields = [("model", model), ("language", API_LANGUAGE), ("response_format", response_format)]
-    if response_format == "verbose_json":
-        fields += [("timestamp_granularities[]", "word"), ("timestamp_granularities[]", "segment")]
-    with open(wav_path, "rb") as f:
-        body, ctype = _multipart(fields, os.path.basename(wav_path), f.read())
-    if len(body) > API_MULTIPART_MAX_BYTES:
-        raise ApiError(f"request of {len(body)} bytes exceeds the 25 MB multipart cap")
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": ctype, "Accept": "application/json"}
+    """POST a prepared body and parse a 200 JSON response, shared by the API and Gemini entrants.
+
+    Retries 429, 5xx and network errors with exponential backoff and full-range jitter in [step/2, step], honouring
+    Retry-After; raises an ApiError subclass otherwise. Redirects are refused (urllib_transport never follows one; a 3xx
+    returned by an injected transport is a non-retried ApiError)."""
     retries, waited = 0, 0.0
     while True:
         status, hdrs, data, reason = None, {}, b"", ""
@@ -1201,7 +1297,7 @@ def api_request_chunk(
             if 300 <= status < 400:
                 raise ApiError(f"HTTP {status}: redirect refused", status, retries, waited)
             reason = f"HTTP {status}: {_error_text(data, key)}"
-            if status == 400 and response_format == "verbose_json":
+            if status == 400 and verbose_json_on_400:
                 raise ApiVerboseRejected(reason, status, retries, waited)
             if status in (401, 402, 403):
                 raise ApiAuthError(reason, status, retries, waited)
@@ -1222,6 +1318,31 @@ def api_request_chunk(
         log(f"retry {retries}/{API_MAX_RETRIES} in {delay:.1f}s ({reason})")
         sleep(delay)
         waited += delay
+
+
+def api_request_chunk(
+    url: str, model: str, key: str, wav_path: str, response_format: str, *, transport, sleep, rng, log
+) -> tuple[dict, int, float]:
+    """One multipart chunk request -> (response JSON, retries, seconds waited)."""
+    fields = [("model", model), ("language", API_LANGUAGE), ("response_format", response_format)]
+    if response_format == "verbose_json":
+        fields += [("timestamp_granularities[]", "word"), ("timestamp_granularities[]", "segment")]
+    with open(wav_path, "rb") as f:
+        body, ctype = _multipart(fields, os.path.basename(wav_path), f.read())
+    if len(body) > API_MULTIPART_MAX_BYTES:
+        raise ApiError(f"request of {len(body)} bytes exceeds the 25 MB multipart cap")
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": ctype, "Accept": "application/json"}
+    return _request_json(
+        url,
+        headers,
+        body,
+        key=key,
+        transport=transport,
+        sleep=sleep,
+        rng=rng,
+        log=log,
+        verbose_json_on_400=response_format == "verbose_json",
+    )
 
 
 def parse_api_response(doc: dict, offset: float) -> dict:
@@ -1299,6 +1420,24 @@ class _ApiCache:
         self._append({"kind": "episode", "input": input_key, "ep": ep, "words": words, "segments": segments})
 
 
+def _api_auth_stop(run, ep: dict, e: ApiAuthError, at_chunk: int | None, key: str, log) -> str | None:
+    """Record an auth failure's episode row; return None when the entrant must fail, else the stop reason.
+
+    A prior episode row (even an error row) counts as a run to report, so only an auth failure with no rows at all marks
+    the entrant ``did not load``; after any row the entrant reports ok with its error rows, like the rate-limit path."""
+    ep["retries"] += e.retries
+    ep["wait_s"] += e.waited
+    red = _redact(str(e), key)
+    ep["error"] = red if at_chunk is None else f"chunk {at_chunk}: {red}"
+    if not run.episodes:
+        run.error = red
+        log(f"STOPPED: {run.error}")
+        return None
+    stopped = f"auth failed at {ep['episode']} ({red[:120]})"
+    log(f"STOPPED: {stopped}")
+    return stopped
+
+
 def run_api(
     name: str,
     videos: list[str],
@@ -1306,6 +1445,7 @@ def run_api(
     api_key_env: str | None = None,
     chunk_s: float | None = None,
     out_path: str = "",
+    silence_chunks: bool = False,
     transport=None,
     sleep=None,
     rng=None,
@@ -1338,6 +1478,7 @@ def run_api(
     cache = _ApiCache(out_path, name, base, chunk_s) if out_path else None
     print(
         f"  {name}: POST {url} model={model} key from ${key_env} language={API_LANGUAGE} chunk={chunk_s:g}s "
+        f"mode={'silence' if silence_chunks else 'fixed'} "
         + (f"results -> {cache.path}" if cache else "no --out: results are not persisted per episode"),
         flush=True,
     )
@@ -1371,7 +1512,8 @@ def run_api(
                 wav = _extract_dub_wav(v, td)
                 if wav is None:
                     raise ApiError("no-eng-dub-or-extract-failed")
-                for index, (offset, chunk_path) in enumerate(chunk_wav(wav, chunk_s, td)):
+                chunk_kwargs = {"min_s": chunk_s * 0.8} if silence_chunks else {}
+                for index, (offset, chunk_path) in enumerate(chunk_wav(wav, chunk_s, td, **chunk_kwargs)):
                     at_chunk = index
                     cached = cache.chunks.get((input_key, index)) if cache else None
                     if cached is not None:
@@ -1403,15 +1545,10 @@ def run_api(
                     if cache:
                         cache.put_chunk(input_key, index, result)
         except ApiAuthError as e:
-            ep["retries"] += e.retries
-            ep["wait_s"] += e.waited
-            ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
-            if not run.clean_episodes():
-                run.error = _redact(str(e), key)
-                log(f"STOPPED: {run.error}")
+            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
+            if stopped_auth is None:
                 return run
-            stopped = f"auth failed at {ep['episode']} ({_redact(str(e), key)[:120]})"
-            log(f"STOPPED: {stopped}")
+            stopped = stopped_auth
         except ApiError as e:
             ep["retries"] += e.retries
             ep["wait_s"] += e.waited
@@ -1441,6 +1578,482 @@ def run_api(
         run.episodes.append(ep)
         status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep['timing']} timings"
         log(f"{ep['episode'][:50]} {ep['wall_s']}s ({ep['retries']} retries, {ep['wait_s']}s waiting) [{status}]")
+    return run
+
+
+# ---------------------------------------------------------- Gemini transcription entrant
+#
+# `--models gemini:<model>` transcribes through Gemini's batch GenerateContent endpoint. Docs read 2026-12-15:
+#   Gemini 3.5 Transcribe guide  https://ai.google.dev/gemini-api/docs/generate-content/transcribe
+#     POST https://generativelanguage.googleapis.com/v1beta/models/<model>:generateContent, header x-goog-api-key;
+#     parts[].inlineData {mimeType, data} (base64) or fileData {fileUri, mimeType}; inline request cap 20 MB total
+#     (https://ai.google.dev/gemini-api/docs/audio); supported formats include FLAC audio/flac, MP3 audio/mp3, WAV;
+#     generationConfig.audioTranscriptionConfig {languageCodes, wordTimestamp, diarization, customVocabulary, mode};
+#     response candidates[0].content.parts[].audioTranscription {speakerLabel, words: [{word, startOffset, endOffset}]};
+#     unary audio up to 1 hour, 30 minutes with diarization or word-level timestamps; customVocabulary cap 1000,
+#     incompatible with diarization/timestamps; diarization up to 8 speakers; SMART incompatible with timestamps/diarization.
+#   Gemini Transcribe 1 model doc  https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1
+#     up to 8 hours transcription and word-level timestamps; up to 15 minutes with speaker diarization (including when
+#     combined with word-level timestamps); force-aligned word timestamps; custom vocabulary up to 1000; VERBATIM/SMART.
+#   Gemini API pricing/terms      https://ai.google.dev/gemini-api/docs/pricing and .../logs-policy
+#     free tier "Used to improve our products: Yes"; unpaid services data may be read by human reviewers.
+#   Rate limits                   https://ai.google.dev/gemini-api/docs/rate-limits (RPM, TPM, RPD dimensions).
+GEMINI_PREFIX = "gemini:"
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_KEY_ENV_DEFAULT = "GEMINI_API_KEY"
+GEMINI_ARMS = ("timing", "vocab")
+GEMINI_ARM_DEFAULT = "timing"
+GEMINI_LANGUAGE = "en-US"
+GEMINI_VOCAB_MAX_TERMS = 1000
+GEMINI_HONORIFICS = ("-san", "-kun", "-sama", "-senpai", "-chan")
+GEMINI_INLINE_MAX_BYTES = 20_000_000  # docs: maximum request size is 20 MB, inline data included
+GEMINI_CHUNK_MIN_S_DEFAULT = 600.0  # 10 min: catches an anime eyecatch around 11-12 min
+GEMINI_CHUNK_MAX_S_DEFAULT = 840.0  # 14 min: inside every model/arm limit
+GEMINI_LIMITS_S = {
+    ("gemini-transcribe-1", "timing"): 15 * 60.0 - 1.0,  # docs: up to 15 min with diarization; stay below
+    ("gemini-transcribe-1", "vocab"): 8 * 60 * 60.0,
+    ("gemini-3.5-transcribe", "timing"): 30 * 60.0,
+    ("gemini-3.5-transcribe", "vocab"): 60 * 60.0,
+}
+GEMINI_UNKNOWN_LIMIT_S = 15 * 60.0 - 1.0
+GEMINI_CODECS = (("flac", None, "audio/flac"), ("mp3", 96, "audio/mp3"), ("mp3", 64, "audio/mp3"))
+
+
+class GeminiRun(ApiRun):
+    """Result record for one Gemini transcription entrant (model, arm and codec in the report label)."""
+
+    family = "gemini-transcribe"
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.gemini_arm = ""
+        self.codec = ""
+        self.codecs: set[str] = set()
+
+
+def is_gemini_name(name: str) -> bool:
+    return name.startswith(GEMINI_PREFIX)
+
+
+def gemini_model(name: str) -> str:
+    return name[len(GEMINI_PREFIX) :]
+
+
+def gemini_label(name: str, arm: str, codec: str) -> str:
+    return f"{name} (arm={arm}, codec={codec or 'none'})"
+
+
+def gemini_chunk_limit_s(model: str, arm: str) -> float:
+    return GEMINI_LIMITS_S.get((model, arm), GEMINI_UNKNOWN_LIMIT_S)
+
+
+def gemini_chunk_window(model: str, arm: str, min_s: float, max_s: float, log=None) -> tuple[float, float]:
+    """Clamp the requested [min, max] window to the documented per-model/arm duration limit."""
+    limit = gemini_chunk_limit_s(model, arm)
+    eff_max = min(float(max_s), limit)
+    if eff_max < max_s and log:
+        log(f"chunk max {max_s:g}s clamped to {eff_max:g}s ({model} {arm} limit)")
+    eff_min = float(min_s)
+    if eff_min >= eff_max:
+        eff_min = eff_max * 0.8
+        if log:
+            log(f"chunk min {min_s:g}s >= max {eff_max:g}s; using {eff_min:.1f}s")
+    return eff_min, eff_max
+
+
+def _gemini_duration_s(value) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    if isinstance(value, str):
+        text = value.strip()
+        if text.endswith("s"):
+            text = text[:-1]
+        try:
+            return float(text)
+        except ValueError:
+            return None
+    return None
+
+
+def parse_gemini_response(doc: dict, offset: float, arm: str = "timing") -> dict:
+    """One chunk response -> the parse_api_response shape, with per-word/per-segment speaker ids kept.
+
+    Gemini returns candidates[0].content.parts[]; each part may carry audioTranscription.speakerLabel and words with
+    startOffset/endOffset strings like "0.100s" (word_timestamp/diarization), or plain text (vocab arm)."""
+    cands = doc.get("candidates") or []
+    if not cands:
+        err = doc.get("error")
+        msg = err.get("message") if isinstance(err, dict) else (str(err) if err else "no candidates")
+        raise ValueError(f"Gemini response has no candidates: {msg}")
+    parts = ((cands[0].get("content") or {}).get("parts") or []) if isinstance(cands[0], dict) else []
+    words: list[dict] = []
+    segments: list[dict] = []
+    texts: list[str] = []
+    unaligned = 0
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        tx = part.get("audioTranscription") or part.get("audio_transcription") or {}
+        if not isinstance(tx, dict):
+            tx = {}
+        speaker = tx.get("speakerLabel") or tx.get("speaker_label") or part.get("speakerLabel") or part.get("speaker_label")
+        raw_words = tx.get("words") or []
+        part_words: list[dict] = []
+        for w in raw_words:
+            if not isinstance(w, dict):
+                continue
+            wt = str(w.get("word", "")).strip()
+            st = _gemini_duration_s(w.get("startOffset", w.get("start_offset")))
+            en = _gemini_duration_s(w.get("endOffset", w.get("end_offset")))
+            wsp = w.get("speakerLabel") or w.get("speaker_label") or speaker
+            if st is None or en is None:
+                unaligned += 1
+                continue
+            wd = {"text": wt, "start": st + offset, "end": en + offset}
+            if wsp:
+                wd["speaker"] = str(wsp)
+            words.append(wd)
+            part_words.append(wd)
+        part_text = str(part.get("text") or tx.get("text") or "").strip()
+        if not part_text:
+            part_text = " ".join(str(w.get("word", "")).strip() for w in raw_words if isinstance(w, dict)).strip()
+        if part_text:
+            texts.append(part_text)
+        if part_words:
+            seg = {
+                "text": part_text,
+                "start": min(w["start"] for w in part_words),
+                "end": max(w["end"] for w in part_words),
+            }
+            if speaker:
+                seg["speaker"] = str(speaker)
+            if seg["text"]:
+                segments.append(seg)
+    text = " ".join(t for t in texts if t).strip()
+    if words:
+        timing = "word"
+    elif segments:
+        timing = "segment"
+    else:
+        timing = "text"
+        unaligned = len(normalise_words(text))
+    if not segments and text:
+        segments = [{"text": text}]
+    return {"text": text, "words": words, "segments": segments, "timing": timing, "unaligned": unaligned}
+
+
+def _glossary_bakeoff():
+    from tools import glossary_asr_bakeoff
+
+    return glossary_asr_bakeoff
+
+
+def build_gemini_vocabulary(
+    gloss: dict, cfg: dict | None = None, show: str = "", max_terms: int = GEMINI_VOCAB_MAX_TERMS
+) -> tuple[list[str], dict]:
+    """Glossary names, phrases, hard-fix values and prompt terms plus the Japanese honorifics, capped and deduplicated."""
+    import glossary
+
+    terms: list[str] = []
+    seen: set[str] = set()
+
+    def add(value) -> None:
+        if not isinstance(value, str):
+            return
+        text = value.strip()
+        if text and text.lower() not in seen:
+            seen.add(text.lower())
+            terms.append(text)
+
+    for n in gloss.get("names") or []:
+        add(n)
+    for p in gloss.get("phrases") or []:
+        add(p)
+    for v in (gloss.get("token_fixes") or {}).values():
+        add(v)
+    for v in (gloss.get("phrase_fixes") or {}).values():
+        add(v)
+    for v in ((cfg or {}).get("hard_fixes") or {}).values():
+        add(v)
+    prompt = glossary.prompt_for(gloss, show)
+    marker = "Spell names correctly:"
+    if marker in prompt:
+        for item in prompt.split(marker, 1)[1].strip().rstrip(".").split(","):
+            add(item)
+    for honorific in GEMINI_HONORIFICS:
+        add(honorific)
+    kept = terms[:max_terms]
+    info = {"total": len(terms), "kept": len(kept), "truncated": len(terms) > max_terms}
+    return kept, info
+
+
+def make_gemini_vocab_fn(gloss_dir: str | None):
+    """Per-episode custom_vocabulary builder: glossary lookup via tools.glossary_asr_bakeoff.find_glossary + prompt_for."""
+    if not gloss_dir:
+        raise ValueError("--gemini-arm vocab needs --glossaries DIR (a directory of <show>.json glossaries)")
+
+    def vocab_for(video: str) -> list[str]:
+        import glossary
+
+        found = _glossary_bakeoff().find_glossary(video, gloss_dir)
+        if found is None:
+            vocab, _ = build_gemini_vocabulary(glossary.load_dict({}), None, "")
+            print(
+                f"  gemini vocab: no glossary for {os.path.basename(video)} in {gloss_dir}; using honorifics only",
+                flush=True,
+            )
+            return vocab
+        show, path = found
+        try:
+            with open(path, encoding="utf-8") as f:
+                raw = json.load(f)
+            if not isinstance(raw, dict):
+                raise ValueError("not a JSON object")
+        except Exception as e:
+            vocab, _ = build_gemini_vocabulary(glossary.load_dict({}), None, "")
+            print(
+                f"  gemini vocab: {os.path.basename(video)}: glossary {path} unreadable ({e}); using honorifics only",
+                flush=True,
+            )
+            return vocab
+        gloss = glossary.load_dict(raw)
+        vocab, info = build_gemini_vocabulary(gloss, raw, show)
+        note = f" TRUNCATED to {GEMINI_VOCAB_MAX_TERMS} terms" if info["truncated"] else ""
+        print(
+            f"  gemini vocab: {os.path.basename(video)}: show={show!r} {info['kept']}/{info['total']} terms{note}",
+            flush=True,
+        )
+        return vocab
+
+    return vocab_for
+
+
+def encode_gemini_audio(wav_path: str, codec: str, bitrate: int | None = None) -> bytes:
+    """Encode a chunk as 16 kHz mono FLAC, or MP3 at ``bitrate`` kbps, through ffmpeg."""
+    suffix = ".flac" if codec == "flac" else ".mp3"
+    fd, out_path = tempfile.mkstemp(prefix="gemini-chunk-", suffix=suffix)
+    os.close(fd)
+    cmd = ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", wav_path, "-ac", "1", "-ar", "16000"]
+    if codec == "flac":
+        cmd += ["-c:a", "flac"]
+    else:
+        bitrate = 64 if bitrate is None else int(bitrate)
+        cmd += ["-c:a", "libmp3lame", "-b:a", f"{bitrate}k"]
+    cmd.append(out_path)
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, stdin=subprocess.DEVNULL)
+        if r.returncode != 0:
+            err = r.stderr.decode("utf-8", "replace")[:200] if isinstance(r.stderr, bytes) else str(r.stderr)[:200]
+            raise ApiError(f"{codec} encode failed: {err}")
+        with open(out_path, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+
+
+def _gemini_body(audio: bytes, mime_type: str, config: dict) -> bytes:
+    import base64
+
+    doc = {
+        "contents": [{"parts": [{"inlineData": {"mimeType": mime_type, "data": base64.b64encode(audio).decode("ascii")}}]}],
+        "generationConfig": {"audioTranscriptionConfig": config},
+    }
+    return json.dumps(doc).encode("utf-8")
+
+
+def gemini_chunk_body(wav_path: str, config: dict, encode=None) -> tuple[bytes, str]:
+    """Encode one chunk, preferring FLAC and falling back to MP3 96/64 kbps until the request fits the 20 MB cap."""
+    encoder = encode or encode_gemini_audio
+    last_size = 0
+    for codec, bitrate, mime in GEMINI_CODECS:
+        audio = encoder(wav_path, codec, bitrate)
+        body = _gemini_body(audio, mime, config)
+        if len(body) <= GEMINI_INLINE_MAX_BYTES:
+            label = "flac" if codec == "flac" else f"mp3-{bitrate}k"
+            return body, label
+        last_size = len(body)
+    raise ApiError(
+        f"chunk request ({last_size} bytes) exceeds the {GEMINI_INLINE_MAX_BYTES} byte inline cap; reduce --gemini-chunk-max-s"
+    )
+
+
+def run_gemini(
+    name: str,
+    videos: list[str],
+    gemini_key_env: str | None = None,
+    arm: str | None = None,
+    chunk_min_s: float | None = None,
+    chunk_max_s: float | None = None,
+    glossaries: str | None = None,
+    out_path: str = "",
+    transport=None,
+    sleep=None,
+    rng=None,
+) -> GeminiRun:
+    """Transcribe every episode through Gemini's batch generateContent endpoint, chunk by chunk."""
+    import hashlib
+    import random
+
+    transport = transport or urllib_transport
+    sleep = sleep or time.sleep
+    rng = rng or random.Random()
+    run = GeminiRun(name)
+    model = gemini_model(name)
+    key_env = _api_default(gemini_key_env, GEMINI_KEY_ENV_DEFAULT, "--gemini-key-env")
+    arm = _api_default(arm, GEMINI_ARM_DEFAULT, "--gemini-arm")
+    chunk_min_s = float(_api_default(chunk_min_s, GEMINI_CHUNK_MIN_S_DEFAULT, "--gemini-chunk-min-s", " s"))
+    chunk_max_s = float(_api_default(chunk_max_s, GEMINI_CHUNK_MAX_S_DEFAULT, "--gemini-chunk-max-s", " s"))
+    run.gemini_arm = arm
+    run.api_base = GEMINI_BASE
+    if arm not in GEMINI_ARMS:
+        run.error = f"--gemini-arm {arm!r}: expected one of {GEMINI_ARMS}"
+    elif "-live" in model:
+        run.error = f"{model} is a live model; gemini: entrants use batch GenerateContent models only"
+    elif chunk_min_s <= 0 or chunk_max_s <= 0:
+        run.error = f"chunk window {chunk_min_s:g}-{chunk_max_s:g}s must be positive"
+    key = os.environ.get(key_env, "")
+    if not run.error and not key:
+        run.error = f"API key environment variable {key_env} is unset or empty"
+    if run.error:
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+
+    def log(msg: str) -> None:
+        print(f"  {name}: {_redact(msg, key)}", flush=True)
+
+    if (model, arm) not in GEMINI_LIMITS_S:
+        log(f"unknown model {model} arm {arm}: using conservative {gemini_chunk_limit_s(model, arm):g}s chunk limit")
+    min_s, max_s = gemini_chunk_window(model, arm, chunk_min_s, chunk_max_s, log=log)
+    vocab_for = None
+    if arm == "vocab":
+        try:
+            vocab_for = make_gemini_vocab_fn(glossaries)
+        except ValueError as e:
+            run.error = str(e)
+            print(f"  {name}: NOT RUN: {run.error}", flush=True)
+            return run
+    url = f"{GEMINI_BASE}/models/{model}:generateContent"
+    cache_base = f"{url}|arm={arm}|min={min_s:g}|max={max_s:g}"
+    cache = _ApiCache(out_path, f"{name}@{arm}", cache_base, max_s) if out_path else None
+    print(
+        f"  {name} arm={arm}: POST {url} model={model} key from ${key_env} language={GEMINI_LANGUAGE} "
+        f"chunk={min_s:g}-{max_s:g}s silence-codec=flac|mp3-96k|64k "
+        + (f"results -> {cache.path}" if cache else "no --out: results are not persisted per episode"),
+        flush=True,
+    )
+    stopped = ""
+    headers = {"x-goog-api-key": key, "Content-Type": "application/json", "Accept": "application/json"}
+    for v in videos:
+        ep: dict = {"episode": os.path.basename(v)}
+        vocab = vocab_for(v) if vocab_for else None
+        path_hash = hashlib.sha256(os.path.abspath(v).encode("utf-8")).hexdigest()
+        input_key = path_hash
+        if vocab is not None:
+            vocab_hash = hashlib.sha256(json.dumps(vocab, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+            input_key = f"{path_hash}:{vocab_hash}"
+        done = cache.episodes.get(input_key) if cache else None
+        if done and "error" not in done["ep"]:
+            ep = {**done["ep"], "resumed": True}
+            run.words.extend(done["words"])
+            run.segments.extend(done["segments"])
+            run.episodes.append(ep)
+            for codec in str(ep.get("codec", "")).split("+"):
+                if codec:
+                    run.codecs.add(codec)
+            log(f"{ep['episode'][:50]} resumed from {cache.path}")
+            continue
+        if stopped:
+            ep.update(error=f"not-run: {stopped}", wall_s=0.0, retries=0, wait_s=0.0)
+            run.episodes.append(ep)
+            continue
+        config = {"mode": "VERBATIM", "languageCodes": [GEMINI_LANGUAGE]}
+        if arm == "timing":
+            config.update({"wordTimestamp": True, "diarization": True})
+        else:
+            config["customVocabulary"] = list(vocab or [])
+        t0 = time.monotonic()
+        ep.update(retries=0, wait_s=0.0)
+        results: list[dict] = []
+        ep_codecs: set[str] = set()
+        at_chunk: int | None = None
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                wav = _extract_dub_wav(v, td)
+                if wav is None:
+                    raise ApiError("no-eng-dub-or-extract-failed")
+                for index, (offset, chunk_path) in enumerate(chunk_wav(wav, max_s, td, min_s=min_s)):
+                    at_chunk = index
+                    cached = cache.chunks.get((input_key, index)) if cache else None
+                    if cached is not None:
+                        results.append(cached)
+                        if cached.get("codec"):
+                            ep_codecs.add(str(cached["codec"]))
+                        continue
+                    body, codec_label = gemini_chunk_body(chunk_path, config)
+                    doc, retries, waited = _request_json(
+                        url,
+                        headers,
+                        body,
+                        key=key,
+                        transport=transport,
+                        sleep=sleep,
+                        rng=rng,
+                        log=log,
+                        verbose_json_on_400=False,
+                    )
+                    ep["retries"] += retries
+                    ep["wait_s"] += waited
+                    if isinstance(doc, dict) and doc.get("error"):
+                        raise ApiError(
+                            f"HTTP 200 error: {_error_text(json.dumps(doc).encode('utf-8'), key)}", 200, retries, waited
+                        )
+                    result = parse_gemini_response(doc, offset, arm)
+                    result["codec"] = codec_label
+                    results.append(result)
+                    ep_codecs.add(codec_label)
+                    if cache:
+                        cache.put_chunk(input_key, index, result)
+        except ApiAuthError as e:
+            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
+            if stopped_auth is None:
+                return run
+            stopped = stopped_auth
+        except ApiError as e:
+            ep["retries"] += e.retries
+            ep["wait_s"] += e.waited
+            ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
+            if isinstance(e, ApiRateLimited):
+                stopped = f"rate limited at {ep['episode']} ({_redact(str(e), key)[:120]})"
+        except Exception as e:
+            ep["error"] = _redact(f"{type(e).__name__}: {e}", key)
+        ep["wall_s"] = round(time.monotonic() - t0, 1)
+        ep["wait_s"] = round(ep["wait_s"], 1)
+        ep_words = [w for r in results for w in r["words"]]
+        ep_segments = [s for r in results for s in r["segments"]]
+        if ep_codecs:
+            ep["codec"] = "+".join(sorted(ep_codecs))
+            run.codecs.update(ep_codecs)
+        if "error" not in ep:
+            text = " ".join(r["text"] for r in results if r["text"])
+            ep["text"] = text
+            ep["segments"] = len(ep_segments)
+            ep["unaligned_words"] = sum(r["unaligned"] for r in results)
+            ep["timing"] = max((r["timing"] for r in results), key=_TIMING_RANK.__getitem__, default="text")
+            if not text:
+                ep["error"] = "empty-transcript"
+            else:
+                run.words.extend(ep_words)
+                run.segments.extend(ep_segments)
+                run.has_timestamps = run.has_timestamps or bool(ep_words)
+        if cache:
+            cache.put_episode(input_key, ep, ep_words if "error" not in ep else [], ep_segments if "error" not in ep else [])
+        run.episodes.append(ep)
+        status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep['timing']} timings"
+        log(f"{ep['episode'][:50]} {ep['wall_s']}s ({ep['retries']} retries, {ep['wait_s']}s waiting) [{status}]")
+    run.codec = "+".join(sorted(run.codecs))
     return run
 
 
@@ -1491,6 +2104,12 @@ def run_entrant(
     api_base: str | None = None,
     api_key_env: str | None = None,
     api_chunk_s: float | None = None,
+    api_silence_chunks: bool = False,
+    gemini_key_env: str | None = None,
+    gemini_arm: str | None = None,
+    gemini_chunk_min_s: float | None = None,
+    gemini_chunk_max_s: float | None = None,
+    gemini_glossaries: str | None = None,
     out_path: str = "",
 ) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
@@ -1501,8 +2120,28 @@ def run_entrant(
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
     run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun
-    if is_api_name(name):  # first: an api: name can look like any other family
-        run = run_api(name, videos, api_base=api_base, api_key_env=api_key_env, chunk_s=api_chunk_s, out_path=out_path)
+    if is_gemini_name(name):
+        run = run_gemini(
+            name,
+            videos,
+            gemini_key_env=gemini_key_env,
+            arm=gemini_arm,
+            chunk_min_s=gemini_chunk_min_s,
+            chunk_max_s=gemini_chunk_max_s,
+            glossaries=gemini_glossaries,
+            out_path=out_path,
+        )
+        label = gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
+    elif is_api_name(name):  # first: an api: name can look like any other family
+        run = run_api(
+            name,
+            videos,
+            api_base=api_base,
+            api_key_env=api_key_env,
+            chunk_s=api_chunk_s,
+            out_path=out_path,
+            silence_chunks=api_silence_chunks,
+        )
         label = name
     elif is_whisper_name(name):
         run = run_whisper(name, videos, compute_type, model_dir)
@@ -1529,6 +2168,9 @@ def run_entrant(
         entry["api_base"] = getattr(run, "api_base", None)
         timings = [ep["timing"] for ep in run.episodes if "timing" in ep and "error" not in ep]
         entry["timing_source"] = max(timings, key=_TIMING_RANK.__getitem__) if timings else None
+    if isinstance(run, GeminiRun):
+        entry["gemini_arm"] = run.gemini_arm
+        entry["gemini_codec"] = run.codec
     if not run.ok:
         entry["error"] = run.error
         entry["verdict"] = "did not load"
@@ -1634,10 +2276,10 @@ def print_verdict(report: dict) -> None:
             "per input -- while whisper runs beam search. 'unaligned' counts words the aligner could not "
             "time; they cannot become subtitle cues."
         )
-    if any(e.get("family") == "openai-compatible-api" for e in report["entrants"]):
+    if any(e.get("family") in ("openai-compatible-api", "gemini-transcribe") for e in report["entrants"]):
         print(
-            "\nCAVEAT: api: entrants sent the episode audio to a third-party provider. Their wall time includes upload, "
-            "queueing and backoff (each episode's wait_s), so it is not comparable with a local GPU's; 'text only' "
+            "\nCAVEAT: api: and gemini: entrants sent the episode audio to a third-party provider. Their wall time includes "
+            "upload, queueing and backoff (each episode's wait_s), so it is not comparable with a local GPU's; 'text only' "
             "means no timings came back and every word counts as unaligned."
         )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
@@ -1655,7 +2297,7 @@ def main(argv: list[str] | None = None) -> int:
         default="large-v3-turbo,nvidia/parakeet-tdt-0.6b-v3",
         help="comma-separated; whisper-family names -> faster-whisper, qwen/... -> qwen_asr, "
         "coherelabs/... -> transformers (Cohere Transcribe 2), api:<model> -> an OpenAI-compatible transcription API, "
-        "everything else -> NeMo",
+        "gemini:<model> -> Gemini batch transcription, everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
     ap.add_argument("--model-dir", default=os.environ.get("MODEL_DIR", "/models"))
@@ -1699,6 +2341,43 @@ def main(argv: list[str] | None = None) -> int:
         f"(default {API_CHUNK_S_DEFAULT:g}, logged when used)",
     )
     ap.add_argument(
+        "--api-silence-chunks",
+        action="store_true",
+        help="api: entrants: cut at the quietest gap in each [0.8*chunk, chunk] window instead of fixed lengths",
+    )
+    ap.add_argument(
+        "--gemini-key-env",
+        default=None,
+        help=f"gemini: entrants: NAME of the environment variable holding the key (default {GEMINI_KEY_ENV_DEFAULT}); "
+        "sent in the x-goog-api-key header, never in the URL",
+    )
+    ap.add_argument(
+        "--gemini-arm",
+        choices=GEMINI_ARMS,
+        default=None,
+        help=f"gemini: entrants: timing (word timestamps + diarization, VERBATIM) or vocab (custom_vocabulary); "
+        f"default {GEMINI_ARM_DEFAULT}, logged when used",
+    )
+    ap.add_argument(
+        "--gemini-chunk-min-s",
+        type=float,
+        default=None,
+        help=f"gemini: entrants: quietest-gap search window start in seconds (default {GEMINI_CHUNK_MIN_S_DEFAULT:g}, logged)",
+    )
+    ap.add_argument(
+        "--gemini-chunk-max-s",
+        type=float,
+        default=None,
+        help=f"gemini: entrants: maximum chunk length in seconds, clamped to the model/arm limit "
+        f"(default {GEMINI_CHUNK_MAX_S_DEFAULT:g}, logged)",
+    )
+    ap.add_argument(
+        "--glossaries",
+        default=None,
+        metavar="DIR",
+        help="glossary directory for --gemini-arm vocab (<show>.json files)",
+    )
+    ap.add_argument(
         "--ref",
         action="append",
         default=[],
@@ -1733,7 +2412,9 @@ def main(argv: list[str] | None = None) -> int:
     out_path = args.out[0] if args.out else ""
 
     names = [n.strip() for n in args.models.split(",") if n.strip()]
-    if any(is_whisper_name(n) and not is_api_name(n) for n in names):
+    if any(is_gemini_name(n) for n in names) and args.gemini_arm == "vocab" and not args.glossaries:
+        ap.error("--gemini-arm vocab needs --glossaries DIR")
+    if any(is_whisper_name(n) and not is_api_name(n) and not is_gemini_name(n) for n in names):
         # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
         # which a non-whisper venv (the Cohere one) does not install. The glossary sets
         # generate.INITIAL_PROMPT, which run_whisper passes as initial_prompt.
@@ -1759,6 +2440,12 @@ def main(argv: list[str] | None = None) -> int:
                 api_base=args.api_base,
                 api_key_env=args.api_key_env,
                 api_chunk_s=args.api_chunk_s,
+                api_silence_chunks=args.api_silence_chunks,
+                gemini_key_env=args.gemini_key_env,
+                gemini_arm=args.gemini_arm,
+                gemini_chunk_min_s=args.gemini_chunk_min_s,
+                gemini_chunk_max_s=args.gemini_chunk_max_s,
+                gemini_glossaries=args.glossaries,
                 out_path=out_path,
             )
         )

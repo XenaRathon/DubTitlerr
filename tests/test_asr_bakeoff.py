@@ -1214,3 +1214,440 @@ def test_an_auth_stop_after_finished_episodes_reports_them_and_marks_the_rest_st
     assert "401" in b["error"] and "text" not in b
     assert c["error"].startswith("not-run:")
     assert len(t.calls) == 2
+
+
+def test_same_out_rerun_does_not_resume_another_input_with_the_same_basename(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "api.json")
+    first = _Transport(_ok([{"word": "A", "start": 0, "end": 0.2}]))
+    run1 = _run_api(monkeypatch, first, videos=("show-a/S01E01.mkv",), seconds=1, out_path=out_path)
+    assert [w["text"] for w in run1.words] == ["A"] and len(first.calls) == 1
+
+    second = _Transport(_ok([{"word": "B", "start": 0, "end": 0.2}]))
+    run2 = _run_api(monkeypatch, second, videos=("show-b/S01E01.mkv",), seconds=1, out_path=out_path)
+    assert len(second.calls) == 1
+    assert [w["text"] for w in run2.words] == ["B"]
+    assert "resumed" not in run2.episodes[0]
+
+    third = _Transport()  # no requests: both episodes come from the episode cache
+    run3 = _run_api(monkeypatch, third, videos=("show-a/S01E01.mkv", "show-b/S01E01.mkv"), seconds=1, out_path=out_path)
+    assert third.calls == []
+    assert [w["text"] for w in run3.words] == ["A", "B"]
+    assert all(ep.get("resumed") for ep in run3.episodes)
+
+
+def test_an_auth_stop_after_only_error_rows_reports_ok_with_error_rows(monkeypatch, _no_network):
+    replies = [(503, {}, b"down")] * (ab.API_MAX_RETRIES + 1)
+    replies.append((401, {}, {"error": {"code": 401, "message": "No auth credentials found"}}))
+    t = _Transport(*replies)
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    entry = ab.run_entrant(FISH, ["a.mkv", "b.mkv", "c.mkv"], "int8", "/m", "cuda")
+    assert entry["verdict"] == "ok" and "error" not in entry
+    a, b, c = entry["episodes"]
+    assert "503" in a["error"]
+    assert "401" in b["error"]
+    assert c["error"].startswith("not-run:")
+
+
+# ------------------------------------------------- shared silence-cut chunks, Gemini entrant
+import array  # noqa: E402
+import base64  # noqa: E402
+
+GEMINI_KEY = "AIza-SENTINEL-do-not-log-0123456789"
+GEMINI_MODEL = "gemini:gemini-3.5-transcribe"
+
+
+def _write_tone_gap_wav(path, pieces, rate=16000):
+    samples = array.array("h")
+    for seconds, amp in pieces:
+        samples.extend(array.array("h", [amp]) * int(rate * seconds))
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(samples.tobytes())
+
+
+def test_silence_chunker_cuts_at_the_quietest_gap_and_offsets_later_chunks(tmp_path):
+    src = tmp_path / "src.wav"
+    out = tmp_path / "chunks"
+    out.mkdir()
+    # 34s: gaps at 11.6..12.4 and 23.6..24.4; quietest gap inside each 10..14s window.
+    _write_tone_gap_wav(
+        src,
+        [
+            (11.6, 12000),
+            (0.8, 0),
+            (11.2, 12000),
+            (0.8, 0),
+            (9.6, 12000),
+        ],
+    )
+    chunks = ab.chunk_wav(str(src), chunk_s=14.0, out_dir=str(out), min_s=10.0)
+    assert len(chunks) == 3
+    offsets = [off for off, _ in chunks]
+    assert offsets[0] == 0.0
+    assert 11.6 <= offsets[1] <= 12.4  # centre of the first quiet gap
+    assert 23.6 <= offsets[2] <= 24.4  # second gap, measured from the second chunk's start
+    assert sum(_wav_duration_s(p) for _, p in chunks) == pytest.approx(34.0, abs=0.05)
+    assert chunks[2][0] == pytest.approx(offsets[1] + _wav_duration_s(chunks[1][1]), abs=0.05)
+
+
+def test_gemini_chunk_limits_per_model_and_arm_match_the_docs():
+    assert ab.gemini_chunk_limit_s("gemini-transcribe-1", "timing") < 15 * 60
+    assert ab.gemini_chunk_limit_s("gemini-transcribe-1", "vocab") == 8 * 60 * 60
+    assert ab.gemini_chunk_limit_s("gemini-3.5-transcribe", "timing") == 30 * 60
+    assert ab.gemini_chunk_limit_s("gemini-3.5-transcribe", "vocab") == 60 * 60
+    min_s, max_s = ab.gemini_chunk_window("gemini-transcribe-1", "timing", 600.0, 2000.0)
+    assert max_s < 15 * 60 and min_s == 600.0
+
+
+def test_api_silence_chunks_flag_defaults_to_fixed_chunks(monkeypatch, _no_network):
+    t_fixed = _Transport(
+        _ok([{"word": "first", "start": 0, "end": 0.2}]),
+        _ok([{"word": "second", "start": 0, "end": 0.2}]),
+    )
+    run_fixed = _run_api(monkeypatch, t_fixed, seconds=23, chunk_s=14.0)
+    assert len(t_fixed.calls) == 2
+    assert run_fixed.words[-1]["start"] == pytest.approx(14.0)
+
+    t_silence = _Transport(
+        _ok([{"word": "first", "start": 0, "end": 0.2}]),
+        _ok([{"word": "second", "start": 0, "end": 0.2}]),
+    )
+    run_silence = _run_api(monkeypatch, t_silence, seconds=23, chunk_s=14.0, silence_chunks=True)
+    assert len(t_silence.calls) == 2
+    assert 11.0 < run_silence.words[-1]["start"] < 13.0
+
+
+def _g_words(*words, speaker=None):
+    return (
+        200,
+        {},
+        {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "audioTranscription": {
+                                    "speakerLabel": speaker,
+                                    "words": [
+                                        {"word": word, "startOffset": f"{start:.3f}s", "endOffset": f"{end:.3f}s"}
+                                        for word, start, end in words
+                                    ],
+                                }
+                            }
+                        ]
+                    }
+                }
+            ]
+        },
+    )
+
+
+def _g_text(text):
+    return 200, {}, {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+
+
+def _run_gemini(monkeypatch, transport, videos=("Show - S01E01.mkv",), seconds=2, sleeps=None, runner=None, encoder=None, **kw):
+    _local_audio(monkeypatch, seconds=seconds)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    monkeypatch.setattr(
+        ab,
+        "encode_gemini_audio",
+        encoder or (lambda wav, codec, bitrate=None: b"FAKE-AUDIO-" + codec.encode()),
+    )
+    kw.setdefault("arm", "timing")
+    sleeps = sleeps if sleeps is not None else []
+    return (runner or ab.run_gemini)(
+        kw.pop("name", GEMINI_MODEL), list(videos), transport=transport, sleep=sleeps.append, rng=random.Random(7), **kw
+    )
+
+
+@pytest.mark.parametrize("model", ["gemini-transcribe-1", "gemini-3.5-transcribe"])
+def test_gemini_timing_request_shape(monkeypatch, _no_network, model):
+    t = _Transport(_g_words(("Hi", 0.1, 0.3), speaker="spk_1"))
+    run = _run_gemini(monkeypatch, t, name=f"gemini:{model}", arm="timing", seconds=1)
+    assert run.ok, run.error
+    assert run.gemini_arm == "timing" and "flac" in run.codec
+    (call,) = t.calls
+    assert call["url"] == f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    assert call["headers"]["x-goog-api-key"] == GEMINI_KEY
+    assert "Authorization" not in call["headers"]
+    assert GEMINI_KEY not in call["url"] and "?" not in call["url"]
+    body = json.loads(call["body"])
+    assert body["generationConfig"]["audioTranscriptionConfig"] == {
+        "mode": "VERBATIM",
+        "languageCodes": ["en-US"],
+        "wordTimestamp": True,
+        "diarization": True,
+    }
+    inline = body["contents"][0]["parts"][0]["inlineData"]
+    assert inline["mimeType"] == "audio/flac"
+    assert base64.b64decode(inline["data"]) == b"FAKE-AUDIO-flac"
+    assert run.words[0]["speaker"] == "spk_1"
+
+
+def test_gemini_vocab_request_uses_glossary_terms_and_honorifics(monkeypatch, tmp_path, _no_network):
+    gloss_dir = tmp_path / "glossaries"
+    gloss_dir.mkdir()
+    show_dir = tmp_path / "lib" / "Frieren"
+    show_dir.mkdir(parents=True)
+    (gloss_dir / "Frieren.json").write_text(
+        json.dumps(
+            {
+                "show": "Frieren",
+                "initial_prompt": "This is Frieren. Spell names correctly: Frieren, Himmel.",
+                "names": ["Frieren", "Fern"],
+                "phrases": ["Zoltraak"],
+                "hard_fixes": {"himel": "Himmel"},
+            }
+        )
+    )
+    t = _Transport(_g_text("Kaelin, the gate opens."))
+    run = _run_gemini(
+        monkeypatch,
+        t,
+        videos=(str(show_dir / "S01E01.mkv"),),
+        arm="vocab",
+        glossaries=str(gloss_dir),
+        seconds=1,
+    )
+    assert run.ok, run.error
+    body = json.loads(t.calls[0]["body"])
+    cfg = body["generationConfig"]["audioTranscriptionConfig"]
+    assert cfg["mode"] == "VERBATIM" and cfg["languageCodes"] == ["en-US"]
+    assert "wordTimestamp" not in cfg and "diarization" not in cfg
+    vocab = cfg["customVocabulary"]
+    for term in ("Frieren", "Fern", "Zoltraak", "Himmel", "-san", "-kun", "-sama", "-senpai", "-chan"):
+        assert term in vocab
+    assert len(vocab) == len({v.lower() for v in vocab})
+    ep = run.episodes[0]
+    assert ep["timing"] == "text" and ep["unaligned_words"] == 4 and ep["text"] == "Kaelin, the gate opens."
+
+
+def test_gemini_vocabulary_caps_at_1000_and_logs_truncation(tmp_path, capsys):
+    gloss_dir = tmp_path / "glossaries"
+    gloss_dir.mkdir()
+    show_dir = tmp_path / "lib" / "Huge"
+    show_dir.mkdir(parents=True)
+    big = {"show": "Huge", "names": [f"Name{i}" for i in range(1200)]}
+    (gloss_dir / "Huge.json").write_text(json.dumps(big))
+    vocab_for = ab.make_gemini_vocab_fn(str(gloss_dir))
+    terms = vocab_for(str(show_dir / "ep.mkv"))
+    assert len(terms) == ab.GEMINI_VOCAB_MAX_TERMS == 1000
+    assert "TRUNCATED" in capsys.readouterr().out
+
+
+def test_gemini_response_keeps_word_and_segment_speaker_ids():
+    doc = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {
+                            "audioTranscription": {
+                                "speakerLabel": "spk_1",
+                                "words": [{"word": "Hello", "startOffset": "0.100s", "endOffset": "0.400s"}],
+                            }
+                        },
+                        {
+                            "audioTranscription": {
+                                "speakerLabel": "spk_2",
+                                "words": [
+                                    {"word": "world", "startOffset": "0.500s", "endOffset": "0.800s"},
+                                    {"word": "lost"},
+                                ],
+                            }
+                        },
+                    ]
+                }
+            }
+        ]
+    }
+    res = ab.parse_gemini_response(doc, 10.0)
+    assert res["timing"] == "word" and res["unaligned"] == 1
+    assert res["words"][0] == {"text": "Hello", "start": 10.1, "end": 10.4, "speaker": "spk_1"}
+    assert res["words"][1]["speaker"] == "spk_2" and res["words"][1]["start"] == 10.5
+    assert res["text"] == "Hello world lost"
+    assert [s.get("speaker") for s in res["segments"]] == ["spk_1", "spk_2"]
+
+
+def test_gemini_multichunk_offsets_merge_in_order(monkeypatch, _no_network):
+    t = _Transport(
+        _g_words(("a", 0.1, 0.2)),
+        _g_words(("b", 0.1, 0.2)),
+        _g_words(("c", 0.1, 0.2)),
+    )
+    run = _run_gemini(
+        monkeypatch,
+        t,
+        seconds=3,
+        arm="timing",
+        chunk_min_s=0.5,
+        chunk_max_s=1.0,
+    )
+    assert run.ok, run.error
+    assert [w["text"] for w in run.words] == ["a", "b", "c"]
+    assert run.words[0]["start"] == pytest.approx(0.1)
+    assert run.words[1]["start"] == pytest.approx(1.1)
+    assert run.words[2]["start"] == pytest.approx(2.1)
+
+
+def test_gemini_codec_falls_back_from_flac_to_mp3_when_over_the_inline_limit(monkeypatch, _no_network):
+    calls = []
+
+    def encode(wav_path, codec, bitrate=None):
+        calls.append((codec, bitrate))
+        if codec == "flac":
+            return b"X" * ab.GEMINI_INLINE_MAX_BYTES
+        return b"Y" * 1024
+
+    t = _Transport(_g_words(("Hi", 0, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1, encoder=encode)
+    assert calls[:2] == [("flac", None), ("mp3", 96)]
+    body = json.loads(t.calls[0]["body"])
+    assert body["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "audio/mp3"
+    assert "mp3" in run.codec and "flac" not in run.codec
+
+
+def test_gemini_key_never_reaches_logs_reports_or_the_persisted_results(monkeypatch, capsys, tmp_path, _no_network):
+    echo = {"error": {"code": 400, "message": f"bad key {GEMINI_KEY}"}}
+    t = _Transport((400, {}, echo))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    out_path = str(tmp_path / "gemini.json")
+    entry = ab.run_entrant(GEMINI_MODEL, ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing", out_path=out_path)
+    assert "error" in entry["episodes"][0] and "***" in entry["episodes"][0]["error"]
+    seen = capsys.readouterr()
+    persisted = "".join(open(p).read() for p in tmp_path.iterdir())
+    for blob in (seen.out, seen.err, json.dumps(entry), persisted):
+        assert GEMINI_KEY not in blob
+
+
+def test_gemini_redirect_is_refused_and_target_never_receives_the_key(monkeypatch, tmp_path):
+    import http.server
+    import threading
+
+    received = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append((self.path, dict(self.headers)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"candidates": []}')
+
+        def do_POST(self):
+            self.do_GET()
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/steal?token=QUERYSENTINEL")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    redirect = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    monkeypatch.setattr(ab, "GEMINI_BASE", f"http://127.0.0.1:{redirect.server_address[1]}/v1beta")
+    sleeps = []
+    try:
+        _local_audio(monkeypatch, seconds=1)
+        monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
+        monkeypatch.setattr(ab, "encode_gemini_audio", lambda wav, codec, bitrate=None: b"AUDIO")
+        run = ab.run_gemini(
+            GEMINI_MODEL,
+            ["ep.mkv"],
+            arm="timing",
+            transport=ab.urllib_transport,
+            sleep=sleeps.append,
+            rng=random.Random(7),
+        )
+        assert "302" in run.episodes[0]["error"]
+        assert sleeps == [] and received == []
+        assert GEMINI_KEY not in json.dumps(run.episodes)
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        target.shutdown()
+        target.server_close()
+
+
+def test_gemini_live_models_are_rejected(monkeypatch, _no_network):
+    t = _Transport()
+    monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    run = ab.run_gemini("gemini:gemini-transcribe-live-1", ["a.mkv"], arm="timing", transport=t)
+    assert not run.ok and "batch" in run.error and t.calls == []
+
+
+def test_gemini_names_route_and_label_carries_model_arm_and_codec(monkeypatch):
+    seen = {}
+
+    def fake_run_gemini(name, videos, **kw):
+        seen["name"] = name
+        seen.update(kw)
+        run = ab.GeminiRun(name)
+        run.gemini_arm = kw.get("arm") or "timing"
+        run.codec = "flac"
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    name = "gemini:gemini-3.5-transcribe"
+    entry = ab.run_entrant(name, ["x.mkv"], "int8", "/models", "cuda", gemini_arm="timing")
+    assert seen["name"] == name
+    assert entry["family"] == "gemini-transcribe"
+    assert entry["model"] == f"{name} (arm=timing, codec=flac)"
+
+
+def test_run_entrant_reports_gemini_fields_and_word_speakers(monkeypatch, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.3), speaker="spk_1"))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=1, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    entry = ab.run_entrant("gemini:gemini-3.5-transcribe", ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing")
+    assert entry["model"] == "gemini:gemini-3.5-transcribe (arm=timing, codec=flac)"
+    assert entry["family"] == "gemini-transcribe"
+    assert entry["timing_source"] == "word" and entry["has_word_timestamps"] is True
+    assert entry["words"][0]["speaker"] == "spk_1"
+    assert entry["episodes"][0]["wall_s"] >= 0 and entry["verdict"] == "ok"
+
+
+def test_gemini_unset_flags_log_their_defaults(monkeypatch, capsys, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.3)))
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    monkeypatch.setattr(ab, "encode_gemini_audio", lambda wav, codec, bitrate=None: b"AUDIO")
+    run = ab.run_gemini(
+        GEMINI_MODEL,
+        ["a.mkv"],
+        transport=t,
+        sleep=lambda s: None,
+        rng=random.Random(7),
+    )
+    assert run.episodes
+    out = capsys.readouterr().out
+    assert f"--gemini-key-env unset: using the default {ab.GEMINI_KEY_ENV_DEFAULT}" in out
+    assert f"--gemini-arm unset: using the default {ab.GEMINI_ARM_DEFAULT}" in out
+    assert "--gemini-chunk-min-s unset: using the default" in out
+    assert "--gemini-chunk-max-s unset: using the default" in out
