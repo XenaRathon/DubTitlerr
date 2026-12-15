@@ -2446,6 +2446,18 @@ GEMINI_CODECS = (("flac", None, "audio/flac"), ("mp3", 96, "audio/mp3"), ("mp3",
 # 600 s for a 15-30 min chunk: well above the 180 s sized for the OpenAI-compatible endpoint, and enough headroom over
 # upload plus batch transcription of a 30-min chunk without risking hours on a wedged socket.
 GEMINI_TIMEOUT_S_DEFAULT = 600.0
+# Documented ceiling for gemini-transcribe-1 output tokens (AI Studio model page, "Token and audio limits").
+GEMINI_MAX_OUTPUT_TOKENS_DEFAULT = 262144
+
+
+def _positive_int_flag(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid int value: {text!r}") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError(f"must be positive, got {value}")
+    return value
 
 
 class GeminiRun(ApiRun):
@@ -2459,6 +2471,8 @@ class GeminiRun(ApiRun):
         self.codec = ""
         self.codecs: set[str] = set()
         self.incomplete = ""
+        self.max_output_tokens: int | None = None
+        self.max_output_tokens_source = ""
 
 
 def is_gemini_name(name: str) -> bool:
@@ -2723,23 +2737,28 @@ def encode_gemini_audio(wav_path: str, codec: str, bitrate: int | None = None) -
             pass
 
 
-def _gemini_body(audio: bytes, mime_type: str, config: dict) -> bytes:
+def _gemini_body(audio: bytes, mime_type: str, config: dict, max_output_tokens: int = GEMINI_MAX_OUTPUT_TOKENS_DEFAULT) -> bytes:
     import base64
 
     doc = {
         "contents": [{"parts": [{"inlineData": {"mimeType": mime_type, "data": base64.b64encode(audio).decode("ascii")}}]}],
-        "generationConfig": {"audioTranscriptionConfig": config},
+        "generationConfig": {
+            "maxOutputTokens": max_output_tokens,
+            "audioTranscriptionConfig": config,
+        },
     }
     return json.dumps(doc).encode("utf-8")
 
 
-def gemini_chunk_body(wav_path: str, config: dict, encode=None) -> tuple[bytes, str]:
+def gemini_chunk_body(
+    wav_path: str, config: dict, encode=None, max_output_tokens: int = GEMINI_MAX_OUTPUT_TOKENS_DEFAULT
+) -> tuple[bytes, str]:
     """Encode one chunk, preferring FLAC and falling back to MP3 96/64 kbps until the request fits the 20 MB cap."""
     encoder = encode or encode_gemini_audio
     last_size = 0
     for codec, bitrate, mime in GEMINI_CODECS:
         audio = encoder(wav_path, codec, bitrate)
-        body = _gemini_body(audio, mime, config)
+        body = _gemini_body(audio, mime, config, max_output_tokens=max_output_tokens)
         if len(body) <= GEMINI_INLINE_MAX_BYTES:
             label = "flac" if codec == "flac" else f"mp3-{bitrate}k"
             return body, label
@@ -2747,6 +2766,62 @@ def gemini_chunk_body(wav_path: str, config: dict, encode=None) -> tuple[bytes, 
     raise ApiError(
         f"chunk request ({last_size} bytes) exceeds the {GEMINI_INLINE_MAX_BYTES} byte inline cap; reduce --gemini-chunk-max-s"
     )
+
+
+def _gemini_failed_record(doc: dict) -> dict:
+    """The minimal failed-chunk record: finishReason, usageMetadata and the response text only."""
+    candidates = doc.get("candidates") if isinstance(doc, dict) else None
+    candidates = candidates if isinstance(candidates, list) else []
+    finish_reason = "missing"
+    for candidate in candidates:
+        if isinstance(candidate, dict) and candidate.get("finishReason") != "STOP":
+            value = candidate.get("finishReason")
+            finish_reason = value if isinstance(value, str) and value else "missing"
+            break
+    texts: list[str] = []
+    if candidates and isinstance(candidates[0], dict):
+        content = candidates[0].get("content") or {}
+        parts = content.get("parts") if isinstance(content, dict) else None
+        for part in parts or []:
+            if not isinstance(part, dict):
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                texts.append(text)
+            tx = part.get("audioTranscription") or part.get("audio_transcription")
+            if isinstance(tx, dict):
+                tx_text = tx.get("text")
+                if isinstance(tx_text, str) and tx_text:
+                    texts.append(tx_text)
+                elif isinstance(tx.get("words"), list):
+                    words = [str(w.get("word", "")) for w in tx["words"] if isinstance(w, dict) and w.get("word")]
+                    if words:
+                        texts.append(" ".join(words))
+    return {
+        "finishReason": finish_reason,
+        "usageMetadata": doc.get("usageMetadata") if isinstance(doc, dict) else None,
+        "text": "\n".join(texts),
+    }
+
+
+def _write_failed_gemini_response(cache, episode: str, chunk_index: int | None, doc: dict, log) -> None:
+    """Save an incomplete Gemini response under <cache dir>/failed/ without ever masking the original error."""
+    if cache is None:
+        log(f"chunk {chunk_index}: incomplete response not saved: no cache directory (--out unset)")
+        return
+    import datetime
+
+    cache_dir = os.path.dirname(os.path.abspath(cache.path))
+    failed_dir = os.path.join(cache_dir, "failed")
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = os.path.join(failed_dir, f"{episode}-chunk{chunk_index}-{stamp}.json")
+    try:
+        os.makedirs(failed_dir, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(_gemini_failed_record(doc), f, indent=2)
+        log(f"chunk {chunk_index}: failed response saved -> {path}")
+    except Exception as e:
+        log(f"WARNING: could not write failed response for {episode} chunk {chunk_index}: {type(e).__name__}: {e}")
 
 
 def run_gemini(
@@ -2759,6 +2834,7 @@ def run_gemini(
     glossaries: str | None = None,
     out_path: str = "",
     timeout_s: float | None = None,
+    max_output_tokens: int | None = None,
     transport=None,
     sleep=None,
     rng=None,
@@ -2777,7 +2853,11 @@ def run_gemini(
     chunk_min_s = float(_api_default(chunk_min_s, GEMINI_CHUNK_MIN_S_DEFAULT, "--gemini-chunk-min-s", " s"))
     chunk_max_s = float(_api_default(chunk_max_s, GEMINI_CHUNK_MAX_S_DEFAULT, "--gemini-chunk-max-s", " s"))
     timeout_s = float(_api_default(timeout_s, GEMINI_TIMEOUT_S_DEFAULT, "--gemini-timeout-s", " s"))
+    max_output_tokens_default = max_output_tokens is None
+    max_output_tokens = int(_api_default(max_output_tokens, GEMINI_MAX_OUTPUT_TOKENS_DEFAULT, "--gemini-max-output-tokens"))
     run.gemini_arm = arm
+    run.max_output_tokens = max_output_tokens
+    run.max_output_tokens_source = "default" if max_output_tokens_default else "flag"
     run.api_base = GEMINI_BASE
     if arm not in GEMINI_ARMS:
         run.error = f"--gemini-arm {arm!r}: expected one of {GEMINI_ARMS}"
@@ -2787,6 +2867,8 @@ def run_gemini(
         run.error = f"chunk window {chunk_min_s:g}-{chunk_max_s:g}s must be positive"
     elif timeout_s <= 0:
         run.error = f"--gemini-timeout-s {timeout_s:g} must be positive"
+    elif max_output_tokens <= 0:
+        run.error = f"--gemini-max-output-tokens {max_output_tokens} must be positive"
     key = os.environ.get(key_env, "")
     if not run.error and not key:
         run.error = f"API key environment variable {key_env} is unset or empty"
@@ -2813,6 +2895,7 @@ def run_gemini(
     cache = _ApiCache(out_path, f"{name}@{arm}", cache_base, max_s) if out_path else None
     print(
         f"  {name} arm={arm}: POST {url} model={model} key from ${key_env} language={GEMINI_LANGUAGE} "
+        f"maxOutputTokens={max_output_tokens}{' (default)' if max_output_tokens_default else ''} "
         f"chunk={min_s:g}-{max_s:g}s silence-codec=flac|mp3-96k|64k "
         + (f"results -> {cache.path}" if cache else "no --out: results are not persisted per episode"),
         flush=True,
@@ -2853,6 +2936,7 @@ def run_gemini(
         ep_codecs: set[str] = set()
         at_chunk: int | None = None
         cacheable = True
+        raw_doc: dict | None = None
         try:
             with tempfile.TemporaryDirectory() as td:
                 wav = _extract_dub_wav(v, td)
@@ -2867,7 +2951,8 @@ def run_gemini(
                         if cached.get("codec"):
                             ep_codecs.add(str(cached["codec"]))
                         continue
-                    body, codec_label = gemini_chunk_body(chunk_path, config)
+                    body, codec_label = gemini_chunk_body(chunk_path, config, max_output_tokens=max_output_tokens)
+                    raw_doc = None
                     doc, retries, waited = _request_json(
                         url,
                         headers,
@@ -2881,6 +2966,7 @@ def run_gemini(
                         timeout=timeout_s,
                         ambiguous_timeout_retries=1,
                     )
+                    raw_doc = doc
                     ep["retries"] += retries
                     ep["wait_s"] += waited
                     if isinstance(doc, dict) and doc.get("error"):
@@ -2903,6 +2989,7 @@ def run_gemini(
             ep["wait_s"] += e.waited
             ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
             if isinstance(e, ApiIncompleteResponse):
+                _write_failed_gemini_response(cache, ep["episode"], at_chunk, raw_doc if isinstance(raw_doc, dict) else {}, log)
                 cacheable = False
                 stopped = f"incomplete response at {ep['episode']} chunk {at_chunk}: {_redact(str(e), key)}"
                 run.incomplete = stopped
@@ -2999,6 +3086,7 @@ def run_entrant(
     gemini_chunk_min_s: float | None = None,
     gemini_chunk_max_s: float | None = None,
     gemini_timeout_s: float | None = None,
+    gemini_max_output_tokens: int | None = None,
     gemini_glossaries: str | None = None,
     out_path: str = "",
     granite_biasing: str = GRANITE_BIAS_DEFAULT,
@@ -3023,6 +3111,7 @@ def run_entrant(
             glossaries=gemini_glossaries,
             out_path=out_path,
             timeout_s=gemini_timeout_s,
+            max_output_tokens=gemini_max_output_tokens,
         )
         label = gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
     elif is_api_name(name):  # first after gemini: an api: name can look like any other family
@@ -3076,6 +3165,8 @@ def run_entrant(
     if isinstance(run, GeminiRun):
         entry["gemini_arm"] = run.gemini_arm
         entry["gemini_codec"] = run.codec
+        entry["gemini_max_output_tokens"] = run.max_output_tokens
+        entry["gemini_max_output_tokens_source"] = run.max_output_tokens_source
         entry["segment_rows"] = run.segments
         if getattr(run, "incomplete", ""):
             entry["incomplete"] = run.incomplete
@@ -3433,6 +3524,13 @@ def main(argv: list[str] | None = None) -> int:
         f"(default {GEMINI_TIMEOUT_S_DEFAULT:g}, logged when used)",
     )
     ap.add_argument(
+        "--gemini-max-output-tokens",
+        type=_positive_int_flag,
+        default=None,
+        help=f"gemini: entrants: generationConfig.maxOutputTokens (positive; default {GEMINI_MAX_OUTPUT_TOKENS_DEFAULT}, "
+        "the documented ceiling for gemini-transcribe-1, logged when used)",
+    )
+    ap.add_argument(
         "--ref",
         action="append",
         default=[],
@@ -3529,6 +3627,7 @@ def main(argv: list[str] | None = None) -> int:
                 gemini_chunk_min_s=args.gemini_chunk_min_s,
                 gemini_chunk_max_s=args.gemini_chunk_max_s,
                 gemini_timeout_s=args.gemini_timeout_s,
+                gemini_max_output_tokens=args.gemini_max_output_tokens,
                 gemini_glossaries=args.glossaries,
                 out_path=out_path,
                 granite_biasing=granite_biasing,

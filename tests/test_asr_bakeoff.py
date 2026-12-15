@@ -2981,6 +2981,109 @@ def test_gemini_accepts_only_stop_finish_reason_and_caches_no_chunk(monkeypatch,
     assert list(tmp_path.glob("*.jsonl")) == []
 
 
+def test_gemini_max_output_tokens_default_and_override_reach_request_body(monkeypatch, capsys, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert run.ok, run.error
+    body = json.loads(t.calls[0]["body"])
+    assert body["generationConfig"]["maxOutputTokens"] == ab.GEMINI_MAX_OUTPUT_TOKENS_DEFAULT == 262144
+    out = capsys.readouterr().out
+    assert "--gemini-max-output-tokens unset: using the default 262144" in out
+    assert "maxOutputTokens=262144 (default)" in out
+
+    t2 = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run2 = _run_gemini(monkeypatch, t2, arm="timing", seconds=1, max_output_tokens=4096)
+    assert run2.ok, run2.error
+    body2 = json.loads(t2.calls[0]["body"])
+    assert body2["generationConfig"]["maxOutputTokens"] == 4096
+    out2 = capsys.readouterr().out
+    assert "maxOutputTokens=4096" in out2 and "maxOutputTokens=4096 (default)" not in out2
+
+
+def test_gemini_report_records_max_output_tokens(monkeypatch, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=1, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    entry = ab.run_entrant(GEMINI_MODEL, ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing", gemini_max_output_tokens=4096)
+    assert entry["gemini_max_output_tokens"] == 4096
+    assert entry["gemini_max_output_tokens_source"] == "flag"
+
+
+def test_gemini_report_marks_the_default_max_output_tokens_source(monkeypatch, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=1, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    entry = ab.run_entrant(GEMINI_MODEL, ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing")
+    assert entry["gemini_max_output_tokens"] == ab.GEMINI_MAX_OUTPUT_TOKENS_DEFAULT
+    assert entry["gemini_max_output_tokens_source"] == "default"
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_gemini_max_output_tokens_rejects_non_positive(monkeypatch, bad):
+    monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    t = _Transport()
+    run = ab.run_gemini(GEMINI_MODEL, ["a.mkv"], arm="timing", max_output_tokens=bad, transport=t)
+    assert not run.ok
+    assert "max-output-tokens" in run.error and "positive" in run.error
+    assert t.calls == []
+    with pytest.raises(SystemExit):
+        ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-max-output-tokens", str(bad)])
+
+
+def test_gemini_incomplete_response_writes_failed_file_without_secrets(monkeypatch, tmp_path, _no_network):
+    doc = {
+        "candidates": [
+            {
+                "finishReason": "MAX_TOKENS",
+                "content": {"parts": [{"text": "repeated repeated repeated"}]},
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 262144},
+    }
+    t = _Transport((200, {}, doc))
+    out_path = str(tmp_path / "gem.json")
+    run = _run_gemini(monkeypatch, t, videos=("Show - S01E01.mkv",), arm="timing", seconds=1, out_path=out_path)
+    assert "MAX_TOKENS" in run.episodes[0]["error"]
+    files = list((tmp_path / "failed").glob("*.json"))
+    assert len(files) == 1
+    assert files[0].name.startswith("Show - S01E01.mkv-chunk0-") and files[0].name.endswith(".json")
+    payload = json.loads(files[0].read_text())
+    assert payload == {
+        "finishReason": "MAX_TOKENS",
+        "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 262144},
+        "text": "repeated repeated repeated",
+    }
+    assert GEMINI_KEY not in files[0].read_text()
+    assert _chunk_records(tmp_path) == []
+
+    second = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run2 = _run_gemini(monkeypatch, second, videos=("Show - S01E01.mkv",), arm="timing", seconds=1, out_path=out_path)
+    assert run2.ok
+    assert len(second.calls) == 1
+
+
+def test_gemini_failed_response_write_error_logs_and_keeps_original_error(monkeypatch, tmp_path, capsys, _no_network):
+    (tmp_path / "failed").write_text("not a directory")
+    doc = {
+        "candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "loop"}]}}],
+        "usageMetadata": {"promptTokenCount": 1},
+    }
+    t = _Transport((200, {}, doc))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1, out_path=str(tmp_path / "gem.json"))
+    assert "MAX_TOKENS" in run.episodes[0]["error"]
+    out = capsys.readouterr().out
+    assert "could not write failed response" in out
+    assert "MAX_TOKENS" in out
+
+
 def test_gemini_checks_every_candidates_finish_reason():
     doc = {
         "candidates": [
@@ -3036,6 +3139,22 @@ def test_gemini_timeout_flag_reaches_the_runner(monkeypatch):
     monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
     assert ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-timeout-s", "900"]) == 0
     assert seen["timeout_s"] == 900.0
+
+
+def test_gemini_max_output_tokens_flag_reaches_the_runner_and_rejects_zero(monkeypatch):
+    seen = {}
+
+    def fake_run_gemini(name, videos, **kw):
+        seen.update(kw)
+        run = ab.GeminiRun(name)
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    assert ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-max-output-tokens", "4096"]) == 0
+    assert seen["max_output_tokens"] == 4096
+    with pytest.raises(SystemExit):
+        ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-max-output-tokens", "0"])
 
 
 def test_gemini_read_timeout_is_resent_only_once_and_warns_of_double_charge(monkeypatch, capsys, _no_network):
