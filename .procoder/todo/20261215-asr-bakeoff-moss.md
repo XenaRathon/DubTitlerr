@@ -43,6 +43,11 @@ No credit lines are required. Run the full suite with `.venv/bin` first on PATH 
 - N1: `parse_moss_response`/`_parse_moss_spans` already returned `unreadable`, but `_run_chunked_api` dropped it; now `ep["unreadable_lines"]` sits next to `ep["unaligned_words"]` (via `r.get("unreadable", 0)`, so the shared api:/gemini shapes stay green) and `run_entrant` totals it next to entry `unaligned_words`. Tests: `test_run_moss_carries_the_unreadable_line_count_into_the_episode` and `test_run_entrant_totals_moss_unreadable_lines_next_to_unaligned` (KeyError without the fix).
 - Evidence: `tests/test_asr_bakeoff.py` 185 passed; full suite (`.venv/bin` first on PATH, single `-q`): 5730 collected (5725 + 5 new), exit 0, no failures -- this pytest setup prints dots with no summary line, so the exit code is the verdict. `procoder check`: 3 clean, 0 unformatted, 288 hygiene findings, 0 blocking; `procoder format` clean on all three touched files. Committed with no trailer, not pushed.
 
+## Round 3 (reviewer3 finding R1 -- fixed with a failing-first test)
+
+- R1: `_run_chunked_api` set `ep["unreadable_lines"]` unconditionally, so every `api:` episode and `run_entrant` entry gained `unreadable_lines: 0`; now the key is emitted only when a chunk result actually carries `unreadable` (MOSS parsers always do, `parse_api_response` never does), and the entry total was already gated on the episode key -- so `api:` and gemini shapes are byte-identical to main again. Test: `test_api_run_and_entry_carry_no_unreadable_line_keys` (fails before: episode carries `unreadable_lines: 0`).
+- Evidence: `tests/test_asr_bakeoff.py` green, exit 0 (258 collected with `--collect-only`, +1 new); MOSS `unreadable` tests still green. Full suite (`.venv/bin` first on PATH, single `-q`): dots only, SUITE_RC=0. `procoder check` tail: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 290 hygiene findings (0 blocking), GATE_RC=0. Committed with no trailer, not pushed.
+
 ## Result
 
 Done on branch `feat/asr-bakeoff-moss` (commit `675ac3f`), not pushed. `git diff --stat origin/main...HEAD` lists only the Owns files (CHANGELOG, README MOSS section, bakeoff tool + tests). origin/main was already merged in (nothing to resolve).

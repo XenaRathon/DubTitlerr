@@ -1399,6 +1399,23 @@ def test_run_entrant_reports_the_api_base_and_timing_source(monkeypatch, _no_net
     assert entry["unaligned_words"] == 0 and entry["verdict"] == "ok"
 
 
+def test_api_run_and_entry_carry_no_unreadable_line_keys(monkeypatch, _no_network):
+    # R1: only a result that carries `unreadable` (MOSS) emits the key; api: episodes
+    # and entries stay byte-identical to main.
+    run = _run_api(
+        monkeypatch,
+        _Transport(_ok(segments=[{"start": 0, "end": 0.5, "text": "Hi."}], text="Hi.")),
+        seconds=1,
+    )
+    assert "unreadable_lines" not in run.episodes[0]
+    t = _Transport(_ok(segments=[{"start": 0, "end": 0.5, "text": "Hi."}], text="Hi."))
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    entry = ab.run_entrant(FISH, ["a.mkv"], "int8", "/m", "cuda")
+    assert "unreadable_lines" not in entry
+    assert "unreadable_lines" not in entry["episodes"][0]
+
+
 def test_print_verdict_names_the_timing_source_and_the_third_party_caveat(capsys):
     api = {**_verdict_entry(FISH), "family": "openai-compatible-api", "timing_source": "text", "unaligned_words": 3}
     ab.print_verdict(ab.shape_report([api], {}))

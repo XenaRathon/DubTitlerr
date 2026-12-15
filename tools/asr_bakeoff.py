@@ -2463,7 +2463,8 @@ def _run_chunked_api(
             ep["text"] = text
             ep["segments"] = len(ep_segments)
             ep["unaligned_words"] = sum(r["unaligned"] for r in results)
-            ep["unreadable_lines"] = sum(r.get("unreadable", 0) for r in results)
+            if any("unreadable" in r for r in results):
+                ep["unreadable_lines"] = sum(r.get("unreadable", 0) for r in results)
             ep["timing"] = max((r["timing"] for r in results), key=_TIMING_RANK.__getitem__, default="text")
             if not text:
                 ep["error"] = "empty-transcript"
