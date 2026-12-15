@@ -10,6 +10,7 @@ that shipped since.
 
 ### Added
 
+- **ASR bake-off reports record their environment.** Every `tools/asr_bakeoff.py` report now carries an `env` block (Python, OS, package versions, CUDA, GPU), and a merged `--report-only` report flags same-package version mismatches across its inputs in one line.
 - `tools/asr_bakeoff.py` adds an IBM Granite Speech 4.1 2B Plus entrant (two documented prompt passes per 3.5 min chunk, glossary keyword-biasing arm, no-punctuation scoring).
 
 ## 0.4.1 - 2026-12-15

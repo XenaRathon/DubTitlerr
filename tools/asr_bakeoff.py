@@ -113,6 +113,119 @@ def vram_used_mib() -> int | None:
         return None
 
 
+# Distribution names version-read for the report's env block (issue #124): what the
+# 09-04 reports never said, so homelab re-runs could not confirm they matched.
+ENV_PACKAGES = (
+    "torch",
+    "torchaudio",
+    "transformers",
+    "nemo_toolkit",
+    "qwen-asr",
+    "faster-whisper",
+    "ctranslate2",
+    "demucs",
+    "pysubs2",
+    "jellyfish",
+    "numpy",
+)
+
+NVIDIA_SMI_TIMEOUT_S = 10  # the env probe must stay a probe, never a hang
+
+
+def _nvidia_smi_gpu() -> dict | None:
+    """The first GPU (name, VRAM, driver) from nvidia-smi, or None where it is missing, slow or unreadable."""
+    try:
+        out = subprocess.run(
+            ["nvidia-smi", "--query-gpu=name,memory.total,driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=NVIDIA_SMI_TIMEOUT_S,
+        )
+        name, mem, driver = [p.strip() for p in out.stdout.strip().splitlines()[0].split(",")]
+        return {"name": name, "memory_total": mem, "driver_version": driver}
+    except Exception as e:  # absent binary, timeout, or an unreadable row: logged, never fatal
+        print(f"environment_record: nvidia-smi unavailable ({type(e).__name__}), gpu=null", flush=True)
+        return None
+
+
+def environment_record() -> dict:
+    """The run's own environment for the report's ``env`` block: python, OS, one package
+    version per venv entrant (``"not installed"`` where it is absent), CUDA, and GPU.
+
+    Never imports torch: ``cuda`` reads ``torch.version.cuda`` only when an entrant
+    already imported it, and is None otherwise. Records no environment variables,
+    hostnames, usernames or paths -- only versions and device names."""
+    import importlib.metadata
+    import platform
+
+    gpu = _nvidia_smi_gpu()
+    torch_mod = sys.modules.get("torch")
+    if torch_mod is None:
+        cuda = None
+    else:
+        # torch exposes no driver version (no torch.cuda.get_driver_version), so the
+        # driver is the nvidia-smi one, or null where nvidia-smi is unavailable.
+        cuda = {
+            "runtime": getattr(getattr(torch_mod, "version", None), "cuda", None),
+            "driver": gpu["driver_version"] if gpu is not None else None,
+        }
+
+    packages = {}
+    for dist in ENV_PACKAGES:
+        try:
+            packages[dist] = importlib.metadata.version(dist)
+        except Exception:
+            packages[dist] = "not installed"
+    return {
+        "python": platform.python_version(),
+        "platform": platform.platform(),
+        "packages": packages,
+        "cuda": cuda,
+        "gpu": gpu,
+    }
+
+
+def env_mismatch_line(envs: list) -> str | None:
+    """One line naming every package whose version differs across merged reports, else None.
+
+    Same version everywhere is agreement, not news; reports without an env block
+    (written before #124) are skipped, not counted as a mismatch."""
+    versions: dict[str, set[str]] = {}
+    for env in envs:
+        if isinstance(env, dict):
+            for pkg, ver in (env.get("packages") or {}).items():
+                versions.setdefault(pkg, set()).add(str(ver))
+    parts = [f"{pkg} ({' vs '.join(sorted(v))})" for pkg, v in sorted(versions.items()) if len(v) > 1]
+    return f"ENV MISMATCH across merged reports: {'; '.join(parts)}" if parts else None
+
+
+def env_summary_lines(envs: list, names: list[str]) -> list[str]:
+    """One short line per merged input: file name, python, torch, GPU, and the
+    non-torch packages whose version differs from the first input's env.
+
+    Reports written before #124 carry no env (None): named, not counted as a
+    mismatch. The full envs stay in the merged dict; this is only the CLI view."""
+    base_pkgs: dict = {}
+    for env in envs:
+        if isinstance(env, dict):
+            base_pkgs = env.get("packages") or {}
+            break
+    lines = []
+    for name, env in zip(names, envs, strict=False):
+        if not isinstance(env, dict):
+            lines.append(f"{name}: no env record")
+            continue
+        pkgs = env.get("packages") or {}
+        gpu = env.get("gpu") or {}
+        gpu_name = gpu.get("name") if isinstance(gpu, dict) else None
+        diffs = sorted(f"{pkg}={pkgs[pkg]}" for pkg in pkgs if pkg != "torch" and str(pkgs[pkg]) != str(base_pkgs.get(pkg)))
+        line = f"{name}: python {env.get('python', '?')}, torch {pkgs.get('torch', '?')}, gpu {gpu_name or 'none'}"
+        if diffs:
+            line += f", differs: {', '.join(diffs)}"
+        lines.append(line)
+    return lines
+
+
 FATAL_CUDA_MARKERS = (
     "illegal memory access",
     "cudaerrorillegaladdress",
@@ -3012,7 +3125,7 @@ def score_against_references(entries: list[dict], refs: dict[str, str]) -> None:
 
 def shape_report(entries: list[dict], agreement: dict) -> dict:
     """Assemble the JSON report dict the CLI writes (also the unit-test target)."""
-    return {"entrants": entries, "agreement_wer": agreement}
+    return {"entrants": entries, "agreement_wer": agreement, "env": environment_record()}
 
 
 def merge_reports(reports: list[dict]) -> dict:
@@ -3029,10 +3142,12 @@ def merge_reports(reports: list[dict]) -> dict:
                 raise ValueError(f"model {e['model']!r} appears in more than one report; merge one run per model")
             seen.add(e["model"])
             entrants.append(e)
-    return shape_report(entrants, pairwise_agreement(entrants))
+    report = shape_report(entrants, pairwise_agreement(entrants))
+    report["envs"] = [r.get("env") for r in reports]
+    return report
 
 
-def print_verdict(report: dict) -> None:
+def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
     """Print the human-readable verdict table to stdout."""
     print("\n" + "=" * 72)
     for e in report["entrants"]:
@@ -3066,6 +3181,22 @@ def print_verdict(report: dict) -> None:
         for pair, w in agreement.items():
             a, b = pair.split("|", 1)
             print(f"  {a} <-> {b}: {'n/a (different episode sets)' if w is None else f'{w:.2%}'}")
+    envs = report.get("envs")
+    if envs is None and env_names:
+        envs = [report.get("env")]  # a single --report-only input: still worth one line, even pre-#124
+    if envs is not None:
+        names = list(env_names) if env_names else [f"report {i + 1}" for i in range(len(envs))]
+        for line in env_summary_lines(envs, names):
+            print(line)
+        if len(envs) > 1:
+            missing = [name for name, e in zip(names, envs, strict=False) if not isinstance(e, dict)]
+            if missing:
+                print(f"env comparison incomplete: {len(missing)} of {len(envs)} inputs have no env record: {', '.join(missing)}")
+            mismatch = env_mismatch_line(envs)
+            if mismatch:
+                print(mismatch)
+            elif not missing:
+                print("envs match")
     models = [e["model"] for e in report["entrants"]]
     if any("(fp16)" in m for m in models) and any("(int8)" in m for m in models):
         print(
@@ -3326,7 +3457,7 @@ def main(argv: list[str] | None = None) -> int:
             except ValueError as e:
                 ap.error(str(e))
         score_against_references(report["entrants"], refs)
-        print_verdict(report)
+        print_verdict(report, env_names=[os.path.basename(p) for p in args.out])
         return 0
 
     if not args.videos:
