@@ -211,3 +211,15 @@ Checked: HEAD is b754f1a (matches REVIEW_SHA); criteria hash matches; 9f4ec26 ch
 - **I2 fixed:** after an `ApiAuthError` following a clean episode, the failed episode becomes an error row with `retries`/`wait_s`/`wall_s`, `run.error` stays unset, `stopped` turns later episodes into `not-run:` rows, and the entrant verdict is not "did not load"; first-episode auth failure still sets `run.error`.
 - [nit] `tests/test_asr_bakeoff.py:1191`: the same-name test exercises only the chunk cache within one run (`_ApiCache.episodes` is loaded from disk only at construction), so reverting just the episode-cache key at `tools/asr_bakeoff.py:1353`/`:1440` would stay green; a rerun in the same `--out` with `show-a/S01E01.mkv` then `show-b/S01E01.mkv` is the case that would collide.
 - [nit] `tools/asr_bakeoff.py:1409`: if earlier episodes all ended in error rows (not cleanly), `run.clean_episodes()` is empty and an auth stop still sets `run.error`, so `run_entrant` says "did not load" although episodes were processed; the rate-limit stop path already reports such runs as ok with error rows.
+
+04a1856 critic @ critic: PASS, verdict file reviews/20261214-asr-bakeoff-api/critic-04a1856.json
+
+Checked: HEAD is 04a1856 (matches REVIEW_SHA); the criteria hash matches; 9f4ec26 changes `tools/asr_bakeoff.py` and its tests, and the later commits touch only this task file. `tests/test_asr_bakeoff.py` → `96 passed`. `git diff --stat origin/main...HEAD` lists Owns files only.
+
+- **K1 (7d252b1) fixed:** `urllib_transport` builds its opener with a redirect handler whose `redirect_request` returns None. A 3xx now comes back as its status, and `api_request_chunk` raises a non-retried `ApiError("HTTP 3xx: redirect refused")`.
+  - My two-server repro, rerun for 301, 302, 303, 307 and 308: each returns its 3xx status, and the Location server never receives `Authorization` (`target got auth: False`). The redirected 200 is no longer read as a transcript.
+  - `test_a_redirect_is_refused_and_the_target_never_receives_the_key` pins this at the transport level.
+- **I1 fixed:** the chunk and episode cache keys are now the SHA-256 of the input's absolute path. Rows without an `input` key (round-1 caches) are ignored rather than misread.
+  - `test_two_same_named_inputs_do_not_share_cached_chunks` covers chunks. The reviewer's N1 is right that the episode-level key has no test of its own, but it uses the same `input_key` variable, so this is a nit.
+- **I2 fixed:** an auth stop after at least one clean episode records the failing episode's error row, marks the rest `not-run`, and leaves `run.error` unset, so finished episodes are reported. With no clean episode yet it still stops as "did not load" (the reviewer's N2), which is right when nothing usable came back.
+- Backoff, Retry-After, `_redact` and quota-stop resume are unchanged since my 7d252b1 read.
