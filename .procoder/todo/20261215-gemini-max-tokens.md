@@ -29,20 +29,26 @@ Other branches edit this file; keep the diff small and local, and don't reformat
 
 ## Result
 
-HEAD at verification: `01e7605`.
+HEAD at verification: `4d7d0b0`.
 
 What changed:
 
-- `tools/asr_bakeoff.py`: added `GEMINI_MAX_OUTPUT_TOKENS_DEFAULT = 262144` and `--gemini-max-output-tokens` (positive int, rejected by argparse and by `run_gemini`), threaded through `run_entrant`/`run_gemini` into `_gemini_body`'s `generationConfig.maxOutputTokens`. The entrant log states `maxOutputTokens=<value>` and appends `(default)` when the default is used; the report entry records `gemini_max_output_tokens`. On `ApiIncompleteResponse` (non-STOP finishReason), `_write_failed_gemini_response` writes `<cache dir>/failed/<episode>-chunk<N>-<YYYYMMDDTHHMMSSZ>.json` containing only `finishReason`, `usageMetadata` and `text`; the chunk remains uncached, the run still records the original incomplete-response error, and a write failure is logged without replacing that error.
-- `tests/test_asr_bakeoff.py`: tests for default/override request bodies and logs, report recording, CLI/runner flag plumbing, non-positive rejection, failed-file contents/no secrets/uncached rerun, and unwritable failed-dir logging with the original error preserved.
-- `docs/asr-bakeoff/README.md`: short paragraph documenting `--gemini-max-output-tokens` and failed-response files.
+- `tools/asr_bakeoff.py`: added `GEMINI_MAX_OUTPUT_TOKENS_DEFAULT = 262144` and `--gemini-max-output-tokens` (positive int, rejected by argparse and by `run_gemini`), threaded through `run_entrant`/`run_gemini` into `_gemini_body`'s `generationConfig.maxOutputTokens`. The entrant log states `maxOutputTokens=<value>` and appends `(default)` when the default is used; the report entry records `gemini_max_output_tokens` and `gemini_max_output_tokens_source` (`default` or `flag`), derived from the same flag-presence decision as the log. On `ApiIncompleteResponse` (non-STOP finishReason), `_write_failed_gemini_response` writes `<cache dir>/failed/<episode>-chunk<N>-<YYYYMMDDTHHMMSSZ>.json` containing only `finishReason`, `usageMetadata` and `text`; the chunk remains uncached, the run still records the original incomplete-response error, and a write failure is logged without replacing that error.
+- `tests/test_asr_bakeoff.py`: tests for default/override request bodies and logs, report recording of both the value and its `default`/`flag` source, CLI/runner flag plumbing, non-positive rejection, failed-file contents/no secrets/uncached rerun, and unwritable failed-dir logging with the original error preserved.
+- `docs/asr-bakeoff/README.md`: short paragraph documenting `--gemini-max-output-tokens`, its recorded source, and failed-response files.
 - `CHANGELOG.md`: one `[Unreleased] > Added` line.
 
 Evidence:
 
-- `pytest -q tests/test_asr_bakeoff.py`: `213 passed in 2.74s`.
-- Full suite with `.venv/bin` first on PATH (single `-q`): `5605 passed in 340.47s (0:05:40)`.
-- `procoder check`: `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 206 hygiene finding(s) (0 blocking)`.
+- `pytest -q tests/test_asr_bakeoff.py`: `231 passed in 4.08s`.
+- Full suite with `.venv/bin` first on PATH (single `-q`): `5623 passed in 315.64s (0:05:15)`.
+- `procoder check`: `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 224 hygiene finding(s) (0 blocking)`.
 - `git diff --stat origin/main...HEAD` lists only Owns files: `.procoder/todo/20261215-gemini-max-tokens.md`, `CHANGELOG.md`, `docs/asr-bakeoff/README.md`, `tests/test_asr_bakeoff.py`, `tools/asr_bakeoff.py`.
 
+K1 fixed: the report now distinguishes an omitted flag from an explicit `262144` through `gemini_max_output_tokens_source`; tests cover both `default` and `flag`.
+
 Escalations: none. Not pushed.
+
+01e8975 reviewer @ code-reviewer3: REJECT, verdict file reviews/20261215-gemini-max-tokens/reviewer-01e8975.json
+
+Checked: HEAD is 01e8975 (matches REVIEW_SHA); `git diff --stat origin/main...HEAD` lists only the five Owns files; the commit bodies have no trailer and the diff has no local path or email. The flag reaches `generationConfig.maxOutputTokens` with default 262144, rejects 0 and -1, and the log states `maxOutputTokens=... (default)`; the failed file contains only `finishReason`, `usageMetadata` and `text`, stays out of the chunk cache, and a write failure logs without replacing the original incomplete-response error; the merge keeps both the Granite and env-record code and the CHANGELOG has both Added lines. Full suite and `procoder lint` pass. **K1 [should-fix] `tools/asr_bakeoff.py:3166`:** the report entry records only `gemini_max_output_tokens`; it has no field stating that 262144 came from the default, so a report from an omitted flag is indistinguishable from one that passed 262144 explicitly. The acceptance criterion requires the report to state the value and that it is the default. Add a default/source field (for example `gemini_max_output_tokens_default: true`) and a test for the default report entry; the existing report test only covers 4096. Mutations: removing `maxOutputTokens` from `_gemini_body` fails the request-body test; adding the API key to the failed record fails the failed-file test.
