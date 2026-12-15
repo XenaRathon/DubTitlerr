@@ -180,3 +180,26 @@ Checked: HEAD is 7ca960a (matches REVIEW_SHA); the criteria hash matches. I prob
   - A read timeout after the upload is ambiguous: Google may have transcribed and billed the chunk. And `API_TIMEOUT_S = 180` was sized for the OpenAI-compatible endpoint ("the upstream one is 60 s"), not for a 14-30 min Gemini transcription. So a slow model can turn every chunk into up to 6 billed requests. That's unverified against Gemini's latency and billing, but the repo already treats a post-send failure as not safely re-sendable (`repair.py` `not_sent`, #115).
   - Fix: give Gemini a longer, flag-set timeout, and retry a read timeout after the body was sent at most once (or not at all), logging it as a possible double charge. 429 and 5xx retries can stay.
 - [info] I1: the chunk cache is keyed by chunk index. If a later run's silence plan differs (for example, a different ffmpeg extraction), cached chunks keep their old offsets beside new chunks. That's unlikely with the same tools; recording each chunk's offset and duration in the record and checking them on resume would close it.
+
+5440058 critic @ critic: REJECT, verdict file reviews/20261214-asr-bakeoff-gemini/critic-5440058.json
+
+Checked: HEAD is 5440058 (matches REVIEW_SHA); the criteria hash matches. Full suite with `.venv/bin` first on PATH: `5473 passed in 302.68s (0:05:02)`. I reran my round-3 probes with stub transports against a copy of HEAD; no network was used.
+
+- **Prior K1 is fixed.**
+  - `MAX_TOKENS`, `CONTINUATION`, `SAFETY` and a missing `finishReason` each give `chunk 0: Gemini finishReason <reason>: chunk is incomplete`. The rerun re-sends that chunk (1 request), so nothing was cached; `STOP` caches, and its rerun sends 0.
+  - `parse_gemini_response` checks every candidate, not just the first.
+- **Prior I1 is fixed.** Chunk records carry `start`/`end`, and `get_chunk` misses on any difference.
+- **Rounds 1-3 still hold.** The fixed-mode `api:` cache base is `base`, the same string origin/main builds (origin/main `_ApiCache(out_path, name, base, chunk_s)`; HEAD `cache_base = ... if silence_chunks else base`). The key is still header-only and redacted in the new WARNING and incomplete-response messages.
+- **Prior K2 is only partly fixed.** The Gemini timeout is now its own (600 s, `--gemini-timeout-s`), and a `TimeoutError` gets exactly one re-send with a WARNING (2 requests). But:
+- [should-fix] K3 `tools/asr_bakeoff.py:1430`: a connection dropped after the upload is classed as "a connection error before bytes are sent" and re-sent 5 more times.
+  - I ran `urllib_transport` against a local server that reads the whole body and then fails:
+    - a slow reply raises `TimeoutError`;
+    - a close raises `http.client.RemoteDisconnected`;
+    - a reset raises `ConnectionResetError`.
+  - The last two are raw `OSError`s, not `URLError`.
+  - A refused connection (truly before send) raises `URLError`, because urllib wraps send-phase errors in `URLError` and lets `getresponse()` errors through raw.
+  - Through `run_gemini`, `RemoteDisconnected` and `ConnectionResetError` each sent 6 requests, while `TimeoutError` sent 2.
+  - A front end or NAT dropping the connection while Gemini transcribes is exactly the ambiguous, possibly billed case K2 was about. The docstring's "ConnectionError = before send" is wrong for these.
+  - Fix (a few lines): in `_request_json`, treat `urllib.error.URLError` as pre-send (normal retries), and any other `OSError` (`TimeoutError`, `RemoteDisconnected`, `ConnectionResetError`, `BrokenPipeError` after upload) as ambiguous, sharing the one-re-send budget and the WARNING. Add tests for `RemoteDisconnected` and `ConnectionResetError`.
+- [info] I2: chunk records written by origin/main's code have no `start`/`end`, so `get_chunk` treats them as misses. My probe (main-format records, interrupted second episode) sent 2 requests where 1 was expected. Finished episodes still resume from their episode records, so the cost is only the landed chunks of episodes a quota stop cut off. In fixed mode the offsets are deterministic, so a record without offsets could be accepted there.
+- [info] I3: a deterministic `MAX_TOKENS` (chunks too long for the output cap) fails each episode after paying for its first chunk, and every rerun pays again. Stopping the run after the first incomplete response, like the rate-limit stop, would cap that.
