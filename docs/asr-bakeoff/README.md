@@ -16,6 +16,21 @@ enters this repository, along with the release tags in each episode filename. `w
 cites, and they are all kept. Re-run the harness locally if you need the transcripts.
 Scoring strips `<|...|>`, `[...]` and `(...)` spans from the hypothesis text before WER, so a real word inside parentheses that is part of the speech is also lost (the accepted cost).
 
+## Environment record
+
+Every report carries an `env` block: the Python version, the OS string, one version per
+package in the venv (`torch`, `torchaudio`, `transformers`, `nemo_toolkit`, `qwen-asr`,
+`faster-whisper`, `ctranslate2`, `demucs`, `pysubs2`, `jellyfish`, `numpy`, or
+`"not installed"`), the CUDA runtime and driver when `torch` is already imported, and the GPU name and VRAM from `nvidia-smi` (null where there is none). Only the first
+`nvidia-smi` GPU is recorded, so on a multi-GPU host set `CUDA_VISIBLE_DEVICES` knowingly.
+It records no environment variables, hostnames, usernames or paths. A merged `--report-only`
+report lists each input's `env` under `envs`; its own top-level `env` is the merging host's
+environment, separate from each input's own. `--report-only` prints one env summary line per input
+(file name, python, torch, GPU, and the packages that differ from the first input)
+plus one `ENV MISMATCH` line naming any package with different versions across the
+inputs — or `envs match` when they agree — so runs from different venvs cannot be
+compared as if they matched.
+
 ## Running the Cohere entrant
 
 Cohere Transcribe 2 (`CohereLabs/cohere-transcribe-2.0` and `-nano`) runs through transformers ≥ 5.27, in a venv of its
@@ -222,6 +237,13 @@ python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
 - **Free-tier limits (unverified).** The homelab's figures are 30 requests/minute, 100k tokens/minute and 300
   requests/day. The rate-limit docs read on 2026-12-15 describe the RPM/TPM/RPD dimensions but did not show this
   model's numeric row, so treat those numbers as unverified and check AI Studio before a run.
+
+The entrant sends `generationConfig.maxOutputTokens` (`--gemini-max-output-tokens`, positive, default 262144 — the
+documented ceiling for `gemini-transcribe-1`; logged with `(default)` when used and recorded in the report with its
+`default`/`flag` source). A non-STOP
+response is saved before the error is reported as `<cache dir>/failed/<episode>-chunk<N>-<UTC timestamp>.json` with only
+`finishReason`, `usageMetadata` and `text` (no key, headers or URL); the chunk stays uncached so a rerun retries it, and
+a write failure is logged without masking the original error.
 
 **Privacy.** A Gemini entrant uploads the episode's dub audio, a commercial recording, to Google. On the free tier the
 pricing page marks "Used to improve our products: Yes"; the logs policy says unpaid-services data may be reviewed by

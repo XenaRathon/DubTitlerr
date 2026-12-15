@@ -1915,6 +1915,242 @@ def test_an_auth_stop_after_finished_episodes_reports_them_and_marks_the_rest_st
     assert len(t.calls) == 2
 
 
+# ------------------------------------------------- environment record (issue #124)
+
+import importlib.metadata  # noqa: E402
+import platform  # noqa: E402
+import socket  # noqa: E402
+
+
+def _stub_metadata(monkeypatch, installed):
+    """importlib.metadata.version answers from a dict; anything else is not installed."""
+
+    def fake_version(dist):
+        if dist in installed:
+            return installed[dist]
+        raise importlib.metadata.PackageNotFoundError(dist)
+
+    monkeypatch.setattr(importlib.metadata, "version", fake_version)
+
+
+def _stub_smi(monkeypatch, stdout="GeForce GTX 1060, 6144 MiB, 550.54\n"):
+    seen = []
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kw):
+        if cmd[0] != "nvidia-smi":
+            return real_run(cmd, **kw)  # platform.platform() shells out to uname itself
+        seen.append((cmd, kw.get("timeout")))
+        assert "--query-gpu=name,memory.total,driver_version" in cmd
+        return types.SimpleNamespace(stdout=stdout)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    return seen
+
+
+def _no_torch(monkeypatch):
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+
+
+def test_environment_record_reports_python_platform_and_package_versions(monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {"torch": "2.6.0", "numpy": "1.26.4"})
+    _stub_smi(monkeypatch)
+    env = ab.environment_record()
+    assert env["python"] == platform.python_version()
+    assert env["platform"] == platform.platform()
+    assert env["packages"]["torch"] == "2.6.0" and env["packages"]["numpy"] == "1.26.4"
+    assert env["packages"]["nemo_toolkit"] == "not installed"
+    assert set(env["packages"]) == {
+        "torch",
+        "torchaudio",
+        "transformers",
+        "nemo_toolkit",
+        "qwen-asr",
+        "faster-whisper",
+        "ctranslate2",
+        "demucs",
+        "pysubs2",
+        "jellyfish",
+        "numpy",
+    }
+
+
+def test_environment_record_never_imports_torch_and_reports_no_cuda_without_it(monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {})
+    _stub_smi(monkeypatch)
+    assert ab.environment_record()["cuda"] is None
+    assert "torch" not in sys.modules
+
+
+def test_environment_record_reads_cuda_from_an_already_imported_torch(monkeypatch, capsys):
+    torch = types.ModuleType("torch")
+    torch.version = types.SimpleNamespace(cuda="12.4")
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    _stub_metadata(monkeypatch, {"torch": "2.6.0"})
+    _stub_smi(monkeypatch)
+    env = ab.environment_record()
+    assert env["cuda"] == {"runtime": "12.4", "driver": "550.54"}
+    assert "torch" in sys.modules  # it was already there; the helper must not import it
+
+
+def test_environment_record_gpu_is_null_when_nvidia_smi_is_missing(monkeypatch, capsys):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {})
+
+    def missing(cmd, **kw):
+        raise FileNotFoundError("nvidia-smi")
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    assert ab.environment_record()["gpu"] is None
+    assert "nvidia-smi" in capsys.readouterr().out  # logged, never fatal
+
+
+def test_environment_record_gpu_is_null_when_nvidia_smi_times_out(monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {})
+
+    def slow(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+
+    monkeypatch.setattr(subprocess, "run", slow)
+    assert ab.environment_record()["gpu"] is None
+
+
+def test_environment_record_gpu_parses_name_vram_and_driver(monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {})
+    seen = _stub_smi(monkeypatch)
+    gpu = ab.environment_record()["gpu"]
+    assert gpu == {"name": "GeForce GTX 1060", "memory_total": "6144 MiB", "driver_version": "550.54"}
+    assert seen[0][1] is not None  # a short timeout bounds the probe
+
+
+def test_environment_record_carries_no_secrets(monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {"torch": "2.6.0"})
+    _stub_smi(monkeypatch)
+    blob = json.dumps(ab.environment_record())
+    for secret in (socket.gethostname(), os.path.expanduser("~"), os.environ.get("HOME", "/none")):
+        assert secret not in blob
+    assert "OPENROUTER_API_KEY" not in blob
+
+
+def test_a_fresh_interpreter_reports_its_env_with_no_torch_loaded():
+    code = (
+        "import sys; from tools import asr_bakeoff as ab; env = ab.environment_record(); "
+        "assert env['cuda'] is None, env; assert 'torch' not in sys.modules, 'torch got imported'"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_a_written_report_carries_the_env_block(monkeypatch, tmp_path):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {"torch": "2.6.0"})
+    _stub_smi(monkeypatch)
+    monkeypatch.setattr(ab, "run_entrant", lambda *a, **k: dict(_ok_entrant("large-v3 (int8)", ["hello"])))
+    monkeypatch.setitem(sys.modules, "generate", types.SimpleNamespace(load_glossary=lambda: None))
+    out = tmp_path / "r.json"
+    assert ab.main(["e1.mkv", "--models", "large-v3-turbo", "--out", str(out)]) == 0
+    env = json.loads(out.read_text())["env"]
+    assert env["packages"]["torch"] == "2.6.0" and env["cuda"] is None
+    assert env["gpu"]["name"] == "GeForce GTX 1060"
+
+
+def test_live_report_written_after_each_entrant_carries_the_env_block(tmp_path, monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {"torch": "2.6.0"})
+    _stub_smi(monkeypatch)
+    out = tmp_path / "live.json"
+    ab._write_live_report(str(out), [_ok_entrant("large-v3 (int8)", ["hello"])], {})
+    env = json.loads(out.read_text())["env"]
+    assert env["packages"]["torch"] == "2.6.0" and env["cuda"] is None
+    assert env["gpu"]["name"] == "GeForce GTX 1060"
+
+
+def _env_report(path, packages, model="large-v3 (int8)"):
+    env = {"python": "3.11.9", "platform": "Linux", "packages": packages, "cuda": None, "gpu": None}
+    path.write_text(json.dumps({"entrants": [_ok_entrant(model, ["x"])], "agreement_wer": {}, "env": env}))
+    return str(path)
+
+
+def test_a_merge_lists_each_input_env_and_flags_a_version_mismatch_in_one_line(tmp_path, capsys):
+    a = _env_report(tmp_path / "a.json", {"torch": "2.6.0", "numpy": "1.26.4"}, "large-v3 (int8)")
+    b = _env_report(tmp_path / "b.json", {"torch": "2.1.0", "numpy": "1.26.4"}, "CohereLabs/cohere-transcribe-2.0 (fp16)")
+    merged = ab.merge_reports([json.loads(open(a).read()), json.loads(open(b).read())])
+    assert [e["packages"]["torch"] for e in merged["envs"]] == ["2.6.0", "2.1.0"]
+    assert ab.main(["--report-only", "--out", a, "--out", b]) == 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "MISMATCH" in ln]
+    assert len(lines) == 1
+    assert "torch" in lines[0] and "2.6.0" in lines[0] and "2.1.0" in lines[0]
+    assert "numpy" not in lines[0]  # same version everywhere is not a mismatch
+
+
+def test_a_merge_with_matching_envs_prints_no_mismatch_line(tmp_path, capsys):
+    a = _env_report(tmp_path / "a.json", {"torch": "2.6.0"}, "large-v3 (int8)")
+    b = _env_report(tmp_path / "b.json", {"torch": "2.6.0"}, "CohereLabs/cohere-transcribe-2.0 (fp16)")
+    ab.main(["--report-only", "--out", a, "--out", b])
+    assert "MISMATCH" not in capsys.readouterr().out
+
+
+def _env_report_with_gpu(path, packages, model, gpu):
+    env = {"python": "3.11.9", "platform": "Linux", "packages": packages, "cuda": None, "gpu": gpu}
+    path.write_text(json.dumps({"entrants": [_ok_entrant(model, ["x"])], "agreement_wer": {}, "env": env}))
+    return str(path)
+
+
+def test_report_only_prints_a_one_line_env_summary_per_input(tmp_path, capsys):
+    a = _env_report_with_gpu(
+        tmp_path / "a.json",
+        {"torch": "2.6.0", "numpy": "1.26.4"},
+        "large-v3 (int8)",
+        {"name": "GeForce GTX 1060", "memory_total": "6144 MiB", "driver_version": "550.54"},
+    )
+    b = _env_report_with_gpu(
+        tmp_path / "b.json",
+        {"torch": "2.1.0", "numpy": "2.0.0"},
+        "CohereLabs/cohere-transcribe-2.0 (fp16)",
+        None,
+    )
+    assert ab.main(["--report-only", "--out", a, "--out", b]) == 0
+    out = capsys.readouterr().out
+    assert "a.json: python 3.11.9, torch 2.6.0, gpu GeForce GTX 1060" in out
+    assert "b.json: python 3.11.9, torch 2.1.0, gpu none, differs: numpy=2.0.0" in out
+    assert out.count("ENV MISMATCH") == 1
+
+
+def test_report_only_with_matching_envs_says_envs_match(tmp_path, capsys):
+    a = _env_report_with_gpu(tmp_path / "a.json", {"torch": "2.6.0"}, "large-v3 (int8)", None)
+    b = _env_report_with_gpu(tmp_path / "b.json", {"torch": "2.6.0"}, "CohereLabs/cohere-transcribe-2.0 (fp16)", None)
+    assert ab.main(["--report-only", "--out", a, "--out", b]) == 0
+    out = capsys.readouterr().out
+    assert "envs match" in out
+    assert "MISMATCH" not in out
+
+
+def test_report_only_merge_with_a_pre_124_input_says_the_comparison_is_incomplete(tmp_path, capsys):
+    # old.json predates #124 and carries no env: the merge must name it, say the
+    # comparison is incomplete, and never claim the envs match. Dropping the
+    # env-less input from the comparison would lose the "no env record" line.
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"entrants": [_ok_entrant("large-v3 (int8)", ["x"])], "agreement_wer": {}}))
+    new = _env_report(tmp_path / "new.json", {"torch": "2.6.0"}, "CohereLabs/cohere-transcribe-2.0 (fp16)")
+    assert ab.main(["--report-only", "--out", str(old), "--out", new]) == 0
+    out = capsys.readouterr().out
+    assert "old.json: no env record" in out
+    assert "incomplete" in out and "old.json" in out
+    assert "envs match" not in out
+
+
+def test_report_only_single_pre_124_input_prints_no_env_record(tmp_path, capsys):
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"entrants": [_ok_entrant("large-v3 (int8)", ["x"])], "agreement_wer": {}}))
+    assert ab.main(["--report-only", "--out", str(old)]) == 0
+    assert "old.json: no env record" in capsys.readouterr().out
+
+
 # --- round 3: aligner fault tolerance, tokenizer guard, fatal CUDA, incremental reports ---
 
 
@@ -2090,6 +2326,25 @@ def test_fatal_cuda_error_stops_remaining_gpu_entrants_writes_report_and_runs_ap
     assert by_model["nvidia/canary-1b-v2"]["error"] == "not-run: cuda-fatal earlier"
     assert by_model[FISH]["verdict"] == "ok"
     assert "fresh process" in capsys.readouterr().out
+
+
+def test_cuda_fatal_partial_report_carries_the_env_block(tmp_path, monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {"torch": "2.6.0"})
+    _stub_smi(monkeypatch)
+
+    def fake_run_entrant(name, *a, **k):
+        if name == "nvidia/parakeet-tdt-0.6b-v3":
+            raise RuntimeError("CUDA error: an illegal memory access was encountered")
+        return _ok_main_entry(name)
+
+    monkeypatch.setattr(ab, "run_entrant", fake_run_entrant)
+    out = tmp_path / "report.json"
+    rc = ab.main(["e1.mkv", "--models", "CohereLabs/cohere-transcribe-2.0-nano,nvidia/parakeet-tdt-0.6b-v3", "--out", str(out)])
+    assert rc != 0
+    report = json.loads(out.read_text())
+    assert report["env"]["packages"]["torch"] == "2.6.0"
+    assert report["env"]["gpu"]["name"] == "GeForce GTX 1060"
 
 
 def test_report_is_written_after_each_entrant_before_a_second_raises(tmp_path, monkeypatch):
@@ -2751,6 +3006,109 @@ def test_gemini_accepts_only_stop_finish_reason_and_caches_no_chunk(monkeypatch,
     assert list(tmp_path.glob("*.jsonl")) == []
 
 
+def test_gemini_max_output_tokens_default_and_override_reach_request_body(monkeypatch, capsys, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert run.ok, run.error
+    body = json.loads(t.calls[0]["body"])
+    assert body["generationConfig"]["maxOutputTokens"] == ab.GEMINI_MAX_OUTPUT_TOKENS_DEFAULT == 262144
+    out = capsys.readouterr().out
+    assert "--gemini-max-output-tokens unset: using the default 262144" in out
+    assert "maxOutputTokens=262144 (default)" in out
+
+    t2 = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run2 = _run_gemini(monkeypatch, t2, arm="timing", seconds=1, max_output_tokens=4096)
+    assert run2.ok, run2.error
+    body2 = json.loads(t2.calls[0]["body"])
+    assert body2["generationConfig"]["maxOutputTokens"] == 4096
+    out2 = capsys.readouterr().out
+    assert "maxOutputTokens=4096" in out2 and "maxOutputTokens=4096 (default)" not in out2
+
+
+def test_gemini_report_records_max_output_tokens(monkeypatch, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=1, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    entry = ab.run_entrant(GEMINI_MODEL, ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing", gemini_max_output_tokens=4096)
+    assert entry["gemini_max_output_tokens"] == 4096
+    assert entry["gemini_max_output_tokens_source"] == "flag"
+
+
+def test_gemini_report_marks_the_default_max_output_tokens_source(monkeypatch, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=1, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    entry = ab.run_entrant(GEMINI_MODEL, ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing")
+    assert entry["gemini_max_output_tokens"] == ab.GEMINI_MAX_OUTPUT_TOKENS_DEFAULT
+    assert entry["gemini_max_output_tokens_source"] == "default"
+
+
+@pytest.mark.parametrize("bad", [0, -1])
+def test_gemini_max_output_tokens_rejects_non_positive(monkeypatch, bad):
+    monkeypatch.setenv("GEMINI_API_KEY", GEMINI_KEY)
+    t = _Transport()
+    run = ab.run_gemini(GEMINI_MODEL, ["a.mkv"], arm="timing", max_output_tokens=bad, transport=t)
+    assert not run.ok
+    assert "max-output-tokens" in run.error and "positive" in run.error
+    assert t.calls == []
+    with pytest.raises(SystemExit):
+        ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-max-output-tokens", str(bad)])
+
+
+def test_gemini_incomplete_response_writes_failed_file_without_secrets(monkeypatch, tmp_path, _no_network):
+    doc = {
+        "candidates": [
+            {
+                "finishReason": "MAX_TOKENS",
+                "content": {"parts": [{"text": "repeated repeated repeated"}]},
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 262144},
+    }
+    t = _Transport((200, {}, doc))
+    out_path = str(tmp_path / "gem.json")
+    run = _run_gemini(monkeypatch, t, videos=("Show - S01E01.mkv",), arm="timing", seconds=1, out_path=out_path)
+    assert "MAX_TOKENS" in run.episodes[0]["error"]
+    files = list((tmp_path / "failed").glob("*.json"))
+    assert len(files) == 1
+    assert files[0].name.startswith("Show - S01E01.mkv-chunk0-") and files[0].name.endswith(".json")
+    payload = json.loads(files[0].read_text())
+    assert payload == {
+        "finishReason": "MAX_TOKENS",
+        "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 262144},
+        "text": "repeated repeated repeated",
+    }
+    assert GEMINI_KEY not in files[0].read_text()
+    assert _chunk_records(tmp_path) == []
+
+    second = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run2 = _run_gemini(monkeypatch, second, videos=("Show - S01E01.mkv",), arm="timing", seconds=1, out_path=out_path)
+    assert run2.ok
+    assert len(second.calls) == 1
+
+
+def test_gemini_failed_response_write_error_logs_and_keeps_original_error(monkeypatch, tmp_path, capsys, _no_network):
+    (tmp_path / "failed").write_text("not a directory")
+    doc = {
+        "candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "loop"}]}}],
+        "usageMetadata": {"promptTokenCount": 1},
+    }
+    t = _Transport((200, {}, doc))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1, out_path=str(tmp_path / "gem.json"))
+    assert "MAX_TOKENS" in run.episodes[0]["error"]
+    out = capsys.readouterr().out
+    assert "could not write failed response" in out
+    assert "MAX_TOKENS" in out
+
+
 def test_gemini_checks_every_candidates_finish_reason():
     doc = {
         "candidates": [
@@ -2806,6 +3164,22 @@ def test_gemini_timeout_flag_reaches_the_runner(monkeypatch):
     monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
     assert ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-timeout-s", "900"]) == 0
     assert seen["timeout_s"] == 900.0
+
+
+def test_gemini_max_output_tokens_flag_reaches_the_runner_and_rejects_zero(monkeypatch):
+    seen = {}
+
+    def fake_run_gemini(name, videos, **kw):
+        seen.update(kw)
+        run = ab.GeminiRun(name)
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    assert ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-max-output-tokens", "4096"]) == 0
+    assert seen["max_output_tokens"] == 4096
+    with pytest.raises(SystemExit):
+        ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-max-output-tokens", "0"])
 
 
 def test_gemini_read_timeout_is_resent_only_once_and_warns_of_double_charge(monkeypatch, capsys, _no_network):

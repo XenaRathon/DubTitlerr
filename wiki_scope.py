@@ -7,8 +7,9 @@ glossary_verify.tag_arcs (GLOSSARY_ARC_TAGS=1) calls it for a glossary that carr
 library season (arc_index, season_page) or one for the whole show (whole_wiki), and stores the titles in the glossary's
 ``arc_titles`` / ``arc_coverage`` under the key ``scope:<rung>:<season or all>``. Only COMPLETE results are stored.
 
-The ``wiki_scope`` block (all keys optional except ``rung`` and ``wiki``; ``wiki`` must be an https api.php on fandom.com,
-bulbapedia.bulbagarden.net or a host listed in WIKI_HOST_ALLOW):
+The ``wiki_scope`` block (all keys optional except ``rung`` and ``wiki``; ``wiki`` must be an https MediaWiki ``api.php``
+URL on an allowed host -- fandom.com and bulbapedia.bulbagarden.net by default, plus any host named in WIKI_HOST_ALLOW;
+WIKI_HOST_ALLOW=* opts into any public https host, resolved and vetted per request):
 
     rung             arc_index | season_page | whole_wiki
     wiki             the api.php URL
@@ -36,6 +37,7 @@ Examples (documentation only; they belong in a show's own glossary file, never i
                        "part": "Part II", "season_offsets": {"2": 32, "3": 53}}
     Pokemon           {"rung": "season_page", "wiki": "https://bulbapedia.bulbagarden.net/w/api.php",
                        "season_page": "S{season:02d}"}
+    Wikipedia         {"rung": "whole_wiki", "wiki": "https://en.wikipedia.org/w/api.php"}
     Marriagetoxin     {"rung": "whole_wiki", "wiki": "https://marriagetoxin.fandom.com/api.php"}
     Chainsmoker Cat   {"rung": "whole_wiki", "wiki": "https://chainsmoker-cat.fandom.com/api.php"}
 
@@ -47,7 +49,6 @@ left out of the verify gate's universe (it would contain every page verify can p
 from __future__ import annotations
 
 import html
-import os
 import re
 import urllib.parse
 from collections.abc import Callable
@@ -89,26 +90,13 @@ DEFAULT_STRUCTURAL_DENY = [
 
 
 def _validate_wiki_url(wiki: str) -> tuple[bool, str]:
-    """Validate wiki URL scheme (https) and host against allowed suffixes."""
-    parsed = urllib.parse.urlsplit(wiki)
-    if parsed.scheme != "https":
-        return False, f"wiki url must use https scheme: {wiki!r}"
-    host = (parsed.hostname or "").lower()
-    if not host:
-        return False, f"missing host in wiki url: {wiki!r}"
-
-    allowed = [".fandom.com", "fandom.com", "bulbapedia.bulbagarden.net"]
-    env_allow = os.environ.get("WIKI_HOST_ALLOW", "")
-    if env_allow:
-        for extra in env_allow.split(","):
-            extra = extra.strip().lower()
-            if extra:
-                allowed.append(extra)
-
-    for a in allowed:
-        if host == a or host.endswith(a if a.startswith(".") else "." + a):
-            return True, ""
-    return False, f"disallowed wiki host {host!r} (not in allowed hosts)"
+    """Validate an explicit wiki url with the shared fetch guard: https on port 443, no userinfo, no IP-literal or
+    internal host, a MediaWiki ``api.php`` endpoint, and a host allowed by WIKI_HOST_ALLOW (default fandom.com and
+    bulbapedia.bulbagarden.net; ``WIKI_HOST_ALLOW=*`` allows any public https host)."""
+    problem = glossary_verify._wiki_fetch_problem(wiki, ("https",))
+    if problem:
+        return False, f"disallowed wiki url: {problem} ({wiki!r})"
+    return True, ""
 
 
 def _resolve_redirects(

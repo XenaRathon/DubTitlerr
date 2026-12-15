@@ -223,7 +223,7 @@ VERIFY_WRITE_WHOLE_WORD^glossary^bool^true^gen^next_show^-^Write whole words^Onl
 WIKI_ALLOW_HTTP^glossary^bool^false^gen^next_show^-^Allow plain-http wikis^Allow a wiki over http instead of https.
 WIKI_CACHE_DIR^glossary^string^"/config/wiki_cache"^gen^next_show^-^Wiki cache folder^Where fetched wiki indexes are cached.
 WIKI_CACHE_TTL^glossary^int^2592000^gen^next_show^-^Wiki cache lifetime (s)^How long a cached wiki index is reused.
-WIKI_HOST_ALLOW^glossary^string^""^gen^next_show^-^Allowed wiki hosts^Comma-separated extra wiki hosts.
+WIKI_HOST_ALLOW^glossary^string^""^gen^next_show^-^Allowed wiki hosts^Comma-separated extra wiki hosts (fandom.com and bulbapedia.bulbagarden.net are always allowed); set to * to opt into any public https MediaWiki host.
 WIKI_HTTP_TIMEOUT^glossary^int^20^gen^next_show^-^Wiki request timeout (s)^Limit for one wiki request.
 WORDLIST_PATH^glossary^string^"/usr/share/dict/american-english"^gen,merge^next_show^-^Word list file^Dictionary used to spot ordinary words.
 LEN_RATIO_MAX^repair^float^1.5^merge^next_merge_pass^-^Longest repair ratio^Longest allowed repaired line relative to the original.

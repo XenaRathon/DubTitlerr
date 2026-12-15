@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import difflib
+import http.client
 import ipaddress
 import json
 import os
@@ -794,21 +795,91 @@ def wiki_candidates(title: str) -> list[str]:
     return out
 
 
+DEFAULT_WIKI_HOST_ALLOW = (".fandom.com", "fandom.com", "bulbapedia.bulbagarden.net")
+
+
+def _wiki_host_policy() -> tuple[bool, list[str]]:
+    """(wildcard, allowed_suffixes) from WIKI_HOST_ALLOW, read per call.
+
+    Unset/empty keeps origin/main's allowlist (fandom.com, bulbapedia.bulbagarden.net); other comma-separated entries are
+    added the same way origin/main added them. A `*` entry opts into any public https MediaWiki host (wildcard), which the
+    fetch layer resolves and vets and pins the connection to the checked address."""
+    raw = os.environ.get("WIKI_HOST_ALLOW", "")
+    entries = [e.strip().lower() for e in raw.split(",") if e.strip()]
+    if "*" in entries:
+        return True, []
+    return False, [*DEFAULT_WIKI_HOST_ALLOW, *entries]
+
+
+def _host_allowed(host: str, allowed: list[str]) -> bool:
+    for a in allowed:
+        if host == a or host.endswith(a if a.startswith(".") else "." + a):
+            return True
+    return False
+
+
+_IPV4_LEGACY_RE = re.compile(r"(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*")
+
+
+def _is_ip_literal(host: str) -> bool:
+    h = host.strip("[]").rstrip(".").lower()
+    try:
+        ipaddress.ip_address(h)
+        return True
+    except ValueError:
+        pass
+    return bool(_IPV4_LEGACY_RE.fullmatch(h))
+
+
 def _wiki_url_problem(url: str, schemes: tuple = ("https",)) -> str:
-    """Why ``url`` may not be fetched as a wiki api, or "" when it may: a scheme in ``schemes`` (compared case-insensitively;
-    urllib is case-insensitive too, so FILE:///x must not slip past a case-sensitive check), a host, no userinfo."""
+    """Why ``url`` may not be a wiki URL, or "" when it may: a scheme in ``schemes`` (compared case-insensitively;
+    urllib is case-insensitive too, so FILE:///x must not slip past a case-sensitive check), a host, no userinfo, https on
+    port 443 only, no IP-literal host (public literals included), and not an internal/link-local host. Does not require an
+    api.php path -- normalize_api normalizes page URLs with this check."""
     try:
         parts = urllib.parse.urlsplit((url or "").strip())
         host = parts.hostname
     except ValueError:
         return "unparseable url"
-    if parts.scheme.lower() not in schemes:
+    scheme = parts.scheme.lower()
+    if scheme not in schemes:
         return f"scheme {parts.scheme!r} is not allowed"
     if not host:
         return "no host"
     if "@" in parts.netloc:
         return "credentials in the url"
+    try:
+        port = parts.port
+    except ValueError:
+        return "unparseable port"
+    if scheme == "https" and port not in (None, 443):
+        return f"port {port} is not allowed (https must use port 443)"
+    if _is_ip_literal(host):
+        return f"ip-literal wiki host {host!r} is not allowed"
     return _internal_host(host)
+
+
+def _wiki_fetch_problem(url: str, schemes: tuple = ("https",)) -> str:
+    """Everything a wiki fetch (initial URL and every redirect hop) must satisfy: _wiki_url_problem, a MediaWiki
+    ``api.php`` path, and (unless WIKI_HOST_ALLOW=*) a host on the allowlist.
+
+    Plain HTTP (only reachable with the WIKI_ALLOW_HTTP=1 test switch) is refused in WIKI_HOST_ALLOW=* mode: a vetted
+    public hostname is fetched only through the pinned HTTPS connection, never through urllib's unpinned HTTP handler.
+    A literal loopback host is the only exception (it is still refused below by _internal_host/_is_ip_literal unless a
+    test explicitly stubs those)."""
+    problem = _wiki_url_problem(url, schemes)
+    if problem:
+        return problem
+    parts = urllib.parse.urlsplit((url or "").strip())
+    if parts.scheme.lower() == "http" and _wiki_host_policy()[0] and not _is_loopback_name(parts.hostname or ""):
+        return "plain http is not allowed in WIKI_HOST_ALLOW=* mode"
+    if not _API_SUFFIX_RE.search(parts.path or ""):
+        return "wiki url must point at a MediaWiki api.php endpoint"
+    host = (parts.hostname or "").rstrip(".").lower()
+    wildcard, allowed = _wiki_host_policy()
+    if not wildcard and not _host_allowed(host, allowed):
+        return f"disallowed wiki host {host!r} (not in WIKI_HOST_ALLOW)"
+    return ""
 
 
 def _internal_host(host: str) -> str:
@@ -822,7 +893,7 @@ def _internal_host(host: str) -> str:
         ip = ipaddress.ip_address(host)
     except ValueError:
         ip = None
-    if ip is None and re.fullmatch(r"(0x[0-9a-f]*|[0-9]+)(\.(0x[0-9a-f]*|[0-9]+))*", host):
+    if ip is None and _IPV4_LEGACY_RE.fullmatch(host):
         # Legacy IPv4 spellings the resolver accepts (2130706433, 127.1, 0177.0.0.1, 0x7f000001): parse them as it would.
         try:
             ip = ipaddress.IPv4Address(socket.inet_aton(host))
@@ -835,14 +906,69 @@ def _internal_host(host: str) -> str:
     return "" if ip.is_global and not ip.is_multicast else "internal host"
 
 
+def _resolve_host(host: str, port: int = 443) -> list[str]:
+    """Resolve ``host`` to its IPv4/IPv6 address strings (seam for tests)."""
+    infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addrs: list[str] = []
+    for info in infos:
+        addr = info[4][0]
+        if addr not in addrs:
+            addrs.append(addr)
+    return addrs
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """False for private, loopback, link-local, CGNAT, multicast, reserved, unspecified and IPv4-mapped forms of those."""
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return bool(ip.is_global) and not (
+        ip.is_multicast or ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_unspecified
+    )
+
+
+def _vet_host(host: str) -> str:
+    """Resolve ``host`` once and reject it if ANY resolved address is non-public; return the address to connect to.
+
+    Used in WIKI_HOST_ALLOW=* mode; the returned IP is what the pinned HTTPS connection uses, so a later DNS answer cannot
+    redirect the connection (no TOCTOU / rebinding)."""
+    h = host.strip("[]").rstrip(".").lower()
+    if not h or h == "localhost" or h.endswith(".localhost") or _is_ip_literal(h):
+        raise ValueError(f"disallowed wiki host {host!r}")
+    try:
+        addrs = _resolve_host(h, 443)
+    except OSError as e:
+        raise ValueError(f"wiki host {host!r} did not resolve: {e}") from None
+    if not addrs:
+        raise ValueError(f"wiki host {host!r} did not resolve")
+    for addr in addrs:
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            raise ValueError(f"wiki host {host!r} resolved to an invalid address") from None
+        if not _is_public_ip(ip):
+            raise ValueError(f"wiki host {host!r} resolves to a non-public address")
+    return addrs[0]
+
+
+_API_SUFFIX_RE = re.compile(r"(?:^|/)api\.php$", re.IGNORECASE)
+
+
 def normalize_api(url: str) -> str | None:
-    """Reduce any wiki URL to its `<scheme>://<host>/api.php`; None for anything that is not an http(s) URL with a host and no
+    """Reduce any wiki URL to its MediaWiki api base; None for anything that is not an http(s) URL with a host and no
     credentials (file://, ftp://, javascript:, a bare word): resolve_wiki then finds no wiki. http is accepted here and refused
-    at fetch time unless WIKI_ALLOW_HTTP=1, so a config naming it fails in one place."""
+    at fetch time unless WIKI_ALLOW_HTTP=1, so a config naming it fails in one place.
+
+    A path that already ENDS in api.php is kept: a plain MediaWiki does not necessarily serve the api at the host root
+    (Wikipedia and Bulbapedia use /w/api.php), and reducing those to <host>/api.php would 404 on a valid config.
+    Every other path (/wiki/Spandam, /w/index.php) is dropped, as before."""
     if _wiki_url_problem(url, ("https", "http")):
         return None
     parts = urllib.parse.urlsplit(url.strip())
-    return f"{parts.scheme.lower()}://{parts.netloc}".rstrip("/") + "/api.php"
+    base = f"{parts.scheme.lower()}://{parts.netloc}".rstrip("/")
+    path = parts.path or ""
+    if _API_SUFFIX_RE.search(path):
+        return base + path
+    return base + "/api.php"
 
 
 def allpages_url(api: str, apcontinue: str | None = None) -> str:
@@ -853,42 +979,135 @@ def allpages_url(api: str, apcontinue: str | None = None) -> str:
 
 
 def parse_allpages(resp: dict) -> tuple[list[str], str | None]:
-    titles = [p["title"] for p in resp.get("query", {}).get("allpages", [])]
-    return titles, resp.get("continue", {}).get("apcontinue")
+    """Titles and continuation from an allpages reply. Any API error or malformed shape raises ValueError so a partial
+    pagination can never be mistaken for the complete wiki index."""
+    if not isinstance(resp, dict) or "error" in resp:
+        raise ValueError("malformed allpages response")
+    query = resp.get("query")
+    if not isinstance(query, dict):
+        raise ValueError("malformed allpages response: no query")
+    pages = query.get("allpages", [])
+    if not isinstance(pages, list):
+        raise ValueError("malformed allpages response: allpages is not a list")
+    titles: list[str] = []
+    for page in pages:
+        if not isinstance(page, dict) or not isinstance(page.get("title"), str):
+            raise ValueError("malformed allpages response: page without a title")
+        titles.append(page["title"])
+    cont = resp.get("continue", {})
+    if cont is None:
+        cont = {}
+    if not isinstance(cont, dict):
+        raise ValueError("malformed allpages response: continue is not an object")
+    apcontinue = cont.get("apcontinue")
+    if apcontinue is not None and not isinstance(apcontinue, str):
+        raise ValueError("malformed allpages response: apcontinue is not a string")
+    return titles, apcontinue
+
+
+def _is_loopback_name(host: str) -> bool:
+    h = (host or "").strip("[]").rstrip(".").lower()
+    if h == "localhost" or h.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(h).is_loopback
+    except ValueError:
+        return False
 
 
 def _wiki_schemes() -> tuple:
+    """Allowed fetch schemes. WIKI_ALLOW_HTTP=1 is a test-only switch: plain HTTP is accepted only for a literal
+    loopback host or an explicitly allowlisted test host; _wiki_fetch_problem refuses plain HTTP for every vetted
+    public hostname in WIKI_HOST_ALLOW=* mode, including redirect hops, so it can never bypass the pinned connection."""
     return ("https", "http") if os.environ.get("WIKI_ALLOW_HTTP") == "1" else ("https",)
 
 
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection that connects to a pre-vetted IP, with SNI, the Host header and certificate verification kept on
+    the hostname (WIKI_HOST_ALLOW=* mode)."""
+
+    def __init__(self, host, *args, pinned_ip: str | None = None, **kwargs):
+        self._pinned_ip = pinned_ip
+        super().__init__(host, *args, **kwargs)
+
+    def connect(self):
+        if not self._pinned_ip:
+            return super().connect()
+        self.sock = socket.create_connection((self._pinned_ip, self.port), self.timeout, self.source_address)
+        try:
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+        except Exception:
+            self.sock.close()
+            self.sock = None
+            raise
+
+
+class _WikiHTTPSHandler(urllib.request.HTTPSHandler):
+    """urllib HTTPS handler whose connection is pinned to the vetted IP in wildcard mode."""
+
+    def https_open(self, req):
+        vetted = getattr(req, "_wiki_vetted_ip", None)
+        if vetted is None:
+            wildcard, _ = _wiki_host_policy()
+            if wildcard:
+                vetted = _vet_host(urllib.parse.urlsplit(req.full_url).hostname or "")
+        if vetted is not None:
+            return self.do_open(
+                lambda host, **kw: _PinnedHTTPSConnection(host, pinned_ip=vetted, **kw),
+                req,
+                context=self._context,
+            )
+        return super().https_open(req)
+
+
 class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
-    """Follows a redirect only to a URL that _wiki_url_problem accepts, so an https -> http / ftp redirect never leaves the
-    machine (urllib would follow it and only the final geturl() check would refuse the already-made request). Raises ValueError,
-    which callers of _http_json already swallow."""
+    """Follows a redirect only to a URL that _wiki_fetch_problem accepts (scheme, port 443, no userinfo/IP literal,
+    api.php path, allowlist), so an https -> http / ftp / disallowed-host redirect never leaves the machine (urllib would
+    follow it and only the final geturl() check would refuse the already-made request). In WIKI_HOST_ALLOW=* mode the
+    redirect hostname is resolved and vetted too. Raises ValueError, which callers of _http_json already swallow."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        problem = _wiki_url_problem(newurl, _wiki_schemes())
+        problem = _wiki_fetch_problem(newurl, _wiki_schemes())
         if problem:
             raise ValueError(f"refused wiki url: redirect to {problem}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        newreq = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if newreq is not None:
+            wildcard, _ = _wiki_host_policy()
+            if wildcard:
+                newreq._wiki_vetted_ip = _vet_host(urllib.parse.urlsplit(newurl).hostname or "")
+        return newreq
 
 
 def _urlopen(req, timeout=None):
-    """urlopen with the guarded redirect handler (one seam for tests)."""
+    """urlopen with the guarded redirect handler (one seam for tests). In WIKI_HOST_ALLOW=* mode the opener also
+    disables proxy env handlers with ProxyHandler({}) so HTTP(S)_PROXY can never rewrite the host or tunnel away from
+    the pinned destination; in default/allowlist mode the default urllib proxy handling is kept, as before."""
+    if _wiki_host_policy()[0]:
+        return urllib.request.build_opener(urllib.request.ProxyHandler({}), _GuardedRedirect, _WikiHTTPSHandler()).open(
+            req, timeout=timeout
+        )
     return urllib.request.build_opener(_GuardedRedirect).open(req, timeout=timeout)
 
 
 def _http_json(url: str) -> dict:
-    """GET ``url`` as JSON. https only (http with WIKI_ALLOW_HTTP=1, for tests): a wiki value from a glossary or an override
-    must not reach urlopen as file:// or ftp://. Raises ValueError for a refused URL (callers already swallow any exception),
-    and for a response that ended up on a scheme that is not allowed (a redirect)."""
-    problem = _wiki_url_problem(url, _wiki_schemes())
+    """GET ``url`` as JSON. https only, port 443 (http with WIKI_ALLOW_HTTP=1, for tests, and never for a vetted
+    public hostname in WIKI_HOST_ALLOW=* mode): a wiki value from a glossary or an override must not reach urlopen as
+    file:// or ftp://. Raises ValueError for a refused URL (callers already swallow any exception), and for a response
+    that ended up on a scheme that is not allowed (a redirect). In WIKI_HOST_ALLOW=* mode the hostname is resolved,
+    every address vetted, and the vetted IP pinned on the request for the HTTPS connection."""
+    problem = _wiki_fetch_problem(url, _wiki_schemes())
     if problem:
         raise ValueError(f"refused wiki url: {problem}")
     req = urllib.request.Request(url, headers={"User-Agent": "DubTitlerr-glossary-verify"})
+    wildcard, _ = _wiki_host_policy()
+    if wildcard:
+        try:
+            req._wiki_vetted_ip = _vet_host(urllib.parse.urlsplit(url).hostname or "")
+        except ValueError as e:
+            raise ValueError(f"refused wiki url: {e}") from None
     with _urlopen(req, timeout=HTTP_TIMEOUT) as r:
         final = r.geturl() if hasattr(r, "geturl") else url
-        if _wiki_url_problem(final, _wiki_schemes()):
+        if _wiki_fetch_problem(final, _wiki_schemes()):
             raise ValueError("refused wiki url: redirected to a scheme that is not allowed")
         return json.loads(r.read())
 
@@ -1199,7 +1418,10 @@ def redirect_targets(wiki_api: str, titles) -> tuple[dict[str, str], bool]:
 
 
 def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
-    """Cached main-namespace (ns=0) page-title list for the wiki."""
+    """Cached main-namespace (ns=0) page-title list for the wiki.
+
+    A pagination is all-or-nothing: an error, API error object or malformed reply on ANY page makes the result incomplete,
+    so it is neither cached nor returned (the caller then has no titles and verifies nothing)."""
     os.makedirs(CACHE_DIR, exist_ok=True)
     cache = os.path.join(CACHE_DIR, re.sub(r"[^A-Za-z0-9]+", "_", show_key) + ".json")
     try:
@@ -1210,15 +1432,24 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
         pass
     titles: list[str] = []
     cont = None
-    for _ in range(40):  # page cap (40 * 500 = 20k titles)
+    complete = True
+    pages = 0
+    while True:
+        if pages >= 40:  # page cap (40 * 500 = 20k titles); a continuation still present is incomplete
+            complete = False
+            break
+        pages += 1
         try:
             resp = _http_json(allpages_url(wiki_api, cont))
+            ts, cont = parse_allpages(resp)
         except Exception:
+            complete = False
             break
-        ts, cont = parse_allpages(resp)
         titles += ts
         if not cont:
             break
+    if not complete:
+        return []
     if titles:
         common.write_json_atomic(cache, {"api": wiki_api, "fetched_at": time.time(), "titles": titles})
     return titles

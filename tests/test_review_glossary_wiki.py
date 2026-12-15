@@ -211,8 +211,10 @@ def test_internal_hosts_are_refused_everywhere(gdir, monkeypatch, bad):
 
 
 def test_public_hosts_still_pass():
-    for ok in ("https://yugioh.fandom.com", "https://1.1.1.1/", "https://[2606:4700::1111]/", "https://localhost.example.com"):
+    for ok in ("https://yugioh.fandom.com", "https://localhost.example.com"):
         assert glossary_verify._wiki_url_problem(ok) == "", ok
+    for bad in ("https://1.1.1.1/", "https://[2606:4700::1111]/"):
+        assert "ip-literal" in glossary_verify._wiki_url_problem(bad), bad
 
 
 def test_redirect_to_loopback_is_refused():
@@ -273,8 +275,9 @@ def test_legacy_ipv4_forms_and_cgnat_are_refused(bad):
 
 
 def test_real_hostnames_with_digits_still_pass():
-    for ok in ("https://yugioh.fandom.com", "https://3dsmax.fandom.com", "https://0x.example.com", "https://8.8.8.8"):
+    for ok in ("https://yugioh.fandom.com", "https://3dsmax.fandom.com", "https://0x.example.com"):
         assert glossary_verify._wiki_url_problem(ok) == "", ok
+    assert "ip-literal" in glossary_verify._wiki_url_problem("https://8.8.8.8")
 
 
 def test_refusal_text_says_https(gdir):
