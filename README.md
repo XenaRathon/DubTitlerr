@@ -32,7 +32,7 @@ flowchart LR
     D --> E[Repair<br/>LLM]
     E --> F[Hallucination<br/>gate]
     F --> G[Merge signs<br/>and songs]
-    G --> H[Mux into file<br/>+ Plex refresh]
+    G --> H[Sidecar file, or mux<br/>+ Plex refresh]
     E -. changed lines .-> R[Review queue<br/>in the web UI]
 ```
 
@@ -41,7 +41,7 @@ flowchart LR
 - Repair low-confidence and name-suspect lines with an LLM over any OpenAI-compatible endpoint (your own llama.cpp or Ollama with qwen3-4b-instruct by default, or a hosted API), anchored on the embedded fansub dialogue when present.
 - Drop hallucinated music, silence, and blocklist lines, collapse runaway repeats, and flag the uncertain for review.
 - Merge the on-screen signs and song lyrics into the same subtitle.
-- Mux the result into the file (mp4 episodes are remuxed to mkv) as a default Dubtitles track with the MKV fonts; English audio set default.
+- Deliver the result. By default it is saved beside the video as a subtitle file (`.eng.dubtitles.ass`, or `.srt` when there are no signs), and the video is never touched. Set `OUTPUT_MODE=mux` to embed it in the file instead (mp4 episodes are remuxed to mkv) as a default Dubtitles track with the MKV fonts, with a 14-day backup of the original.
 - Re-run safely: a version-stamped .dubtitles.done sidecar makes the pipeline idempotent and incremental.
 
 ## Features
@@ -49,8 +49,9 @@ flowchart LR
 - Web UI accounts and roles: admins manage settings and keys, users review and submit verdicts.
 - Every pipeline setting listed under Settings in nine categories, with the first wave editable in place.
 - Connections: named LLM endpoints (llama.cpp, Ollama, OpenAI-compatible) with write-only keys, tested and assigned per stage.
-- Run requests with a schedule window on the Runs page, plus library sweep control.
-- Sonarr and Radarr webhooks queue new downloads automatically.
+- Run requests for a show, a season or a range of seasons, with a schedule window on the Runs page, a "Now running" status for each loop, and library sweep control.
+- A `/healthz` probe for uptime monitors.
+- Sonarr and Radarr webhooks queue new downloads automatically (Scryer is on the roadmap).
 - Review queue with audio previews, word diffs, staged batch saves, and shared-line review (classic page still at /).
 - Per-show glossary mined from your files and wiki-verified, with a per-show wiki override.
 - Per-episode Plex refresh as each episode finishes.
@@ -60,38 +61,46 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.3.0
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.0
 docker compose up -d
 ```
 
-Then open `http://<host>:8842/review/setup` to create the admin account. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first muxed show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
+Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
 ## Requirements
 
 - An NVIDIA GPU with CUDA for transcription; 6 GB is enough for either Whisper model at the default int8.
 - Docker with the NVIDIA container runtime (install nvidia-container-toolkit on the host, or transcription falls back to CPU).
 - An OpenAI-compatible endpoint for repair: llama.cpp serving qwen3-4b-instruct is the default, or use a hosted API with a key ([Repair with a hosted model](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#repair-with-a-hosted-model)). A hosted API receives the lines it repairs.
-- Everything else (ffmpeg, Python packages) is baked into the image, so there is nothing else to install.
+- Everything else (ffmpeg, Python packages) is baked into the image, so there is nothing else to install. The image runs Python 3.10; a source install needs Python 3.11 or newer (until #112).
 
 ## Documentation
 
 | Page                                                                                         | What is there                                                             |
 | -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
 | [Home](https://github.com/XenaRathon/DubTitlerr/wiki/Home)                                   | Start here: install path, per-episode pipeline, requirements.             |
-| [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show)             | Full walkthrough: one season from model server to muxed track.            |
+| [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show)             | Full walkthrough: one season from model server to finished subtitle.      |
 | [How-to guides](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides)                 | Recipes for one problem each (queue, repair backend, accounts, webhooks). |
 | [Reference](https://github.com/XenaRathon/DubTitlerr/wiki/Reference)                         | Every variable, glossary field, sidecar, stage outcome, and route.        |
 | [Why it works this way](https://github.com/XenaRathon/DubTitlerr/wiki/Why-It-Works-This-Way) | The reasoning behind the guards, queues, and defaults.                    |
 | [Choosing an ASR model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-an-ASR-Model) | Measured evidence behind the transcription defaults.                      |
 | [Agent guide](docs/AGENT-GUIDE.md)                                                           | Setup, troubleshooting, and contributing in agent-actionable form.        |
 
+## Upgrading from 0.3.0
+
+0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
+
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.3.0`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.0`) instead of `:latest`.
 
 ## Roadmap
 
-Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap).
+Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up: Scryer compatibility, a state database after 0.4.0, and a download-first community as 1.0.
+
+## Reporting problems
+
+Open an issue and pick a form: [bug report or feature request](https://github.com/XenaRathon/DubTitlerr/issues/new/choose). Usage questions go to the docs site, https://dubtitlerr.com.
 
 ## License
 

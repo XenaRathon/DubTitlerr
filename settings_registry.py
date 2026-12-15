@@ -108,6 +108,8 @@ _wave('MUX_BACKUP_DAYS', 'output', 'Keep mux backups (days)', 'Mux mode keeps a 
 _wave('MUX_BACKUP_MIN_FREE_PCT', 'output', 'Free space that mux backups give way to (%)', 'When the disk holding the backups has less free space than this percentage, the oldest backups are deleted first until it is above it again, even if they are younger than the retention days. A deleted backup can no longer restore the original video. 0 turns this off.', 'float', 10.0, 'merge', 'next_merge_pass', min=0, max=50)
 _wave('REVIEW_GATE_SHOWS', 'output', 'Shows held for review', 'Colon-separated show folder names. An episode of a listed show is held back from delivery only while it has a repair nobody has reviewed yet; every other episode of the show is delivered as usual.', 'string', '', 'merge', 'next_merge_pass', pattern=r"[^,]{0,512}", pattern_help='use colon-separated show folder names')
 _wave('REVIEW_GATE_STALE_DAYS', 'output', 'Review gate stale after (days)', 'Days after which a held episode only gets a log line; it stays held.', 'float', 7.0, 'merge', 'next_merge_pass', min=0, max=3650)
+# PUBLISH_GATE stays read-only in the UI for now (like DUR_TOL): the operator sets it
+# in the container environment, and the merge pass reads it from there.
 _wave('MERGE_INTERVAL', 'output', 'Merge interval (s)', 'Seconds between merge passes.', 'int', 600, 'container', 'restart', min=1, max=604800)
 _wave('MERGE_WINDOW', 'schedule', 'Merge window', 'Hours in which a merge pass may run, HH:MM-HH:MM; empty means always.', 'string', '', 'container', 'restart', pattern=r"|(?:[01]\d|2[0-3]):[0-5]\d-(?:[01]\d|2[0-3]):[0-5]\d", pattern_help='use HH:MM-HH:MM or leave empty')
 _wave('WATCH_QUEUE_WINDOW_DAYS', 'schedule', 'Watch queue window (days)', 'Queue only shows watched within this many days; empty turns the watch queue off.', 'int', None, 'gen', 'next_sweep', min=1, max=3650)
@@ -179,6 +181,15 @@ WHISPER_AUDIO_FILTER^transcription^string^"highpass=f=80,compand=attacks=0.001:d
 SEASON_PRIORITY_FILE^transcription^string^""^gen^next_show^-^Season priority file^File ordering seasons within a show.
 SEASON_START^transcription^int^0^gen^next_show^-^First season^Season the sweep starts from.
 DUR_TOL^output^float^2^merge^next_merge_pass^-^Duration tolerance (s)^Largest length difference allowed between video and subtitles.
+PUBLISH_GATE^output^enum^"report"^merge^next_merge_pass^-^Publish gate^off skips the publish gate; report (the default) logs its findings and delivers anyway; enforce refuses a failing episode and records the refusal. Any other value stops the merge pass. The thresholds below are the fork's values, a starting point, not tuned on ours.
+PUBLISH_GATE_MAX_CHARS^output^int^88^merge^next_merge_pass^-^Gate card width (chars)^Most characters allowed in one card after joining its lines; the fork's value, measured on the fork's library: a starting point, not tuned on ours.
+PUBLISH_GATE_MAX_LINE^output^int^46^merge^next_merge_pass^-^Gate line width (chars)^Longest single line allowed; the fork's value, measured on the fork's library: a starting point, not tuned on ours.
+PUBLISH_GATE_MAX_DUR^output^float^7.5^merge^next_merge_pass^-^Gate card duration (s)^Longest card allowed; the fork's value, measured on the fork's library: a starting point, not tuned on ours.
+PUBLISH_GATE_MIN_COVER^output^float^0.9^merge^next_merge_pass^-^Gate coverage floor^Last cue end over video duration; the fork's value, measured on the fork's library: a starting point, not tuned on ours.
+PUBLISH_GATE_MIN_CARDS_PER_MIN^output^float^6^merge^next_merge_pass^-^Gate density floor (cards/min)^Fewest cards per minute of video; the fork's value, measured on the fork's library: a starting point, not tuned on ours.
+PUBLISH_GATE_MIN_PUNCT_ENDED^output^float^0.5^merge^next_merge_pass^-^Gate punctuation floor^Share of sentence-final cards ending on punctuation; the fork's value, measured on the fork's library: a starting point, not tuned on ours.
+PUBLISH_GATE_MAX_ORPHAN^output^float^0.15^merge^next_merge_pass^-^Gate orphan ceiling^Largest share of lowercase-start cards after a sentence end; the fork's value, measured on the fork's library: a starting point, not tuned on ours.
+PUBLISH_GATE_MIN_NAME_LEN^output^int^3^merge^next_merge_pass^-^Gate name length floor^Shortest glossary key checked as a mishear; the fork's value.
 DUB_SUFFIX^output^string^".eng.dubtitles.srt"^merge^next_merge_pass^-^Sidecar suffix^File suffix of the dubtitle sidecar.
 MINE_EXTRACT_TIMEOUT^glossary^float^600^gen^next_show^-^Mining extract timeout (s)^Limit for extracting one embedded track.
 MINE_MAX_LOWER_SHARE^glossary^float^0.6^gen^next_show^-^Mining lowercase share^Names mostly written in lowercase are dropped above this share.
@@ -294,6 +305,7 @@ _load_tail()
 # Enumerations and formats for the connection-managed keys, and the three that an old runtime.env could carry: those stay storable
 # (the one-time migration writes them) and resettable, but are changed through Connections, never edited as plain values.
 for _key, _values in (
+    ("PUBLISH_GATE", ["off", "report", "enforce"]),
     ("REPAIR_BACKEND", ["llamacpp", "ollama", "openai"]),
     ("VERIFY_BACKEND", ["llamacpp", "ollama", "openai", "decision"]),
     ("ACQUIRE_BACKEND", ["llamacpp", "ollama", "openai", "decision"]),

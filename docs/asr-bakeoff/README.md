@@ -194,3 +194,16 @@ python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
 **Privacy.** A Gemini entrant uploads the episode's dub audio, a commercial recording, to Google. On the free tier the
 pricing page marks "Used to improve our products: Yes"; the logs policy says unpaid-services data may be reviewed by
 humans. Only run it on audio you may send to Google, and use a paid project if that is not acceptable.
+
+## Vocal separation for the bake-off
+
+`tools/separate_vocals.py` caches 16 kHz mono vocals stems for the bake-off (setup and outputs in
+[demucs.md](demucs.md)). Long audio is separated in overlapping windows, so peak RAM follows the window rather than the
+film:
+
+- `--chunk-min`: minutes of audio per window, default 10; `0` keeps the single-pass path for every length.
+- `--chunk-overlap` (alias `--overlap`): seconds of linear crossfade between windows, default 5.
+
+Windows are read from and streamed to disk one at a time. Audio that fits one window takes the unchanged single-pass
+path; the cache key includes the video path, model, segment and both chunking settings, so chunked and unchunked stems
+never reuse each other.

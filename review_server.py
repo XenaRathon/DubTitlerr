@@ -108,7 +108,18 @@ STEMS_TTL = float(os.environ.get("REVIEW_STEMS_TTL", "30"))
 # actually took. A list this expensive to rebuild is allowed to be an hour stale; a fresh
 # episode still appears within that, and immediately on restart.
 STEMS_TTL_FACTOR = float(os.environ.get("REVIEW_STEMS_TTL_FACTOR", "20"))
-_STEMS_CACHE = None  # (expiry, stems, filled_at): filled_at is the walk START, time.monotonic(), for /api/status's cache_age_s
+
+
+class _StemsCache(tuple):
+    """(expiry, stems, filled_at) plus the roots/config key that produced it; one object so the key and list swap atomically."""
+
+    def __new__(cls, expiry, stems, filled_at, key):
+        obj = super().__new__(cls, (expiry, stems, filled_at))
+        obj.key = key
+        return obj
+
+
+_STEMS_CACHE = None  # _StemsCache or (expiry, stems, filled_at); filled_at is the walk START (monotonic) for /api/status
 # One episode's open queue, filled by the same pass that discovers the episodes and dropped
 # when that pass is redone. The index reads every episode's queue jsonl AND its conf.json --
 # ~200s across the live library, on top of the walk.
@@ -302,6 +313,11 @@ def forget(stem: str) -> None:
     _QUEUE_MTIME.pop(stem, None)
 
 
+def _stems_cache_key():
+    """What the walk's result depends on: the configured media roots and the sidecar mirror config."""
+    return (tuple(ROOTS), common.MEDIA_ROOT, common.OUTPUT_ROOT)
+
+
 def known_stems() -> list:
     """Every episode stem this process can see, discovered by walking MERGE_ROOTS.
 
@@ -309,9 +325,10 @@ def known_stems() -> list:
     would let any caller read or overwrite anything this root process can reach."""
     global _STEMS_CACHE
     now = time.monotonic()
+    key = _stems_cache_key()
     # An EXPIRY, not a stamp: how long this list stays good depends on what it cost, and the
-    # caller cannot know that before the walk.
-    if _STEMS_CACHE and now < _STEMS_CACHE[0]:
+    # caller cannot know that before the walk. A seeded plain tuple has no key and is used as-is.
+    if _STEMS_CACHE and getattr(_STEMS_CACHE, "key", key) == key and now < _STEMS_CACHE[0]:
         return _STEMS_CACHE[1]
     out = []
     for root in ROOTS:
@@ -347,7 +364,7 @@ def known_stems() -> list:
     _QUEUE_MTIME.clear()
     # One tuple, one assignment: a reader never sees a list paired with another fill's timestamp. ``now`` is the
     # walk START -- the list describes the tree as the walk saw it from then on, not as of when it finished.
-    _STEMS_CACHE = (time.monotonic() + _stems_ttl(time.monotonic() - now), stems, now)
+    _STEMS_CACHE = _StemsCache(time.monotonic() + _stems_ttl(time.monotonic() - now), stems, now, key)
     return stems
 
 
