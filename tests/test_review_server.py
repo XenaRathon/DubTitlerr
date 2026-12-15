@@ -324,6 +324,25 @@ def test_known_stems_only_finds_episodes_under_the_configured_roots(tmp_path, mo
     assert review_server.handle_episode(str(outside / "b"))["error"] == "unknown episode"
 
 
+def test_changing_roots_does_not_serve_stems_from_the_previous_walk(tmp_path, monkeypatch):
+    """The cache belongs to the roots it was built from: a roots change at runtime must miss
+    the old walk instead of serving its stems until the TTL expires."""
+    first = tmp_path / "first"
+    first.mkdir()
+    (first / ("a" + review_server.CONF_SUFFIX)).write_text("[]")
+    second = tmp_path / "second"
+    second.mkdir()
+    (second / ("b" + review_server.CONF_SUFFIX)).write_text("[]")
+    monkeypatch.setattr(review_server, "ROOTS", [str(first)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
+
+    assert review_server.known_stems() == [str(first / "a")]
+
+    monkeypatch.setattr(review_server, "ROOTS", [str(second)])
+
+    assert review_server.known_stems() == [str(second / "b")]
+
+
 def test_the_router_gates_writes_and_passes_reads(tmp_path, monkeypatch):
     """route() is the whole request surface, tested directly -- no socket is opened."""
     monkeypatch.delenv("REVIEW_TOKEN", raising=False)
