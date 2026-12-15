@@ -3,6 +3,7 @@
 Status: open
 Created: 2026-12-15
 Type: code
+Review: single
 Assigned: coder3
 Reason: On Kaguya Demucs vocals, gemini-transcribe-1 ended chunk 11 of 12 with finishReason MAX_TOKENS twice, and nobody could see the text (a repetition loop is suspected). The harness sends no maxOutputTokens and Google documents no default; the documented ceiling for gemini-transcribe-1 is 262,144 output tokens (AI Studio model page, "Token and audio limits"). homelab will rerun that chunk set once this merges.
 Issue: XenaRathon/DubTitlerr#68
