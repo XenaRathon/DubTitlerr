@@ -101,7 +101,7 @@ For a minimum run, set `MEDIA_ROOT`, `CONFIG_ROOT` and a reachable repair endpoi
 
 - **Runs page (`#/runs`) and `POST /api/requests`** (admin) queue a show, a season, a range of seasons, or an episode pattern. `season` is a positive integer or `{"from": a, "to": b}` with `a <= b` and at most 50 seasons; two pending requests are duplicates only when show, season range, pattern and `force` all match.
 - **Sonarr and Radarr webhooks:** `POST /api/webhook/sonarr` and `/api/webhook/radarr`, authorised by `WEBHOOK_TOKEN` (header `X-Webhook-Token` or `?token=`). With `WEBHOOK_TOKEN` unset the routes answer 404. **There is no Scryer webhook in 0.4.0**: Scryer compatibility is planned. A person on Scryer queues from the Runs page or leaves `LIBRARY_SWEEP` on.
-- **The publish unit** (`deploy/dubtitlerr-publish.service` with its timer) exports reviewed subtitles to a public repository. It runs the image named by `DUBTITLERR_IMAGE` (default `ghcr.io/xenarathon/dubtitlerr:latest`; set it in `/etc/default/dubtitlerr-publish` to pin `:v0.4.0`) and mounts no source checkout. It is the maintainer's deployment aid; skip it for a normal install. `deploy/dubtitlerr-publish.timer.d/timezone.conf` is an example drop-in for a fixed time zone.
+- **The publish unit** (`deploy/dubtitlerr-publish.service` with its timer) exports reviewed subtitles to a public repository. It runs the image named by `DUBTITLERR_IMAGE` (default `ghcr.io/xenarathon/dubtitlerr:latest`; set it in `/etc/default/dubtitlerr-publish` to pin `:v0.4.1`) and mounts no source checkout. It is the maintainer's deployment aid; skip it for a normal install. `deploy/dubtitlerr-publish.timer.d/timezone.conf` is an example drop-in for a fixed time zone.
 
 ## 4. Contribute
 
@@ -138,7 +138,7 @@ To add a setting:
 
 Done when `tests/test_settings_registry_scan.py` (it fails on any variable the code reads that the registry lacks) and `tests/test_settings_registry.py` pass, and the row appears on its category page.
 
-The image runs Python 3.10, and source installs need Python 3.11 or newer (`requires-python >=3.11`, until [#112](https://github.com/XenaRathon/DubTitlerr/issues/112)). CI runs Python `3.11` and `3.13`. Run the same checks locally:
+The image runs Python 3.10, and source installs need Python 3.11 or newer (`requires-python >=3.11`, until [#112](https://github.com/XenaRathon/DubTitlerr/issues/112)). CI runs Python `3.10`, `3.11` and `3.13`. Run the same checks locally:
 
 ```sh
 pip install pytest pysubs2 jellyfish

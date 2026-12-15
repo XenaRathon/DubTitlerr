@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.4.0`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.4.1`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -391,7 +391,7 @@ Set in the container environment. Settings lists `PUBLISH_GATE` and its threshol
 | `PUBLISH_GATE_MAX_ORPHAN`        | `0.15`   | Largest share of cards that start lowercase right after a sentence ended                                          |
 | `PUBLISH_GATE_MIN_NAME_LEN`      | `3`      | Shortest glossary key checked as a known mishearing                                                               |
 
-The gate also fails a subtitle whose first cue starts after 290 seconds, and one with no cues or no dialogue cards. Song lyrics are left out of every check. It checks the assembled subtitle in both output modes. The episode's length is the video's in mux mode and the one recorded when it was transcribed in sidecar mode; with no recorded length the coverage and density checks are skipped and the log says so.
+The gate also fails a subtitle whose first cue starts after 290 seconds, and one with no cues or no dialogue cards. The coverage and cards-per-minute checks count every cue, song cards included; the checks on lines, cards, punctuation, lowercase starts, the first cue and mishearings read dialogue cards only, so song lyrics are left out of them. It checks the assembled subtitle in both output modes. The episode's length is the video's in mux mode and the one recorded when it was transcribed in sidecar mode; with no recorded length the coverage and density checks are skipped and the log says so.
 
 **The thresholds are the SaxxyToo fork's values, measured on their library and not tuned on ours.** In `report` mode a finding is a log line, `publish gate: FAIL` followed by the episode and the reasons, plus the record `<video name>.dubtitles.publish_gate.json`; a `FAIL` line does not stop delivery. In `enforce` mode the `mux` stage record becomes `refused` with a detail that starts `publish-gate:`, the video is not touched, and the merge pass skips the episode (no repair or signs re-run) until the subtitle's bytes, the mode or a threshold change. A missing record means the gate never ran on that episode, not that it passed.
 

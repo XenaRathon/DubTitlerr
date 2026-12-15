@@ -741,7 +741,7 @@ Community glossaries live in their own repository with a pull-request path for c
 
   `--gemini-arm timing` asks for word timestamps and speakers; `--gemini-arm vocab` sends a custom vocabulary built from the show's glossary and needs `--glossaries DIR`. The API refuses both together, so compare them in two runs. **This uploads the episode's dub audio, a commercial recording, to Google.** On the free tier Google may use the audio to improve its products, and people may review it. Run it only on audio you may send, and use a paid project if that is not acceptable. A rerun continues from the chunks already finished.
 
-- **Long films and memory:** `tools/separate_vocals.py` splits the dub track into overlapping windows, so memory follows the window and not the film. `--chunk-min` is the window in minutes (default 10; `0` goes back to one pass) and `--chunk-overlap` the crossfade in seconds (default 5). If a GPU still runs out of memory, try `--chunk-min 2`.
+- **Long films and memory:** `tools/separate_vocals.py` splits the dub track into overlapping windows, so system RAM follows the window and not the film. `--chunk-min` is the window in minutes (default 10; `0` goes back to one pass) and `--chunk-overlap` the crossfade in seconds (default 5). `--chunk-min` limits system RAM per window; it does not limit GPU memory. If the GPU runs out of memory, lower `--segment` (default 7.8 seconds; `docs/asr-bakeoff/demucs.md` suggests `--segment 4` for a 6 GB card) or use `--device cpu`.
 - **Results:** measured numbers for the newer models are not published yet. [Choosing an ASR model](Choosing-an-ASR-Model.md) has the measured evidence behind today's defaults.
 
 ---
