@@ -28,3 +28,20 @@ If the race is in production code (`repair_http` or its transport) rather than i
 ## Evidence
 
 ## Result
+
+1. What changed
+- `tests/test_repair_transport_retry.py`: `_loopback_server` now returns a `threading.Event` set by `Handler.do_POST` immediately after `received.append(...)`; the test waits on that event before shutting the server down and asserting. The assertion is unchanged (`result == repair.LLM_UNREACHABLE and len(received) == 1`); no production code changed.
+
+2. Race identified
+- Pre-fix `tests/test_repair_transport_retry.py:328-349` (`_loopback_server`) appends to `received` in the handler thread with no signal to the test; `tests/test_repair_transport_retry.py:372-376` then calls `server.shutdown()` in `finally` before asserting. `ThreadingHTTPServer.shutdown()` stops the accept loop without waiting for the handler, so a request already written by `AmbiguousSend.send()` can sit unaccepted or unread when shutdown runs, leaving `received == []` at the assertion. The assertion also had no happens-before with the handler thread even when the request was accepted. The race is in the test, not production (`_post_json` still raises with `not_sent=False` as intended).
+- Fix: handler sets `received_event` after reading/appending the request (`tests/test_repair_transport_retry.py:337-338`); the test waits `received_event.wait(5)` at `tests/test_repair_transport_retry.py:375` before `finally` shuts the server down, then asserts unchanged at line 380.
+
+3. Evidence
+- Before fix, sequential: scratch loop ran `.venv/bin/python -m pytest -o addopts="" -q tests/test_repair_transport_retry.py::test_a_send_failure_after_the_body_reached_the_server_is_not_resent` 100 times → `12 failures / 100 runs (workers=1) in 46.3s` (failure: `len(received) == 0`).
+- Before fix, under CPU load: same test 100 times with 8 concurrent workers → `51 failures / 100 runs (workers=8) in 27.0s`.
+- After fix, targeted file: `.venv/bin/python -m pytest -o addopts="" -q tests/test_repair_transport_retry.py` → `37 passed in 3.28s`.
+- After fix, same sequential loop 100 times → `0 failures / 100 runs (workers=1) in 54.4s`.
+- After fix, same 8-worker parallel loop 100 times → `0 failures / 100 runs (workers=8) in 25.1s`.
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest` → `5375 passed in 393.91s (0:06:33)`.
+- Gate: `procoder check tests/test_repair_transport_retry.py .procoder/todo/20261214-flaky-send-failure-test.md` → `procoder gate: 1 clean, 1 unformatted, 0 unchecked, 0 out of scope, 20 hygiene finding(s) (0 blocking)`. The unformatted file is the pre-existing dispatched task file; it was left untouched outside `## Result` per Owns.
+- Diff scope: `git diff --stat origin/main...HEAD` lists only `tests/test_repair_transport_retry.py` and `.procoder/todo/20261214-flaky-send-failure-test.md`.
