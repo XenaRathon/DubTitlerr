@@ -28,3 +28,9 @@ Other branches edit the same file, so keep the diff small and local; don't refor
 
 ## Result
 
+- `tools/asr_bakeoff.py`: `normalise_words()` strips balanced `<|...|>`, `[...]` and `(...)` spans before tokenising (closed-span-only regexes in the reference's `\[[^\]]*\]` style, so an unbalanced opener keeps the words after it); `shape_report()` records `scoring_strips_tags: true`; raw entrant text is untouched (stripping happens only in scoring normalisation).
+- `tests/test_asr_bakeoff.py`: 4 new tests — tagged hypothesis scores 0.0 vs `hello there`, untagged input unchanged, unbalanced openers keep the rest of the line (plus a balanced-then-unbalanced mix), and `shape_report()` carries `scoring_strips_tags: true`; the tagged, mixed-unbalanced and flag tests fail without the change.
+- `docs/asr-bakeoff/README.md`: one sentence — scoring strips the three span types before WER, and a real word inside parentheses that is part of the speech is also lost (the accepted cost).
+- `CHANGELOG.md`: one `[Unreleased]` `Fixed` line for the tag stripping plus `scoring_strips_tags`.
+- Evidence: `5602 passed in 303.85s (0:05:03)` (full suite, `.venv/bin` first on PATH, single `-q`); targeted `tests/test_asr_bakeoff.py`: `210 passed in 2.70s`; `ruff check` and `ruff format --check` clean on both Python files; `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 234 hygiene finding(s) (1 blocking)` — the blocking item is pre-existing environmental (procoder's python-tests step uses system python, 0 passed/0 failed at collection; the full suite passes under `.venv/bin`).
+- Escalations: none.
