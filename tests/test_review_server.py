@@ -343,6 +343,52 @@ def test_changing_roots_does_not_serve_stems_from_the_previous_walk(tmp_path, mo
     assert review_server.known_stems() == [str(second / "b")]
 
 
+def test_changing_output_root_does_not_serve_stems_from_the_previous_walk(tmp_path, monkeypatch):
+    """The walk follows common.out_path(root), so OUTPUT_ROOT is part of what the cached
+    result depends on: changing it must re-walk, not serve the previous walk's stems."""
+    media = tmp_path / "media"
+    root = media / "show"
+    first_out = tmp_path / "out1"
+    (first_out / "show").mkdir(parents=True)
+    (first_out / "show" / ("a" + review_server.CONF_SUFFIX)).write_text("[]")
+    second_out = tmp_path / "out2"
+    (second_out / "show").mkdir(parents=True)
+    (second_out / "show" / ("b" + review_server.CONF_SUFFIX)).write_text("[]")
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(first_out))
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
+
+    assert review_server.known_stems() == [str(media / "show" / "a")]
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(second_out))
+
+    assert review_server.known_stems() == [str(media / "show" / "b")]
+
+
+def test_changing_media_root_does_not_serve_stems_from_the_previous_walk(tmp_path, monkeypatch):
+    """A mirrored stem is mapped back through common.MEDIA_ROOT, so MEDIA_ROOT is part of
+    what the cached result depends on: changing it must re-walk, not serve old stems."""
+    outer = tmp_path / "lib"
+    inner = outer / "anime"
+    root = inner / "show"
+    out = tmp_path / "out"
+    (out / "anime" / "show").mkdir(parents=True)
+    (out / "anime" / "show" / ("a" + review_server.CONF_SUFFIX)).write_text("[]")
+    (out / "show").mkdir(parents=True)
+    (out / "show" / ("b" + review_server.CONF_SUFFIX)).write_text("[]")
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(out))
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(outer))
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
+
+    assert review_server.known_stems() == [str(outer / "anime" / "show" / "a")]
+
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(inner))
+
+    assert review_server.known_stems() == [str(inner / "show" / "b")]
+
+
 def test_the_router_gates_writes_and_passes_reads(tmp_path, monkeypatch):
     """route() is the whole request surface, tested directly -- no socket is opened."""
     monkeypatch.delenv("REVIEW_TOKEN", raising=False)
