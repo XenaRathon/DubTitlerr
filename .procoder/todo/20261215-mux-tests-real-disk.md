@@ -1,6 +1,6 @@
 # fix(tests): mux tests stop reading the host's real free disk space (#125)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-15
 Type: code
 Assigned: coder (code-coder2)
@@ -19,11 +19,38 @@ Checkout: /home/xena/work/code/DubTitlerr-mux-disk, branch `fix/mux-tests-real-d
 
 ## Acceptance criteria
 
-- [ ] No mux test outside the floor's own tests depends on the host's free space; floor tests set it explicitly (file:line list).
-- [ ] With the real disk reported at 5% free, origin/main fails the named test and the branch passes the mux suite (both outputs pasted).
-- [ ] Full-suite summary line and gate pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] No mux test outside the floor's own tests depends on the host's free space; floor tests set it explicitly (file:line list).
+- [x] With the real disk reported at 5% free, origin/main fails the named test and the branch passes the mux suite (both outputs pasted).
+- [x] Full-suite summary line and gate pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=5bd5636ed5f097a81ade0a97d3a3223062b6e3577491c27a1cf9b2d8aef44baf -->
+
+Head: 72d777df887c275825b1883e7d88fcba398bfe08
+Criteria sha256: f51d51d36a36a763f4326a18d87e234e2a0f1f9e6806fa109d365d749c917f8c
+
+- reviewer: code-reviewer3; review_sha b413784575c2939530103ea925d81fee14bac92d; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-mux-tests-real-disk/reviewer-b413784.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha b413784575c2939530103ea925d81fee14bac92d; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-mux-tests-real-disk/critic-b413784.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466812532/job/152277158563 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466812532/job/152277157763 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466812532/job/152277158050 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152277393273                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466815692/job/152277161024 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466815692/job/152277161512 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466815692/job/152277161536 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466815692/job/152277161403 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466815692/job/152277161427 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49466815692/job/152277161405 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -140,16 +167,17 @@ Checked: HEAD is b413784 (matches REVIEW_SHA); criteria hash matches; `git diff 
 b413784 critic @ critic: PASS, verdict file reviews/20261215-mux-tests-real-disk/critic-b413784.json
 
 Checked: HEAD is b413784 (matches REVIEW_SHA); the criteria hash matches. Full suite with `.venv/bin` first on PATH: `5499 passed in 323.02s (0:05:23)`.
+
 - **The merge is clean.** Our three files (`conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py`) carry exactly the changed lines of 35e320e. Main's side has the same stat (14 files, +5016/-12) as main's own change.
 - **Prior K1 is fixed.** The unmeasurable-filesystem floor test restores the real `_fs_space`, captured at module import before the autouse fixture runs, and makes `mux.os.statvfs` raise through a test-scoped monkeypatch.
 - **Prior I1 is fixed.** There are direct unit tests of both helpers against a fake statvfs.
 - **Mutation run.** For each mutation of `mux.py` below, `tests/test_mux_backup.py tests/test_mux.py tests/test_sidecar_output.py` was run against a scratch copy of HEAD (baseline 289 passed):
 
-  | Mutation | Result |
-  | --- | --- |
-  | `_fs_space` returns `(0, 1)` instead of `None` when statvfs raises | 2 failed |
-  | `_fs_space` returns a tuple when `f_blocks` is 0 | 1 failed |
-  | `_fs_space` uses `f_bfree` for free space | 1 failed |
-  | `_free_bytes` uses `f_bfree` | 1 failed |
-  | `_free_bytes` returns 0 instead of `inf` on error | 1 failed |
-  | floor check inverted | 10 failed |
+  | Mutation                                                           | Result    |
+  | ------------------------------------------------------------------ | --------- |
+  | `_fs_space` returns `(0, 1)` instead of `None` when statvfs raises | 2 failed  |
+  | `_fs_space` returns a tuple when `f_blocks` is 0                   | 1 failed  |
+  | `_fs_space` uses `f_bfree` for free space                          | 1 failed  |
+  | `_free_bytes` uses `f_bfree`                                       | 1 failed  |
+  | `_free_bytes` returns 0 instead of `inf` on error                  | 1 failed  |
+  | floor check inverted                                               | 10 failed |
