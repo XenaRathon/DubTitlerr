@@ -132,3 +132,24 @@ Mutation run, `tests/test_mux_backup.py tests/test_mux.py tests/test_sidecar_out
   - That path decides whether an unmeasurable disk deletes backups, so losing its only test is a real coverage regression, not a vacuous pass.
   - Fix: keep this test at the real seam. Capture the real `mux._fs_space` at module import (before the fixture runs, as `_REAL_OS_STATVFS` does), restore it in this one test, and make `os.statvfs` raise through `monkeypatch.setattr(mux.os, "statvfs", ...)`. That patch is scoped to the test and undone after it, unlike the global stub N1 removed. Then mutation A fails it again.
 - [info] I1: mutations B and D survive on both main and HEAD. Neither the real `_free_bytes` (unmeasurable means unlimited) nor the `f_bavail` versus `f_blocks` choice in `_fs_space` has a direct test. This was already the case, but now that both seams are stubbed suite-wide, a direct unit test of each against a fake `statvfs` result would be the only guard.
+
+b413784 reviewer @ code-reviewer3: PASS, verdict file reviews/20261215-mux-tests-real-disk/reviewer-b413784.json
+
+Checked: HEAD is b413784 (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists only `conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py` and this task file, with no production change. K1 is fixed: the unmeasurable-filesystem test restores the real `_fs_space` and patches `mux.os.statvfs` to raise, exercising the real error path. In a scratch copy I mutated `_fs_space` to return `(0, 1)` instead of `None` and both that test and the direct `_fs_space` test failed; mutating `_free_bytes` from `f_bavail` to `f_bfree` made the direct test fail, and changing its OSError return from `inf` to `0` made it fail again. Full suite with `.venv/bin` first on `PATH`: `5499 passed in 339.64s`.
+
+b413784 critic @ critic: PASS, verdict file reviews/20261215-mux-tests-real-disk/critic-b413784.json
+
+Checked: HEAD is b413784 (matches REVIEW_SHA); the criteria hash matches. Full suite with `.venv/bin` first on PATH: `5499 passed in 323.02s (0:05:23)`.
+- **The merge is clean.** Our three files (`conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py`) carry exactly the changed lines of 35e320e. Main's side has the same stat (14 files, +5016/-12) as main's own change.
+- **Prior K1 is fixed.** The unmeasurable-filesystem floor test restores the real `_fs_space`, captured at module import before the autouse fixture runs, and makes `mux.os.statvfs` raise through a test-scoped monkeypatch.
+- **Prior I1 is fixed.** There are direct unit tests of both helpers against a fake statvfs.
+- **Mutation run.** For each mutation of `mux.py` below, `tests/test_mux_backup.py tests/test_mux.py tests/test_sidecar_output.py` was run against a scratch copy of HEAD (baseline 289 passed):
+
+  | Mutation | Result |
+  | --- | --- |
+  | `_fs_space` returns `(0, 1)` instead of `None` when statvfs raises | 2 failed |
+  | `_fs_space` returns a tuple when `f_blocks` is 0 | 1 failed |
+  | `_fs_space` uses `f_bfree` for free space | 1 failed |
+  | `_free_bytes` uses `f_bfree` | 1 failed |
+  | `_free_bytes` returns 0 instead of `inf` on error | 1 failed |
+  | floor check inverted | 10 failed |
