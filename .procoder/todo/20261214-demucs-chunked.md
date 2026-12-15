@@ -130,3 +130,28 @@ Checks performed: `HEAD` is `7e8237b5fbf57222fae0be28ffe398385c540f5d` and the t
 4baba7e reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-demucs-chunked/reviewer-4baba7e.json
 
 Checked: HEAD is `4baba7e...` (matches REVIEW_SHA), tree clean, criteria hash matches. `_separate_in_windows` drops the origin tensor by indexing the returned pair and deletes `separated` in a `finally` immediately after `save_audio`, before `convert` and the next separator call. The new weakref test records origin plus all four stems for every window; with the old reference-holding behavior restored it fails with `leaks == [5, 5]`, so it is not trivial. Scratch exception tests (a `save_audio` failure and a second-call separator failure) leave all recorded weakrefs dead after the episode finishes, so tracebacks do not retain the tensors. The 24 targeted tests pass, including the short-path byte-identical and crossfade tests; full suite with `.venv/bin` first on PATH: `5442 passed in 314.20s (0:05:14)`. No findings.
+
+6c0a652 reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-demucs-chunked/reviewer-6c0a652.json
+
+Checked: HEAD is 6c0a652 (matches REVIEW_SHA); criteria hash matches. `git diff HEAD^2..HEAD` lists only the separate_vocals feature files, CHANGELOG and the task file; `git diff 4baba7e HEAD` on `tools/separate_vocals.py`, `tests/test_separate_vocals.py`, `docs/asr-bakeoff/demucs.md` and `docs/asr-bakeoff/README.md` is empty, so our files are untouched since the prior PASS. The CHANGELOG has both `[Unreleased]` Added entries (publish gate and the separate_vocals chunking line) above the unchanged 0.4.0 section. With `.venv/bin` first on `PATH`, `tests/test_separate_vocals.py tests/test_publish_gate.py` pass: `71 passed in 4.25s`.
+
+6c0a652 critic @ critic: PASS, verdict file reviews/20261214-demucs-chunked/critic-6c0a652.json
+
+Checked: HEAD is 6c0a652 (matches the updated REVIEW_SHA); the criteria hash matches.
+- **The merge is clean.** Excluding `CHANGELOG.md` and this task file, `git diff HEAD^2 HEAD` is byte-identical to the branch diff at 15edde7, and `git diff HEAD^1 HEAD` is byte-identical to main's changes. `tools/separate_vocals.py`, `tests/test_separate_vocals.py` and `docs/asr-bakeoff` are unchanged since 15edde7. The CHANGELOG has one `[Unreleased]` with our line added.
+- `tests/test_separate_vocals.py` → `24 passed`.
+
+- **The crossfade is exact at every edge.** I ran `_separate_in_windows` with an identity separator, `save_audio` and convert, on random 16 kHz input (0.6 s windows, 0.1 s overlap), at total lengths:
+  - W+1, so the last window is O+1 frames, the shortest the plan can make;
+  - W+O and W+O+1;
+  - a 4-window case whose last window is O+1;
+  - 5W+123.
+
+  Each output was byte-identical to the input, with the same frame count, and nothing was left in the temp dir. The planner's last window is always longer than the overlap: the loop stops only once a window reaches the end, so the last start is at most total-O-1.
+- **Nothing holds the whole file or stem.** Windows are copied from the extracted wav in 65,536-frame reads, the stem is streamed into one temp file, and only an overlap-sized carry (5 s at 16 kHz) is kept. The tracemalloc test holds peak traced memory flat as the input doubles, and the weakref test shows each window's stems freed before the next call.
+- **The cache key** covers path, model, segment, `chunk_min` and `chunk_overlap`. Dropping the chunk fields fails a test.
+- **Cleanup on failure:** per-window files are unlinked in a `finally`, the output temp is unlinked unless it was replaced, and the extraction dir is a `TemporaryDirectory`. Removing the output-temp unlink fails a test.
+- **The short-audio path is unchanged:** `plan is None` runs main's single-pass code verbatim. Only the file name (the new key) and the new cost fields differ.
+- Mutations: crossfade weight forced to 1 → 1 failed; key without chunking → 1 failed; output temp kept on failure → 1 failed. Reading each window in one call instead of 64k blocks passes, but that's still bounded by the window, so it isn't a RAM regression.
+- [info] I1 `tools/separate_vocals.py:247`: the overlap is counted in input frames, but the blend reads frames after Demucs's 44.1 kHz round trip and ffmpeg's resample back to 16 kHz. If that round trip changes a window's frame count by a sample or two, later windows shift by that much (inaudible), and a last window within a couple of frames of the overlap would hit "window stem is shorter than its crossfade overlap" and fail the episode. That's vanishingly unlikely and not measured with real Demucs here; it could be clamped with a padded or trimmed head.
+- [info] I2 `tools/separate_vocals.py:75`: the new key means stems made by main's version (key = path hash only) are recomputed (GPU time only; the CHANGELOG says keys changed). The device isn't in the key, so CPU and CUDA stems for the same settings share a file.
