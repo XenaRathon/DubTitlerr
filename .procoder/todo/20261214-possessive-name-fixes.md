@@ -34,3 +34,43 @@ Run the full suite and the gate with `.venv/bin` first on PATH. Commit on the br
 ## Evidence
 
 ## Result
+
+**Outcome: done.** Committed as b01ac04 on `feat/possessive-name-fixes`, not pushed. Fork commits inspected after `git fetch --no-tags https://github.com/SaxxyToo/DubTitlerr main` (no tags created or kept): `64b318b` (possessive token hard_fixes), `d42b50a` (merge PR #66), `58ff2bb` (name-part review fixes; already an ancestor of our `origin/main`, so its code and tests were present).
+
+**What changed**
+
+- `glossary.py`: added `_POSSESSIVE_RE` and `_fix_possessive` (`glossary.py:340,343`) and taught `_fix_token` (`glossary.py:376`) to try the exact-token map first, then match singular/plural possessive forms (`'s`, `’s`, `s'`, `s’`) and reattach the suffix byte-for-byte; no bare plural or match inside a longer word.
+- `tests/test_glossary.py`: ported the fork's possessive cases (straight and curly apostrophes, plural possessive, case-insensitive stem, surrounding punctuation/quotes, bare plural/longer-word guards, exact-token and phrase-fix behaviour) and the E27 fixture replay. The fork's `publish_gate.glossary_mishears` assertion was adapted to assert the raw fixture lines carry `Freeran`/`Zeria` and the corrected lines do not, because `publish_gate.py` is not on `origin/main` yet (separate port item 1).
+- `tests/fixtures/frieren_s01e27_possessives.ass`: new byte-for-byte fixture from the fork's three S01E27 lines.
+- `tests/test_repair_name_parts.py`: added `test_a_name_part_overrule_is_recorded_by_the_review_server_and_sticks_across_reruns`, driving the real decision path: first repair queues `rejected_name_part`; `review_server.handle_decide(..., "force")` records the verdict; two further repair runs ship the forced wording without re-queueing it.
+- `CHANGELOG.md`: one `[Unreleased] Fixed` line naming the SaxxyToo fork and `64b318b`.
+
+**Name-part decision path (no `repair.py` change needed; 58ff2bb is already in main)**
+
+- `repair.py:1447` loads the show's decision store per episode; `repair.py:1620` consults `decisions.lookup(orig, new)` before `accept_repair`; `repair.py:1707-1709` records a name-part refusal as `rejected_name_part`; `repair.py:1691` lets an applying verdict (`accept`/`correct`/`force`) bypass the judgement gate; `repair.py:1782` suppresses re-queueing when a human ruling exists; `repair.py:1325` rescues a forced/corrected card that the loop skips.
+- Review UI/decision model: `review_server.py:155` offers `("force", "reject", "correct")` for `("repair", "rejected_name_part")`; `review_server.py:754` enforces the offered set; `review_server.py:764` records via `decisions.record` (`decisions.py:72`) and `review_server.py:773` saves (`decisions.py:303`); shared-page path `review_server.py:692`.
+- `decisions.py:147` `lookup` matches the exact `(orig, proposed)` pair; `decisions.py:216` `forced_text` recovers the forced wording; `decisions.py:72/303` record/save it durably.
+
+**Credit**
+
+- Commit trailer: `Co-authored-by: SaxxyToo <198826566+SaxxyToo@users.noreply.github.com>` (noreply address from fork commit `64b318b`; the merge commit `d42b50a` used a personal address, so the noreply one is used).
+- `CHANGELOG.md` `[Unreleased]` line names the SaxxyToo fork (`64b318b`).
+
+**Evidence**
+
+- **Red first:** `.venv/bin/python -m pytest -q tests/test_glossary.py tests/test_repair_name_parts.py` before the `glossary.py` edit → 7 failed possessive/fixture tests; the new persistence test passed (confirming 58ff2bb's decision plumbing was already live).
+- **Green:** `.venv/bin/python -m pytest tests/test_glossary.py tests/test_repair_name_parts.py` → `86 passed in 0.38s`.
+- **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5425 passed in 302.72s`.
+- **Gate** (`.venv/bin` first on PATH): `procoder check glossary.py tests/test_glossary.py tests/test_repair_name_parts.py tests/fixtures/frieren_s01e27_possessives.ass CHANGELOG.md` → `4 clean, 0 unformatted, 0 unchecked, 1 out of scope, 66 hygiene finding(s) (0 blocking)`, exit 0 (the out-of-scope item is the new fixture under the Owns line's `tests/fixtures/` directory). `procoder lint glossary.py repair.py tests/test_glossary.py tests/test_repair_name_parts.py` → `0 finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only `glossary.py`, `tests/test_glossary.py`, `tests/test_repair_name_parts.py`, `tests/fixtures/frieren_s01e27_possessives.ass`, `CHANGELOG.md` and this task file (all in Owns).
+- `git status` clean; `git log -1 --format=%B` carries the SaxxyToo co-author trailer.
+
+**Escalations:** the fork's `test_e27_fixture_clears_the_gates_mishear_check` needs `publish_gate.py`, which is not yet on `origin/main` (separate port task 1); the fixture and corrected-mishear assertion are in place and the gate half can be added when `publish_gate` lands. `repair.py` needed no edit because `58ff2bb` is already in main history.
+
+## Review
+
+e50764e reviewer @ code-reviewer3: REJECT, verdict file reviews/20261214-possessive-name-fixes/reviewer-e50764e.json
+
+Checked: HEAD is e50764e (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists only Owns files. The possessive regex at `glossary.py:340` rejects longer words and bare plurals (tests at `tests/test_glossary.py:400-508` pass; 86 passed across that file and `tests/test_repair_name_parts.py`). The fork cases and E27 fixture are ported faithfully, with the `publish_gate` assertion adapted as described (no `publish_gate.py` on main). The name-part overrule path is live on main (`repair.py:1620`, `review_server.py:155,754`, `decisions.py:147,216`) and the new persistence test passes. `procoder lint` reports 0 findings.
+
+- **P1 [should-fix] `.procoder/todo/20261214-possessive-name-fixes.md:56`**: commit `4cd5f5d`'s diff still contains a personal email address for the SaxxyToo credit, even though HEAD (`e50764e`) removes it from the current file. Because the branch history retains it, pushing or merging the branch would publish it; rewrite/squash the unpushed commits so the address is absent from every commit, keeping the SaxxyToo noreply trailer.
