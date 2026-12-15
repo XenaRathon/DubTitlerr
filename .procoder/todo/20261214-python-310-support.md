@@ -242,3 +242,14 @@ Checked: HEAD is c7c2c2c (matches REVIEW_SHA); the criteria hash matches; a0e81a
 Checked: HEAD is 7e45dd4 (matches REVIEW_SHA); criteria hash matches; `git diff origin/main -- pyproject.toml uv.lock` is empty; `git diff --stat origin/main...HEAD` lists only `.github/workflows/ci.yml`, `.github/dependabot.yml` and this task file. The workflow diff changes only the matrix comment, the fail-fast comment and the matrix line; the comment accurately says 3.10 is tested for the image (`Dockerfile.builder:12`, #102) and 3.11 is the source floor (`pyproject.toml:4`). I ran the CI-only 3.10 leg in a fresh CPython 3.10.22 venv with only pytest 9.2.0, pysubs2 1.8.1 and jellyfish 1.2.1 on PATH: `5374 passed, 1 skipped in 273.69s`. `ruff check .` passes; the Dependabot `mccloud/subgen` ignore is in the docker block only.
 
 - **I1 [info] `.procoder/todo/20261214-python-310-support.md:173` (also `:205`)**: `procoder check` reports this task file as unformatted (2 clean, 1 unformatted, 0 blocking), because blank lines after those paragraphs are missing; a `procoder format` at close fixes it without touching the code.
+
+6fc382e critic @ critic: PASS, verdict file reviews/20261214-python-310-support/critic-6fc382e.json
+
+Checked: HEAD is 6fc382e (matches REVIEW_SHA); the criteria hash matches. `git diff --quiet origin/main HEAD -- pyproject.toml uv.lock` succeeds, so the files are identical, and `requires-python` stays `>=3.11`. `git diff --stat origin/main...HEAD` lists only `ci.yml`, `dependabot.yml` and this task file.
+
+- **Prior K1 is resolved by the lead's round-3 decision:** no 3.10 lock is declared, so nothing unresolvable or vulnerable (filelock) is shipped.
+- **The 3.10 leg runs as CI does:** in a fresh CPython 3.10.22 venv with only `pytest pysubs2 jellyfish` installed (jellyfish 1.2.1, pysubs2 1.8.1, pytest 9.2.0) and the venv first on PATH, `pytest` → `5374 passed, 1 skipped`.
+- **3.11+:** round 3 pasted no new 3.11 run, so I ran the full suite on the repo's CPython 3.13.17 `.venv` → `5375 passed`. Round 1's 3.11.17 run is on the same code and the same lock.
+- **The workflow diff** changes only the job comment, the fail-fast comment and the matrix line (`["3.10", "3.11", "3.13"]`). The comment says 3.10 is tested for the image (`Dockerfile.builder:12`, `mccloud/subgen:2026.06.2`), that 3.11 is the source floor, and that the leg resolves jellyfish 1.2.1, all accurate.
+- **Dependabot:** the `mccloud/subgen` ignore is in the `package-ecosystem: "docker"` block only.
+- `ruff check .` (latest, as the CI lint job installs it) → `All checks passed!`
