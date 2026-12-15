@@ -6,7 +6,7 @@ Type: code
 Assigned: coder (code-coder3)
 Reason: Homelab's GPU kit skips the 142-min Kaguya film because Demucs at default settings needs about 15 GiB of host RAM, and Garudamon is capped at 6 GiB (Plex runs there). This was critic note I1 on Demucs part 1 (#118).
 Issue: XenaRathon/DubTitlerr#68
-Owns: tools/separate_vocals.py, tests/test_separate_vocals.py, tools/README or docs/asr-bakeoff/README.md (the separate_vocals section only), CHANGELOG.md (one [Unreleased] line), .procoder/todo/20261214-demucs-chunked.md (Result only)
+Owns: tools/separate_vocals.py, docs/asr-bakeoff/demucs.md (cache key and chunking flags), tests/test_separate_vocals.py, tools/README or docs/asr-bakeoff/README.md (the separate_vocals section only), CHANGELOG.md (one [Unreleased] line), .procoder/todo/20261214-demucs-chunked.md (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-demucs-chunk, branch `feat/demucs-chunked`, from origin/main cad9e7a
 
 ## Description
