@@ -28,3 +28,20 @@ Other branches edit this file; keep the diff small and local, and don't reformat
 
 ## Result
 
+HEAD at verification: `01e7605`.
+
+What changed:
+
+- `tools/asr_bakeoff.py`: added `GEMINI_MAX_OUTPUT_TOKENS_DEFAULT = 262144` and `--gemini-max-output-tokens` (positive int, rejected by argparse and by `run_gemini`), threaded through `run_entrant`/`run_gemini` into `_gemini_body`'s `generationConfig.maxOutputTokens`. The entrant log states `maxOutputTokens=<value>` and appends `(default)` when the default is used; the report entry records `gemini_max_output_tokens`. On `ApiIncompleteResponse` (non-STOP finishReason), `_write_failed_gemini_response` writes `<cache dir>/failed/<episode>-chunk<N>-<YYYYMMDDTHHMMSSZ>.json` containing only `finishReason`, `usageMetadata` and `text`; the chunk remains uncached, the run still records the original incomplete-response error, and a write failure is logged without replacing that error.
+- `tests/test_asr_bakeoff.py`: tests for default/override request bodies and logs, report recording, CLI/runner flag plumbing, non-positive rejection, failed-file contents/no secrets/uncached rerun, and unwritable failed-dir logging with the original error preserved.
+- `docs/asr-bakeoff/README.md`: short paragraph documenting `--gemini-max-output-tokens` and failed-response files.
+- `CHANGELOG.md`: one `[Unreleased] > Added` line.
+
+Evidence:
+
+- `pytest -q tests/test_asr_bakeoff.py`: `213 passed in 2.74s`.
+- Full suite with `.venv/bin` first on PATH (single `-q`): `5605 passed in 340.47s (0:05:40)`.
+- `procoder check`: `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 206 hygiene finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only Owns files: `.procoder/todo/20261215-gemini-max-tokens.md`, `CHANGELOG.md`, `docs/asr-bakeoff/README.md`, `tests/test_asr_bakeoff.py`, `tools/asr_bakeoff.py`.
+
+Escalations: none. Not pushed.
