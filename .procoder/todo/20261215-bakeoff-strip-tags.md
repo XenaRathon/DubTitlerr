@@ -1,6 +1,6 @@
 # fix(tools): strip speaker and sound-cue tags from hypothesis text before ASR bake-off scoring (#136)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-15
 Type: code
 Review: single
@@ -21,11 +21,37 @@ Other branches edit the same file, so keep the diff small and local; don't refor
 
 ## Acceptance criteria
 
-- [ ] Hypothesis text has `<|...|>`, `[...]` and `(...)` spans removed before scoring, for every entrant; the raw report text is unchanged and the report says stripping applied.
-- [ ] Tests cover tagged, untagged and unbalanced input and fail without the change.
-- [ ] The full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] Hypothesis text has `<|...|>`, `[...]` and `(...)` spans removed before scoring, for every entrant; the raw report text is unchanged and the report says stripping applied.
+- [x] Tests cover tagged, untagged and unbalanced input and fail without the change.
+- [x] The full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=4f0809362b7cf2c452722060976b666d35ece47958176a95ba771310d628967c -->
+
+Head: 64b97b0158f8e2ecba616a3db3f99e617dae24b8
+Criteria sha256: ff5065d2473641175fb591eebfa712eb32e921756c1cac1bef4fe19a71da18f9
+
+- reviewer: code-reviewer3; review_sha f250d0a341a073f942797d843574fd16ae93c4b9; verdict PASS; file .team/reviews/20261215-bakeoff-strip-tags/reviewer-f250d0a.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49592998245/job/152715276928 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49592998245/job/152715277114 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49592998245/job/152715276390 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152715672064                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49593009429/job/152715299416 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49593009429/job/152715299224 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49593009429/job/152715299309 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49593009429/job/152715299538 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49593009429/job/152715299505 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49593009429/job/152715299337 |
+
+<!-- close-gate:end -->
 
 ## Result
 
