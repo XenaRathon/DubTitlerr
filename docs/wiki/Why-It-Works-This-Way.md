@@ -246,27 +246,49 @@ The review page has two buttons, deliberately.
 ships for those lines.
 
 **Apply decisions to this episode** rewrites the subtitle, drops the completion stamp, and
-lets the merge loop re-mux the file. On a multi-gigabyte MKV that is not something to do
-every time a reviewer scrolls halfway down a list and closes the tab.
+lets the merge loop deliver the episode again. In mux mode that means rewriting a
+multi-gigabyte MKV, which is not something to do every time a reviewer scrolls halfway down a
+list and closes the tab. Even in sidecar mode, repair, signs and delivery run again.
 
-One button for both would trigger a full re-mux on every partial pass through an episode.
+One button for both would trigger a full redelivery on every partial pass through an episode.
 So there are two, and the page says which does what.
 
-The consequence: **an episode you have already reviewed and muxed does not update itself.**
+The consequence: **an episode you have already reviewed and delivered does not update itself.**
 Nothing re-opens it. If you want your verdicts in the video, press the second button.
+
+---
+
+## Why a sidecar is the default, and mux is a choice
+
+Before 0.4.0 every episode ended in a mux: the video was rewritten with the track inside. That
+is slow on a large file, risky on a shared disk, and it keeps only the languages on a short
+list, so a track outside it was dropped. A subtitle file next to the video has none of those
+costs. A bad subtitle is replaced by writing one small file, and nothing about the video
+changes.
+
+So the default is a **sidecar** and the video is never opened for writing. A sidecar `.ass` cannot
+use the fonts attached to an MKV, so in sidecar mode dialogue keeps only fonts every player has.
+Mux stays available for people who want one track inside the file, and it comes with safeguards that
+a rewrite deserves: a hardlinked backup of the original for 14 days, a free-space floor that
+gives backups up before the disk fills, and a refusal to mux when the backup cannot be made.
+
+The stamp records which mode delivered the episode. A stamp from a different mode does not count as
+done, so switching modes delivers the library again instead of silently leaving some episodes in
+the old way. A delivered sidecar is never assembled again, and a different subtitle file that
+was already at the sidecar's name is moved to `<name>.bak` instead of being overwritten.
 
 ---
 
 ## Why a failed stage does not ship, and why a stop waits
 
-Mux ends with a completion stamp, and a valid stamp tells every later sweep the episode is
+Delivery ends with a completion stamp, and a valid stamp tells every later sweep the episode is
 done. That is what makes re-runs safe, and it is also why a wrong result is expensive: once
 the stamp is written, nothing looks at the episode again.
 
-So mux has to be sure what it is shipping. If repair refuses to overwrite repairs that already
-shipped, the `.srt` on disk is raw speech recognition. Muxing it would put that in the video
+So delivery has to be sure what it is shipping. If repair refuses to overwrite repairs that already
+shipped, the `.srt` on disk is raw speech recognition. Delivering it would put that beside (or in) the video
 and mark the episode done. Each stage therefore records its outcome in
-`<stem>.dubtitles.stages.json`, and mux runs only for an episode whose earlier stages passed.
+`<stem>.dubtitles.stages.json`, and delivery runs only for an episode whose earlier stages passed.
 A failed episode is retried on the next pass instead.
 
 The same reasoning shapes the stop. `generate.py` writes the `.dubtitles.fail` marker before it

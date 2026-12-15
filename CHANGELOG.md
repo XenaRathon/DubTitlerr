@@ -8,18 +8,71 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.4.0 - 2026-12-15
+
+The sidecar release. DubTitlerr now leaves the finished subtitle beside the video by default and rewrites a video only when you ask it to. This release also adds season ranges and a live status line to the Runs page, a working `/healthz`, a backup and free-space policy for mux mode, and optional tools for comparing speech models.
+
+### Upgrade notes
+
+Read these before you pull 0.4.0.
+
+- **Set `OUTPUT_MODE=mux` before you upgrade if your library relies on muxed subtitles.** Before you pull 0.4.0 and restart, add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`. Compose passes only the variables listed in that block, and 0.3.0's Settings page has no such setting, so this is the only place that works before the upgrade. 0.4.0 defaults to `OUTPUT_MODE=sidecar`: it writes `<video name>.eng.dubtitles.ass` (or `.srt`) beside the video and never opens the video for writing. A stamp written before 0.4.0 carries no mode and reads as `mux`, so with `OUTPUT_MODE=mux` set before the upgrade the mode change itself re-delivers nothing. `TEXT_VERSION` 12 (next note) still re-muxes every episode once. Without `OUTPUT_MODE=mux`, every stamped episode counts as not delivered in the new mode.
+- **`TEXT_VERSION` is now 12.** Every episode's text tier is stale, so a muxed library re-muxes each episode once, and that re-mux applies the new `KEEP_LANGS` default (next note) to every muxed video: text replays from the saved word list (no GPU), repair, signs and mux run again, and an episode with no usable word list goes back through transcription.
+- **Mux mode now keeps a backup.** Each re-muxed video leaves a hidden hardlink, `.<video name>.dubtitlerr-orig`, for 14 days (`MUX_BACKUP_DAYS`). Once the muxed file replaces the original, that link holds the original's full size, so plan for about twice the disk for the files that re-mux. `MUX_BACKUP_MIN_FREE_PCT` (default 10) deletes the oldest backups early when the disk runs low, and a deleted backup cannot restore the original. Sidecar mode makes no backups.
+- **`KEEP_LANGS` no longer keeps Dutch, and the forced re-mux strips it from every muxed video.** The default is now `eng,en,und,`. If you want Dutch or other tracks kept, set `KEEP_LANGS` the same way as `OUTPUT_MODE`, before you upgrade: for Dutch, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the `environment:` block (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value), or pass `-e KEEP_LANGS=...`. After the re-mux has run, the stripped tracks are only in the `.dubtitlerr-orig` backup, for 14 days.
+- **Old `.dubtitles.fail` markers stay.** If you ran on a GPU with no int8 path (for example a Blackwell card) and episodes were marked failed, set `COMPUTE_TYPE=float16` and delete those `<episode>.dubtitles.fail` markers by hand. New runs of that error no longer leave a marker.
+- **Moving an already-muxed library to sidecar mode** leaves the old embedded `Dubtitles` track in each video, and a new sidecar appears beside it. Your player may list both.
+
+### Added
+
+- **Sidecar output, the new default.** `OUTPUT_MODE` is `sidecar` or `mux`; any other value stops the merge and generate loops before any work, with no fallback. `OUTPUT_SUFFIX` (default `.eng.dubtitles`) names the sidecar file, and the extension follows the artifact: `.ass` when signs and songs were merged, else `.srt`. The stamp records the mode, so switching modes delivers each episode again. A delivered sidecar is never rebuilt, a different subtitle file already at the destination is moved to `<name>.bak` instead of being overwritten, and a sidecar built for a replaced video is parked and regenerated. In sidecar mode dialogue keeps only fonts that exist on any player, since a sidecar `.ass` cannot use fonts attached to the MKV. Sidecar mode, the guard against subtitle-track loss and several of the delivery fixes come from SaxxyToo's work (commit 26ba24a and the fork behind it), ported with credit in the commit history. Thank you, SaxxyToo.
+- **Mux backups and retention.** In mux mode the original video is hardlinked to `.<name>.dubtitlerr-orig` right before the final replace (a copy if linking fails and there is room; otherwise the mux is refused with `refused`/`backup-failed` and the original is untouched). `MUX_BACKUP_DAYS` (0 to 365, default 14; 0 deletes the backup once the mux is verified) and `MUX_BACKUP_MIN_FREE_PCT` (0 to 50, default 10; 0 turns it off) set how long backups live. The pass logs the effective values and each deletion, and never deletes the backup of a video being muxed or one a recovery marker still needs.
+- **Season ranges in run requests.** A request's `season` takes a positive integer as before, or `{"from": a, "to": b}` with `a <= b` and at most 50 seasons. The Runs form has an optional "to season" field, and the table shows a range as `S1-S3`. A range never matches the wrong season (1 to 3 does not match S10 or S13), and an old single-season request still reads as one.
+- **What the loops are doing now.** The Runs page has a "Now running" section with a Generate row and a Merge row (show, episode and stage, or idle, unknown, or stale). It reads `GET /api/runs/current` (signed-in users), and a running row shows as stale after 45 minutes without an update. Each loop writes its own `run-status-gen.json` or `run-status-merge.json` next to the heartbeat file, whole and atomically.
+- **`/healthz` works.** The generate loop now writes the heartbeat it was always meant to: a pass start and end (a pass counts even with `LIBRARY_SWEEP` off), `roots_readable`, `order_file_present`, and an `alive_at` sign of life at every stage, every episode, and while it waits for its schedule window. `/healthz` reports unhealthy when nothing has moved for three rescan intervals, so a long first sweep or a closed window is no longer a false alarm.
+- **Run from the image, not a checkout.** The publish unit (`deploy/dubtitlerr-publish.service`) takes the full image reference from `DUBTITLERR_IMAGE` (default `ghcr.io/xenarathon/dubtitlerr:latest`, overridable in `/etc/default/dubtitlerr-publish`) and no longer mounts a source checkout. An example drop-in, `deploy/dubtitlerr-publish.timer.d/timezone.conf`, shows how to run the timer in a fixed time zone.
+- **Issue forms.** Bug reports and feature requests are GitHub forms that ask for the version, install method, GPU and logs. Blank issues are off, and usage questions point to the docs site.
+- **A missing app file is fatal.** `merge_pass.sh` finds the app next to itself when `APP_DIR` is unset (`gen_loop.sh` and `container_run.sh` still default to `/app`), and a missing `repair.py`, `dub_signs_merge.py` or `mux.py` stops the run before any stage.
+- **A cuBLAS int8 hint.** When a GPU with no int8 path (a new card such as Blackwell) hits the ctranslate2 cuBLAS error with `COMPUTE_TYPE` `int8`, an int8 variant or `auto`, generate logs "This GPU has no int8 path. Set COMPUTE_TYPE=float16 in Settings and restart.", removes the episode's failure marker, and exits with code 78. `gen_loop.sh` stops starting more work for that pass, puts a queued request back in the queue, and tries again on the next pass.
+- **Dependabot** runs on Mondays for uv, npm, Docker, Compose and Actions, one grouped pull request per ecosystem, with TypeScript held at 6.
+- **Vocal separation for the bake-off.** `tools/separate_vocals.py` runs Demucs on each episode's dub track and caches a 16 kHz vocal stem with a per-episode cost file (timing and VRAM), so the bake-off can judge whether separation earns its cost. Optional, and Demucs is not a project dependency; see `docs/asr-bakeoff/demucs.md`.
+- **Optional speech-model bake-off tools** (developer tools, not part of the pipeline): `tools/asr_bakeoff.py` gains a Cohere Transcribe 2 runner and an `api:<model>` runner for any OpenAI-compatible transcription endpoint (OpenRouter by default); `tools/glossary_asr_bakeoff.py` has `prep`, `transcribe`, `replay` and `score` for comparing a full-glossary prompt against a per-episode one. Research notes are under `docs/asr-bakeoff/` and `docs/glossary-bakeoff/`.
+- **Settings rows say when a change takes effect** ("Takes effect from the next show", and so on) for every setting except restart-only and container-managed ones.
+- **Contributor files.** `AGENTS.md` records the maintainers' working rules, and the root notes `IMPROVEMENTS.md`, `REVIEW.md` and the two issue write-ups moved under `docs/`.
+
+### Changed
+
+- `OUTPUT_MODE` defaults to `sidecar`, and the `TEXT_VERSION` is 12 (see the upgrade notes). A signs track that keeps zero sign events now returns `no-signs` and keeps the `.srt`, which changed output and is why the version moved.
+- `KEEP_LANGS` defaults to `eng,en,und,` (Dutch dropped), in `mux.py` and the settings registry.
+- The `REVIEW_GATE_SHOWS` help text says what the setting actually does: it holds an episode of a listed show back from delivery, in sidecar and mux mode, while it has repairs awaiting review.
+- The glossary bake-off measures `LongCat-2.5` (the preview-suffixed model id is gone and the older entry is dropped), and the compose repair example pins the same model on the same endpoint and key variable.
+- Ruff now targets Python 3.10, the version the image runs (`target-version = "py310"`), and the files it touched were reformatted.
+- Faster glossary term matching: sets are built once per call, and lower-casing is cached.
+
+### Fixed
+
+- **`OUTPUT_ROOT` readers and writers agree.** The stage record, repair summary, quality counters and text-build marker are read where they were written. Mux finds the `.ass` or `.srt` under `OUTPUT_ROOT`. Parking superseded sidecars, re-keying a renamed video in `tools/reclaim_orphans.py`, and clearing a stage record no longer miss the redirected paths or create empty directories. The status view uses the same stale and failure checks as the pipeline, including size and modification time.
+- **A stale stamp cannot look current.** The text stage writes a marker with the `TEXT_VERSION` that built the cards, so an episode built before a bump and delivered after it is not stamped current.
+- **Sidecar delivery** copies to a temporary name and replaces atomically when the sidecar sits on a different filesystem than its destination.
+- **Atomic JSON writes.** Stage records, `lastrun.json`, the glossary files that verify and mine write, now go through one helper: a unique temporary file in the same directory, then `os.replace`, so a crash leaves the previous file intact. The heartbeat keeps its own atomic write; it is now readable by the review container and its temporary file is removed on failure.
+- A negative timestamp now clamps to zero in `ts_srt` instead of printing a malformed time.
+- Two flaky tests are fixed: the web accounts suite waits for the sign-in form before signing in, and the repair transport retry test waits for its loopback handler instead of racing it.
+- The Runs page's "Now running" row wraps long names so the page never scrolls sideways on a phone, and a closed schedule window clears a leftover running row.
+- Secret-shaped test fixtures are marked for the secret scanner, and the gate's blocking findings on four files were cleared.
+
 ### Security
 
 - Bump transitive `filelock` 3.32.4 → 4.2.10 and `setuptools` 84.0.0 → 84.2.1 in `uv.lock` to clear the osv-scan advisories.
 - Bump transitive `filelock` 4.2.10 → 4.3.0 in `uv.lock` to clear 30 osv-scan advisories (for example GHSA-22wc-j8c9-7gxg).
 - Bump `av` 18.1.0 → 18.1.1 (the 18.1.0 release is yanked for a double free on custom channel layouts) in `uv.lock`, and dev-only `cross-spawn` 7.0.6 → 7.1.2 in `web/package-lock.json`.
-
-### Changed
-
-- The glossary bake-off measures `LongCat-2.5` (the preview-suffixed model id is gone and the older entry is dropped), and the compose repair example pins the same model on the same endpoint and key variable.
+- Bump `certifi` to 2026.10.19 for GHSA-6q48-6c7w-9gw2.
+- Grouped version updates of the uv and npm dependencies (three Python packages; the web toolchain, with TypeScript held at 6).
+- The bake-off API runner refuses redirects, reads its key from the environment only, and never logs or writes it.
 
 ### Removed
+
 - The `X-Review-Token` header alias is completely removed; send `X-Api-Key` instead. Note that the audit-log operator for callers passing a key changes from `alias:<name>` to `key:<name>`.
+- Dead helpers (`review_server.authorised` and the unused `admin_token` parameter, `glossary_acquire.best_title`, and the unchecked variants in `glossary_verify`), the retired root `Dockerfile` and the four `deploy/dubtitlerr-window-*` units.
 
 ## 0.3.0 - 2026-10-16
 
