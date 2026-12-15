@@ -88,7 +88,7 @@ Then open `http://<host>:8842/review/setup` to create the admin account. Finishe
 
 ## Upgrading from 0.3.0
 
-0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade.** A muxed library also re-muxes once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
+0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (or pass `-e OUTPUT_MODE=mux` to `docker run`), then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, set `KEEP_LANGS: eng,en,dut,nld,nl,und,` in the same block first. Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
 ## Status
 
