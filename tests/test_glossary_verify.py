@@ -1,8 +1,14 @@
 """Unit tests for glossary_verify.py pure core (wiki HTTP + LLM are integration)."""
 
+import io
 import json
+import os
+import ssl
 import threading
 import time
+import urllib.request
+
+import pytest
 
 import glossary_verify as gv
 
@@ -559,3 +565,469 @@ def test_a_character_named_season_resolves_to_nothing(monkeypatch):
     monkeypatch.setattr(gv, "_http_json", fake)
     assert gv.arc_page_links_checked("https://x/api.php", "Gaimon")[0] == set()
     assert len(seen) == 1
+
+
+# --- P22: any public https MediaWiki api.php is a wiki --------------------------------
+
+
+def test_normalize_api_keeps_an_explicit_api_path():
+    """A plain MediaWiki may serve the api under a path (Wikipedia/Bulbapedia: /w/api.php). Collapsing that to the
+    host root would turn a valid explicit wiki into a 404."""
+    assert gv.normalize_api("https://en.wikipedia.org/w/api.php") == "https://en.wikipedia.org/w/api.php"
+    assert gv.normalize_api("https://bulbapedia.bulbagarden.net/w/api.php") == "https://bulbapedia.bulbagarden.net/w/api.php"
+    assert gv.normalize_api("https://en.wikipedia.org/wiki/Frieren") == "https://en.wikipedia.org/api.php"
+    assert gv.normalize_api("https://en.wikipedia.org/wiki/Frieren#Cast") == "https://en.wikipedia.org/api.php"
+
+
+def test_wiki_probing_stays_fandom_only():
+    """The DEFAULT suggestion is unchanged: probing still builds fandom.com candidates, never a generic host."""
+    cands = gv.wiki_candidates("Frieren Beyond Journey's End (2023) {tvdbidid-424536}")
+    assert cands and all(c.startswith("https://") and c.endswith(".fandom.com/api.php") for c in cands)
+
+
+def test_explicit_wiki_hosts_follow_the_allowlist_with_star_opt_in(monkeypatch):
+    import wiki_scope
+
+    ok, _ = wiki_scope._validate_wiki_url("https://bulbapedia.bulbagarden.net/w/api.php")
+    assert ok
+    assert not wiki_scope._validate_wiki_url("https://en.wikipedia.org/w/api.php")[0]
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    ok, _ = wiki_scope._validate_wiki_url("https://en.wikipedia.org/w/api.php")
+    assert ok
+
+
+def test_a_wiki_page_url_and_userinfo_are_not_valid_wikis():
+    import wiki_scope
+
+    ok, why = wiki_scope._validate_wiki_url("https://en.wikipedia.org/wiki/Frieren")
+    assert not ok and "api.php" in why
+    ok, why = wiki_scope._validate_wiki_url("https://user:pass@en.wikipedia.org/w/api.php")
+    assert not ok and "credentials" in why
+
+
+# --- API errors never verify -----------------------------------------------------------
+
+
+def test_redirect_targets_treats_an_api_error_as_incomplete(monkeypatch):
+    """A MediaWiki API error arrives as HTTP 200 with an `error` object and no `query`: that chunk did not come
+    back, whatever an empty redirect list would have meant."""
+    monkeypatch.setattr(gv, "_http_json", lambda url: {"error": {"code": "ratelimited", "info": "slow down"}})
+    targets, complete = gv.redirect_targets("https://x/api.php", {"Kirito"})
+    assert targets == {} and complete is False
+
+
+def test_a_timeout_in_the_redirect_query_is_incomplete_not_empty(monkeypatch):
+    def boom(url):
+        raise OSError("network down")
+
+    monkeypatch.setattr(gv, "_http_json", boom)
+    targets, complete = gv.redirect_targets("https://x/api.php", {"Kirito"})
+    assert targets == {} and complete is False
+
+
+def test_resolve_redirects_with_an_api_error_keeps_the_input_set(monkeypatch):
+    """Fails open: an error never drops a title and never resolves one."""
+    monkeypatch.setattr(gv, "_http_json", lambda url: {"error": {"code": "ratelimited"}})
+    assert gv.resolve_redirects("https://x/api.php", {"Kirito", "Asuna"}) == {"Kirito", "Asuna"}
+
+
+def test_fetch_titles_with_an_api_error_returns_no_titles_and_writes_no_cache(tmp_path, monkeypatch):
+    """An error reply verifies nothing: no titles, and nothing cached for a later run to trust."""
+    monkeypatch.setattr(gv, "CACHE_DIR", str(tmp_path / "wiki_cache"))
+    monkeypatch.setattr(gv, "_http_json", lambda url: {"error": {"code": "maxlag"}})
+    assert gv.fetch_titles("https://x/api.php", "Show") == []
+    assert list((tmp_path / "wiki_cache").glob("*")) == []
+
+
+# --- round 2: SSRF guard (resolve/vet/pin), allowlist, port/IP, partial pagination ---
+
+
+class _JsonResp(io.BytesIO):
+    def __init__(self, url, body=b'{"query": {}}'):
+        super().__init__(body)
+        self._url = url
+
+    def geturl(self):
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+@pytest.mark.parametrize(
+    "addr",
+    [
+        "10.0.0.5",
+        "172.16.0.1",
+        "192.168.1.1",
+        "127.0.0.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "224.0.0.1",
+        "0.0.0.0",
+        "::1",
+        "fe80::1",
+        "fc00::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.5",
+    ],
+)
+def test_wildcard_mode_rejects_any_non_public_resolved_address(monkeypatch, addr):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.setattr(gv, "_resolve_host", lambda host, port=443: [addr])
+    monkeypatch.setattr(gv, "_urlopen", lambda *a, **k: pytest.fail("no request may be made"))
+    with pytest.raises(ValueError):
+        gv._http_json("https://wiki.example.org/api.php")
+
+
+def test_wildcard_mode_rejects_mixed_public_and_private_answers(monkeypatch):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.setattr(gv, "_resolve_host", lambda host, port=443: ["93.184.216.34", "10.0.0.5"])
+    monkeypatch.setattr(gv, "_urlopen", lambda *a, **k: pytest.fail("no request may be made"))
+    with pytest.raises(ValueError):
+        gv._http_json("https://wiki.example.org/api.php")
+
+
+def test_wildcard_mode_accepts_public_answers_and_pins_the_vetted_ip(monkeypatch):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.setattr(gv, "_resolve_host", lambda host, port=443: ["93.184.216.34"])
+    seen = {}
+
+    def fake_urlopen(req, timeout=None):
+        seen["req"] = req
+        return _JsonResp(req.full_url)
+
+    monkeypatch.setattr(gv, "_urlopen", fake_urlopen)
+    assert gv._http_json("https://wiki.example.org/api.php") == {"query": {}}
+    assert seen["req"]._wiki_vetted_ip == "93.184.216.34"
+
+
+def test_a_rebinding_resolver_still_connects_to_the_first_vetted_ip(monkeypatch):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+    calls = []
+
+    def resolve(host, port=443):
+        calls.append(host)
+        return next(answers)
+
+    monkeypatch.setattr(gv, "_resolve_host", resolve)
+    vetted = gv._vet_host("wiki.example.org")
+    assert vetted == "93.184.216.34" and len(calls) == 1
+
+    seen = {}
+
+    class FakeSock:
+        def close(self):
+            pass
+
+    def fake_create_connection(addr, timeout=None, source_address=None):
+        seen["addr"] = addr
+        return FakeSock()
+
+    class FakeCtx:
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+
+        def wrap_socket(self, sock, server_hostname=None):
+            seen["sni"] = server_hostname
+            return sock
+
+    monkeypatch.setattr(gv.socket, "create_connection", fake_create_connection)
+    conn = gv._PinnedHTTPSConnection("wiki.example.org", pinned_ip=vetted, context=FakeCtx())
+    conn.connect()
+    assert seen["addr"] == ("93.184.216.34", 443)
+    assert seen["sni"] == "wiki.example.org"
+    assert conn.host == "wiki.example.org"  # Host header stays the hostname
+    assert len(calls) == 1  # the connection never re-resolves
+
+
+def test_redirect_to_a_private_host_is_refused_in_wildcard_mode(monkeypatch):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.setattr(gv, "_resolve_host", lambda host, port=443: ["93.184.216.34"] if host == "good.example" else ["10.0.0.5"])
+    req = urllib.request.Request("https://good.example/api.php")
+    with pytest.raises(ValueError):
+        gv._GuardedRedirect().redirect_request(req, io.BytesIO(), 302, "Found", {}, "https://evil.example/api.php")
+
+
+def test_redirect_to_a_host_outside_the_allowlist_is_refused(monkeypatch):
+    monkeypatch.delenv("WIKI_HOST_ALLOW", raising=False)
+    req = urllib.request.Request("https://x.fandom.com/api.php")
+    with pytest.raises(ValueError):
+        gv._GuardedRedirect().redirect_request(req, io.BytesIO(), 302, "Found", {}, "https://evil.example/api.php")
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "other.example")
+    assert (
+        gv._GuardedRedirect().redirect_request(req, io.BytesIO(), 302, "Found", {}, "https://other.example/api.php") is not None
+    )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://1.1.1.1/api.php",
+        "https://[2606:4700::1111]/w/api.php",
+        "https://x.fandom.com:8443/api.php",
+        "https://custom.wiki.org/api.php",
+    ],
+)
+def test_the_fetch_guard_refuses_ip_literals_bad_ports_and_unlisted_hosts(url):
+    assert gv._wiki_fetch_problem(url, ("https",))
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        OSError("timeout on page 2"),
+        {"error": {"code": "maxlag"}},
+        {},
+        {"query": "not-an-object"},
+        {"query": {"allpages": "not-a-list"}},
+        {"query": {"allpages": [{"missing": "title"}]}},
+    ],
+)
+def test_fetch_titles_partial_pagination_returns_nothing_and_caches_nothing(tmp_path, monkeypatch, second):
+    monkeypatch.setattr(gv, "CACHE_DIR", str(tmp_path / "wiki_cache"))
+    calls = []
+
+    def fake(url):
+        calls.append(url)
+        if len(calls) == 1:
+            return {"query": {"allpages": [{"title": "Page1"}]}, "continue": {"apcontinue": "next"}}
+        if isinstance(second, Exception):
+            raise second
+        return second
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    assert gv.fetch_titles("https://x/api.php", "Show") == []
+    assert len(calls) == 2
+    assert list((tmp_path / "wiki_cache").glob("*")) == []
+
+
+def test_verify_does_not_adjudicate_against_partial_allpages(tmp_path, monkeypatch):
+    path = tmp_path / "g.json"
+    path.write_text(json.dumps({"show": "Show", "names": ["Zoro"], "wiki": "https://x.fandom.com/api.php"}))
+    monkeypatch.setattr(gv, "CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(gv, "backend_problem", lambda *a, **k: "")
+    monkeypatch.setattr(gv, "resolve_wiki", lambda *a, **k: "https://x.fandom.com/api.php")
+    monkeypatch.setattr(gv, "adjudicate", lambda *a, **k: pytest.fail("must not adjudicate on partial titles"))
+    pages = [
+        {"query": {"allpages": [{"title": "Page1"}]}, "continue": {"apcontinue": "next"}},
+        OSError("page 2 timed out"),
+    ]
+
+    def fake(url):
+        nxt = pages.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    rep = gv._verify(str(path))
+    assert rep.get("note") == "no titles fetched"
+    assert json.loads(path.read_text())["names"] == ["Zoro"]
+
+
+def test_changelog_scopes_the_page_url_refusal_claim():
+    changelog = open(os.path.join(os.path.dirname(__file__), "..", "CHANGELOG.md"), encoding="utf-8").read()
+    line = next(ln for ln in changelog.splitlines() if "glossary_audit.py" in ln and "SaxxyToo" in ln)
+    assert "wiki_scope" in line and "normalized" in line and "page URLs stay refused" not in line
+
+
+# --- round 3: opener-level pinning, proxy immunity, wildcard plain-HTTP refusal ---
+
+
+class _FakeRawSocket:
+    def __init__(self, record):
+        self.record = record
+
+    def close(self):
+        pass
+
+
+class _FakeSSLSocket:
+    def __init__(self, record, response):
+        self.record = record
+        self._response = response
+
+    def sendall(self, data):
+        text = data.decode("latin1")
+        self.record["request"] = text
+        self.record["host"] = next(
+            (line.split(":", 1)[1].strip() for line in text.splitlines() if line.lower().startswith("host:")), None
+        )
+
+    def makefile(self, mode, *args, **kwargs):
+        return io.BytesIO(self._response)
+
+    def close(self):
+        pass
+
+
+class _FakeSSLContext:
+    verify_mode = ssl.CERT_REQUIRED
+    check_hostname = True
+    post_handshake_auth = None
+
+    def __init__(self, responses):
+        self._responses = responses
+
+    def set_alpn_protocols(self, protocols):
+        pass
+
+    def wrap_socket(self, sock, server_hostname=None):
+        sock.record["sni"] = server_hostname
+        return _FakeSSLSocket(sock.record, self._responses[sock.record["index"]])
+
+
+def _fake_https_disk(monkeypatch, responses):
+    import ssl
+
+    records = []
+    mapping = {"wiki.example.org": ["93.184.216.34"], "other.example": ["93.184.216.35"]}
+    monkeypatch.setattr(gv, "_resolve_host", lambda host, port=443: mapping[host])
+
+    def create_connection(addr, timeout=None, source_address=None):
+        rec = {"addr": addr, "index": len(records)}
+        records.append(rec)
+        return _FakeRawSocket(rec)
+
+    monkeypatch.setattr(gv.socket, "create_connection", create_connection)
+    monkeypatch.setattr(ssl, "_create_default_https_context", lambda: _FakeSSLContext(responses))
+    return records
+
+
+def _http_response(body=b'{"query": {"ok": 1}}'):
+    return (
+        f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    ).encode() + body
+
+
+def test_urlopen_pins_the_vetted_ip_sni_and_host_and_repins_on_redirect(monkeypatch):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.delenv("WIKI_ALLOW_HTTP", raising=False)
+    redirect = b"HTTP/1.1 302 Found\r\nLocation: https://other.example/api.php\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    body = b'{"query": {"ok": 1}}'
+    records = _fake_https_disk(monkeypatch, [redirect, _http_response(body)])
+    req = urllib.request.Request("https://wiki.example.org/api.php")
+    req._wiki_vetted_ip = gv._vet_host("wiki.example.org")
+    with gv._urlopen(req, timeout=5) as resp:
+        assert resp.read() == body
+    assert [rec["addr"] for rec in records] == [("93.184.216.34", 443), ("93.184.216.35", 443)]
+    assert [rec["sni"] for rec in records] == ["wiki.example.org", "other.example"]
+    assert [rec["host"] for rec in records] == ["wiki.example.org", "other.example"]
+
+
+def test_https_proxy_env_does_not_redirect_the_pinned_connection(monkeypatch):
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.delenv("WIKI_ALLOW_HTTP", raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    body = b'{"query": {"ok": 1}}'
+    built = []
+    real_build_opener = urllib.request.build_opener
+
+    def capture(*args, **kwargs):
+        opener = real_build_opener(*args, **kwargs)
+        built.append(opener)
+        return opener
+
+    monkeypatch.setattr(gv.urllib.request, "build_opener", capture)
+    records = _fake_https_disk(monkeypatch, [_http_response(body)])
+    req = urllib.request.Request("https://wiki.example.org/api.php")
+    req._wiki_vetted_ip = gv._vet_host("wiki.example.org")
+    with gv._urlopen(req, timeout=5) as resp:
+        assert resp.read() == body
+    assert len(records) == 1
+    assert records[0]["addr"] == ("93.184.216.34", 443)
+    assert records[0]["sni"] == "wiki.example.org"
+    assert records[0]["host"] == "wiki.example.org"
+    assert built and not any(isinstance(h, urllib.request.ProxyHandler) and h.proxies for h in built[0].handlers), (
+        "wildcard mode must not keep proxy env handlers"
+    )
+
+
+@pytest.mark.parametrize(
+    "host_allow, url",
+    [(None, "http://x.fandom.com/api.php"), ("wiki.example.com", "http://wiki.example.com/api.php")],
+)
+def test_default_and_allowlist_modes_keep_the_proxy_handler_and_use_the_proxy(monkeypatch, host_allow, url):
+    import socket
+    import threading
+
+    if host_allow is None:
+        monkeypatch.delenv("WIKI_HOST_ALLOW", raising=False)
+    else:
+        monkeypatch.setenv("WIKI_HOST_ALLOW", host_allow)
+    for k in ("NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("WIKI_ALLOW_HTTP", "1")
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+    proxy = f"http://127.0.0.1:{server.getsockname()[1]}"
+    monkeypatch.setenv("HTTP_PROXY", proxy)
+    monkeypatch.setenv("http_proxy", proxy)
+    monkeypatch.setenv("HTTPS_PROXY", proxy)
+    monkeypatch.setenv("https_proxy", proxy)
+    seen = []
+    done = threading.Event()
+
+    def serve():
+        try:
+            conn, _ = server.accept()
+            data = b""
+            while b"\r\n\r\n" not in data:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+            seen.append(data.decode("latin1"))
+            body = b'{"query": {"ok": 1}}'
+            head = (
+                f"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+            )
+            conn.sendall(head.encode() + body)
+            conn.close()
+        finally:
+            done.set()
+
+    threading.Thread(target=serve, daemon=True).start()
+    built = []
+    real_build_opener = urllib.request.build_opener
+
+    def capture(*args, **kwargs):
+        opener = real_build_opener(*args, **kwargs)
+        built.append(opener)
+        return opener
+
+    monkeypatch.setattr(gv.urllib.request, "build_opener", capture)
+    try:
+        req = urllib.request.Request(url)
+        with gv._urlopen(req, timeout=5) as resp:
+            assert json.loads(resp.read()) == {"query": {"ok": 1}}
+        assert done.wait(5)
+    finally:
+        server.close()
+    assert seen and seen[0].startswith(f"GET {url} ")
+    assert built and any(isinstance(h, urllib.request.ProxyHandler) and h.proxies for h in built[0].handlers)
+
+
+def test_plain_http_is_refused_in_wildcard_mode_even_with_the_test_switch(monkeypatch):
+    monkeypatch.setenv("WIKI_ALLOW_HTTP", "1")
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.setattr(gv, "_resolve_host", lambda host, port=443: ["93.184.216.34"])
+    monkeypatch.setattr(gv, "_urlopen", lambda *a, **k: pytest.fail("plain http must not be fetched in wildcard mode"))
+    with pytest.raises(ValueError, match="plain http"):
+        gv._http_json("http://wiki.example.org/api.php")
+
+
+def test_plain_http_redirect_is_refused_in_wildcard_mode(monkeypatch):
+    monkeypatch.setenv("WIKI_ALLOW_HTTP", "1")
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "*")
+    monkeypatch.setattr(gv, "_resolve_host", lambda host, port=443: ["93.184.216.34"])
+    req = urllib.request.Request("https://wiki.example.org/api.php")
+    with pytest.raises(ValueError, match="plain http"):
+        gv._GuardedRedirect().redirect_request(req, io.BytesIO(), 302, "Found", {}, "http://other.example/api.php")

@@ -65,6 +65,7 @@ def test_http_is_refused_without_the_test_switch_and_allowed_with_it(urlopen, mo
         gv._http_json("http://x.fandom.com/api.php?action=query")
     assert urlopen == []
     monkeypatch.setenv("WIKI_ALLOW_HTTP", "1")
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "wiki.example.com")
     assert gv._http_json("http://wiki.example.com/api.php?x=1") == {"query": {}}
     assert urlopen == ["http://wiki.example.com/api.php?x=1"]
 
@@ -141,6 +142,7 @@ def test_the_redirect_handler_follows_an_allowed_target(monkeypatch):
     monkeypatch.delenv("WIKI_ALLOW_HTTP", raising=False)
     assert _redirect("https://y.fandom.com/api.php") is not None
     monkeypatch.setenv("WIKI_ALLOW_HTTP", "1")
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "wiki.example.com")
     assert _redirect("http://wiki.example.com:9/api.php") is not None
 
 
@@ -181,7 +183,9 @@ def test_a_real_redirect_to_ftp_is_never_attempted(monkeypatch):
 
     threading.Thread(target=serve, daemon=True).start()
     monkeypatch.setenv("WIKI_ALLOW_HTTP", "1")
+    monkeypatch.setenv("WIKI_HOST_ALLOW", "127.0.0.1")
     monkeypatch.setattr(gv, "_internal_host", lambda host: "")  # this fake lives on loopback, which is otherwise refused
+    monkeypatch.setattr(gv, "_is_ip_literal", lambda host: False)  # ... and as an IP literal, which is otherwise refused
     try:
         with pytest.raises(ValueError):
             gv._http_json(f"http://127.0.0.1:{a.getsockname()[1]}/api.php")
