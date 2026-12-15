@@ -1624,6 +1624,7 @@ def _g_words(*words, speaker=None):
         {
             "candidates": [
                 {
+                    "finishReason": "STOP",
                     "content": {
                         "parts": [
                             {
@@ -1636,7 +1637,7 @@ def _g_words(*words, speaker=None):
                                 }
                             }
                         ]
-                    }
+                    },
                 }
             ]
         },
@@ -1644,7 +1645,7 @@ def _g_words(*words, speaker=None):
 
 
 def _g_text(text):
-    return 200, {}, {"candidates": [{"content": {"parts": [{"text": text}]}}]}
+    return 200, {}, {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": text}]}}]}
 
 
 def _run_gemini(monkeypatch, transport, videos=("Show - S01E01.mkv",), seconds=2, sleeps=None, runner=None, encoder=None, **kw):
@@ -1774,6 +1775,7 @@ def test_gemini_speaker_only_part_keeps_speaker_in_saved_report(monkeypatch, _no
     doc = {
         "candidates": [
             {
+                "finishReason": "STOP",
                 "content": {
                     "parts": [
                         {"audioTranscription": {"speakerLabel": "spk_1", "text": "No timing here."}},
@@ -1784,7 +1786,7 @@ def test_gemini_speaker_only_part_keeps_speaker_in_saved_report(monkeypatch, _no
                             }
                         },
                     ]
-                }
+                },
             }
         ]
     }
@@ -1808,6 +1810,7 @@ def test_gemini_response_keeps_word_and_segment_speaker_ids():
     doc = {
         "candidates": [
             {
+                "finishReason": "STOP",
                 "content": {
                     "parts": [
                         {
@@ -1826,7 +1829,7 @@ def test_gemini_response_keeps_word_and_segment_speaker_ids():
                             }
                         },
                     ]
-                }
+                },
             }
         ]
     }
@@ -2014,3 +2017,187 @@ def test_gemini_unset_flags_log_their_defaults(monkeypatch, capsys, _no_network)
     assert f"--gemini-arm unset: using the default {ab.GEMINI_ARM_DEFAULT}" in out
     assert "--gemini-chunk-min-s unset: using the default" in out
     assert "--gemini-chunk-max-s unset: using the default" in out
+
+
+# ------------------------------------------------- Round 4: finishReason, timeouts, chunk offsets
+
+
+def _g_candidate(parts, finish_reason="STOP"):
+    cand = {"content": {"parts": parts}}
+    if finish_reason is not None:
+        cand["finishReason"] = finish_reason
+    return cand
+
+
+def _chunk_records(tmp_path):
+    records = []
+    for path in tmp_path.glob("*.jsonl"):
+        records.extend(json.loads(line) for line in path.read_text().splitlines() if line.strip())
+    return [r for r in records if r.get("kind") == "chunk"]
+
+
+@pytest.mark.parametrize("reason", ["MAX_TOKENS", "CONTINUATION", "SAFETY", "RECITATION", "OTHER", None])
+def test_gemini_accepts_only_stop_finish_reason_and_caches_no_chunk(monkeypatch, tmp_path, _no_network, reason):
+    doc = {
+        "candidates": [
+            _g_candidate(
+                [{"audioTranscription": {"words": [{"word": "Hi", "startOffset": "0.1s", "endOffset": "0.2s"}]}}],
+                finish_reason=reason,
+            )
+        ]
+    }
+    t = _Transport((200, {}, doc))
+    out_path = str(tmp_path / "gem.json")
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1, out_path=out_path)
+    ep = run.episodes[0]
+    assert "error" in ep
+    assert (reason or "missing") in ep["error"]
+    assert "text" not in ep
+    assert _chunk_records(tmp_path) == []
+    assert list(tmp_path.glob("*.jsonl")) == []
+
+
+def test_gemini_checks_every_candidates_finish_reason():
+    doc = {
+        "candidates": [
+            _g_candidate([{"text": "first"}]),
+            _g_candidate([{"text": "second"}], finish_reason="MAX_TOKENS"),
+        ]
+    }
+    with pytest.raises(ab.ApiError, match="MAX_TOKENS"):
+        ab.parse_gemini_response(doc, 0.0)
+
+
+def test_a_rerun_after_an_incomplete_gemini_chunk_sends_the_request_again(monkeypatch, tmp_path, _no_network):
+    bad = {
+        "candidates": [
+            _g_candidate(
+                [{"audioTranscription": {"words": [{"word": "Hi", "startOffset": "0.1s", "endOffset": "0.2s"}]}}],
+                finish_reason="SAFETY",
+            )
+        ]
+    }
+    out_path = str(tmp_path / "gem.json")
+    first = _Transport((200, {}, bad))
+    run1 = _run_gemini(monkeypatch, first, arm="timing", seconds=1, out_path=out_path)
+    assert "error" in run1.episodes[0]
+    second = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run2 = _run_gemini(monkeypatch, second, arm="timing", seconds=1, out_path=out_path)
+    assert run2.ok, run2.error
+    assert len(second.calls) == 1
+
+
+def test_gemini_defaults_to_a_600s_timeout_and_the_flag_sets_it(monkeypatch, capsys, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert run.ok, run.error
+    assert ab.GEMINI_TIMEOUT_S_DEFAULT == 600.0
+    assert t.calls[0]["timeout"] == 600.0
+    assert "--gemini-timeout-s unset: using the default 600 s" in capsys.readouterr().out
+    t2 = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    run2 = _run_gemini(monkeypatch, t2, arm="timing", seconds=1, timeout_s=1200.0)
+    assert run2.ok, run2.error
+    assert t2.calls[0]["timeout"] == 1200.0
+
+
+def test_gemini_timeout_flag_reaches_the_runner(monkeypatch):
+    seen = {}
+
+    def fake_run_gemini(name, videos, **kw):
+        seen.update(kw)
+        run = ab.GeminiRun(name)
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    assert ab.main(["x.mkv", "--models", GEMINI_MODEL, "--gemini-timeout-s", "900"]) == 0
+    assert seen["timeout_s"] == 900.0
+
+
+def test_gemini_read_timeout_is_resent_only_once_and_warns_of_double_charge(monkeypatch, capsys, _no_network):
+    timeout = (None, {}, TimeoutError("read timed out"))
+    t = _Transport(timeout, timeout)
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert "error" in run.episodes[0]
+    assert len(t.calls) == 2
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "double charge" in out
+
+
+def test_gemini_read_timeout_then_stop_is_two_requests_and_succeeds(monkeypatch, capsys, _no_network):
+    t = _Transport((None, {}, TimeoutError("read timed out")), _g_words(("Hi", 0.1, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert run.ok, run.error
+    assert len(t.calls) == 2
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_gemini_connection_errors_before_send_keep_the_existing_retries(monkeypatch, _no_network):
+    refused = (None, {}, ConnectionRefusedError("refused"))
+    t = _Transport(*([refused] * (ab.API_MAX_RETRIES + 1)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert len(t.calls) == ab.API_MAX_RETRIES + 1
+    assert "error" in run.episodes[0]
+
+
+def test_chunk_cache_records_start_and_end_offsets(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "api.json")
+    t = _Transport(_ok([{"word": "a", "start": 0, "end": 0.2}]), _ok([{"word": "b", "start": 0, "end": 0.2}]))
+    run = _run_api(monkeypatch, t, seconds=2, chunk_s=1.0, out_path=out_path)
+    assert run.ok, run.error
+    chunks = _chunk_records(tmp_path)
+    assert [c["start"] for c in chunks] == pytest.approx([0.0, 1.0])
+    assert [c["end"] for c in chunks] == pytest.approx([1.0, 2.0])
+
+
+def test_gemini_chunk_cache_records_start_and_end_offsets(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "gem.json")
+    t = _Transport(_g_words(("a", 0.1, 0.2)), _g_words(("b", 0.1, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=2, out_path=out_path, chunk_min_s=1.0, chunk_max_s=1.0)
+    assert run.ok, run.error
+    chunks = _chunk_records(tmp_path)
+    assert chunks[0]["start"] == 0.0
+    assert all(isinstance(c["start"], (int, float)) and c["end"] > c["start"] for c in chunks)
+    assert chunks[1]["start"] == pytest.approx(chunks[0]["end"])
+
+
+def test_a_changed_silence_plan_misses_cached_chunks_whose_offsets_differ(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "api.json")
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    monkeypatch.setenv("OPENROUTER_API_KEY", API_KEY)
+    monkeypatch.setattr(ab, "eng_audio_index", lambda video: 1)
+    layouts = {"pieces": [(12.0, 12000), (0.8, 0), (11.2, 12000)]}
+
+    def extract(video, idx, wav):
+        _write_tone_gap_wav(wav, layouts["pieces"])
+        return True
+
+    monkeypatch.setattr(ab, "extract_wav", extract)
+    first = _Transport(
+        _ok([{"word": "old0", "start": 0, "end": 0.2}]),
+        *[(503, {}, b"down")] * (ab.API_MAX_RETRIES + 1),
+    )
+    kw = dict(
+        transport=first,
+        sleep=lambda s: None,
+        rng=random.Random(7),
+        chunk_s=14.0,
+        silence_chunks=True,
+        out_path=out_path,
+    )
+    run1 = ab.run_api(FISH, ["a.mkv"], **kw)
+    assert "error" in run1.episodes[0]
+    first_chunk = _chunk_records(tmp_path)[0]
+    assert first_chunk["start"] == 0.0 and 12.0 <= first_chunk["end"] <= 12.8
+
+    layouts["pieces"] = [(11.2, 12000), (0.8, 0), (12.0, 12000)]  # same length, gap cut 0.8s earlier
+    second = _Transport(
+        _ok([{"word": "new0", "start": 0, "end": 0.2}]),
+        _ok([{"word": "new1", "start": 0, "end": 0.2}]),
+    )
+    kw["transport"] = second
+    run2 = ab.run_api(FISH, ["a.mkv"], **kw)
+    assert run2.ok, run2.error
+    assert len(second.calls) == 2, "a cached chunk whose offsets differ from the current plan is a miss"
+    assert [w["text"] for w in run2.words] == ["new0", "new1"]

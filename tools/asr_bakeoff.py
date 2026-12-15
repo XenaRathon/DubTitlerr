@@ -506,6 +506,14 @@ def _silence_chunk_wav(wav_path: str, chunk_s: float, out_dir: str, min_s: float
     return chunks
 
 
+def _chunk_end_s(offset: float, chunk_path: str) -> float:
+    """The chunk's end on the episode timeline: its start offset plus the number of frames in the chunk wav."""
+    import wave
+
+    with wave.open(chunk_path, "rb") as w:
+        return offset + w.getnframes() / w.getframerate()
+
+
 def chunk_wav(
     wav_path: str, chunk_s: float, out_dir: str, *, min_s: float | None = None, gap_s: float = 0.5
 ) -> list[tuple[float, str]]:
@@ -1282,6 +1290,11 @@ class ApiRateLimited(ApiError):
     quota is not spent on episodes that would fail the same way."""
 
 
+class ApiIncompleteResponse(ApiError):
+    """A 200 response whose candidate finished without STOP (truncated, blocked or missing finishReason): the chunk is not
+    a complete transcript, so it must not be cached and a rerun retries it."""
+
+
 def is_api_name(name: str) -> bool:
     """An ``api:<model>`` entry. Checked before every other router: ``api:openai/whisper-large-v3`` would otherwise go to
     faster-whisper and ``api:cohere/transcribe-2`` to NeMo."""
@@ -1383,18 +1396,38 @@ def _request_json(
     rng,
     log,
     verbose_json_on_400: bool = False,
+    timeout: float = API_TIMEOUT_S,
+    ambiguous_timeout_retries: int | None = None,
 ) -> tuple[dict, int, float]:
     """POST a prepared body and parse a 200 JSON response, shared by the API and Gemini entrants.
 
-    Retries 429, 5xx and network errors with exponential backoff and full-range jitter in [step/2, step], honouring
+    Retries 429, 5xx and connection errors with exponential backoff and full-range jitter in [step/2, step], honouring
     Retry-After; raises an ApiError subclass otherwise. Redirects are refused (urllib_transport never follows one; a 3xx
-    returned by an injected transport is a non-retried ApiError)."""
+    returned by an injected transport is a non-retried ApiError). A TimeoutError from the transport is a read timeout
+    after upload (bytes already sent, so a re-send may be billed twice): with ``ambiguous_timeout_retries`` set, at most
+    that many re-sends are made and each is logged at WARNING; connection errors before any bytes are sent (URLError,
+    ConnectionError) keep the normal retry count."""
     retries, waited = 0, 0.0
+    ambiguous_left = ambiguous_timeout_retries
     while True:
         status, hdrs, data, reason = None, {}, b"", ""
         try:
-            status, hdrs, data = transport(url, headers, body, API_TIMEOUT_S)
-        except (OSError, TimeoutError) as e:  # URLError is an OSError; so is a socket timeout
+            status, hdrs, data = transport(url, headers, body, timeout)
+        except TimeoutError as e:
+            reason = _redact(f"{type(e).__name__}: {e}", key)[:200]
+            if ambiguous_left is not None:
+                if ambiguous_left <= 0:
+                    raise ApiError(
+                        f"read timeout after upload (possible double charge; re-send already used): {reason}",
+                        None,
+                        retries,
+                        waited,
+                    ) from None
+                ambiguous_left -= 1
+                retries += 1
+                log(f"WARNING: read timeout after upload (possible double charge); re-sending once ({reason})")
+                continue
+        except OSError as e:  # URLError is an OSError; a connection error before bytes are sent
             reason = _redact(f"{type(e).__name__}: {e}", key)[:200]
         if status == 200:
             try:
@@ -1489,7 +1522,9 @@ class _ApiCache:
     """Append-only JSONL beside --out (the house idiom, unresolved.py): one line per finished chunk and per finished
     episode, so a run cut off by a quota resumes without re-sending what already landed. Keyed by the input file's
     absolute-path hash, base URL, chunking mode/window and chunk length too, because a basename can repeat across folders,
-    a chunk index means nothing under another length, and fixed-chunk offsets must never be reused by a silence-cut run."""
+    a chunk index means nothing under another length, and fixed-chunk offsets must never be reused by a silence-cut run.
+    Each chunk record also carries its start and end offsets; a record whose offsets differ from the current plan is a
+    miss, so a changed silence plan never mixes old-offset chunks with new ones."""
 
     def __init__(self, out_path: str, name: str, base: str, chunk_s: float):
         slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
@@ -1510,7 +1545,8 @@ class _ApiCache:
                     if not isinstance(input_key, str):
                         continue
                     if rec.get("kind") == "chunk":
-                        self.chunks[(input_key, rec["index"])] = rec["result"]
+                        if isinstance(rec.get("result"), dict) and "index" in rec:
+                            self.chunks[(input_key, rec["index"])] = rec
                     elif rec.get("kind") == "episode":
                         self.episodes[input_key] = rec
         except OSError:
@@ -1520,9 +1556,21 @@ class _ApiCache:
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps({"base": self.base, "chunk_s": self.chunk_s, **rec}) + "\n")
 
-    def put_chunk(self, input_key: str, index: int, result: dict) -> None:
-        self.chunks[(input_key, index)] = result
-        self._append({"kind": "chunk", "input": input_key, "index": index, "result": result})
+    def get_chunk(self, input_key: str, index: int, start: float, end: float) -> dict | None:
+        rec = self.chunks.get((input_key, index))
+        if rec is None:
+            return None
+        rec_start, rec_end = rec.get("start"), rec.get("end")
+        if not isinstance(rec_start, (int, float)) or not isinstance(rec_end, (int, float)):
+            return None
+        if abs(float(rec_start) - start) > 1e-6 or abs(float(rec_end) - end) > 1e-6:
+            return None
+        return rec["result"]
+
+    def put_chunk(self, input_key: str, index: int, result: dict, start: float, end: float) -> None:
+        rec = {"kind": "chunk", "input": input_key, "index": index, "start": start, "end": end, "result": result}
+        self.chunks[(input_key, index)] = rec
+        self._append(rec)
 
     def put_episode(self, input_key: str, ep: dict, words: list, segments: list) -> None:
         self._append({"kind": "episode", "input": input_key, "ep": ep, "words": words, "segments": segments})
@@ -1627,7 +1675,8 @@ def run_api(
                 chunk_kwargs = {"min_s": silence_min_s} if silence_chunks else {}
                 for index, (offset, chunk_path) in enumerate(chunk_wav(wav, chunk_s, td, **chunk_kwargs)):
                     at_chunk = index
-                    cached = cache.chunks.get((input_key, index)) if cache else None
+                    end = _chunk_end_s(offset, chunk_path)
+                    cached = cache.get_chunk(input_key, index, offset, end) if cache else None
                     if cached is not None:
                         results.append(cached)
                         continue
@@ -1655,7 +1704,7 @@ def run_api(
                     result = parse_api_response(doc, offset)
                     results.append(result)
                     if cache:
-                        cache.put_chunk(input_key, index, result)
+                        cache.put_chunk(input_key, index, result, offset, end)
         except ApiAuthError as e:
             stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
             if stopped_auth is None:
@@ -1729,6 +1778,9 @@ GEMINI_LIMITS_S = {
 }
 GEMINI_UNKNOWN_LIMIT_S = 15 * 60.0 - 1.0
 GEMINI_CODECS = (("flac", None, "audio/flac"), ("mp3", 96, "audio/mp3"), ("mp3", 64, "audio/mp3"))
+# 600 s for a 15-30 min chunk: well above the 180 s sized for the OpenAI-compatible endpoint, and enough headroom over
+# upload plus batch transcription of a 30-min chunk without risking hours on a wedged socket.
+GEMINI_TIMEOUT_S_DEFAULT = 600.0
 
 
 class GeminiRun(ApiRun):
@@ -1797,6 +1849,11 @@ def parse_gemini_response(doc: dict, offset: float, arm: str = "timing") -> dict
         err = doc.get("error")
         msg = err.get("message") if isinstance(err, dict) else (str(err) if err else "no candidates")
         raise ValueError(f"Gemini response has no candidates: {msg}")
+    for cand in cands:
+        finish = cand.get("finishReason") if isinstance(cand, dict) else None
+        if finish != "STOP":
+            reason = finish if isinstance(finish, str) and finish else "missing"
+            raise ApiIncompleteResponse(f"Gemini finishReason {reason}: chunk is incomplete")
     parts = ((cands[0].get("content") or {}).get("parts") or []) if isinstance(cands[0], dict) else []
     words: list[dict] = []
     segments: list[dict] = []
@@ -2035,6 +2092,7 @@ def run_gemini(
     chunk_max_s: float | None = None,
     glossaries: str | None = None,
     out_path: str = "",
+    timeout_s: float | None = None,
     transport=None,
     sleep=None,
     rng=None,
@@ -2052,6 +2110,7 @@ def run_gemini(
     arm = _api_default(arm, GEMINI_ARM_DEFAULT, "--gemini-arm")
     chunk_min_s = float(_api_default(chunk_min_s, GEMINI_CHUNK_MIN_S_DEFAULT, "--gemini-chunk-min-s", " s"))
     chunk_max_s = float(_api_default(chunk_max_s, GEMINI_CHUNK_MAX_S_DEFAULT, "--gemini-chunk-max-s", " s"))
+    timeout_s = float(_api_default(timeout_s, GEMINI_TIMEOUT_S_DEFAULT, "--gemini-timeout-s", " s"))
     run.gemini_arm = arm
     run.api_base = GEMINI_BASE
     if arm not in GEMINI_ARMS:
@@ -2060,6 +2119,8 @@ def run_gemini(
         run.error = f"{model} is a live model; gemini: entrants use batch GenerateContent models only"
     elif chunk_min_s <= 0 or chunk_max_s <= 0:
         run.error = f"chunk window {chunk_min_s:g}-{chunk_max_s:g}s must be positive"
+    elif timeout_s <= 0:
+        run.error = f"--gemini-timeout-s {timeout_s:g} must be positive"
     key = os.environ.get(key_env, "")
     if not run.error and not key:
         run.error = f"API key environment variable {key_env} is unset or empty"
@@ -2125,6 +2186,7 @@ def run_gemini(
         results: list[dict] = []
         ep_codecs: set[str] = set()
         at_chunk: int | None = None
+        cacheable = True
         try:
             with tempfile.TemporaryDirectory() as td:
                 wav = _extract_dub_wav(v, td)
@@ -2132,7 +2194,8 @@ def run_gemini(
                     raise ApiError("no-eng-dub-or-extract-failed")
                 for index, (offset, chunk_path) in enumerate(chunk_wav(wav, max_s, td, min_s=min_s)):
                     at_chunk = index
-                    cached = cache.chunks.get((input_key, index)) if cache else None
+                    end = _chunk_end_s(offset, chunk_path)
+                    cached = cache.get_chunk(input_key, index, offset, end) if cache else None
                     if cached is not None:
                         results.append(cached)
                         if cached.get("codec"):
@@ -2149,6 +2212,8 @@ def run_gemini(
                         rng=rng,
                         log=log,
                         verbose_json_on_400=False,
+                        timeout=timeout_s,
+                        ambiguous_timeout_retries=1,
                     )
                     ep["retries"] += retries
                     ep["wait_s"] += waited
@@ -2161,7 +2226,7 @@ def run_gemini(
                     results.append(result)
                     ep_codecs.add(codec_label)
                     if cache:
-                        cache.put_chunk(input_key, index, result)
+                        cache.put_chunk(input_key, index, result, offset, end)
         except ApiAuthError as e:
             stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
             if stopped_auth is None:
@@ -2171,6 +2236,8 @@ def run_gemini(
             ep["retries"] += e.retries
             ep["wait_s"] += e.waited
             ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
+            if isinstance(e, ApiIncompleteResponse):
+                cacheable = False
             if isinstance(e, ApiRateLimited):
                 stopped = f"rate limited at {ep['episode']} ({_redact(str(e), key)[:120]})"
         except Exception as e:
@@ -2194,7 +2261,7 @@ def run_gemini(
                 run.words.extend(ep_words)
                 run.segments.extend(ep_segments)
                 run.has_timestamps = run.has_timestamps or bool(ep_words)
-        if cache:
+        if cache and cacheable:
             cache.put_episode(input_key, ep, ep_words if "error" not in ep else [], ep_segments if "error" not in ep else [])
         run.episodes.append(ep)
         status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep['timing']} timings"
@@ -2257,6 +2324,7 @@ def run_entrant(
     gemini_arm: str | None = None,
     gemini_chunk_min_s: float | None = None,
     gemini_chunk_max_s: float | None = None,
+    gemini_timeout_s: float | None = None,
     gemini_glossaries: str | None = None,
     out_path: str = "",
 ) -> dict:
@@ -2278,6 +2346,7 @@ def run_entrant(
             chunk_max_s=gemini_chunk_max_s,
             glossaries=gemini_glossaries,
             out_path=out_path,
+            timeout_s=gemini_timeout_s,
         )
         label = gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
     elif is_api_name(name):  # first: an api: name can look like any other family
@@ -2532,6 +2601,13 @@ def main(argv: list[str] | None = None) -> int:
         f"(default {GEMINI_CHUNK_MAX_S_DEFAULT:g}, logged)",
     )
     ap.add_argument(
+        "--gemini-timeout-s",
+        type=float,
+        default=None,
+        help=f"gemini: entrants: HTTP request timeout in seconds, sized for a 15-30 min audio chunk "
+        f"(default {GEMINI_TIMEOUT_S_DEFAULT:g}, logged when used)",
+    )
+    ap.add_argument(
         "--ref",
         action="append",
         default=[],
@@ -2610,6 +2686,7 @@ def main(argv: list[str] | None = None) -> int:
                 gemini_arm=args.gemini_arm,
                 gemini_chunk_min_s=args.gemini_chunk_min_s,
                 gemini_chunk_max_s=args.gemini_chunk_max_s,
+                gemini_timeout_s=args.gemini_timeout_s,
                 gemini_glossaries=args.glossaries,
                 out_path=out_path,
             )

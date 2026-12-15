@@ -179,6 +179,12 @@ python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
 - **Rate limits and resume.** Retries, `Retry-After`, redirect refusal, the chunk/episode JSONL cache and key redaction
   are shared with the `api:` entrant. Without an explicit `--gemini-key-env`, `GEMINI_API_KEY` is used and the default
   is logged. `--gemini-arm` defaults to `timing` and is logged.
+- **Completeness and timeouts.** Only a candidate whose `finishReason` is `STOP` is accepted; `MAX_TOKENS`, `SAFETY`,
+  `RECITATION`, `OTHER` or a missing value raises an error and caches nothing for that episode, so a rerun retries the
+  chunk. `--gemini-timeout-s` sets the per-request timeout (default 600 s, logged), sized for a 15-30 minute chunk; a
+  read timeout after upload is re-sent at most once and logged at WARNING as a possible double charge, while connection
+  errors before any bytes are sent keep the normal retry count. Chunk cache records store start and end offsets, and a
+  record whose offsets differ from the current silence plan is a cache miss.
 - **Free-tier limits (unverified).** The homelab's figures are 30 requests/minute, 100k tokens/minute and 300
   requests/day. The rate-limit docs read on 2026-12-15 describe the RPM/TPM/RPD dimensions but did not show this
   model's numeric row, so treat those numbers as unverified and check AI Studio before a run.
