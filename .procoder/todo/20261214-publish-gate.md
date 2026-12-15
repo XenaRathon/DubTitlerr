@@ -77,6 +77,22 @@ Run the full suite and the gate with `.venv/bin` first on PATH. Commit on the br
 
 **Escalations:** `tests/test_sidecar_output.py` is outside the Owns list, but the brief explicitly required updating its contract test to catch the regression; no alternative location tests `mux.process` sidecar delivery's subprocess contract.
 
+**Round 3 (critic 1ef2a9f)** — committed as 8b4c6ae on `feat/publish-gate`, not pushed; the SaxxyToo noreply co-author trailer is retained.
+
+**Fixes**
+
+- **K1 — gate errors no longer block report delivery.** `publish_gate.thresholds()` reads and validates all eight `PUBLISH_GATE_*` values once; `validate_config()` / `validate_config_cli()` validate mode plus every threshold and `merge_pass.sh` calls it at pass start (FATAL before any stage, same as a bad `PUBLISH_GATE`; minimal stub `APP_DIR`s without the module skip the check). `mux.main` validates the same config before walking. Inside `mux.process`, report mode catches any gate exception per episode, logs `gate-error`, records a `gate-error` finding (`fails` + `finding`/`error` in the JSON record) and delivers anyway; enforce mode refuses delivery (`publish-gate-refused`, `refused` stage detail) and records why.
+- **K2 — enforce refusals are keyed and held.** Gate records now carry `thresholds` (parsed values, or raw env when one is unparsable) and `artifact_sha256`. `refusal_record()` / `refusal_holds()` match those plus `mode == enforce`; a matching `mux.process` call returns `publish-gate-refused` without probing duration or re-gating. `merge_pass.sh` checks the hold before assembly, so srt-only episodes skip repair/signs and mux entirely; changing the subtitle bytes, mode or a threshold value re-gates (and re-runs assembly where needed).
+- I2 accepted (Dockerfile COPY line unchanged); I1 thresholds unchanged and labelled untuned.
+
+**Evidence (`.venv/bin` first on PATH)**
+
+- `tests/test_publish_gate.py` → `47 passed in 6.29s` (adds 8 round-3 tests: all-threshold config validation, report/enforce gate-error threshold and unparseable-line handling, refusal hold without re-gate/duration probe, re-gate on subtitle/threshold change, invalid threshold stopping merge_pass before any stage, mux.main fatal on bad threshold, and merge-pass held-refusal skip/re-run).
+- Neighboring harness: `tests/test_merge_pass.py tests/test_merge_pass_app_dir.py tests/test_sidecar_output.py tests/test_publish_gate.py` → `176 passed in 42.53s`.
+- Full suite: `python -m pytest` → `5445 passed in 349.57s (0:05:49)`.
+- Gate: `procoder check publish_gate.py mux.py merge_pass.sh tests/test_publish_gate.py` → `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 50 hygiene finding(s) (0 blocking)`.
+- Round-3 commits touch `publish_gate.py`, `mux.py`, `merge_pass.sh`, `tests/test_publish_gate.py` and this Result only; no personal names or addresses added.
+
 ## Review
 
 **Verdict: REJECT** — reviewer (code-reviewer2), review_sha `89acc796c02b937c161b5185a48691e12a2ae4e1` (branch history rewritten by the lead to drop the old personal name; tree byte-identical), criteria_sha256 `c99ee89642d3ca3b20c9974b5e66c9439e91fb47b9bb8d86bf5106194c8a6525`.
