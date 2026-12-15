@@ -36,6 +36,13 @@ No credit lines are required. Run the full suite with `.venv/bin` first on PATH 
 
 ## Evidence
 
+## Round 2 (reviewer3 findings K1, K2, N1 -- all fixed, each with a failing-first test)
+
+- K1: `_run_chunked_api` gated both `speakers` and `chunks` on `any("speaker" in s ...)`; now `if speaker_turns:` always emits both, so a tagless MOSS response still gives #134 the per-chunk spans with `speakers == []` (Granite already emits both unconditionally). README "Speaker turns" bullet reworded to match. Test: `test_run_moss_without_speaker_tags_still_emits_chunks_and_empty_speakers` (KeyError without the fix).
+- K2: the canonical path fell back to `segments = [{"text": text}]` when no span parsed, restoring the raw unreadable text as segment/WER text; now an empty span set clears the text (`""`, `unaligned` keeps the span count) so the chunk reads as `empty-transcript`. Tests: `test_parse_moss_all_unreadable_yields_no_text_and_no_segments` plus `test_run_moss_marks_a_fully_unreadable_chunk_empty_not_verbatim` (both failed before: segment/text held the raw line).
+- N1: `parse_moss_response`/`_parse_moss_spans` already returned `unreadable`, but `_run_chunked_api` dropped it; now `ep["unreadable_lines"]` sits next to `ep["unaligned_words"]` (via `r.get("unreadable", 0)`, so the shared api:/gemini shapes stay green) and `run_entrant` totals it next to entry `unaligned_words`. Tests: `test_run_moss_carries_the_unreadable_line_count_into_the_episode` and `test_run_entrant_totals_moss_unreadable_lines_next_to_unaligned` (KeyError without the fix).
+- Evidence: `tests/test_asr_bakeoff.py` 185 passed; full suite (`.venv/bin` first on PATH, single `-q`): 5730 collected (5725 + 5 new), exit 0, no failures -- this pytest setup prints dots with no summary line, so the exit code is the verdict. `procoder check`: 3 clean, 0 unformatted, 288 hygiene findings, 0 blocking; `procoder format` clean on all three touched files. Committed with no trailer, not pushed.
+
 ## Result
 
 Done on branch `feat/asr-bakeoff-moss` (commit `675ac3f`), not pushed. `git diff --stat origin/main...HEAD` lists only the Owns files (CHANGELOG, README MOSS section, bakeoff tool + tests). origin/main was already merged in (nothing to resolve).

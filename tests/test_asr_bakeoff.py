@@ -3575,6 +3575,55 @@ def test_run_moss_emits_speaker_turns_and_chunk_spans_like_granite(monkeypatch, 
     assert last["chunk_start"] == 1.0 and last["chunk_end"] == 2.0
 
 
+def test_run_moss_without_speaker_tags_still_emits_chunks_and_empty_speakers(monkeypatch, _no_network):
+    # K1: a response with no [Sxx] tags (the supported missing-tag case) still gives #134 the per-chunk
+    # spans, with an empty turn list -- not an episode with no chunks key at all.
+    run = _run_moss(monkeypatch, _Transport(_ok_moss("[0.10]Hello there[0.40]")), seconds=1)
+    ep = run.episodes[0]
+    assert "error" not in ep, ep.get("error")
+    assert ep["chunks"] == [{"start": 0.0, "end": 1.0}]
+    assert ep["speakers"] == []
+
+
+def test_parse_moss_all_unreadable_yields_no_text_and_no_segments():
+    # K2: with no valid span, the raw unreadable lines must not become the segment or WER text.
+    out = ab.parse_moss_response({"text": "just some words no markers"}, 0.0)
+    assert out["segments"] == [] and out["text"] == ""
+    assert ab.normalise_words(out["text"]) == []
+    assert out["unreadable"] == 1
+
+
+def test_run_moss_marks_a_fully_unreadable_chunk_empty_not_verbatim(monkeypatch, _no_network):
+    # K2 end to end: the skipped line never reaches the episode text, so the chunk reads as empty.
+    run = _run_moss(monkeypatch, _Transport(_ok_moss("just some words no markers")), seconds=1)
+    ep = run.episodes[0]
+    assert ep["error"] == "empty-transcript" and ep["text"] == ""
+
+
+def test_run_moss_carries_the_unreadable_line_count_into_the_episode(monkeypatch, _no_network):
+    # N1: the parser's unreadable count is preserved on the episode, next to unaligned_words.
+    run = _run_moss(monkeypatch, _Transport(_ok_moss("[0.10][S01]Hello there[0.40]\njust some words no markers")), seconds=1)
+    ep = run.episodes[0]
+    assert "error" not in ep, ep.get("error")
+    assert ep["unreadable_lines"] == 1
+    assert ep["unaligned_words"] == 5  # the skipped line's words still cannot become cues
+
+
+def test_run_entrant_totals_moss_unreadable_lines_next_to_unaligned(monkeypatch):
+    # N1 at entry level: the report totals unreadable lines the way it totals unaligned words.
+    def fake(name, videos, **kw):
+        run = ab.MossRun(name)
+        run.episodes = [
+            {"episode": "a.mkv", "timing": "segment", "unreadable_lines": 1, "unaligned_words": 5},
+            {"episode": "b.mkv", "timing": "segment", "unreadable_lines": 2, "unaligned_words": 0},
+        ]
+        return run
+
+    monkeypatch.setattr(ab, "run_moss", fake)
+    entry = ab.run_entrant(MOSS, ["a.mkv", "b.mkv"], "int8", "/m", "cuda")
+    assert entry["unreadable_lines"] == 3 and entry["unaligned_words"] == 5
+
+
 def test_run_moss_sends_bearer_and_redacts_the_key(monkeypatch, _no_network):
     monkeypatch.setenv("MOSS_API_KEY", API_KEY)
     down = [(503, {}, {"error": {"message": "down"}})] * (ab.API_MAX_RETRIES + 1)

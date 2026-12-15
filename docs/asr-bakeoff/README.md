@@ -204,8 +204,9 @@ Settings are flags, and the default is logged when a flag is not given:
   its text untimed, and an unreadable line is counted, logged and skipped. Tags and timestamps never reach the scored
   text. The report's `timing_source` says what came back (`segment` in the usual case); every word without a time
   counts in `unaligned_words`, because it cannot become a cue.
-- **Speaker turns.** Episodes carry `speakers` (the Granite turn shape: `speaker`, `start`, `end`, `text`, `chunk`,
-  `chunk_start`, `chunk_end`) and `chunks` (the per-chunk spans), for the #134 diarization comparison. Speaker ids
+- **Speaker turns.** Every episode carries `chunks` (the per-chunk spans) and `speakers` (the Granite turn shape:
+  `speaker`, `start`, `end`, `text`, `chunk`, `chunk_start`, `chunk_end`), for the #134 diarization comparison. A
+  response with no speaker ids still gives the chunk spans, with an empty turn list. Speaker ids
   reset every chunk — S01 in chunk 0 is not S01 in chunk 1 — and the report says so on the entry (`speaker_id_scope:
 per-chunk`) and in the verdict caveat.
 - **Cache isolation.** Chunk records carry `parser=moss` (and the token budget) in the cache base, so `moss:` chunks

@@ -2434,9 +2434,10 @@ def _run_chunked_api(
         ep["wait_s"] = round(ep["wait_s"], 1)
         ep_words = [w for r in results for w in r["words"]]
         ep_segments = [s for r in results for s in r["segments"]]
-        if speaker_turns and any("speaker" in s for s in ep_segments):
+        if speaker_turns:
             # Speaker ids are per chunk (each server request is labelled on its own), so turns use the
-            # granite turn shape per chunk, and the chunk spans ride alongside for #134.
+            # granite turn shape per chunk, and the chunk spans ride alongside for #134. Both keys land on
+            # every episode: a response with no speaker ids still gives the chunk spans, with no turns.
             ep_speakers: list[dict] = []
             ep_chunks: list[dict] = []
             for index, ((start, end), r) in enumerate(zip(bounds, results, strict=False)):
@@ -2462,6 +2463,7 @@ def _run_chunked_api(
             ep["text"] = text
             ep["segments"] = len(ep_segments)
             ep["unaligned_words"] = sum(r["unaligned"] for r in results)
+            ep["unreadable_lines"] = sum(r.get("unreadable", 0) for r in results)
             ep["timing"] = max((r["timing"] for r in results), key=_TIMING_RANK.__getitem__, default="text")
             if not text:
                 ep["error"] = "empty-transcript"
@@ -2702,10 +2704,13 @@ def parse_moss_response(doc: dict, offset: float, log=None) -> dict:
         # The response text IS the spans (tags, timestamps and all): the report text is the bare words they carry,
         # so tags and timestamps never reach scoring, wer_vs_ref or the hand-read transcript.
         text = " ".join(sp["text"] for sp in spans)
-    timing = "segment" if any("start" in s for s in segments) else "text"
-    unaligned = span_unaligned if timing == "segment" else len(normalise_words(text))
-    if not segments and text:
-        segments = [{"text": text}]
+        timing = "segment" if any("start" in s for s in segments) else "text"
+        unaligned = span_unaligned if timing == "segment" else len(normalise_words(text))
+    else:
+        # No valid span: the raw text is only unreadable lines -- never let it reach WER or the report text.
+        text = ""
+        timing = "text"
+        unaligned = span_unaligned
     return {"text": text, "words": [], "segments": segments, "timing": timing, "unaligned": unaligned, "unreadable": unreadable}
 
 
@@ -3619,6 +3624,8 @@ def run_entrant(
     entry["word_count"] = len(run.words)
     if any("unaligned_words" in ep for ep in run.episodes):
         entry["unaligned_words"] = sum(ep.get("unaligned_words", 0) for ep in run.episodes)
+    if any("unreadable_lines" in ep for ep in run.episodes):
+        entry["unreadable_lines"] = sum(ep.get("unreadable_lines", 0) for ep in run.episodes)
     align_errors = [ep["align_errors"] for ep in run.episodes if "align_errors" in ep]
     if align_errors:
         entry["align_errors"] = {
