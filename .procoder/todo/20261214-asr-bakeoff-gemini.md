@@ -80,6 +80,28 @@ Add a `gemini:<model>` entrant beside the `api:<model>` entrant you wrote. **Reu
 - **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md` → `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 124 hygiene finding(s) (0 blocking)`; `procoder lint` → `0 finding(s) (0 blocking)`.
 - `git diff --stat origin/main...HEAD` lists only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md` and this task file (all in Owns). No live API call was made.
 
+### Round 4 (2026-12-15)
+
+**Outcome: done.** Committed as a7d4c25 on `feat/asr-bakeoff-gemini`, not pushed. No live API call was made.
+
+**What changed**
+
+- `tools/asr_bakeoff.py`:
+  - **K1 finishReason:** `parse_gemini_response` reads `finishReason` on every candidate and accepts only `STOP`. `MAX_TOKENS`, `CONTINUATION`, `SAFETY`, `RECITATION`, `OTHER` or a missing value raises `ApiIncompleteResponse` (an `ApiError` naming the reason); `run_gemini` skips the cache entirely for that episode, so a rerun retries the chunk.
+  - **K2 timeout and re-sends:** added `GEMINI_TIMEOUT_S_DEFAULT = 600.0` and `--gemini-timeout-s` (logged default), threaded through `run_entrant` to `run_gemini` and the shared `_request_json`. Sized at 600 s for a 15-30 min audio chunk: comfortably above the 180 s sized for the OpenAI-compatible endpoint, leaving headroom over upload plus batch transcription of a 30-min chunk without letting a wedged socket run for hours. `_request_json` now takes `timeout` and `ambiguous_timeout_retries`; with the latter set to 1 (Gemini), a read `TimeoutError` after upload is re-sent at most once and logged at `WARNING` as a possible double charge, while connection errors before bytes are sent keep the normal retry count.
+  - **I1 chunk offsets:** `_ApiCache` chunk records now store `start` and `end` offsets; `get_chunk` treats a missing or mismatched offset as a miss. Both `run_api` and `run_gemini` compute each chunk's end from its wav frame count (`_chunk_end_s`).
+- `tests/test_asr_bakeoff.py`: 16 new test cases (11 test functions, one parametrized over 6 finishReason values: each rejected reason, multi-candidate check, rerun retry; timeout default/flag/CLI wiring, one re-send with WARNING, timeout-then-STOP success, connection-error retries; API and Gemini offset recording and a changed-silence-plan cache miss), plus `finishReason: "STOP"` added to existing Gemini fixtures.
+- `docs/asr-bakeoff/README.md`: added a "Completeness and timeouts" bullet covering finishReason, `--gemini-timeout-s`, one ambiguous re-send and offset-checked cache records.
+
+**Evidence**
+
+- **Red first:** the new tests failed before implementation (missing finishReason checks, timeout/re-send behavior, missing `GEMINI_TIMEOUT_S_DEFAULT`, and missing cache offsets).
+- **Green:** `.venv/bin/python -m pytest tests/test_asr_bakeoff.py` → `156 passed in 2.61s`.
+- **CI-only venv import** (Python 3.11, only pytest/pysubs2/jellyfish; no numpy): `import ok; heavy modules loaded: []`; `tests/test_asr_bakeoff.py` → `153 passed, 3 skipped` (the 3 pre-existing skips: 2 faster_whisper, 1 numpy).
+- **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5473 passed in 310.36s (0:05:10)`.
+- **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md .procoder/todo/20261214-asr-bakeoff-gemini.md` → `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 154 hygiene finding(s) (0 blocking)`.
+- `git diff --stat` touches only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md` and this task file (all in Owns).
+
 ## Review
 
 7c0177a reviewer @ code-reviewer2: REJECT, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-7c0177a.json
@@ -143,6 +165,7 @@ Checked: HEAD is `5e7d7dd...` (matches REVIEW_SHA), tree clean, criteria hash ma
 7ca960a critic @ critic: REJECT, verdict file reviews/20261214-asr-bakeoff-gemini/critic-7ca960a.json
 
 Checked: HEAD is 7ca960a (matches REVIEW_SHA); the criteria hash matches. I probed these with scratch stub-transport tests against a copy of HEAD; no network was used.
+
 - The key goes only in the `x-goog-api-key` header and is redacted from logs and errors.
 - Redirects are refused, and a 200 that carries an `error` is not cached.
 - A failed chunk raises before `put_chunk`, so an episode that errors partway keeps its earlier chunks, and the rerun re-requests only the failed chunk onward.
