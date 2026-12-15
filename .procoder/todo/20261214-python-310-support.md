@@ -3,7 +3,7 @@
 Status: open
 Created: 2026-12-14
 Type: code
-Assigned: coder (Freebuff, Muse Spark 1.3)
+Assigned: coder (Freebuff, round 1); coder@cmd-deepseek (code-coder, round 2)
 Reason: user OK (2026-12-14) to the lead's stopgap for #102: the image (mccloud/subgen 2026.06.2) runs Python 3.10 while pyproject says >=3.11. #112 (own Python 3.12 base) settles it for good later.
 Issue: XenaRathon/DubTitlerr#102
 Owns: pyproject.toml (requires-python, classifiers), uv.lock (only if uv requires regenerating it), .github/workflows/ci.yml (the test matrix only), .github/dependabot.yml (the docker block only), Python source and tests only where needed for 3.10 compatibility, .procoder/todo/20261214-python-310-support.md (Result only)
