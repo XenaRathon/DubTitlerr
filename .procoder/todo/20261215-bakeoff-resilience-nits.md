@@ -1,0 +1,31 @@
+# fix(tools): four resilience nits in the ASR bake-off harness
+
+Status: open
+Created: 2026-12-15
+Type: code
+Review: single
+Assigned: coder (Freebuff)
+Reason: Four nits from the review of the resilience task (20261215-bakeoff-resilience) were left open at merge. None changes a verdict, but N2 fails open and N4 splits one entrant into two labels in merged reports.
+Owns: tools/asr_bakeoff.py, tests/test_asr_bakeoff.py, CHANGELOG.md (one [Unreleased] > Fixed line), .procoder/todo/20261215-bakeoff-resilience-nits.md
+Checkout: a worktree on branch `fix/bakeoff-resilience-nits`, from origin/main
+
+## Description
+
+Read the Findings section of `.procoder/todo/20261215-bakeoff-resilience.md` first; the nits are N1 to N4 there (the reviewer's and the critic's numbering differ, so match by content). Line numbers have moved since; find the code by name. Keep the diff local: other work touches the same file, so don't reformat or move anything.
+
+1. **Double wrapping of a fatal CUDA error.** A `FatalCudaError` raised by `_reraise_if_fatal_cuda` inside `align_word_timestamps` is caught by the outer episode `except` and wrapped again, so the report error reads `cuda-fatal: FatalCudaError: RuntimeError: ...`. Re-raise an existing `FatalCudaError` unchanged (or restructure the nested try). Test: the report error and console message carry the CUDA message once, with no `FatalCudaError:` prefix.
+2. **Fail closed on an unreadable class count.** When `_cohere_ctc_vocab_size(model)` returns None, `_cohere_aligner_mismatch` returns `""`, so a wrong tokenizer skips the subfolder retry and the one-time aligner-disabled path. An unreadable class count must be treated as a mismatch that disables the aligner once, with a logged line saying the class count could not be read (visible default). Test: a config with no `alignment_head_config.vocab_size`.
+3. **Untested guard branch.** The `max_label <= blank_id` clause of the aligner guard is never exercised: `_FakeAlignTokenizer` has no `get_vocab`. Add a fake tokenizer whose `get_vocab()` gives a blank id equal to `classes - 1` and a label id above it (for example blank 14964, label 15000), and assert the mismatch is reported. Deleting the clause must fail a test.
+4. **Fatal entry label.** `_fatal_cuda_entry` uses the partial run's raw name, so real NeMo, Cohere and Qwen fatal entries lose the `(fp16)` suffix and Whisper entries lose `(compute_type)`. Use the normal report label so a later report for the same model matches and a merge hits the duplicate-label refusal. Test: the fatal entry's label equals the label of a normal entry for the same model and dtype, for at least Whisper and one other family.
+
+Merge origin/main into your branch before you finish. Run the full suite with `.venv/bin` first on PATH (single `-q`; if it prints no summary line, say so and give the exit code and the collected count) and procoder check. Commit with NO trailer of any kind (no Co-authored-by, no Generated with), no personal names or local paths. Don't push. Write the Result under `## Result`.
+
+## Acceptance criteria
+
+- [ ] N1 to N4 are fixed, each with a test that fails without the fix.
+- [ ] The class-count fallback logs that it was used.
+- [ ] The full-suite result and gate are pasted; `git diff --stat origin/main...HEAD` lists only Owns files.
+
+## Evidence
+
+## Result
