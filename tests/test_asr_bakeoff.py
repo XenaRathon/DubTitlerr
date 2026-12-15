@@ -1400,6 +1400,405 @@ def test_a_rate_limit_stop_still_prints_and_re_reads_as_a_report(monkeypatch, ca
     assert "not-run" in capsys.readouterr().out
 
 
+# ------------------------------------------------------------------ IBM Granite Speech entrant
+
+
+def _fake_granite_stack(monkeypatch, responses, raises=None, load_raises=None):
+    queue = list(responses)
+    calls = {"generate": [], "prompts": [], "processor": []}
+    processed = {}
+
+    class _Ids:
+        shape = (1, 4)
+
+    class _Inputs(dict):
+        def __getitem__(self, key):
+            return _Ids() if key == "input_ids" else super().__getitem__(key)
+
+        def to(self, *a, **k):
+            return self
+
+    class _Output:
+        def __init__(self, text):
+            self._text = text
+
+        def __getitem__(self, key):
+            return types.SimpleNamespace(text=self._text)
+
+    class _Tokenizer:
+        def apply_chat_template(self, chat, tokenize=False, add_generation_prompt=True):
+            calls["prompts"].append(chat)
+            return "|".join(message["content"] for message in chat)
+
+        def decode(self, tokens, **kw):
+            return tokens.text
+
+    class _Processor:
+        def __init__(self):
+            self.tokenizer = _Tokenizer()
+
+        def __call__(self, prompt, audio, device=None, return_tensors=None):
+            calls["processor"].append(
+                {"prompt": prompt, "audio_len": len(audio), "device": device, "return_tensors": return_tensors}
+            )
+            return _Inputs(input_ids="ids", attention_mask="mask")
+
+    class _Model:
+        def eval(self):
+            pass
+
+        def generate(self, **kw):
+            calls["generate"].append(kw)
+            if raises is not None:
+                raise raises
+            return _Output(queue.pop(0))
+
+    def load_model(name, **kw):
+        if load_raises is not None:
+            raise load_raises
+        processed["model_kwargs"] = kw
+        return _Model()
+
+    transformers = types.ModuleType("transformers")
+    transformers.AutoProcessor = types.SimpleNamespace(from_pretrained=lambda name: _Processor())
+    transformers.AutoModelForSpeechSeq2Seq = types.SimpleNamespace(from_pretrained=load_model)
+    torch = types.ModuleType("torch")
+    torch.float16 = "float16-dtype"
+    torch.float32 = "float32-dtype"
+
+    class _Mode:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    torch.inference_mode = lambda: _Mode()
+    torch.cuda = types.SimpleNamespace(empty_cache=lambda: None)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(sys.modules, "transformers", transformers)
+    monkeypatch.setattr(ab.time, "sleep", lambda s: None)
+    monkeypatch.setattr(ab, "vram_used_mib", lambda: 42)
+    return calls, processed
+
+
+def test_router_sends_ibm_granite_prefix_to_granite():
+    assert ab.is_granite_name("ibm-granite/granite-speech-4.1-2b-plus")
+    assert ab.is_granite_name("IBM-Granite/granite-speech-4.1-2b")
+    assert not ab.is_granite_name("nvidia/canary-qwen-2.5b")
+    assert not ab.is_granite_name("CohereLabs/cohere-transcribe-2.0")
+
+
+def test_granite_prompts_are_the_documented_ones_and_keyword_biasing_is_appended():
+    assert ab.granite_prompt_content(ab.GRANITE_SAA_INSTRUCTION) == f"<|audio|> {ab.GRANITE_SAA_INSTRUCTION}"
+    assert ab.granite_prompt_content(ab.GRANITE_TIMESTAMP_INSTRUCTION).startswith("<|audio|> Timestamps:")
+    biased = ab.granite_prompt_content(ab.GRANITE_TIMESTAMP_INSTRUCTION, ["Luffy", "Nami"])
+    assert biased.endswith("Keywords: Luffy, Nami")
+    assert "Knowledge Cutoff Date: April 2024" in ab.GRANITE_SYSTEM_PROMPT
+
+
+def test_parse_granite_speakers_handles_inline_missing_and_unclosed_tags():
+    parsed = ab.parse_granite_speakers("[Speaker 1]: Hello there [Speaker 2]: Hi [Speaker 1]: Bye")
+    assert parsed["speakers"] == ["Speaker 1", "Speaker 2"]
+    assert [(t["speaker"], t["text"]) for t in parsed["turns"]] == [
+        ("Speaker 1", "Hello there"),
+        ("Speaker 2", "Hi"),
+        ("Speaker 1", "Bye"),
+    ]
+    assert parsed["text"] == "Hello there Hi Bye"
+
+    missing = ab.parse_granite_speakers("dialogue with no speaker tag")
+    assert missing["speakers"] == []
+    assert missing["turns"] == [{"speaker": None, "text": "dialogue with no speaker tag"}]
+
+    unclosed_colon = ab.parse_granite_speakers("[Speaker 1: still speaking")
+    assert unclosed_colon["turns"] == [{"speaker": "Speaker 1", "text": "still speaking"}]
+
+    bare_unclosed = ab.parse_granite_speakers("[Speaker 1 still speaking")
+    assert bare_unclosed["speakers"] == []
+    assert "still speaking" in bare_unclosed["text"]
+
+
+def test_parse_granite_timestamps_unwraps_ten_second_rollover_and_drops_silence():
+    parsed = ab.parse_granite_timestamps("Hello [T:950] _ [T:980] world [T:50] goodbye [T:120]")
+    assert [w["text"] for w in parsed["words"]] == ["Hello", "world", "goodbye"]
+    assert parsed["words"][0]["end"] == pytest.approx(9.5)
+    assert parsed["words"][1]["end"] == pytest.approx(10.5)
+    assert parsed["words"][2]["end"] == pytest.approx(11.2)
+    assert parsed["words"][1]["start"] == pytest.approx(9.8)
+    assert parsed["words"][2]["start"] == pytest.approx(10.5)
+    assert parsed["text"] == "Hello world goodbye"
+
+    offset = ab.parse_granite_timestamps("Hello [T:50]", offset=60.0)
+    assert offset["words"] == [{"text": "Hello", "start": 60.0, "end": 60.5}]
+
+    no_tags = ab.parse_granite_timestamps("hello world")
+    assert no_tags["timing"] == "text" and no_tags["words"] == []
+
+
+def test_run_granite_runs_the_two_documented_prompts_per_chunk_and_aligns_speakers(monkeypatch):
+    _local_audio(monkeypatch, seconds=2)
+    monkeypatch.setattr(ab, "GRANITE_CHUNK_S", 1.0)
+    calls, processed = _fake_granite_stack(
+        monkeypatch,
+        [
+            "Hello [T:10] world [T:20] bye [T:30]",
+            "[Speaker 1]: Hello world [Speaker 2]: bye",
+            "Next [T:10] line [T:20]",
+            "[Speaker 1]: Next [Speaker 2]: line",
+        ],
+    )
+    run = ab.run_granite(
+        "ibm-granite/granite-speech-4.1-2b-plus",
+        ["Show/ep.mkv"],
+        "cuda",
+        keywords_for=lambda v: ["Luffy", "Nami"],
+        bias_mode="glossary",
+    )
+    assert run.ok and run.family == "granite-speech"
+    assert len(calls["generate"]) == 4
+    assert processed["model_kwargs"] == {"dtype": "float16-dtype", "device_map": "cuda"}
+    for i in (0, 2):
+        timestamp_chat, speaker_chat = calls["prompts"][i], calls["prompts"][i + 1]
+        assert timestamp_chat[0]["content"] == ab.GRANITE_SYSTEM_PROMPT
+        assert ab.GRANITE_TIMESTAMP_INSTRUCTION in timestamp_chat[1]["content"]
+        assert ab.GRANITE_SAA_INSTRUCTION in speaker_chat[1]["content"]
+        assert "Keywords: Luffy, Nami" in timestamp_chat[1]["content"]
+        assert "Keywords: Luffy, Nami" in speaker_chat[1]["content"]
+    assert [g["max_new_tokens"] for g in calls["generate"]] == [256, 256, 256, 256]
+    assert [w["text"] for w in run.words] == ["Hello", "world", "bye", "Next", "line"]
+    assert [w["start"] for w in run.words] == pytest.approx([0.0, 0.1, 0.2, 1.0, 1.1])
+    assert [w.get("speaker") for w in run.words] == ["Speaker 1", "Speaker 1", "Speaker 2", "Speaker 1", "Speaker 2"]
+    ep = run.episodes[0]
+    assert ep["timing"] == "word" and ep["text"] == "Hello world bye Next line"
+    assert ep["chunks"] == [{"start": 0.0, "end": 1.0}, {"start": 1.0, "end": 2.0}]
+    assert [(t["speaker"], t["chunk"], t["start"], t["end"]) for t in ep["speakers"]] == [
+        ("Speaker 1", 0, 0.0, 0.2),
+        ("Speaker 2", 0, 0.2, 0.3),
+        ("Speaker 1", 1, 1.0, 1.1),
+        ("Speaker 2", 1, 1.1, 1.2),
+    ]
+
+
+def test_granite_generation_budget_uses_the_documented_tokens_per_second(monkeypatch):
+    _local_audio(monkeypatch, seconds=10)
+    monkeypatch.setattr(ab, "GRANITE_CHUNK_S", 210.0)
+    calls, _ = _fake_granite_stack(monkeypatch, ["Hello [T:50]", "[Speaker 1]: Hello"])
+    ab.run_granite("ibm-granite/granite-speech-4.1-2b-plus", ["ep.mkv"], "cuda")
+    assert [g["max_new_tokens"] for g in calls["generate"]] == [480, 256]
+
+
+def test_run_entrant_labels_granite_arms_records_text_style_and_scores_unpunctuated(monkeypatch, tmp_path):
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.setattr(ab, "GRANITE_CHUNK_S", 210.0)
+    _fake_granite_stack(
+        monkeypatch,
+        [
+            "hello [T:10] world [T:20] no [T:30] caps [T:40]",
+            "[Speaker 1]: hello world no caps",
+        ],
+    )
+    entry = ab.run_entrant("ibm-granite/granite-speech-4.1-2b-plus", ["ep.mkv"], "int8", "/models", "cuda")
+    assert entry["model"] == "ibm-granite/granite-speech-4.1-2b-plus (fp16, bias=none)"
+    assert entry["family"] == "granite-speech"
+    assert entry["timing_source"] == "word"
+    assert "no punctuation or casing" in entry["text_style"]
+    assert entry["episodes"][0]["text"] == "hello world no caps"
+    ab.score_against_references([entry], {"ep.mkv": "Hello, world! No caps."})
+    assert entry["episodes"][0]["wer_vs_ref"] == 0.0
+
+
+def test_granite_live_report_carries_bias_and_text_style(tmp_path, monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.setattr(ab, "GRANITE_CHUNK_S", 210.0)
+    _fake_granite_stack(monkeypatch, ["hello [T:10]", "[Speaker 1]: hello"])
+    out = tmp_path / "live.json"
+    assert ab.main(["ep.mkv", "--models", "ibm-granite/granite-speech-4.1-2b-plus", "--out", str(out)]) == 0
+    entry = json.loads(out.read_text())["entrants"][0]
+    assert entry["granite_bias"] == "none"
+    assert "no punctuation or casing" in entry["text_style"]
+
+
+def test_a_fatal_cuda_error_in_granite_stops_later_gpu_entrants(tmp_path, monkeypatch, capsys):
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.setattr(ab, "GRANITE_CHUNK_S", 210.0)
+    _fake_granite_stack(
+        monkeypatch,
+        [],
+        raises=RuntimeError("CUDA error: an illegal memory access was encountered"),
+    )
+
+    def fail_run_nemo(*a, **k):
+        raise AssertionError("a later GPU entrant must not run after a fatal CUDA error")
+
+    monkeypatch.setattr(ab, "run_nemo", fail_run_nemo)
+    out = tmp_path / "live.json"
+    rc = ab.main(
+        [
+            "ep.mkv",
+            "--models",
+            "ibm-granite/granite-speech-4.1-2b-plus,nvidia/parakeet-tdt-0.6b-v3",
+            "--out",
+            str(out),
+        ]
+    )
+    assert rc == 1
+    first, later = json.loads(out.read_text())["entrants"]
+    assert first["family"] == "granite-speech"
+    assert first["model"] == "ibm-granite/granite-speech-4.1-2b-plus (fp16, bias=none)"
+    assert first["granite_bias"] == "none"
+    assert "no punctuation or casing" in first["text_style"]
+    assert first["error"].startswith("cuda-fatal:")
+    assert "illegal memory access" in first["error"]
+    assert later["error"] == "not-run: cuda-fatal earlier"
+    assert "CUDA fatal error in ibm-granite/granite-speech-4.1-2b-plus" in capsys.readouterr().out
+
+
+def test_granite_loads_float16_on_cuda_and_float32_on_cpu(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.setattr(ab, "GRANITE_CHUNK_S", 210.0)
+    _calls, cuda = _fake_granite_stack(monkeypatch, ["hello [T:10]", "[Speaker 1]: hello"])
+    ab.run_granite("ibm-granite/granite-speech-4.1-2b-plus", ["ep.mkv"], "cuda")
+    assert cuda["model_kwargs"]["dtype"] == "float16-dtype"
+    _calls, cpu = _fake_granite_stack(monkeypatch, ["hello [T:10]", "[Speaker 1]: hello"])
+    ab.run_granite("ibm-granite/granite-speech-4.1-2b-plus", ["ep.mkv"], "cpu")
+    assert cpu["model_kwargs"]["dtype"] == "float32-dtype"
+
+
+def test_a_load_time_fatal_cuda_error_in_granite_re_raises_as_fatal(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    _fake_granite_stack(
+        monkeypatch,
+        [],
+        load_raises=RuntimeError("CUDA error: device-side assert triggered"),
+    )
+    with pytest.raises(ab.FatalCudaError) as caught:
+        ab.run_granite("ibm-granite/granite-speech-4.1-2b-plus", ["ep.mkv"], "cuda")
+    assert ab.is_fatal_cuda_error(caught.value.cause)
+    assert caught.value.run.label == "ibm-granite/granite-speech-4.1-2b-plus (fp16, bias=none)"
+
+
+def test_granite_label_carries_the_arm_and_bias_setting():
+    assert ab.granite_label("ibm-granite/granite-speech-4.1-2b-plus (fp16)", "none") == (
+        "ibm-granite/granite-speech-4.1-2b-plus (fp16, bias=none)"
+    )
+    assert ab.granite_label("ibm-granite/granite-speech-4.1-2b-plus", "glossary") == (
+        "ibm-granite/granite-speech-4.1-2b-plus (bias=glossary)"
+    )
+
+
+def test_fit_granite_keywords_dedups_and_caps_deterministically():
+    kept, info = ab.fit_granite_keywords(["Alpha", "alpha", " Beta ", "Gamma"], max_terms=2)
+    assert kept == ["Alpha", "Beta"]
+    assert info == {"terms": 3, "kept": 2, "truncated": True}
+    assert ab.fit_granite_keywords(["A", "B"])[0] == ["A", "B"]
+
+
+def test_granite_keywords_reuse_the_glossary_lookup_and_inventory(tmp_path, monkeypatch, capsys):
+    gdir = tmp_path / "gloss"
+    gdir.mkdir()
+    (gdir / "Show.json").write_text(
+        json.dumps(
+            {
+                "show": "Show",
+                "names": ["Luffy", "Nami"],
+                "phrases": ["Straw Hat"],
+                "hard_fixes": {"zoro": "Zoro"},
+            }
+        )
+    )
+    video = tmp_path / "media" / "Show" / "S1" / "ep.mkv"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"x")
+    seen = {}
+
+    class FakeGab:
+        def find_glossary(self, vid, gloss_dir):
+            seen["lookup"] = (vid, gloss_dir)
+            return ("Show", str(gdir / "Show.json")) if "/Show/" in vid else None
+
+        def inventory_of(self, gloss, cfg):
+            return [*gloss["names"], *gloss["phrases"], *cfg.get("hard_fixes", {}).values()]
+
+    monkeypatch.setattr(ab, "_glossary_bakeoff", lambda: FakeGab())
+    fn = ab.make_granite_keywords_fn("glossary", str(gdir))
+    assert fn(str(video)) == ["Luffy", "Nami", "Straw Hat", "Zoro"]
+    assert seen["lookup"] == (str(video), str(gdir))
+    assert fn(str(tmp_path / "Other" / "ep.mkv")) == []
+    assert "no glossary for ep.mkv" in capsys.readouterr().out
+
+
+def test_make_granite_keywords_none_is_none_and_glossary_needs_glossaries():
+    assert ab.make_granite_keywords_fn("none", None) is None
+    with pytest.raises(ValueError, match="--glossaries"):
+        ab.make_granite_keywords_fn("glossary", None)
+    with pytest.raises(ValueError, match="expected one of"):
+        ab.make_granite_keywords_fn("everything", "/g")
+
+
+def test_granite_keywords_truncation_is_capped_and_logged(tmp_path, monkeypatch, capsys):
+    gdir = tmp_path / "gloss"
+    gdir.mkdir()
+    (gdir / "Show.json").write_text(
+        json.dumps({"show": "Show", "names": ["Luffy", "Nami", "Zoro"], "phrases": [], "hard_fixes": {}})
+    )
+    video = tmp_path / "media" / "Show" / "ep.mkv"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"x")
+
+    class FakeGab:
+        def find_glossary(self, vid, gloss_dir):
+            return ("Show", str(gdir / "Show.json"))
+
+        def inventory_of(self, gloss, cfg):
+            return gloss["names"]
+
+    monkeypatch.setattr(ab, "_glossary_bakeoff", lambda: FakeGab())
+    monkeypatch.setattr(ab, "GRANITE_KEYWORDS_MAX", 2)
+    assert ab.make_granite_keywords_fn("glossary", str(gdir))(str(video)) == ["Luffy", "Nami"]
+    assert "TRUNCATED to 2" in capsys.readouterr().out
+
+
+def test_granite_keywords_with_the_real_glossary_lookup_and_inventory(tmp_path):
+    gdir = tmp_path / "gloss"
+    gdir.mkdir()
+    (gdir / "Show.json").write_text(
+        json.dumps({"show": "Show", "names": ["Luffy"], "phrases": ["Straw Hat"], "hard_fixes": {"zoro": "Zoro"}})
+    )
+    video = tmp_path / "media" / "Show" / "Season 1" / "ep1.mkv"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"x")
+    assert ab.make_granite_keywords_fn("glossary", str(gdir))(str(video)) == ["Luffy", "Straw Hat", "Zoro"]
+
+
+def test_print_verdict_flags_granite_unpunctuated_text(capsys):
+    entry = {**_verdict_entry("ibm-granite/granite-speech-4.1-2b-plus (fp16, bias=none)"), "family": "granite-speech"}
+    entry["timing_source"] = "word"
+    ab.print_verdict(ab.shape_report([entry], {}))
+    assert "no punctuation or casing" in capsys.readouterr().out
+
+
+def test_cli_logs_default_granite_biasing_and_requires_glossaries(monkeypatch, capsys):
+    monkeypatch.setattr(ab, "run_entrant", lambda *a, **k: {"model": "x", "episodes": [], "verdict": "did not load"})
+    monkeypatch.setattr(ab, "shape_report", lambda e, p: {"entrants": e})
+    monkeypatch.setattr(ab, "pairwise_agreement", lambda e: {})
+    monkeypatch.setattr(ab, "print_verdict", lambda r: None)
+    monkeypatch.setattr(ab, "score_against_references", lambda e, r: None)
+    assert ab.main(["e.mkv", "--models", "ibm-granite/granite-speech-4.1-2b-plus"]) == 0
+    assert "--granite-biasing not given: using the default, none" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        ab.main(["e.mkv", "--models", "ibm-granite/granite-speech-4.1-2b-plus", "--granite-biasing", "glossary"])
+
+
+def test_importing_the_tool_needs_no_granite_stack():
+    code = (
+        "import sys; from tools import asr_bakeoff; "
+        "bad = {'transformers', 'torch', 'numpy', 'pysubs2'} & set(sys.modules); assert not bad, bad"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def test_a_redirect_is_refused_and_the_target_never_receives_the_key(tmp_path):
     import http.server
     import threading

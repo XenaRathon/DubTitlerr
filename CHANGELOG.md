@@ -8,6 +8,10 @@ that shipped since.
 
 ## [Unreleased]
 
+### Added
+
+- `tools/asr_bakeoff.py` adds an IBM Granite Speech 4.1 2B Plus entrant (two documented prompt passes per 3.5 min chunk, glossary keyword-biasing arm, no-punctuation scoring).
+
 ## 0.4.1 - 2026-12-15
 
 A patch release on 0.4.0. It adds an optional publish gate that checks a subtitle before it is delivered, fixes possessive names such as `Freeran's`, and extends the optional tools for comparing speech models. There are no upgrade notes: nothing in 0.4.1 changes where your files go, bumps `TEXT_VERSION`, or needs a setting changed first, and the publish gate only reports by default.
