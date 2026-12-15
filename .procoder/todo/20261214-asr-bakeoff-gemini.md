@@ -1,6 +1,6 @@
 # feat(asr-bakeoff): Gemini transcription entrant, two arms, model id as a flag (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder@cmd-deepseek (code-coder2)
@@ -37,11 +37,38 @@ Add a `gemini:<model>` entrant beside the `api:<model>` entrant you wrote. **Reu
 
 ## Acceptance criteria
 
-- [ ] gemini:<model> entrant with arms timing (word_timestamp+diarization, VERBATIM) and vocab (custom_vocabulary from glossary + honorifics, capped, logged), request shape cited from current/live docs for both models; key via x-goog-api-key from --gemini-key-env (default GEMINI_API_KEY), never in URL/output/cache; reuses the API entrant's transport with redirects refused.
-- [ ] Shared silence-gap chunker with per-model/arm limits (tests); codec and arm in the label; speaker ids kept in rows; nits N1 and N2 fixed with tests.
-- [ ] README Gemini section (arms, limits, privacy); tests in .venv and CI-only venv, full suite and gate pass (pasted); no live call; `git diff --stat` against the API branch lists only Owns files.
+- [x] gemini:<model> entrant with arms timing (word_timestamp+diarization, VERBATIM) and vocab (custom_vocabulary from glossary + honorifics, capped, logged), request shape cited from current/live docs for both models; key via x-goog-api-key from --gemini-key-env (default GEMINI_API_KEY), never in URL/output/cache; reuses the API entrant's transport with redirects refused.
+- [x] Shared silence-gap chunker with per-model/arm limits (tests); codec and arm in the label; speaker ids kept in rows; nits N1 and N2 fixed with tests.
+- [x] README Gemini section (arms, limits, privacy); tests in .venv and CI-only venv, full suite and gate pass (pasted); no live call; `git diff --stat` against the API branch lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=ff375f3bb9cdfcc856ff4cc9a93cb90086315043b15029e3f4db928859ddabd3 -->
+
+Head: c6e8ca139e298125b97a226cabdc9c05d0192f9a
+Criteria sha256: d776139f3f93ea29c2fef63340bcefb3a9bbfeb9b4938b953baa3390385d97f5
+
+- reviewer: code-reviewer2; review_sha bd5fec20c67d1a9fcf42585a57ed1ca89969c967; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-gemini/reviewer-bd5fec2.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha bd5fec20c67d1a9fcf42585a57ed1ca89969c967; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-gemini/critic-bd5fec2.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467001515/job/152277788821 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467001515/job/152277788813 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467001515/job/152277788474 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152279267580                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796921 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796933 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796604 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796847 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796953 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796943 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -244,17 +271,18 @@ Checked: HEAD is bd5fec2 (matches REVIEW_SHA); the criteria hash matches. Full s
 
 - **K3 is fixed.** Gemini requests per chunk:
 
-  | Failure | Requests | WARNING lines |
-  | --- | --- | --- |
-  | `URLError` (pre-send) | 6 (normal retries) | 0 |
-  | `TimeoutError` | 2 | 1 |
-  | `RemoteDisconnected` | 2 | 1 |
-  | `ConnectionResetError` | 2 | 1 |
-  | `BrokenPipeError` | 2 | 1 |
-  | timeout then reset (one shared budget) | 2 | 1 |
-  | reset then STOP (succeeds) | 2 | 1 |
+  | Failure                                | Requests           | WARNING lines |
+  | -------------------------------------- | ------------------ | ------------- |
+  | `URLError` (pre-send)                  | 6 (normal retries) | 0             |
+  | `TimeoutError`                         | 2                  | 1             |
+  | `RemoteDisconnected`                   | 2                  | 1             |
+  | `ConnectionResetError`                 | 2                  | 1             |
+  | `BrokenPipeError`                      | 2                  | 1             |
+  | timeout then reset (one shared budget) | 2                  | 1             |
+  | reset then STOP (succeeds)             | 2                  | 1             |
 
   The `api:` entrant now gets the same cap (`URLError` 6, `RemoteDisconnected` 2), because the default became 1. That's a sensible tightening. No output line contained the key.
+
 - **I3 is fixed.** Three episodes, two 1-second chunks each, with episode B's chunk 1 returning `MAX_TOKENS`: 4 requests. A is ok; B gets `chunk 1: Gemini finishReason MAX_TOKENS`; C gets `not-run: incomplete response at B.mkv chunk 1`; and `run.incomplete` names the reason, episode and chunk. The rerun sent exactly 3 requests (B's chunk 1 and C's two), with A resumed and B's chunk 0 reused from the cache. `main` returns 1 and prints `STOPPED:` (round-5 test).
 - **I2 is fixed.** With offset-less chunk records (origin/main's shape), a fixed-mode `api:` rerun sent 0 requests and a silence-mode rerun sent 2. Gemini caches are built without `allow_legacy_offsets` (default False; round-5 test).
 - **Rounds 1-4 still hold.**
