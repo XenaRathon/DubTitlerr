@@ -2472,6 +2472,7 @@ class GeminiRun(ApiRun):
         self.codecs: set[str] = set()
         self.incomplete = ""
         self.max_output_tokens: int | None = None
+        self.max_output_tokens_source = ""
 
 
 def is_gemini_name(name: str) -> bool:
@@ -2856,6 +2857,7 @@ def run_gemini(
     max_output_tokens = int(_api_default(max_output_tokens, GEMINI_MAX_OUTPUT_TOKENS_DEFAULT, "--gemini-max-output-tokens"))
     run.gemini_arm = arm
     run.max_output_tokens = max_output_tokens
+    run.max_output_tokens_source = "default" if max_output_tokens_default else "flag"
     run.api_base = GEMINI_BASE
     if arm not in GEMINI_ARMS:
         run.error = f"--gemini-arm {arm!r}: expected one of {GEMINI_ARMS}"
@@ -3164,6 +3166,7 @@ def run_entrant(
         entry["gemini_arm"] = run.gemini_arm
         entry["gemini_codec"] = run.codec
         entry["gemini_max_output_tokens"] = run.max_output_tokens
+        entry["gemini_max_output_tokens_source"] = run.max_output_tokens_source
         entry["segment_rows"] = run.segments
         if getattr(run, "incomplete", ""):
             entry["incomplete"] = run.incomplete

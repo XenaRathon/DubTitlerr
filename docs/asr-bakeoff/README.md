@@ -238,7 +238,8 @@ python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
   model's numeric row, so treat those numbers as unverified and check AI Studio before a run.
 
 The entrant sends `generationConfig.maxOutputTokens` (`--gemini-max-output-tokens`, positive, default 262144 — the
-documented ceiling for `gemini-transcribe-1`; logged with `(default)` when used and recorded in the report). A non-STOP
+documented ceiling for `gemini-transcribe-1`; logged with `(default)` when used and recorded in the report with its
+`default`/`flag` source). A non-STOP
 response is saved before the error is reported as `<cache dir>/failed/<episode>-chunk<N>-<UTC timestamp>.json` with only
 `finishReason`, `usageMetadata` and `text` (no key, headers or URL); the chunk stays uncached so a rerun retries it, and
 a write failure is logged without masking the original error.

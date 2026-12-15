@@ -3010,6 +3010,20 @@ def test_gemini_report_records_max_output_tokens(monkeypatch, _no_network):
     monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
     entry = ab.run_entrant(GEMINI_MODEL, ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing", gemini_max_output_tokens=4096)
     assert entry["gemini_max_output_tokens"] == 4096
+    assert entry["gemini_max_output_tokens_source"] == "flag"
+
+
+def test_gemini_report_marks_the_default_max_output_tokens_source(monkeypatch, _no_network):
+    t = _Transport(_g_words(("Hi", 0.1, 0.2)))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=1, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    entry = ab.run_entrant(GEMINI_MODEL, ["a.mkv"], "int8", "/m", "cuda", gemini_arm="timing")
+    assert entry["gemini_max_output_tokens"] == ab.GEMINI_MAX_OUTPUT_TOKENS_DEFAULT
+    assert entry["gemini_max_output_tokens_source"] == "default"
 
 
 @pytest.mark.parametrize("bad", [0, -1])
