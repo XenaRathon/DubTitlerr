@@ -222,6 +222,12 @@ python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
   requests/day. The rate-limit docs read on 2026-12-15 describe the RPM/TPM/RPD dimensions but did not show this
   model's numeric row, so treat those numbers as unverified and check AI Studio before a run.
 
+The entrant sends `generationConfig.maxOutputTokens` (`--gemini-max-output-tokens`, positive, default 262144 — the
+documented ceiling for `gemini-transcribe-1`; logged with `(default)` when used and recorded in the report). A non-STOP
+response is saved before the error is reported as `<cache dir>/failed/<episode>-chunk<N>-<UTC timestamp>.json` with only
+`finishReason`, `usageMetadata` and `text` (no key, headers or URL); the chunk stays uncached so a rerun retries it, and
+a write failure is logged without masking the original error.
+
 **Privacy.** A Gemini entrant uploads the episode's dub audio, a commercial recording, to Google. On the free tier the
 pricing page marks "Used to improve our products: Yes"; the logs policy says unpaid-services data may be reviewed by
 humans. Only run it on audio you may send to Google, and use a paid project if that is not acceptable.

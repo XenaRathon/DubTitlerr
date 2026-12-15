@@ -10,6 +10,7 @@ that shipped since.
 
 ### Added
 
+- `tools/asr_bakeoff.py`: the Gemini entrant sends `generationConfig.maxOutputTokens` (`--gemini-max-output-tokens`, default 262144, logged and recorded) and writes a non-STOP response's `finishReason`, `usageMetadata` and text to `<cache dir>/failed/<episode>-chunk<N>-<UTC timestamp>.json` without caching the chunk.
 - `tools/asr_bakeoff.py` adds an IBM Granite Speech 4.1 2B Plus entrant (two documented prompt passes per 3.5 min chunk, glossary keyword-biasing arm, no-punctuation scoring).
 
 ## 0.4.1 - 2026-12-15
