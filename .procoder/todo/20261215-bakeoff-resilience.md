@@ -1,6 +1,6 @@
 # fix(tools): the ASR bake-off survives a bad aligner chunk and a fatal CUDA error, and keeps what it finished (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-15
 Type: code
 Assigned: coder (code-coder2)
@@ -29,11 +29,38 @@ No network, GPU or real model in tests. The CI-only import must load no heavy mo
 
 ## Acceptance criteria
 
-- [ ] A failing Cohere aligner call loses neither the episode's texts nor its other chunks' words; the failure is counted, logged and shown in the report (test); the likely cause is stated from the code.
-- [ ] A fatal CUDA error stops the remaining GPU entrants cleanly, with the earlier results already written, non-GPU entrants still run, and the exit is non-zero (tests); the report is written after every entrant (test).
-- [ ] The CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] A failing Cohere aligner call loses neither the episode's texts nor its other chunks' words; the failure is counted, logged and shown in the report (test); the likely cause is stated from the code.
+- [x] A fatal CUDA error stops the remaining GPU entrants cleanly, with the earlier results already written, non-GPU entrants still run, and the exit is non-zero (tests); the report is written after every entrant (test).
+- [x] The CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=1b0590722dbc483e777dc74f3422c12f5d6f7dbd7f9e667de8e48bb1b2f7608b -->
+
+Head: c1d539ecd680e4adbe85265e9e4b74a014ba4df2
+Criteria sha256: 101e776c98af40cfcb452c1a78fa4df60c097e6f457ba0fae657317093469531
+
+- reviewer: code-reviewer4; review_sha c1d539ecd680e4adbe85265e9e4b74a014ba4df2; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-bakeoff-resilience/reviewer-c1d539e.json; findings: 0 blocker, 0 should-fix, 4 nit, 0 info
+- critic: critic; review_sha c1d539ecd680e4adbe85265e9e4b74a014ba4df2; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-bakeoff-resilience/critic-c1d539e.json; findings: 0 blocker, 0 should-fix, 2 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480452185/job/152322370879 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480452185/job/152322371327 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480452185/job/152322371350 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152322582346                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480456151/job/152322377678 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480456151/job/152322377873 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480456151/job/152322377455 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480456151/job/152322377828 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480456151/job/152322378182 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49480456151/job/152322377759 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -67,3 +94,55 @@ Merged `origin/main` (Gemini entrant, fc715b0) into `fix/bakeoff-resilience`, ke
 - Targeted: `tests/test_asr_bakeoff.py`: `186 passed in 3.08s`.
 - Full suite (`.venv/bin` first on PATH, single `-q`): `5578 passed in 338.10s (0:05:38)`
 - Gate (`.venv/bin` first on PATH): `procoder gate: 8 clean, 0 unformatted, 0 unchecked, 0 out of scope, 309 hygiene finding(s) (0 blocking)`
+
+## Review
+
+c1d539e reviewer @ code-reviewer4: PASS, verdict file reviews/20261215-bakeoff-resilience/reviewer-c1d539e.json
+
+Checked: HEAD ref is c1d539ecd680e4adbe85265e9e4b74a014ba4df2 (matches REVIEW_SHA); `git diff --stat origin/main...c1d539e` lists only the five Owns files (tools/asr_bakeoff.py, tests/test_asr_bakeoff.py, docs/asr-bakeoff/README.md, CHANGELOG.md, .procoder/todo/20261215-bakeoff-resilience.md), and the origin/main fc715b0 Gemini merge keeps GeminiRun fields, cache, incomplete handling and tests alongside the resilience work. Criteria hash matches `101e776c98af40cfcb452c1a78fa4df60c097e6f457ba0fae657317093469531`.
+
+I verified transformers v5.27.1 from raw.githubusercontent.com: processing_utils._load_tokenizer_from_pretrained catches OSError/ValueError and falls back to the root tokenizer; config.alignment_head_config.vocab_size is real (default 14965, and 14965 in both cohere-transcribe-2.0 configs) and CohereAsrV2AlignmentHead passes it to the CTC head; processing_cohere_asr_v2._map_to_ctc_labels applies NFKC + casefold then alignment_tokenizer.encode and forced_align raises when the root tokenizer's labels reach the head dimension. The guard therefore checks the real attribute, the 14716/blank-14964 ok tokenizer against 14965 classes passes, the 16384/blank-13764 fallback fails and triggers the explicit PreTrainedTokenizerFast subfolder retry or one-time aligner-disabled fallback.
+
+- **N1 — tools/asr_bakeoff.py:1314 (nit):** a fatal CUDA error inside `align_word_timestamps` is raised as `FatalCudaError` by the inner `_reraise_if_fatal_cuda`, then caught by the outer episode `except` and wrapped again at line 1344. With `RuntimeError('CUDA error: an illegal memory access was encountered')` the report error becomes `cuda-fatal: FatalCudaError: RuntimeError: ...` and the console message prefixes `FatalCudaError:`; re-raise an existing `FatalCudaError` unchanged or restructure the nested try.
+- **N2 — tools/asr_bakeoff.py:1208 (nit):** when `_cohere_ctc_vocab_size(model)` returns None (config without `alignment_head_config.vocab_size`), `_cohere_aligner_mismatch` returns `""`, so a wrong root tokenizer would skip the subfolder retry and the one-time aligner-disabled path and only log per-chunk aligner errors; the real v5.27.1 config has the attribute, but fail closed when the class count is unreadable.
+- **N3 — tests/test_asr_bakeoff.py:526 (nit):** `_FakeAlignTokenizer` has no `get_vocab`, so the `max_label <= blank_id` branch at tools/asr_bakeoff.py:1216-1217 is never exercised; deleting that clause would not fail any visible test. Add a fake tokenizer with `get_vocab()` whose blank id equals `classes - 1` but has a label id above blank (e.g. blank 14964, label 15000).
+- **N4 — tools/asr_bakeoff.py:2686 (nit):** `_fatal_cuda_entry` uses the partial run's raw name rather than the normal report label, so real NeMo/Cohere/Qwen fatal entries lose `(fp16)` and Whisper entries lose `(compute_type)`; a later report for the same model would use the suffixed label, so a merge treats them as different entrants instead of triggering the duplicate-label refusal.
+
+OOM decision: ordinary OOM is not sticky and is not matched by `is_fatal_cuda_error` (`RuntimeError("CUDA out of memory")` and `OutOfMemoryError` are negative tests); the required `acceleratorerror` type-name marker would also match an `AcceleratorError` whose message is an OOM, which is the only residual false-positive path.
+
+Tests prove the claims: forcing the tokenizer guard off fails the repair/unfixable tests, removing the per-chunk align catch fails the aligner-failure test, removing the GPU skip fails the fatal-entrant test, and removing the per-entrant write fails the incremental-report test. The Result pastes the targeted 186 passed line, the full-suite line and the gate line; the fresh-interpreter import test asserts no torch, transformers, generate, faster_whisper, nemo or qwen_asr module is loaded.
+
+c1d539e critic @ critic: PASS, verdict file reviews/20261215-bakeoff-resilience/critic-c1d539e.json
+
+Checked: HEAD is c1d539e (matches REVIEW_SHA); the criteria hash matches. Full suite with `.venv/bin` first on PATH: `5578 passed in 356.56s (0:05:56)`. `tests/test_asr_bakeoff.py` → `186 passed`.
+
+- **The tokenizer guard is right against the real model.**
+  - In transformers v5.27.1 (fetched raw), `CohereAsrV2AlignmentHead` builds its CTC head with `config.alignment_head_config.vocab_size`, default 14965. That is the attribute `_cohere_ctc_vocab_size` reads.
+  - The real public `CohereLabs/cohere-transcribe-2.0` files match: `config.json` has `alignment_head_config.vocab_size = 14965`, and `alignment_tokenizer/tokenizer.json` has 14716 entries, blank `▁` = 14964, max id 14964, with no id above the blank. So the guard passes the real tokenizer and fails the root fallback (blank 13764 ≠ 14964).
+  - The subfolder retry, the single `aligner-disabled` log line, `entry["aligner_error"]` and the kept text are each tested.
+- **The per-chunk align catch keeps the text.** The text is appended before alignment runs, `ep["text"]`/WER use it, and the failed chunk's words count as unaligned.
+- **The fatal-CUDA classifier matches type name and message along the cause/context chain.** OOM is not a match: `OutOfMemoryError: CUDA out of memory` contains no marker, and that case is tested.
+  - **My decision on `AcceleratorError`:** match it as fatal. torch uses that class for any CUDA runtime error, some of them not sticky, so a non-sticky one stops the remaining GPU entrants unnecessarily. That is a loud, re-runnable cost; missing a sticky error would poison every later entrant.
+  - After a fatal error, the remaining GPU entrants are `not-run`, and `api:`/`gemini:` still run. `run_entrant` touches no CUDA for those entrants. The report is written atomically after every entrant, and the run exits 1.
+- **The live report fits the other paths.** The Gemini cache is a separate `<out>.<slug>.jsonl`. Fatal and not-run entries have `verdict` ≠ ok, so agreement and `--report-only` merges skip them. Their raw-name labels can't collide with `(fp16)`/compute-type labels when a fresh-process re-run is merged.
+- **Merge c1d539e:** `tools/asr_bakeoff.py` carries exactly the branch's changed lines. The tests keep every main test and add a Gemini-not-skipped test. The README has `## Resilience on GPU runs` plus main's Gemini and Vocal sections, with no conflict markers.
+- **Scope and imports:** a plain import of the tool loads none of torch, transformers, numpy, faster_whisper, nemo or ctranslate2. The diff lists only Owns files.
+- **Mutations against `tests/test_asr_bakeoff.py`:**
+
+  | Mutation                              | Result        |
+  | ------------------------------------- | ------------- |
+  | blank == classes                      | 4 failed      |
+  | text dropped on align failure         | 1 failed      |
+  | gemini/api skipped too                | 2 failed      |
+  | no live write after an entrant        | 1 failed      |
+  | exit 0 on fatal                       | 2 failed      |
+  | no subfolder retry                    | 3 failed      |
+  | label check dropped                   | survives (N1) |
+  | no re-raise in the Cohere align catch | survives (N2) |
+  | no live write for not-run entries     | survives (I2) |
+
+- **Findings:**
+  - [nit] N1 `tools/asr_bakeoff.py:1217`: the "labels at or below the blank" half of the guard has no test. It is harmless on the real tokenizer (verified above).
+  - [nit] N2 `tools/asr_bakeoff.py:1314`: the fatal re-raise inside the align catch is untested. If it were lost, the next chunk's `generate` would still hit the sticky error and the episode catch would re-raise it.
+  - [info] I1 `tools/asr_bakeoff.py:1208`: when the CTC class count can't be read, the guard returns "no mismatch" without logging. The real config always has the class count, but one log line would satisfy the visible-defaults rule.
+  - [info] I2: the first live write replaces an existing report at `--out` after one entrant, where before it was replaced only at the end. Reusing an `--out` path from an earlier full run loses that report sooner.
