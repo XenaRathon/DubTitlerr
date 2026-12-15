@@ -237,3 +237,51 @@ def test_the_prompt_rule_goes_with_the_check(monkeypatch):
     rule = on.index("- Write each name exactly")
     rule_end = on.index("- Do NOT turn")
     assert on[:rule] + on[rule_end:] == off  # the rule is the ONLY difference
+
+
+def test_a_name_part_overrule_is_recorded_by_the_review_server_and_sticks_across_reruns(tmp_path, monkeypatch):
+    """The rejection is overrulable through decisions.py/review_server.py, and the forced wording
+    survives further repairs of the same episode without re-queueing the refusal."""
+    import decisions
+    import review_server
+    import unresolved
+
+    stem = str(tmp_path / "ep_overrule")
+    conf_path = stem + repair.CONF_SUFFIX
+    _write_conf(
+        conf_path,
+        stem + repair.SRT_SUFFIX,
+        [{"start": 0.0, "end": 6.0, "text": "Momonosuke is going to Wano.", "avg_logprob": -0.6, "no_speech_prob": 0.1}],
+    )
+    dec_dir = str(tmp_path / "decisions")
+    monkeypatch.setenv("REPAIR_KEEP_NAME_PARTS", "1")
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_overrule.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl())
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 6.0, "Momonosuke is going to Wano.")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "Kouzuki Momonosuke is going to Wano.")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (decisions.load("Show", dec_dir), "Show"))
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", dec_dir)
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+
+    repair.process(conf_path)
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["rejected_name_part"] == 1 and summary["repaired"] == 0
+    entries = review_server.handle_episode(stem)["entries"]
+    assert [e["reason"] for e in entries] == ["rejected_name_part"]
+    assert "Kouzuki" not in open(stem + repair.SRT_SUFFIX).read()
+
+    res = review_server.handle_decide(stem, entries[0]["index"], "force")
+    assert res.get("saved") is True
+    stored = decisions.lookup(
+        decisions.load("Show", dec_dir), "Momonosuke is going to Wano.", "Kouzuki Momonosuke is going to Wano."
+    )
+    assert stored is not None and stored["verdict"] == "force"
+
+    for _ in range(2):
+        assert repair.process(conf_path) == "repaired"
+        srt = open(stem + repair.SRT_SUFFIX).read()
+        assert "Kouzuki" in srt and "Momonosuke is going to Wano" in srt
+        summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+        assert summary["repaired"] == 1 and summary["rejected_name_part"] == 0 and summary["rejected_guard"] == 0
+        assert [e for e in unresolved.pending(stem, primary_only=True) if e["reason"] == "rejected_name_part"] == []

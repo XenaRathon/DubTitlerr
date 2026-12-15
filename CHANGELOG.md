@@ -18,7 +18,12 @@ that shipped since.
 
 - The glossary bake-off measures `LongCat-2.5` (the preview-suffixed model id is gone and the older entry is dropped), and the compose repair example pins the same model on the same endpoint and key variable.
 
+### Fixed
+
+- **Glossary hard fixes now match possessive forms** — a token fix for `Frieren` also fixes `Freeran's`, `Freerens'` and their curly-apostrophe forms, keeping the suffix byte-for-byte; ported from the SaxxyToo fork (`64b318b`).
+
 ### Removed
+
 - The `X-Review-Token` header alias is completely removed; send `X-Api-Key` instead. Note that the audit-log operator for callers passing a key changes from `alias:<name>` to `key:<name>`.
 
 ## 0.3.0 - 2026-10-16
