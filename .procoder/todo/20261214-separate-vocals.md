@@ -78,3 +78,15 @@ Usage: `separate_vocals.py --out <dir> [--model htdemucs] [--device cuda|cpu] [-
 - `git diff --stat origin/main...HEAD` lists only `tools/separate_vocals.py`, `tests/test_separate_vocals.py`, `docs/asr-bakeoff/demucs.md` and this task file (all in Owns); `git diff -- tools/asr_bakeoff.py` is empty.
 
 **Escalations:** none. No dependency file was added; homelab installs Demucs in its own venv per `docs/asr-bakeoff/demucs.md`. Note the docs quote segment 8 for 3 GB while htdemucs caps at 7.8 s, so the tool defaults to 7.8 s and documents smaller values if the 1060 OOMs.
+
+## Review
+
+6fdcda3 reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-separate-vocals/reviewer-6fdcda3.json
+
+Checked: HEAD is 6fdcda3 (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists only the four Owns files, and `git diff -- tools/asr_bakeoff.py` is empty.
+
+- Demucs API matches the current docs: `Separator(model, device, segment, split=True, progress=False)`, `separate_audio_file(wav)` returning `(origin, separated)` with `separated["vocals"]`, `separator.samplerate`, and `demucs.api.save_audio(source, path, samplerate=...)`; the README memory/segment quotes and the 7.8 s htdemucs maximum are accurate. Demucs/torch import lazily; a missing install prints one line and exits 1.
+- Writes are atomic: the stem goes through a temp wav and ffmpeg conversion to 16 kHz mono s16le, then chmod to `common.SIDECAR_MODE` and `os.replace` in `--out`; the cost JSON uses `common.write_json_atomic`. A failed conversion leaves the old target untouched and no temp file (tested). All required cost fields are present and peak VRAM is reset per episode.
+- Cache key is `sha256(os.path.abspath(video))[:16]`; skip requires both stem and an error-free cost file, `--force` overrides it, and a failure writes an error cost without stopping later videos and is retried next run.
+- `--summary` prints per-episode rows and a mean row per device, excluding error rows from means; error rows stay in the table.
+- `.venv/bin/python -m pytest -q tests/test_separate_vocals.py` → 15 passed. Fresh Python 3.11.17 CI-only venv (pytest, pysubs2, jellyfish; no numpy): import succeeds with none of numpy/torch/demucs loaded, and the 15 tests pass. `procoder check` on the three files with `.venv/bin` first on PATH exits 0: `3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 28 hygiene finding(s) (0 blocking)`. No findings.
