@@ -60,3 +60,15 @@ Checked: HEAD is 361b8b8 (matches REVIEW_SHA); criteria hash matches; `git diff 
 - **Fix:** `Handler.do_POST` appends and then sets a `threading.Event`; the test waits `received_event.wait(5)` before the `finally` shutdown/join and keeps the assertion unchanged (`result == repair.LLM_UNREACHABLE and len(received) == 1`). No sleep was added.
 - **Re-ran:** `tests/test_repair_transport_retry.py` → 37 passed; 100 runs of the target test with 8 concurrent workers → 0 failures in 9.9s. `procoder check` with `.venv/bin` first on PATH reached 0 blocking with its test leg green.
 - [nit] `.procoder/todo/20261214-flaky-send-failure-test.md:32`: `procoder check` exits 1 because the task file is unformatted, and the Result blames the pre-existing dispatched part, but the diff against `procoder format` puts three of the four hunks in this Result (missing blank lines after `1. What changed`, `2. Race identified`, `3. Evidence`). Running `procoder format` on the task file clears it.
+
+04fc3b7 critic @ critic: PASS, verdict file reviews/20261214-flaky-send-failure-test/critic-04fc3b7.json
+
+Checked: HEAD is 04fc3b7 (matches REVIEW_SHA); the criteria hash matches; 361b8b8..04fc3b7 touches only this task file (the N1 formatting). `git diff --stat origin/main...HEAD` lists the test file and this task file; no production code changed.
+
+- **The synchronisation is real.**
+  - `Handler.do_POST` appends to `received`, then sets a `threading.Event`. The test calls `received_event.wait(5)` before `server.shutdown()`.
+  - `Event.set`/`wait` gives the happens-before the old code lacked: after the wait, the append is visible, and the handler has the request before the accept loop stops.
+  - No sleep was added, and a lost request now fails with a clear message instead of `len(received) == 0`.
+- **The assertion is unchanged:** `result == repair.LLM_UNREACHABLE and len(received) == 1` is the same line.
+- **It still catches the bug it guards.** I made production resend the ambiguous failure, in a scratch copy with `repair.py:557` changed to `e.not_sent = True`. The test failed 20/20, because the retry gets the server's 200 and `result` is no longer `LLM_UNREACHABLE`. So waiting for the first request doesn't weaken the check.
+- **No flake after the fix:** 200 runs of the target test, 8 in parallel, gave 0 failures.
