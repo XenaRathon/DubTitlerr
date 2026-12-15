@@ -81,3 +81,18 @@ Coordination: code-coder2 is adding an API entrant in the same file on another b
 ## Review
 
 e7667e4 reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-asr-bakeoff-qwen-context/reviewer-e7667e4.json
+
+177c8bd critic @ critic: PASS, verdict file reviews/20261214-asr-bakeoff-qwen-context/critic-177c8bd.json
+
+Checked: HEAD is 177c8bd (matches REVIEW_SHA); the criteria hash matches; e7667e4..177c8bd touches only this task file. `git diff --stat origin/main...HEAD` lists the harness, its tests, the README and this task file. `tests/test_asr_bakeoff.py` → `116 passed`.
+
+- **The citation holds** against `QwenLM/Qwen3-ASR` main, `qwen_asr/inference/qwen3_asr.py`:
+  - `transcribe(self, audio, context: Union[str, List[str]] = "", language=None, return_time_stamps=False)` (:300-306);
+  - a scalar context is broadcast and a list must match the batch (:341-345);
+  - `_build_messages` puts `{"role": "system", "content": context or ""}` before the audio (:448-452);
+  - no hotword parameter exists, and the README says nothing about context or hotwords.
+  - So "one free-text string in the system message, hotwords written into it" is accurate. The 1500-char cap is correctly labelled as the harness's own budget, not a documented limit.
+- **The merge with #114 is clean:** against origin/main the harness diff has only 5 removed lines, all in Qwen code (the `run_qwen` signature, a docstring line, the `transcribe` call and the Qwen dispatch). The API entrant's dispatch, flags and routing guard are intact, and `run_entrant` passes both sets of kwargs.
+- **`none` is unchanged:** `none`, or an empty context, passes no `context` kwarg at all (`kwargs = {"context": ctx} if ctx else {}`), and `qwen_label` returns the label untouched.
+- **Context building:** it runs once per episode, not per chunk. `fit_qwen_context` is deterministic: the glossary text is cut at a word boundary (1499 chars for a 1800-char input), and baseline terms are dropped from the least-frequent end.
+- [info] I1: in `glossary+baseline`, a show with no glossary returns an empty context before the baseline terms are built. That episode then runs with no context at all while the label says `ctx=glossary+baseline`. It's logged per episode, so it's visible, but a reader of the merged report should know those episodes are effectively `none`. Separately, with an empty glossary text the baseline line starts with a space, which is cosmetic.
