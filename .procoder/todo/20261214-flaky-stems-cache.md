@@ -46,3 +46,11 @@ Checkout: /home/xena/work/code/DubTitlerr-flaky120, branch `fix/flaky-stems-cach
 
 4. Escalations
 - None. No shared fixture was added: the polluting test is outside Owns and the production cache key fix removes the cross-roots leak; a seeded plain tuple in older tests remains usable as-is.
+
+## Review
+
+b1fa7d5 reviewer @ code-reviewer4: PASS, verdict file reviews/20261214-flaky-stems-cache/reviewer-b1fa7d5.json
+
+Checked: HEAD is b1fa7d5 (matches REVIEW_SHA). `known_stems` walks `ROOTS` and `common.out_path(root)` (`review_server.py:334-358`); `_stems_cache_key` (`review_server.py:316-318`) covers `tuple(ROOTS)`, `common.MEDIA_ROOT` and `common.OUTPUT_ROOT`, and `_StemsCache` keeps the 3-tuple shape plus `.key`, so `review_status._extract_stems`, `_next_warm_delay` and the 3-item unpacking keep working. The TTL check (`now < cache[0]`) and `_stems_ttl` are unchanged; the new test at `tests/test_review_server.py:327-343` changes `ROOTS` and exercises the key miss. All callers of `_STEMS_CACHE` in the repo tolerate the subclass; the polluter path (`tests/test_review_apply_role.py:17` -> `/api/apply` -> `_resolve` -> `known_stems`) now misses on key mismatch.
+
+- **N1 [nit] `tests/test_review_server.py:327-343` only changes `ROOTS`; `_stems_cache_key` also keys on `common.MEDIA_ROOT` and `common.OUTPUT_ROOT` (`review_server.py:318`), and no test changes either, so dropping those fields from the key would stay green. Add a mirror-config case (monkeypatch `common.OUTPUT_ROOT`/`MEDIA_ROOT`, call `known_stems()` twice) to pin the whole key.**
