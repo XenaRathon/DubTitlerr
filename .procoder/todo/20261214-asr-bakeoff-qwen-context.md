@@ -1,6 +1,6 @@
 # feat(asr-bakeoff): per-show context and hotwords for the Qwen3-ASR entrant (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-14
 Type: code
 Assigned: coder@claude (code-coder3)
@@ -44,11 +44,38 @@ Coordination: code-coder2 is adding an API entrant in the same file on another b
 
 ## Acceptance criteria
 
-- [ ] run_qwen takes --qwen-context none|glossary|glossary+baseline (default none, logged), built from the reused glossary lookup and prompt_for / verbatim_terms, passed the way Qwen3-ASR's docs say (cited), truncated to the documented limit.
-- [ ] The report label carries the context mode; none is unchanged (tests); CI-only venv run pasted.
-- [ ] README note; gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] run_qwen takes --qwen-context none|glossary|glossary+baseline (default none, logged), built from the reused glossary lookup and prompt_for / verbatim_terms, passed the way Qwen3-ASR's docs say (cited), truncated to the documented limit.
+- [x] The report label carries the context mode; none is unchanged (tests); CI-only venv run pasted.
+- [x] README note; gate and suites pass (outputs pasted); `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=3b89917b00c4e7e4716f059194cd73934fbd29a236c2f5cb49abc5b629b2e28b -->
+
+Head: 31cd6391e0dc0f49579d69beae2b7449d3a83b41
+Criteria sha256: fc749ec73af172f7cce55204bac0e6867b155b6977089ffe2c65f3a1faae9cad
+
+- reviewer: code-reviewer3; review_sha e7667e4135d7fa7951a1d11081151243d82522c6; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-qwen-context/reviewer-e7667e4.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 177c8bd32b54e77d7a943bc8cbb0fc41918f55ac; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-qwen-context/critic-177c8bd.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441963961/job/152193403026 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441963961/job/152193403433 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441963961/job/152193403265 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152193652804                         |
+| github-advanced-security        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441975469/job/152193444805 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441967999/job/152193411628 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441967999/job/152193411587 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441967999/job/152193411188 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441967999/job/152193411803 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49441967999/job/152193411548 |
+
+<!-- close-gate:end -->
 
 ## Result
 
