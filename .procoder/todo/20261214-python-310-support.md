@@ -171,6 +171,7 @@ All checks passed!
 ```
 
 Gate (`procoder check`): `2 blocking` — both reported, neither a code/test regression:
+
 1. `uv.lock filelock 4.1.0 has 44 known vulnerability(s), max severity 7.1 — upgrade it (security)`. New, and inherent to resolving the 3.10 split — see Escalation.
 2. `python tests: FAILED (0 passed, 0 failed)` — pre-existing environmental failure: the gate runs pytest under the ambient Python 3.14, which lacks `pysubs2`/`jellyfish` (identical on the base commit, and the round-1 reviewer showed the leg passing with the repo's 3.13 `.venv/bin` on PATH). This seat's shell permissions would not allow the PATH-prefixed variant, so the two locked-version suites above are the direct test evidence.
 
@@ -203,6 +204,7 @@ Outcome: the lead chose not to declare 3.10 source support. `pyproject.toml` and
   ```
 
   (5374 passed + 1 skipped, matching round 1. A first attempt without the venv on PATH failed 85 subprocess-spawning tests on `ModuleNotFoundError: pysubs2`; CI's `setup-python` puts the leg's interpreter on PATH, and re-running that way passes.)
+
 - `uv lock --check` → `Resolved 36 packages` (origin/main's lock).
 - `ruff check .` → `All checks passed!`
 - `procoder check` → 1 blocking, only the pre-existing environmental `python tests: FAILED (0 passed, 0 failed)` (ambient Python 3.14 lacks pysubs2/jellyfish); the round-2 filelock security blocking is gone with the restored lock.
@@ -234,3 +236,9 @@ Checked: HEAD is c7c2c2c (matches REVIEW_SHA); the criteria hash matches; a0e81a
   - **Why the tests passed anyway:** CI's 3.10 leg passes because it pip-installs bare `jellyfish`, which picks 1.2.1, so the leg doesn't test what the metadata declares.
   - **Dependabot will break:** its uv updater re-locks, and that resolve fails the same way.
   - **Fix:** relax the floor to what 3.10 has (`jellyfish>=1.2.1`, or a `python_version` marker split; 1.3.0 came from a Dependabot bump, 2ffc1fb, not a feature need). Then regenerate the lock with a real `uv lock`, not a hand edit, and show `uv sync --python 3.10 --dry-run`. If faster-whisper's stack (ctranslate2) can't install on 3.10 at all, that's a call for the lead and user: a marker, or accepting that only the image's pip path supports 3.10. Write it down either way.
+
+7e45dd4 reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-python-310-support/reviewer-7e45dd4.json
+
+Checked: HEAD is 7e45dd4 (matches REVIEW_SHA); criteria hash matches; `git diff origin/main -- pyproject.toml uv.lock` is empty; `git diff --stat origin/main...HEAD` lists only `.github/workflows/ci.yml`, `.github/dependabot.yml` and this task file. The workflow diff changes only the matrix comment, the fail-fast comment and the matrix line; the comment accurately says 3.10 is tested for the image (`Dockerfile.builder:12`, #102) and 3.11 is the source floor (`pyproject.toml:4`). I ran the CI-only 3.10 leg in a fresh CPython 3.10.22 venv with only pytest 9.2.0, pysubs2 1.8.1 and jellyfish 1.2.1 on PATH: `5374 passed, 1 skipped in 273.69s`. `ruff check .` passes; the Dependabot `mccloud/subgen` ignore is in the docker block only.
+
+- **I1 [info] `.procoder/todo/20261214-python-310-support.md:173` (also `:205`)**: `procoder check` reports this task file as unformatted (2 clean, 1 unformatted, 0 blocking), because blank lines after those paragraphs are missing; a `procoder format` at close fixes it without touching the code.
