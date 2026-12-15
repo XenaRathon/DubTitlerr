@@ -1,6 +1,6 @@
 # feat(tools): the ASR bake-off report records package versions and the host (#124)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-15
 Type: code
 Assigned: coder (Freebuff)
@@ -27,11 +27,38 @@ Run the full suite with `.venv/bin` first on PATH (paste the summary line exactl
 
 ## Acceptance criteria
 
-- [ ] Every report carries an `env` block (python, platform, package versions with "not installed", cuda, gpu); torch is never imported for it; no env vars, hostnames or paths.
-- [ ] The merged report lists each input's env and flags a same-package version mismatch; both are tested.
-- [ ] The CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] Every report carries an `env` block (python, platform, package versions with "not installed", cuda, gpu); torch is never imported for it; no env vars, hostnames or paths.
+- [x] The merged report lists each input's env and flags a same-package version mismatch; both are tested.
+- [x] The CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=cbe36802c008a98e3235a06362d0a228e537c0f32f3597f2a288565836d77572 -->
+
+Head: 41e4b3a31ddbc6db33e0403103a9c6f64e10757f
+Criteria sha256: f1534df2c445796e4f1c9e162e662efd3e9e4286a4cdea04ff6862c53bbc68b1
+
+- reviewer: code-reviewer3; review_sha 41e4b3a31ddbc6db33e0403103a9c6f64e10757f; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-bakeoff-env-record/reviewer-41e4b3a.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: critic; review_sha 41e4b3a31ddbc6db33e0403103a9c6f64e10757f; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-bakeoff-env-record/critic-41e4b3a.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552733614/job/152571063216 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552733614/job/152571063640 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552733614/job/152571062785 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152571337778                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552741189/job/152571075639 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552741189/job/152571075762 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552741189/job/152571075182 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552741189/job/152571075912 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552741189/job/152571075676 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49552741189/job/152571076019 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -135,3 +162,47 @@ Checked: HEAD is 3e83fc7 (matches REVIEW_SHA); `git diff --name-status origin/ma
 - `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md`: auto-merged, both sides kept (our env-record blocks plus Granite entrant/docs/tests); no markers remain.
 - Evidence: `5615 passed in 306.30s (0:05:06)` (full suite, `.venv/bin` first on PATH, single `-q` via config).
 - Escalations: none.
+
+41e4b3a reviewer @ code-reviewer3: PASS, verdict file reviews/20261215-bakeoff-env-record/reviewer-41e4b3a.json
+
+Checked: HEAD is 41e4b3a (matches REVIEW_SHA); `git diff --stat origin/main...HEAD` lists only the five Owns files. K1 is fixed: `print_verdict` now prints `env comparison incomplete: N of M inputs have no env record: <names>` and only prints `envs match` when every merged input has an env; reverting that block makes `test_report_only_merge_with_a_pre_124_input_says_the_comparison_is_incomplete` fail. N1 is fixed too: a single pre-#124 input now produces `no env record`, and reverting that branch fails its test. The merge is sound: parents are e95ed66 and ae2bd20; `git diff HEAD^2..HEAD` lists only the env-record files, `git diff HEAD^1..HEAD` brings the Granite files, and no conflict markers remain; `CHANGELOG.md` keeps both entries under `[Unreleased]` > Added. The env record still has no environment variable, hostname, username or path; the full suite passed at HEAD, the targeted file passed, and `procoder lint` reports 0 findings. The commit log has no AI trailer or personal data.
+
+41e4b3a critic @ critic: PASS, verdict file reviews/20261215-bakeoff-env-record/critic-41e4b3a.json
+
+**Checks:**
+
+- HEAD is 41e4b3a, matching REVIEW_SHA. The criteria hash is f1534df2…
+- Commits origin/main..41e4b3a: three, all authored by the noreply address. None carries an AI trailer or personal data, and the diff holds no local paths.
+- The merge kept both sides exactly. The tools/tests/docs diff from ae2bd20 to 41e4b3a equals the branch's own diff (merge-base to e95ed66). The diff from e95ed66 to 41e4b3a equals main's diff (merge-base to ae2bd20). No conflict markers remain. CHANGELOG `[Unreleased]` › Added holds the env-record line, then the Granite line.
+- Full suite on a git-initialised 41e4b3a snapshot, `.venv/bin` first on PATH: `5615 passed in 309.35s (0:05:09)`. ruff check and format are clean.
+- A plain import loads none of torch, transformers, numpy, faster_whisper, nemo, ctranslate2, pysubs2, jellyfish or demucs.
+- I called `environment_record()` for real on this host. Torch was not loaded, and the hostname, username and home path are all absent from the JSON.
+
+**Prior findings (critic 3e83fc7):**
+
+- K1: fixed. `envs match` now needs every input to have an env; otherwise `env comparison incomplete: N of M inputs have no env record: <names>` prints.
+- N1: fixed. A single pre-#124 input prints `no env record`.
+- N2: fixed, as documented. The README says the merged top-level env is the merging host's.
+- I1: fixed. The dead `get_driver_version` branch is gone.
+- I2: fixed, as documented. The README covers the first-GPU-only limit.
+
+**Mutations** (each run against tests/test_asr_bakeoff.py):
+
+| Mutation                                               | Result   |
+| ------------------------------------------------------ | -------- |
+| Revert K1 (`elif not missing` → `else`)                | 1 failed |
+| Drop the incomplete line                               | 1 failed |
+| Drop env-less inputs from `envs` (survived last round) | 1 failed |
+| Revert the single-input branch                         | 1 failed |
+| `missing = []`                                         | 1 failed |
+
+**Break attempts:**
+
+- Three inputs (env, none, env with a different numpy): prints the incomplete line and `ENV MISMATCH`, and no `envs match`.
+- Two pre-#124 inputs: `2 of 2 inputs have no env record`, and no `envs match`.
+- An input whose env is `{}`: see I1.
+
+**New findings:**
+
+- N1 nit, `docs/asr-bakeoff/README.md:29`: the section still says the merge prints `ENV MISMATCH` or `envs match`. It does not mention the new incomplete-comparison line.
+- I1 info, `tools/asr_bakeoff.py:3192`: an env that is a dict with no packages counts as recorded, so `envs match` prints. The tool never writes such an env.
