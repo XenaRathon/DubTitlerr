@@ -78,3 +78,19 @@ Checked: HEAD is e50764e (matches REVIEW_SHA); criteria hash matches; `git diff 
 215d57f reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-possessive-name-fixes/reviewer-215d57f.json
 
 Re-checked: HEAD is 215d57f (matches REVIEW_SHA); criteria hash matches; `git log -p origin/main..HEAD | grep -ci 'saxlab\|michael'` is 0; history is b01ac04 plus 215d57f (task file only), so the reviewed code is unchanged. Targeted tests give 86 passed and `procoder lint` reports 0 findings. P1 is fixed.
+
+4d4c66b critic @ critic: PASS, verdict file reviews/20261214-possessive-name-fixes/critic-4d4c66b.json
+
+Checked: HEAD is 4d4c66b (matches REVIEW_SHA); the criteria hash matches; 215d57f..4d4c66b touches only this task file. `tests/test_glossary.py tests/test_repair_name_parts.py` → `86 passed`.
+
+- **No personal data in history.**
+  - The old commit 4cd5f5d is not an ancestor of HEAD, and no local or remote branch contains it.
+  - `git log -p origin/main..HEAD` has no email address other than the GitHub noreply ones (author, and the SaxxyToo `Co-authored-by` trailer on b01ac04), and no IP or tailnet name.
+  - The only private-looking strings are the `/home/...` checkout paths in the lead-written dispatch part of this task file, the same pattern as 35 task files already on main (I2).
+- **False matches, probed directly** with `_fix_token` and keys `freeran`, `stork` and `it`:
+  - `Freeran's`, `Freerans'`, `Freeran’s`, `Freeran's,` and `(Freeran's)` are fixed with the suffix kept.
+  - Left alone: `Freeranish's` (longer word), bare `Freerans`, `Freeran's's`, `Freeran-'s`, `o'Freeran's`, `Freeran''s` and `Freeran’s’`.
+  - The possessive path runs only after the exact-token lookup and only on a stem already in `token_fixes`. So a key can only fire on a possessive if it already rewrites the bare word, and contractions (`it's` with key `it`) add no new false-match class.
+- [nit] N1 `glossary.py:340`: the `s'`/`s’` alternative also accepts a bare plural that ends a single-quoted span. With key `stork`, `‘storks’` becomes `‘Starks’`, though bare `storks` is correctly left alone, so the comment's "never a bare plural" doesn't hold at a closing quote. It's narrow (ASR text seldom single-quotes a plural of a hard-fix key), but a test pinning the chosen behaviour would document it.
+- [info] I1: an all-caps possessive (`FREERAN'S`) is not fixed, because the suffix must be a lowercase `s`; the exact-token path is case-insensitive. This is a miss, not a false match.
+- [info] I2: the dispatch part of this task file carries local `/home/...` checkout paths in a public repo's history. It isn't from this branch's code, and there's precedent on main, but it's the lead's call under the public-task-file rule.
