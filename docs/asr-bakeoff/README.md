@@ -166,6 +166,56 @@ a 24-minute episode is 5 requests and a 142-minute film 29. OpenRouter's `:free`
 through OpenRouter to whichever upstream provider serves the model. Free tiers may log or keep the inputs. Run it only on
 audio you are willing to send to that provider, and check the provider's data policy first.
 
+## Running a MOSS-Transcribe-Diarize entrant (`moss:<model>`)
+
+`--models moss:<model>` sends the episode audio to an operator-run
+[MOSS-Transcribe-Diarize](https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize) server
+([SGLang or a pinned vLLM nightly](https://github.com/OpenMOSS/MOSS-Transcribe-Diarize)) exposing the same
+OpenAI-compatible `POST <base>/audio/transcriptions` endpoint the `api:` entrant uses, so the retry/backoff/auth-stop
+and chunk/episode JSONL resume machinery is shared. It needs no GPU and no extra packages (stdlib HTTP), so it runs in
+any venv that runs the harness.
+
+The model is a 0.9B joint ASR+diarization model (Apache-2.0, 50+ languages) whose spans print as
+`[start][Sxx]text[end]`, with the speaker ids assigned relative to that input only; a single pass handles up to 90
+minutes of audio.
+
+```sh
+# an SGLang server on the default port, keyless:
+python3 tools/asr_bakeoff.py "$SOLO" "$FATEZERO" "$KAGUYA" \
+  --models moss:OpenMOSS-Team/MOSS-Transcribe-Diarize \
+  --ref "$(basename "$KAGUYA")=$KAGUYA_SDH_SRT" --out /scratch/moss/moss.json
+```
+
+Settings are flags, and the default is logged when a flag is not given:
+
+- `--moss-base`: the server's base URL, default `http://localhost:8000` (the serving default port).
+- `--moss-key-env`: the **name** of the environment variable holding the key, default `MOSS_API_KEY`. An empty or
+  unset variable sends no `Authorization` header at all, for a keyless local server; the key itself is never a flag.
+- `--moss-chunk-s`: seconds of audio per request, default 600, at most 779. 600 s is far inside the model's own
+  90-minute single-pass window, so chunking here only bounds per-request latency and memory; the cap stays the 25 MB
+  multipart one the endpoint shape shares with the `api:` entrant.
+- `--moss-max-new-tokens`: the server-side generation budget per request, default 65536 (the serving docs' long-audio
+  example). It is sent as a form field; a server that does not take it ignores unknown fields.
+
+- **Timings and speakers.** The harness asks for `verbose_json` first: an SGLang omni server returns parsed speaker
+  segments, which land in the report with their `speaker` keys. Anything else (a `json` reply, or `verbose_json`
+  refused with a 400, which falls back to plain text from then on) is parsed as the canonical `[start][Sxx]text[end]`
+  spans: a span without `[Sxx]` keeps its times but no speaker key, an unclosed span or an end before its start keeps
+  its text untimed, and an unreadable line is counted, logged and skipped. Tags and timestamps never reach the scored
+  text. The report's `timing_source` says what came back (`segment` in the usual case); every word without a time
+  counts in `unaligned_words`, because it cannot become a cue.
+- **Speaker turns.** Every episode carries `chunks` (the per-chunk spans) and `speakers` (the Granite turn shape:
+  `speaker`, `start`, `end`, `text`, `chunk`, `chunk_start`, `chunk_end`), for the #134 diarization comparison. A
+  response with no speaker ids still gives the chunk spans, with an empty turn list. Speaker ids
+  reset every chunk — S01 in chunk 0 is not S01 in chunk 1 — and the report says so on the entry (`speaker_id_scope:
+per-chunk`) and in the verdict caveat.
+- **Cache isolation.** Chunk records carry `parser=moss` (and the token budget) in the cache base, so `moss:` chunks
+  never reuse `api:` records for the same audio, and a budget change re-sends.
+- **Wall time and privacy.** The per-request socket timeout covers the whole chunk (three times the audio duration,
+  floored at 180 s), because a local server answers only when the chunk is done. The audio stays on the operator's
+  own server, not a third-party provider's — but it is still a commercial recording leaving the machine, so run it
+  only against a server you trust with it.
+
 ## Running a Gemini entrant (`gemini:<model>`)
 
 `--models gemini:<model>` calls Gemini's batch transcription endpoint,

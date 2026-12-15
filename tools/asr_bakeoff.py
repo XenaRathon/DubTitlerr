@@ -1962,7 +1962,7 @@ class ApiIncompleteResponse(ApiError):
 
 
 def is_api_name(name: str) -> bool:
-    """An ``api:<model>`` entry. Checked before every other router: ``api:openai/whisper-large-v3`` would otherwise go to
+    """An ``api:<model>`` entry. Checked before every router but moss: ``api:openai/whisper-large-v3`` would otherwise go to
     faster-whisper and ``api:cohere/transcribe-2`` to NeMo."""
     return name.startswith(API_PREFIX)
 
@@ -2129,9 +2129,23 @@ def _request_json(
 
 
 def api_request_chunk(
-    url: str, model: str, key: str, wav_path: str, response_format: str, *, transport, sleep, rng, log
+    url: str,
+    model: str,
+    key_env: str,
+    wav_path: str,
+    response_format: str,
+    *,
+    transport,
+    sleep,
+    rng,
+    log,
+    timeout: float = API_TIMEOUT_S,
 ) -> tuple[dict, int, float]:
-    """One multipart chunk request -> (response JSON, retries, seconds waited)."""
+    """One multipart chunk request -> (response JSON, retries, seconds waited).
+
+    The key is read from ``key_env`` here, where the Authorization header is built, so the secret value never leaves
+    this call: the shared runner passes only the variable name."""
+    key = os.environ.get(key_env, "")
     fields = [("model", model), ("language", API_LANGUAGE), ("response_format", response_format)]
     if response_format == "verbose_json":
         fields += [("timestamp_granularities[]", "word"), ("timestamp_granularities[]", "segment")]
@@ -2150,6 +2164,7 @@ def api_request_chunk(
         rng=rng,
         log=log,
         verbose_json_on_400=response_format == "verbose_json",
+        timeout=timeout,
     )
 
 
@@ -2247,14 +2262,16 @@ class _ApiCache:
         self._append({"kind": "episode", "input": input_key, "ep": ep, "words": words, "segments": segments})
 
 
-def _api_auth_stop(run, ep: dict, e: ApiAuthError, at_chunk: int | None, key: str, log) -> str | None:
+def _api_auth_stop(run, ep: dict, e: ApiAuthError, at_chunk: int | None, log) -> str | None:
     """Record an auth failure's episode row; return None when the entrant must fail, else the stop reason.
 
     A prior episode row (even an error row) counts as a run to report, so only an auth failure with no rows at all marks
-    the entrant ``did not load``; after any row the entrant reports ok with its error rows, like the rate-limit path."""
+    the entrant ``did not load``; after any row the entrant reports ok with its error rows, like the rate-limit path.
+    The error text arrives already key-free: the request layer scrubs the secret before an ApiError is raised, so this
+    runner (which never holds the key value) logs and reports it unchanged."""
     ep["retries"] += e.retries
     ep["wait_s"] += e.waited
-    red = _redact(str(e), key)
+    red = str(e)
     ep["error"] = red if at_chunk is None else f"chunk {at_chunk}: {red}"
     if not run.episodes:
         run.error = red
@@ -2265,50 +2282,85 @@ def _api_auth_stop(run, ep: dict, e: ApiAuthError, at_chunk: int | None, key: st
     return stopped
 
 
-def run_api(
+def _run_chunked_api(
     name: str,
     videos: list[str],
-    api_base: str | None = None,
-    api_key_env: str | None = None,
-    chunk_s: float | None = None,
+    *,
+    run_class,
+    model: str,
+    base: str | None,
+    base_default: str,
+    base_flag: str,
+    key_env: str | None,
+    key_env_default: str,
+    key_flag: str,
+    key_optional: bool,
+    chunk_s: float | None,
+    chunk_default: float,
+    chunk_flag: str,
+    chunk_max: float,
     out_path: str = "",
     silence_chunks: bool = False,
+    cache_suffix: str = "",
+    request_fn,
+    request_kwargs: dict | None = None,
+    parse_fn,
+    fallback_note: str,
+    speaker_turns: bool = False,
+    timeout_s: float | None = None,
     transport=None,
     sleep=None,
     rng=None,
-) -> ApiRun:
-    """Transcribe every episode through an OpenAI-compatible transcription endpoint, chunk by chunk.
+):
+    """One chunk loop for every /v1/audio/transcriptions-shaped entrant (api:, moss:).
 
-    The key is read from the environment variable named by --api-key-env and goes only into the Authorization header:
-    it is never printed, and any text that reaches a log, an error row or the cache is passed through _redact first."""
+    The retry/backoff/auth-stop/resume machinery lives here once: each entrant only supplies its defaults, its request
+    builder and its response parser. ``parse_fn`` takes (doc, offset, log); ``request_fn`` takes (url, model, key_env,
+    wav_path, response_format, *, transport, sleep, rng, log, timeout, **request_kwargs) -- the env var NAME, never the
+    value: the builder reads the secret where the Authorization header is built, so no variable holding it reaches a
+    print, an error row or the report."""
     import hashlib
     import random
 
     transport = transport or urllib_transport
     sleep = sleep or time.sleep
     rng = rng or random.Random()
-    run = ApiRun(name)
-    model = api_model(name)
-    base = _api_default(api_base, API_BASE_DEFAULT, "--api-base").rstrip("/")
-    key_env = _api_default(api_key_env, API_KEY_ENV_DEFAULT, "--api-key-env")
-    chunk_s = float(_api_default(chunk_s, API_CHUNK_S_DEFAULT, "--api-chunk-s", " s"))
+    request_kwargs = dict(request_kwargs or {})
+    run = run_class(name)
+    base = _api_default(base, base_default, base_flag).rstrip("/")
+    key_env = _api_default(key_env, key_env_default, key_flag)
+    chunk_s = float(_api_default(chunk_s, chunk_default, chunk_flag, " s"))
+    timeout_s = API_TIMEOUT_S if timeout_s is None else float(timeout_s)
     run.api_base = base
-    key = os.environ.get(key_env, "")
-    if not key:
-        run.error = f"API key environment variable {key_env} is unset or empty"
-    elif not 1.0 <= chunk_s <= API_MAX_CHUNK_S:
-        run.error = f"--api-chunk-s {chunk_s:g} is outside 1..{API_MAX_CHUNK_S:g} s (the 25 MB multipart cap on 16 kHz wav)"
+    # The secret value never lives in this runner: presence is a bool, and request_fn gets only the env var NAME and
+    # reads the value where the Authorization header is built. Nothing this scope prints, stores or reports can carry it.
+    has_key = bool(os.environ.get(key_env, ""))
+    if not has_key and not key_optional:
+        # Fixed wording naming the CLI flag, never the env var NAME: interpolating key_env here would carry the
+        # configured secret name into the NOT-RUN print, the entrant error and the verdict report (CodeQL
+        # clear-text logging of sensitive information). The NAME is read only where the key itself is read.
+        if key_flag == "--moss-key-env":
+            run.error = "the API key environment variable named by --moss-key-env is unset or empty"
+        else:
+            run.error = "the API key environment variable named by --api-key-env is unset or empty"
+    elif not 1.0 <= chunk_s <= chunk_max:
+        run.error = f"{chunk_flag} {chunk_s:g} is outside 1..{chunk_max:g} s (the 25 MB multipart cap on 16 kHz wav)"
     if run.error:
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
     url = f"{base}/audio/transcriptions"
     silence_min_s = chunk_s * 0.8
     # Fixed mode keeps the exact pre-chunking-mode base, so caches written before the silence
-    # flag existed still match and resume; only a silence-cut run gets the separating suffix.
-    cache_base = f"{base}|chunking=silence|min={silence_min_s:g}|max={chunk_s:g}" if silence_chunks else base
+    # flag existed still match and resume; only a silence-cut run (or a parser suffix) changes it.
+    cache_base = base
+    if silence_chunks:
+        cache_base += f"|chunking=silence|min={silence_min_s:g}|max={chunk_s:g}"
+    if cache_suffix:
+        cache_base += f"|{cache_suffix}"
     cache = _ApiCache(out_path, name, cache_base, chunk_s, allow_legacy_offsets=not silence_chunks) if out_path else None
+    auth_note = "key from environment" if has_key else "no key"
     print(
-        f"  {name}: POST {url} model={model} key from ${key_env} language={API_LANGUAGE} chunk={chunk_s:g}s "
+        f"  {name}: POST {url} model={model} {auth_note} language={API_LANGUAGE} chunk={chunk_s:g}s "
         f"mode={'silence' if silence_chunks else 'fixed'} "
         + (f"results -> {cache.path}" if cache else "no --out: results are not persisted per episode"),
         flush=True,
@@ -2317,7 +2369,9 @@ def run_api(
     stopped = ""
 
     def log(msg: str) -> None:
-        print(f"  {name}: {_redact(msg, key)}", flush=True)
+        # No redaction here on purpose: every message reaching this log is built from constants or from request-layer
+        # errors the request builder already scrubbed, and the secret value is not in scope to leak.
+        print(f"  {name}: {msg}", flush=True)
 
     for v in videos:
         ep: dict = {"episode": os.path.basename(v)}
@@ -2337,6 +2391,7 @@ def run_api(
         t0 = time.monotonic()
         ep.update(retries=0, wait_s=0.0)
         results: list[dict] = []
+        bounds: list[tuple[float, float]] = []  # per-chunk (start, end) on the episode timeline, for speaker turns
         at_chunk: int | None = None  # which chunk an error row names
         try:
             with tempfile.TemporaryDirectory() as td:
@@ -2350,54 +2405,84 @@ def run_api(
                     cached = cache.get_chunk(input_key, index, offset, end) if cache else None
                     if cached is not None:
                         results.append(cached)
+                        bounds.append((offset, end))
                         continue
                     while True:
                         try:
-                            doc, retries, waited = api_request_chunk(
+                            doc, retries, waited = request_fn(
                                 url,
                                 model,
-                                key,
+                                key_env,
                                 chunk_path,
                                 response_format,
                                 transport=transport,
                                 sleep=sleep,
                                 rng=rng,
                                 log=log,
+                                timeout=timeout_s,
+                                **request_kwargs,
                             )
                             break
                         except ApiVerboseRejected as e:
                             ep["retries"] += e.retries
                             ep["wait_s"] += e.waited
-                            log(f"verbose_json refused ({e}); asking for plain json (text, no timings) from here on")
+                            log(f"verbose_json refused ({e}); {fallback_note} from here on")
                             response_format = "json"
                     ep["retries"] += retries
                     ep["wait_s"] += waited
-                    result = parse_api_response(doc, offset)
+                    result = parse_fn(doc, offset, log)
                     results.append(result)
+                    bounds.append((offset, end))
                     if cache:
                         cache.put_chunk(input_key, index, result, offset, end)
         except ApiAuthError as e:
-            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
+            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, log)
             if stopped_auth is None:
                 return run
             stopped = stopped_auth
         except ApiError as e:
             ep["retries"] += e.retries
             ep["wait_s"] += e.waited
-            ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
+            ep["error"] = str(e) if at_chunk is None else f"chunk {at_chunk}: {str(e)}"
             if isinstance(e, ApiRateLimited):
-                stopped = f"rate limited at {ep['episode']} ({_redact(str(e), key)[:120]})"
+                stopped = f"rate limited at {ep['episode']} ({str(e)[:120]})"
         except Exception as e:
-            ep["error"] = _redact(f"{type(e).__name__}: {e}", key)
+            ep["error"] = f"{type(e).__name__}: {e}"
         ep["wall_s"] = round(time.monotonic() - t0, 1)
         ep["wait_s"] = round(ep["wait_s"], 1)
         ep_words = [w for r in results for w in r["words"]]
         ep_segments = [s for r in results for s in r["segments"]]
+        if speaker_turns:
+            # Speaker ids are per chunk (each server request is labelled on its own), so turns use the
+            # granite turn shape per chunk, and the chunk spans ride alongside for #134. Both keys land on
+            # every episode: a response with no speaker ids still gives the chunk spans, with no turns.
+            ep_speakers: list[dict] = []
+            ep_chunks: list[dict] = []
+            for index, ((start, end), r) in enumerate(zip(bounds, results, strict=False)):
+                timed = [
+                    s
+                    for s in r["segments"]
+                    if isinstance(s.get("start"), (int, float)) and isinstance(s.get("end"), (int, float)) and s.get("text")
+                ]
+                ep_speakers.extend(
+                    granite_speaker_turns(
+                        [{"text": s["text"], "start": s["start"], "end": s["end"]} for s in timed],
+                        [s.get("speaker") for s in timed],
+                        chunk=index,
+                        chunk_start=start,
+                        chunk_end=end,
+                    )
+                )
+                ep_chunks.append({"start": round(start, 3), "end": round(end, 3)})
+            ep["speakers"] = ep_speakers
+            ep["chunks"] = ep_chunks
         if "error" not in ep:
             text = " ".join(r["text"] for r in results if r["text"])
             ep["text"] = text
             ep["segments"] = len(ep_segments)
             ep["unaligned_words"] = sum(r["unaligned"] for r in results)
+            if any("unreadable" in r for r in results):
+                ep["unreadable_lines"] = sum(r.get("unreadable", 0) for r in results)
             ep["timing"] = max((r["timing"] for r in results), key=_TIMING_RANK.__getitem__, default="text")
             if not text:
                 ep["error"] = "empty-transcript"
@@ -2410,6 +2495,354 @@ def run_api(
         run.episodes.append(ep)
         status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep['timing']} timings"
         log(f"{ep['episode'][:50]} {ep['wall_s']}s ({ep['retries']} retries, {ep['wait_s']}s waiting) [{status}]")
+    return run
+
+
+def run_api(
+    name: str,
+    videos: list[str],
+    api_base: str | None = None,
+    api_key_env: str | None = None,
+    chunk_s: float | None = None,
+    out_path: str = "",
+    silence_chunks: bool = False,
+    transport=None,
+    sleep=None,
+    rng=None,
+) -> ApiRun:
+    """Transcribe every episode through an OpenAI-compatible transcription endpoint, chunk by chunk.
+
+    The key is read from the environment variable named by --api-key-env inside the request builder, where the
+    Authorization header is built: the shared runner only ever sees the variable name, never the value, so no log
+    line, error row or cached record can carry it (request-layer errors are scrubbed of the secret before raising)."""
+    return _run_chunked_api(
+        name,
+        videos,
+        run_class=ApiRun,
+        model=api_model(name),
+        base=api_base,
+        base_default=API_BASE_DEFAULT,
+        base_flag="--api-base",
+        key_env=api_key_env,
+        key_env_default=API_KEY_ENV_DEFAULT,
+        key_flag="--api-key-env",
+        key_optional=False,
+        chunk_s=chunk_s,
+        chunk_default=API_CHUNK_S_DEFAULT,
+        chunk_flag="--api-chunk-s",
+        chunk_max=API_MAX_CHUNK_S,
+        out_path=out_path,
+        silence_chunks=silence_chunks,
+        request_fn=api_request_chunk,
+        parse_fn=lambda doc, offset, log: parse_api_response(doc, offset),
+        fallback_note="asking for plain json (text, no timings)",
+        transport=transport,
+        sleep=sleep,
+        rng=rng,
+    )
+
+
+# ---------------------------------------------------------- MOSS-Transcribe-Diarize entrant
+#
+# `--models moss:<model>` transcribes through an operator-run MOSS-Transcribe-Diarize server
+# (SGLang or vLLM) exposing the OpenAI-compatible /v1/audio/transcriptions endpoint. Docs read 2026-12-15:
+#   Model card  https://huggingface.co/OpenMOSS-Team/MOSS-Transcribe-Diarize
+#     a 0.9B joint ASR+diarization model, Apache-2.0, 50+ languages; a single pass handles up
+#     to 90 minutes of audio; each span prints as [start][Sxx]text[end], with the speaker ids
+#     (S01, S02, ...) assigned relative to that input only.
+#   Serving  https://github.com/OpenMOSS/MOSS-Transcribe-Diarize
+#     SGLang (recommended) and a pinned vLLM nightly; SGLang's omni endpoint returns parsed
+#     speaker segments under response_format=verbose_json, while response_format=json returns
+#     the plain canonical text; the long-audio curl example passes a 65536 generation budget.
+MOSS_PREFIX = "moss:"
+MOSS_BASE_DEFAULT = "http://localhost:8000"
+MOSS_KEY_ENV_DEFAULT = "MOSS_API_KEY"
+# 600 s: far inside the model's own 90-minute single-pass window, so chunking here only bounds per-request
+# latency/memory; the hard cap stays the 25 MB multipart one the endpoint shape shares with api:.
+MOSS_CHUNK_S_DEFAULT = 600.0
+MOSS_MAX_NEW_TOKENS_DEFAULT = 65536  # the card's long-audio curl example generation budget
+
+
+class MossRun(ApiRun):
+    """Result record for one MOSS-Transcribe-Diarize entrant: the ApiRun shape, plus the server-side generation
+    budget; speaker ids are per chunk (each server request is labelled on its own -- see the print_verdict CAVEAT)."""
+
+    family = "moss-transcribe-diarize"
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.moss_chunk_s: float = 0.0
+        self.moss_max_new_tokens: int = 0
+
+
+def is_moss_name(name: str) -> bool:
+    """Route a ``moss:<model>`` entry to the MOSS-Transcribe-Diarize runner. Checked before every other router:
+    a moss: model id can look like any other family (``moss:openai/whisper-large-v3``)."""
+    return name.startswith(MOSS_PREFIX)
+
+
+def moss_model(name: str) -> str:
+    """The model id the server loads: the entry without its ``moss:`` prefix."""
+    return name[len(MOSS_PREFIX) :]
+
+
+def moss_label(name: str, chunk_s: float, max_new_tokens: int) -> str:
+    """The report label: the entrant plus the two settings that change its output."""
+    return f"{name} (chunk={chunk_s:g}s, max_new_tokens={max_new_tokens})"
+
+
+_MOSS_OPEN = re.compile(r"\s*\[(\d+(?:\.\d+)?)\](?:\[S(\d+)\])?\s*")
+_MOSS_END = re.compile(r"\[(\d+(?:\.\d+)?)\](?=\s*(?:\[|$))")
+
+
+def _parse_moss_spans(text: str, log) -> tuple[list[dict], int, int]:
+    """One canonical-text response -> (segments, unaligned words, unreadable lines).
+
+    Spans print as ``[start][Sxx]text[end]`` (the model card's own format); several spans may share one line. A span
+    without ``[Sxx]`` keeps its times but no speaker key; one without an end marker, or with an end before its start,
+    keeps its text untimed and its words count as unaligned. Anything else on a line is unreadable: counted, logged,
+    never silently dropped."""
+    segments: list[dict] = []
+    unaligned, unreadable = 0, 0
+    for lineno, line in enumerate(text.splitlines()):
+        rest = line.strip()
+        if not rest:
+            continue
+        while rest:
+            opened = _MOSS_OPEN.match(rest)
+            if not opened:
+                unreadable += 1
+                unaligned += len(normalise_words(rest))
+                log(f"line {lineno}: unreadable, skipping: {rest[:80]}")
+                break
+            start, speaker = float(opened.group(1)), opened.group(2)
+            after = rest[opened.end() :]
+            closed = _MOSS_END.search(after)
+            if closed is None:
+                body = after.strip()
+                if not body:
+                    unreadable += 1
+                    log(f"line {lineno}: empty span, skipping: {rest[:80]}")
+                else:
+                    seg: dict = {"text": body}
+                    if speaker is not None:
+                        seg["speaker"] = f"S{speaker}"
+                    segments.append(seg)
+                    unaligned += len(normalise_words(body))
+                    log(f"line {lineno}: no end timestamp (unclosed span), keeping text untimed: {body[:80]}")
+                break
+            end = float(closed.group(1))
+            body = after[: closed.start()].strip()
+            rest = after[closed.end() :]
+            if not body:
+                unreadable += 1
+                log(f"line {lineno}: empty span, skipping")
+                continue
+            if end < start:
+                seg = {"text": body}
+                if speaker is not None:
+                    seg["speaker"] = f"S{speaker}"
+                segments.append(seg)
+                unaligned += len(normalise_words(body))
+                log(f"line {lineno}: end {end:g} < start {start:g} (backwards), keeping text untimed: {body[:80]}")
+                continue
+            seg = {"text": body, "start": start, "end": end}
+            if speaker is not None:
+                seg["speaker"] = f"S{speaker}"
+            segments.append(seg)
+    return segments, unaligned, unreadable
+
+
+def parse_moss_response(doc: dict, offset: float, log=None) -> dict:
+    """One chunk response -> the parse_api_response shape, with per-segment speaker ids kept.
+
+    A server that returns parsed speaker segments (SGLang's omni endpoint under response_format=verbose_json) lands
+    here with times and ``speaker`` keys; anything else falls back to the canonical ``[start][Sxx]text[end]`` spans."""
+    if log is None:
+        log = lambda msg: print(msg, flush=True)  # noqa: E731
+    text = str(doc.get("text") or "").strip()
+    raw_segments = doc.get("segments") if isinstance(doc.get("segments"), list) else []
+    if any(
+        isinstance(s, dict) and isinstance(s.get("start"), (int, float)) and isinstance(s.get("end"), (int, float))
+        for s in raw_segments
+    ):
+        words, unaligned, unreadable = [], 0, 0
+        for w in doc.get("words") or []:
+            st, en = (w.get("start"), w.get("end")) if isinstance(w, dict) else (None, None)
+            if not isinstance(st, (int, float)) or not isinstance(en, (int, float)):
+                unaligned += 1
+                continue
+            words.append({"text": str(w.get("word", "")).strip(), "start": float(st) + offset, "end": float(en) + offset})
+        segments = []
+        for sg in raw_segments:
+            if not isinstance(sg, dict):
+                unreadable += 1
+                log(f"unreadable segment entry, skipping: {str(sg)[:80]}")
+                continue
+            seg_text = str(sg.get("text") or "").strip()
+            if not seg_text:
+                unreadable += 1
+                log("segment entry without text, skipping")
+                continue
+            st, en = sg.get("start"), sg.get("end")
+            if isinstance(st, (int, float)) and isinstance(en, (int, float)):
+                seg = {"text": seg_text, "start": float(st) + offset, "end": float(en) + offset}
+            else:
+                seg = {"text": seg_text}
+                unaligned += len(normalise_words(seg_text))
+            speaker = sg.get("speaker")
+            if isinstance(speaker, str) and speaker:
+                seg["speaker"] = speaker
+            segments.append(seg)
+        if words:
+            timing = "word"
+        elif any("start" in s for s in segments):
+            timing = "segment"
+        else:
+            timing = "text"
+            unaligned = len(normalise_words(text))
+        if not segments and text:
+            segments = [{"text": text}]
+        return {
+            "text": text,
+            "words": words,
+            "segments": segments,
+            "timing": timing,
+            "unaligned": unaligned,
+            "unreadable": unreadable,
+        }
+    spans, span_unaligned, unreadable = _parse_moss_spans(text, log)
+    segments = []
+    for sp in spans:
+        seg = {"text": sp["text"]}
+        if "start" in sp:
+            seg["start"], seg["end"] = sp["start"] + offset, sp["end"] + offset
+        if "speaker" in sp:
+            seg["speaker"] = sp["speaker"]
+        segments.append(seg)
+    if spans:
+        # The response text IS the spans (tags, timestamps and all): the report text is the bare words they carry,
+        # so tags and timestamps never reach scoring, wer_vs_ref or the hand-read transcript.
+        text = " ".join(sp["text"] for sp in spans)
+        timing = "segment" if any("start" in s for s in segments) else "text"
+        unaligned = span_unaligned if timing == "segment" else len(normalise_words(text))
+    else:
+        # No valid span: the raw text is only unreadable lines -- never let it reach WER or the report text.
+        text = ""
+        timing = "text"
+        unaligned = span_unaligned
+    return {"text": text, "words": [], "segments": segments, "timing": timing, "unaligned": unaligned, "unreadable": unreadable}
+
+
+def moss_request_chunk(
+    url: str,
+    model: str,
+    key_env: str,
+    wav_path: str,
+    response_format: str,
+    *,
+    max_new_tokens: int,
+    transport,
+    sleep,
+    rng,
+    log,
+    timeout: float,
+) -> tuple[dict, int, float]:
+    """One multipart chunk request -> (response JSON, retries, seconds waited).
+
+    The same /v1/audio/transcriptions shape as api_request_chunk, plus the server-side generation budget (a form
+    field; a server that does not take it ignores unknown fields) and an optional key: an operator-run server on
+    localhost usually takes none, so no Authorization header is sent when the key is empty. The key is read from
+    ``key_env`` here, where the header is built, so the secret value never leaves this call."""
+    key = os.environ.get(key_env, "")
+    fields = [
+        ("model", model),
+        ("language", API_LANGUAGE),
+        ("response_format", response_format),
+        ("max_new_tokens", str(max_new_tokens)),
+    ]
+    if response_format == "verbose_json":
+        fields += [("timestamp_granularities[]", "word"), ("timestamp_granularities[]", "segment")]
+    with open(wav_path, "rb") as f:
+        body, ctype = _multipart(fields, os.path.basename(wav_path), f.read())
+    if len(body) > API_MULTIPART_MAX_BYTES:
+        raise ApiError(f"request of {len(body)} bytes exceeds the 25 MB multipart cap")
+    headers = {"Content-Type": ctype, "Accept": "application/json"}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return _request_json(
+        url,
+        headers,
+        body,
+        key=key,
+        transport=transport,
+        sleep=sleep,
+        rng=rng,
+        log=log,
+        verbose_json_on_400=response_format == "verbose_json",
+        timeout=timeout,
+    )
+
+
+def run_moss(
+    name: str,
+    videos: list[str],
+    moss_base: str | None = None,
+    moss_key_env: str | None = None,
+    chunk_s: float | None = None,
+    max_new_tokens: int | None = None,
+    out_path: str = "",
+    transport=None,
+    sleep=None,
+    rng=None,
+) -> MossRun:
+    """Transcribe every episode through an operator-run MOSS-Transcribe-Diarize server, chunk by chunk.
+
+    The key (when the server takes one) is read from the environment variable named by --moss-key-env inside the
+    request builder and goes only into the Authorization header; the runner never holds the value. A local server
+    usually takes none, so an empty key sends no header at all."""
+    max_new_tokens = int(_api_default(max_new_tokens, MOSS_MAX_NEW_TOKENS_DEFAULT, "--moss-max-new-tokens"))
+    try:
+        eff_chunk = MOSS_CHUNK_S_DEFAULT if chunk_s is None else float(chunk_s)
+    except (TypeError, ValueError):
+        eff_chunk = MOSS_CHUNK_S_DEFAULT
+    if max_new_tokens <= 0:
+        run = MossRun(name)
+        run.error = f"--moss-max-new-tokens {max_new_tokens} must be positive"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    # A local server transcribes the whole chunk before responding, so the socket timeout must cover the chunk itself:
+    # three times the audio duration, floored at the api: default. A judgement, logged per request by the transport.
+    run = _run_chunked_api(
+        name,
+        videos,
+        run_class=MossRun,
+        model=moss_model(name),
+        base=moss_base,
+        base_default=MOSS_BASE_DEFAULT,
+        base_flag="--moss-base",
+        key_env=moss_key_env,
+        key_env_default=MOSS_KEY_ENV_DEFAULT,
+        key_flag="--moss-key-env",
+        key_optional=True,
+        chunk_s=chunk_s,
+        chunk_default=MOSS_CHUNK_S_DEFAULT,
+        chunk_flag="--moss-chunk-s",
+        chunk_max=API_MAX_CHUNK_S,
+        out_path=out_path,
+        cache_suffix=f"parser=moss|max_new_tokens={max_new_tokens}",
+        request_fn=moss_request_chunk,
+        request_kwargs={"max_new_tokens": max_new_tokens},
+        parse_fn=parse_moss_response,
+        fallback_note="asking for plain text spans (timings only where the server prints them)",
+        speaker_turns=True,
+        timeout_s=max(API_TIMEOUT_S, 3.0 * eff_chunk),
+        transport=transport,
+        sleep=sleep,
+        rng=rng,
+    )
+    run.moss_chunk_s = MOSS_CHUNK_S_DEFAULT if chunk_s is None else eff_chunk
+    run.moss_max_new_tokens = max_new_tokens
     return run
 
 
@@ -2877,7 +3310,7 @@ def run_gemini(
         run.error = f"--gemini-max-output-tokens {max_output_tokens} must be positive"
     key = os.environ.get(key_env, "")
     if not run.error and not key:
-        run.error = f"API key environment variable {key_env} is unset or empty"
+        run.error = "the API key environment variable named by --gemini-key-env is unset or empty"
     if run.error:
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
@@ -2900,7 +3333,7 @@ def run_gemini(
     cache_base = f"{url}|arm={arm}|chunking=silence|min={min_s:g}|max={max_s:g}"
     cache = _ApiCache(out_path, f"{name}@{arm}", cache_base, max_s) if out_path else None
     print(
-        f"  {name} arm={arm}: POST {url} model={model} key from ${key_env} language={GEMINI_LANGUAGE} "
+        f"  {name} arm={arm}: POST {url} model={model} key from environment language={GEMINI_LANGUAGE} "
         f"maxOutputTokens={max_output_tokens}{' (default)' if max_output_tokens_default else ''} "
         f"chunk={min_s:g}-{max_s:g}s silence-codec=flac|mp3-96k|64k "
         + (f"results -> {cache.path}" if cache else "no --out: results are not persisted per episode"),
@@ -2986,7 +3419,7 @@ def run_gemini(
                     if cache:
                         cache.put_chunk(input_key, index, result, offset, end)
         except ApiAuthError as e:
-            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, key, log)
+            stopped_auth = _api_auth_stop(run, ep, e, at_chunk, log)
             if stopped_auth is None:
                 return run
             stopped = stopped_auth
@@ -3087,6 +3520,10 @@ def run_entrant(
     api_key_env: str | None = None,
     api_chunk_s: float | None = None,
     api_silence_chunks: bool = False,
+    moss_base: str | None = None,
+    moss_key_env: str | None = None,
+    moss_chunk_s: float | None = None,
+    moss_max_new_tokens: int | None = None,
     gemini_key_env: str | None = None,
     gemini_arm: str | None = None,
     gemini_chunk_min_s: float | None = None,
@@ -3105,8 +3542,23 @@ def run_entrant(
     on cuda (neither has an int8 inference path -- see the module docstring), so two
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
-    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun
-    if is_gemini_name(name):
+    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun
+    if is_moss_name(name):  # first: a moss: model id can look like any other family
+        run = run_moss(
+            name,
+            videos,
+            moss_base=moss_base,
+            moss_key_env=moss_key_env,
+            chunk_s=moss_chunk_s,
+            max_new_tokens=moss_max_new_tokens,
+            out_path=out_path,
+        )
+        label = moss_label(
+            name,
+            getattr(run, "moss_chunk_s", 0) or MOSS_CHUNK_S_DEFAULT,
+            getattr(run, "moss_max_new_tokens", 0) or MOSS_MAX_NEW_TOKENS_DEFAULT,
+        )
+    elif is_gemini_name(name):
         run = run_gemini(
             name,
             videos,
@@ -3120,7 +3572,7 @@ def run_entrant(
             max_output_tokens=gemini_max_output_tokens,
         )
         label = gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
-    elif is_api_name(name):  # first after gemini: an api: name can look like any other family
+    elif is_api_name(name):  # after moss and gemini: an api: name can look like any other family
         run = run_api(
             name,
             videos,
@@ -3176,6 +3628,10 @@ def run_entrant(
         entry["segment_rows"] = run.segments
         if getattr(run, "incomplete", ""):
             entry["incomplete"] = run.incomplete
+    if isinstance(run, MossRun):
+        entry["moss_chunk_s"] = run.moss_chunk_s
+        entry["moss_max_new_tokens"] = run.moss_max_new_tokens
+        entry["speaker_id_scope"] = "per-chunk"
     if not run.ok:
         entry["error"] = run.error
         entry["verdict"] = "did not load"
@@ -3191,6 +3647,8 @@ def run_entrant(
     entry["word_count"] = len(run.words)
     if any("unaligned_words" in ep for ep in run.episodes):
         entry["unaligned_words"] = sum(ep.get("unaligned_words", 0) for ep in run.episodes)
+    if any("unreadable_lines" in ep for ep in run.episodes):
+        entry["unreadable_lines"] = sum(ep.get("unreadable_lines", 0) for ep in run.episodes)
     align_errors = [ep["align_errors"] for ep in run.episodes if "align_errors" in ep]
     if align_errors:
         entry["align_errors"] = {
@@ -3320,15 +3778,23 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
             "punctuation; its speaker-attributed and word-timestamp prompts are separate passes per chunk, with "
             "speakers aligned onto the timestamp words; speaker ids reset per chunk."
         )
+    if any(e.get("family") == "moss-transcribe-diarize" for e in report["entrants"]):
+        print(
+            "\nCAVEAT: moss: entrants send each chunk to an operator-run MOSS-Transcribe-Diarize server, not a third-party "
+            "provider; its speaker ids are per chunk (S01 in chunk 0 is not S01 in chunk 1); 'text only' "
+            "means no timings came back and every word counts as unaligned."
+        )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
     print("agreement numbers cannot see wrong-but-plausible words.")
 
 
 def _is_non_gpu_entrant(name: str) -> bool:
-    return is_api_name(name) or name.startswith("gemini:")
+    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:")
 
 
 def _entrant_family(name: str) -> str:
+    if is_moss_name(name):  # first: a moss: model id can look like any other family
+        return MossRun.family
     if is_api_name(name):
         return ApiRun.family
     if name.startswith("gemini:"):
@@ -3427,6 +3893,7 @@ def main(argv: list[str] | None = None) -> int:
         help="comma-separated; whisper-family names -> faster-whisper, qwen/... -> qwen_asr, "
         "coherelabs/... -> transformers (Cohere Transcribe 2), ibm-granite/... -> transformers (Granite Speech), "
         "api:<model> -> an OpenAI-compatible transcription API, "
+        "moss:<model> -> an operator-run MOSS-Transcribe-Diarize server, "
         "gemini:<model> -> Gemini batch transcription, everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
@@ -3495,6 +3962,30 @@ def main(argv: list[str] | None = None) -> int:
         "--api-silence-chunks",
         action="store_true",
         help="api: entrants: cut at the quietest gap in each [0.8*chunk, chunk] window instead of fixed lengths",
+    )
+    ap.add_argument(
+        "--moss-base",
+        default=None,
+        help=f"moss: entrants: base URL of the operator-run MOSS server (default {MOSS_BASE_DEFAULT}, logged when used)",
+    )
+    ap.add_argument(
+        "--moss-key-env",
+        default=None,
+        help=f"moss: entrants: NAME of the environment variable holding the key (default {MOSS_KEY_ENV_DEFAULT}); "
+        "empty or unset sends no Authorization header, for a keyless local server",
+    )
+    ap.add_argument(
+        "--moss-chunk-s",
+        type=float,
+        default=None,
+        help=f"moss: entrants: seconds of audio per request, at most {API_MAX_CHUNK_S:g} "
+        f"(default {MOSS_CHUNK_S_DEFAULT:g}, logged when used)",
+    )
+    ap.add_argument(
+        "--moss-max-new-tokens",
+        type=int,
+        default=None,
+        help=f"moss: entrants: server-side generation budget per request (default {MOSS_MAX_NEW_TOKENS_DEFAULT}, logged)",
     )
     ap.add_argument(
         "--gemini-key-env",
@@ -3593,7 +4084,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as e:
         ap.error(str(e))
-    if any(is_whisper_name(n) and not is_api_name(n) and not is_gemini_name(n) for n in names):
+    if args.moss_base is None and any(is_moss_name(n) for n in names):
+        print(f"--moss-base not given: using the default, {MOSS_BASE_DEFAULT} (a local server takes no key)", flush=True)
+    if any(is_whisper_name(n) and not is_api_name(n) and not is_moss_name(n) and not is_gemini_name(n) for n in names):
         # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
         # which a non-whisper venv (the Cohere one) does not install. The glossary sets
         # generate.INITIAL_PROMPT, which run_whisper passes as initial_prompt.
@@ -3628,6 +4121,10 @@ def main(argv: list[str] | None = None) -> int:
                 api_key_env=args.api_key_env,
                 api_chunk_s=args.api_chunk_s,
                 api_silence_chunks=args.api_silence_chunks,
+                moss_base=args.moss_base,
+                moss_key_env=args.moss_key_env,
+                moss_chunk_s=args.moss_chunk_s,
+                moss_max_new_tokens=args.moss_max_new_tokens,
                 gemini_key_env=args.gemini_key_env,
                 gemini_arm=args.gemini_arm,
                 gemini_chunk_min_s=args.gemini_chunk_min_s,
