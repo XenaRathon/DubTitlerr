@@ -31,6 +31,12 @@ updates:
     commit-message:
       prefix: "chore(deps)"
       prefix-development: "chore(deps-dev)"
+    # typescript-eslint (>=4.8.4 <6.1.0) and svelte-check (5 || 6 || ^7.1.0) cannot use
+    # TypeScript 7.0.x: it has no JS API and sits outside both peer ranges. Hold the major
+    # until both support TypeScript 7.1+, then remove this ignore.
+    ignore:
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-version-updates:
         applies-to: version-updates

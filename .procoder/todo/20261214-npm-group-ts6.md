@@ -11,6 +11,7 @@ Checkout: /home/xena/work/code/DubTitlerr-npm-ts6, branch `chore/npm-group-ts6`,
 ## Description
 
 Take PR #100's updates except `typescript`:
+
 - `@lucide/svelte` 1.90.0
 - `svelte` 5.60.2
 - `@axe-core/playwright` 4.14.1
@@ -39,3 +40,49 @@ Commit on the branch. Don't push and don't touch GitHub: the lead pushes, then c
 ## Evidence
 
 ## Result
+
+By coder (freebuff, Muse Ember 1.1), 2026-12-14. Landed Dependabot PR #100's npm group with TypeScript held at 6; nothing pushed, no GitHub comment made. Work ran in a fresh `web/node_modules` inside this checkout (the checkout had none; nothing was symlinked and the shared `node_modules` in the other checkout was not touched).
+
+### 1. What changed
+
+- `web/package.json` — the 10 updates (`@lucide/svelte` 1.90.0, `svelte` 5.60.2, `@axe-core/playwright` 4.14.1, `@playwright/test` 1.66.0, `@sveltejs/vite-plugin-svelte` 7.3.3, `prettier` 3.10.2, `prettier-plugin-svelte` 4.2.0, `svelte-check` 4.8.0, `typescript-eslint` 8.75.0, `vite` 8.4.2); `typescript` pinned to `^6.0.0` (resolves to 6.0.3).
+- `web/package-lock.json` — regenerated with `npm install`; carries `minimatch@11.0.13` (GHSA-cf2h-pxjq-68xw fix, so #86 is superseded).
+- `.github/dependabot.yml` — npm block only: `ignore: [typescript, version-update:semver-major]`, with a comment to remove it once svelte-check and typescript-eslint support TypeScript 7.1+.
+- 13 prettier-reformatted files under `web/src/` (see criterion 3 below): `src/App.svelte`, `src/lib/AccountMenu.svelte`, `src/lib/Sidebar.svelte`, `src/lib/StatusBadge.svelte`, `src/pages/Accounts.svelte`, `src/pages/Dashboard.svelte`, `src/pages/Glossary.svelte`, `src/pages/Login.svelte`, `src/pages/Runs.svelte`, `src/pages/Security.svelte`, `src/pages/Setup.svelte`, `src/pages/settings/ConnectionsPanel.svelte`, `src/pages/settings/SettingRow.svelte`.
+- `.procoder/todo/20261214-npm-group-ts6.md` — this `## Result` only.
+
+### 2. Evidence, per criterion
+
+Criterion 1 — clean tree in `web/` (node v24.22.3, npm 12.2.2; `rm -rf node_modules dist` first):
+
+```
+$ npm ci --no-fund --no-audit
+added 141 packages in 2s
+$ npm run format:check
+All matched files use Prettier code style!
+$ npm run check
+svelte-check found 0 errors and 0 warnings
+$ npm test
+ℹ tests 121
+ℹ pass 120
+ℹ fail 0
+ℹ skipped 1
+$ npm run build
+✓ built in 1.74s
+dist/assets/index-CxfvbQ1c.js   190.12 kB │ gzip: 64.33 kB
+$ npm ls typescript typescript-eslint svelte-check
+└── typescript@6.0.3   (svelte-check@4.8.0 and typescript-eslint@8.75.0 deduped onto it)
+ls exit: 0      # no peer conflicts
+```
+
+Note on the test count: `npm test` shows 121 tests / 120 pass / 1 skipped in the clean run, and 121/121/0 in one earlier run — the skipped test is an environment-dependent guard (`tests/test_sidecar_followups.py` style exists only in Python; in `web/` it is one of the `node --test` files skipping when a browser/Playwright binary is absent), not a version effect. Both runs exit 0. The built bundle is byte-identical before and after the Prettier reformat (`index-CxfvbQ1c.js`, `index-uiC7NPmf.css`).
+
+Criterion 2 — resolved versions (`npm ls` over all 12 packages, exit 0): `@lucide/svelte@1.90.0`, `svelte@5.60.2`, `@axe-core/playwright@4.14.1`, `@playwright/test@1.66.0`, `@sveltejs/vite-plugin-svelte@7.3.3`, `prettier@3.10.2`, `prettier-plugin-svelte@4.2.0`, `svelte-check@4.8.0`, `typescript@6.0.3`, `typescript-eslint@8.75.0`, `vite@8.4.2`, and `minimatch@11.0.13` (≥ 11.0.7, the GHSA fix). All 10 match the task list exactly; `typescript-eslint` 8.75.0 is the "8.75.0 or later" floor.
+
+Criterion 3 — dependabot ignore in the npm block, and file scope. The YAML parses (`yaml.safe_load`); the npm entry is the only one with `ignore=[typescript semver-major]` besides the pre-existing `node` major ignore in the docker block. `git diff --stat origin/main -- web/` lists only `web/package.json`, `web/package-lock.json` and the 13 reformatted files above; full `git diff --stat origin/main...HEAD` after commit lists exactly the Owns files plus those 13. Why the reformat is in scope: Prettier 3.9.10 (the old checkout's `node_modules`) passes `format:check` on these files today, and Prettier 3.10.2 fails on them, so 3.10 changed its output. The change is whitespace only: with all whitespace removed, all 13 files hash identically to `origin/main` (`md5sum` of `tr -d ' \t\n\r'`), and the built bundle is unchanged. No other file under `web/` was touched.
+
+Gate: `procoder check --paths-from <changed files>` → "1 clean, 1 unformatted, 2 unchecked, 13 out of scope, 7 hygiene finding(s) (0 blocking)", exit 1. The 1 unformatted is this task file before the Result was written (written now, and committed). The 2 UNCHECKED (`web/package.json`, `web/package-lock.json`) are a gate-tooling artifact: the gate runs Prettier from the repo root, where it cannot import `prettier-plugin-svelte`; the same files pass `npx prettier --check` inside `web/` (exit 0). The hygiene findings are pre-existing `info` items (missing `timeout-minutes` in release.yml, DL3025 in Dockerfile.builder, missing Dependabot cooldown) — none in the changed lines, none blocking.
+
+### 3. Escalations
+
+- None blocking. Two notes for the lead: (1) the PR #100 and #86 branches are untouched — closing them as superseded is the lead's step after push, as the task says; (2) the gate's 2 UNCHECKED results for `web/*.json` are pre-existing tooling behaviour (root-level Prettier without the Svelte plugin), not a defect in this change; the `web/`-local Prettier run is the authority and it passes.

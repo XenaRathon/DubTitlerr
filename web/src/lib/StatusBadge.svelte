@@ -42,6 +42,6 @@
 </script>
 
 <!-- The icon is decoration: the word carries the meaning, so the badge never relies on colour or shape alone. -->
-<span class="badge" data-tone={known ? TONES[known] : 'muted'} data-status={known ?? 'unknown'}
-  ><Icon size={14} aria-hidden="true" />{label ?? status ?? 'unknown'}</span
->
+<span class="badge" data-tone={known ? TONES[known] : 'muted'} data-status={known ?? 'unknown'}>
+  <Icon size={14} aria-hidden="true" />{label ?? status ?? 'unknown'}
+</span>
