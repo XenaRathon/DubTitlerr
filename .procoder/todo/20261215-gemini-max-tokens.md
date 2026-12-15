@@ -1,6 +1,6 @@
 # feat(tools): Gemini entrant sets maxOutputTokens and keeps failed responses on disk (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-15
 Type: code
 Review: single
@@ -21,11 +21,37 @@ Other branches edit this file; keep the diff small and local, and don't reformat
 
 ## Acceptance criteria
 
-- [ ] `--gemini-max-output-tokens` (default 262144, positive only) sets generationConfig.maxOutputTokens; the log and report state the value and that it is the default when it is.
-- [ ] A non-STOP finishReason writes `failed/<episode>-chunk<N>-<ts>.json` with finishReason, usageMetadata and text only (no secrets), leaves the chunk uncached, and a write failure never masks the original error.
-- [ ] Tests cover the flag, the rejection, the failed file, the uncached chunk and the unwritable dir; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] `--gemini-max-output-tokens` (default 262144, positive only) sets generationConfig.maxOutputTokens; the log and report state the value and that it is the default when it is.
+- [x] A non-STOP finishReason writes `failed/<episode>-chunk<N>-<ts>.json` with finishReason, usageMetadata and text only (no secrets), leaves the chunk uncached, and a write failure never masks the original error.
+- [x] Tests cover the flag, the rejection, the failed file, the uncached chunk and the unwritable dir; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=6eb0dfd78b3a80160e7cbd33076b7bda675e88af6820c579b85f7d4874b8f81a -->
+
+Head: 1f3fc05aedbe0330d4a068e93f203b6328bcae18
+Criteria sha256: 6d2911aadcc2db2cd8c3e429fef66093a8678fc2173cd2a08a0c5e45ee402ef6
+
+- reviewer: code-reviewer3; review_sha 1f3fc05aedbe0330d4a068e93f203b6328bcae18; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-gemini-max-tokens/reviewer-1f3fc05.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571854757/job/152639247262 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571854757/job/152639247816 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571854757/job/152639247716 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152639669840                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571848452/job/152651621571 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571848452/job/152651620421 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571848452/job/152651617073 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571848452/job/152651622805 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571848452/job/152651701354 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49571848452/job/152651744346 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -52,3 +78,7 @@ Escalations: none. Not pushed.
 01e8975 reviewer @ code-reviewer3: REJECT, verdict file reviews/20261215-gemini-max-tokens/reviewer-01e8975.json
 
 Checked: HEAD is 01e8975 (matches REVIEW_SHA); `git diff --stat origin/main...HEAD` lists only the five Owns files; the commit bodies have no trailer and the diff has no local path or email. The flag reaches `generationConfig.maxOutputTokens` with default 262144, rejects 0 and -1, and the log states `maxOutputTokens=... (default)`; the failed file contains only `finishReason`, `usageMetadata` and `text`, stays out of the chunk cache, and a write failure logs without replacing the original incomplete-response error; the merge keeps both the Granite and env-record code and the CHANGELOG has both Added lines. Full suite and `procoder lint` pass. **K1 [should-fix] `tools/asr_bakeoff.py:3166`:** the report entry records only `gemini_max_output_tokens`; it has no field stating that 262144 came from the default, so a report from an omitted flag is indistinguishable from one that passed 262144 explicitly. The acceptance criterion requires the report to state the value and that it is the default. Add a default/source field (for example `gemini_max_output_tokens_default: true`) and a test for the default report entry; the existing report test only covers 4096. Mutations: removing `maxOutputTokens` from `_gemini_body` fails the request-body test; adding the API key to the failed record fails the failed-file test.
+
+1f3fc05 reviewer @ code-reviewer3: PASS, verdict file reviews/20261215-gemini-max-tokens/reviewer-1f3fc05.json
+
+Checked: HEAD is 1f3fc05 (matches REVIEW_SHA); `git diff --stat 01e8975..HEAD` touches only the source-field fix plus the task Result (tools/asr_bakeoff.py, tests/test_asr_bakeoff.py, docs/asr-bakeoff/README.md, the task file). The report now carries `gemini_max_output_tokens_source` set from the same `max_output_tokens_default` decision as the `(default)` log suffix: an omitted flag records `default`, and an explicit 4096 records `flag`. Removing the new report field makes both the override and default report tests fail, so each test pins the change. The full suite passed, the earlier failed-file/privacy/uncached/write-failure behavior is unchanged, and the commit bodies and diff have no trailer, personal data or local path.
