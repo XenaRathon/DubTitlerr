@@ -62,9 +62,10 @@ services:
       # --- output (0.4.0) ---
       # The values below are the DECIDED DEFAULTS: they apply while the line stays
       # commented out. Uncomment a line only to change it. Upgrading a library whose
-      # subtitles are muxed into the videos? Uncomment OUTPUT_MODE: mux (and set
-      # KEEP_LANGS if you want other tracks kept) BEFORE you pull 0.4.0 and restart:
-      # the first merge pass runs at boot, and the version bump re-muxes every video once.
+      # subtitles are muxed into the videos? Uncomment the OUTPUT_MODE line and change
+      # its value to mux (and uncomment the KEEP_LANGS line and set its value if you want
+      # other tracks kept) BEFORE you pull 0.4.0 and restart: the first merge pass runs at
+      # boot, and the version bump re-muxes every video once.
       # OUTPUT_MODE: sidecar # "mux": embed the track in the video (the old behaviour; keeps a backup of each original)
       # OUTPUT_SUFFIX: .eng.dubtitles # sidecar file name after the video name; the extension (.ass or .srt) follows
       # OUTPUT_ROOT: "" # empty: write beside the video; a path redirects written files (see the wiki's Reference)
