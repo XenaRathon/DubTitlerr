@@ -1139,13 +1139,19 @@ def _multipart(fields: list[tuple[str, str]], filename: str, data: bytes) -> tup
 
 
 def urllib_transport(url: str, headers: dict, body: bytes, timeout: float) -> tuple[int, dict, bytes]:
-    """POST with the stdlib. An HTTP error status is returned, not raised; a network error or timeout raises."""
+    """POST with the stdlib. An HTTP error status is returned, not raised; a network error or timeout raises.
+    Redirects are never followed: urllib would replay the request at the Location host, Authorization included."""
     import urllib.error
     import urllib.request
 
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+
+    opener = urllib.request.build_opener(_NoRedirect)
     req = urllib.request.Request(url, data=body, headers=headers, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with opener.open(req, timeout=timeout) as r:
             return r.status, dict(r.headers), r.read()
     except urllib.error.HTTPError as e:
         return e.code, dict(e.headers or {}), e.read() or b""
@@ -1192,6 +1198,8 @@ def api_request_chunk(
             except ValueError as e:
                 raise ApiError(f"HTTP 200 with a body that is not JSON: {e}", 200, retries, waited) from None
         if status is not None:
+            if 300 <= status < 400:
+                raise ApiError(f"HTTP {status}: redirect refused", status, retries, waited)
             reason = f"HTTP {status}: {_error_text(data, key)}"
             if status == 400 and response_format == "verbose_json":
                 raise ApiVerboseRejected(reason, status, retries, waited)
@@ -1250,8 +1258,9 @@ def parse_api_response(doc: dict, offset: float) -> dict:
 
 class _ApiCache:
     """Append-only JSONL beside --out (the house idiom, unresolved.py): one line per finished chunk and per finished
-    episode, so a run cut off by a quota resumes without re-sending what already landed. Keyed by base URL and chunk
-    length too, because a chunk index means nothing under another length."""
+    episode, so a run cut off by a quota resumes without re-sending what already landed. Keyed by the input file's
+    absolute-path hash, base URL and chunk length too, because a basename can repeat across folders and a chunk index
+    means nothing under another length."""
 
     def __init__(self, out_path: str, name: str, base: str, chunk_s: float):
         slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
@@ -1268,10 +1277,13 @@ class _ApiCache:
                         continue  # a torn last line from a killed run
                     if rec.get("base") != base or rec.get("chunk_s") != chunk_s:
                         continue
+                    input_key = rec.get("input")
+                    if not isinstance(input_key, str):
+                        continue
                     if rec.get("kind") == "chunk":
-                        self.chunks[(rec["episode"], rec["index"])] = rec["result"]
+                        self.chunks[(input_key, rec["index"])] = rec["result"]
                     elif rec.get("kind") == "episode":
-                        self.episodes[rec["episode"]] = rec
+                        self.episodes[input_key] = rec
         except OSError:
             pass
 
@@ -1279,12 +1291,12 @@ class _ApiCache:
         with open(self.path, "a", encoding="utf-8") as f:
             f.write(json.dumps({"base": self.base, "chunk_s": self.chunk_s, **rec}) + "\n")
 
-    def put_chunk(self, episode: str, index: int, result: dict) -> None:
-        self.chunks[(episode, index)] = result
-        self._append({"kind": "chunk", "episode": episode, "index": index, "result": result})
+    def put_chunk(self, input_key: str, index: int, result: dict) -> None:
+        self.chunks[(input_key, index)] = result
+        self._append({"kind": "chunk", "input": input_key, "index": index, "result": result})
 
-    def put_episode(self, ep: dict, words: list, segments: list) -> None:
-        self._append({"kind": "episode", "episode": ep["episode"], "ep": ep, "words": words, "segments": segments})
+    def put_episode(self, input_key: str, ep: dict, words: list, segments: list) -> None:
+        self._append({"kind": "episode", "input": input_key, "ep": ep, "words": words, "segments": segments})
 
 
 def run_api(
@@ -1302,6 +1314,7 @@ def run_api(
 
     The key is read from the environment variable named by --api-key-env and goes only into the Authorization header:
     it is never printed, and any text that reaches a log, an error row or the cache is passed through _redact first."""
+    import hashlib
     import random
 
     transport = transport or urllib_transport
@@ -1336,7 +1349,8 @@ def run_api(
 
     for v in videos:
         ep: dict = {"episode": os.path.basename(v)}
-        done = cache.episodes.get(ep["episode"]) if cache else None
+        input_key = hashlib.sha256(os.path.abspath(v).encode("utf-8")).hexdigest()
+        done = cache.episodes.get(input_key) if cache else None
         if done and "error" not in done["ep"]:
             ep = {**done["ep"], "resumed": True}
             run.words.extend(done["words"])
@@ -1359,7 +1373,7 @@ def run_api(
                     raise ApiError("no-eng-dub-or-extract-failed")
                 for index, (offset, chunk_path) in enumerate(chunk_wav(wav, chunk_s, td)):
                     at_chunk = index
-                    cached = cache.chunks.get((ep["episode"], index)) if cache else None
+                    cached = cache.chunks.get((input_key, index)) if cache else None
                     if cached is not None:
                         results.append(cached)
                         continue
@@ -1387,11 +1401,17 @@ def run_api(
                     result = parse_api_response(doc, offset)
                     results.append(result)
                     if cache:
-                        cache.put_chunk(ep["episode"], index, result)
+                        cache.put_chunk(input_key, index, result)
         except ApiAuthError as e:
-            run.error = _redact(str(e), key)
-            log(f"STOPPED: {run.error}")
-            return run
+            ep["retries"] += e.retries
+            ep["wait_s"] += e.waited
+            ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
+            if not run.clean_episodes():
+                run.error = _redact(str(e), key)
+                log(f"STOPPED: {run.error}")
+                return run
+            stopped = f"auth failed at {ep['episode']} ({_redact(str(e), key)[:120]})"
+            log(f"STOPPED: {stopped}")
         except ApiError as e:
             ep["retries"] += e.retries
             ep["wait_s"] += e.waited
@@ -1417,7 +1437,7 @@ def run_api(
                 run.segments.extend(ep_segments)
                 run.has_timestamps = run.has_timestamps or bool(ep_words)
         if cache:
-            cache.put_episode(ep, ep_words if "error" not in ep else [], ep_segments if "error" not in ep else [])
+            cache.put_episode(input_key, ep, ep_words if "error" not in ep else [], ep_segments if "error" not in ep else [])
         run.episodes.append(ep)
         status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep['timing']} timings"
         log(f"{ep['episode'][:50]} {ep['wall_s']}s ({ep['retries']} retries, {ep['wait_s']}s waiting) [{status}]")

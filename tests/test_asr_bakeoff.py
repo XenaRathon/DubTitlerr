@@ -821,6 +821,7 @@ def _no_network(monkeypatch):
         raise AssertionError("a test tried to reach the network")
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(urllib.request.OpenerDirector, "open", refuse)
 
 
 class _Transport:
@@ -1122,3 +1123,94 @@ def test_a_rate_limit_stop_still_prints_and_re_reads_as_a_report(monkeypatch, ca
     path.write_text(json.dumps(report))
     assert ab.main(["--report-only", "--out", str(path)]) == 0
     assert "not-run" in capsys.readouterr().out
+
+
+def test_a_redirect_is_refused_and_the_target_never_receives_the_key(tmp_path):
+    import http.server
+    import threading
+
+    received = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append(("GET", self.path, dict(self.headers)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b'{"text":"redirected"}')
+
+        def do_POST(self):
+            self.do_GET()
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/steal?token=QUERYSENTINEL")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    redirect = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    try:
+        wav = tmp_path / "chunk.wav"
+        wav.write_bytes(b"RIFF" + b"\0" * 64)
+        sleeps, logs = [], []
+        with pytest.raises(ab.ApiError) as caught:
+            ab.api_request_chunk(
+                f"http://127.0.0.1:{redirect.server_address[1]}/audio/transcriptions",
+                "fish-audio/transcribe-2-pro:free",
+                API_KEY,
+                str(wav),
+                "verbose_json",
+                transport=ab.urllib_transport,
+                sleep=sleeps.append,
+                rng=random.Random(7),
+                log=logs.append,
+            )
+        assert caught.value.status == 302
+        assert sleeps == []
+        assert "302" in str(caught.value)
+        assert API_KEY not in str(caught.value) and "QUERYSENTINEL" not in str(caught.value)
+        assert received == []
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        target.shutdown()
+        target.server_close()
+
+
+def test_two_same_named_inputs_do_not_share_cached_chunks(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "api.json")
+    t = _Transport(
+        _ok([{"word": "first", "start": 0, "end": 0.2}]),
+        _ok([{"word": "second", "start": 0, "end": 0.2}]),
+    )
+    run = _run_api(monkeypatch, t, videos=("show-a/S01E01.mkv", "show-b/S01E01.mkv"), seconds=1, out_path=out_path)
+    assert [w["text"] for w in run.words] == ["first", "second"]
+    assert len(t.calls) == 2
+    assert [ep["episode"] for ep in run.episodes] == ["S01E01.mkv", "S01E01.mkv"]
+
+
+def test_an_auth_stop_after_finished_episodes_reports_them_and_marks_the_rest_stopped(monkeypatch, _no_network):
+    t = _Transport(
+        _ok([{"word": "a0", "start": 0, "end": 0.2}]),
+        (401, {}, {"error": {"code": 401, "message": "No auth credentials found"}}),
+    )
+    real = ab.run_api
+    monkeypatch.setattr(ab, "run_api", lambda n, v, **kw: _run_api(monkeypatch, t, videos=v, seconds=1, runner=real, **kw))
+    entry = ab.run_entrant(FISH, ["a.mkv", "b.mkv", "c.mkv"], "int8", "/m", "cuda")
+    assert entry["verdict"] != "did not load" and "error" not in entry
+    a, b, c = entry["episodes"]
+    assert "error" not in a and a["text"] == "a0"
+    assert "401" in b["error"] and "text" not in b
+    assert c["error"].startswith("not-run:")
+    assert len(t.calls) == 2
