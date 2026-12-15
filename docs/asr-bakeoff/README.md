@@ -15,6 +15,20 @@ enters this repository, along with the release tags in each episode filename. `w
 `peak_vram_mib`, `load_s`, `wall_s` and the confidence distributions are what the write-up
 cites, and they are all kept. Re-run the harness locally if you need the transcripts.
 
+## Environment record
+
+Every report carries an `env` block: the Python version, the OS string, one version per
+package in the venv (`torch`, `torchaudio`, `transformers`, `nemo_toolkit`, `qwen-asr`,
+`faster-whisper`, `ctranslate2`, `demucs`, `pysubs2`, `jellyfish`, `numpy`, or
+`"not installed"`), the CUDA runtime and driver when `torch` is already imported, and the
+GPU name and VRAM from `nvidia-smi` (null where there is none). It records no environment
+variables, hostnames, usernames or paths. A merged `--report-only` report lists each
+input's `env` under `envs`. `--report-only` prints one env summary line per input
+(file name, python, torch, GPU, and the packages that differ from the first input)
+plus one `ENV MISMATCH` line naming any package with different versions across the
+inputs — or `envs match` when they agree — so runs from different venvs cannot be
+compared as if they matched.
+
 ## Running the Cohere entrant
 
 Cohere Transcribe 2 (`CohereLabs/cohere-transcribe-2.0` and `-nano`) runs through transformers ≥ 5.27, in a venv of its

@@ -8,6 +8,10 @@ that shipped since.
 
 ## [Unreleased]
 
+### Added
+
+- **ASR bake-off reports record their environment.** Every `tools/asr_bakeoff.py` report now carries an `env` block (Python, OS, package versions, CUDA, GPU), and a merged `--report-only` report flags same-package version mismatches across its inputs in one line.
+
 ## 0.4.1 - 2026-12-15
 
 A patch release on 0.4.0. It adds an optional publish gate that checks a subtitle before it is delivered, fixes possessive names such as `Freeran's`, and extends the optional tools for comparing speech models. There are no upgrade notes: nothing in 0.4.1 changes where your files go, bumps `TEXT_VERSION`, or needs a setting changed first, and the publish gate only reports by default.
