@@ -94,9 +94,9 @@
     <label for="new-password">New password</label>
     <input id="new-password" type="password" bind:value={password} autocomplete="new-password" />
     <label for="new-role">Role</label>
-    <select id="new-role" bind:value={role}
-      ><option value="user">user</option><option value="admin">admin</option></select
-    >
+    <select id="new-role" bind:value={role}>
+      <option value="user">user</option><option value="admin">admin</option>
+    </select>
     <button class="secondary">Add account</button>
   </form>
   {#if error}<p class="notice failure" role="alert">{error}</p>{/if}

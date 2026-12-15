@@ -74,8 +74,10 @@
             class="secondary"
             type="button"
             aria-label={`Clear ${row.label}`}
-            onclick={() => onclear?.()}>Clear</button
+            onclick={() => onclear?.()}
           >
+            Clear
+          </button>
         {/if}
         {#if clearing}<span class="setting-reason">Cleared when you save.</span>{/if}
       {:else if row.type === 'enum'}
@@ -102,13 +104,13 @@
         />
       {/if}
       {#if row.source === 'ui' && !resetting && !row.secret}
-        <button class="secondary" type="button" aria-label={`Reset ${row.label}`} onclick={() => onreset?.()}
-          >Reset</button
-        >
+        <button class="secondary" type="button" aria-label={`Reset ${row.label}`} onclick={() => onreset?.()}>
+          Reset
+        </button>
       {/if}
-      {#if resetting}<span class="setting-reason"
-          >Goes back to the container value or the default when you save.</span
-        >{/if}
+      {#if resetting}<span class="setting-reason">
+          Goes back to the container value or the default when you save.
+        </span>{/if}
     </div>
     {#if row.envInvalid}<p class="setting-reason">The container value is not valid for this setting.</p>{/if}
   {/if}

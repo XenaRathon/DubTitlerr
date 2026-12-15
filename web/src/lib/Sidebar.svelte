@@ -61,9 +61,9 @@
 </script>
 
 <aside class:mobile-open={open} class="sidebar" inert={narrow && !open}>
-  <a class="brand" href="/review"
-    ><span class="brand-icon"><AudioLines size={20} aria-hidden="true" /></span><span>DubTitlerr</span></a
-  >
+  <a class="brand" href="/review">
+    <span class="brand-icon"><AudioLines size={20} aria-hidden="true" /></span><span>DubTitlerr</span>
+  </a>
   <nav aria-label="Primary navigation" aria-busy={busy} bind:this={navEl}>
     {#each ITEMS as item (item.key)}
       {@const Icon = item.icon}
@@ -72,10 +72,11 @@
         aria-current={view === item.key ? 'page' : undefined}
         onclick={() => onnavigate(item.key)}
         disabled={!authenticated}
-        ><Icon size={18} aria-hidden="true" />{item.label}{#if item.key === 'inbox'}<span class="nav-count"
-            >{authenticated ? count : '—'}</span
-          >{/if}</button
       >
+        <Icon size={18} aria-hidden="true" />{item.label}{#if item.key === 'inbox'}<span class="nav-count">
+            {authenticated ? count : '—'}
+          </span>{/if}
+      </button>
       {#if item.key === 'settings' && view === 'settings'}
         <ul class="subnav" aria-label="Settings categories">
           {#each SETTINGS_CATEGORIES as c (c.id)}
@@ -84,8 +85,10 @@
                 href={settingsHash(c.id)}
                 class:nav-active={settingsCategory === c.id}
                 aria-current={settingsCategory === c.id ? 'page' : undefined}
-                onclick={() => onpick?.()}>{c.label}</a
+                onclick={() => onpick?.()}
               >
+                {c.label}
+              </a>
             </li>
           {/each}
         </ul>
