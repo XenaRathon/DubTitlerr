@@ -17,9 +17,10 @@ The thresholds below are the fork's values, measured on the fork's library (see
 each PUBLISH_GATE_* help text in settings_registry.py): a starting point, not
 tuned on ours.
 
-Pure stdlib for parsing; the seam passes the duration in (mux.video_duration),
-the CLI falls back to ffprobe. Dialogue cues only: sign/song styles are read
-past, and romaji lyric spans are excluded (see _is_lyric_shaped).
+Pure stdlib for parsing; the merge-pass seam passes the duration in (the stored words
+sidecar in sidecar mode, mux.video_duration in mux mode), and the CLI falls back to ffprobe.
+Dialogue cues only: sign/song styles are read past, and romaji lyric spans are excluded
+(see _is_lyric_shaped).
 
 Exit codes of main(): 0 pass, 1 below threshold, 2 cannot evaluate.
 """

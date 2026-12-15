@@ -8,6 +8,7 @@ seam: report delivers and records, enforce refuses and records, off skips.
 
 import json
 import os
+import subprocess
 
 import pytest
 
@@ -411,7 +412,7 @@ def test_invalid_threshold_is_refused(monkeypatch):
 
 def test_report_mode_delivers_a_failing_episode_and_records_it(tmp_path, monkeypatch):
     monkeypatch.setenv("PUBLISH_GATE", "report")
-    monkeypatch.setattr(mux, "video_duration", lambda path: 1452.0)
+    monkeypatch.setattr(mux, "stored_duration", lambda stem: 1452.0)
     orig = _write_episode(tmp_path, srt([(1, 4, "the direct cause you mean was the mental breakdown")]))
     assert mux.process(orig, True) == "sidecar"
     stem = str(tmp_path / "ep")
@@ -423,7 +424,7 @@ def test_report_mode_delivers_a_failing_episode_and_records_it(tmp_path, monkeyp
 
 def test_enforce_mode_refuses_a_failing_episode_and_records_it(tmp_path, monkeypatch):
     monkeypatch.setenv("PUBLISH_GATE", "enforce")
-    monkeypatch.setattr(mux, "video_duration", lambda path: 1452.0)
+    monkeypatch.setattr(mux, "stored_duration", lambda stem: 1452.0)
     orig = _write_episode(tmp_path, srt([(1, 4, "the direct cause you mean was the mental breakdown")]))
     assert mux.process(orig, True) == "publish-gate-refused"
     stem = str(tmp_path / "ep")
@@ -436,13 +437,70 @@ def test_enforce_mode_refuses_a_failing_episode_and_records_it(tmp_path, monkeyp
 
 def test_enforce_mode_delivers_a_clean_episode(tmp_path, monkeypatch):
     monkeypatch.setenv("PUBLISH_GATE", "enforce")
-    monkeypatch.setattr(mux, "video_duration", lambda path: 21.0)
+    monkeypatch.setattr(mux, "stored_duration", lambda stem: 21.0)
     orig = _write_episode(tmp_path, srt(GOOD), duration=21)
     assert mux.process(orig, True) == "sidecar"
     stem = str(tmp_path / "ep")
     assert os.path.exists(stem + common.STAMP_SUFFIX)
     record = json.load(open(stem + g.RECORD_SUFFIX, encoding="utf-8"))
     assert record["fails"] == []
+
+
+@pytest.mark.parametrize(("gate_mode", "expected"), [("report", "sidecar"), ("enforce", "publish-gate-refused")])
+def test_sidecar_gate_spawns_no_subprocess(tmp_path, monkeypatch, gate_mode, expected):
+    monkeypatch.setenv("PUBLISH_GATE", gate_mode)
+    orig = _write_episode(tmp_path, srt([(1, 4, "the direct cause you mean was the mental breakdown")]))
+    calls = []
+
+    def record(cmd, *a, **k):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(mux.subprocess, "run", record)
+    assert mux.process(orig, True) == expected
+    assert calls == [], f"sidecar mode must not spawn ffprobe/mkvmerge: {calls}"
+
+
+def test_sidecar_gate_reads_the_stored_words_duration_without_probing(tmp_path, monkeypatch):
+    monkeypatch.setenv("PUBLISH_GATE", "report")
+    orig = _write_episode(tmp_path, srt(GOOD))
+    stem = str(tmp_path / "ep")
+    common.write_json_atomic(
+        common.out_path(stem + common.WORDS_SUFFIX),
+        {"transcribe_version": common.TRANSCRIBE_VERSION, "words": [{"text": "x"}], "audio_duration": 21.0},
+    )
+    seen = {}
+    real = g.evaluate_path
+
+    def spy(src, stem_arg, duration=None):
+        seen["duration"] = duration
+        return real(src, stem_arg, duration)
+
+    monkeypatch.setattr(g, "evaluate_path", spy)
+    calls = []
+
+    def record(cmd, *a, **k):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="")
+
+    monkeypatch.setattr(mux.subprocess, "run", record)
+    assert mux.process(orig, True) == "sidecar"
+    assert seen["duration"] == 21.0
+    assert calls == []
+
+
+def test_verify_reuses_the_gate_duration_for_the_original(monkeypatch):
+    calls = []
+    monkeypatch.setattr(mux, "identify", lambda path: {"tracks": [{"type": "video"}, {"type": "audio"}], "attachments": []})
+    monkeypatch.setattr(mux, "has_dubtitles_track", lambda info: True)
+
+    def video_duration(path):
+        calls.append(path)
+        return 10.0
+
+    monkeypatch.setattr(mux, "video_duration", video_duration)
+    assert mux.verify("orig", "out", orig_duration=10.0) == "ok"
+    assert calls == ["out"], "the original's gate duration must be reused, not probed again"
 
 
 def test_off_mode_skips_the_gate_entirely(tmp_path, monkeypatch):

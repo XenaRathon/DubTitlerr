@@ -10,7 +10,7 @@ that shipped since.
 
 ### Added
 
-- Publish gate (`PUBLISH_GATE`, default `report`): the merge pass refuses to deliver a subtitle that fails the coverage, name, punctuation and orphan checks, and records the findings beside the episode; ported from the SaxxyToo fork (thresholds are the fork's values, untuned on our library).
+- Publish gate (`PUBLISH_GATE`, default `report`): default report logs and records findings beside the episode and still delivers; `enforce` refuses to deliver a subtitle that fails the coverage, name, punctuation and orphan checks (and records the refusal); ported from the SaxxyToo fork (thresholds are the fork's values, untuned on our library).
 
 ### Security
 
@@ -23,6 +23,7 @@ that shipped since.
 - The glossary bake-off measures `LongCat-2.5` (the preview-suffixed model id is gone and the older entry is dropped), and the compose repair example pins the same model on the same endpoint and key variable.
 
 ### Removed
+
 - The `X-Review-Token` header alias is completely removed; send `X-Api-Key` instead. Note that the audit-log operator for callers passing a key changes from `alias:<name>` to `key:<name>`.
 
 ## 0.3.0 - 2026-10-16
