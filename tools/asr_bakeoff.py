@@ -754,10 +754,11 @@ QWEN_LANGUAGE = "English"
 # language=None, return_time_stamps=False)``. ``context`` is ONE free-text string (a list is per audio, a scalar is
 # broadcast); it becomes the SYSTEM message of the chat template (``_build_messages``), ahead of the audio. There is no
 # separate hotword argument: hotwords are terms written into that string. The forced aligner takes no context.
-# The documented bound is the text model's ``max_position_embeddings`` (65536 tokens, Qwen3-ASR-1.7B config.json),
-# shared with the audio tokens and the ``max_new_tokens`` below; neither the README nor the model card states a limit on
-# the context string itself. QWEN_CONTEXT_MAX_CHARS is therefore this harness's own, deliberately small budget (about 400
-# tokens), far from that bound so the context cannot crowd out a 60 s chunk; it is the one judgement in this feature.
+# The documented bound is the text model's ``max_position_embeddings`` (65536 positions, from the model
+# config), shared with the audio and the ``max_new_tokens`` below; neither the README nor the model card
+# states a limit on the context string itself. QWEN_CONTEXT_MAX_CHARS is therefore this harness's own,
+# deliberately small budget (about 400 tokens), far from that bound so the context cannot crowd out a 60 s
+# chunk; it is the one judgement in this feature.
 QWEN_CONTEXT_MODES = ("none", "glossary", "glossary+baseline")
 QWEN_CONTEXT_DEFAULT = "none"
 QWEN_CONTEXT_MAX_CHARS = 1500
