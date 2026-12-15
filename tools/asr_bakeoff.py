@@ -113,6 +113,53 @@ def vram_used_mib() -> int | None:
         return None
 
 
+FATAL_CUDA_MARKERS = (
+    "illegal memory access",
+    "cudaerrorillegaladdress",
+    "device-side assert",
+    "cudaerrorassert",
+    "cublas_status_execution_failed",
+    "cudnn_status_execution_failed",
+    "cudaerrorlaunchfailure",
+    "cudaerrorillegalinstruction",
+    "cudaerroraddressing",
+    "cudaerrormisalignedaddress",
+    "misaligned address",
+    "unspecified launch failure",
+    "acceleratorerror",
+)
+
+
+def is_fatal_cuda_error(exc: BaseException) -> bool:
+    """True when ``exc`` is a sticky CUDA failure: after one, the process's CUDA context is unusable, so no further GPU
+    entrant can run here. Matches the marker strings in FATAL_CUDA_MARKERS (case-insensitive) against the exception type
+    name and message, walking the cause/context chain."""
+    markers = FATAL_CUDA_MARKERS
+    seen: set[int] = set()
+    cur: BaseException | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        text = f"{type(cur).__name__}: {cur}".lower()
+        if any(m in text for m in markers):
+            return True
+        cur = cur.__cause__ or cur.__context__
+    return False
+
+
+class FatalCudaError(RuntimeError):
+    """A sticky CUDA failure, carrying the partially completed run for the per-entrant report."""
+
+    def __init__(self, cause: BaseException, run: object):
+        super().__init__(f"{type(cause).__name__}: {cause}")
+        self.cause = cause
+        self.run = run
+
+
+def _reraise_if_fatal_cuda(exc: BaseException, run: object) -> None:
+    if is_fatal_cuda_error(exc):
+        raise FatalCudaError(exc, run) from exc
+
+
 # ------------------------------------------------------------------- shared shaping
 
 
@@ -638,6 +685,7 @@ def run_whisper(name: str, videos: list[str], compute_type: str, model_dir: str)
     try:
         wm = WhisperModel(name, device="cuda", compute_type=compute_type, download_root=model_dir)
     except Exception as e:  # OOM or missing model IS the result for this entrant
+        _reraise_if_fatal_cuda(e, run)
         run.error = f"{type(e).__name__}: {e}"
         print(f"  {name}: LOAD FAILED: {run.error[:150]}", flush=True)
         return run
@@ -697,6 +745,7 @@ def run_whisper(name: str, videos: list[str], compute_type: str, model_dir: str)
                     # be scored against exactly the audio it actually covers.
                     ep["text"] = " ".join(ep_texts)
         except Exception as e:
+            _reraise_if_fatal_cuda(e, run)
             ep["error"] = f"{type(e).__name__}: {e}"
         ep["wall_s"] = round(time.monotonic() - t0, 1)
         peak = max(peak, vram_used_mib() or 0)
@@ -731,6 +780,7 @@ def run_nemo(model_name: str, videos: list[str], device: str) -> NemoRun:
             # rather than silently taking 2x the VRAM of every other entrant here.
             model = model.half()
     except Exception as e:  # OOM, offline, or missing model IS the result for this entrant
+        _reraise_if_fatal_cuda(e, run)
         run.error = f"{type(e).__name__}: {e}"
         print(f"  {model_name}: LOAD FAILED: {run.error[:150]}", flush=True)
         return run
@@ -788,6 +838,7 @@ def run_nemo(model_name: str, videos: list[str], device: str) -> NemoRun:
                     if not ep_texts:
                         ep["error"] = "empty-transcript"
         except Exception as e:
+            _reraise_if_fatal_cuda(e, run)
             ep["error"] = f"{type(e).__name__}: {e}"
         ep["wall_s"] = round(time.monotonic() - t0, 1)
         if device == "cuda":
@@ -975,6 +1026,7 @@ def run_qwen(model_name: str, videos: list[str], device: str, context_for=None) 
             max_new_tokens=QWEN_MAX_NEW_TOKENS,
         )
     except Exception as e:  # OOM, offline, or missing model IS the result for this entrant
+        _reraise_if_fatal_cuda(e, run)
         run.error = f"{type(e).__name__}: {e}"
         print(f"  {model_name}: LOAD FAILED: {run.error[:150]}", flush=True)
         return run
@@ -1021,6 +1073,7 @@ def run_qwen(model_name: str, videos: list[str], device: str, context_for=None) 
                     if not ep_texts:
                         ep["error"] = "empty-transcript"
         except Exception as e:
+            _reraise_if_fatal_cuda(e, run)
             ep["error"] = f"{type(e).__name__}: {e}"
         ep["wall_s"] = round(time.monotonic() - t0, 1)
         if device == "cuda":
@@ -1129,6 +1182,45 @@ def parse_cohere_words(aligned: object, offset: float) -> tuple[list[dict], int]
     return words, unaligned
 
 
+def _cohere_ctc_vocab_size(model) -> int | None:
+    """The CTC class count of the model's alignment head, from config.alignment_head_config.vocab_size (the attribute
+    CohereAsrV2AlignmentHead passes to its word_timestamp_head at modeling_cohere_asr_v2.py:1254-1266; default 14965 in
+    configuration_cohere_asr_v2.py:153-155,172)."""
+    config = getattr(getattr(model, "config", None), "alignment_head_config", None)
+    if isinstance(config, dict):
+        return config.get("vocab_size")
+    size = getattr(config, "vocab_size", None)
+    if size is not None:
+        return size
+    head_config = getattr(getattr(model, "alignment_head", None), "config", None)
+    if isinstance(head_config, dict):
+        return head_config.get("vocab_size")
+    return getattr(head_config, "vocab_size", None)
+
+
+def _cohere_aligner_mismatch(processor, model, tokenizer=None) -> str:
+    """Empty when the alignment tokenizer matches the CTC head; otherwise a description of the mismatch.
+
+    The alignment tokenizer's blank token must be the last CTC class (blank id == classes - 1) and no other label may
+    reach it. This catches the transformers fallback where the root 16384-token tokenizer (blank 13764) is used with the
+    14965-class CTC head (transformers v5.27.1 processing_utils.py:2044-2058)."""
+    classes = _cohere_ctc_vocab_size(model)
+    if classes is None:
+        return ""
+    tokenizer = tokenizer if tokenizer is not None else getattr(processor, "alignment_tokenizer", None)
+    try:
+        if tokenizer is None:
+            raise ValueError("no alignment_tokenizer")
+        blank_id = tokenizer.convert_tokens_to_ids(getattr(processor, "word_start_token", "▁"))
+        vocab = tokenizer.get_vocab() if hasattr(tokenizer, "get_vocab") else None
+        max_label = max(vocab.values()) if isinstance(vocab, dict) and vocab else len(tokenizer) - 1
+        if blank_id == classes - 1 and max_label <= blank_id:
+            return ""
+        return f"alignment tokenizer mismatch ({blank_id} vs {classes}; tokenizer len {len(tokenizer)})"
+    except Exception:
+        return f"alignment tokenizer mismatch (unreadable vs {classes})"
+
+
 def run_cohere(
     model_name: str, videos: list[str], device: str, chunk_s: float | None = None, transcript_mode: str | None = None
 ) -> CohereRun:
@@ -1139,9 +1231,10 @@ def run_cohere(
     Greedy decoding: word timestamps require one greedy/sampled sequence per input, so
     beam search is not available alongside them -- unlike whisper's beam 7."""
     import torch  # lazy: arrives with transformers[torch]
-    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor  # lazy: needs >= 5.27
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, PreTrainedTokenizerFast  # lazy: needs >= 5.27
 
     run = CohereRun(model_name)
+    run.aligner_error = ""
     t_load = time.monotonic()
     try:
         processor = AutoProcessor.from_pretrained(model_name)
@@ -1149,10 +1242,27 @@ def run_cohere(
             model_name, dtype=torch.float16 if device == "cuda" else torch.float32, device_map=device
         )
     except Exception as e:  # OOM, offline, or missing model IS the result for this entrant
+        _reraise_if_fatal_cuda(e, run)
         run.error = f"{type(e).__name__}: {e}"
         print(f"  {model_name}: LOAD FAILED: {run.error[:150]}", flush=True)
         return run
     run.load_s = round(time.monotonic() - t_load, 1)
+    mismatch = _cohere_aligner_mismatch(processor, model)
+    if mismatch:
+        try:
+            tokenizer = PreTrainedTokenizerFast.from_pretrained(model_name, subfolder="alignment_tokenizer")
+        except Exception:
+            tokenizer = None
+        fixed = "" if tokenizer is None else _cohere_aligner_mismatch(processor, model, tokenizer=tokenizer)
+        if tokenizer is not None and not fixed:
+            processor.alignment_tokenizer = tokenizer
+            print(f"  {model_name}: {mismatch}; loaded subfolder alignment_tokenizer", flush=True)
+        else:
+            run.aligner_error = f"aligner-disabled: {fixed or mismatch}"
+            print(
+                f"  {model_name}: {run.aligner_error}; transcribing without word timings (WER keeps the text)",
+                flush=True,
+            )
     chunk_s = cohere_chunk_s(chunk_s)
     transcript_mode = cohere_transcript_mode(transcript_mode)
     print(f"  {model_name}: language={COHERE_LANGUAGE} transcript_mode={transcript_mode} chunk={chunk_s:g}s", flush=True)
@@ -1161,6 +1271,8 @@ def run_cohere(
     for v in videos:
         ep: dict = {"episode": os.path.basename(v)}
         t0 = time.monotonic()
+        align_errors = 0
+        first_align_error: str | None = None
         try:
             with tempfile.TemporaryDirectory() as td:
                 wav = _extract_dub_wav(v, td)
@@ -1170,7 +1282,7 @@ def run_cohere(
                     ep_texts: list[str] = []
                     ep_words: list[dict] = []
                     unaligned = 0
-                    for offset, chunk_path in chunk_wav(wav, chunk_s, td):
+                    for chunk_index, (offset, chunk_path) in enumerate(chunk_wav(wav, chunk_s, td)):
                         inputs = processor.apply_transcription_request(
                             wav_to_float32(chunk_path), language=COHERE_LANGUAGE, transcript_mode=transcript_mode
                         ).to(model.device, dtype=model.dtype)
@@ -1184,19 +1296,37 @@ def run_cohere(
                         texts = processor.decode(
                             out.sequences, skip_special_tokens=True, audio_chunk_index=inputs.audio_chunk_index
                         )
-                        aligned = processor.align_word_timestamps(
-                            texts,
-                            out.alignment_logits,
-                            inputs.attention_mask,
-                            language=COHERE_LANGUAGE,
-                            audio_chunk_index=inputs.audio_chunk_index,
-                        )
                         text = (texts[0] if texts else "").strip()
                         if text:
                             ep_texts.append(text)
-                        c_words, c_unaligned = parse_cohere_words(aligned, offset)
-                        ep_words.extend(c_words)
-                        unaligned += c_unaligned
+                        if run.aligner_error:
+                            unaligned += len(normalise_words(text))
+                        else:
+                            try:
+                                aligned = processor.align_word_timestamps(
+                                    texts,
+                                    out.alignment_logits,
+                                    inputs.attention_mask,
+                                    language=COHERE_LANGUAGE,
+                                    audio_chunk_index=inputs.audio_chunk_index,
+                                )
+                            except Exception as e:
+                                _reraise_if_fatal_cuda(e, run)
+                                align_errors += 1
+                                first_align_error = first_align_error or f"{type(e).__name__}: {e}"
+                                chunk_words = len(normalise_words(text))
+                                unaligned += chunk_words
+                                print(
+                                    f"  {model_name}: {ep['episode']} chunk {chunk_index}: aligner failed "
+                                    f"({type(e).__name__}: {e}); chunk text len={len(text)}, "
+                                    f"non-ascii={sorted({c for c in text if ord(c) > 127})!r}; "
+                                    f"{chunk_words} words unaligned",
+                                    flush=True,
+                                )
+                            else:
+                                c_words, c_unaligned = parse_cohere_words(aligned, offset)
+                                ep_words.extend(c_words)
+                                unaligned += c_unaligned
                         if device == "cuda":
                             torch.cuda.empty_cache()  # bound peak VRAM to one chunk's worth
                     run.has_timestamps = run.has_timestamps or bool(ep_words)
@@ -1206,9 +1336,12 @@ def run_cohere(
                     ep["segments"] = len(ep_texts)
                     ep["text"] = " ".join(ep_texts)
                     ep["unaligned_words"] = unaligned
+                    if align_errors:
+                        ep["align_errors"] = {"count": align_errors, "first": first_align_error}
                     if not ep_texts:
                         ep["error"] = "empty-transcript"
         except Exception as e:
+            _reraise_if_fatal_cuda(e, run)
             ep["error"] = f"{type(e).__name__}: {e}"
         ep["wall_s"] = round(time.monotonic() - t0, 1)
         if device == "cuda":
@@ -2395,6 +2528,8 @@ def run_entrant(
         entry["api_base"] = getattr(run, "api_base", None)
         timings = [ep["timing"] for ep in run.episodes if "timing" in ep and "error" not in ep]
         entry["timing_source"] = max(timings, key=_TIMING_RANK.__getitem__) if timings else None
+    if getattr(run, "aligner_error", ""):
+        entry["aligner_error"] = run.aligner_error
     if isinstance(run, GeminiRun):
         entry["gemini_arm"] = run.gemini_arm
         entry["gemini_codec"] = run.codec
@@ -2416,6 +2551,12 @@ def run_entrant(
     entry["word_count"] = len(run.words)
     if any("unaligned_words" in ep for ep in run.episodes):
         entry["unaligned_words"] = sum(ep.get("unaligned_words", 0) for ep in run.episodes)
+    align_errors = [ep["align_errors"] for ep in run.episodes if "align_errors" in ep]
+    if align_errors:
+        entry["align_errors"] = {
+            "count": sum(ae["count"] for ae in align_errors),
+            "first": next((ae["first"] for ae in align_errors if ae.get("first")), align_errors[0].get("first")),
+        }
     # Full transcripts stay in the report on purpose: the verdict line tells you to
     # hand-read them, and the noisiest episode is exactly where blocklist/agreement
     # metrics cannot see wrong-but-plausible words.
@@ -2479,10 +2620,13 @@ def print_verdict(report: dict) -> None:
             f"segs {e.get('segments', '?'):>5}   words {e.get('word_count', '?'):>6}   "
             f"{ts:<20} blocklist {e.get('blocklist_hits', '?')}   {mins:.1f} min total"
             + (f"   unaligned {e['unaligned_words']}" if "unaligned_words" in e else "")
+            + (f"   aligner errors {e['align_errors']['count']}" if e.get("align_errors") else "")
             + (f"   EPISODE ERRORS: {len(failed)}" if failed else "")
         )
         for ep in failed:
             print(f"    {ep['episode'][:60]}: {ep['error']}")
+        if e.get("aligner_error"):
+            print(f"    aligner: {e['aligner_error']}")
         for ep in e["episodes"]:
             if ep.get("wer_vs_ref") is not None:
                 print(f"    {ep['episode'][:50]}: WER vs reference = {ep['wer_vs_ref']:.2%}")
@@ -2514,6 +2658,91 @@ def print_verdict(report: dict) -> None:
         )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
     print("agreement numbers cannot see wrong-but-plausible words.")
+
+
+def _is_non_gpu_entrant(name: str) -> bool:
+    return is_api_name(name) or name.startswith("gemini:")
+
+
+def _entrant_family(name: str) -> str:
+    if is_api_name(name):
+        return ApiRun.family
+    if name.startswith("gemini:"):
+        return "gemini"
+    if is_whisper_name(name):
+        return WhisperRun.family
+    if is_qwen_name(name):
+        return QwenRun.family
+    if is_cohere_name(name):
+        return CohereRun.family
+    return NemoRun.family
+
+
+def _fatal_cuda_entry(name: str, exc: BaseException) -> dict:
+    cause = getattr(exc, "cause", exc)
+    partial = getattr(exc, "run", None) or getattr(exc, "_bakeoff_partial_run", None)
+    if partial is not None:
+        episodes = list(getattr(partial, "episodes", []))
+        model = getattr(partial, "name", name)
+        family = getattr(partial, "family", _entrant_family(name))
+        words = list(getattr(partial, "words", []))
+        segments = list(getattr(partial, "segments", []))
+        entry = {
+            "model": model,
+            "family": family,
+            "load_s": getattr(partial, "load_s", None),
+            "peak_vram_mib": getattr(partial, "peak_vram_mib", None),
+            "has_word_timestamps": bool(words),
+            "episodes": episodes,
+            "words": words,
+            "word_count": len(words),
+            "texts": [s.get("text", "") for s in segments],
+            "segments": len(segments),
+        }
+    else:
+        episodes = list(getattr(exc, "episodes", []) or [])
+        entry = {
+            "model": name,
+            "family": _entrant_family(name),
+            "episodes": episodes,
+            "has_word_timestamps": False,
+            "words": [],
+            "word_count": 0,
+            "texts": [],
+            "segments": 0,
+        }
+    entry["error"] = f"cuda-fatal: {type(cause).__name__}: {cause}"
+    entry["verdict"] = "error"
+    return entry
+
+
+def _not_run_cuda_entry(name: str) -> dict:
+    return {
+        "model": name,
+        "family": _entrant_family(name),
+        "episodes": [],
+        "verdict": "not-run",
+        "error": "not-run: cuda-fatal earlier",
+    }
+
+
+def _write_live_report(out_path: str, entries: list[dict], refs: dict[str, str]) -> dict:
+    score_against_references(entries, refs)
+    report = shape_report(entries, pairwise_agreement(entries))
+    if out_path:
+        target = os.path.abspath(out_path)
+        fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(target) + ".", suffix=".tmp", dir=os.path.dirname(target) or ".")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(report, f, indent=2)
+            os.replace(tmp, target)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    return report
 
 
 # ------------------------------------------------------------------------------ main
@@ -2677,10 +2906,16 @@ def main(argv: list[str] | None = None) -> int:
     # are the expensive part, and sequential-per-model is what lets the second entrant
     # start from a proven-empty card.
     entries: list[dict] = []
+    fatal_cuda: BaseException | None = None
+    fatal_name = ""
     for name in names:
         print(f"== {name} ==", flush=True)
-        entries.append(
-            run_entrant(
+        if fatal_cuda is not None and not _is_non_gpu_entrant(name):
+            entries.append(_not_run_cuda_entry(name))
+            _write_live_report(out_path, entries, refs)
+            continue
+        try:
+            entry = run_entrant(
                 name,
                 args.videos,
                 args.compute_type,
@@ -2702,21 +2937,33 @@ def main(argv: list[str] | None = None) -> int:
                 gemini_glossaries=args.glossaries,
                 out_path=out_path,
             )
-        )
-
-    score_against_references(entries, refs)
+        except Exception as e:
+            if not is_fatal_cuda_error(e):
+                raise
+            fatal_cuda, fatal_name = e, name
+            entries.append(_fatal_cuda_entry(name, e))
+            _write_live_report(out_path, entries, refs)
+        else:
+            entries.append(entry)
+            _write_live_report(out_path, entries, refs)
 
     # Agreement WER for every pair of entrants that completed the same episode set -- a
     # one-sided or error-punctuated join would score a mismatch the models never both saw.
-    report = shape_report(entries, pairwise_agreement(entries))
+    report = _write_live_report(out_path, entries, refs)
     if out_path:
-        with open(out_path, "w") as f:
-            json.dump(report, f, indent=2)
         print("report ->", out_path)
     print_verdict(report)
     incomplete = [e["incomplete"] for e in entries if e.get("incomplete")]
     for msg in incomplete:
         print(f"STOPPED: {msg}", file=sys.stderr, flush=True)
+    if fatal_cuda is not None:
+        cause = getattr(fatal_cuda, "cause", fatal_cuda)
+        print(
+            f"CUDA fatal error in {fatal_name}: {type(cause).__name__}: {cause}. "
+            "This process's CUDA context is unusable; re-run the remaining entrants in a fresh process.",
+            flush=True,
+        )
+        return 1
     return 1 if incomplete else 0
 
 
