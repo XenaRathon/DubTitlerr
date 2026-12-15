@@ -97,3 +97,22 @@ Checked: HEAD is fb01113 (matches REVIEW_SHA). Only `conftest.py`, `tests/test_m
 f69102f reviewer @ code-reviewer3: PASS, verdict file reviews/20261215-mux-tests-real-disk/reviewer-f69102f.json
 
 Checked: HEAD is f69102f (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists only `conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py` and this task file, with no production change. The autouse fixture now patches `mux._fs_space` and `mux._free_bytes` directly, and `test_ample_disk_fixture_does_not_patch_os_statvfs` passes. In a scratch copy I disabled the floor condition in `enforce_free_space_floor` and the below-floor/measure-once/one-filesystem tests failed; disabling `has_room` made `test_has_room_boundary` and the no-room backup test fail. With `os.statvfs` patched to 5% free, the named test on origin/main fails with `skip-no-room == plan` while the branch mux suite passes `306 passed`. Full suite with `.venv/bin` first on `PATH`: `5446 passed in 311.03s`; `procoder lint` reports 0 findings.
+
+29b574b critic @ critic: REJECT, verdict file reviews/20261215-mux-tests-real-disk/critic-29b574b.json
+
+Checked: HEAD is 29b574b (matches REVIEW_SHA); the criteria hash matches. `git diff --stat origin/main...HEAD` lists `conftest.py`, `tests/test_mux_backup.py`, `tests/test_sidecar_output.py` and this task file. The autouse fixture patches only `mux._fs_space` and `mux._free_bytes` through monkeypatch, so they're restored after every test, and `os.statvfs` is untouched. Importing `mux` in the root fixture adds nothing at full-suite collection, where test modules import it already.
+
+Mutation run, `tests/test_mux_backup.py tests/test_mux.py tests/test_sidecar_output.py` against scratch copies of origin/main and HEAD, with `.venv/bin` first on PATH:
+
+| Mutation in `mux.py` | origin/main | HEAD |
+| --- | --- | --- |
+| A: `_fs_space` returns `(0, 1)` (unmeasurable reads as full) instead of `None` when `os.statvfs` raises | 1 failed | 286 passed |
+| B: `_free_bytes` returns 0 instead of `inf` when `os.statvfs` raises | 285 passed | 286 passed |
+| C: the floor check `free >= total * floor / 100` inverted | 10 failed | 10 failed |
+| D: `_fs_space` reports total blocks as free | 285 passed | 286 passed |
+
+- [should-fix] K1 `tests/test_mux_backup.py:801`: the floor's "cannot be measured" test now stubs `_fs_space` itself, and the autouse fixture stubs it everywhere else. So the real `_fs_space` error path (`os.statvfs` raising leads to `None`, and the floor is off) is no longer exercised by any test.
+  - On main, mutation A was killed by that test. Here it survives.
+  - That path decides whether an unmeasurable disk deletes backups, so losing its only test is a real coverage regression, not a vacuous pass.
+  - Fix: keep this test at the real seam. Capture the real `mux._fs_space` at module import (before the fixture runs, as `_REAL_OS_STATVFS` does), restore it in this one test, and make `os.statvfs` raise through `monkeypatch.setattr(mux.os, "statvfs", ...)`. That patch is scoped to the test and undone after it, unlike the global stub N1 removed. Then mutation A fails it again.
+- [info] I1: mutations B and D survive on both main and HEAD. Neither the real `_free_bytes` (unmeasurable means unlimited) nor the `f_bavail` versus `f_blocks` choice in `_fs_space` has a direct test. This was already the case, but now that both seams are stubbed suite-wide, a direct unit test of each against a fake `statvfs` result would be the only guard.
