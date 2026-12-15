@@ -77,3 +77,7 @@ Coordination: code-coder2 is adding an API entrant in the same file on another b
 - Merged `origin/main` (#114, the `api:` entrant) into the branch at `9abfa9f`; resolved conflicts in `tools/asr_bakeoff.py` (kept `qwen_context`/`qwen_context_for` and `api_base`/`api_key_env`/`api_chunk_s`/`out_path` in `run_entrant`, both sets of CLI flags and dispatch kwargs, and the Qwen context setup before the api-aware whisper guard), `tests/test_asr_bakeoff.py` (kept both the Qwen context and API test blocks), and `docs/asr-bakeoff/README.md` (kept both the Qwen and API sections).
 - Re-ran after the merge: `.venv` targeted `tests/test_asr_bakeoff.py` → `116 passed in 1.67s`; CI-only venv targeted → `113 passed, 3 skipped in 1.55s`; full `.venv` suite → `5418 passed in 337.17s (0:05:37)`; full CI-only venv suite → `5417 passed, 1 skipped in 284.89s (0:04:44)`; gate → `procoder gate: 3 clean, 1 unformatted, 0 unchecked, 0 out of scope, 121 hygiene finding(s) (0 blocking)` (the unformatted file is the task file; one earlier gate attempt hit the `test_known_stems...` cache flake and the retry passed). `git diff --stat origin/main...HEAD` still lists only the four Owns files.
 - Escalation: `tests/test_review_server.py::test_known_stems_only_finds_episodes_under_the_configured_roots` intermittently reads a stale `_STEMS_CACHE` in a full run and passes alone; outside Owns, not touched.
+
+## Review
+
+e7667e4 reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-asr-bakeoff-qwen-context/reviewer-e7667e4.json
