@@ -3,6 +3,7 @@
 Status: open
 Created: 2026-12-15
 Type: code
+Review: single
 Assigned: coder (Freebuff)
 Reason: The fish-audio entrant scored 46.85% WER, but 4,253 insertions came from `<|speaker:N|>` tags and sound cues like `[swoosh sound]` that normalisation turned into words. With the tags stripped it is 18.87%, a tie with turbo. Scores for api entrants that emit such tags are wrong without this.
 Issue: XenaRathon/DubTitlerr#136
