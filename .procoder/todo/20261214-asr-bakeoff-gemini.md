@@ -43,13 +43,13 @@ Add a `gemini:<model>` entrant beside the `api:<model>` entrant you wrote. **Reu
 
 ## Evidence
 
-<!-- close-gate:begin sha256=ff375f3bb9cdfcc856ff4cc9a93cb90086315043b15029e3f4db928859ddabd3 -->
+<!-- close-gate:begin sha256=0309279ee975c2775f9bd638b4cf5eef63c914895286194acce7dc8c33a44149 -->
 
-Head: c6e8ca139e298125b97a226cabdc9c05d0192f9a
+Head: ff952928f2f12d849a4a6feccbd21f56aa3945a1
 Criteria sha256: d776139f3f93ea29c2fef63340bcefb3a9bbfeb9b4938b953baa3390385d97f5
 
-- reviewer: code-reviewer2; review_sha bd5fec20c67d1a9fcf42585a57ed1ca89969c967; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-gemini/reviewer-bd5fec2.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
-- critic: critic; review_sha bd5fec20c67d1a9fcf42585a57ed1ca89969c967; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-gemini/critic-bd5fec2.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- reviewer: code-reviewer3; review_sha ff952928f2f12d849a4a6feccbd21f56aa3945a1; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-gemini/reviewer-ff95292.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha ff952928f2f12d849a4a6feccbd21f56aa3945a1; verdict PASS; file /home/xena/work/code/.team/reviews/20261214-asr-bakeoff-gemini/critic-ff95292.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
 
 Tree equality: the head equals each reviewed commit outside the task file.
 
@@ -57,16 +57,17 @@ CI source: gh api XenaRathon/DubTitlerr
 
 | Check                           | Conclusion | URL                                                                                |
 | ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
-| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467001515/job/152277788821 |
-| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467001515/job/152277788813 |
-| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467001515/job/152277788474 |
-| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152279267580                         |
-| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796921 |
-| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796933 |
-| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796604 |
-| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796847 |
-| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796953 |
-| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49467005328/job/152277796943 |
+| .github/dependabot.yml          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152292633731                         |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471462301/job/152292641606 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471462301/job/152292641710 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471462301/job/152292641277 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152292840957                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471470568/job/152292658897 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471470568/job/152292658471 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471470568/job/152292658967 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471470568/job/152292658760 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471470568/job/152292658952 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49471470568/job/152292658750 |
 
 <!-- close-gate:end -->
 
@@ -296,3 +297,20 @@ Checked: HEAD is bd5fec2 (matches REVIEW_SHA); the criteria hash matches. Full s
 bd5fec2 reviewer @ code-reviewer2: PASS, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-bd5fec2.json
 
 Checked: HEAD is `bd5fec20c67d1a9fcf42585a57ed1ca89969c967` (matches REVIEW_SHA), tree clean at review start, criteria hash matches. Independent counting-stub probe: pre-send `URLError` sends 6 requests (normal `API_MAX_RETRIES`), while post-upload `RemoteDisconnected` and `ConnectionResetError` each send exactly 2 with one WARNING (shared single budget), and a timeout-then-reset sequence also uses 2. Offset-less chunk records hit in fixed `api:` mode (0 requests), miss in silence mode (1 request), and Gemini cache construction disables legacy offsets. A `MAX_TOKENS` response stops after the bad chunk (2 requests for ep1/ep2), keeps the finished chunk cached, sets `run.incomplete` naming reason, episode and chunk, and `main` returns non-zero with the STOPPED message. K1 STOP-only and all-candidate checking, K2 Gemini's own 600 s timeout/flag, rounds 1-4 (including the plain fixed-mode cache base matching origin/main and no key in logs/report/cache) remain intact. Targeted tests: `169 passed`; full suite with `.venv/bin` first on PATH: `5486 passed in 316.22s (0:05:16)`. No findings; no live API call made.
+
+ff95292 critic @ critic: PASS, verdict file reviews/20261214-asr-bakeoff-gemini/critic-ff95292.json
+
+Narrow merge re-check. HEAD is ff95292 and the criteria hash matches.
+
+- `git diff bd5fec2 ff95292 -- tools/asr_bakeoff.py tests/test_asr_bakeoff.py` is empty.
+- Outside the README and CHANGELOG, the merge's diff from bd5fec2 is byte-identical to main's own change, and the branch side is intact.
+- **`docs/asr-bakeoff/README.md`:** no conflict markers.
+  - Lines 1-196 are byte-identical to the branch's README; the merge adds one blank separator line.
+  - The Gemini section (line 122) is undamaged.
+  - `## Vocal separation for the bake-off` (line 198) to the end is byte-identical to main's.
+- `tests/test_asr_bakeoff.py tests/test_separate_vocals.py` with `.venv/bin` first on PATH: `193 passed in 3.33s`.
+- [info] I1: `CHANGELOG.md` has no Gemini entry, not even once. The branch never added one: zero `gemini` matches at bd5fec2, on main, and at ff95292. The merge kept the CHANGELOG identical to both parents, so the merge did no damage, but the release notes will need a line for the Gemini entrant.
+
+ff95292 reviewer @ code-reviewer3: PASS, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-ff95292.json
+
+Narrow merge re-check. HEAD is ff95292 (matches REVIEW_SHA); criteria hash matches. `git diff bd5fec2 ff95292 -- tools/asr_bakeoff.py tests/test_asr_bakeoff.py` is empty. `docs/asr-bakeoff/README.md` has no conflict markers; the Gemini section is intact and the Vocal separation section is appended below it. `CHANGELOG.md` matches main exactly; as the critic noted, no Gemini entry exists on either side, so the merge did no damage. With `.venv/bin` first on `PATH`, `tests/test_asr_bakeoff.py tests/test_separate_vocals.py` → `193 passed in 3.06s`.
