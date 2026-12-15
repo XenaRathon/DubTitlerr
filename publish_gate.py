@@ -26,6 +26,7 @@ Exit codes of main(): 0 pass, 1 below threshold, 2 cannot evaluate.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -55,6 +56,16 @@ MIN_CARDS_PER_MIN = 6.0
 MIN_PUNCT_ENDED = 0.50
 MAX_ORPHAN = 0.15
 MIN_NAME_LEN = 3
+THRESHOLD_ENV_NAMES = (
+    "PUBLISH_GATE_MAX_CHARS",
+    "PUBLISH_GATE_MAX_LINE",
+    "PUBLISH_GATE_MAX_DUR",
+    "PUBLISH_GATE_MIN_COVER",
+    "PUBLISH_GATE_MIN_CARDS_PER_MIN",
+    "PUBLISH_GATE_MIN_PUNCT_ENDED",
+    "PUBLISH_GATE_MAX_ORPHAN",
+    "PUBLISH_GATE_MIN_NAME_LEN",
+)
 
 # Sentence-terminal marks: what the orphan rule and "does this card end a sentence" read.
 END = (".", "!", "?", "\u2026", '"', "'", "\u201d", "\u2019")
@@ -94,6 +105,45 @@ def mode(raw=None):
     if text not in ("off", "report", "enforce"):
         raise ValueError(f"PUBLISH_GATE={text!r} is not off, report or enforce (default report)")
     return text
+
+
+def thresholds():
+    """The eight threshold values, read and validated once; a bad value raises ValueError naming it."""
+    return {
+        "PUBLISH_GATE_MAX_CHARS": _env_int("PUBLISH_GATE_MAX_CHARS", MAX_CHARS),
+        "PUBLISH_GATE_MAX_LINE": _env_int("PUBLISH_GATE_MAX_LINE", MAX_LINE),
+        "PUBLISH_GATE_MAX_DUR": _env_float("PUBLISH_GATE_MAX_DUR", MAX_DUR),
+        "PUBLISH_GATE_MIN_COVER": _env_float("PUBLISH_GATE_MIN_COVER", MIN_COVER),
+        "PUBLISH_GATE_MIN_CARDS_PER_MIN": _env_float("PUBLISH_GATE_MIN_CARDS_PER_MIN", MIN_CARDS_PER_MIN),
+        "PUBLISH_GATE_MIN_PUNCT_ENDED": _env_float("PUBLISH_GATE_MIN_PUNCT_ENDED", MIN_PUNCT_ENDED),
+        "PUBLISH_GATE_MAX_ORPHAN": _env_float("PUBLISH_GATE_MAX_ORPHAN", MAX_ORPHAN),
+        "PUBLISH_GATE_MIN_NAME_LEN": _env_int("PUBLISH_GATE_MIN_NAME_LEN", MIN_NAME_LEN),
+    }
+
+
+def threshold_config():
+    """Parsed thresholds, or the raw env strings when one is invalid (so a gate-error record still keys on it)."""
+    try:
+        return thresholds()
+    except ValueError:
+        return {name: os.environ.get(name, "") for name in THRESHOLD_ENV_NAMES}
+
+
+def validate_config():
+    """Validate PUBLISH_GATE and every threshold once at pass start; ValueError names the bad setting."""
+    gate_mode = mode()
+    thresholds()
+    return gate_mode
+
+
+def validate_config_cli():
+    """CLI helper for merge_pass.sh: prints a configuration error without a traceback and returns 2."""
+    try:
+        validate_config()
+    except ValueError as e:
+        print(str(e), file=sys.stderr)
+        return 2
+    return 0
 
 
 def _srt_time(s):
@@ -146,6 +196,55 @@ def artifact_names(stem):
         if candidate not in names:
             names.append(candidate)
     return names
+
+
+def current_artifact(stem):
+    """The artifact sub_source would pick: .ass first, then .srt, under OUTPUT_ROOT."""
+    for suffix in (".eng.dubtitles.ass", ".eng.dubtitles.srt"):
+        path = common.out_path(stem + suffix)
+        if os.path.exists(path):
+            return path
+    return None
+
+
+def artifact_sha256(path):
+    """SHA-256 of the subtitle file's bytes, read in chunks."""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def refusal_record(stem, artifact=None, gate_mode=None):
+    """The enforce refusal record for stem if it still applies to this subtitle and gate configuration."""
+    try:
+        with open(stem + RECORD_SUFFIX, encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(doc, dict) or doc.get("mode") != "enforce" or not doc.get("fails"):
+        return None
+    try:
+        current_mode = mode(gate_mode)
+    except ValueError:
+        return None
+    if current_mode != "enforce" or doc.get("thresholds") != threshold_config():
+        return None
+    path = artifact if artifact is not None else current_artifact(stem)
+    if not path:
+        return None
+    try:
+        if doc.get("artifact_sha256") != artifact_sha256(path):
+            return None
+    except OSError:
+        return None
+    return doc
+
+
+def refusal_holds(stem, artifact=None, gate_mode=None):
+    """True while an enforce refusal is keyed to the same subtitle bytes, mode and threshold values."""
+    return refusal_record(stem, artifact, gate_mode) is not None
 
 
 def load_cues(stem):
@@ -349,13 +448,14 @@ def describe_songs(cues):
 
 def evaluate(cues, duration=None, mishears=(), max_chars=None, max_line=None):
     """Return the list of reasons this sidecar must not be published (empty = pass)."""
-    max_chars = _env_int("PUBLISH_GATE_MAX_CHARS", MAX_CHARS) if max_chars is None else max_chars
-    max_line = _env_int("PUBLISH_GATE_MAX_LINE", MAX_LINE) if max_line is None else max_line
-    max_dur = _env_float("PUBLISH_GATE_MAX_DUR", MAX_DUR)
-    min_cover = _env_float("PUBLISH_GATE_MIN_COVER", MIN_COVER)
-    min_cards_per_min = _env_float("PUBLISH_GATE_MIN_CARDS_PER_MIN", MIN_CARDS_PER_MIN)
-    min_punct_ended = _env_float("PUBLISH_GATE_MIN_PUNCT_ENDED", MIN_PUNCT_ENDED)
-    max_orphan = _env_float("PUBLISH_GATE_MAX_ORPHAN", MAX_ORPHAN)
+    values = thresholds()
+    max_chars = values["PUBLISH_GATE_MAX_CHARS"] if max_chars is None else max_chars
+    max_line = values["PUBLISH_GATE_MAX_LINE"] if max_line is None else max_line
+    max_dur = values["PUBLISH_GATE_MAX_DUR"]
+    min_cover = values["PUBLISH_GATE_MIN_COVER"]
+    min_cards_per_min = values["PUBLISH_GATE_MIN_CARDS_PER_MIN"]
+    min_punct_ended = values["PUBLISH_GATE_MIN_PUNCT_ENDED"]
+    max_orphan = values["PUBLISH_GATE_MAX_ORPHAN"]
     fails = []
     if not cues:
         return ["no cues"]
@@ -503,7 +603,7 @@ def evaluate_path(src, stem, duration=None):
     return fails, {"cues": len(cues), "duration": duration, "song_spans": describe_songs(cues)}
 
 
-def audit(stem, gate_mode, fails, info, write_record):
+def audit(stem, gate_mode, fails, info, write_record, artifact=None):
     """Log the findings, and record them beside the episode for the QC/census to read.
 
     The record is a small JSON sidecar written with qc.write (atomic, never raises);
@@ -518,7 +618,14 @@ def audit(stem, gate_mode, fails, info, write_record):
     if not write_record:
         return None
     path = stem + RECORD_SUFFIX
-    doc = {"mode": gate_mode, "fails": list(fails), **info, "at": time.time()}
+    doc = {"mode": gate_mode, "fails": list(fails), **info, "at": time.time(), "thresholds": threshold_config()}
+    if artifact is None:
+        artifact = current_artifact(stem)
+    if artifact is not None:
+        try:
+            doc["artifact_sha256"] = artifact_sha256(artifact)
+        except OSError:
+            pass
     if not qc.write(path, doc):
         common.log(f"  WARNING: publish gate could not write {os.path.basename(path)}")
         return None
@@ -527,13 +634,18 @@ def audit(stem, gate_mode, fails, info, write_record):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("stem", help="path stem without .eng.dubtitles.<ext>")
+    ap.add_argument("stem", nargs="?", help="path stem without .eng.dubtitles.<ext>")
+    ap.add_argument("--validate-config", action="store_true", help="validate PUBLISH_GATE and the thresholds, then exit")
     ap.add_argument("--duration", type=float, default=None)
     ap.add_argument("--glossary", default=None)
     ap.add_argument("--glossary-dir", default=None)
     ap.add_argument("--max-line", type=int, default=None)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
+    if a.validate_config:
+        return validate_config_cli()
+    if not a.stem:
+        ap.error("a stem is required (or use --validate-config)")
 
     path, cues = load_cues(a.stem)
     if not path:

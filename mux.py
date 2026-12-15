@@ -1062,18 +1062,44 @@ def process(orig, apply):
     gate_mode = publish_gate.mode()
     gate_duration = None
     if gate_mode != "off":
-        if mode == "sidecar":
-            gate_duration = stored_duration(stem)
-            if gate_duration is None:
-                log(f"  publish gate: no stored audio duration for {os.path.basename(stem)}, coverage and density unchecked")
-        else:
-            try:
-                gate_duration = video_duration(orig)
-            except Exception as e:  # noqa: BLE001 - an unmeasurable video skips the duration-gated checks, never the delivery
-                log(f"  publish gate: duration unmeasurable ({e}), coverage and density unchecked")
-                gate_duration = None
-        gate_fails, gate_info = publish_gate.evaluate_path(src, stem, duration=gate_duration)
-        publish_gate.audit(stem, gate_mode, gate_fails, gate_info, write_record=apply)
+        held = publish_gate.refusal_record(stem, src, gate_mode) if gate_mode == "enforce" else None
+        if held:
+            log(f"  publish gate: refusal holds for {os.path.basename(stem)} (subtitle and settings unchanged)")
+            if apply:
+                try:
+                    write_stage(stem, "mux", "refused", "publish-gate: " + "; ".join(held.get("fails") or ["refused"]))
+                except OSError:
+                    pass
+            return "publish-gate-refused"
+        gate_fails, gate_info = [], {}
+        try:
+            if mode == "sidecar":
+                gate_duration = stored_duration(stem)
+                if gate_duration is None:
+                    log(f"  publish gate: no stored audio duration for {os.path.basename(stem)}, coverage and density unchecked")
+            else:
+                try:
+                    gate_duration = video_duration(orig)
+                except Exception as e:  # noqa: BLE001 - an unmeasurable video skips the duration-gated checks, never the delivery
+                    log(f"  publish gate: duration unmeasurable ({e}), coverage and density unchecked")
+                    gate_duration = None
+            gate_fails, gate_info = publish_gate.evaluate_path(src, stem, duration=gate_duration)
+        except Exception as e:  # noqa: BLE001 - a gate error must not block delivery in report mode
+            error = f"{type(e).__name__}: {e}"
+            gate_fails = [f"gate-error: {error}"]
+            gate_info = {"cues": 0, "duration": gate_duration, "song_spans": [], "finding": "gate-error", "error": error}
+            log(f"  publish gate: gate-error {os.path.basename(stem)} — {error}")
+        try:
+            publish_gate.audit(stem, gate_mode, gate_fails, gate_info, write_record=apply, artifact=src)
+        except Exception as e:  # noqa: BLE001 - recording must not crash the episode either
+            error = f"{type(e).__name__}: {e}"
+            log(f"  publish gate: could not record {os.path.basename(stem)} — gate-error: {error}")
+            if apply and gate_mode == "enforce":
+                try:
+                    write_stage(stem, "mux", "refused", f"publish-gate: gate-error: {error}")
+                except OSError:
+                    pass
+                return "publish-gate-refused"
         if apply and gate_fails and gate_mode == "enforce":
             write_stage(stem, "mux", "refused", "publish-gate: " + "; ".join(gate_fails))
             return "publish-gate-refused"
@@ -1278,6 +1304,11 @@ def main(argv=None):
     except ValueError as e:
         log(f"FATAL: {e} — nothing delivered, nothing stamped")
         return EXIT_BAD_BACKUP_SETTING
+    try:
+        publish_gate.validate_config()
+    except ValueError as e:
+        log(f"FATAL: {e} — nothing delivered, nothing stamped")
+        return 2
     log(f"OUTPUT_MODE={mode}" + (f" OUTPUT_SUFFIX={suffix}" if mode == "sidecar" else ""))
     if a.apply and mode == "mux" and os.geteuid() != 0:
         log("WARNING: not root — atomic replace may fail (mergerfs perms).")

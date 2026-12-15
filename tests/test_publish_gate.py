@@ -9,6 +9,7 @@ seam: report delivers and records, enforce refuses and records, off skips.
 import json
 import os
 import subprocess
+import sys
 
 import pytest
 
@@ -515,3 +516,191 @@ def test_invalid_mode_stops_the_episode_with_a_clear_error(tmp_path, monkeypatch
     orig = _write_episode(tmp_path, srt(GOOD))
     with pytest.raises(ValueError, match="PUBLISH_GATE"):
         mux.process(orig, True)
+
+
+# --- round 3: gate errors never block report delivery; enforce refusal holds --------------------------
+
+
+def test_validate_config_cli_checks_every_threshold(monkeypatch, capsys):
+    assert g.main(["--validate-config"]) == 0
+    for name in g.THRESHOLD_ENV_NAMES:
+        monkeypatch.setenv(name, "nope")
+        assert g.main(["--validate-config"]) == 2
+        assert name in capsys.readouterr().err
+        monkeypatch.delenv(name)
+
+
+def test_report_mode_catches_a_threshold_error_records_gate_error_and_delivers(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PUBLISH_GATE", "report")
+    monkeypatch.setenv("PUBLISH_GATE_MAX_DUR", "7,5")
+    orig = _write_episode(tmp_path, srt(GOOD), duration=21)
+    assert mux.process(orig, True) == "sidecar"
+    stem = str(tmp_path / "ep")
+    assert os.path.exists(stem + common.STAMP_SUFFIX)
+    record = json.load(open(stem + g.RECORD_SUFFIX, encoding="utf-8"))
+    assert record["finding"] == "gate-error"
+    assert any("gate-error" in f for f in record["fails"])
+    assert "gate-error" in capsys.readouterr().out
+
+
+def test_enforce_mode_gate_error_refuses_delivery_and_records_why(tmp_path, monkeypatch):
+    monkeypatch.setenv("PUBLISH_GATE", "enforce")
+    monkeypatch.setenv("PUBLISH_GATE_MAX_DUR", "7,5")
+    orig = _write_episode(tmp_path, srt(GOOD), duration=21)
+    assert mux.process(orig, True) == "publish-gate-refused"
+    stem = str(tmp_path / "ep")
+    assert not os.path.exists(stem + common.STAMP_SUFFIX)
+    stage = common.read_stages(stem)["mux"]
+    assert stage["outcome"] == "refused" and "gate-error" in stage["detail"]
+    record = json.load(open(stem + g.RECORD_SUFFIX, encoding="utf-8"))
+    assert record["finding"] == "gate-error"
+    assert any("gate-error" in f for f in record["fails"])
+
+
+def test_report_mode_catches_an_unparseable_artifact_line_and_delivers(tmp_path, monkeypatch):
+    monkeypatch.setenv("PUBLISH_GATE", "report")
+    bad = "1\n00:00:01,000 --> 00:00:02,000 --> extra\nHello.\n"
+    orig = _write_episode(tmp_path, bad)
+    assert mux.process(orig, True) == "sidecar"
+    record = json.load(open(str(tmp_path / "ep") + g.RECORD_SUFFIX, encoding="utf-8"))
+    assert any("gate-error" in f for f in record["fails"])
+
+
+def test_enforce_refusal_holds_without_regating_until_the_subtitle_or_a_threshold_changes(tmp_path, monkeypatch):
+    monkeypatch.setenv("PUBLISH_GATE", "enforce")
+    durations = []
+    monkeypatch.setattr(mux, "stored_duration", lambda stem: (durations.append(stem), 1452.0)[1])
+    orig = _write_episode(tmp_path, srt([(1, 4, "the direct cause you mean was the mental breakdown")]))
+    evaluated = []
+    real = g.evaluate_path
+
+    def spy(src, stem_arg, duration=None):
+        evaluated.append(src)
+        return real(src, stem_arg, duration)
+
+    monkeypatch.setattr(g, "evaluate_path", spy)
+    stem = str(tmp_path / "ep")
+    assert mux.process(orig, True) == "publish-gate-refused"
+    assert len(evaluated) == 1 and len(durations) == 1
+
+    common.clear_stage(stem, "mux")  # what merge_pass.sh does before invoking mux.py
+    assert mux.process(orig, True) == "publish-gate-refused"
+    assert len(evaluated) == 1, "the second pass must not re-gate an unchanged refusal"
+    assert len(durations) == 1, "or even probe the duration again"
+
+    monkeypatch.setenv("PUBLISH_GATE_MAX_CHARS", "20")
+    common.clear_stage(stem, "mux")
+    assert mux.process(orig, True) == "publish-gate-refused"
+    assert len(evaluated) == 2, "a threshold change re-gates"
+
+    (tmp_path / "ep.eng.dubtitles.srt").write_text(srt([(1, 4, "another unpunctuated line to fail")]))
+    common.clear_stage(stem, "mux")
+    assert mux.process(orig, True) == "publish-gate-refused"
+    assert len(evaluated) == 3, "a changed subtitle re-gates"
+
+
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_MERGE_PASS = os.path.join(_REPO, "merge_pass.sh")
+_PASS_STUB = """\
+import os, sys
+sys.path.insert(0, {repo!r})
+import common
+common.OUTPUT_ROOT = ""
+name = {name!r}
+arg = sys.argv[-1]
+for suffix in (".dubtitles.conf.json", ".eng.dubtitles.srt", ".mkv", ".mp4"):
+    if arg.endswith(suffix):
+        stem = arg[: -len(suffix)]
+        break
+with open(os.environ["CALLLOG"], "a") as f:
+    f.write(name + " " + os.path.basename(stem) + "\\n")
+common.write_stage(stem, name, "ok")
+"""
+
+
+def _merge_app(tmp_path):
+    app = tmp_path / "app"
+    if app.exists():
+        return app
+    app.mkdir()
+    for name, script in (("repair", "repair.py"), ("signs", "dub_signs_merge.py")):
+        (app / script).write_text(_PASS_STUB.format(repo=_REPO, name=name))
+    (app / "mux.py").symlink_to(os.path.join(_REPO, "mux.py"))
+    (app / "shell").mkdir()
+    (app / "shell" / "lib.sh").write_text(open(os.path.join(_REPO, "shell", "lib.sh")).read())
+    return app
+
+
+def _merge_library(tmp_path):
+    root = tmp_path / "library"
+    show = root / "Show"
+    show.mkdir(parents=True)
+    (show / "ep01.mkv").write_bytes(b"original-video-bytes")
+    (show / "ep01.eng.dubtitles.srt").write_text(srt([(1, 4, "the direct cause you mean was the mental breakdown")]))
+    (tmp_path / "calls.log").write_text("")
+    return root, str(show / "ep01")
+
+
+def _merge_pass(tmp_path, root, **env_extra):
+    app = _merge_app(tmp_path)
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir(exist_ok=True)
+    for name in ("mkvmerge", "ffmpeg"):
+        p = bindir / name
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(0o755)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PUBLISH_GATE")}
+    env.update(
+        PATH=str(bindir) + os.pathsep + os.path.dirname(sys.executable) + os.pathsep + env["PATH"],
+        MERGE_ROOTS=str(root),
+        APP_DIR=str(app),
+        PYTHONPATH=_REPO,
+        CALLLOG=str(tmp_path / "calls.log"),
+        OUTPUT_MODE="sidecar",
+    )
+    env.pop("OUTPUT_SUFFIX", None)
+    env.update({k: str(v) for k, v in env_extra.items()})
+    res = subprocess.run(["/bin/sh", _MERGE_PASS], env=env, cwd=str(root), capture_output=True, text=True, timeout=120)
+    return res, (tmp_path / "calls.log").read_text().split("\n")[:-1]
+
+
+def test_invalid_threshold_stops_the_merge_pass_before_any_stage(tmp_path):
+    root, stem = _merge_library(tmp_path)
+    res, calls = _merge_pass(tmp_path, root, PUBLISH_GATE="report", PUBLISH_GATE_MAX_DUR="7,5")
+    assert res.returncode != 0
+    assert "FATAL" in res.stdout and "PUBLISH_GATE_MAX_DUR" in res.stdout
+    assert calls == []
+    assert not os.path.exists(stem + common.STAMP_SUFFIX)
+
+
+def test_mux_main_is_fatal_on_a_bad_threshold_before_any_episode(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("PUBLISH_GATE", "report")
+    monkeypatch.setenv("PUBLISH_GATE_MAX_DUR", "7,5")
+    orig = _write_episode(tmp_path, srt(GOOD))
+    assert mux.main(["--apply", orig]) == 2
+    out = capsys.readouterr().out
+    assert "FATAL" in out and "PUBLISH_GATE_MAX_DUR" in out
+    assert not os.path.exists(str(tmp_path / "ep") + common.STAMP_SUFFIX)
+
+
+def test_merge_pass_skips_a_held_refusal_and_reruns_after_subtitle_or_threshold_changes(tmp_path):
+    root, stem = _merge_library(tmp_path)
+    res1, calls1 = _merge_pass(tmp_path, root, PUBLISH_GATE="enforce")
+    assert calls1 == ["repair ep01", "signs ep01"], (calls1, res1.stdout, res1.stderr)
+    assert "publish gate: FAIL" in res1.stdout
+    assert common.read_stages(stem)["mux"]["outcome"] == "refused"
+    assert not os.path.exists(stem + common.STAMP_SUFFIX)
+
+    res2, calls2 = _merge_pass(tmp_path, root, PUBLISH_GATE="enforce")
+    assert calls2 == calls1, "the second pass must not re-run repair/signs or re-gate"
+    assert "publish gate refusal holds" in res2.stdout
+    assert "publish gate: FAIL" not in res2.stdout
+
+    (tmp_path / "library" / "Show" / "ep01.eng.dubtitles.srt").write_text(srt([(1, 4, "another unpunctuated line to fail")]))
+    res3, calls3 = _merge_pass(tmp_path, root, PUBLISH_GATE="enforce")
+    assert calls3 == ["repair ep01", "signs ep01"] * 2, (calls3, res3.stdout, res3.stderr)
+    assert "publish gate: FAIL" in res3.stdout
+
+    res4, calls4 = _merge_pass(tmp_path, root, PUBLISH_GATE="enforce", PUBLISH_GATE_MAX_CHARS="20")
+    assert calls4 == ["repair ep01", "signs ep01"] * 3, (calls4, res4.stdout, res4.stderr)
+    assert "publish gate: FAIL" in res4.stdout
