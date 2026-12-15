@@ -1584,8 +1584,9 @@ def run_api(
         return run
     url = f"{base}/audio/transcriptions"
     silence_min_s = chunk_s * 0.8
-    chunk_mode = f"silence|min={silence_min_s:g}|max={chunk_s:g}" if silence_chunks else "fixed"
-    cache_base = f"{base}|chunking={chunk_mode}"
+    # Fixed mode keeps the exact pre-chunking-mode base, so caches written before the silence
+    # flag existed still match and resume; only a silence-cut run gets the separating suffix.
+    cache_base = f"{base}|chunking=silence|min={silence_min_s:g}|max={chunk_s:g}" if silence_chunks else base
     cache = _ApiCache(out_path, name, cache_base, chunk_s) if out_path else None
     print(
         f"  {name}: POST {url} model={model} key from ${key_env} language={API_LANGUAGE} chunk={chunk_s:g}s "

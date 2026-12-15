@@ -1563,8 +1563,58 @@ def test_api_silence_run_does_not_reuse_fixed_chunk_cache(monkeypatch, tmp_path,
     assert 11.0 < run_silence.words[-1]["start"] < 13.0, "silence offsets, not the cached fixed 14.0 offset"
     records = [json.loads(line) for line in next(tmp_path.glob("*.jsonl")).read_text().splitlines()]
     bases = {rec["base"] for rec in records}
-    assert any("chunking=fixed" in b for b in bases)
+    assert ab.API_BASE_DEFAULT in bases, "a fixed run keeps the pre-change base (no chunking suffix)"
+    assert not any("chunking=fixed" in b for b in bases)
     assert any("chunking=silence" in b and "min=11.2" in b and "max=14" in b for b in bases)
+
+
+def _pre_change_api_cache(tmp_path, video, chunk_s=14.0):
+    """A cache file in origin/main's exact format: the record's base is the plain API base URL."""
+    import hashlib
+    import re
+
+    out_path = str(tmp_path / "api.json")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", FISH)
+    cache_path = tmp_path / f"api.json.{slug}.jsonl"
+    input_key = hashlib.sha256(os.path.abspath(video).encode("utf-8")).hexdigest()
+    record = {
+        "base": ab.API_BASE_DEFAULT,
+        "chunk_s": chunk_s,
+        "kind": "episode",
+        "input": input_key,
+        "ep": {"episode": video, "wall_s": 1.0, "retries": 0, "wait_s": 0.0},
+        "words": [{"text": "cached", "start": 0.0, "end": 0.5}],
+        "segments": [],
+    }
+    cache_path.write_text(json.dumps(record) + "\n")
+    return out_path
+
+
+def test_api_fixed_rerun_reuses_a_pre_change_cache_record(monkeypatch, tmp_path, _no_network):
+    """origin/main wrote _ApiCache records under the plain API base; a fixed rerun must still
+    match them and resume with zero requests instead of re-sending every chunk and episode."""
+    video = "Show - S01E01.mkv"
+    out_path = _pre_change_api_cache(tmp_path, video)
+    t = _Transport()  # no scripted replies: any request raises
+    run = _run_api(monkeypatch, t, videos=(video,), seconds=23, chunk_s=14.0, out_path=out_path)
+
+    assert t.calls == []
+    assert run.words == [{"text": "cached", "start": 0.0, "end": 0.5}]
+    assert run.episodes and run.episodes[0].get("resumed") is True
+
+
+def test_api_silence_run_does_not_reuse_a_pre_change_cache_record(monkeypatch, tmp_path, _no_network):
+    video = "Show - S01E01.mkv"
+    out_path = _pre_change_api_cache(tmp_path, video)
+    silence = _Transport(
+        _ok([{"word": "silence-a", "start": 0, "end": 0.2}]),
+        _ok([{"word": "silence-b", "start": 0, "end": 0.2}]),
+    )
+    run = _run_api(monkeypatch, silence, videos=(video,), seconds=23, chunk_s=14.0, silence_chunks=True, out_path=out_path)
+
+    assert len(silence.calls) == 2, "a silence run must not reuse a pre-change fixed cache record"
+    assert [w["text"] for w in run.words] == ["silence-a", "silence-b"]
+    assert 11.0 < run.words[-1]["start"] < 13.0
 
 
 def _g_words(*words, speaker=None):

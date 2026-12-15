@@ -113,3 +113,23 @@ Checked: HEAD is 7c0177a (matches REVIEW_SHA); criteria hash matches; `git diff 
 Checked: HEAD is 77cbc55 (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists only the four Owns files. F1's regression test now separates fixed and silence chunks; F2's One Pace prompt test and 1200-term honorific cap pass; F3's speaker-only part is in `segment_rows` and the saved report; the Qwen/Gemini/API dry paths pass from `main()` and `--help` lists the shared `--glossaries` plus both entrant groups; the CI-only Python 3.11 venv imports `tools.asr_bakeoff` with no numpy/torch/transformers/faster_whisper and runs 135 passed, 3 skipped. `.venv` runs 138 passed; lint is clean.
 
 - **P1 [should-fix] `tools/asr_bakeoff.py:1588`**: the F1 fix builds a fixed-mode cache base as `<base>|chunking=fixed`. Caches written before this change store the old `<base>` value, so an existing fixed-chunk `--out` cache no longer matches and a fixed rerun re-sends every chunk and episode instead of resuming. The prior review explicitly asked to preserve old fixed-chunk keys; use the old base for fixed mode (or migrate old records) and keep the silence-mode suffix only for silence runs.
+
+### Round 3 (2026-12-15)
+
+**P1 fixed:** fixed mode now passes the plain `base` to `_ApiCache` — byte-identical to origin/main's `_ApiCache(out_path, name, base, chunk_s)` — so existing paid-API caches resume with zero requests. Only `silence_chunks=True` appends `|chunking=silence|min=<0.8*chunk_s>|max=<chunk_s>`. The Gemini entrant is new (no pre-existing caches to preserve), so its key stays as round 2 made it (`<url>|arm=<arm>|chunking=silence|min=<min>|max=<max>`).
+
+**What changed**
+
+- `tools/asr_bakeoff.py`: `run_api` cache base is `base` for fixed mode and `f"{base}|chunking=silence|min={silence_min_s:g}|max={chunk_s:g}"` for silence mode (`chunk_mode` removed). `run_gemini` unchanged.
+- `tests/test_asr_bakeoff.py`:
+  - `test_api_fixed_rerun_reuses_a_pre_change_cache_record` — hand-writes an origin/main-format episode cache record (`base` = plain `API_BASE_DEFAULT`) and runs a fixed rerun with a no-reply transport; asserts zero requests, cached words, and `resumed`.
+  - `test_api_silence_run_does_not_reuse_a_pre_change_cache_record` — same pre-change record; a silence run still makes 2 requests and returns silence-cut offsets.
+  - `test_api_silence_run_does_not_reuse_fixed_chunk_cache` (round 2 F1 test) — fixed-base assertion updated from `chunking=fixed` to plain `API_BASE_DEFAULT` (and no `chunking=fixed`); silence-suffix and offset assertions unchanged.
+
+**Evidence**
+
+- **Red before fix:** `test_api_fixed_rerun_reuses_a_pre_change_cache_record` failed (1 request sent, `t.calls` non-empty) and `test_api_silence_run_does_not_reuse_fixed_chunk_cache` failed on the old `chunking=fixed` assertion; the pre-change silence test passed.
+- **Green:** `.venv/bin/python -m pytest tests/test_asr_bakeoff.py` → `140 passed in 2.93s`.
+- **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5457 passed in 299.90s (0:04:59)`.
+- **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py .procoder/todo/20261214-asr-bakeoff-gemini.md` → `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 144 hygiene finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only the Owns files. No live API call was made.
