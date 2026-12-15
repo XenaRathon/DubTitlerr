@@ -71,6 +71,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import URLError
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -1397,38 +1398,39 @@ def _request_json(
     log,
     verbose_json_on_400: bool = False,
     timeout: float = API_TIMEOUT_S,
-    ambiguous_timeout_retries: int | None = None,
+    ambiguous_timeout_retries: int | None = 1,
 ) -> tuple[dict, int, float]:
     """POST a prepared body and parse a 200 JSON response, shared by the API and Gemini entrants.
 
-    Retries 429, 5xx and connection errors with exponential backoff and full-range jitter in [step/2, step], honouring
-    Retry-After; raises an ApiError subclass otherwise. Redirects are refused (urllib_transport never follows one; a 3xx
-    returned by an injected transport is a non-retried ApiError). A TimeoutError from the transport is a read timeout
-    after upload (bytes already sent, so a re-send may be billed twice): with ``ambiguous_timeout_retries`` set, at most
-    that many re-sends are made and each is logged at WARNING; connection errors before any bytes are sent (URLError,
-    ConnectionError) keep the normal retry count."""
+    Retries 429, 5xx and pre-send connection errors with exponential backoff and full-range jitter in [step/2, step],
+    honouring Retry-After; raises an ApiError subclass otherwise. Redirects are refused (urllib_transport never follows
+    one; a 3xx returned by an injected transport is a non-retried ApiError). URLError (DNS, connect refused, connect
+    timeout) is pre-send and keeps the normal retry count. Any other OSError or TimeoutError is a read timeout or a
+    connection drop after upload (bytes already sent, so a re-send may be billed twice): with
+    ``ambiguous_timeout_retries`` set, at most that many re-sends are made across both classes and each is logged at
+    WARNING."""
     retries, waited = 0, 0.0
     ambiguous_left = ambiguous_timeout_retries
     while True:
         status, hdrs, data, reason = None, {}, b"", ""
         try:
             status, hdrs, data = transport(url, headers, body, timeout)
-        except TimeoutError as e:
+        except URLError as e:  # DNS, connect refused or connect timeout: nothing was sent
+            reason = _redact(f"{type(e).__name__}: {e}", key)[:200]
+        except OSError as e:  # TimeoutError, RemoteDisconnected, ConnectionResetError, ...
             reason = _redact(f"{type(e).__name__}: {e}", key)[:200]
             if ambiguous_left is not None:
                 if ambiguous_left <= 0:
                     raise ApiError(
-                        f"read timeout after upload (possible double charge; re-send already used): {reason}",
+                        f"connection lost or timed out after upload (possible double charge; re-send already used): {reason}",
                         None,
                         retries,
                         waited,
                     ) from None
                 ambiguous_left -= 1
                 retries += 1
-                log(f"WARNING: read timeout after upload (possible double charge); re-sending once ({reason})")
+                log(f"WARNING: connection lost or timed out after upload (possible double charge); re-sending once ({reason})")
                 continue
-        except OSError as e:  # URLError is an OSError; a connection error before bytes are sent
-            reason = _redact(f"{type(e).__name__}: {e}", key)[:200]
         if status == 200:
             try:
                 return json.loads(data), retries, waited
@@ -1524,12 +1526,14 @@ class _ApiCache:
     absolute-path hash, base URL, chunking mode/window and chunk length too, because a basename can repeat across folders,
     a chunk index means nothing under another length, and fixed-chunk offsets must never be reused by a silence-cut run.
     Each chunk record also carries its start and end offsets; a record whose offsets differ from the current plan is a
-    miss, so a changed silence plan never mixes old-offset chunks with new ones."""
+    miss, so a changed silence plan never mixes old-offset chunks with new ones. In fixed mode only, an offset-less
+    record written by origin/main is a hit: fixed chunking implies its offsets from the index."""
 
-    def __init__(self, out_path: str, name: str, base: str, chunk_s: float):
+    def __init__(self, out_path: str, name: str, base: str, chunk_s: float, *, allow_legacy_offsets: bool = False):
         slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
         self.path = f"{out_path}.{slug}.jsonl"
         self.base, self.chunk_s = base, chunk_s
+        self.allow_legacy_offsets = allow_legacy_offsets
         self.chunks: dict[tuple[str, int], dict] = {}
         self.episodes: dict[str, dict] = {}
         try:
@@ -1561,6 +1565,8 @@ class _ApiCache:
         if rec is None:
             return None
         rec_start, rec_end = rec.get("start"), rec.get("end")
+        if rec_start is None and rec_end is None and self.allow_legacy_offsets:
+            return rec["result"]
         if not isinstance(rec_start, (int, float)) or not isinstance(rec_end, (int, float)):
             return None
         if abs(float(rec_start) - start) > 1e-6 or abs(float(rec_end) - end) > 1e-6:
@@ -1635,7 +1641,7 @@ def run_api(
     # Fixed mode keeps the exact pre-chunking-mode base, so caches written before the silence
     # flag existed still match and resume; only a silence-cut run gets the separating suffix.
     cache_base = f"{base}|chunking=silence|min={silence_min_s:g}|max={chunk_s:g}" if silence_chunks else base
-    cache = _ApiCache(out_path, name, cache_base, chunk_s) if out_path else None
+    cache = _ApiCache(out_path, name, cache_base, chunk_s, allow_legacy_offsets=not silence_chunks) if out_path else None
     print(
         f"  {name}: POST {url} model={model} key from ${key_env} language={API_LANGUAGE} chunk={chunk_s:g}s "
         f"mode={'silence' if silence_chunks else 'fixed'} "
@@ -1793,6 +1799,7 @@ class GeminiRun(ApiRun):
         self.gemini_arm = ""
         self.codec = ""
         self.codecs: set[str] = set()
+        self.incomplete = ""
 
 
 def is_gemini_name(name: str) -> bool:
@@ -2238,6 +2245,9 @@ def run_gemini(
             ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
             if isinstance(e, ApiIncompleteResponse):
                 cacheable = False
+                stopped = f"incomplete response at {ep['episode']} chunk {at_chunk}: {_redact(str(e), key)}"
+                run.incomplete = stopped
+                log(f"STOPPED: {stopped}")
             if isinstance(e, ApiRateLimited):
                 stopped = f"rate limited at {ep['episode']} ({_redact(str(e), key)[:120]})"
         except Exception as e:
@@ -2389,6 +2399,8 @@ def run_entrant(
         entry["gemini_arm"] = run.gemini_arm
         entry["gemini_codec"] = run.codec
         entry["segment_rows"] = run.segments
+        if getattr(run, "incomplete", ""):
+            entry["incomplete"] = run.incomplete
     if not run.ok:
         entry["error"] = run.error
         entry["verdict"] = "did not load"
@@ -2702,7 +2714,10 @@ def main(argv: list[str] | None = None) -> int:
             json.dump(report, f, indent=2)
         print("report ->", out_path)
     print_verdict(report)
-    return 0
+    incomplete = [e["incomplete"] for e in entries if e.get("incomplete")]
+    for msg in incomplete:
+        print(f"STOPPED: {msg}", file=sys.stderr, flush=True)
+    return 1 if incomplete else 0
 
 
 if __name__ == "__main__":

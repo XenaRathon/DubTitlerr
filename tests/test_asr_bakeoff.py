@@ -6,8 +6,10 @@ is built from: WER math, the whisper/nemo router, the judge summary, and the
 defensive NeMo transcript parser whose return shapes move between nemo versions.
 """
 
+import http.client
 import struct
 import wave
+from urllib.error import URLError
 
 import pytest
 
@@ -2133,7 +2135,7 @@ def test_gemini_read_timeout_then_stop_is_two_requests_and_succeeds(monkeypatch,
 
 
 def test_gemini_connection_errors_before_send_keep_the_existing_retries(monkeypatch, _no_network):
-    refused = (None, {}, ConnectionRefusedError("refused"))
+    refused = (None, {}, URLError(ConnectionRefusedError("refused")))
     t = _Transport(*([refused] * (ab.API_MAX_RETRIES + 1)))
     run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
     assert len(t.calls) == ab.API_MAX_RETRIES + 1
@@ -2201,3 +2203,190 @@ def test_a_changed_silence_plan_misses_cached_chunks_whose_offsets_differ(monkey
     assert run2.ok, run2.error
     assert len(second.calls) == 2, "a cached chunk whose offsets differ from the current plan is a miss"
     assert [w["text"] for w in run2.words] == ["new0", "new1"]
+
+
+# ------------------------------------------------- Round 5: post-upload drops, legacy offsets, early stop
+
+
+def _g_incomplete(reason="MAX_TOKENS"):
+    return (
+        200,
+        {},
+        {
+            "candidates": [
+                _g_candidate(
+                    [{"audioTranscription": {"words": [{"word": "bad", "startOffset": "0.1s", "endOffset": "0.2s"}]}}],
+                    finish_reason=reason,
+                )
+            ]
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [
+        URLError("Name or service not known"),
+        URLError(ConnectionRefusedError("refused")),
+        URLError(TimeoutError("connect timed out")),
+    ],
+)
+def test_gemini_presend_urlerror_classes_keep_the_existing_retries(monkeypatch, capsys, _no_network, cause):
+    reply = (None, {}, cause)
+    t = _Transport(*([reply] * (ab.API_MAX_RETRIES + 1)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert len(t.calls) == ab.API_MAX_RETRIES + 1
+    assert "error" in run.episodes[0]
+    assert "double charge" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "cause",
+    [http.client.RemoteDisconnected("remote closed"), ConnectionResetError("reset")],
+)
+def test_gemini_post_upload_drops_are_ambiguous_and_resent_once(monkeypatch, capsys, _no_network, cause):
+    reply = (None, {}, cause)
+    t = _Transport(reply, reply)
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert len(t.calls) == 2
+    assert "error" in run.episodes[0]
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "double charge" in out
+
+
+def test_gemini_ambiguous_errors_share_the_single_resend_budget(monkeypatch, capsys, _no_network):
+    t = _Transport(
+        (None, {}, TimeoutError("read timed out")),
+        (None, {}, http.client.RemoteDisconnected("remote closed")),
+    )
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert len(t.calls) == 2
+    assert "error" in run.episodes[0]
+    out = capsys.readouterr().out
+    assert out.count("re-sending once") == 1 and "double charge" in out
+
+
+def test_gemini_post_upload_drop_then_stop_is_two_requests_and_succeeds(monkeypatch, capsys, _no_network):
+    t = _Transport((None, {}, http.client.RemoteDisconnected("remote closed")), _g_words(("Hi", 0.1, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1)
+    assert run.ok, run.error
+    assert len(t.calls) == 2
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_api_post_upload_drop_is_resent_once_not_five_times(monkeypatch, capsys, _no_network):
+    reply = (None, {}, http.client.RemoteDisconnected("remote closed"))
+    t = _Transport(reply, reply)
+    run = _run_api(monkeypatch, t, seconds=1)
+    assert len(t.calls) == 2
+    assert "error" in run.episodes[0]
+    assert "double charge" in capsys.readouterr().out
+
+
+def _offsetless_chunk_cache(tmp_path, video, base, *, name=FISH, out_name="api.json", chunk_s=1.0, word="cached"):
+    import hashlib
+    import re
+
+    out_path = str(tmp_path / out_name)
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", name)
+    cache_path = tmp_path / f"{out_name}.{slug}.jsonl"
+    input_key = hashlib.sha256(os.path.abspath(video).encode("utf-8")).hexdigest()
+    record = {
+        "base": base,
+        "chunk_s": chunk_s,
+        "kind": "chunk",
+        "input": input_key,
+        "index": 0,
+        "result": {
+            "text": word,
+            "words": [{"text": word, "start": 0.0, "end": 0.5}],
+            "segments": [{"text": word}],
+            "timing": "word",
+            "unaligned": 0,
+        },
+    }
+    cache_path.write_text(json.dumps(record) + "\n")
+    return out_path
+
+
+def test_offsetless_fixed_mode_chunk_record_is_a_cache_hit(monkeypatch, tmp_path, _no_network):
+    video = "Show - S01E01.mkv"
+    out_path = _offsetless_chunk_cache(tmp_path, video, ab.API_BASE_DEFAULT, word="cached")
+    t = _Transport()  # no replies: any request raises
+    run = _run_api(monkeypatch, t, videos=(video,), seconds=1, chunk_s=1.0, out_path=out_path)
+    assert t.calls == []
+    assert run.ok, run.error
+    assert [w["text"] for w in run.words] == ["cached"]
+
+
+def test_offsetless_silence_mode_chunk_record_is_a_cache_miss(monkeypatch, tmp_path, _no_network):
+    video = "Show - S01E01.mkv"
+    base = f"{ab.API_BASE_DEFAULT}|chunking=silence|min=0.8|max=1"
+    out_path = _offsetless_chunk_cache(tmp_path, video, base, word="old")
+    t = _Transport(_ok([{"word": "new", "start": 0, "end": 0.2}]))
+    run = _run_api(monkeypatch, t, videos=(video,), seconds=1, chunk_s=1.0, silence_chunks=True, out_path=out_path)
+    assert len(t.calls) == 1
+    assert [w["text"] for w in run.words] == ["new"]
+
+
+def test_offsetless_gemini_chunk_record_is_a_cache_miss(monkeypatch, tmp_path, _no_network):
+    video = "Show - S01E01.mkv"
+    url = f"{ab.GEMINI_BASE}/models/{ab.gemini_model(GEMINI_MODEL)}:generateContent"
+    base = f"{url}|arm=timing|chunking=silence|min=0.8|max=1"
+    out_path = _offsetless_chunk_cache(tmp_path, video, base, name=f"{GEMINI_MODEL}@timing", out_name="gem.json", word="old")
+    t = _Transport(_g_words(("new", 0.1, 0.2)))
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=1, out_path=out_path, chunk_min_s=1.0, chunk_max_s=1.0)
+    assert len(t.calls) == 1
+    assert [w["text"] for w in run.words] == ["new"]
+
+
+def test_gemini_stops_the_run_at_the_first_incomplete_chunk_and_keeps_finished_chunks(monkeypatch, capsys, tmp_path, _no_network):
+    out_path = str(tmp_path / "gem.json")
+    t = _Transport(_g_words(("first", 0.1, 0.2)), _g_incomplete("MAX_TOKENS"))
+    run = _run_gemini(
+        monkeypatch,
+        t,
+        videos=("ep1.mkv", "ep2.mkv"),
+        arm="timing",
+        seconds=2,
+        out_path=out_path,
+        chunk_min_s=1.0,
+        chunk_max_s=1.0,
+    )
+    assert len(t.calls) == 2, "no request after the first incomplete response"
+    assert "MAX_TOKENS" in run.episodes[0]["error"]
+    assert run.episodes[1]["error"].startswith("not-run:")
+    assert "MAX_TOKENS" in run.incomplete and "ep1.mkv" in run.incomplete and "chunk 1" in run.incomplete
+    chunks = _chunk_records(tmp_path)
+    assert len(chunks) == 1 and chunks[0]["result"]["words"][0]["text"] == "first"
+    out = capsys.readouterr().out
+    assert "MAX_TOKENS" in out and "ep1.mkv" in out and "chunk 1" in out
+
+
+def test_gemini_incomplete_response_exits_nonzero_naming_reason_episode_and_chunk(monkeypatch, capsys, tmp_path, _no_network):
+    t = _Transport(_g_words(("first", 0.1, 0.2)), _g_incomplete("MAX_TOKENS"))
+    real = ab.run_gemini
+
+    def fake_run_gemini(n, v, **kw):
+        return _run_gemini(monkeypatch, t, videos=v, seconds=2, name=n, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gemini", fake_run_gemini)
+    report = tmp_path / "r.json"
+    rc = ab.main(
+        [
+            "ep1.mkv",
+            "--models",
+            GEMINI_MODEL,
+            "--gemini-chunk-min-s",
+            "1",
+            "--gemini-chunk-max-s",
+            "1",
+            "--out",
+            str(report),
+        ]
+    )
+    assert rc != 0
+    assert report.exists()
+    seen = capsys.readouterr()
+    text = seen.out + seen.err
+    assert "MAX_TOKENS" in text and "ep1.mkv" in text and "chunk 1" in text
