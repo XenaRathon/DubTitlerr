@@ -107,3 +107,9 @@ Checked: HEAD is 7c0177a (matches REVIEW_SHA); criteria hash matches; `git diff 
 - **Full suite** (`.venv/bin` first on PATH): `.venv/bin/python -m pytest -p no:cacheprovider -o addopts="" -q` → `5455 passed in 306.82s`.
 - **Gate** (`.venv/bin` first on PATH): `procoder check tools/asr_bakeoff.py tests/test_asr_bakeoff.py docs/asr-bakeoff/README.md` → `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 142 hygiene finding(s) (0 blocking)`; `procoder lint` → `0 finding(s) (0 blocking)`.
 - `git diff --stat origin/main...HEAD` lists only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md` and this task file (all in Owns). No live API call was made.
+
+77cbc55 reviewer @ code-reviewer3: REJECT, verdict file reviews/20261214-asr-bakeoff-gemini/reviewer-77cbc55.json
+
+Checked: HEAD is 77cbc55 (matches REVIEW_SHA); criteria hash matches; `git diff --stat origin/main...HEAD` lists only the four Owns files. F1's regression test now separates fixed and silence chunks; F2's One Pace prompt test and 1200-term honorific cap pass; F3's speaker-only part is in `segment_rows` and the saved report; the Qwen/Gemini/API dry paths pass from `main()` and `--help` lists the shared `--glossaries` plus both entrant groups; the CI-only Python 3.11 venv imports `tools.asr_bakeoff` with no numpy/torch/transformers/faster_whisper and runs 135 passed, 3 skipped. `.venv` runs 138 passed; lint is clean.
+
+- **P1 [should-fix] `tools/asr_bakeoff.py:1588`**: the F1 fix builds a fixed-mode cache base as `<base>|chunking=fixed`. Caches written before this change store the old `<base>` value, so an existing fixed-chunk `--out` cache no longer matches and a fixed rerun re-sends every chunk and episode instead of resuming. The prior review explicitly asked to preserve old fixed-chunk keys; use the old base for fixed mode (or migrate old records) and keep the silence-mode suffix only for silence runs.
