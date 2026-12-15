@@ -1,6 +1,6 @@
 # feat(tools): MOSS-Transcribe-Diarize entrant for the ASR bake-off (#68)
 
-Status: open
+Status: closed 2026-12-15
 Created: 2026-12-15
 Type: code
 Review: single
@@ -30,11 +30,37 @@ No credit lines are required. Run the full suite with `.venv/bin` first on PATH 
 
 ## Acceptance criteria
 
-- [ ] A MOSS entrant runs through the existing API transport with a parser for `[start][Sxx] text [end]` output, speaker turns emitted for #134, and each doc claim cited.
-- [ ] Speaker tags and timestamps cannot reach WER text; a test proves it.
-- [ ] Tests need no network or model; the CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] A MOSS entrant runs through the existing API transport with a parser for `[start][Sxx] text [end]` output, speaker turns emitted for #134, and each doc claim cited.
+- [x] Speaker tags and timestamps cannot reach WER text; a test proves it.
+- [x] Tests need no network or model; the CI-only import loads no heavy module; the full-suite summary line and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=9ab89c08f968f1c7aa6e24e082fce1976165d92ba3af686f5b93c7b05cc4e47a -->
+
+Head: aa77e40f086adb964ff893be515c8a77d5a7e87a
+Criteria sha256: 0f739cddd1a06f604bfebc83da0b3731e1df5232c08fb2937941c0193f0ec09f
+
+- reviewer: code-reviewer3; review_sha 6320effdf1fe15a658a84644dc4e13988fc4bf7b; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-asr-bakeoff-moss/reviewer-6320eff.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668212317/job/152984961209 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668212317/job/152984960829 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668212317/job/152984961281 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/152985294971                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668220057/job/152984979683 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668220057/job/152984980112 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668220057/job/152984979433 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668220057/job/152984980084 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668220057/job/152984980130 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49668220057/job/152984979714 |
+
+<!-- close-gate:end -->
 
 ## Round 2 (reviewer3 findings K1, K2, N1 -- all fixed, each with a failing-first test)
 
@@ -91,6 +117,7 @@ c297e64 reviewer @ code-reviewer3: REJECT, verdict file reviews/20261215-asr-bak
 Checked: HEAD is c297e64 (matches REVIEW_SHA); `git diff --stat origin/main...HEAD` lists only the five Owns files, and the tree retains the env-record and Gemini entrants. The shared `_run_chunked_api` behavior leaves the existing api tests green; `moss:` routing, bearer/key redaction, verbose_json fallback, cache isolation, failed-chunk naming and per-chunk caching work. Targeted `tests/test_asr_bakeoff.py` passed; full suite with `.venv/bin` first on PATH: `5725 passed in 307.50s (0:05:07)`; `procoder lint` reports 0 findings. The Hugging Face model card confirms the README MOSS claims (0.9B, Apache-2.0, 50+ languages, 90-minute input, canonical `[start][Sxx]text[end]` format, verbose_json, 65536 token example); no trailer, personal data or local path is in the log or diff.
 
 Findings:
+
 - **K1 [should-fix] `tools/asr_bakeoff.py:2437`:** `ep["speakers"]` and `ep["chunks"]` are created only when `any("speaker" in s for s in ep_segments)`. A MOSS response with no `[Sxx]` tags (the parser's supported missing-tag case) therefore has no `chunks` key at all, unlike the Granite shape and contrary to the README ("Episodes carry `speakers` ... and `chunks`"). Emit the chunk spans for every MOSS episode (and an empty speaker list when there are no speakers).
 - **K2 [should-fix] `tools/asr_bakeoff.py:2707`:** when every canonical line is unreadable, `_parse_moss_spans` logs "unreadable, skipping" and returns no spans, but `parse_moss_response` then falls back to `segments = [{"text": text}]` and returns the raw unreadable text as the episode text. For input `"just some words no markers"` it returns that sentence as a segment with `text` unchanged, so the supposedly skipped line reaches WER and the report. Do not restore unreadable text when no valid span was parsed.
 - **N1 [nit] `tools/asr_bakeoff.py:2464`:** the parser returns the `unreadable` count, but `_run_chunked_api` only aggregates `unaligned`; the episode report has no unreadable-line count, so the count is not preserved after logging.
