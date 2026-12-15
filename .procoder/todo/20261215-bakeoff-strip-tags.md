@@ -34,3 +34,4 @@ Other branches edit the same file, so keep the diff small and local; don't refor
 - `CHANGELOG.md`: one `[Unreleased]` `Fixed` line for the tag stripping plus `scoring_strips_tags`.
 - Evidence: `5602 passed in 303.85s (0:05:03)` (full suite, `.venv/bin` first on PATH, single `-q`); targeted `tests/test_asr_bakeoff.py`: `210 passed in 2.70s`; `ruff check` and `ruff format --check` clean on both Python files; `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 234 hygiene finding(s) (1 blocking)` — the blocking item is pre-existing environmental (procoder's python-tests step uses system python, 0 passed/0 failed at collection; the full suite passes under `.venv/bin`).
 - Escalations: none.
+- HEAD: `05d62ee8fe58ff03bf571ce7d1d19319e7cecb04` (code commit; this line added in the follow-up commit).
