@@ -56,6 +56,10 @@ flowchart LR
 - Per-show glossary mined from your files and wiki-verified, with a per-show wiki override.
 - Per-episode Plex refresh as each episode finishes.
 
+## ASR backend
+
+Transcription uses faster-whisper by default (`large-v3-turbo`, or `WHISPER_MODEL`). Set `ASR_BACKEND=audiocpp` (aliases `audio.cpp` and `cohere`) to use the experimental audio.cpp backend for Cohere Transcribe 2 instead. It needs the `audiocpp_cli` binary and a GGUF model: `AUDIOCPP_MODEL` gives the model path (default `MODEL_DIR/cohere-transcribe-2.gguf`), and `AUDIOCPP_CLI_BIN`, `AUDIOCPP_FAMILY`, `AUDIOCPP_BACKEND`, `AUDIOCPP_SAMPLE_RATE`, `AUDIOCPP_CHUNK_BATCH`, `AUDIOCPP_CLI_TIMEOUT` and `AUDIOCPP_EXTRA_ARGS` configure the CLI. It is experimental and not the tested default; the model bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars, as in [Redo an episode from scratch](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#redo-an-episode-from-scratch); the next sweep re-transcribes it.
+
 ## Quickstart
 
 ```sh

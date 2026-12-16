@@ -195,6 +195,17 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `SHOW_NAME`                          | _(empty)_        | Override the show name derived from the path                                                   |
 | `GLOSSARY_FILE`                      | _(empty)_        | Override the glossary resolved from the show                                                   |
 | `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `1800` / `60`    | Seconds                                                                                        |
+| `ASR_BACKEND`                        | _(unset)_        | `audiocpp`/`audio.cpp`/`cohere`: experimental audio.cpp backend; else faster-whisper           |
+| `AUDIOCPP_MODEL`                     | _(default path)_ | GGUF model path for `ASR_BACKEND=audiocpp`; default is `MODEL_DIR/cohere-transcribe-2.gguf`    |
+| `AUDIOCPP_CLI_BIN`                   | `audiocpp_cli`   | `audiocpp_cli` binary name or path                                                             |
+| `AUDIOCPP_FAMILY`                    | `cohere_asr2`    | model family passed to `audiocpp_cli --family`                                                 |
+| `AUDIOCPP_BACKEND`                   | _(by device)_    | compute backend passed to `audiocpp_cli --backend` (cpu when `ASR_DEVICE=cpu`, else cuda)      |
+| `AUDIOCPP_SAMPLE_RATE`               | `16000`          | sample rate used to convert word sample offsets to seconds                                     |
+| `AUDIOCPP_CHUNK_BATCH`               | `8`              | chunks per batch call for long files; `1` disables chunked calls                               |
+| `AUDIOCPP_CLI_TIMEOUT`               | `7200`           | seconds one `audiocpp_cli` invocation may take                                                 |
+| `AUDIOCPP_EXTRA_ARGS`                | _(unset)_        | extra CLI flags, shell-split without running a shell                                           |
+
+`ASR_BACKEND=audiocpp` selects the experimental Cohere Transcribe 2 backend through audio.cpp; it is not the tested default, and the bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars (see [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)); the next sweep re-transcribes it.
 
 ### Repair
 
