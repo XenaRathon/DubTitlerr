@@ -156,7 +156,7 @@ architecture, not on a bad result.
 
 The September table above compared Whisper with NeMo and Qwen models. This round put newer contenders (Cohere Transcribe 2, Google's Gemini transcription models) next to Whisper, scored by word error rate against a reference transcript.
 
-**This is one show on one machine. It is not a general ranking.** Read the order within this table, and don't set these numbers beside the September ones: they come from separate runs.
+**This is one show on one machine. It is not a general ranking.** Read the order within this table.
 
 | Model                                           | WER on Kaguya |
 | ----------------------------------------------- | ------------: |
@@ -169,7 +169,7 @@ The September table above compared Whisper with NeMo and Qwen models. This round
 
 ### The verdict
 
-Keep faster-whisper `large-v3-turbo` at int8 with beam 7. That is what `WHISPER_MODEL`, `COMPUTE_TYPE` and `WHISPER_BEAM_SIZE` default to, so nothing changes. The best challenger, the full Cohere model, was 0.07 points behind turbo, a gap one show cannot settle.
+Keep faster-whisper `large-v3-turbo` at int8 with beam 7. That is what `WHISPER_MODEL`, `COMPUTE_TYPE` and `WHISPER_BEAM_SIZE` default to, so nothing changes. The best challenger, the full Cohere model, was 0.07 points behind turbo.
 
 ### Separating the vocals first did not help
 
@@ -186,7 +186,7 @@ The Cohere entrant times each word with a separate alignment step. That step nee
 
 ### Known issue: Gemini transcribe-1 can loop
 
-On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API reports as `MAX_TOKENS`. A fix is not merged yet ([#140](https://github.com/XenaRathon/DubTitlerr/issues/140)). Since 0.4.2 the bake-off tool saves such a response so you can read it, and does not cache the chunk.
+On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API reports as `MAX_TOKENS`. A fix is not merged yet ([#140](https://github.com/XenaRathon/DubTitlerr/issues/140)).
 
 ### Not done yet
 

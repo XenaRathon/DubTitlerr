@@ -92,7 +92,7 @@ Then open `http://<host>:8842/review/setup` to create the admin account. Finishe
 
 ## What's new in 0.4.2
 
-0.4.2 needs no upgrade steps. Most of it is for people who compare speech models: the developer bake-off tool gained Granite and MOSS entrants, a record of the environment in each report, and a cleaner score (speaker and sound-cue tags no longer count as words). A first round of results is on the [Choosing an ASR model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-an-ASR-Model) page: on one show, `large-v3-turbo` at int8 stays the default. For glossaries there is a new `glossary_audit.py`, which reports junk names that an older intake left behind, and `WIKI_HOST_ALLOW=*`, which opts into any public https MediaWiki; wiki fetches are also stricter about which addresses they contact. The full list is in the [changelog](CHANGELOG.md#042---2026-12-16).
+0.4.2 needs no upgrade steps. Most of it is for people who compare speech models: the developer bake-off tool gained Granite and MOSS entrants, a record of the environment in each report, and a cleaner score (speaker and sound-cue tags no longer count as words). A first round of results is on the [Choosing an ASR model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-an-ASR-Model) page: on one show, `large-v3-turbo` at int8 stays the default. For glossaries there is a new `glossary_audit.py` (run it from a source checkout; the image does not contain it), which reports junk names that an older intake left behind, and `WIKI_HOST_ALLOW=*`, which opts into any public https MediaWiki; wiki fetches are also stricter about which addresses they contact. The full list is in the [changelog](CHANGELOG.md#042---2026-12-16).
 
 ## Status
 
