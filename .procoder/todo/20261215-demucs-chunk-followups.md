@@ -27,3 +27,22 @@ Merge origin/main into your branch before you finish. Run the full suite with `.
 ## Evidence
 
 ## Result
+
+Done on branch `fix/demucs-chunk-followups`; `origin/main` was already the base (merge-base equals `origin/main`), so no merge was needed. No push.
+
+What changed (one line each):
+- `tools/separate_vocals.py`: new `_WINDOW_FRAME_TOLERANCE = 8` (half a millisecond at 16 kHz; covers the ±1–2 frame 44.1 kHz round-trip shift, while a bigger gap means a wrong or truncated window and still fails loudly); `_append_window_wav` pads a short stem with silence or trims a long one back to the plan's `expected_frames` and logs the adjustment once per episode; `_separate_in_windows` passes each window's planned frame count plus one per-episode log flag; module docstring gains the I2 sentence.
+- `tests/test_separate_vocals.py`: `_run` gained a `device` passthrough (default unchanged); new `ShiftConvert` stub plus four I1 tests (±2 frames blends to the planned 192000-frame total with exactly one "frame count adjusted" line, a last window two frames short of the overlap succeeds at the planned total, a 1000-frame gap fails the episode with a tolerance error) and one I2 test (no `device` in the `cache_key`/`stem_paths` signatures; a cpu run reuses the cuda stem with no new separator call).
+- `docs/asr-bakeoff/README.md`: one I2 sentence in the separate_vocals section.
+- `CHANGELOG.md`: one `[Unreleased]` Fixed line for both findings.
+- `.procoder/todo/20261215-demucs-chunk-followups.md`: this Result.
+
+Evidence (all with `.venv/bin` first on PATH):
+- New I1 tests failed before the fix for the right reasons (±2 gave 192006/191994 frames, the short last window failed the episode, the 1000-frame gap silently succeeded 1000 frames short); after the fix all pass.
+- I2 pin mutation-proved: adding `device` to `cache_key` fails the I2 test; production file restored byte-identical from backup (no `device` in the key, 29 tests green after restore).
+- Full suite `python -m pytest -q` prints dots only with no summary line, exit code 0 (5747 collected via `--collect-only -q`).
+- `procoder check` on the five files: `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 44 hygiene finding(s) (0 blocking)`, exit 0 (an intermediate run flagged only the new helper signature and one blank-line pair in the new tests; both collapsed, no other code touched).
+- `git diff --stat origin/main...HEAD` lists only Owns files plus the one README sentence the Description explicitly requires.
+
+Escalations:
+- Scope note: the Description asks for the README sentence while Owns lists only the module docstring; I added the one README sentence and report it here so the stat shows it. No GPU or real Demucs run was attempted; all new tests stub the separator and convert seams on CPU.

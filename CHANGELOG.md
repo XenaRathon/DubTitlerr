@@ -20,6 +20,7 @@ that shipped since.
 
 - `tools/asr_bakeoff.py` strips speaker and sound-cue tags (`<|...|>`, `[...]`, `(...)`) from hypothesis text before WER scoring and records `scoring_strips_tags: true` in the report.
 - `tools/asr_bakeoff.py`: a fatal CUDA error inside the Cohere aligner is no longer wrapped twice, an unreadable CTC class count disables the aligner once with a logged line, and a fatal entrant's report label matches its normal label.
+- `tools/separate_vocals.py`: a window stem within a few frames of the plan (44.1 kHz round-trip shift) is padded or trimmed back to the plan with one logged line per episode instead of failing the episode, and the cache-key decision to leave the device out (CPU and CUDA share one file) is documented.
 
 ## 0.4.1 - 2026-12-15
 
