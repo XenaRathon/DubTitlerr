@@ -1,6 +1,6 @@
 # feat: opt-in remote ffmpeg over SSH for sshfs-mounted libraries (step 3 of the audio.cpp contribution)
 
-Status: open
+Status: closed 2026-12-16
 Created: 2026-12-16
 Type: code
 Review: single
@@ -24,11 +24,37 @@ Read the contributor's patch ~/work/code/.team/inbox/audiocpp-contrib.patch: `re
 
 ## Acceptance criteria
 
-- [ ] With `FFMPEG_SSH` unset or off, no `ssh` is ever run and extract_wav/extract_sub behave exactly as on main (tested, including on a path under an sshfs mount); with it on, the three mapping methods work and the longest prefix wins.
-- [ ] A host value that could be read as an ssh option, or that contains whitespace or control characters, is rejected from every source; remote paths with spaces and shell metacharacters are quoted safely; all tested.
-- [ ] SSH use and every fallback to local ffmpeg are logged (with the reason), output is streamed to disk without holding the whole stream in memory, partial files are removed on failure, settings are registered and documented, and the full suite and `procoder check` pass.
+- [x] With `FFMPEG_SSH` unset or off, no `ssh` is ever run and extract_wav/extract_sub behave exactly as on main (tested, including on a path under an sshfs mount); with it on, the three mapping methods work and the longest prefix wins.
+- [x] A host value that could be read as an ssh option, or that contains whitespace or control characters, is rejected from every source; remote paths with spaces and shell metacharacters are quoted safely; all tested.
+- [x] SSH use and every fallback to local ffmpeg are logged (with the reason), output is streamed to disk without holding the whole stream in memory, partial files are removed on failure, settings are registered and documented, and the full suite and `procoder check` pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=01201175d750da0cd876aa74a106f8f63936b58fd3ee730af5538e04f8713bba -->
+
+Head: 965ad3540c03e37c95e46468fd0190744e06974b
+Criteria sha256: cb4812f816f3e08740c3dd43afb1932013c0a82c62ec9fb3b293d7b47f53ffc0
+
+- reviewer: code-reviewer3; review_sha 6746c098562738c519c29714342b830d578869b2; verdict PASS; file /home/xena/work/code/.team/reviews/20261216-ffmpeg-ssh/reviewer-6746c09.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917191891/job/153845963804 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917191891/job/153845963919 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917191891/job/153845963166 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153846282463                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917196832/job/153845968159 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917196832/job/153845968814 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917196832/job/153845967336 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917196832/job/153845967949 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917196832/job/153845967841 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49917196832/job/153845967877 |
+
+<!-- close-gate:end -->
 
 ## Result
 
