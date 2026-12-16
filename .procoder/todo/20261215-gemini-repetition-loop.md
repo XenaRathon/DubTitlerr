@@ -31,3 +31,22 @@ Run the full suite with `.venv/bin` first on PATH (single `-q`; if it prints no 
 ## Evidence
 
 ## Result
+
+1. What changed: one line each.
+- `tools/asr_bakeoff.py`: `find_gemini_repetition` (run of one trimmed line >= `GEMINI_LOOP_MIN_REPEAT = 6`) plus `GeminiRepetitionLoop(ApiIncompleteResponse)` raised from `parse_gemini_response` for STOP and non-STOP responses alike, with the message `repetition loop: <line> repeated <n> times (finishReason <reason>, <tokens> output tokens)`.
+- `tools/asr_bakeoff.py`: on a loop, `run_gemini` retries the chunk once from 5 s earlier (`GEMINI_LOOP_RETRY_SHIFT_S`, clamped at 0) under its own shifted cache offsets, logging the retry and its result; a retry that also loops fails with the loop message and its own failed-chunk capture.
+- `tests/test_asr_bakeoff.py`: 7 tests (detector true/false, exact loop message, old message kept, STOP-loop raises while doubled-line STOP parses, retry success with shifted cache key, double-loop failure with capture).
+- `docs/asr-bakeoff/README.md`: one repetition-loop bullet in the Gemini section.
+- `CHANGELOG.md`: one `[Unreleased]` Fixed line.
+- `.procoder/todo/20261215-gemini-repetition-loop.md`: this Result.
+
+2. Evidence: commands run and outcome, per criterion.
+- TDD red: the 7 new tests failed before any production edit (`AttributeError` on the missing names; the double-loop run showed the old `Gemini finishReason MAX_TOKENS` message).
+- Criterion 1: `python -m pytest tests/test_asr_bakeoff.py -q` green; detector returns `("Forever", 10)` on the doubled-lines-then-`Forever`-x10 fixture and `None` on doubled-lines-only; retry test asserts 3 requests (chunk 0, loop, retry), a `repetition loop ... retrying once` log line, and exactly one chunk record at the shifted start.
+- Criterion 2: genuine-MAX_TOKENS test asserts the old `Gemini finishReason MAX_TOKENS: chunk is incomplete` message and `not isinstance(..., GeminiRepetitionLoop)`; both retry tests assert the failed-capture file exists.
+- Criterion 3: full suite `python -m pytest -q` exit 0, dots only with no summary line; `procoder check` gate `4 clean, 0 unformatted, 0 out of scope, 309 hygiene finding(s) (0 blocking)`; `git diff --stat origin/main...HEAD` lists only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md`, `CHANGELOG.md`, `.procoder/todo/20261215-gemini-repetition-loop.md`.
+
+3. Escalations.
+- No temperature knob: the documented `generationConfig.audioTranscriptionConfig` for this request shape is `{languageCodes, wordTimestamp, diarization, customVocabulary, mode}` (docs comment above `GEMINI_PREFIX`, read 2026-12-15), with no sampling field in either Transcribe guide, so the retry varies the audio boundary instead; cited in code, README and here.
+- Detection and retry apply to both transcribe-1 and 3.5 responses because the parse path is shared; the observed failure was transcribe-1 only.
+

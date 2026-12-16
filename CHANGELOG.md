@@ -18,6 +18,7 @@ that shipped since.
 
 ### Fixed
 
+- `tools/asr_bakeoff.py` (Gemini entrant): a chunk response stuck in a line-repetition loop fails by name (`repetition loop: <line> repeated <n> times (finishReason <reason>, <tokens> output tokens)`) and is retried once from 5 s earlier under its own cache offsets; a genuine `MAX_TOKENS` without a loop keeps today's message.
 - `tools/asr_bakeoff.py` strips speaker and sound-cue tags (`<|...|>`, `[...]`, `(...)`) from hypothesis text before WER scoring and records `scoring_strips_tags: true` in the report.
 - `tools/asr_bakeoff.py`: a fatal CUDA error inside the Cohere aligner is no longer wrapped twice, an unreadable CTC class count disables the aligner once with a logged line, and a fatal entrant's report label matches its normal label.
 
