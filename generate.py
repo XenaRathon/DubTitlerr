@@ -53,6 +53,7 @@ import json
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -82,6 +83,9 @@ from common import (
     stamp_valid,
     superseded_stamp,
     ts_srt,
+)
+from common import (
+    resolve_ssh_remote as _resolve_ssh_remote,
 )
 
 EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
@@ -401,7 +405,101 @@ def _apply_audio_start_offset(words, segments, audio_duration, offset):
     return audio_duration
 
 
+def _extract_wav_ssh(ssh_host: str, remote_video: str, idx: int, wav: str) -> bool:
+    """Run `ffmpeg` on the remote SSH host, stream raw PCM to a headerless sibling
+    temp file, then write `wav` with the WAV header and the true PCM length."""
+    remote_cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-v",
+        "error",
+        "-i",
+        remote_video,
+        "-map",
+        f"0:{idx}",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+    ]
+    if AUDIO_FILTER:
+        remote_cmd += ["-af", AUDIO_FILTER]
+    remote_cmd += ["-f", "s16le", "pipe:1"]
+
+    raw = wav + ".pcm"
+
+    def _drop() -> None:
+        for path in (wav, raw):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    rc, tail = common.run_ssh_to_file(
+        common.ssh_command(ssh_host, remote_cmd),
+        raw,
+        timeout=FFMPEG_TIMEOUT,
+    )
+    if rc != 0:
+        _drop()
+        common.note_ssh_fallback(ssh_host, rc, tail, remote_video)
+        return False
+    try:
+        size = os.path.getsize(raw)
+    except OSError:
+        _drop()
+        common.note_ssh_fallback(ssh_host, "empty output", tail, remote_video)
+        return False
+    if size % 2:
+        size -= 1
+    if size <= 1000:
+        _drop()
+        common.note_ssh_fallback(ssh_host, "empty output", tail, remote_video)
+        return False
+    try:
+        header = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF",
+            36 + size,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            1,
+            16000,
+            32000,
+            2,
+            16,
+            b"data",
+            size,
+        )
+        with open(raw, "rb") as src, open(wav, "wb") as dst:
+            dst.write(header)
+            remaining = size
+            while remaining > 0:
+                chunk = src.read(min(1 << 20, remaining))
+                if not chunk:
+                    raise OSError("short read from raw PCM file")
+                dst.write(chunk)
+                remaining -= len(chunk)
+        os.remove(raw)
+    except OSError:
+        _drop()
+        common.note_ssh_fallback(ssh_host, "header write failed", tail, remote_video)
+        return False
+    return os.path.exists(wav) and os.path.getsize(wav) > 1000
+
+
 def extract_wav(video, idx, wav):
+    remote = _resolve_ssh_remote(video)
+    if remote is not None:
+        ssh_host, remote_video = remote
+        common.log_ssh_use(video, ssh_host)
+        if _extract_wav_ssh(ssh_host, remote_video, idx, wav):
+            return True
+
     cmd = [
         "ffmpeg",
         "-nostdin",

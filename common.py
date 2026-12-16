@@ -12,6 +12,7 @@ import http.client
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -1082,7 +1083,245 @@ def signs_sub_streams(video, sub_langs):
     return [signs[0]] if signs else [idx for idx, _ in tracks]
 
 
+SSH_DEFAULT_CONNECT_TIMEOUT = 15
+SSH_CONNECT_TIMEOUT_MAX = 300
+SSH_FALLBACK_COUNT = 0
+_SSH_LOGGED: set[str] = set()
+
+
+def ssh_enabled() -> bool:
+    """FFMPEG_SSH is an explicit opt-in: unset or false-like is off, 1/true/yes/on is on."""
+    raw = os.environ.get("FFMPEG_SSH")
+    if raw is None or not raw.strip():
+        return False
+    value = raw.strip().lower()
+    if value in ("0", "false", "no", "off"):
+        return False
+    if value in ("1", "true", "yes", "on"):
+        return True
+    raise ValueError(f"FFMPEG_SSH must be 1 or 0 (true/false, yes/no, on/off), got {raw!r}")
+
+
+def ssh_connect_timeout() -> int:
+    raw = os.environ.get("FFMPEG_SSH_CONNECT_TIMEOUT", "").strip()
+    if not raw:
+        return SSH_DEFAULT_CONNECT_TIMEOUT
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            f"FFMPEG_SSH_CONNECT_TIMEOUT must be a whole number between 1 and {SSH_CONNECT_TIMEOUT_MAX} (got {raw!r})"
+        ) from None
+    if not 1 <= value <= SSH_CONNECT_TIMEOUT_MAX:
+        raise ValueError(f"FFMPEG_SSH_CONNECT_TIMEOUT must be between 1 and {SSH_CONNECT_TIMEOUT_MAX} (got {value})")
+    return value
+
+
+def _safe_ssh_host(host: str) -> bool:
+    if not host or host.startswith("-"):
+        return False
+    return not any(ch.isspace() or ord(ch) < 0x20 or 0x7F <= ord(ch) <= 0x9F for ch in host)
+
+
+def _require_ssh_host(host: str, source: str) -> str:
+    if not _safe_ssh_host(host):
+        raise ValueError(f"{source} is not a safe ssh host: must not start with '-' or contain whitespace or control characters")
+    return host
+
+
+def ssh_command(host: str, remote_cmd: list[str], *, timeout: int | None = None) -> list[str]:
+    """Build the ssh argv: BatchMode, a configurable ConnectTimeout, `--`, the validated host,
+    then the shell-quoted remote command. Host-key checking stays the user's ssh config."""
+    _require_ssh_host(host, "ssh host")
+    if timeout is None:
+        timeout = ssh_connect_timeout()
+    return ["ssh", "-o", "BatchMode=yes", "-o", f"ConnectTimeout={timeout}", "--", host, shlex.join(remote_cmd)]
+
+
+def _short_ssh_tail(stderr, remote_video: str = "") -> str:
+    if isinstance(stderr, bytes):
+        text = stderr.decode("utf-8", "replace")
+    else:
+        text = str(stderr or "")
+    if remote_video:
+        text = text.replace(remote_video, os.path.basename(remote_video) or "video")
+    text = " ".join(text.split())
+    return text if len(text) <= 200 else "..." + text[-200:]
+
+
+def log_ssh_use(video: str, host: str) -> None:
+    key = os.path.realpath(video)
+    if key in _SSH_LOGGED:
+        return
+    _SSH_LOGGED.add(key)
+    log(f"ffmpeg over ssh on {host}")
+
+
+def note_ssh_fallback(host: str, reason, stderr=b"", remote_video: str = "") -> None:
+    global SSH_FALLBACK_COUNT
+    SSH_FALLBACK_COUNT += 1
+    why = f"exit {reason}" if isinstance(reason, int) else str(reason)
+    tail = _short_ssh_tail(stderr, remote_video)
+    detail = f": {tail}" if tail else ""
+    log(f"ffmpeg ssh fallback on {host} ({why}){detail}; falling back to local ffmpeg (fallbacks={SSH_FALLBACK_COUNT})")
+
+
+def _unescape_mount_field(s: str) -> str:
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), s)
+
+
+def _remote_join(remote_root: str, rel: str) -> str:
+    root = remote_root.rstrip("/")
+    if rel == ".":
+        return root or "/"
+    if root:
+        return root + "/" + rel
+    return ("/" + rel) if remote_root.startswith("/") else rel
+
+
+def _prefix_relative(real: str, local_prefix: str) -> str | None:
+    lp = os.path.realpath(local_prefix)
+    if real == lp or real.startswith(lp.rstrip("/") + "/"):
+        return os.path.relpath(real, lp)
+    return None
+
+
+def resolve_ssh_remote(video: str, *, mounts_path: str = "/proc/mounts") -> tuple[str, str] | None:
+    """Map a local path to ``(ssh_host, remote_path)`` when FFMPEG_SSH is on.
+
+    The three mapping methods (FFMPEG_SSH_MAP, FFMPEG_SSH_HOST + prefixes, sshfs mounts)
+    are all considered and the longest matching local prefix wins. Unsafe hosts are
+    rejected (env settings raise naming the variable; /proc/mounts entries are skipped)."""
+    if not ssh_enabled():
+        return None
+    real = os.path.realpath(video)
+    candidates: list[tuple[int, int, str, str]] = []
+
+    def add(local_prefix: str, host: str, remote_root: str, priority: int) -> None:
+        rel = _prefix_relative(real, local_prefix)
+        if rel is None:
+            return
+        candidates.append((len(os.path.realpath(local_prefix)), priority, host, _remote_join(remote_root, rel)))
+
+    ssh_map = os.environ.get("FFMPEG_SSH_MAP", "")
+    if ssh_map.strip():
+        for raw_entry in ssh_map.split(","):
+            entry = raw_entry.strip()
+            if not entry:
+                continue
+            if "=" not in entry:
+                raise ValueError("FFMPEG_SSH_MAP entry must be local_prefix=host:remote_path")
+            local_prefix, target = entry.split("=", 1)
+            if ":" not in target:
+                raise ValueError("FFMPEG_SSH_MAP entry must be local_prefix=host:remote_path")
+            host, remote_root = target.split(":", 1)
+            _require_ssh_host(host, "FFMPEG_SSH_MAP")
+            local_prefix = local_prefix.strip()
+            if not local_prefix:
+                raise ValueError("FFMPEG_SSH_MAP entry must have a non-empty local prefix")
+            add(local_prefix, host, remote_root, 2)
+
+    raw_host = os.environ.get("FFMPEG_SSH_HOST")
+    if raw_host:
+        _require_ssh_host(raw_host, "FFMPEG_SSH_HOST")
+        local_prefix = os.environ.get("FFMPEG_SSH_LOCAL_PREFIX") or "/"
+        remote_prefix = os.environ.get("FFMPEG_SSH_REMOTE_PREFIX") or "/"
+        add(local_prefix, raw_host, remote_prefix, 1)
+
+    try:
+        with open(mounts_path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        lines = []
+    for line in lines:
+        parts = line.split()
+        if len(parts) < 3:
+            continue
+        src, mnt, fstype = _unescape_mount_field(parts[0]), _unescape_mount_field(parts[1]), parts[2]
+        if fstype != "fuse.sshfs" or ":" not in src:
+            continue
+        host, remote_root = src.split(":", 1)
+        if not _safe_ssh_host(host):
+            continue
+        mnt_norm = mnt.rstrip("/") or "/"
+        add(mnt_norm, host, remote_root, 0)
+
+    if not candidates:
+        return None
+    best = max(candidates, key=lambda c: (c[0], c[1]))
+    return best[2], best[3]
+
+
+def _stderr_tail(err_file) -> bytes:
+    err_file.seek(0, os.SEEK_END)
+    size = err_file.tell()
+    err_file.seek(max(0, size - 2000))
+    return err_file.read()
+
+
+def run_ssh_to_file(cmd: list[str], out_path: str, *, timeout: int) -> tuple[int | str, bytes]:
+    """Run an ssh command with stdout streamed straight to ``out_path`` and stderr captured
+    in a temp file; returns ``(returncode or failure label, stderr tail)``."""
+    err = tempfile.TemporaryFile()
+    try:
+        try:
+            with open(out_path, "wb") as fh:
+                proc = subprocess.run(cmd, stdout=fh, stderr=err, stdin=subprocess.DEVNULL, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return "timeout", _stderr_tail(err)
+        except OSError as e:
+            return f"start failed: {type(e).__name__}", b""
+        return proc.returncode, _stderr_tail(err)
+    finally:
+        err.close()
+
+
+def _extract_sub_ssh_attempt(
+    ssh_host: str, remote_video: str, idx: int, out: str, *, copy: bool = True, timeout: int = 180
+) -> tuple[bool, int | str, bytes]:
+    fmt = os.path.splitext(out)[1].lstrip(".").lower() or "ass"
+    remote_cmd = ["ffmpeg", "-nostdin", "-v", "error", "-i", remote_video, "-map", f"0:{idx}"]
+    if copy:
+        remote_cmd += ["-c:s", "copy"]
+    remote_cmd += ["-f", fmt, "pipe:1"]
+    rc, tail = run_ssh_to_file(ssh_command(ssh_host, remote_cmd), out, timeout=timeout)
+    ok = rc == 0 and os.path.exists(out) and os.path.getsize(out) > 0
+    if not ok:
+        try:
+            os.remove(out)
+        except OSError:
+            pass
+        if rc == 0:
+            rc = "empty output"
+    return ok, rc, tail
+
+
+def extract_sub_ssh(
+    ssh_host: str,
+    remote_video: str,
+    idx: int,
+    out: str,
+    *,
+    copy: bool = True,
+    timeout: int = 180,
+) -> bool:
+    """Run `ffmpeg` on `ssh_host` to extract subtitle stream `idx` over SSH into `out`."""
+    ok, _rc, _tail = _extract_sub_ssh_attempt(ssh_host, remote_video, idx, out, copy=copy, timeout=timeout)
+    return ok
+
+
 def extract_sub(video, idx, out):
+    remote = resolve_ssh_remote(video)
+    if remote is not None:
+        ssh_host, remote_video = remote
+        log_ssh_use(video, ssh_host)
+        last_rc, last_tail = 0, b""
+        for copy in (True, False):
+            ok, last_rc, last_tail = _extract_sub_ssh_attempt(ssh_host, remote_video, idx, out, copy=copy)
+            if ok:
+                return True
+        note_ssh_fallback(ssh_host, last_rc, last_tail, remote_video)
+
     subprocess.run(
         ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", "-c:s", "copy", out],
         capture_output=True,
