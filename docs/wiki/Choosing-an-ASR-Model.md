@@ -33,6 +33,7 @@ models, an actual ground-truth script (how that happened is below). Lower is bet
 per-entrant numbers behind this table — VRAM peak, load and wall time, confidence
 distributions — are in
 [`docs/asr-bakeoff/`](https://github.com/xenarathon/DubTitlerr/tree/main/docs/asr-bakeoff).
+A later round on one show, with newer models, is [further down](#a-second-round-kaguya-december-2026).
 
 ---
 
@@ -148,6 +149,52 @@ only public inference method is `generate()`, prompted chat-style
 method, no alignment output, nothing timestamp-shaped anywhere in the class. A model that
 cannot produce timing cannot produce a dubtitle, regardless of its WER — disqualified on
 architecture, not on a bad result.
+
+---
+
+## A second round: Kaguya, December 2026
+
+The September table above compared Whisper with NeMo and Qwen models. This round put newer contenders (Cohere Transcribe 2, Google's Gemini transcription models) next to Whisper, scored by word error rate against a reference transcript.
+
+**This is one show on one machine. It is not a general ranking.** Read the order within this table.
+
+| Model                                           | WER on Kaguya |
+| ----------------------------------------------- | ------------: |
+| faster-whisper large-v3-turbo                   |    **17.88%** |
+| Cohere Transcribe 2 (full)                      |        17.95% |
+| faster-whisper large-v3                         |        18.03% |
+| Gemini transcribe-1 (`gemini-transcribe-1`)     |        18.65% |
+| Cohere Transcribe 2 nano                        |        19.59% |
+| Gemini 3.5 transcribe (`gemini-3.5-transcribe`) |        19.83% |
+
+### The verdict
+
+Keep faster-whisper `large-v3-turbo` at int8 with beam 7. That is what `WHISPER_MODEL`, `COMPUTE_TYPE` and `WHISPER_BEAM_SIZE` default to, so nothing changes. The best challenger, the full Cohere model, was 0.07 points behind turbo.
+
+### Separating the vocals first did not help
+
+Running Demucs over the dub track before transcribing did not improve any model's score. If you still want to try it on your own audio, the chunked separation in `tools/separate_vocals.py` bounds system RAM. Two settings were measured:
+
+| `--chunk-min` | Peak system RAM (RSS) | VRAM      | Time  |
+| ------------: | --------------------: | --------- | ----- |
+|            10 |              4.02 GiB | 553 MiB   | 281 s |
+|             5 |              2.69 GiB | not given | 293 s |
+
+### Cohere needs its alignment tokenizer
+
+The Cohere entrant times each word with a separate alignment step. That step needs a tokenizer that is cached by one online load of the model. A run that is offline from the start falls back to the model's root tokenizer (16384 ids, blank id 13764), which does not fit the 14965-class alignment head. The bake-off tool then retries with the tokenizer stored in the model's subfolder, and if that still does not fit it turns the aligner off for the run and reports why. The transcript text is kept, but words without a time cannot become subtitle cues, and the report counts them as `unaligned_words`. The details are in [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md), under "Resilience on GPU runs".
+
+### Known issue: Gemini transcribe-1 can loop
+
+On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API reports as `MAX_TOKENS`. A fix is not merged yet ([#140](https://github.com/XenaRathon/DubTitlerr/issues/140)).
+
+### Not done yet
+
+Scoring who said what. The speaker data that the Granite, MOSS and Gemini entrants return is recorded in reports, but no speaker-attribution score exists ([#134](https://github.com/XenaRathon/DubTitlerr/issues/134)).
+
+### Rerunning it
+
+To rerun this on your own show, see [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md).
 
 ---
 

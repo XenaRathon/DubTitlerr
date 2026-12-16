@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.4.1`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.4.2`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -567,6 +567,14 @@ has one member of 33. The full key list is in the docstring of `wiki_scope.py`.
 ```sh
 python3 glossary_verify.py "/config/glossaries/<Show>.json" [--wiki URL] [--force]
 ```
+
+`glossary_audit.py` checks a glossary for junk names. It reports by default. It is not in the image, so run it from a source checkout (Python 3.11 or newer), with `WIKI_CACHE_DIR` pointing at a copy of the wiki cache:
+
+```sh
+python3 glossary_audit.py [--fix] [--titles FILE] "<Show>.json"
+```
+
+It flags a name in `names` for one of two reasons, and says which: verify gave it a junk flag (`english-word`, `sentence-initial-only`, `common-word`, `below-floor` or `no-match`), or it is a capitalised ordinary word with no exact wiki page. A name with an exact wiki page is never reported, and a lowercase entry is never reported as an ordinary word. `--fix` removes the reported names, writes the file atomically and keeps a `.bak` beside it. The audit never fetches the wiki: it reads the cached titles in `WIKI_CACHE_DIR` (or the JSON list in `--titles`), and with none it removes nothing and lists the names as `unevaluated`. No stage runs it. The exit code is 2 when a glossary or the titles file could not be read. Otherwise, without `--fix` it is 1 when it found junk or left names `unevaluated`, and 0 when it found neither. With `--fix` it is 1 only when junk was found and nothing was removed, so `--fix` with no cached titles exits 0 even though the flagged names are still in the file: read the `unevaluated` list in its output.
 
 ---
 
