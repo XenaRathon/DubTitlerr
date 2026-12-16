@@ -29,6 +29,7 @@ Env:
                   asr_audiocpp.AudioCppModel (experimental)
   AUDIOCPP_MODEL  path to the GGUF model for the audio.cpp backend
                   (default: MODEL_DIR/cohere-transcribe-2.gguf)
+  AUDIOCPP_BATCH_SIZE  default 4 (min 1): episodes per audiocpp_cli batch call; 1 disables batching
   COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality, and use float16
                   on a card whose cuBLAS has no int8 path, e.g. Blackwell: int8 types and auto then log a hint and exit 78)
   MODEL_DIR       default /subgen/models  (reuse subgen's downloaded model)
@@ -46,6 +47,7 @@ Env:
 Built with help of Claude (Anthropic).
 """
 
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -116,6 +118,22 @@ ASR_DEVICE = os.environ.get("ASR_DEVICE", "cuda")
 MODEL_DIR = os.environ.get("MODEL_DIR", "/subgen/models")
 AUDIOCPP_BACKENDS = ("audiocpp", "audio.cpp", "cohere")
 AUDIOCPP_DEFAULT_MODEL = "cohere-transcribe-2.gguf"
+AUDIOCPP_BATCH_DEFAULT = 4
+AUDIOCPP_BATCH_MAX = 64
+
+
+def _batch_size() -> int:
+    """AUDIOCPP_BATCH_SIZE: episodes per audiocpp_cli batch call, validated against the registry's 1..64."""
+    raw = os.environ.get("AUDIOCPP_BATCH_SIZE", "").strip()
+    if not raw:
+        return AUDIOCPP_BATCH_DEFAULT
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"AUDIOCPP_BATCH_SIZE must be a whole number between 1 and {AUDIOCPP_BATCH_MAX} (got {raw!r})") from None
+    if not 1 <= value <= AUDIOCPP_BATCH_MAX:
+        raise ValueError(f"AUDIOCPP_BATCH_SIZE must be between 1 and {AUDIOCPP_BATCH_MAX} (got {value})")
+    return value
 
 
 def _asr_backend() -> str:
@@ -211,6 +229,10 @@ _LAST_STATS: dict = {}
 # words.json write failure or a config mismatch matters to the operator even when
 # the episode itself completes.
 _LAST_WORDS_STATS: dict = {}
+# Per-episode snapshots of _LAST_STATS taken right after each batch commit. process_batch()
+# commits several episodes before main() sees the statuses, so _LAST_STATS would otherwise
+# only describe the last one when the show totals are summed.
+_BATCH_STATS: dict = {}
 
 
 def _note_words_stats(rec):
@@ -1019,7 +1041,11 @@ def process_text(video):
     )
 
 
-def process(video):
+def _preflight_video(video):
+    """The stat/ffprobe-only checks every episode passes before WAV extraction.
+
+    Returns a final status string when the episode is skipped, otherwise the
+    ``(stem, audio_index, fail_marker)`` tuple the extraction/commit steps need."""
     stem = os.path.splitext(video)[0]
     # The version-aware stamp (common.stamp_valid) is the ONLY "already muxed" guard.
     # The old SKIP_IF_MUXED ffprobe backstop is retired: an embedded Dubtitles track no
@@ -1045,66 +1071,86 @@ def process(video):
     idx = eng_audio_index(video)
     if idx is None:
         return "no-eng-dub"  # sub-only release (or no audio) -> skip
-    with tempfile.TemporaryDirectory() as td:
-        wav = os.path.join(td, "a.wav")
-        if not extract_wav(video, idx, wav):
-            return "extract-failed"
-        audio_duration = media_duration(wav)  # measured while the wav still exists
+    return stem, idx, fail
 
-        try:
-            open(fail, "w").close()  # mark in-flight (a segfault here leaves the
-        except OSError:
-            pass  # marker, so a resume skips this poison file)
-        beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
-        segs, _info = WMODEL.transcribe(
-            wav,
-            language="en",
-            task="transcribe",
-            beam_size=beam_size,
-            best_of=beam_size,
-            word_timestamps=True,
-            vad_filter=False,
-            condition_on_previous_text=False,
-            no_speech_threshold=0.9,
-            log_prob_threshold=-2.0,  # max coverage: VAD was removing
-            initial_prompt=INITIAL_PROMPT,
-        )  # music-masked dialogue (the 18-20min
-        # Buster Call scene) before whisper saw it -> big gaps. VAD off + loose thresholds keep it;
-        # B1 + the LLM repair clean the resulting silence/music hallucinations (tuning deferred).
-        # condition_on_previous_text=False is now also FORCED BY VRAM, not only by the
-        # collapse below. Measured 2026-08-20 on this box (1060, 6GB, large-v3, beam 7):
-        # True OOMs -- "CUDA failed with error out of memory" -- in a fresh process with the
-        # GPU otherwise idle at 121MiB. True grows the decoder prompt with the previous
-        # segment's text, and there is no headroom for it here. Fitting it would mean
-        # beam_size=1 or large-v3-turbo, both of which cost accuracy elsewhere.
-        # Consequence: Whisper decodes each segment cold, so segments that begin mid-sentence
-        # come back lowercase and unpunctuated -- 73% punctuated / 14% lowercase-start at the
-        # segment level on S30E06. punctuation.restore() puts that back BEFORE reflow splits
-        # the words (it sees the whole run in both directions -- more context than this flag
-        # would have given whisper); repair.py is too late, the cards are cut by then.
-        # condition_on_previous_text=False: with True, hard/music-masked stretches collapse into
-        # one mega-segment (e.g. a 139s "segment" over the 18-20min mark of One Pace S19E16) that
-        # reflow then renders as a long gap — real dialogue lost. False keeps segments discrete and
-        # recovers that dialogue (faster-whisper's recommended anti-collapse setting). The glossary
-        # initial_prompt still biases names; C1 correction + the LLM repair restore cross-line context.
-        # (hallucination_silence_threshold also removed — it skipped real speech.)
-        # Consume the (lazy) generator while the wav still exists, adapting whisper's
-        # objects to the plain dicts reflow expects: one word dict per word (with its
-        # source segment index), plus a per-segment record for no_speech_prob.
-        words, segments = [], []
-        for si, s in enumerate(segs):
-            segments.append({"start": s.start, "end": s.end, "no_speech_prob": s.no_speech_prob})
-            sw = s.words or []
-            if sw:
-                for w in sw:
-                    words.append(
-                        {"text": w.word, "start": w.start, "end": w.end, "prob": getattr(w, "probability", 1.0) or 1.0, "seg": si}
-                    )
-            else:  # no word timestamps -> whole segment as one "word"
+
+def _segs_to_words(segs):
+    """Adapt whisper-shaped segments to the plain dicts reflow expects."""
+    words, segments = [], []
+    for si, s in enumerate(segs):
+        segments.append({"start": s.start, "end": s.end, "no_speech_prob": s.no_speech_prob})
+        sw = s.words or []
+        if sw:
+            for w in sw:
                 words.append(
-                    {"text": s.text, "start": s.start, "end": s.end, "prob": min(1.0, math.exp(s.avg_logprob)), "seg": si}
+                    {"text": w.word, "start": w.start, "end": w.end, "prob": getattr(w, "probability", 1.0) or 1.0, "seg": si}
                 )
-        audio_duration = _apply_audio_start_offset(words, segments, audio_duration, audio_start_time(video, idx))
+        else:  # no word timestamps -> whole segment as one "word"
+            words.append({"text": s.text, "start": s.start, "end": s.end, "prob": min(1.0, math.exp(s.avg_logprob)), "seg": si})
+    return words, segments
+
+
+def _transcribe_wav(wav):
+    """Run the configured ASR model over one extracted WAV and return real segments."""
+    beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
+    segs, _info = WMODEL.transcribe(
+        wav,
+        language="en",
+        task="transcribe",
+        beam_size=beam_size,
+        best_of=beam_size,
+        word_timestamps=True,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.9,
+        log_prob_threshold=-2.0,  # max coverage: VAD was removing
+        initial_prompt=INITIAL_PROMPT,
+    )  # music-masked dialogue (the 18-20min
+    # Buster Call scene) before whisper saw it -> big gaps. VAD off + loose thresholds keep it;
+    # B1 + the LLM repair clean the resulting silence/music hallucinations (tuning deferred).
+    # condition_on_previous_text=False is now also FORCED BY VRAM, not only by the
+    # collapse below. Measured 2026-08-20 on this box (1060, 6GB, large-v3, beam 7):
+    # True OOMs -- "CUDA failed with error out of memory" -- in a fresh process with the
+    # GPU otherwise idle at 121MiB. True grows the decoder prompt with the previous
+    # segment's text, and there is no headroom for it here. Fitting it would mean
+    # beam_size=1 or large-v3-turbo, both of which cost accuracy elsewhere.
+    # Consequence: Whisper decodes each segment cold, so segments that begin mid-sentence
+    # come back lowercase and unpunctuated -- 73% punctuated / 14% lowercase-start at the
+    # segment level on S30E06. punctuation.restore() puts that back BEFORE reflow splits
+    # the words (it sees the whole run in both directions -- more context than this flag
+    # would have given whisper); repair.py is too late, the cards are cut by then.
+    # condition_on_previous_text=False: with True, hard/music-masked stretches collapse into
+    # one mega-segment (e.g. a 139s "segment" over the 18-20min mark of One Pace S19E16) that
+    # reflow then renders as a long gap — real dialogue lost. False keeps segments discrete and
+    # recovers that dialogue (faster-whisper's recommended anti-collapse setting). The glossary
+    # initial_prompt still biases names; C1 correction + the LLM repair restore cross-line context.
+    # (hallucination_silence_threshold also removed — it skipped real speech.)
+    # Consume the (lazy) generator while the wav still exists.
+    return list(segs)
+
+
+def _transcribe_batch_wavs(wavs):
+    """Run the configured ASR model over several extracted WAVs in one batch call."""
+    beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
+    return WMODEL.transcribe_batch(
+        wavs,
+        language="en",
+        task="transcribe",
+        beam_size=beam_size,
+        best_of=beam_size,
+        word_timestamps=True,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.9,
+        log_prob_threshold=-2.0,
+        initial_prompt=INITIAL_PROMPT,
+    )
+
+
+def _commit_transcription(video, stem, idx, fail, segs, audio_duration):
+    """Persist one episode's transcription: words.json first, then every text stage."""
+    words, segments = _segs_to_words(segs)
+    audio_duration = _apply_audio_start_offset(words, segments, audio_duration, audio_start_time(video, idx))
     try:
         os.remove(fail)  # transcription finished -> clear in-flight mark
     except OSError:
@@ -1129,6 +1175,136 @@ def process(video):
         rec.count("words_missing")
         log("words.json write failed (episode stays GPU-only):", stem, e)
     return text_stages(stem, words, segments, audio_duration, rec, fail)
+
+
+def process(video):
+    pre = _preflight_video(video)
+    if isinstance(pre, str):
+        return pre
+    stem, idx, fail = pre
+    with tempfile.TemporaryDirectory() as td:
+        wav = os.path.join(td, "a.wav")
+        if not extract_wav(video, idx, wav):
+            return "extract-failed"
+        audio_duration = media_duration(wav)  # measured while the wav still exists
+        try:
+            open(fail, "w").close()  # mark in-flight (a segfault here leaves the
+        except OSError:
+            pass  # marker, so a resume skips this poison file)
+        segs = _transcribe_wav(wav)
+    return _commit_transcription(video, stem, idx, fail, segs, audio_duration)
+
+
+def _prepare_batch(videos):
+    """Extract every batch episode's WAV up front so one thread can overlap the next batch
+    with the current GPU call. Returns ``(tempdir, statuses, ready)``; the caller owns
+    ``tempdir`` and must clean it on every path."""
+    td = tempfile.TemporaryDirectory(prefix="dubtitles_batch_")
+    results = {}
+    ready = []
+    try:
+        for i, video in enumerate(videos):
+            try:
+                pre = _preflight_video(video)
+                if isinstance(pre, str):
+                    results[video] = pre
+                    continue
+                stem, idx, fail = pre
+                wav = os.path.join(td.name, f"{i:04d}.wav")
+                if not extract_wav(video, idx, wav):
+                    results[video] = "extract-failed"
+                    continue
+                audio_duration = media_duration(wav)
+                ready.append((video, stem, idx, fail, wav, audio_duration))
+            except RuntimeError:
+                raise
+            except Exception as e:
+                log("  ERROR", type(e).__name__, e)
+                _record_episode_failure(video, e)
+                results[video] = "error"
+    except BaseException:
+        td.cleanup()
+        raise
+    return td, results, ready
+
+
+def _commit_batch_item(item, segs, results):
+    video, stem, idx, fail, _wav, audio_duration = item
+    try:
+        status = _commit_transcription(video, stem, idx, fail, segs, audio_duration)
+    except RuntimeError:
+        raise
+    except Exception as e:
+        log("  ERROR", type(e).__name__, e)
+        _record_episode_failure(video, e)
+        results[video] = "error"
+        return
+    results[video] = status
+    if status == "ok":
+        _BATCH_STATS[video] = dict(_LAST_STATS)
+
+
+def _transcribe_one_batch_item(item, results):
+    video, _stem, _idx, _fail, wav, _audio_duration = item
+    try:
+        segs = _transcribe_wav(wav)
+    except RuntimeError:
+        raise
+    except Exception as e:
+        log("  ERROR", type(e).__name__, e)
+        _record_episode_failure(video, e)
+        results[video] = "error"
+        return
+    _commit_batch_item(item, segs, results)
+
+
+def process_batch(videos, *, prepared=None):
+    """Transcribe a batch of episodes, committing each as soon as its result is available.
+
+    Returns ``{video: status}``. Extraction failures never reach the model; a whole-call
+    GPU error (RuntimeError) is re-raised for the main loop's single-path exit handling,
+    while any other transcription failure falls back to one episode at a time so the
+    healthy episodes in the batch still commit."""
+    td, results, ready = prepared if prepared is not None else _prepare_batch(videos)
+    _BATCH_STATS.clear()
+    try:
+        for _video, _stem, _idx, fail, _wav, _duration in ready:
+            try:
+                open(fail, "w").close()
+            except OSError:
+                pass
+        if not ready:
+            return results
+        try:
+            batch_out = list(_transcribe_batch_wavs([item[4] for item in ready]))
+        except RuntimeError:
+            raise
+        except Exception as e:
+            for _video, _stem, _idx, fail, _wav, _duration in ready:
+                try:
+                    os.remove(fail)
+                except OSError:
+                    pass
+            log(f"  batch transcription failed ({type(e).__name__}); retrying one episode at a time")
+            for item in ready:
+                try:
+                    open(item[3], "w").close()
+                except OSError:
+                    pass
+                _transcribe_one_batch_item(item, results)
+            return results
+        for item, out in zip(ready, batch_out, strict=False):
+            segs = out[0] if isinstance(out, tuple) else out
+            _commit_batch_item(item, segs, results)
+        for item in ready[len(batch_out) :]:
+            video = item[0]
+            e = ValueError("transcribe_batch returned no result for this episode")
+            log("  ERROR", type(e).__name__, e)
+            _record_episode_failure(video, e)
+            results[video] = "error"
+        return results
+    finally:
+        td.cleanup()
 
 
 def build_lastrun(show, elapsed_s, episodes_total, transcribed, totals, census, words_totals=None):
@@ -1230,6 +1406,107 @@ def _run_status(video, sweep):
         )
 
 
+def _record_episode_failure(video, e):
+    """Non-GPU failure path shared by the single and batch loops: clear the in-flight
+    marker so the next sweep retries the episode and persist the crash record."""
+    stem = os.path.splitext(video)[0]
+    try:
+        os.remove(stem + ".dubtitles.fail")
+    except OSError:
+        pass
+    try:
+        with open(out_for(stem + ".dubtitles.crash.json"), "w") as f:
+            json.dump({"path": video, "exc_type": type(e).__name__, "msg": str(e), "time": time.time()}, f)
+    except OSError:
+        pass
+
+
+def _cleanup_prepared(future):
+    """Discard a prefetched batch's temp WAVs, whether it finished or never ran."""
+    if future is None:
+        return
+    try:
+        td, _results, _ready = future.result()
+    except BaseException:
+        return
+    td.cleanup()
+
+
+def _abort_batch_gpu_error(e, batch):
+    """Mirror the single path's RuntimeError handling for a batch: the int8 cuBLAS hint
+    exits as a configuration error (dropping the batch's markers so the retry is not
+    blocked by a setting that is about to change), any other GPU error exits 3 so the
+    relauncher rebuilds the context (markers of attempted episodes stay)."""
+    hint = cublas_int8_hint(e, COMPUTE)
+    if hint:
+        for v in batch:
+            try:
+                os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+            except OSError:
+                pass
+        log("  " + hint)
+        sys.exit(EXIT_GPU_CONFIG)
+    log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
+    sys.exit(3)
+
+
+def _batch_transcribe(videos, batch_size, sweep):
+    """The batched transcribe loop: slices ``transcribe_todo`` in order, prefetches the next
+    batch's WAVs on one worker thread, and commits each episode before the next batch."""
+    transcribed = 0
+    totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0}
+    batches = [videos[i : i + batch_size] for i in range(0, len(videos), batch_size)]
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+    next_future = None
+    try:
+        next_future = pool.submit(_prepare_batch, batches[0])
+        for bi, batch in enumerate(batches):
+            if common.stop_requested():
+                log("stop requested: not starting", os.path.basename(batch[0]))
+                _cleanup_prepared(next_future)
+                next_future = None
+                break
+            try:
+                prepared = next_future.result()
+            except Exception as e:
+                next_future = None
+                log("  ERROR", type(e).__name__, e)
+                if isinstance(e, RuntimeError):
+                    _abort_batch_gpu_error(e, batch)
+                for v in batch:
+                    _record_episode_failure(v, e)
+                continue
+            next_future = None
+            if bi + 1 < len(batches) and not common.stop_requested():
+                next_future = pool.submit(_prepare_batch, batches[bi + 1])
+            for v in batch:
+                log("→", os.path.basename(v))
+                _run_status(v, sweep)
+            try:
+                results = process_batch(batch, prepared=prepared)
+            except Exception as e:
+                _cleanup_prepared(next_future)
+                next_future = None
+                log("  ERROR", type(e).__name__, e)
+                if isinstance(e, RuntimeError):
+                    _abort_batch_gpu_error(e, batch)
+                for v in batch:
+                    _record_episode_failure(v, e)
+                continue
+            for v in batch:
+                status = results.get(v, "unknown")
+                log("  ", status)
+                if status == "ok":
+                    transcribed += 1
+                    stats = _BATCH_STATS.get(v, _LAST_STATS)
+                    for k in totals:
+                        totals[k] += stats.get(k, 0)
+    finally:
+        _cleanup_prepared(next_future)
+        pool.shutdown(wait=True)
+    return transcribed, totals
+
+
 def main():
     args = sys.argv[1:]
     sweep = ""  # --sweep-started-at SECONDS: set by gen_loop.sh, which also owns the status file this run adds episodes to
@@ -1282,9 +1559,17 @@ def main():
     # behind is the part of the library I am not watching", and that is invisible if it
     # only counts what is already queued.
     census = _staleness_census(files)
+    batch_size = 1
     if _asr_backend() in AUDIOCPP_BACKENDS:
         acpp_path, acpp_source = _audiocpp_model_path()
         log(f"asr backend=audiocpp model={acpp_path} source={acpp_source}")
+        try:
+            batch_size = _batch_size()
+        except ValueError as e:
+            log(f"FATAL: {e}")
+            sys.exit(2)
+        batch_source = "env AUDIOCPP_BATCH_SIZE" if os.environ.get("AUDIOCPP_BATCH_SIZE", "").strip() else "default"
+        log(f"asr batch size={batch_size} source={batch_source}")
     log(
         f"model={MODEL} compute={COMPUTE} require_eng={os.environ.get('REQUIRE_ENG', '1')} "
         f"files={len(files)} todo={len(todo)} "
@@ -1319,57 +1604,52 @@ def main():
             log("  ", process_text(v))
         except Exception as e:
             log("  ERROR", type(e).__name__, e)  # one bad sidecar must not abort the show
-    for v in transcribe_todo:
-        if common.stop_requested():
-            log("stop requested: not starting", os.path.basename(v))
-            break
-        log("→", os.path.basename(v))
-        _run_status(v, sweep)
-        try:
-            status = process(v)  # one bad episode must not abort the show
-            log("  ", status)
-            if status == "ok":
-                transcribed += 1
-                for k in totals:
-                    totals[k] += _LAST_STATS.get(k, 0)
-        except Exception as e:
-            log("  ERROR", type(e).__name__, e)
-            # V2 C15: gate on the exception TYPE, not a substring match on "cuda" in the
-            # message/stacktrace. faster-whisper/ctranslate2 raise RuntimeError for real
-            # GPU errors (OOM, device ordinal, cuBLAS) -- the old `"cuda" in str(e).lower()`
-            # check also fired on a plain ValueError/ZeroDivisionError that merely mentions
-            # "cuda" somewhere in its text, which would falsely poison (and exit-3) on a bug
-            # that has nothing to do with the GPU context.
-            if isinstance(e, RuntimeError):
-                # A CUDA OOM/device error poisons the context — every later file would also
-                # fail and get falsely marked. Exit so the loop relauncher restarts with a
-                # fresh context; the OOM'd file keeps its .fail (skipped on resume), the rest
-                # transcribe cleanly. (Usually means another process grabbed the GPU.)
-                hint = cublas_int8_hint(e, COMPUTE)
-                if hint:
-                    # Not the episode's fault, and every restart would fail the same way: drop its .fail marker so it is tried
-                    # again once COMPUTE_TYPE is fixed, say how to fix it, and exit as a configuration error (the loop stops).
-                    try:
-                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
-                    except OSError:
-                        pass
-                    log("  " + hint)
-                    sys.exit(EXIT_GPU_CONFIG)
-                log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
-                sys.exit(3)
-            # Non-RuntimeError: NOT a GPU error -> don't poison the episode. Clear the .fail
-            # marker so the next sweep retries it, and persist a small JSON record of what
-            # happened (V2 C15's retry log) for later triage.
-            stem = os.path.splitext(v)[0]
+    use_batch = batch_size > 1 and len(transcribe_todo) > 1 and WMODEL is not None and hasattr(WMODEL, "transcribe_batch")
+    if use_batch:
+        transcribed, totals = _batch_transcribe(transcribe_todo, batch_size, sweep)
+    else:
+        for v in transcribe_todo:
+            if common.stop_requested():
+                log("stop requested: not starting", os.path.basename(v))
+                break
+            log("→", os.path.basename(v))
+            _run_status(v, sweep)
             try:
-                os.remove(stem + ".dubtitles.fail")
-            except OSError:
-                pass
-            try:
-                with open(out_for(stem + ".dubtitles.crash.json"), "w") as f:
-                    json.dump({"path": v, "exc_type": type(e).__name__, "msg": str(e), "time": time.time()}, f)
-            except OSError:
-                pass
+                status = process(v)  # one bad episode must not abort the show
+                log("  ", status)
+                if status == "ok":
+                    transcribed += 1
+                    for k in totals:
+                        totals[k] += _LAST_STATS.get(k, 0)
+            except Exception as e:
+                log("  ERROR", type(e).__name__, e)
+                # V2 C15: gate on the exception TYPE, not a substring match on "cuda" in the
+                # message/stacktrace. faster-whisper/ctranslate2 raise RuntimeError for real
+                # GPU errors (OOM, device ordinal, cuBLAS) -- the old `"cuda" in str(e).lower()`
+                # check also fired on a plain ValueError/ZeroDivisionError that merely mentions
+                # "cuda" somewhere in its text, which would falsely poison (and exit-3) on a bug
+                # that has nothing to do with the GPU context.
+                if isinstance(e, RuntimeError):
+                    # A CUDA OOM/device error poisons the context — every later file would also
+                    # fail and get falsely marked. Exit so the loop relauncher restarts with a
+                    # fresh context; the OOM'd file keeps its .fail (skipped on resume), the rest
+                    # transcribe cleanly. (Usually means another process grabbed the GPU.)
+                    hint = cublas_int8_hint(e, COMPUTE)
+                    if hint:
+                        # Not the episode's fault, and every restart would fail the same way: drop its .fail marker so it is tried
+                        # again once COMPUTE_TYPE is fixed, say how to fix it, and exit as a configuration error (the loop stops).
+                        try:
+                            os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                        except OSError:
+                            pass
+                        log("  " + hint)
+                        sys.exit(EXIT_GPU_CONFIG)
+                    log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
+                    sys.exit(3)
+                # Non-RuntimeError: NOT a GPU error -> don't poison the episode. Clear the .fail
+                # marker so the next sweep retries it, and persist a small JSON record of what
+                # happened (V2 C15's retry log) for later triage.
+                _record_episode_failure(v, e)
     # V2 C1: per-show run summary (glossaries/<show>.lastrun.json) -- one file per --root
     # invocation, since SHOW_NAME/GLOSSARY_FILE are per-run env (see load_glossary()).
     show = os.environ.get("SHOW_NAME", "") or GLOSS.get("show", "") or "unknown_show"
