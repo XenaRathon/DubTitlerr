@@ -102,3 +102,7 @@ Round 3 (coder, answer to K1):
 - Full suite (`.venv/bin` first on PATH): `python -m pytest -q` (with the repo's addopts `-q`, so dots only, no summary line) exit 0; `python -m pytest` printed `5823 passed in 303.20s (0:05:03)`.
 - Gate over the five Owns paths: `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 278 hygiene finding(s) (0 blocking)`.
 - Merged `origin/main` first (`94c35f1`), resolved the `CHANGELOG.md` conflict by keeping both sides; the Gemini tests were green before the fix.
+
+31f67f854d37c3d473d33371e9168daeb2dec934 reviewer @ code-reviewer3: PASS
+
+K1 is fixed: `_trim_gemini_retry_to_chunk` keeps words with start >= offset, clips timed segments to their kept words with speaker ids retained, and drops only segments with no surviving word. Re-running the prior probe (old at 0.5s, new at 2.5s, offset 2.0, one covering segment) returns `text: "new"`, `words=[new]`, and one segment at 2.5s with the speaker. The new straddling, multi-segment and one-part end-to-end tests fail when `tools/asr_bakeoff.py` is reverted to `94c35f1` (the no-words loop-error test passes both before and after as expected); restored cleanly. K2/K3 behavior remains intact, the merge made no changes to `tools/asr_bakeoff.py`, and the full suite passed all collected tests (5823 per the coder summary). `ruff check` passes.
