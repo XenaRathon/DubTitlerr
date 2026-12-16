@@ -56,6 +56,18 @@ Evidence:
 
 Commit: feat(asr): batch episodes through one audiocpp call (no trailer, not pushed).
 
+### Round 2
+
+- **K1:** `_prepare_batch` now catches a preflight/extraction/`media_duration` exception per episode and mirrors the single path: non-GPU exceptions log `ERROR`, call `_record_episode_failure` (crash record, no fail marker), set that episode's status to `error`, and leave the rest of the batch ready. `RuntimeError` is re-raised and `_batch_transcribe` catches it around both `next_future.result()` and `process_batch`, routing to the shared `_abort_batch_gpu_error` (exit 3, or exit 78 for the cuBLAS int8 hint) just as `main` does for `process()`.
+- **K2:** the non-GPU fallback in `process_batch` first clears every ready episode's `.fail` marker, then sets one marker immediately before each episode's own attempt. An episode that commits clears it; an episode whose attempt raises `RuntimeError` keeps its marker; episodes later in the batch were never marked. A whole-batch GPU error keeps markers only for the episodes in the attempted batch (all were passed to the one `transcribe_batch` call); prefetched or skipped batches never get markers. The early-stop and GPU-error tests assert marker presence on attempted episodes and absence on unattempted ones.
+- **N1:** added tests for `extract_wav` raising `subprocess.TimeoutExpired` on episode 1 of 2, a `_preflight_video` raising `OSError` on episode 1 of 2, the fallback with ep0 committed / ep1 `RuntimeError` / ep2 unattempted (markers `[False, True, False]`, exit 3), a prepare-time `RuntimeError` exiting 3 with no markers, and marker assertions on the early-stop and whole-batch GPU paths.
+
+Evidence:
+
+- Full suite (`.venv/bin` first on `PATH`): `5810 passed in 307.34s (0:05:07)`.
+- `ruff check` and `ruff format --check` clean on changed Python files.
+- `procoder check`: `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 134 hygiene finding(s) (0 blocking)`.
+
 ## Review
 
 6d6869555bd351ecd9c551f6255d123ab7606421 reviewer @ code-reviewer3: REJECT

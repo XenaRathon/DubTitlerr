@@ -1204,17 +1204,24 @@ def _prepare_batch(videos):
     ready = []
     try:
         for i, video in enumerate(videos):
-            pre = _preflight_video(video)
-            if isinstance(pre, str):
-                results[video] = pre
-                continue
-            stem, idx, fail = pre
-            wav = os.path.join(td.name, f"{i:04d}.wav")
-            if not extract_wav(video, idx, wav):
-                results[video] = "extract-failed"
-                continue
-            audio_duration = media_duration(wav)
-            ready.append((video, stem, idx, fail, wav, audio_duration))
+            try:
+                pre = _preflight_video(video)
+                if isinstance(pre, str):
+                    results[video] = pre
+                    continue
+                stem, idx, fail = pre
+                wav = os.path.join(td.name, f"{i:04d}.wav")
+                if not extract_wav(video, idx, wav):
+                    results[video] = "extract-failed"
+                    continue
+                audio_duration = media_duration(wav)
+                ready.append((video, stem, idx, fail, wav, audio_duration))
+            except RuntimeError:
+                raise
+            except Exception as e:
+                log("  ERROR", type(e).__name__, e)
+                _record_episode_failure(video, e)
+                results[video] = "error"
     except BaseException:
         td.cleanup()
         raise
@@ -1273,8 +1280,17 @@ def process_batch(videos, *, prepared=None):
         except RuntimeError:
             raise
         except Exception as e:
+            for _video, _stem, _idx, fail, _wav, _duration in ready:
+                try:
+                    os.remove(fail)
+                except OSError:
+                    pass
             log(f"  batch transcription failed ({type(e).__name__}); retrying one episode at a time")
             for item in ready:
+                try:
+                    open(item[3], "w").close()
+                except OSError:
+                    pass
                 _transcribe_one_batch_item(item, results)
             return results
         for item, out in zip(ready, batch_out, strict=False):
@@ -1416,6 +1432,24 @@ def _cleanup_prepared(future):
     td.cleanup()
 
 
+def _abort_batch_gpu_error(e, batch):
+    """Mirror the single path's RuntimeError handling for a batch: the int8 cuBLAS hint
+    exits as a configuration error (dropping the batch's markers so the retry is not
+    blocked by a setting that is about to change), any other GPU error exits 3 so the
+    relauncher rebuilds the context (markers of attempted episodes stay)."""
+    hint = cublas_int8_hint(e, COMPUTE)
+    if hint:
+        for v in batch:
+            try:
+                os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+            except OSError:
+                pass
+        log("  " + hint)
+        sys.exit(EXIT_GPU_CONFIG)
+    log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
+    sys.exit(3)
+
+
 def _batch_transcribe(videos, batch_size, sweep):
     """The batched transcribe loop: slices ``transcribe_todo`` in order, prefetches the next
     batch's WAVs on one worker thread, and commits each episode before the next batch."""
@@ -1432,7 +1466,16 @@ def _batch_transcribe(videos, batch_size, sweep):
                 _cleanup_prepared(next_future)
                 next_future = None
                 break
-            prepared = next_future.result()
+            try:
+                prepared = next_future.result()
+            except Exception as e:
+                next_future = None
+                log("  ERROR", type(e).__name__, e)
+                if isinstance(e, RuntimeError):
+                    _abort_batch_gpu_error(e, batch)
+                for v in batch:
+                    _record_episode_failure(v, e)
+                continue
             next_future = None
             if bi + 1 < len(batches) and not common.stop_requested():
                 next_future = pool.submit(_prepare_batch, batches[bi + 1])
@@ -1444,19 +1487,9 @@ def _batch_transcribe(videos, batch_size, sweep):
             except Exception as e:
                 _cleanup_prepared(next_future)
                 next_future = None
-                if isinstance(e, RuntimeError):
-                    hint = cublas_int8_hint(e, COMPUTE)
-                    if hint:
-                        for v in batch:
-                            try:
-                                os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
-                            except OSError:
-                                pass
-                        log("  " + hint)
-                        sys.exit(EXIT_GPU_CONFIG)
-                    log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
-                    sys.exit(3)
                 log("  ERROR", type(e).__name__, e)
+                if isinstance(e, RuntimeError):
+                    _abort_batch_gpu_error(e, batch)
                 for v in batch:
                     _record_episode_failure(v, e)
                 continue

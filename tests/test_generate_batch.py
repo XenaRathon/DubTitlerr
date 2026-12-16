@@ -3,6 +3,7 @@ the single-path fallbacks. No GPU, no CLI binary: the model and media seams are 
 
 import json
 import os
+import subprocess
 import sys
 
 import pytest
@@ -21,9 +22,10 @@ class _Seg:
 
 
 class _BatchModel:
-    def __init__(self, *, batch_error=None, fail_single_wav=None, on_batch=None):
+    def __init__(self, *, batch_error=None, fail_single_wav=None, single_errors=None, on_batch=None):
         self.batch_error = batch_error
         self.fail_single_wav = fail_single_wav
+        self.single_errors = single_errors or {}
         self.on_batch = on_batch
         self.batch_calls = []
         self.single_calls = []
@@ -38,7 +40,10 @@ class _BatchModel:
 
     def transcribe(self, wav, **kwargs):
         self.single_calls.append(wav)
-        if self.fail_single_wav and os.path.basename(wav) == self.fail_single_wav:
+        name = os.path.basename(wav)
+        if name in self.single_errors:
+            raise self.single_errors[name]
+        if self.fail_single_wav and name == self.fail_single_wav:
             raise ValueError("corrupt episode")
         return [_Seg("text")], None
 
@@ -49,18 +54,29 @@ def _video(tmp_path, name):
     return str(p)
 
 
-def _wire_process_batch(monkeypatch, *, bad_extract=None):
-    monkeypatch.setattr(
-        generate,
-        "_preflight_video",
-        lambda video: (
+def _wire_process_batch(
+    monkeypatch,
+    *,
+    bad_extract=None,
+    extract_error_on=None,
+    extract_exc=None,
+    preflight_error_on=None,
+    preflight_exc=None,
+):
+    def fake_preflight(video):
+        if preflight_error_on and os.path.basename(video) == preflight_error_on:
+            raise preflight_exc or OSError("ffprobe failed")
+        return (
             os.path.splitext(video)[0],
             1,
             os.path.splitext(video)[0] + ".dubtitles.fail",
-        ),
-    )
+        )
+
+    monkeypatch.setattr(generate, "_preflight_video", fake_preflight)
 
     def fake_extract(video, idx, wav):
+        if extract_error_on and os.path.basename(video) == extract_error_on:
+            raise extract_exc or subprocess.TimeoutExpired("ffmpeg", 1)
         if os.path.basename(video) == bad_extract:
             return False
         with open(wav, "wb") as f:
@@ -99,6 +115,42 @@ def test_process_batch_isolates_extract_failure_and_commits_in_order(tmp_path, m
     assert committed == ["ep0.mkv", "ep2.mkv"]
     assert not os.path.exists(td.name)
     assert not os.path.exists(os.path.splitext(vids[0])[0] + ".dubtitles.fail")
+
+
+def test_process_batch_isolates_extract_exception_and_keeps_the_rest(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    committed = _wire_process_batch(monkeypatch, extract_error_on="ep1.mkv")
+    model = _BatchModel()
+    monkeypatch.setattr(generate, "WMODEL", model)
+
+    td, results, ready = generate._prepare_batch(vids)
+    out = generate.process_batch(vids, prepared=(td, results, ready))
+
+    assert out == {vids[0]: "ok", vids[1]: "error"}
+    assert committed == ["ep0.mkv"]
+    assert len(model.batch_calls) == 1 and len(model.batch_calls[0]) == 1
+    assert not os.path.exists(td.name)
+    assert not os.path.exists(os.path.splitext(vids[1])[0] + ".dubtitles.fail")
+    crash = json.loads(open(os.path.splitext(vids[1])[0] + ".dubtitles.crash.json").read())
+    assert crash["exc_type"] == "TimeoutExpired" and crash["path"] == vids[1]
+
+
+def test_process_batch_isolates_preflight_exception_and_keeps_the_rest(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    committed = _wire_process_batch(monkeypatch, preflight_error_on="ep1.mkv")
+    model = _BatchModel()
+    monkeypatch.setattr(generate, "WMODEL", model)
+
+    td, results, ready = generate._prepare_batch(vids)
+    out = generate.process_batch(vids, prepared=(td, results, ready))
+
+    assert out == {vids[0]: "ok", vids[1]: "error"}
+    assert committed == ["ep0.mkv"]
+    assert len(model.batch_calls) == 1 and len(model.batch_calls[0]) == 1
+    assert not os.path.exists(td.name)
+    assert not os.path.exists(os.path.splitext(vids[1])[0] + ".dubtitles.fail")
+    crash = json.loads(open(os.path.splitext(vids[1])[0] + ".dubtitles.crash.json").read())
+    assert crash["exc_type"] == "OSError" and crash["path"] == vids[1]
 
 
 def test_process_batch_isolates_one_transcription_failure(tmp_path, monkeypatch):
@@ -165,6 +217,8 @@ def test_prefetched_batch_temp_wavs_are_removed_on_early_stop(tmp_path, monkeypa
     assert len(created) == 2  # batch 0 and the prefetched batch 1
     for d in created:
         assert not os.path.exists(d)
+    for v in vids:
+        assert not os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
 
 
 def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_size=None, process_fn=None):
@@ -273,16 +327,67 @@ def test_main_audiocpp_model_without_transcribe_batch_falls_back_to_process(tmp_
 
 
 def test_main_batch_gpu_error_exits_3_and_keeps_markers(tmp_path, monkeypatch):
-    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(4)]
     _wire_process_batch(monkeypatch)
     model = _BatchModel(batch_error=RuntimeError("CUDA error: out of memory"))
     monkeypatch.setattr(generate, "process", lambda v: pytest.fail("single path used for a batch"))
 
+    created = []
+    real_prepare = generate._prepare_batch
+
+    def tracking_prepare(videos):
+        out = real_prepare(videos)
+        created.append(out[0].name)
+        return out
+
+    monkeypatch.setattr(generate, "_prepare_batch", tracking_prepare)
+
     with pytest.raises(SystemExit) as ei:
         _run_main(monkeypatch, tmp_path, vids, model, batch_size=2)
     assert ei.value.code == 3
-    for v in vids:
+    # The first batch was attempted as one call; the prefetched second batch never was.
+    for v in vids[:2]:
         assert os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
+    for v in vids[2:]:
+        assert not os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
+    assert len(created) == 2
+    for d in created:
+        assert not os.path.exists(d)
+
+
+def test_main_fallback_runtimeerror_keeps_only_attempted_markers(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(3)]
+    committed = _wire_process_batch(monkeypatch)
+    model = _BatchModel(
+        batch_error=ValueError("batch failed"),
+        single_errors={"0001.wav": RuntimeError("CUDA error: out of memory")},
+    )
+    monkeypatch.setattr(generate, "process", lambda v: pytest.fail("single path used for a batch"))
+
+    with pytest.raises(SystemExit) as ei:
+        _run_main(monkeypatch, tmp_path, vids, model, batch_size=3)
+    assert ei.value.code == 3
+    assert committed == ["ep0.mkv"]
+    assert [os.path.basename(w) for w in model.single_calls] == ["0000.wav", "0001.wav"]
+    assert not os.path.exists(os.path.splitext(vids[0])[0] + ".dubtitles.fail")
+    assert os.path.exists(os.path.splitext(vids[1])[0] + ".dubtitles.fail")
+    assert not os.path.exists(os.path.splitext(vids[2])[0] + ".dubtitles.fail")
+
+
+def test_main_prepare_gpu_error_exits_3_without_markers(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(
+        monkeypatch,
+        extract_error_on="ep0.mkv",
+        extract_exc=RuntimeError("CUDA error: out of memory"),
+    )
+    monkeypatch.setattr(generate, "process", lambda v: pytest.fail("single path used for a batch"))
+
+    with pytest.raises(SystemExit) as ei:
+        _run_main(monkeypatch, tmp_path, vids, _BatchModel(), batch_size=2)
+    assert ei.value.code == 3
+    for v in vids:
+        assert not os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
 
 
 def test_main_batch_cublas_hint_exits_78_and_drops_markers(tmp_path, monkeypatch, capsys):
