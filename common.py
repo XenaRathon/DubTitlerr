@@ -1252,24 +1252,26 @@ def resolve_ssh_remote(video: str, *, mounts_path: str = "/proc/mounts") -> tupl
     return best[2], best[3]
 
 
-def run_ssh_to_file(cmd: list[str], out_path: str, *, timeout: int, initial: bytes = b"") -> tuple[int | str, bytes]:
-    """Run an ssh command with stdout streamed straight to ``out_path`` (after optional
-    leading bytes) and stderr captured in a temp file; returns ``(returncode or failure label, stderr tail)``."""
+def _stderr_tail(err_file) -> bytes:
+    err_file.seek(0, os.SEEK_END)
+    size = err_file.tell()
+    err_file.seek(max(0, size - 2000))
+    return err_file.read()
+
+
+def run_ssh_to_file(cmd: list[str], out_path: str, *, timeout: int) -> tuple[int | str, bytes]:
+    """Run an ssh command with stdout streamed straight to ``out_path`` and stderr captured
+    in a temp file; returns ``(returncode or failure label, stderr tail)``."""
     err = tempfile.TemporaryFile()
     try:
         try:
             with open(out_path, "wb") as fh:
-                if initial:
-                    fh.write(initial)
                 proc = subprocess.run(cmd, stdout=fh, stderr=err, stdin=subprocess.DEVNULL, timeout=timeout)
-        except subprocess.TimeoutExpired as e:
-            return "timeout", (e.stderr or b"")[-2000:]
+        except subprocess.TimeoutExpired:
+            return "timeout", _stderr_tail(err)
         except OSError as e:
             return f"start failed: {type(e).__name__}", b""
-        err.seek(0, os.SEEK_END)
-        size = err.tell()
-        err.seek(max(0, size - 2000))
-        return proc.returncode, err.read()
+        return proc.returncode, _stderr_tail(err)
     finally:
         err.close()
 
@@ -1289,6 +1291,8 @@ def _extract_sub_ssh_attempt(
             os.remove(out)
         except OSError:
             pass
+        if rc == 0:
+            rc = "empty output"
     return ok, rc, tail
 
 

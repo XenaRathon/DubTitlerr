@@ -403,18 +403,59 @@ def test_extract_sub_ssh_removes_partial_output_on_failure(tmp_path, monkeypatch
     assert not out.exists()
 
 
-def test_extract_wav_ssh_removes_partial_on_timeout_and_logs_fallback(tmp_path, monkeypatch, capsys):
-    def fake_run(cmd, **kwargs):
-        kwargs["stdout"].write(b"\x01\x00" * 50)
-        raise subprocess.TimeoutExpired(cmd, 5, output=b"", stderr=b"ssh timed out")
+def test_extract_wav_ssh_with_a_real_child_writes_header_after_streamed_pcm(tmp_path, monkeypatch):
+    script = "import sys; sys.stdout.buffer.write(bytes((i * 7 + 3) % 256 for i in range(2048))); sys.stdout.buffer.flush()"
+    monkeypatch.setattr(common, "ssh_command", lambda host, remote, timeout=None: [sys.executable, "-c", script])
+    pcm = bytes((i * 7 + 3) % 256 for i in range(2048))
+    wav = tmp_path / "out.wav"
+    assert generate._extract_wav_ssh("user@nas", "/srv/a.mkv", 1, str(wav)) is True
+    assert os.path.getsize(wav) == 44 + len(pcm)
+    assert wav.read_bytes()[:4] == b"RIFF"
+    with wave.open(str(wav), "rb") as wf:
+        assert (wf.getnchannels(), wf.getsampwidth(), wf.getframerate()) == (1, 2, 16000)
+        assert wf.getnframes() == len(pcm) // 2
+        assert wf.readframes(wf.getnframes()) == pcm
+    assert list(tmp_path.iterdir()) == [wav]
 
-    monkeypatch.setattr(common.subprocess, "run", fake_run)
+
+def test_extract_wav_ssh_removes_partial_on_real_timeout_and_logs_stderr_tail(tmp_path, monkeypatch, capsys):
+    script = (
+        "import sys, time; sys.stdout.write('abc'); sys.stdout.flush(); "
+        "sys.stderr.write('ssh timed out\\n'); sys.stderr.flush(); time.sleep(30)"
+    )
+    monkeypatch.setattr(common, "ssh_command", lambda host, remote, timeout=None: [sys.executable, "-c", script])
+    monkeypatch.setattr(generate, "FFMPEG_TIMEOUT", 1)
     wav = tmp_path / "a.wav"
     assert generate._extract_wav_ssh("user@nas", "/srv/a.mkv", 1, str(wav)) is False
     assert not wav.exists()
+    assert list(tmp_path.iterdir()) == []
     assert common.SSH_FALLBACK_COUNT == 1
     out = capsys.readouterr().out
     assert "timeout" in out and "ssh timed out" in out and "falling back to local ffmpeg" in out
+
+
+def test_extract_sub_logs_empty_output_when_both_ssh_attempts_exit_zero_with_no_output(tmp_path, monkeypatch, capsys):
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"video")
+    monkeypatch.setattr(common, "resolve_ssh_remote", lambda v: ("user@nas", "/srv/Show Name/ep.mkv"))
+    monkeypatch.setattr(common, "ssh_command", lambda host, remote, timeout=None: [sys.executable, "-c", "pass"])
+    real_run = subprocess.run
+
+    def fake_run(cmd, *args, **kwargs):
+        if cmd[0] == "ffmpeg":
+            with open(cmd[-1], "wb") as f:
+                f.write(b"[Script Info]\n")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+        return real_run(cmd, *args, **kwargs)
+
+    monkeypatch.setattr(common.subprocess, "run", fake_run)
+    out = tmp_path / "s.ass"
+    assert common.extract_sub(str(video), 1, str(out)) is True
+    assert common.SSH_FALLBACK_COUNT == 1
+    logged = capsys.readouterr().out
+    assert "(empty output)" in logged
+    assert "exit 0" not in logged
+    assert "falling back to local ffmpeg" in logged
 
 
 def test_ffmpeg_ssh_settings_registered_and_validated():

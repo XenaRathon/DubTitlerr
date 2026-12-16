@@ -406,7 +406,8 @@ def _apply_audio_start_offset(words, segments, audio_duration, offset):
 
 
 def _extract_wav_ssh(ssh_host: str, remote_video: str, idx: int, wav: str) -> bool:
-    """Run `ffmpeg` on the remote SSH host and stream raw PCM straight into `wav`."""
+    """Run `ffmpeg` on the remote SSH host, stream raw PCM to a headerless sibling
+    temp file, then write `wav` with the WAV header and the true PCM length."""
     remote_cmd = [
         "ffmpeg",
         "-nostdin",
@@ -427,24 +428,26 @@ def _extract_wav_ssh(ssh_host: str, remote_video: str, idx: int, wav: str) -> bo
         remote_cmd += ["-af", AUDIO_FILTER]
     remote_cmd += ["-f", "s16le", "pipe:1"]
 
+    raw = wav + ".pcm"
+
     def _drop() -> None:
-        try:
-            os.remove(wav)
-        except OSError:
-            pass
+        for path in (wav, raw):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
     rc, tail = common.run_ssh_to_file(
         common.ssh_command(ssh_host, remote_cmd),
-        wav,
+        raw,
         timeout=FFMPEG_TIMEOUT,
-        initial=b"\x00" * 44,
     )
     if rc != 0:
         _drop()
         common.note_ssh_fallback(ssh_host, rc, tail, remote_video)
         return False
     try:
-        size = os.path.getsize(wav) - 44
+        size = os.path.getsize(raw)
     except OSError:
         _drop()
         common.note_ssh_fallback(ssh_host, "empty output", tail, remote_video)
@@ -456,26 +459,32 @@ def _extract_wav_ssh(ssh_host: str, remote_video: str, idx: int, wav: str) -> bo
         common.note_ssh_fallback(ssh_host, "empty output", tail, remote_video)
         return False
     try:
-        with open(wav, "r+b") as f:
-            f.truncate(44 + size)
-            header = struct.pack(
-                "<4sI4s4sIHHIIHH4sI",
-                b"RIFF",
-                36 + size,
-                b"WAVE",
-                b"fmt ",
-                16,
-                1,
-                1,
-                16000,
-                32000,
-                2,
-                16,
-                b"data",
-                size,
-            )
-            f.seek(0)
-            f.write(header)
+        header = struct.pack(
+            "<4sI4s4sIHHIIHH4sI",
+            b"RIFF",
+            36 + size,
+            b"WAVE",
+            b"fmt ",
+            16,
+            1,
+            1,
+            16000,
+            32000,
+            2,
+            16,
+            b"data",
+            size,
+        )
+        with open(raw, "rb") as src, open(wav, "wb") as dst:
+            dst.write(header)
+            remaining = size
+            while remaining > 0:
+                chunk = src.read(min(1 << 20, remaining))
+                if not chunk:
+                    raise OSError("short read from raw PCM file")
+                dst.write(chunk)
+                remaining -= len(chunk)
+        os.remove(raw)
     except OSError:
         _drop()
         common.note_ssh_fallback(ssh_host, "header write failed", tail, remote_video)
