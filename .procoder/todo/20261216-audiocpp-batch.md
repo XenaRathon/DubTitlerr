@@ -1,6 +1,6 @@
 # feat: batch several episodes through one audio.cpp call (step 2 of the audio.cpp contribution)
 
-Status: open
+Status: closed 2026-12-16
 Created: 2026-12-16
 Type: code
 Review: single
@@ -27,11 +27,37 @@ Rules:
 
 ## Acceptance criteria
 
-- [ ] With audiocpp and `AUDIOCPP_BATCH_SIZE` > 1 the main loop transcribes episodes in batches through one `transcribe_batch` call each; with faster-whisper or size 1 it calls `process()` as before, and every existing test passes unchanged.
-- [ ] A failure in one episode of a batch leaves the others committed; each commit happens as soon as that episode's transcription is available; temp WAVs are removed on success, failure and early stop; all tested.
-- [ ] `AUDIOCPP_BATCH_SIZE` is registered, validated with an error naming the variable, logged with its source, and documented; nothing from rule 7 is in the diff; the full suite and `procoder check` pass.
+- [x] With audiocpp and `AUDIOCPP_BATCH_SIZE` > 1 the main loop transcribes episodes in batches through one `transcribe_batch` call each; with faster-whisper or size 1 it calls `process()` as before, and every existing test passes unchanged.
+- [x] A failure in one episode of a batch leaves the others committed; each commit happens as soon as that episode's transcription is available; temp WAVs are removed on success, failure and early stop; all tested.
+- [x] `AUDIOCPP_BATCH_SIZE` is registered, validated with an error naming the variable, logged with its source, and documented; nothing from rule 7 is in the diff; the full suite and `procoder check` pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d637df03bbe8b68ddaebeb8df4d91b086ba053e5ad2b062b8824af1a4ec08559 -->
+
+Head: 10a6c533d1a7cc832b4ba8b5d154dc42544b8523
+Criteria sha256: b7247f08383e7da5ea2f03356529af558e24e615afb9c5e60bd798d6bfd07d2a
+
+- reviewer: code-reviewer3; review_sha 9e5ed79276f3efc288a9e191be5896a4ed82ad07; verdict PASS; file /home/xena/work/code/.team/reviews/20261216-audiocpp-batch/reviewer-9e5ed79.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887824881/job/153740429414 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887824881/job/153740429606 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887824881/job/153740428901 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153740818519                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887833405/job/153740447560 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887833405/job/153740448344 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887833405/job/153740448164 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887833405/job/153740448187 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887833405/job/153740448480 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49887833405/job/153740448322 |
+
+<!-- close-gate:end -->
 
 ## Result
 
