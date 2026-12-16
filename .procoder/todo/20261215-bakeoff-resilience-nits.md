@@ -48,3 +48,9 @@ Evidence (all with `.venv/bin` first on PATH):
 Escalations:
 - `_not_run_cuda_entry` still uses the raw name (existing tests key not-run entries by raw name); out of scope, since only the fatal entry was required to carry the normal label.
 - No GPU run was possible here; all new tests stub the transport and the torch/transformers stacks, and the CI-only import check (`test_importing_the_tool_pulls_in_no_gpu_or_whisper_stack`) still passes.
+
+## Review
+
+d9a3ea0 reviewer @ code-reviewer3: PASS, verdict file reviews/20261215-bakeoff-resilience-nits/reviewer-d9a3ea0.json
+
+Checked: HEAD is d9a3ea0 (matches REVIEW_SHA); `git diff --stat origin/main...HEAD` lists only the four Owns files. Each nit is fixed and mutation-checked in a scratch copy: removing the `FatalCudaError` re-raise guard fails the N1 identity/run_cohere tests; restoring the `classes is None -> ""` path fails the N2 fail-closed test; deleting `max_label <= blank_id` fails the N3 guard test; reverting `_fatal_cuda_entry` to the raw name fails all three N4 label tests. N2 logs the readable-mismatch line through the existing aligner-disabled path once; Qwen's normal and fatal labels also match (`Qwen/Qwen3-ASR-1.7B (fp16)` verified directly). Full suite with `.venv/bin` first on PATH: `5742 passed in 327.46s (0:05:27)`. `procoder lint` reports 0 findings; the diff touches only the four Owns files and has no trailer or local path.
