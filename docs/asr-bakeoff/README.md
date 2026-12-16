@@ -310,4 +310,5 @@ film:
 
 Windows are read from and streamed to disk one at a time. Audio that fits one window takes the unchanged single-pass
 path; the cache key includes the video path, model, segment and both chunking settings, so chunked and unchunked stems
-never reuse each other.
+never reuse each other. The device is left out of the key on purpose: CPU and CUDA stems for the same settings are
+equivalent for scoring, so they share one cache file.

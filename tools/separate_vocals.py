@@ -5,7 +5,9 @@ The tool extracts the dub the way ``tools/asr_bakeoff.py`` does (imported, not c
 ``<out>/<key>.vocals.wav`` at 16 kHz mono plus a ``.vocals.cost.json`` sidecar with the timing, VRAM and version facts the
 bake-off needs to judge whether vocal separation earns its cost. Audio longer than one window is separated in overlapping
 windows streamed to disk, so peak RAM is bounded by the window; audio that fits one window uses the unchanged single-pass
-path. ``key`` covers the video path, model, segment and chunking settings.
+path. ``key`` covers the video path, model, segment and chunking settings. The device is left out of the key on purpose:
+CPU and CUDA stems for the same settings are equivalent for scoring, so they share one cache file instead of
+forcing a pointless recompute.
 
 Demucs docs read 2026-12-15 (ctx7 /adefossez/demucs and /facebookresearch/demucs):
 
@@ -53,6 +55,12 @@ CHUNK_MIN_DEFAULT = 10.0
 CHUNK_OVERLAP_DEFAULT = 5.0
 OUTPUT_RATE = 16000
 _COPY_FRAMES = 65536
+# A window stem may gain or lose a frame or two in Demucs's 44.1 kHz round trip and the ffmpeg resample back to
+# 16 kHz (filter delay and resample rounding), so a stem within a few frames of the plan is padded with silence or
+# trimmed instead of failing the episode. Eight frames are half a millisecond at 16 kHz — inaudible and far below
+# any cue boundary — while a bigger gap means a wrong or truncated window, which padding would silently stretch,
+# so it still fails loudly.
+_WINDOW_FRAME_TOLERANCE = 8
 FFMPEG_TIMEOUT = int(os.environ.get("FFMPEG_TIMEOUT", "1800"))
 SIDECAR_SUFFIX = ".vocals.cost.json"
 STEM_SUFFIX = ".vocals.wav"
@@ -235,12 +243,34 @@ def _crossfade(prev: bytes, nxt: bytes, frames: int) -> bytes:
     return out.tobytes()
 
 
-def _append_window_wav(out, win_path: str, carry: bytes, overlap_frames: int, *, first: bool, last: bool) -> bytes:
-    """Stream one converted 16 kHz mono window into ``out``; return the tail to crossfade with the next window."""
+def _append_window_wav(out, win_path, carry, overlap_frames, *, first, last, expected_frames=None, warned=None) -> bytes:
+    """Stream one converted 16 kHz mono window into ``out``; return the tail to crossfade with the next window.
+
+    ``expected_frames`` is the plan's frame count for this window: a stem within ``_WINDOW_FRAME_TOLERANCE`` of it
+    is padded with silence or trimmed back to the plan (logged once per episode through ``warned``), so the
+    44.1 kHz round trip cannot shift later windows or fail a last window that is only a few frames short.
+    """
     with wave.open(win_path, "rb") as win:
         if (win.getnchannels(), win.getsampwidth(), win.getframerate()) != (1, 2, OUTPUT_RATE):
             raise RuntimeError("window stem is not 16 kHz mono s16le")
-        frames = win.getnframes()
+        actual = win.getnframes()
+        frames = actual if expected_frames is None else expected_frames
+        pad_left = 0
+        if expected_frames is not None and actual != expected_frames:
+            delta = expected_frames - actual
+            if abs(delta) > _WINDOW_FRAME_TOLERANCE:
+                raise RuntimeError(
+                    f"window stem has {actual} frames, expected {expected_frames}: "
+                    f"beyond the {_WINDOW_FRAME_TOLERANCE}-frame round-trip tolerance"
+                )
+            pad_left = max(0, delta)
+            if warned is not None and not warned[0]:
+                print(
+                    f"window stem frame count adjusted to the plan ({actual} -> {frames} frames; "
+                    f"within the {_WINDOW_FRAME_TOLERANCE}-frame tolerance)",
+                    flush=True,
+                )
+                warned[0] = True
         head = 0 if first else overlap_frames
         tail = 0 if last else overlap_frames
         if frames < head + tail:
@@ -248,16 +278,35 @@ def _append_window_wav(out, win_path: str, carry: bytes, overlap_frames: int, *,
         if head:
             if len(carry) != overlap_frames * 2:
                 raise RuntimeError("missing the previous window's crossfade tail")
-            out.writeframes(_crossfade(carry, win.readframes(head), overlap_frames))
+            head_data = win.readframes(head)
+            if len(head_data) < head * 2:
+                need = head - len(head_data) // 2
+                if need > pad_left:
+                    raise RuntimeError("window stem ended early")
+                head_data += b"\0\0" * need
+                pad_left -= need
+            out.writeframes(_crossfade(carry, head_data, overlap_frames))
         remaining = frames - head - tail
         while remaining > 0:
             data = win.readframes(min(_COPY_FRAMES, remaining))
             if not data:
-                raise RuntimeError("window stem ended early")
-            out.writeframes(data)
-            remaining -= len(data) // 2
+                if pad_left <= 0:
+                    raise RuntimeError("window stem ended early")
+                take = min(remaining, pad_left)
+                out.writeframes(b"\0\0" * take)
+                remaining -= take
+                pad_left -= take
+            else:
+                out.writeframes(data)
+                remaining -= len(data) // 2
         if tail:
             data = win.readframes(tail)
+            if len(data) < tail * 2:
+                need = tail - len(data) // 2
+                if need > pad_left:
+                    raise RuntimeError("window stem ended before its crossfade tail")
+                data += b"\0\0" * need
+                pad_left -= need
             if len(data) != tail * 2:
                 raise RuntimeError("window stem ended before its crossfade tail")
             return data
@@ -281,6 +330,7 @@ def _separate_in_windows(
     fd, out_tmp = tempfile.mkstemp(dir=out_dir, prefix=".vocals-16k-", suffix=".wav")
     os.close(fd)
     carry = b""
+    warned = [False]  # the frame-count adjustment logs once per episode, not once per window
     try:
         with wave.open(out_tmp, "wb") as out:
             out.setnchannels(1)
@@ -302,7 +352,14 @@ def _separate_in_windows(
                         del separated
                     convert(raw, win16)
                     carry = _append_window_wav(
-                        out, win16, carry, overlap_frames, first=index == 0, last=index == len(windows) - 1
+                        out,
+                        win16,
+                        carry,
+                        overlap_frames,
+                        first=index == 0,
+                        last=index == len(windows) - 1,
+                        expected_frames=frames,
+                        warned=warned,
                     )
                 finally:
                     for path in (win_in, raw, win16):
