@@ -87,3 +87,18 @@ Findings:
 Checked: HEAD is 97d1202 (matches REVIEW_SHA); the round-2 diff is limited to the five Owns files. K2 is fixed (STOP repeated lines parse; the STOP regression test fails when the old pre-STOP loop check is restored), K3 is fixed (the looping response is saved before retry and the outer handler does not save it twice; dropping the pre-retry capture fails the success test), the vocab arm makes no retry, genuine MAX_TOKENS keeps its message, and the retry cache/resume assertions pass. Full suite with `.venv/bin` first on PATH: `5756 passed in 309.43s (0:05:09)`; `procoder lint` reports 0 findings; no trailer or local path.
 
 - **K1 [should-fix] `tools/asr_bakeoff.py:3040-3044`:** `_trim_gemini_retry_to_chunk` filters **segments** by segment start, then rebuilds `text` only from the surviving segments. For a normal Gemini response with one part/segment covering the whole retry audio, that segment starts before the original chunk offset and is dropped even though its words after the boundary are kept. Direct probe with words `old` at 0.5 s and `new` at 2.5 s and offset 2.0 returns `words=[new]`, `segments=[]`, `text=""`; `run_gemini` accepts it because `words` is non-empty, and the episode then fails as `empty-transcript` despite a usable retry. Clip/rebuild segments from the kept words (or trim segment text and starts) and add a straddling-segment test; the current `_g_retry_words` fixture splits parts so it misses this.
+
+Round 3 (coder, answer to K1):
+
+1. What changed:
+
+- `tools/asr_bakeoff.py`: `_trim_gemini_retry_to_chunk` keeps words whose start is >= offset, then rebuilds each timed segment from its kept words (start/end from the first/last kept word, text from their words, speaker id kept, dropped when no word survives); untimed segments stay as they are, and the episode text is rebuilt from the clipped segments.
+- `tests/test_asr_bakeoff.py`: four tests: the straddling single-segment probe (`old` at 0.5 s, `new` at 2.5 s, offset 2.0) gives text `new`, words `[new]`, one segment starting at 2.5 with its speaker; a multi-segment mix (segment wholly before dropped, straddling segment clipped, segment wholly after kept, speaker ids kept, word straddling the offset dropped); an end-to-end one-part retry fixture (`_g_retry_one_part`) that keeps the tail as text and speaker `S1`; a retry with no words after the boundary keeps the loop error and caches nothing.
+- `.procoder/todo/20261215-gemini-repetition-loop.md`: this note.
+
+2. Evidence:
+
+- Failing first on the old code: the straddling probe returned `segments=[]`, `text=""`; the mix test failed on segment texts; the one-part end-to-end test failed with episode text `Hi` instead of `Hi Again`; the no-words test passed before and after.
+- Full suite (`.venv/bin` first on PATH): `python -m pytest -q` (with the repo's addopts `-q`, so dots only, no summary line) exit 0; `python -m pytest` printed `5823 passed in 303.20s (0:05:03)`.
+- Gate over the five Owns paths: `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 278 hygiene finding(s) (0 blocking)`.
+- Merged `origin/main` first (`94c35f1`), resolved the `CHANGELOG.md` conflict by keeping both sides; the Gemini tests were green before the fix.

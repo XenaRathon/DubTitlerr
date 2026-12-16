@@ -3032,14 +3032,44 @@ def _gemini_loop_message(doc: dict, loop: tuple[str, int]) -> str:
 
 
 def _trim_gemini_retry_to_chunk(result: dict, offset: float) -> dict:
-    """Drop a shifted retry's overlap: words and timed segments starting before the original chunk start.
+    """Drop a shifted retry's overlap: keep only words starting at or after the original chunk start.
 
-    Absolute timestamps (the retry was parsed with the shifted start as its offset) decide; untimed segments are kept
-    since they cannot be placed, and the text is rebuilt from the kept segments so the merged episode holds the
-    previous chunk's tail once, not twice."""
-    words = [w for w in result.get("words", []) if w.get("start", offset) >= offset]
-    segments = [s for s in result.get("segments", []) if s.get("start", offset) >= offset]
-    result["words"] = words
+    Absolute timestamps (the retry was parsed with the shifted start as its offset) decide, and a word is kept when
+    its start is >= offset. Each timed segment is rebuilt from its kept words (start/end from the first/last kept
+    word, text from their words, speaker id kept) and dropped when no word survives, so text, words and segments
+    stay in step even for one segment covering the whole retry audio; untimed segments are kept since they cannot
+    be placed, and the text is rebuilt from the clipped segments so the merged episode holds the previous chunk's
+    tail once, not twice."""
+    kept_words = [w for w in result.get("words", []) if w.get("start", offset) >= offset]
+    used = [False] * len(kept_words)
+    segments: list[dict] = []
+    for seg in result.get("segments", []):
+        seg_start = seg.get("start")
+        seg_end = seg.get("end")
+        if not isinstance(seg_start, (int, float)) or not isinstance(seg_end, (int, float)):
+            segments.append(seg)
+            continue
+        picked: list[dict] = []
+        for i, w in enumerate(kept_words):
+            if used[i]:
+                continue
+            w_start = w.get("start")
+            if not isinstance(w_start, (int, float)):
+                continue
+            if seg_start - 1e-6 <= w_start <= seg_end + 1e-6:
+                used[i] = True
+                picked.append(w)
+        if not picked:
+            continue
+        clipped = {
+            "text": " ".join(str(w.get("text", "")) for w in picked if w.get("text")),
+            "start": min(w["start"] for w in picked),
+            "end": max(w.get("end", w["start"]) for w in picked),
+        }
+        if seg.get("speaker") is not None:
+            clipped["speaker"] = seg["speaker"]
+        segments.append(clipped)
+    result["words"] = kept_words
     result["segments"] = segments
     result["text"] = " ".join(s["text"] for s in segments if s.get("text"))
     return result

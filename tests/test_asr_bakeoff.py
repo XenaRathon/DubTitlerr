@@ -4203,3 +4203,97 @@ def test_gemini_loop_on_vocab_arm_fails_without_retry(monkeypatch, tmp_path, _no
     assert len(t.calls) == 1, "no retry without timestamps to trim the overlap"
     assert "no retry" in capsys.readouterr().out
     assert len(list((tmp_path / "failed").glob("*.json"))) == 1
+
+
+def _g_retry_one_part(words, speaker=None):
+    # One part covering the whole retry audio: the normal Gemini response shape.
+    tx = {"words": [{"word": word, "startOffset": f"{start:.3f}s", "endOffset": f"{end:.3f}s"} for word, start, end in words]}
+    if speaker:
+        tx["speakerLabel"] = speaker
+    return (
+        200,
+        {},
+        {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"audioTranscription": tx}]}}]},
+    )
+
+
+def test_trim_gemini_retry_clips_a_straddling_segment_from_the_kept_words():
+    res = ab._trim_gemini_retry_to_chunk(
+        {
+            "text": "old new",
+            "words": [
+                {"text": "old", "start": 0.5, "end": 0.9},
+                {"text": "new", "start": 2.5, "end": 2.9},
+            ],
+            "segments": [{"text": "old new", "start": 0.5, "end": 2.9, "speaker": "S1"}],
+        },
+        2.0,
+    )
+    assert res["text"] == "new"
+    assert [w["text"] for w in res["words"]] == ["new"]
+    assert len(res["segments"]) == 1
+    seg = res["segments"][0]
+    assert seg["text"] == "new"
+    assert seg["start"] == 2.5
+    assert seg["end"] == 2.9
+    assert seg["speaker"] == "S1"
+
+
+def test_trim_gemini_retry_keeps_multi_segment_mix_and_speaker_ids():
+    res = ab._trim_gemini_retry_to_chunk(
+        {
+            "text": "gone gone two mid late",
+            "words": [
+                {"text": "gone", "start": 0.4, "end": 0.6, "speaker": "S1"},
+                {"text": "gone", "start": 0.7, "end": 0.9, "speaker": "S1"},
+                # A word that straddles the offset is dropped unless its start is >= the offset.
+                {"text": "two", "start": 1.8, "end": 2.1, "speaker": "S1"},
+                {"text": "mid", "start": 2.1, "end": 2.4, "speaker": "S1"},
+                {"text": "late", "start": 3.0, "end": 3.4, "speaker": "S2"},
+            ],
+            "segments": [
+                {"text": "gone gone", "start": 0.4, "end": 0.9, "speaker": "S1"},
+                {"text": "two mid", "start": 1.8, "end": 2.4, "speaker": "S1"},
+                {"text": "late", "start": 3.0, "end": 3.4, "speaker": "S2"},
+            ],
+        },
+        2.0,
+    )
+    assert res["text"] == "mid late"
+    assert [w["text"] for w in res["words"]] == ["mid", "late"]
+    assert [s["text"] for s in res["segments"]] == ["mid", "late"]
+    assert [s["start"] for s in res["segments"]] == [2.1, 3.0]
+    assert [s["end"] for s in res["segments"]] == [2.4, 3.4]
+    assert [s["speaker"] for s in res["segments"]] == ["S1", "S2"]
+
+
+def test_gemini_loop_retry_with_one_part_keeps_the_tail_as_text(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "gem.json")
+    loop = (200, {}, _g_loop_doc(_g_loop_lines()))
+    t = _Transport(
+        _g_words(("Hi", 0.1, 0.2)),
+        loop,
+        _g_retry_one_part([("Hi", 0.5, 0.6), ("Again", 2.5, 2.6)], speaker="S1"),
+    )
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=3, out_path=out_path, chunk_min_s=1.0, chunk_max_s=2.0)
+    assert run.ok, run.episodes
+    assert "error" not in run.episodes[0]
+    assert run.episodes[0]["text"] == "Hi Again"
+    assert [w["text"] for w in run.words] == ["Hi", "Again"]
+    assert [s["text"] for s in run.segments if s.get("speaker") == "S1"] == ["Again"]
+
+
+def test_gemini_loop_retry_with_no_words_after_the_boundary_keeps_the_loop_error(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "gem.json")
+    loop = (200, {}, _g_loop_doc(_g_loop_lines()))
+    t = _Transport(
+        _g_words(("Hi", 0.1, 0.2)),
+        loop,
+        _g_retry_one_part([("Hi", 0.5, 0.6)], speaker="S1"),
+    )
+    run = _run_gemini(monkeypatch, t, arm="timing", seconds=3, out_path=out_path, chunk_min_s=1.0, chunk_max_s=2.0)
+    ep = run.episodes[0]
+    assert "repetition loop" in ep["error"]
+    assert len(t.calls) == 3, "chunk 0, chunk 1 loop, one retry"
+    assert [r.get("index") for r in _chunk_records(tmp_path)] == [0], "the empty retry is not cached"
+    assert len(list((tmp_path / "failed").glob("*.json"))) == 1
