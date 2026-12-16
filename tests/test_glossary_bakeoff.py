@@ -237,6 +237,7 @@ import tools.bakeoff as bakeoff  # noqa: E402
 import tools.glossary_score as glossary_score  # noqa: E402
 
 KEY = "sk-SENTINEL-RUN-KEY-777"
+CELERIS_KEY = "ck_test_SENTINEL_CELERIS_RUN_KEY_888"  # gitleaks:allow -- test fixture, not a real credential
 
 
 def _cands(*titles):
@@ -285,6 +286,7 @@ def _no_sleep(monkeypatch):
     monkeypatch.setenv("NVIDIA_API_KEY", KEY)
     monkeypatch.setenv("OPENROUTER_JEV_API_KEY", KEY)
     monkeypatch.setenv("COMMANDCODE_API_KEY", KEY)
+    monkeypatch.setenv("CELERIS_API_KEY", CELERIS_KEY)
 
 
 def _fake_local(monkeypatch, reply):
@@ -302,14 +304,14 @@ def test_the_registry_names_every_arm_with_its_endpoint_and_key():
     r = gb.ARMS
     assert set(r) == {
         "qwen-local", "longcat-2.5", "nemotron-super",
-        "mercury-decide", "span-01-lite", "solar-decide-flash", "pplx-decider", "gpt-6-luna-decisions", "jev",
+        "mercury-decide", "span-01-lite", "solar-decide-flash", "pplx-decider", "gpt-6-luna-decisions", "jev", "celeris",
     }  # fmt: skip
     assert r["longcat-2.5"].url == "https://api.longcat.chat/openai/v1/chat/completions"
     assert r["longcat-2.5"].key_env == "LONGCATAI_API_KEY" and r["longcat-2.5"].extra_body == {"thinking": {"type": "disabled"}}
     assert r["nemotron-super"].key_env == "NVIDIA_API_KEY"
     assert r["nemotron-super"].extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
-    assert {r[n].key_env for n in r if r[n].kind == "decision" and n != "jev"} == {"OPENROUTER_JEV_API_KEY"}
-    assert all(r[n].model in dc.ALLOWED_MODELS for n in r if r[n].kind == "decision" and n != "jev")
+    assert {r[n].key_env for n in r if r[n].kind == "decision" and n not in ("jev", "celeris")} == {"OPENROUTER_JEV_API_KEY"}
+    assert all(r[n].model in dc.ALLOWED_MODELS for n in r if r[n].kind == "decision" and n not in ("jev", "celeris"))
     assert r["qwen-local"].third_party is False and all(r[n].third_party for n in r if n != "qwen-local")
 
 
@@ -1159,7 +1161,9 @@ def test_the_jev_arm_is_commandcode_with_no_openrouter_fallback():
     jev = gb.ARMS["jev"]
     assert jev.url == "https://api.commandcode.ai/provider/v1/systemone" and jev.model == "typesafe/jev"
     assert jev.key_env == "COMMANDCODE_API_KEY" and jev.provider == "commandcode" and jev.kind == "decision"
-    assert all(gb.ARMS[n].provider == "openrouter" for n in gb.ARMS if gb.ARMS[n].kind == "decision" and n != "jev")
+    assert all(
+        gb.ARMS[n].provider == "openrouter" for n in gb.ARMS if gb.ARMS[n].kind == "decision" and n not in ("jev", "celeris")
+    )
     assert jev.model in dc.COMMANDCODE_MODELS and jev.model not in dc.ALLOWED_MODELS
 
 
@@ -1587,3 +1591,227 @@ def test_the_request_estimate_for_a_v2_arm_leaves_out_single_candidate_and_acqui
     _fake_decide(monkeypatch, lambda m, s, q: _choice_for(q, "c1", 0.9))
     _run(tmp_path, p, "jev@v2")
     assert "at most 12 request(s) (4 item(s)" in capsys.readouterr().out  # 4 two-candidate items x 3
+
+
+# --- the Celeris arm (celeris-1.1-decision, OpenAI Decisions API shape) ---------------------------------------
+
+
+class _FakeCelerisForRun:
+    """127.0.0.1 stand-in for Celeris /celeris-1-decision/v1/decisions."""
+
+    def __init__(self, status=200, body=None, retry_after=None, predicate=0.9):
+        outer = self
+        self.requests = []
+        self._predicate = predicate
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                req_body = json.loads(self.rfile.read(length))
+                outer.requests.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                        "ua": self.headers.get("User-Agent"),
+                        "body": req_body,
+                    }
+                )
+                payload = json.dumps(body if body is not None else outer.make_ok(req_body)).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                if retry_after is not None:
+                    self.send_header("Retry-After", str(retry_after))
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/celeris-1-decision/v1/decisions"
+
+    def make_ok(self, req_body):
+        answers = []
+        for q in req_body["questions"]:
+            if q["type"] == "choice":
+                values = [c["value"] for c in q["choices"]]
+                n = len(values)
+                if n == 2:
+                    probs = [0.9, 0.1]
+                else:
+                    rest = [round(0.1 / (n - 1), 2)] * (n - 1)
+                    probs = [0.9, *rest]
+                    probs[-1] = round(1.0 - sum(probs[:-1]), 2)
+                answers.append(
+                    {
+                        "type": "choice",
+                        "name": q["name"],
+                        "choice": values[0],
+                        "probabilities": [{"value": v, "probability": p} for v, p in zip(values, probs, strict=True)],
+                        "confidence": 0.8,
+                    }
+                )
+            else:
+                answers.append({"type": "predicate", "name": q["name"], "probability": self._predicate})
+        return {
+            "model": "celeris-1.1-decision",
+            "answers": answers,
+            "usage": {
+                "input_tokens": 12,
+                "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+                "output_tokens": 0,
+                "output_tokens_details": {"reasoning_tokens": 0},
+                "total_tokens": 12,
+            },
+        }
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def test_the_celeris_arm_is_the_decisions_endpoint_with_its_own_key_and_model():
+    c = gb.ARMS["celeris"]
+    assert c.url == "https://inference.celeris.ai/celeris-1-decision/v1/decisions" == dc.CELERIS_URL
+    assert c.model == "celeris-1.1-decision" and c.key_env == "CELERIS_API_KEY"
+    assert c.provider == "celeris" and c.kind == "decision"
+    assert c.model in dc.CELERIS_MODELS and c.model not in dc.ALLOWED_MODELS and c.model not in dc.COMMANDCODE_MODELS
+    assert [n for n, a in gb.ARMS.items() if a.provider == "celeris"] == ["celeris"]
+
+
+def test_celeris_passes_its_provider_url_and_key_env_to_the_client(tmp_path, items_file, monkeypatch):
+    seen = []
+
+    def fake(model, state, questions, key_env, **kw):
+        seen.append({"model": model, "key_env": key_env, **kw})
+        return dc.DecisionResult(answers=_decision_answer_with(), usage={}, latency_s=0.1, model="celeris-1.1-decision")
+
+    monkeypatch.setattr(dc, "decide", fake)
+    _run(tmp_path, items_file, "celeris", "--stage", "verify", "--only", "gold")
+    assert seen[0]["model"] == "celeris-1.1-decision" and seen[0]["key_env"] == "CELERIS_API_KEY"
+    assert seen[0]["provider"] == "celeris" and seen[0]["url"] == "https://inference.celeris.ai/celeris-1-decision/v1/decisions"
+
+
+def test_the_startup_line_names_the_celeris_host(tmp_path, items_file, monkeypatch, capsys):
+    _fake_decide(monkeypatch, _decision_answer_with())
+    _run(tmp_path, items_file, "celeris", "--stage", "verify")
+    first = capsys.readouterr().out.splitlines()[0]
+    assert "sends to inference.celeris.ai" in first and "celeris-1.1-decision" in first
+    assert "show title" in first and "mined term" in first and "wiki candidate titles" in first
+
+
+def test_celeris_without_its_key_is_not_run_and_names_only_the_variable(tmp_path, items_file, monkeypatch, capsys):
+    monkeypatch.delenv("CELERIS_API_KEY")
+    with pytest.raises(SystemExit) as e:
+        _run(tmp_path, items_file, "celeris")
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "NOT RUN" in err and "CELERIS_API_KEY" in err
+    assert "OPENROUTER" not in err and not (tmp_path / "res" / "out.jsonl").exists()
+
+
+def test_celeris_end_to_end_against_a_fake_celeris_server(tmp_path, items_file, monkeypatch, capsys):
+    srv = _FakeCelerisForRun()
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        _, rows, outp = _run(tmp_path, items_file, "celeris", "--stage", "verify", "--only", "gold", out="v.jsonl")
+        _, arows, aoutp = _run(tmp_path, items_file, "celeris", "--stage", "acquire", out="a.jsonl")
+    finally:
+        srv.close()
+    r = srv.requests[0]
+    assert r["path"] == "/celeris-1-decision/v1/decisions" and r["auth"] == f"Bearer {CELERIS_KEY}"
+    assert r["ua"] == dc.USER_AGENT
+    assert set(r["body"]) == {"model", "input", "questions"}
+    assert r["body"]["model"] == "celeris-1.1-decision"
+    assert json.loads(r["body"]["input"]) == {"show": "Alpha Show", "term": "Zoro"}
+    q = r["body"]["questions"][0]
+    assert q["type"] == "choice" and q["name"] == "pick" and "none" in [c["value"] for c in q["choices"]]
+    assert rows[0]["error"] is None and rows[0]["parsed"]["canonical"] == "Zoro" and rows[0]["parsed"]["confidence"] == 0.8
+    assert rows[0]["usage"]["input_tokens"] == 12 and rows[0]["usage"]["output_tokens"] == 0
+    assert rows[0]["served_model"] == "celeris-1.1-decision"
+    aq = srv.requests[1]
+    assert set(aq["body"]) == {"model", "input", "questions"}
+    aq_input = json.loads(aq["body"]["input"])
+    assert set(aq_input) == {"show", "spelling_a", "spelling_b", "quotes_a", "quotes_b"}
+    assert aq_input["spelling_a"] == "Nammi"
+    assert [q["type"] for q in aq["body"]["questions"]] == ["predicate"]
+    assert arows[0]["parsed"]["same_entity"] is True and arows[0]["parsed"]["noul"] == 0.9
+    out = capsys.readouterr()
+    text = outp.read_text(encoding="utf-8") + aoutp.read_text(encoding="utf-8") + out.out + out.err
+    assert CELERIS_KEY not in text
+
+
+def test_a_celeris_429_trips_the_breaker_without_leaking_the_key(tmp_path, monkeypatch, capsys):
+    srv = _FakeCelerisForRun(
+        status=429, body={"error": {"message": f"slow down {CELERIS_KEY}", "code": "rate_limit_exceeded"}}, retry_after=1
+    )
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    monkeypatch.setattr(dc.time, "sleep", lambda s: None)
+    try:
+        code, rows, outp = _run(tmp_path, _many(tmp_path, 20), "celeris")
+    finally:
+        srv.close()
+    err = capsys.readouterr()
+    assert code == 3 and len(rows) == 5 and len(srv.requests) == 15
+    assert all(r["error"] == "HTTP 429" for r in rows)
+    assert "rate limited, resume later with --retry-errors" in err.err
+    assert CELERIS_KEY not in outp.read_text(encoding="utf-8") + err.out + err.err
+
+
+def test_a_celeris_402_stops_cleanly_on_the_first_item_without_retry_or_leak(tmp_path, monkeypatch, capsys):
+    srv = _FakeCelerisForRun(
+        status=402, body={"error": {"message": f"prepaid credit exhausted {CELERIS_KEY}", "code": "insufficient_quota"}}
+    )
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        code, rows, outp = _run(tmp_path, _many(tmp_path, 20), "celeris")
+    finally:
+        srv.close()
+    err = capsys.readouterr()
+    assert code == 4 and len(rows) == 1 and len(srv.requests) == 1
+    assert rows[0]["error"] == "HTTP 402" and rows[0]["parsed"] is None
+    assert "HTTP 402" in err.err and "credit" in err.err and "stopping" in err.err and "--retry-errors" in err.err
+    assert CELERIS_KEY not in outp.read_text(encoding="utf-8") + err.out + err.err
+
+
+def test_the_score_report_shows_tokens_in_out_estimated_cost_and_latency_per_arm(tmp_path, capsys):
+    item = _vitem("Zoro", ["Zoro", "Roronoa Zoro"], gold="Zoro")
+    item.update(gold_kind="exact", gold_accept=["Zoro"], gold_source="curated")
+    items = tmp_path / "items.jsonl"
+    items.write_text(json.dumps(item) + "\n", encoding="utf-8")
+    rows = [
+        {
+            "id": item["id"], "arm": "qwen-local", "order": "fwd", "raw": "x",
+            "parsed": {"canonical": "Zoro", "confidence": "high"}, "latency_s": 2.0,
+            "usage": {"prompt_tokens": 1000, "completion_tokens": 100}, "error": None,
+        },
+        {
+            "id": item["id"], "arm": "jev", "order": "fwd", "raw": {}, "latency_s": 0.5,
+            "parsed": {"choice": "c1", "canonical": "Zoro", "probabilities": None, "confidence": 0.9},
+            "usage": {"input_tokens": 1000, "output_tokens": 100}, "error": None,
+        },
+        {
+            "id": item["id"], "arm": "celeris", "order": "fwd", "raw": {}, "latency_s": 0.25,
+            "parsed": {"choice": "c1", "canonical": "Zoro", "probabilities": {"c1": 0.9, "c2": 0.1}, "confidence": 0.8},
+            "usage": {"input_tokens": 1000000, "output_tokens": 500, "total_tokens": 1000500}, "error": None,
+        },
+    ]  # fmt: skip
+    res = tmp_path / "res.jsonl"
+    res.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    out, js = tmp_path / "r.md", tmp_path / "r.json"
+    code = gb.main(["score", "--items", str(items), "--results", str(res), "--out", str(out), "--json", str(js)])
+    assert code == 0
+    text = out.read_text(encoding="utf-8") + capsys.readouterr().out
+    assert "## Tokens in/out, estimated cost, latency" in text
+    section = text.split("## Tokens in/out, estimated cost, latency", 1)[1]
+    c_line = next(line for line in section.splitlines() if line.startswith("| celeris"))
+    assert "1000000" in c_line and "500" in c_line and "0.004" in c_line and "0.25" in c_line
+    j_line = next(line for line in section.splitlines() if line.startswith("| jev"))
+    assert "1000" in j_line and "100" in j_line and "n/a" in j_line and "0.50" in j_line
+    data = json.loads(js.read_text(encoding="utf-8"))
+    assert {"arms", "verdicts"} <= set(data)
+    cs = data["cost_summary"]
+    assert cs["celeris"]["input_tokens"] == 1000000 and cs["celeris"]["output_tokens"] == 500
+    assert cs["celeris"]["estimated_cost_usd"] == pytest.approx(0.004)
+    assert cs["celeris"]["latency_median_s"] == pytest.approx(0.25)
+    assert cs["jev"]["estimated_cost_usd"] is None and cs["qwen-local"]["input_tokens"] == 1000

@@ -16,15 +16,19 @@ Rules this client keeps, because the callers are experiments that must never tur
   * the model id must be in ALLOWED_MODELS, checked before any request.
   * the transport is ``repair._post_json``, which already carries the per-request wall-clock deadline.
 
-Two providers share this request/answer shape: OpenRouter (default, DECISIONS_URL, its model ids in ALLOWED_MODELS) and
-CommandCode's Provider API (provider="commandcode", COMMANDCODE_URL, model typesafe/jev). Each id is valid only for its
-own provider; the URL and the key variable are chosen per call. The `jev` arm of the glossary bake-off uses CommandCode.
+Three providers: OpenRouter (default, DECISIONS_URL, its model ids in ALLOWED_MODELS), CommandCode's Provider API
+(provider="commandcode", COMMANDCODE_URL, model typesafe/jev) and Celeris's OpenAI Decisions API
+(provider="celeris", CELERIS_URL, model celeris-1.1-decision). Each id is valid only for its own provider; the URL,
+request/response shape and the key variable are chosen per call. The `jev` arm of the glossary bake-off uses
+CommandCode and the `celeris` arm uses Celeris; Celeris's `input`/`questions` list and `answers` list are translated
+to and from the internal state/answers shape, with a strict Celeris-specific validator (fail closed).
 
 Span-01 Lite is the odd one: its state must be {"input": [{role, content}...], "output": {role, content}} and it
 accepts only `noul` questions with plain-string instructions and {"true": str, "false": str} criteria."""
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -52,7 +56,14 @@ ALLOWED_MODELS = frozenset(
 # typesafe/jev is CommandCode's), so a stray arm cannot send a model to the wrong place or key.
 COMMANDCODE_URL = "https://api.commandcode.ai/provider/v1/systemone"  # not .../v1/v1/systemone: that is a 404
 COMMANDCODE_MODELS = frozenset({"typesafe/jev"})
-PROVIDERS = {"openrouter": (DECISIONS_URL, ALLOWED_MODELS), "commandcode": (COMMANDCODE_URL, COMMANDCODE_MODELS)}
+# Celeris's OpenAI Decisions API format: model field celeris-1.1-decision on the celeris-1-decision base URL.
+CELERIS_URL = "https://inference.celeris.ai/celeris-1-decision/v1/decisions"
+CELERIS_MODELS = frozenset({"celeris-1.1-decision"})
+PROVIDERS = {
+    "openrouter": (DECISIONS_URL, ALLOWED_MODELS),
+    "commandcode": (COMMANDCODE_URL, COMMANDCODE_MODELS),
+    "celeris": (CELERIS_URL, CELERIS_MODELS),
+}
 SPAN_MODELS = frozenset({"respan/span-01-lite", "respan/span-01-lite:free"})
 QUESTION_TYPES = ("choice", "noul", "score")
 MAX_RETRIES = 2
@@ -197,6 +208,138 @@ def validate_response(model, questions, resp):
     return answers, (usage if isinstance(usage, dict) else {}), served
 
 
+def _celeris_score_levels(qid, q):
+    crit = q.get("criteria")
+    if isinstance(crit, dict) and len(crit) >= 2 and all(isinstance(k, str) and isinstance(v, str) for k, v in crit.items()):
+        return [{"label": k, "description": v} for k, v in crit.items()]
+    if isinstance(crit, list) and len(crit) >= 2 and all(isinstance(v, str) for v in crit):
+        return [{"label": f"level{i}", "description": v} for i, v in enumerate(crit)]
+    raise DecisionError(f"question {qid!r}: Celeris score needs at least two levels")
+
+
+def _celeris_questions(questions):
+    """The internal {qid: {type, instructions, criteria}} map as Celeris's ordered questions list."""
+    out = []
+    for qid, q in questions.items():
+        if q["type"] == "choice":
+            out.append(
+                {
+                    "type": "choice",
+                    "name": qid,
+                    "instructions": q["instructions"],
+                    "choices": [{"value": k, "description": v} for k, v in q["criteria"].items()],
+                }
+            )
+        elif q["type"] == "noul":
+            out.append({"type": "predicate", "name": qid, "instructions": q["instructions"]})
+        else:
+            out.append(
+                {
+                    "type": "score",
+                    "name": qid,
+                    "instructions": q["instructions"],
+                    "levels": _celeris_score_levels(qid, q),
+                }
+            )
+    return out
+
+
+def _celeris_body(model, state, questions):
+    """Celeris takes `input` (a string or user messages; structured data is serialized to a string) and a questions list."""
+    inp = state if isinstance(state, str) else json.dumps(state, ensure_ascii=False)
+    return {"model": model, "input": inp, "questions": _celeris_questions(questions)}
+
+
+def validate_celeris_response(model, questions, resp):
+    """Validate a Celeris OpenAI-Decisions response (answers list in question order) and map it to the internal
+    answers shape: predicate -> noul, choice probabilities list -> dict, score probabilities list -> dict."""
+    if not isinstance(resp, dict):
+        raise DecisionError("bad response: not an object")
+    if _find_nonfinite(resp):
+        raise DecisionError("bad response: contains a non-finite number (NaN or Infinity)")
+    served = resp.get("model")
+    if not isinstance(served, str) or not served:
+        raise DecisionError("bad response: no model echoed")
+    if not _same_model(model, served):
+        raise DecisionError("bad response: served by a different model than requested")
+    answers = resp.get("answers")
+    qids = list(questions)
+    if not isinstance(answers, list):
+        raise DecisionError("bad response: no answers list")
+    if len(answers) != len(qids):
+        raise DecisionError("bad response: answers count does not match the questions")
+    out = {}
+    for idx, (qid, raw) in enumerate(zip(qids, answers, strict=True)):
+        q = questions[qid]
+        if not isinstance(raw, dict):
+            raise DecisionError(f"bad response: answer {idx} is not an object")
+        name = raw.get("name")
+        if name is not None and name != qid:
+            raise DecisionError(f"bad response: answer {idx} is not for question {qid!r}")
+        if q["type"] == "noul":
+            if raw.get("type") != "predicate" or not _is_prob(raw.get("probability")):
+                raise DecisionError(f"bad response: answer {qid!r} is not a predicate with a probability in 0..1")
+            out[qid] = {"type": "noul", "noul": raw["probability"]}
+        elif q["type"] == "choice":
+            if raw.get("type") != "choice":
+                raise DecisionError(f"bad response: answer {qid!r} is not a choice")
+            choice = raw.get("choice")
+            if not isinstance(choice, str) or choice not in q["criteria"]:
+                raise DecisionError(f"bad response: answer {qid!r} picked an option that was not offered")
+            probs = raw.get("probabilities")
+            if not isinstance(probs, list):
+                raise DecisionError(f"bad response: answer {qid!r} has no probabilities list")
+            mapped = {}
+            for entry in probs:
+                if (
+                    not isinstance(entry, dict)
+                    or not isinstance(entry.get("value"), str)
+                    or not _is_prob(entry.get("probability"))
+                    or entry["value"] not in q["criteria"]
+                    or entry["value"] in mapped
+                ):
+                    raise DecisionError(f"bad response: answer {qid!r} has inconsistent probabilities")
+                mapped[entry["value"]] = entry["probability"]
+            if set(mapped) != set(q["criteria"]) or abs(sum(mapped.values()) - 1) > 0.02:
+                raise DecisionError(f"bad response: answer {qid!r} has inconsistent probabilities")
+            if mapped[choice] < max(mapped.values()) - 1e-9:
+                raise DecisionError(f"bad response: answer {qid!r} picked an option its own probabilities rank lower")
+            conf = raw.get("confidence")
+            if conf is not None and not _is_prob(conf):
+                raise DecisionError(f"bad response: answer {qid!r} has a confidence outside 0..1")
+            out[qid] = {"type": "choice", "choice": choice, "probabilities": mapped, "confidence": conf}
+        else:  # score
+            if raw.get("type") != "score":
+                raise DecisionError(f"bad response: answer {qid!r} is not a score")
+            n = len(_celeris_score_levels(qid, q))
+            score = raw.get("score")
+            if not _is_number(score) or not math.isfinite(score) or not 0 <= score <= n - 1:
+                raise DecisionError(f"bad response: answer {qid!r} has a score outside 0..{n - 1}")
+            probs = raw.get("probabilities")
+            if not isinstance(probs, list) or len(probs) != n:
+                raise DecisionError(f"bad response: answer {qid!r} has inconsistent probabilities")
+            mapped = {}
+            for entry in probs:
+                if (
+                    not isinstance(entry, dict)
+                    or not isinstance(entry.get("value"), int)
+                    or isinstance(entry.get("value"), bool)
+                    or not 0 <= entry["value"] < n
+                    or not _is_prob(entry.get("probability"))
+                    or str(entry["value"]) in mapped
+                ):
+                    raise DecisionError(f"bad response: answer {qid!r} has inconsistent probabilities")
+                mapped[str(entry["value"])] = entry["probability"]
+            if len(mapped) != n or abs(sum(mapped.values()) - 1) > 0.02:
+                raise DecisionError(f"bad response: answer {qid!r} has inconsistent probabilities")
+            conf = raw.get("confidence")
+            if conf is not None and not _is_prob(conf):
+                raise DecisionError(f"bad response: answer {qid!r} has a confidence outside 0..1")
+            out[qid] = {"type": "score", "score": score, "probabilities": mapped, "confidence": conf}
+    usage = resp.get("usage")
+    return out, (usage if isinstance(usage, dict) else {}), served
+
+
 def decide(
     model,
     state,
@@ -242,7 +385,11 @@ def decide(
         raise DecisionError(f"the key in env var {key_env} contains spaces or control characters")
     post = post or repair._post_json
     sleep = sleep or time.sleep
-    body = {"model": model, "state": state, "questions": questions}
+    body = (
+        _celeris_body(model, state, questions)
+        if provider == "celeris"
+        else {"model": model, "state": state, "questions": questions}
+    )
     headers = {"Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
     slept = 0.0
     attempt = 0
@@ -262,7 +409,7 @@ def decide(
         if failure[0] == "other":
             raise DecisionError(f"request failed: {failure[1]}")
         status, retry_after = failure[1]
-        if (status == 429 or status >= 500) and attempt < retries:
+        if (status in (408, 429) or status >= 500) and attempt < retries:
             wait = repair._retry_wait(retry_after, attempt)
             if slept + wait <= sleep_budget:
                 sleep(wait)
@@ -270,5 +417,8 @@ def decide(
                 attempt += 1
                 continue
         raise DecisionHTTPError(status)
-    answers, usage, served = validate_response(model, questions, resp)
+    if provider == "celeris":
+        answers, usage, served = validate_celeris_response(model, questions, resp)
+    else:
+        answers, usage, served = validate_response(model, questions, resp)
     return DecisionResult(answers=answers, usage=usage, latency_s=latency, model=served, raw=resp)

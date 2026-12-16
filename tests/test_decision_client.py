@@ -611,3 +611,420 @@ def test_the_client_is_a_top_level_production_module():
     root = pathlib.Path(__file__).resolve().parent.parent
     assert pathlib.Path(dc.__file__).resolve() == root / "decision_client.py"
     assert not (root / "tools" / "decision_client.py").exists()
+
+
+# --- Celeris celeris-1.1-decision (OpenAI Decisions API format) ------------------------------------------------
+
+
+CK_KEY = "ck_test_SENTINEL_CELERIS_KEY_456"  # gitleaks:allow -- test fixture, not a real credential
+CELERIS_MODEL = "celeris-1.1-decision"
+CELERIS_CHOICE_Q = {"pick": {"type": "choice", "instructions": "Which?", "criteria": {"c1": "Zoro", "c2": "Luffy"}}}
+CELERIS_NOUL_Q = {"same": {"type": "noul", "instructions": "Same entity?", "criteria": {"true": "yes", "false": "no"}}}
+
+
+def _celeris_choice_resp(served=CELERIS_MODEL, choice="c1", probabilities=None, confidence=0.8):
+    if probabilities is None:
+        probabilities = [{"value": "c1", "probability": 0.9}, {"value": "c2", "probability": 0.1}]
+    return {
+        "model": served,
+        "answers": [
+            {"type": "choice", "name": "pick", "choice": choice, "probabilities": probabilities, "confidence": confidence}
+        ],
+        "usage": {
+            "input_tokens": 10,
+            "input_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 0},
+            "output_tokens": 0,
+            "output_tokens_details": {"reasoning_tokens": 0},
+            "total_tokens": 10,
+        },
+    }
+
+
+def _celeris_predicate_resp(probability=0.95, served=CELERIS_MODEL):
+    return {
+        "model": served,
+        "answers": [{"type": "predicate", "name": "same", "probability": probability}],
+        "usage": {"input_tokens": 12, "input_tokens_details": {"cached_tokens": 0}, "output_tokens": 0, "total_tokens": 12},
+    }
+
+
+def test_celeris_endpoint_constants_and_disjoint_model_ids():
+    assert dc.CELERIS_URL == "https://inference.celeris.ai/celeris-1-decision/v1/decisions"
+    assert dc.CELERIS_MODELS == frozenset({"celeris-1.1-decision"})
+    post = lambda *a, **k: pytest.fail("no request")  # noqa: E731
+    for provider, model in (
+        ("openrouter", CELERIS_MODEL),
+        ("commandcode", CELERIS_MODEL),
+        ("celeris", "typesafe/jev"),
+        ("celeris", MODEL),
+    ):
+        with pytest.raises(dc.DecisionError, match="allowlist"):
+            dc.decide(model, {}, CHOICE_Q, "CELERIS_API_KEY", provider=provider, post=post)
+    with pytest.raises(dc.DecisionError, match="provider"):
+        dc.decide(CELERIS_MODEL, {}, CHOICE_Q, "CELERIS_API_KEY", provider="elsewhere", post=post)
+
+
+def test_celeris_defaults_url_uses_its_env_key_and_sends_the_decisions_request_shape(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    seen = []
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S", "term": "T"},
+        CELERIS_CHOICE_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        post=_post_returning(_celeris_choice_resp(), seen),
+    )
+    url, body, headers = seen[0]
+    assert url == dc.CELERIS_URL
+    assert body == {
+        "model": CELERIS_MODEL,
+        "input": json.dumps({"show": "S", "term": "T"}),
+        "questions": [
+            {
+                "type": "choice",
+                "name": "pick",
+                "instructions": "Which?",
+                "choices": [{"value": "c1", "description": "Zoro"}, {"value": "c2", "description": "Luffy"}],
+            }
+        ],
+    }
+    assert headers == {"Authorization": f"Bearer {CK_KEY}", "User-Agent": dc.USER_AGENT}
+    assert res.answers["pick"] == {
+        "type": "choice",
+        "choice": "c1",
+        "probabilities": {"c1": 0.9, "c2": 0.1},
+        "confidence": 0.8,
+    }
+    assert res.usage["input_tokens"] == 10 and res.usage["output_tokens"] == 0 and res.usage["total_tokens"] == 10
+    assert res.model == CELERIS_MODEL and res.latency_s >= 0
+
+
+def test_celeris_predicate_maps_to_the_internal_noul_answer(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    seen = []
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S", "spelling_a": "a", "spelling_b": "b"},
+        CELERIS_NOUL_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        post=_post_returning(_celeris_predicate_resp(0.95), seen),
+    )
+    assert seen[0][1]["questions"] == [{"type": "predicate", "name": "same", "instructions": "Same entity?"}]
+    assert res.answers["same"] == {"type": "noul", "noul": 0.95}
+
+
+@pytest.mark.parametrize(
+    "resp",
+    [
+        None,
+        [],
+        {"model": CELERIS_MODEL, "answers": None},
+        {"model": CELERIS_MODEL, "answers": []},
+        {"model": CELERIS_MODEL, "answers": [{"type": "predicate", "name": "same", "probability": 0.5}]},
+        {"model": CELERIS_MODEL, "answers": [{"type": "choice", "name": "pick", "choice": "c1"}]},
+        {
+            "model": CELERIS_MODEL,
+            "answers": [
+                {"type": "choice", "name": "pick", "choice": "c9", "probabilities": [{"value": "c1", "probability": 1.0}]}
+            ],
+        },
+        {
+            "model": CELERIS_MODEL,
+            "answers": [{"type": "choice", "name": "pick", "choice": "c1", "probabilities": []}],
+        },
+        {
+            "model": CELERIS_MODEL,
+            "answers": [
+                {
+                    "type": "choice",
+                    "name": "pick",
+                    "choice": "c1",
+                    "probabilities": [{"value": "c1", "probability": 0.5}, {"value": "c2", "probability": 0.2}],
+                }
+            ],
+        },
+        {
+            "model": CELERIS_MODEL,
+            "answers": [
+                {
+                    "type": "choice",
+                    "name": "pick",
+                    "choice": "c2",
+                    "probabilities": [{"value": "c1", "probability": 0.9}, {"value": "c2", "probability": 0.1}],
+                }
+            ],
+        },
+        {
+            "model": CELERIS_MODEL,
+            "answers": [
+                {
+                    "type": "choice",
+                    "name": "pick",
+                    "choice": "c1",
+                    "probabilities": [{"value": "c1", "probability": 0.9}, {"value": "c2", "probability": 0.1}],
+                    "confidence": 2,
+                }
+            ],
+        },
+        {
+            "model": "other/model",
+            "answers": [
+                {
+                    "type": "choice",
+                    "name": "pick",
+                    "choice": "c1",
+                    "probabilities": [{"value": "c1", "probability": 0.9}, {"value": "c2", "probability": 0.1}],
+                }
+            ],
+        },
+    ],
+)
+def test_celeris_bad_responses_fail_closed(monkeypatch, resp):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    with pytest.raises(dc.DecisionError):
+        dc.decide(
+            CELERIS_MODEL,
+            {"show": "S", "term": "T"},
+            CELERIS_CHOICE_Q,
+            "CELERIS_API_KEY",
+            provider="celeris",
+            post=_post_returning(resp),
+        )
+
+
+@pytest.mark.parametrize("probability", [-0.1, 1.1, "0.5", None, True, float("nan"), float("inf")])
+def test_celeris_predicate_probability_must_be_in_range(monkeypatch, probability):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    resp = {"model": CELERIS_MODEL, "answers": [{"type": "predicate", "name": "same", "probability": probability}]}
+    with pytest.raises(dc.DecisionError):
+        dc.decide(
+            CELERIS_MODEL,
+            {"show": "S"},
+            CELERIS_NOUL_Q,
+            "CELERIS_API_KEY",
+            provider="celeris",
+            post=_post_returning(resp),
+        )
+
+
+def test_celeris_missing_key_names_the_variable_and_makes_no_request(monkeypatch):
+    monkeypatch.delenv("CELERIS_API_KEY", raising=False)
+    with pytest.raises(dc.DecisionError, match="CELERIS_API_KEY"):
+        dc.decide(
+            CELERIS_MODEL,
+            {},
+            CELERIS_CHOICE_Q,
+            "CELERIS_API_KEY",
+            provider="celeris",
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+
+
+class _FakeCelerisClientServer:
+    """127.0.0.1 stand-in for Celeris /celeris-1-decision/v1/decisions."""
+
+    def __init__(self, status=200, body=None, retry_after=None):
+        outer = self
+        self.requests = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                raw = self.rfile.read(length)
+                outer.requests.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                        "ua": self.headers.get("User-Agent"),
+                        "body": json.loads(raw),
+                    }
+                )
+                payload = json.dumps(body if body is not None else outer.make_ok()).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                if retry_after is not None:
+                    self.send_header("Retry-After", str(retry_after))
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/celeris-1-decision/v1/decisions"
+
+    def make_ok(self):
+        return _celeris_choice_resp()
+
+    def close(self):
+        self.srv.shutdown()
+
+
+def test_a_fake_celeris_server_sees_the_documented_request_and_the_result_maps(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    srv = _FakeCelerisClientServer()
+    try:
+        res = dc.decide(
+            CELERIS_MODEL,
+            {"show": "S", "term": "T"},
+            CELERIS_CHOICE_Q,
+            "CELERIS_API_KEY",
+            provider="celeris",
+            url=srv.url,
+        )
+    finally:
+        srv.close()
+    r = srv.requests[0]
+    assert r["path"] == "/celeris-1-decision/v1/decisions"
+    assert r["auth"] == f"Bearer {CK_KEY}" and r["ua"] == dc.USER_AGENT
+    assert set(r["body"]) == {"model", "input", "questions"} and r["body"]["model"] == CELERIS_MODEL
+    assert res.answers["pick"]["choice"] == "c1" and res.answers["pick"]["confidence"] == 0.8
+
+
+def test_a_celeris_429_honours_retry_after_then_gives_up_and_never_leaks_the_key(monkeypatch, capsys):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    slept = []
+    srv = _FakeCelerisClientServer(
+        status=429, body={"error": {"message": f"slow down {CK_KEY}", "code": "service_busy"}}, retry_after=1
+    )
+    try:
+        with pytest.raises(dc.DecisionHTTPError) as e:
+            dc.decide(
+                CELERIS_MODEL,
+                {"show": "S"},
+                CELERIS_CHOICE_Q,
+                "CELERIS_API_KEY",
+                provider="celeris",
+                url=srv.url,
+                sleep=slept.append,
+            )
+    finally:
+        srv.close()
+    assert e.value.status == 429 and str(e.value) == "HTTP 429" and len(srv.requests) == 3 and slept == [1.0, 1.0]
+    out = capsys.readouterr()
+    assert CK_KEY not in str(e.value) + repr(e.value) + out.out + out.err
+
+
+def test_a_celeris_402_is_a_hard_stop_without_retry(monkeypatch, capsys):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    srv = _FakeCelerisClientServer(status=402, body={"error": {"message": f"no credit {CK_KEY}", "code": "insufficient_quota"}})
+    try:
+        with pytest.raises(dc.DecisionHTTPError) as e:
+            dc.decide(
+                CELERIS_MODEL,
+                {"show": "S"},
+                CELERIS_CHOICE_Q,
+                "CELERIS_API_KEY",
+                provider="celeris",
+                url=srv.url,
+                sleep=lambda s: pytest.fail("must not sleep or retry a 402"),
+            )
+    finally:
+        srv.close()
+    assert e.value.status == 402 and str(e.value) == "HTTP 402" and len(srv.requests) == 1
+    out = capsys.readouterr()
+    assert CK_KEY not in str(e.value) + repr(e.value) + out.out + out.err
+
+
+def test_a_408_timeout_status_is_retried(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    calls, slept = [], []
+
+    def post(url, body, headers=None):
+        calls.append(1)
+        if len(calls) == 1:
+            raise repair._HttpError(408, "HTTP 408")
+        return _celeris_choice_resp()
+
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S"},
+        CELERIS_CHOICE_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        post=post,
+        sleep=slept.append,
+    )
+    assert res.answers["pick"]["choice"] == "c1" and len(calls) == 2 and slept == [2.0]
+
+
+def test_celeris_model_and_key_are_bound_to_its_own_host_and_https(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    post = lambda *a, **k: pytest.fail("no request")  # noqa: E731
+    for provider, model, url in (
+        ("celeris", CELERIS_MODEL, "https://openrouter.ai/api/alpha/decisions"),
+        ("celeris", CELERIS_MODEL, "https://api.commandcode.ai/provider/v1/systemone"),
+        ("commandcode", "typesafe/jev", dc.CELERIS_URL),
+        ("openrouter", MODEL, dc.CELERIS_URL),
+    ):
+        with pytest.raises(dc.DecisionError, match="host"):
+            dc.decide(model, {"show": "S"}, CELERIS_NOUL_Q, "CELERIS_API_KEY", provider=provider, url=url, post=post)
+    with pytest.raises(dc.DecisionError, match="https"):
+        dc.decide(
+            CELERIS_MODEL,
+            {"show": "S"},
+            CELERIS_NOUL_Q,
+            "CELERIS_API_KEY",
+            provider="celeris",
+            url="http://inference.celeris.ai/celeris-1-decision/v1/decisions",
+            post=post,
+        )
+
+
+def test_celeris_score_question_sends_levels_and_maps_the_documented_answer(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    q = {
+        "frustration": {
+            "type": "score",
+            "instructions": "How frustrated?",
+            "criteria": {"Calm": "calm", "Annoyed": "annoyed", "Angry": "angry"},
+        }
+    }
+    resp = {
+        "model": CELERIS_MODEL,
+        "answers": [
+            {
+                "type": "score",
+                "name": "frustration",
+                "score": 1.37,
+                "probabilities": [
+                    {"value": 0, "label": "Calm", "probability": 0.03},
+                    {"value": 1, "label": "Annoyed", "probability": 0.57},
+                    {"value": 2, "label": "Angry", "probability": 0.40},
+                ],
+                "confidence": 0.36,
+            }
+        ],
+        "usage": {"input_tokens": 5, "output_tokens": 0, "total_tokens": 5},
+    }
+    seen = []
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S"},
+        q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        post=_post_returning(resp, seen),
+    )
+    assert seen[0][1]["questions"] == [
+        {
+            "type": "score",
+            "name": "frustration",
+            "instructions": "How frustrated?",
+            "levels": [
+                {"label": "Calm", "description": "calm"},
+                {"label": "Annoyed", "description": "annoyed"},
+                {"label": "Angry", "description": "angry"},
+            ],
+        }
+    ]
+    assert res.answers["frustration"] == {
+        "type": "score",
+        "score": 1.37,
+        "probabilities": {"0": 0.03, "1": 0.57, "2": 0.4},
+        "confidence": 0.36,
+    }

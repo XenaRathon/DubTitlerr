@@ -14,6 +14,7 @@ Checkout: a worktree on branch `feat/celeris-arm`, from origin/main
 Follow the pattern of commit cdcd5a3 (`git show cdcd5a3`, the CommandCode arm): a provider entry in `decision_client.py` `PROVIDERS`, an `Arm` in `tools/glossary_bakeoff.py` `ARMS`, model ids valid only on that provider's URL, the key never in logs, results, stdout or stderr, and a 429 trips the breaker.
 
 Facts from the vendor docs (a pointer, NOT a source: read https://docs.celeris.ai/ , the API reference, the Decisions page, Errors, Rate limits and Authentication yourself and use what they say; if they differ from this list, the docs win and you say so in the Result):
+
 - Decisions endpoint: `POST https://inference.celeris.ai/celeris-1-decision/v1/decisions` (the decisions endpoint is documented under the `celeris-1-decision` base URL; the model field is `celeris-1.1-decision`). Auth `Authorization: Bearer ck_...`. `Content-Type: application/json`. Unknown request fields (e.g. `stream`) are a validation error.
 - Request: `model`, `input` (string or user messages), `questions` (types `predicate`, `choice` with `choices`, `score` with `levels`). Response: `answers` in question order with `probability` (predicate) or `choice` + `probabilities` + `confidence` (choice) and `usage` (`input_tokens`, `output_tokens`, `total_tokens`).
 - 429 carries `Retry-After`; retry 408/429/502/503 with backoff; a 402 means the prepaid credit is exhausted (treat as a hard stop, not a retry). No documented User-Agent rule: send the honest `USER_AGENT` the CommandCode arm sends.
@@ -21,6 +22,7 @@ Facts from the vendor docs (a pointer, NOT a source: read https://docs.celeris.a
 - Key env var: `CELERIS_API_KEY` (the key itself is never in a prompt, task file, test, fixture or log; tests use a fake key string like `ck_test` against a fake 127.0.0.1 server).
 
 Work:
+
 1. **Tests first** (RED lines pasted in the Result before the fix): fake 127.0.0.1 server; provider URL and model-id validation (the celeris id is rejected on other providers' URLs and the other way round); key only from the env var named by the arm and never in any output (grep all captured output in the test); 429 trips the breaker; 402 stops cleanly; response mapping for the shapes the bake-off uses (read how the current decision arms' questions are built and what `validate_response` expects; map Celeris' response shape to it, or add a Celeris-specific validator if the shapes differ, with tests); usage tokens are captured per arm so cost can be reported.
 2. The arm: `celeris` in `ARMS`, key env `CELERIS_API_KEY`, a clear NOT-RUN line when the key is missing (follow the existing wording rule: the message names the flag/variable generically and prints no key-named variable value).
 3. The bake-off report must show, per arm, tokens in/out and estimated cost, and latency, so the lead can build the one-table comparison (accuracy, agreement with jev, latency, cost). If the report lacks any of these, add them without changing existing report fields.
@@ -37,3 +39,48 @@ Work:
 ## Evidence
 
 ## Result
+
+Added the `celeris` decision arm to the glossary bake-off. No real Celeris API call was made and no key was used or printed; all server tests use a fake 127.0.0.1 server and a `ck_test_...` fixture key.
+
+**What changed**
+
+- `decision_client.py`: added the `celeris` provider (`CELERIS_URL = https://inference.celeris.ai/celeris-1-decision/v1/decisions`, `CELERIS_MODELS = {"celeris-1.1-decision"}`, disjoint from the other providers). For that provider, `decide()` builds the OpenAI Decisions request shape (`model`, `input` as a serialized string, ordered `questions` list with `choice`/`choices`, `noul` mapped to `predicate`, `score`/`levels`, no unknown fields such as `stream`), and `validate_celeris_response()` validates the documented ordered `answers` list strictly and maps it to the internal answer shape (`predicate` -> `noul`, choice `probabilities` list -> dict, score list -> dict) plus `usage`/served model. 402 is never retried; 408 joins 429/5xx as retryable per the brief. The key still comes only from the env var named by the caller and never appears in errors or logs.
+- `tools/glossary_bakeoff.py`: added `Arm("celeris", "decision", "celeris-1.1-decision", decision_client.CELERIS_URL, "CELERIS_API_KEY", provider="celeris")`. Missing key now prints a `NOT RUN: arm celeris needs the API key in the environment variable CELERIS_API_KEY, which is not set` error (no key value, no fallback). A 402 row stops the run immediately after that row (no retry, no further items) with exit code 4 and a credit-exhausted message; a 429 streak trips the existing breaker (exit 3, rate limited). `cmd_score` adds `cost_summary` to the JSON report and appends a `## Tokens in/out, estimated cost, latency` table to the markdown report without changing existing report sections or fields; cost uses the public price for `celeris` (US$0.004 per million input tokens, output free) and `n/a` where no price is configured or no usage was recorded.
+- `tests/test_decision_client.py`: Celeris constants/disjoint models, default URL and request shape, predicate/choice/score mapping, malformed responses fail closed, missing key, host/https binding, 127.0.0.1 fake server end-to-end, 429 Retry-After retries then HTTP 429, 402 one request no retry, 408 retry, key never in exceptions/stdout/stderr.
+- `tests/test_glossary_bakeoff.py`: updated the registry/jev assertions for the new arm; Celeris arm registration and provider forwarding, startup line host, NOT RUN message, fake-server verify+acquire end-to-end (request path/auth/body/input fields, parsed answer, usage, key absent from results+stdout+stderr), 429 breaker, 402 hard stop, score report tokens in/out + estimated cost + latency.
+- `docs/glossary-bakeoff/PLAN.md`: one short section about the `celeris` arm. `CHANGELOG.md`: one `[Unreleased] > Added` line.
+
+**Vendor docs notes (docs fetched at docs.celeris.ai; docs win over the brief's pointer list)**
+
+- Docs confirm the Decisions endpoint URL, model field `celeris-1.1-decision`, `Authorization: Bearer ck_...`, input string/user messages, ordered `questions` (`predicate`, `choice` with `choices`, `score` with `levels`), ordered `answers`, and `usage` (`input_tokens`, `output_tokens`, `total_tokens` on `/v1/decisions`).
+- Differences from the pointer list: choice `probabilities` is a **list** of `{value, probability}` (mapped to the internal dict); answers are a **list** in question order with echoed `name` (mapped by position, name checked when present); `confidence` is the **rescaled** top probability (0 = even split, 1 = certainty, validated 0..1 and passed through as the arm's own confidence); docs also expose `/v1/systemone` (Jev SDK shape) — the task asked for `/v1/decisions`, so the arm uses that; docs list retries as 429/502/503 and call timeouts transient (408 is added as retryable per the brief); 402 `insufficient_quota` is explicitly "do not retry"; pricing confirms US$0.004 per million input tokens and output free.
+
+**RED lines before the fix**
+
+```
+FAILED tests/test_decision_client.py::test_celeris_endpoint_constants_and_disjoint_model_ids
+FAILED tests/test_decision_client.py::test_celeris_defaults_url_uses_its_env_key_and_sends_the_decisions_request_shape
+FAILED tests/test_decision_client.py::test_celeris_predicate_maps_to_the_internal_noul_answer
+FAILED tests/test_decision_client.py::test_celeris_missing_key_names_the_variable_and_makes_no_request
+FAILED tests/test_decision_client.py::test_a_fake_celeris_server_sees_the_documented_request_and_the_result_maps
+FAILED tests/test_decision_client.py::test_a_celeris_429_honours_retry_after_then_gives_up_and_never_leaks_the_key
+FAILED tests/test_decision_client.py::test_a_celeris_402_is_a_hard_stop_without_retry
+FAILED tests/test_glossary_bakeoff.py::test_the_celeris_arm_is_the_decisions_endpoint_with_its_own_key_and_model
+FAILED tests/test_glossary_bakeoff.py::test_celeris_passes_its_provider_url_and_key_env_to_the_client
+FAILED tests/test_glossary_bakeoff.py::test_the_startup_line_names_the_celeris_host
+FAILED tests/test_glossary_bakeoff.py::test_celeris_without_its_key_is_not_run_and_names_only_the_variable
+FAILED tests/test_glossary_bakeoff.py::test_celeris_end_to_end_against_a_fake_celeris_server
+FAILED tests/test_glossary_bakeoff.py::test_a_celeris_429_trips_the_breaker_without_leaking_the_key
+FAILED tests/test_glossary_bakeoff.py::test_a_celeris_402_stops_cleanly_on_the_first_item_without_retry_or_leak
+FAILED tests/test_glossary_bakeoff.py::test_the_score_report_shows_tokens_in_out_estimated_cost_and_latency_per_arm
+E   SystemExit: 2
+... __main__.py run: error: argument --arm: invalid choice: 'celeris' ...
+E   AssertionError: assert '## Tokens in/out, estimated cost, latency' in '# Glossary bake-off: verify-stage scores (PRODUCTION) ...'
+```
+
+**Evidence**
+
+- Focused tests (`.venv/bin` first on PATH): `python -m pytest tests/test_decision_client.py tests/test_glossary_bakeoff.py -q` -> all dots, 0 failures (279 tests in the two files).
+- Full suite (`.venv/bin` first on PATH, single `-q`): `5847 passed in 320.30s (0:05:20)` (`python -m pytest -o addopts= -q`; repo addopts already adds `-q`).
+- `ruff check` and `ruff format --check`: clean on `decision_client.py`, `tools/glossary_bakeoff.py`, `tests/test_decision_client.py`, `tests/test_glossary_bakeoff.py`.
+- `procoder check`: `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 182 hygiene finding(s) (0 blocking)`.
