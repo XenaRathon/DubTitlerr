@@ -25,6 +25,10 @@ Env:
   WHISPER_MODEL   default large-v3-turbo  (in the container this is set FOR you by the image --
                   Dockerfile.builder bakes a model and exports its name as this var, so the
                   default below only applies to a bare checkout. See the MODEL comment.)
+  ASR_BACKEND     default unset (faster-whisper); audiocpp, audio.cpp or cohere selects
+                  asr_audiocpp.AudioCppModel (experimental)
+  AUDIOCPP_MODEL  path to the GGUF model for the audio.cpp backend
+                  (default: MODEL_DIR/cohere-transcribe-2.gguf)
   COMPUTE_TYPE    default int8  (Pascal-friendly, fits 6GB; try float16 for max quality, and use float16
                   on a card whose cuBLAS has no int8 path, e.g. Blackwell: int8 types and auto then log a hint and exit 78)
   MODEL_DIR       default /subgen/models  (reuse subgen's downloaded model)
@@ -110,6 +114,28 @@ COMPUTE = os.environ.get("COMPUTE_TYPE", "int8")
 # cuda is what the image ships for; cpu and auto exist so a card-less test box can run the same code (settings: ASR_DEVICE).
 ASR_DEVICE = os.environ.get("ASR_DEVICE", "cuda")
 MODEL_DIR = os.environ.get("MODEL_DIR", "/subgen/models")
+AUDIOCPP_BACKENDS = ("audiocpp", "audio.cpp", "cohere")
+AUDIOCPP_DEFAULT_MODEL = "cohere-transcribe-2.gguf"
+
+
+def _asr_backend() -> str:
+    """The selected ASR backend: empty (faster-whisper) unless ASR_BACKEND selects audio.cpp."""
+    return os.environ.get("ASR_BACKEND", "").strip().lower()
+
+
+def _audiocpp_model_path() -> tuple[str, str]:
+    """(model path, where it came from) for the audio.cpp backend: AUDIOCPP_MODEL, or the default beside the other models."""
+    env_model = os.environ.get("AUDIOCPP_MODEL", "").strip()
+    if env_model:
+        return env_model, "env AUDIOCPP_MODEL"
+    return os.path.join(MODEL_DIR, AUDIOCPP_DEFAULT_MODEL), "default"
+
+
+ASR_BACKEND = _asr_backend()
+if ASR_BACKEND in AUDIOCPP_BACKENDS:
+    # The backend is part of the decoder identity (words.json cache key and lastrun model), so switching backends
+    # cannot reuse the other backend's transcript.
+    MODEL = f"audiocpp:{_audiocpp_model_path()[0]}"
 # V2 A8: optional pre-transcription audio cleanup (default highpass + dynamic-range
 # compand, tuned for noisy/quiet anime dub tracks). Empty string ("") disables it
 # entirely (the old, pre-A8 ffmpeg command) -- set WHISPER_AUDIO_FILTER="" to opt out.
@@ -195,11 +221,26 @@ def _note_words_stats(rec):
 
 
 def _model_version() -> str:
-    """faster_whisper's package version, for the lastrun.json audit trail. Reads the
-    already-imported module from sys.modules (real or the tests' stub) rather than
-    importing it again, so this stays a no-op in the CPU-only dev/test environment."""
+    """The selected ASR backend's version, for the lastrun.json audit trail. faster-whisper's is read from the
+    already-imported module (real or the tests' stub); audio.cpp's module is imported lazily only when selected."""
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        import asr_audiocpp
+
+        return getattr(asr_audiocpp, "__version__", "audio.cpp")
     fw = sys.modules.get("faster_whisper")
     return getattr(fw, "__version__", "unknown") if fw is not None else "unknown"
+
+
+def _load_model():
+    """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected."""
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        import asr_audiocpp
+
+        env_model = os.environ.get("AUDIOCPP_MODEL", "").strip()
+        return asr_audiocpp.AudioCppModel(
+            env_model or AUDIOCPP_DEFAULT_MODEL, device=ASR_DEVICE, compute_type=COMPUTE, download_root=MODEL_DIR
+        )
+    return WhisperModel(MODEL, device=ASR_DEVICE, compute_type=COMPUTE, download_root=MODEL_DIR)
 
 
 def _glossary_version() -> str:
@@ -1241,6 +1282,9 @@ def main():
     # behind is the part of the library I am not watching", and that is invisible if it
     # only counts what is already queued.
     census = _staleness_census(files)
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        acpp_path, acpp_source = _audiocpp_model_path()
+        log(f"asr backend=audiocpp model={acpp_path} source={acpp_source}")
     log(
         f"model={MODEL} compute={COMPUTE} require_eng={os.environ.get('REQUIRE_ENG', '1')} "
         f"files={len(files)} todo={len(todo)} "
@@ -1257,7 +1301,7 @@ def main():
         # the loops below break on their first check; do not pay the load for nothing
         log("stop requested: not loading the model")
     elif transcribe_todo:
-        globals()["WMODEL"] = WhisperModel(MODEL, device=ASR_DEVICE, compute_type=COMPUTE, download_root=MODEL_DIR)
+        globals()["WMODEL"] = _load_model()
     else:
         log("text-tier work only — skipping the model load")
     t0 = time.monotonic()  # V2 C1: per-show run summary

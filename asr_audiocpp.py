@@ -1,0 +1,482 @@
+#!/usr/bin/env python3
+"""audio.cpp (`audiocpp_cli`) ASR backend for DubTitlerr.
+
+Provides `AudioCppModel` with the same `.transcribe(...)` interface that
+`generate.py` calls on `faster_whisper.WhisperModel`,
+enabling Cohere Transcribe 2 (`--family cohere_asr2`) and other `audio.cpp`
+models in the main pipeline.
+
+Environment variables:
+  AUDIOCPP_CLI_BIN     Path/name of the audio.cpp CLI binary (default: audiocpp_cli)
+  AUDIOCPP_MODEL       Explicit path to the GGUF model file
+  AUDIOCPP_FAMILY      Model family passed to `--family` (default: cohere_asr2)
+  AUDIOCPP_BACKEND     Compute backend passed to `--backend` (default: cuda, or cpu when device=cpu)
+  AUDIOCPP_SAMPLE_RATE Sample rate for converting start_sample/end_sample (default: 16000)
+  AUDIOCPP_EXTRA_ARGS  Optional extra CLI flags (shlex-split)
+  AUDIOCPP_CLI_TIMEOUT Subprocess timeout in seconds (default: 7200)
+  AUDIOCPP_CHUNK_BATCH Chunks per `--batch-audio-dir` call for single-file `.transcribe()` (default: 8; 1 disables)
+"""
+
+from __future__ import annotations
+
+import array
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import tempfile
+import wave
+from dataclasses import dataclass, field
+
+try:
+    import numpy as _np
+except ImportError:  # pragma: no cover
+    _np = None
+
+__version__ = "audio.cpp"
+
+SENTENCE_END_MARKS = ".。!！?？"
+_GPU_ERROR_RE = re.compile(r"(?:cuda|vulkan|opencl|hip|metal|out of memory|oom|device lost)", re.I)
+
+
+@dataclass
+class Word:
+    word: str
+    start: float
+    end: float
+    probability: float = 1.0
+
+
+@dataclass
+class Segment:
+    start: float
+    end: float
+    text: str
+    no_speech_prob: float = 0.0
+    avg_logprob: float = 0.0
+    words: list[Word] = field(default_factory=list)
+
+
+@dataclass
+class TranscriptionInfo:
+    language: str = "en"
+    language_probability: float = 1.0
+    duration: float = 0.0
+
+
+def plan_quiet_energy_chunks(
+    samples,
+    *,
+    sample_rate: int = 16000,
+    chunk_seconds: float = 35.0,
+    boundary_context_samples: int | None = None,
+    min_energy_window_samples: int = 1600,
+) -> list[tuple[int, int]]:
+    """Port of `audio::plan_quiet_energy_audio_chunks` + 20ms tail guard.
+
+    Returns `(start_sample, end_sample)` spans of at most `chunk_seconds` length,
+    splitting at the lowest-RMS-energy 100 ms window inside the trailing 5 s
+    context of each chunk.
+    """
+    total = len(samples)
+    if total <= 0:
+        return []
+    chunk_samples = max(1, int(chunk_seconds * sample_rate))
+    if boundary_context_samples is None:
+        boundary_context_samples = min(80000, chunk_samples // 2)
+    win = max(1, min_energy_window_samples)
+
+    chunks: list[tuple[int, int]] = []
+    index = 0
+    while index < total:
+        if index + chunk_samples >= total:
+            chunks.append((index, total))
+            break
+        search_start = max(index, index + chunk_samples - boundary_context_samples)
+        search_end = min(index + chunk_samples, total)
+        split = index + chunk_samples
+        if search_end > search_start:
+            if search_end - search_start <= win:
+                split = (search_start + search_end) // 2
+            elif _np is not None:
+                region = _np.asarray(samples[search_start:search_end], dtype=_np.float64)
+                n_wins = (len(region) - win + win - 1) // win
+                if n_wins > 0:
+                    trimmed = region[: n_wins * win].reshape(n_wins, win)
+                    energies = _np.sum(trimmed * trimmed, axis=1)
+                    best = int(_np.argmin(energies))
+                    split = search_start + best * win
+            else:
+                min_energy = float("inf")
+                upper = search_end - search_start - win
+                for i in range(0, upper, win):
+                    seg = samples[search_start + i : search_start + i + win]
+                    energy = sum(float(v) * float(v) for v in seg)
+                    if energy < min_energy:
+                        min_energy = energy
+                        split = search_start + i
+        split = max(index + 1, min(split, total))
+        chunks.append((index, split))
+        index = split
+
+    if len(chunks) > 1 and (chunks[-1][1] - chunks[-1][0]) < 320:
+        prev_s, prev_e = chunks[-2]
+        tail_s, tail_e = chunks[-1]
+        transfer = 320 - (tail_e - tail_s)
+        if (prev_e - prev_s) - transfer >= 320:
+            chunks[-2] = (prev_s, prev_e - transfer)
+            chunks[-1] = (tail_s - transfer, tail_e)
+
+    return chunks
+
+
+def _read_wav_pcm16_mono(path: str) -> tuple[int, array.array] | None:
+    """Read a 16-bit mono PCM WAV into `(sample_rate, array('h'))`, or `None` if another format."""
+    try:
+        with wave.open(path, "rb") as wf:
+            if wf.getnchannels() != 1 or wf.getsampwidth() != 2:
+                return None
+            sr = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+    except (OSError, wave.Error):
+        return None
+    samples = array.array("h")
+    samples.frombytes(raw)
+    return sr, samples
+
+
+def _write_wav_pcm16_mono(path: str, sample_rate: int, samples) -> None:
+    with wave.open(path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(samples.tobytes() if hasattr(samples, "tobytes") else bytes(samples))
+
+
+def parse_audiocpp_words(
+    data: list[dict],
+    *,
+    sample_rate: int = 16000,
+    pause_split_s: float = 0.5,
+    sample_offset: int = 0,
+) -> list[Segment]:
+    """Convert `audiocpp_cli --words-out` JSON into `Segment` objects.
+
+    `audiocpp_cli` emits a flat list of `{start_sample, end_sample, word, confidence}`
+    objects. Consecutive words are grouped into segments at pauses (> `pause_split_s`)
+    or sentence-ending punctuation so downstream `reflow.py` can treat segment
+    boundaries as natural utterance breaks.
+    """
+    if not isinstance(data, list):
+        return []
+
+    parsed: list[Word] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        raw_word = str(item.get("word", "")).strip()
+        if not raw_word:
+            continue
+
+        if "start_sample" in item and "end_sample" in item:
+            start = max(0.0, (float(item["start_sample"]) + sample_offset) / sample_rate)
+            end = max(start, (float(item["end_sample"]) + sample_offset) / sample_rate)
+        elif "start" in item and "end" in item:
+            offset_s = sample_offset / sample_rate
+            start = max(0.0, float(item["start"]) + offset_s)
+            end = max(start, float(item["end"]) + offset_s)
+        else:
+            continue
+
+        conf = item.get("confidence", 0.0)
+        prob = float(conf) if conf and float(conf) > 0.0 else 1.0
+        parsed.append(Word(word=raw_word, start=start, end=end, probability=prob))
+
+    if not parsed:
+        return []
+
+    segments: list[Segment] = []
+    cur: list[Word] = []
+    for w in parsed:
+        if cur:
+            prev = cur[-1]
+            gap = w.start - prev.end
+            ends_sentence = prev.word.rstrip()[-1] in SENTENCE_END_MARKS
+            if gap > pause_split_s or ends_sentence:
+                segments.append(
+                    Segment(
+                        start=cur[0].start,
+                        end=cur[-1].end,
+                        text=" ".join(x.word for x in cur),
+                        no_speech_prob=0.0,
+                        avg_logprob=0.0,
+                        words=cur,
+                    )
+                )
+                cur = []
+        cur.append(w)
+
+    if cur:
+        segments.append(
+            Segment(
+                start=cur[0].start,
+                end=cur[-1].end,
+                text=" ".join(x.word for x in cur),
+                no_speech_prob=0.0,
+                avg_logprob=0.0,
+                words=cur,
+            )
+        )
+
+    return segments
+
+
+def load_audiocpp_words(
+    path: str,
+    *,
+    sample_rate: int = 16000,
+    pause_split_s: float = 0.5,
+    sample_offset: int = 0,
+) -> list[Segment]:
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    return parse_audiocpp_words(
+        data,
+        sample_rate=sample_rate,
+        pause_split_s=pause_split_s,
+        sample_offset=sample_offset,
+    )
+
+
+class AudioCppModel:
+    """Drop-in `WhisperModel`-compatible wrapper around `audiocpp_cli`."""
+
+    def __init__(
+        self,
+        model_size_or_path: str = "",
+        device: str = "cuda",
+        compute_type: str = "default",
+        download_root: str | None = None,
+        **kwargs,
+    ):
+        self.device = device or "cuda"
+        self.cli_bin = os.environ.get("AUDIOCPP_CLI_BIN", "audiocpp_cli").strip() or "audiocpp_cli"
+        self.family = os.environ.get("AUDIOCPP_FAMILY", "cohere_asr2").strip() or "cohere_asr2"
+        self.timeout = int(os.environ.get("AUDIOCPP_CLI_TIMEOUT", "7200"))
+        self.sample_rate = int(os.environ.get("AUDIOCPP_SAMPLE_RATE", "16000"))
+
+        env_backend = os.environ.get("AUDIOCPP_BACKEND", "").strip()
+        if env_backend:
+            self.backend = env_backend
+        elif self.device.lower() == "cpu":
+            self.backend = "cpu"
+        else:
+            self.backend = "cuda"
+
+        env_model = os.environ.get("AUDIOCPP_MODEL", "").strip()
+        if env_model:
+            self.model_path = env_model
+        elif model_size_or_path and os.path.isfile(model_size_or_path):
+            self.model_path = model_size_or_path
+        elif download_root and model_size_or_path:
+            self.model_path = os.path.join(download_root, model_size_or_path)
+        else:
+            self.model_path = model_size_or_path
+
+    def build_command(
+        self,
+        audio: str,
+        text_out: str,
+        words_out: str,
+        *,
+        language: str = "en",
+    ) -> list[str]:
+        cmd = [
+            self.cli_bin,
+            "--task",
+            "asr",
+            "--family",
+            self.family,
+            "--model",
+            self.model_path,
+            "--backend",
+            self.backend,
+            "--audio",
+            audio,
+        ]
+        if language:
+            cmd.extend(["--request-option", f"language={language}"])
+        cmd.extend(["--text-out", text_out, "--words-out", words_out])
+
+        extra = os.environ.get("AUDIOCPP_EXTRA_ARGS", "").strip()
+        if extra:
+            cmd.extend(shlex.split(extra))
+        return cmd
+
+    def build_batch_command(
+        self,
+        audio_dir: str,
+        words_out: str,
+        *,
+        language: str = "en",
+        chunk_mode: str | None = None,
+    ) -> list[str]:
+        """Build an `audiocpp_cli --batch-audio-dir` command for multi-file offline batching."""
+        cmd = [
+            self.cli_bin,
+            "--task",
+            "asr",
+            "--family",
+            self.family,
+            "--model",
+            self.model_path,
+            "--backend",
+            self.backend,
+            "--batch-audio-dir",
+            audio_dir,
+        ]
+        if language:
+            cmd.extend(["--request-option", f"language={language}"])
+        if chunk_mode:
+            cmd.extend(["--request-option", f"audio_chunk_mode={chunk_mode}"])
+        cmd.extend(["--words-out", words_out])
+
+        extra = os.environ.get("AUDIOCPP_EXTRA_ARGS", "").strip()
+        if extra:
+            cmd.extend(shlex.split(extra))
+        return cmd
+
+    def _validate_runtime(self) -> None:
+        if not shutil.which(self.cli_bin) and not os.path.isfile(self.cli_bin):
+            raise FileNotFoundError(
+                f"audio.cpp CLI binary {self.cli_bin!r} not found on PATH (set AUDIOCPP_CLI_BIN to the full path of audiocpp_cli)"
+            )
+        if not self.model_path or not os.path.isfile(self.model_path):
+            raise FileNotFoundError(f"audio.cpp GGUF model not found at {self.model_path!r} (set AUDIOCPP_MODEL)")
+
+    def _run_cli(self, cmd: list[str], expected_files: list[str]) -> None:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=self.timeout,
+            stdin=subprocess.DEVNULL,
+        )
+        missing = [p for p in expected_files if not os.path.isfile(p)]
+        if proc.returncode != 0 or missing:
+            stderr_tail = (proc.stderr or proc.stdout or "").strip()[-1000:]
+            msg = f"audiocpp_cli failed (exit {proc.returncode}): {stderr_tail}"
+            if _GPU_ERROR_RE.search(stderr_tail) or proc.returncode < 0:
+                raise RuntimeError(msg)
+            raise ValueError(msg)
+
+    def _transcribe_chunked(
+        self,
+        sr: int,
+        samples,
+        chunks: list[tuple[int, int]],
+        *,
+        language: str = "en",
+        chunk_batch: int = 8,
+    ) -> tuple[list[Segment], TranscriptionInfo]:
+        all_segments: list[Segment] = []
+        for group_start in range(0, len(chunks), chunk_batch):
+            group = chunks[group_start : group_start + chunk_batch]
+            with tempfile.TemporaryDirectory(prefix="audiocpp_chunks_") as td:
+                audio_dir = os.path.join(td, "audio")
+                os.makedirs(audio_dir, exist_ok=True)
+                words_base = os.path.join(td, "words.json")
+                expected_words: list[tuple[str, int]] = []
+                for idx, (s_idx, e_idx) in enumerate(group):
+                    stem = f"{idx:04d}"
+                    wav_path = os.path.join(audio_dir, f"{stem}.wav")
+                    _write_wav_pcm16_mono(wav_path, sr, samples[s_idx:e_idx])
+                    expected_words.append((os.path.join(td, f"words_{stem}.json"), s_idx))
+
+                cmd = self.build_batch_command(
+                    audio_dir,
+                    words_base,
+                    language=language,
+                    chunk_mode="none",
+                )
+                self._run_cli(cmd, [p for p, _ in expected_words])
+
+                for words_path, offset in expected_words:
+                    all_segments.extend(load_audiocpp_words(words_path, sample_rate=sr, sample_offset=offset))
+
+        duration = all_segments[-1].end if all_segments else 0.0
+        info = TranscriptionInfo(language=language or "en", language_probability=1.0, duration=duration)
+        return all_segments, info
+
+    def transcribe(
+        self,
+        audio: str,
+        *,
+        language: str = "en",
+        **kwargs,
+    ) -> tuple[list[Segment], TranscriptionInfo]:
+        """Run `audiocpp_cli` on `audio` and return `(segments, info)` matching `faster_whisper`."""
+        self._validate_runtime()
+
+        chunk_batch = int(os.environ.get("AUDIOCPP_CHUNK_BATCH", "8"))
+        if chunk_batch > 1:
+            wav_data = _read_wav_pcm16_mono(audio)
+            if wav_data is not None:
+                sr, samples = wav_data
+                chunks = plan_quiet_energy_chunks(samples, sample_rate=sr)
+                if len(chunks) > 1:
+                    return self._transcribe_chunked(sr, samples, chunks, language=language, chunk_batch=chunk_batch)
+
+        with tempfile.TemporaryDirectory(prefix="audiocpp_") as td:
+            text_out = os.path.join(td, "out.txt")
+            words_out = os.path.join(td, "out.words.json")
+            cmd = self.build_command(audio, text_out, words_out, language=language)
+            self._run_cli(cmd, [words_out])
+            segments = load_audiocpp_words(words_out, sample_rate=self.sample_rate)
+
+        duration = segments[-1].end if segments else 0.0
+        info = TranscriptionInfo(language=language or "en", language_probability=1.0, duration=duration)
+        return segments, info
+
+    def transcribe_batch(
+        self,
+        audio_paths: list[str],
+        *,
+        language: str = "en",
+        **kwargs,
+    ) -> list[tuple[list[Segment], TranscriptionInfo]]:
+        """Run `audiocpp_cli --batch-audio-dir` over `audio_paths` in one session."""
+        if not audio_paths:
+            return []
+        if len(audio_paths) == 1:
+            return [self.transcribe(audio_paths[0], language=language, **kwargs)]
+
+        self._validate_runtime()
+
+        with tempfile.TemporaryDirectory(prefix="audiocpp_batch_") as td:
+            audio_dir = os.path.join(td, "audio")
+            os.makedirs(audio_dir, exist_ok=True)
+            words_base = os.path.join(td, "words.json")
+            expected_words: list[str] = []
+
+            for idx, src in enumerate(audio_paths):
+                stem = f"{idx:04d}"
+                dst = os.path.join(audio_dir, f"{stem}.wav")
+                os.symlink(os.path.abspath(src), dst)
+                expected_words.append(os.path.join(td, f"words_{stem}.json"))
+
+            cmd = self.build_batch_command(audio_dir, words_base, language=language)
+            self._run_cli(cmd, expected_words)
+
+            out: list[tuple[list[Segment], TranscriptionInfo]] = []
+            for words_path in expected_words:
+                segments = load_audiocpp_words(words_path, sample_rate=self.sample_rate)
+                duration = segments[-1].end if segments else 0.0
+                info = TranscriptionInfo(language=language or "en", language_probability=1.0, duration=duration)
+                out.append((segments, info))
+            return out
+
+
+WhisperModel = AudioCppModel

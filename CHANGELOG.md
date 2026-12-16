@@ -8,6 +8,10 @@ that shipped since.
 
 ## [Unreleased]
 
+### Added
+
+- **Experimental `ASR_BACKEND=audiocpp` backend (audio.cpp / Cohere Transcribe 2).** `ASR_BACKEND=audiocpp` (aliases `audio.cpp`, `cohere`) transcribes through `asr_audiocpp.py` and `audiocpp_cli` instead of faster-whisper; `AUDIOCPP_*` configure the binary, model path, family, compute backend, sample rate, chunk batch, timeout and extra flags. Experimental and not the tested default; the bake-off keeps faster-whisper. Contributed by an outside contributor.
+
 ## 0.4.2 - 2026-12-16
 
 A patch release on 0.4.1. The one change a running install can notice is in how glossary tools fetch wikis: they are stricter about which addresses they will contact, and `WIKI_HOST_ALLOW=*` is a new opt-in. A new `glossary_audit.py` reports junk names. Everything else is developer tooling for comparing speech models (`tools/asr_bakeoff.py`, `tools/separate_vocals.py`) that a normal install never runs. There are no upgrade notes: nothing in 0.4.2 changes where your files go, bumps `TEXT_VERSION`, or needs a setting changed first.
