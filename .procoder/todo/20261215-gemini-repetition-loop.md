@@ -1,6 +1,6 @@
 # fix(tools): detect and retry Gemini transcribe-1 repetition loops in the ASR bake-off (#140)
 
-Status: open
+Status: closed 2026-12-16
 Created: 2026-12-15
 Type: code
 Review: single
@@ -24,11 +24,37 @@ Run the full suite with `.venv/bin` first on PATH (single `-q`; if it prints no 
 
 ## Acceptance criteria
 
-- [ ] A repetition loop is detected, reported by name, and retried once with a logged, cache-safe change; a doubled-line response is not a loop.
-- [ ] A genuine MAX_TOKENS keeps its message; the failed-chunk capture still works.
-- [ ] The full-suite result and gate are pasted; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] A repetition loop is detected, reported by name, and retried once with a logged, cache-safe change; a doubled-line response is not a loop.
+- [x] A genuine MAX_TOKENS keeps its message; the failed-chunk capture still works.
+- [x] The full-suite result and gate are pasted; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=dfcb24b1059c0841d99566b7e8e35b24bf95ae8fcb2a0b8a953b69125a9c16ce -->
+
+Head: 64d0dbc0b721fef4590f0909c90e59361f555dce
+Criteria sha256: b393e25ae6498b58627cab3a6180458f67e000e1b2987f5ad35e0f888f1b1c6a
+
+- reviewer: code-reviewer3; review_sha 31f67f854d37c3d473d33371e9168daeb2dec934; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-gemini-repetition-loop/reviewer-31f67f8.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910031245/job/153820425763 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910031245/job/153820425631 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910031245/job/153820425234 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153820869669                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910035129/job/153820427893 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910035129/job/153820428156 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910035129/job/153820427039 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910035129/job/153820427821 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910035129/job/153820427910 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49910035129/job/153820428298 |
+
+<!-- close-gate:end -->
 
 ## Result
 
