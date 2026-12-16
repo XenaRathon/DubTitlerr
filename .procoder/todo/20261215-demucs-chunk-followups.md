@@ -1,6 +1,6 @@
 # fix(tools): Demucs chunked separation follow-ups I1 and I2
 
-Status: open
+Status: closed 2026-12-16
 Created: 2026-12-15
 Type: code
 Review: single
@@ -20,17 +20,44 @@ Merge origin/main into your branch before you finish. Run the full suite with `.
 
 ## Acceptance criteria
 
-- [ ] I1 is fixed with tests that fail without it, a named tolerance and a log line; a large mismatch still fails.
-- [ ] I2 is documented and pinned by a test; the key itself is unchanged.
-- [ ] The full-suite result and gate are pasted; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] I1 is fixed with tests that fail without it, a named tolerance and a log line; a large mismatch still fails.
+- [x] I2 is documented and pinned by a test; the key itself is unchanged.
+- [x] The full-suite result and gate are pasted; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=52f85de03466d8c0643b276be792e8089f228a0150218f7ed7b91c7f277df160 -->
+
+Head: a622168382965ac6f2d5a52a5df19df0593479b8
+Criteria sha256: 472e6d6fc936cf9a853f30a4cce526696acd8002903c4eabf28bd2a77aaf5bda
+
+- reviewer: code-reviewer3; review_sha 5ace50343b99631b4a852508382799e9f73675ba; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-demucs-chunk-followups/reviewer-5ace503.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707244764/job/153118783275 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707244764/job/153118783667 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707244764/job/153118783805 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153118983397                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707249566/job/153118789799 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707249566/job/153118790190 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707249566/job/153118790248 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707249566/job/153118790213 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707249566/job/153118790151 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49707249566/job/153118790375 |
+
+<!-- close-gate:end -->
 
 ## Result
 
 Done on branch `fix/demucs-chunk-followups`; `origin/main` was already the base (merge-base equals `origin/main`), so no merge was needed. No push.
 
 What changed (one line each):
+
 - `tools/separate_vocals.py`: new `_WINDOW_FRAME_TOLERANCE = 8` (half a millisecond at 16 kHz; covers the ±1–2 frame 44.1 kHz round-trip shift, while a bigger gap means a wrong or truncated window and still fails loudly); `_append_window_wav` pads a short stem with silence or trims a long one back to the plan's `expected_frames` and logs the adjustment once per episode; `_separate_in_windows` passes each window's planned frame count plus one per-episode log flag; module docstring gains the I2 sentence.
 - `tests/test_separate_vocals.py`: `_run` gained a `device` passthrough (default unchanged); new `ShiftConvert` stub plus four I1 tests (±2 frames blends to the planned 192000-frame total with exactly one "frame count adjusted" line, a last window two frames short of the overlap succeeds at the planned total, a 1000-frame gap fails the episode with a tolerance error) and one I2 test (no `device` in the `cache_key`/`stem_paths` signatures; a cpu run reuses the cuda stem with no new separator call).
 - `docs/asr-bakeoff/README.md`: one I2 sentence in the separate_vocals section.
@@ -38,6 +65,7 @@ What changed (one line each):
 - `.procoder/todo/20261215-demucs-chunk-followups.md`: this Result.
 
 Evidence (all with `.venv/bin` first on PATH):
+
 - New I1 tests failed before the fix for the right reasons (±2 gave 192006/191994 frames, the short last window failed the episode, the 1000-frame gap silently succeeded 1000 frames short); after the fix all pass.
 - I2 pin mutation-proved: adding `device` to `cache_key` fails the I2 test; production file restored byte-identical from backup (no `device` in the key, 29 tests green after restore).
 - Full suite `python -m pytest -q` prints dots only with no summary line, exit code 0 (5747 collected via `--collect-only -q`).
@@ -45,6 +73,7 @@ Evidence (all with `.venv/bin` first on PATH):
 - `git diff --stat origin/main...HEAD` lists only Owns files plus the one README sentence the Description explicitly requires.
 
 Escalations:
+
 - Scope note: the Description asks for the README sentence while Owns lists only the module docstring; I added the one README sentence and report it here so the stat shows it. No GPU or real Demucs run was attempted; all new tests stub the separator and convert seams on CPU.
 
 ## Review
