@@ -56,12 +56,16 @@ flowchart LR
 - Per-show glossary mined from your files and wiki-verified, with a per-show wiki override.
 - Per-episode Plex refresh as each episode finishes.
 
+## ASR backend
+
+Transcription uses faster-whisper by default (`large-v3-turbo`, or `WHISPER_MODEL`). Set `ASR_BACKEND=audiocpp` (aliases `audio.cpp` and `cohere`) to use the experimental audio.cpp backend for Cohere Transcribe 2 instead. It needs the `audiocpp_cli` binary and a GGUF model: `AUDIOCPP_MODEL` gives the model path (default `MODEL_DIR/cohere-transcribe-2.gguf`), and `AUDIOCPP_CLI_BIN`, `AUDIOCPP_FAMILY`, `AUDIOCPP_BACKEND`, `AUDIOCPP_SAMPLE_RATE`, `AUDIOCPP_CHUNK_BATCH`, `AUDIOCPP_BATCH_SIZE`, `AUDIOCPP_CLI_TIMEOUT` and `AUDIOCPP_EXTRA_ARGS` configure the CLI. `AUDIOCPP_BATCH_SIZE` (default `4`, range 1..64) batches that many episodes into one `audiocpp_cli` call and overlaps the next batch's WAV extraction; `1` disables batching (faster-whisper always runs one episode at a time). It is experimental and not the tested default; the model bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars, as in [Redo an episode from scratch](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#redo-an-episode-from-scratch); the next sweep re-transcribes it.
+
 ## Quickstart
 
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.1
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.2
 docker compose up -d
 ```
 
@@ -90,13 +94,13 @@ Then open `http://<host>:8842/review/setup` to create the admin account. Finishe
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.4.1
+## What's new in 0.4.2
 
-0.4.1 needs no upgrade steps. It adds an optional check that looks over each subtitle before it is delivered (`PUBLISH_GATE`: `report` by default, which only logs and records what it finds; `enforce` refuses to deliver a subtitle that fails; `off` skips it). Its thresholds are borrowed from the SaxxyToo fork and not yet tuned on our library, so run it in `report` first. It also fixes possessive names (`Freeran's` now gets the same fix as `Freeran`) and extends the developer tools for comparing speech models, one of which uploads audio to Google (see [How-to guides](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#compare-speech-models-developer-tools)). The full list is in the [changelog](CHANGELOG.md#041---2026-12-15).
+0.4.2 needs no upgrade steps. Most of it is for people who compare speech models: the developer bake-off tool gained Granite and MOSS entrants, a record of the environment in each report, and a cleaner score (speaker and sound-cue tags no longer count as words). A first round of results is on the [Choosing an ASR model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-an-ASR-Model) page: on one show, `large-v3-turbo` at int8 stays the default. For glossaries there is a new `glossary_audit.py` (run it from a source checkout; the image does not contain it), which reports junk names that an older intake left behind, and `WIKI_HOST_ALLOW=*`, which opts into any public https MediaWiki; wiki fetches are also stricter about which addresses they contact. The full list is in the [changelog](CHANGELOG.md#042---2026-12-16).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.1`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.2`) instead of `:latest`.
 
 ## Roadmap
 

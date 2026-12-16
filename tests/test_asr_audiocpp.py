@@ -1,0 +1,539 @@
+import json
+import os
+import subprocess
+import sys
+import types
+from unittest.mock import patch
+
+import pytest
+
+import asr_audiocpp
+
+
+def _stub_faster_whisper():
+    """generate.py does `from faster_whisper import WhisperModel` at module scope; that package is not installed
+    in the dev venv, so stub it before importing generate (a real instantiation in these tests is a bug)."""
+    if "faster_whisper" in sys.modules:
+        return
+    fake = types.ModuleType("faster_whisper")
+
+    class _UnusedWhisperModel:
+        def __init__(self, *a, **kw):
+            raise AssertionError("WhisperModel must never be instantiated by these tests")
+
+    fake.WhisperModel = _UnusedWhisperModel
+    sys.modules["faster_whisper"] = fake
+
+
+_stub_faster_whisper()
+import common  # noqa: E402
+import generate  # noqa: E402
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def test_parse_audiocpp_words_splits_on_pause_and_sentence_end():
+    data = [
+        {"start_sample": 16000, "end_sample": 24000, "word": "Hello.", "confidence": 0},
+        {"start_sample": 25600, "end_sample": 32000, "word": "World", "confidence": 0.85},
+        {"start_sample": 33600, "end_sample": 40000, "word": "again", "confidence": 0},
+        {"start_sample": 56000, "end_sample": 64000, "word": "Later", "confidence": 0},
+    ]
+    segs = asr_audiocpp.parse_audiocpp_words(data)
+    assert len(segs) == 3
+
+    assert segs[0].text == "Hello."
+    assert segs[0].start == pytest.approx(1.0)
+    assert segs[0].end == pytest.approx(1.5)
+    assert segs[0].words[0].probability == 1.0
+
+    assert segs[1].text == "World again"
+    assert segs[1].start == pytest.approx(1.6)
+    assert segs[1].end == pytest.approx(2.5)
+    assert segs[1].words[0].probability == pytest.approx(0.85)
+    assert segs[1].words[1].probability == 1.0
+
+    assert segs[2].text == "Later"
+    assert segs[2].start == pytest.approx(3.5)
+    assert segs[2].end == pytest.approx(4.0)
+
+
+def test_parse_audiocpp_words_ignores_empty_entries():
+    assert asr_audiocpp.parse_audiocpp_words([]) == []
+    assert asr_audiocpp.parse_audiocpp_words([{"start_sample": 0, "end_sample": 100, "word": "   "}]) == []
+
+
+def test_build_command_uses_env_and_cpu_device(monkeypatch, tmp_path):
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", "/opt/audiocpp_cli")
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+    monkeypatch.delenv("AUDIOCPP_BACKEND", raising=False)
+
+    m = asr_audiocpp.AudioCppModel(device="cpu")
+    cmd = m.build_command("/tmp/a.wav", "/tmp/out.txt", "/tmp/out.words.json", language="en")
+    assert cmd == [
+        "/opt/audiocpp_cli",
+        "--task",
+        "asr",
+        "--family",
+        "cohere_asr2",
+        "--model",
+        str(model),
+        "--backend",
+        "cpu",
+        "--audio",
+        "/tmp/a.wav",
+        "--request-option",
+        "language=en",
+        "--text-out",
+        "/tmp/out.txt",
+        "--words-out",
+        "/tmp/out.words.json",
+    ]
+
+
+def test_transcribe_writes_and_parses_words_json(monkeypatch, tmp_path):
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"], seen["kwargs"] = cmd, kwargs
+        words_out = cmd[cmd.index("--words-out") + 1]
+        seen["tmp_dir"] = os.path.dirname(words_out)
+        with open(words_out, "w", encoding="utf-8") as f:
+            json.dump([{"start_sample": 0, "end_sample": 16000, "word": "Hi.", "confidence": 0}], f)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        segs, info = m.transcribe(
+            "/tmp/a.wav",
+            language="en",
+            beam_size=7,
+            initial_prompt="ignored",
+            no_speech_threshold=0.9,
+        )
+
+    assert len(segs) == 1
+    assert segs[0].text == "Hi."
+    assert info.duration == pytest.approx(1.0)
+    assert info.language == "en"
+    assert isinstance(seen["cmd"], list) and "shell" not in seen["kwargs"]
+    assert seen["kwargs"]["timeout"] == m.timeout
+    assert not os.path.exists(seen["tmp_dir"]), "the per-chunk temp dir must be removed"
+
+
+def test_transcribe_raises_runtime_error_on_gpu_failure(monkeypatch, tmp_path):
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", "CUDA out of memory")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(RuntimeError, match="CUDA out of memory"):
+            m.transcribe("/tmp/a.wav")
+
+
+def test_transcribe_raises_value_error_on_non_gpu_failure(monkeypatch, tmp_path):
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", "unknown model family")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="unknown model family"):
+            m.transcribe("/tmp/a.wav")
+
+
+def test_transcribe_maps_a_success_without_its_output_file_to_value_error(monkeypatch, tmp_path):
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+def test_transcribe_timeout_removes_its_temp_dir(monkeypatch, tmp_path):
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        words_out = cmd[cmd.index("--words-out") + 1]
+        seen["tmp_dir"] = os.path.dirname(words_out)
+        raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(subprocess.TimeoutExpired):
+            m.transcribe("/tmp/a.wav")
+    assert not os.path.exists(seen["tmp_dir"])
+
+
+def test_generate_model_version_for_audiocpp(monkeypatch):
+    monkeypatch.setenv("ASR_BACKEND", "audiocpp")
+    assert generate._model_version() == "audio.cpp"
+
+
+def test_transcribe_batch_runs_batch_audio_dir(monkeypatch, tmp_path):
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+    wav1 = tmp_path / "ep1.wav"
+    wav2 = tmp_path / "ep2.wav"
+    wav1.write_text("w1")
+    wav2.write_text("w2")
+
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+
+    def fake_run(cmd, **kwargs):
+        assert "--batch-audio-dir" in cmd
+        audio_dir = cmd[cmd.index("--batch-audio-dir") + 1]
+        assert sorted(os.listdir(audio_dir)) == ["0000.wav", "0001.wav"]
+        words_base = cmd[cmd.index("--words-out") + 1]
+        base_dir = os.path.dirname(words_base)
+        for stem, word in [("0000", "First."), ("0001", "Second.")]:
+            with open(os.path.join(base_dir, f"words_{stem}.json"), "w", encoding="utf-8") as f:
+                json.dump([{"start_sample": 0, "end_sample": 16000, "word": word, "confidence": 0}], f)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        res = m.transcribe_batch([str(wav1), str(wav2)], language="en")
+
+    assert len(res) == 2
+    assert res[0][0][0].text == "First."
+    assert res[1][0][0].text == "Second."
+
+
+def test_plan_quiet_energy_chunks_splits_at_quiet_window_and_guards_tail():
+    sr = 16000
+    # 40s of loud audio except a quiet 100ms window at 32.0s (inside [30s, 35s) search window)
+    samples = [1000] * (40 * sr)
+    quiet_start = 32 * sr
+    samples[quiet_start : quiet_start + 1600] = [0] * 1600
+
+    chunks = asr_audiocpp.plan_quiet_energy_chunks(samples, sample_rate=sr, chunk_seconds=35.0)
+    assert chunks == [(0, quiet_start), (quiet_start, 40 * sr)]
+
+    # Tail < 320 samples (20 ms) borrows from previous chunk so both stay >= 320 samples
+    short_tail = [500] * (35 * sr + 100)
+    chunks2 = asr_audiocpp.plan_quiet_energy_chunks(short_tail, sample_rate=sr, chunk_seconds=35.0)
+    assert len(chunks2) == 2
+    assert chunks2[1][1] - chunks2[1][0] >= 320
+    assert chunks2[0][1] == chunks2[1][0]
+
+
+def test_transcribe_splits_long_wav_and_batches_chunks(monkeypatch, tmp_path):
+    import array
+    import wave
+
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+
+    sr = 16000
+    wav_path = tmp_path / "long.wav"
+    samples = array.array("h", [0] * (40 * sr))
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples.tobytes())
+
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+    monkeypatch.setenv("AUDIOCPP_CHUNK_BATCH", "8")
+
+    seen_cmds = []
+
+    def fake_run(cmd, **kwargs):
+        seen_cmds.append(cmd)
+        assert "--batch-audio-dir" in cmd
+        assert "audio_chunk_mode=none" in cmd
+        audio_dir = cmd[cmd.index("--batch-audio-dir") + 1]
+        files = sorted(os.listdir(audio_dir))
+        assert files == ["0000.wav", "0001.wav"]
+        words_base = cmd[cmd.index("--words-out") + 1]
+        base_dir = os.path.dirname(words_base)
+        for stem, word in [("0000", "Start."), ("0001", "End.")]:
+            with open(os.path.join(base_dir, f"words_{stem}.json"), "w", encoding="utf-8") as f:
+                json.dump([{"start_sample": 0, "end_sample": 16000, "word": word, "confidence": 0}], f)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        segs, info = m.transcribe(str(wav_path), language="en")
+
+    assert len(seen_cmds) == 1
+    assert len(segs) == 2
+    assert segs[0].text == "Start."
+    assert segs[0].start == pytest.approx(0.0)
+    assert segs[1].text == "End."
+    assert segs[1].start == pytest.approx(30.0)
+    assert info.duration == pytest.approx(31.0)
+
+
+# --- ASR_BACKEND selection and the decoder identity (cache key) ------------------------------------------------
+
+
+def test_default_and_unknown_backends_still_build_faster_whisper_with_the_same_arguments(monkeypatch):
+    calls = []
+
+    class FakeWhisper:
+        def __init__(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    monkeypatch.setattr(generate, "WhisperModel", FakeWhisper)
+    for backend in (None, "", "whisper.cpp", "something-else"):
+        if backend is None:
+            monkeypatch.delenv("ASR_BACKEND", raising=False)
+        else:
+            monkeypatch.setenv("ASR_BACKEND", backend)
+        calls.clear()
+        generate._load_model()
+        assert calls == [
+            (
+                (generate.MODEL,),
+                {"device": generate.ASR_DEVICE, "compute_type": generate.COMPUTE, "download_root": generate.MODEL_DIR},
+            )
+        ]
+
+
+@pytest.mark.parametrize("backend", ["audiocpp", "audio.cpp", "cohere"])
+def test_audiocpp_aliases_build_audio_cpp_model(monkeypatch, tmp_path, backend):
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+    monkeypatch.setenv("ASR_BACKEND", backend)
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+    seen = []
+
+    class FakeAudioCppModel:
+        def __init__(self, *args, **kwargs):
+            seen.append((args, kwargs))
+
+    monkeypatch.setattr(asr_audiocpp, "AudioCppModel", FakeAudioCppModel)
+    generate._load_model()
+    assert seen == [
+        (
+            (str(model),),
+            {"device": generate.ASR_DEVICE, "compute_type": generate.COMPUTE, "download_root": generate.MODEL_DIR},
+        )
+    ]
+
+
+def test_audiocpp_without_model_env_uses_the_default_model_name(monkeypatch):
+    monkeypatch.setenv("ASR_BACKEND", "audiocpp")
+    monkeypatch.delenv("AUDIOCPP_MODEL", raising=False)
+    seen = []
+
+    class FakeAudioCppModel:
+        def __init__(self, *args, **kwargs):
+            seen.append((args, kwargs))
+
+    monkeypatch.setattr(asr_audiocpp, "AudioCppModel", FakeAudioCppModel)
+    generate._load_model()
+    assert seen[0][0] == (generate.AUDIOCPP_DEFAULT_MODEL,)
+
+
+def test_audiocpp_model_path_reports_env_or_default_source(monkeypatch, tmp_path):
+    monkeypatch.setattr(generate, "MODEL_DIR", str(tmp_path))
+    monkeypatch.delenv("AUDIOCPP_MODEL", raising=False)
+    assert generate._audiocpp_model_path() == (
+        os.path.join(str(tmp_path), generate.AUDIOCPP_DEFAULT_MODEL),
+        "default",
+    )
+    model = tmp_path / "custom.gguf"
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+    assert generate._audiocpp_model_path() == (str(model), "env AUDIOCPP_MODEL")
+
+
+def _model_identity(backend, extra_env=None):
+    env = {k: v for k, v in os.environ.items() if k not in ("ASR_BACKEND", "AUDIOCPP_MODEL", "MODEL_DIR", "WHISPER_MODEL")}
+    if backend is not None:
+        env["ASR_BACKEND"] = backend
+    env.update(extra_env or {})
+    code = (
+        "import json, sys, types\n"
+        "fake = types.ModuleType('faster_whisper')\n"
+        "fake.WhisperModel = type('W', (), {})\n"
+        "sys.modules['faster_whisper'] = fake\n"
+        "import generate\n"
+        "print(json.dumps({'model': generate.MODEL, 'identity_model': generate.decoder_identity()['model'], "
+        "'version': generate._model_version()}))\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, env=env, capture_output=True, text=True, check=True)
+    return json.loads(r.stdout)
+
+
+def test_backend_switches_the_decoder_identity_and_model_key(tmp_path):
+    default = _model_identity(None)
+    assert default == {"model": "large-v3-turbo", "identity_model": "large-v3-turbo", "version": "unknown"}
+    model = tmp_path / "cohere.gguf"
+    for alias in ("audiocpp", "audio.cpp", "cohere"):
+        got = _model_identity(alias, {"AUDIOCPP_MODEL": str(model)})
+        assert got == {
+            "model": f"audiocpp:{model}",
+            "identity_model": f"audiocpp:{model}",
+            "version": "audio.cpp",
+        }
+        assert got["identity_model"] != default["identity_model"]
+    assert _model_identity("something-else") == default
+
+
+def test_switching_backend_rejects_cached_words_from_the_other_decoder(tmp_path, monkeypatch):
+    import qc
+
+    monkeypatch.setattr(generate, "INITIAL_PROMPT", "P")
+    words = [{"text": " Hi", "start": 0.0, "end": 0.5, "prob": 0.9, "seg": 0}]
+    segments = [{"start": 0.0, "end": 0.5, "no_speech_prob": 0.01}]
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 1.0, initial_prompt="P")
+
+    rec = qc.Recorder()
+    expect = dict(generate.decoder_identity(), model="audiocpp:some-model.gguf")
+    assert common.read_words(stem, rec=rec, expect=expect) is None
+    assert rec.counters["words_config_mismatch"] == 1
+
+
+def test_audiocpp_log_line_names_backend_model_and_source(monkeypatch, tmp_path, capsys):
+    model = tmp_path / "cohere.gguf"
+    monkeypatch.setenv("ASR_BACKEND", "audiocpp")
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+    monkeypatch.setattr(sys, "argv", ["generate.py"])
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+
+    generate.main()
+
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if ln.startswith("asr backend=")]
+    assert len(lines) == 1
+    assert "backend=audiocpp" in lines[0]
+    assert str(model) in lines[0]
+    assert "source=env AUDIOCPP_MODEL" in lines[0]
+
+
+def test_audiocpp_log_line_reports_the_default_model_path_when_env_is_unset(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ASR_BACKEND", "audiocpp")
+    monkeypatch.delenv("AUDIOCPP_MODEL", raising=False)
+    monkeypatch.setattr(generate, "MODEL_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py"])
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+
+    generate.main()
+
+    expected = os.path.join(str(tmp_path), generate.AUDIOCPP_DEFAULT_MODEL)
+    out = capsys.readouterr().out
+    assert f"asr backend=audiocpp model={expected} source=default" in out
+
+
+def test_a_valid_done_stamp_is_kept_when_the_backend_changes(tmp_path, monkeypatch):
+    """The done stamp has no backend/model field (existing design, as with WHISPER_MODEL): switching ASR_BACKEND
+    leaves a stamped episode alone. To force a re-transcription, delete .dubtitles.done and its sidecars, as in
+    README "ASR backend" and docs/wiki/How-To-Guides.md "Redo an episode from scratch"."""
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    common.write_stamp(str(tmp_path / ("ep" + generate.STAMP_SUFFIX)), str(video), mode="mux")
+    monkeypatch.setenv("ASR_BACKEND", "audiocpp")
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(tmp_path / "cohere.gguf"))
+    monkeypatch.setattr(generate, "MODEL", f"audiocpp:{tmp_path / 'cohere.gguf'}")
+
+    assert generate.process(str(video)) == "already-muxed"
+    needs_work = next(
+        types.FunctionType(const, vars(generate))
+        for const in generate.main.__code__.co_consts
+        if isinstance(const, type(generate.main.__code__)) and const.co_name == "needs_work"
+    )
+    assert needs_work(str(video)) is False
+
+
+@pytest.mark.parametrize("var", ["AUDIOCPP_CLI_TIMEOUT", "AUDIOCPP_SAMPLE_RATE", "AUDIOCPP_CHUNK_BATCH"])
+@pytest.mark.parametrize("raw", ["not-an-int", "0", "-5", "1.5"])
+def test_audiocpp_int_env_settings_reject_bad_values_naming_the_variable(monkeypatch, var, raw):
+    for name in ("AUDIOCPP_CLI_TIMEOUT", "AUDIOCPP_SAMPLE_RATE", "AUDIOCPP_CHUNK_BATCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(var, raw)
+    with pytest.raises(ValueError, match=var):
+        asr_audiocpp.AudioCppModel()
+
+
+@pytest.mark.parametrize(
+    "var, raw",
+    [
+        ("AUDIOCPP_CLI_TIMEOUT", "86401"),
+        ("AUDIOCPP_SAMPLE_RATE", "384001"),
+        ("AUDIOCPP_CHUNK_BATCH", "65"),
+    ],
+)
+def test_audiocpp_int_env_settings_reject_values_above_the_registry_max(monkeypatch, var, raw):
+    for name in ("AUDIOCPP_CLI_TIMEOUT", "AUDIOCPP_SAMPLE_RATE", "AUDIOCPP_CHUNK_BATCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(var, raw)
+    with pytest.raises(ValueError, match=var):
+        asr_audiocpp.AudioCppModel()
+
+
+def test_audiocpp_int_env_settings_accept_the_registry_bounds(monkeypatch):
+    monkeypatch.setenv("AUDIOCPP_CLI_TIMEOUT", "86400")
+    monkeypatch.setenv("AUDIOCPP_SAMPLE_RATE", "384000")
+    monkeypatch.setenv("AUDIOCPP_CHUNK_BATCH", "64")
+    model = asr_audiocpp.AudioCppModel()
+    assert (model.timeout, model.sample_rate, model.chunk_batch) == (86400, 384000, 64)
+
+
+@pytest.mark.parametrize("use_numpy", [True, False])
+def test_plan_quiet_energy_chunks_includes_the_last_analysis_window(monkeypatch, use_numpy):
+    if use_numpy and asr_audiocpp._np is None:
+        pytest.skip("numpy is not installed")
+    if not use_numpy:
+        monkeypatch.setattr(asr_audiocpp, "_np", None)
+    sr = 16000
+    chunk_seconds = 35.0
+    chunk_samples = int(chunk_seconds * sr)
+    quiet_start = chunk_samples - 1600  # the last 100 ms of the trailing 5 s search window
+    samples = [1] * (40 * sr)
+    samples[quiet_start : quiet_start + 1600] = [0] * 1600
+
+    chunks = asr_audiocpp.plan_quiet_energy_chunks(samples, sample_rate=sr, chunk_seconds=chunk_seconds)
+
+    assert chunks == [(0, quiet_start), (quiet_start, 40 * sr)]

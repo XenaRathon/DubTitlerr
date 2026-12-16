@@ -302,6 +302,128 @@ def _load_tail():
 
 _load_tail()
 
+# --- experimental audio.cpp ASR backend (ASR_BACKEND=audiocpp) --------------------------------------------------------------
+_add(
+    "ASR_BACKEND",
+    "transcription",
+    "ASR backend",
+    "Speech-to-text backend: empty (the default) uses faster-whisper; audiocpp, audio.cpp or cohere uses the experimental audio.cpp backend (not the tested default).",
+    "string",
+    "",
+    "gen",
+    "next_show",
+    advanced=True,
+    pattern=r"(?:audiocpp|audio\.cpp|cohere)?",
+    pattern_help="must be empty (faster-whisper), audiocpp, audio.cpp or cohere",
+)
+_add(
+    "AUDIOCPP_MODEL",
+    "transcription",
+    "audio.cpp model path",
+    "Path to the GGUF model file for ASR_BACKEND=audiocpp; unset uses the default model file in MODEL_DIR.",
+    "string",
+    "",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "AUDIOCPP_CLI_BIN",
+    "transcription",
+    "audio.cpp CLI binary",
+    "Name or path of the audiocpp_cli binary used when ASR_BACKEND=audiocpp.",
+    "string",
+    "audiocpp_cli",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "AUDIOCPP_FAMILY",
+    "transcription",
+    "audio.cpp model family",
+    "Model family passed to audiocpp_cli --family (default cohere_asr2).",
+    "string",
+    "cohere_asr2",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "AUDIOCPP_BACKEND",
+    "transcription",
+    "audio.cpp compute backend",
+    "Compute backend passed to audiocpp_cli --backend; empty uses cpu when ASR_DEVICE is cpu, else cuda.",
+    "string",
+    "",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "AUDIOCPP_SAMPLE_RATE",
+    "transcription",
+    "audio.cpp sample rate",
+    "Sample rate used to convert audiocpp_cli word sample offsets to seconds.",
+    "int",
+    16000,
+    "gen",
+    "next_show",
+    advanced=True,
+    min=1,
+    max=384000,
+)
+_add(
+    "AUDIOCPP_EXTRA_ARGS",
+    "transcription",
+    "audio.cpp extra arguments",
+    "Optional extra audiocpp_cli flags, split like a shell command line (no shell is run).",
+    "string",
+    "",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "AUDIOCPP_CLI_TIMEOUT",
+    "transcription",
+    "audio.cpp CLI timeout (s)",
+    "Wall-clock limit for one audiocpp_cli invocation.",
+    "int",
+    7200,
+    "gen",
+    "next_show",
+    advanced=True,
+    min=1,
+    max=86400,
+)
+_add(
+    "AUDIOCPP_CHUNK_BATCH",
+    "transcription",
+    "audio.cpp chunk batch",
+    "Audio chunks per audiocpp_cli batch call for long files; 1 disables chunked calls.",
+    "int",
+    8,
+    "gen",
+    "next_show",
+    advanced=True,
+    min=1,
+    max=64,
+)
+_add(
+    "AUDIOCPP_BATCH_SIZE",
+    "transcription",
+    "audio.cpp episode batch size",
+    "Episodes transcribe stage batches per audiocpp_cli call; 1 disables batching.",
+    "int",
+    4,
+    "gen",
+    "next_show",
+    advanced=True,
+    min=1,
+    max=64,
+)
+
 # Enumerations and formats for the connection-managed keys, and the three that an old runtime.env could carry: those stay storable
 # (the one-time migration writes them) and resettable, but are changed through Connections, never edited as plain values.
 for _key, _values in (
