@@ -48,3 +48,13 @@ Evidence:
 - Full suite (`.venv/bin` first on `PATH`): `5837 passed in 313.03s (0:05:13)`.
 - `ruff check` and `ruff format --check` clean on changed Python files.
 - `procoder check`: `procoder gate: 8 clean, 0 unformatted, 0 unchecked, 0 out of scope, 242 hygiene finding(s) (0 blocking)`.
+
+## Review
+
+3e3c3ff4fce5049abaa433bf1b01ae7190e1201a reviewer @ code-reviewer3: REJECT
+
+- **K1 [blocker] `common.py:1263` / `common.py:1264`:** `run_ssh_to_file` writes the 44-byte WAV placeholder through a buffered `fh` and passes `fh` to `subprocess.run` without flushing. A real child writes at file offset 0; on close, Python flushes the placeholder at the current offset, so the file becomes `PCM + 44 zero bytes`. `_extract_wav_ssh` then treats `size - 44` as the data length and overwrites the first 44 PCM bytes with the WAV header. An end-to-end probe with a real `sh`-backed command returned `ok: True`, size 2044, `pcm_is_XY: False` (last 44 bytes zero). The fake tests bypass this by calling `kwargs["stdout"].write(pcm)` on the Python file object rather than a real fd. Flush (or open unbuffered) before spawning, and add a real-subprocess test.
+- **N1 [nit] `common.py:1265` / `common.py:1266`:** on a real `subprocess.TimeoutExpired`, stderr was redirected to the temporary file so `e.stderr` is `None`; `run_ssh_to_file` returns an empty tail and the fallback log loses the stderr reason. A real timeout probe returned `tail: b''`; the test's fake `TimeoutExpired(stderr=b"ssh timed out")` hides this. Read the temp stderr tail on timeout.
+- **N2 [nit] `common.py:1286` / `common.py:1319`:** if both SSH subtitle attempts exit 0 with empty output, `_extract_sub_ssh_attempt` returns `(False, 0, tail)` and `extract_sub` logs `note_ssh_fallback(..., 0, ...)`, reporting `(exit 0)` instead of an empty-output reason. Treat empty output as its own reason and cover it in tests.
+
+**Evidence:** SSH tests (`tests/test_ffmpeg_ssh.py` and related) pass; full suite (`.venv/bin` first on PATH, `python -m pytest -q`) passed all collected tests, 5837 per the coder's summary; `ruff check` passes. Neutering `_safe_ssh_host` made 11 host-validation tests fail, confirming the host check is exercised. The diff is limited to the eight Owns files and contains no excluded code; off-by-default local paths are unchanged.
