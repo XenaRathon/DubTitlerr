@@ -1,6 +1,6 @@
 # fix(tools): four resilience nits in the ASR bake-off harness
 
-Status: open
+Status: closed 2026-12-16
 Created: 2026-12-15
 Type: code
 Review: single
@@ -22,23 +22,51 @@ Merge origin/main into your branch before you finish. Run the full suite with `.
 
 ## Acceptance criteria
 
-- [ ] N1 to N4 are fixed, each with a test that fails without the fix.
-- [ ] The class-count fallback logs that it was used.
-- [ ] The full-suite result and gate are pasted; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] N1 to N4 are fixed, each with a test that fails without the fix.
+- [x] The class-count fallback logs that it was used.
+- [x] The full-suite result and gate are pasted; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=05c2971df32a1bb1208a337f9bdfd844457b759f202f0f43b8bdc65e11929708 -->
+
+Head: 2d53e3f8e1cf10f8c2bc6b7ac7c893197dd2aeeb
+Criteria sha256: b39830b534fe4f274e5db7e7646057dabf7ae3f5e5f3b1cd6d074059100031c2
+
+- reviewer: code-reviewer3; review_sha d9a3ea081259d659def83d6958c5dc1f6645fa2f; verdict PASS; file /home/xena/work/code/.team/reviews/20261215-bakeoff-resilience-nits/reviewer-d9a3ea0.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687369277/job/153052053813 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687369277/job/153052054244 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687369277/job/153052054276 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153052285248                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687374609/job/153052063643 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687374609/job/153052063772 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687374609/job/153052063233 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687374609/job/153052064054 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687374609/job/153052063890 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49687374609/job/153052063753 |
+
+<!-- close-gate:end -->
 
 ## Result
 
 Done on branch `fix/bakeoff-resilience-nits`; `origin/main` (4c725d3) was already the base, so no merge was needed. No push.
 
 What changed (one line each):
+
 - `tools/asr_bakeoff.py`: N1 re-raises an existing `FatalCudaError` unchanged instead of wrapping it again; N2 returns a "class count could not be read" mismatch when the CTC class count is unreadable, so the run fails closed through the existing one-time aligner-disabled path; new `_entrant_label` helper computes the normal report label for both the success and fatal paths, and `run_entrant` stamps it on a fatal partial run (N4).
 - `tests/test_asr_bakeoff.py`: one failing-first test per nit, plus `_FakeAlignTokenizer` gained an optional vocab (default behavior unchanged) and `_fake_cohere_stack` an `align_exc` knob (default unchanged).
 - `CHANGELOG.md`: one `[Unreleased]` > Fixed line for the four nits.
 - `.procoder/todo/20261215-bakeoff-resilience-nits.md`: this Result.
 
 Evidence (all with `.venv/bin` first on PATH):
+
 - New tests failed before the fix (6 red: N1 identity + N1 run_cohere cause, N2 fail-closed, N4 all 3 families; the N3 and console-line pins passed pre-fix by construction).
 - N3 mutation: with `and max_label <= blank_id` deleted, `test_cohere_aligner_guard_reports_a_label_id_above_the_blank` fails (`assert '' != ''`); production file restored byte-identical from backup (verified with `grep -n`, clause at line 1340).
 - After the fix: new-test subset `8 passed`; full `tests/test_asr_bakeoff.py` green; full suite `python -m pytest -q` prints dots only with no summary line, exit code 0 (5742 collected via `--collect-only -q`).
@@ -46,6 +74,7 @@ Evidence (all with `.venv/bin` first on PATH):
 - `git diff --stat origin/main...HEAD` lists only Owns files.
 
 Escalations:
+
 - `_not_run_cuda_entry` still uses the raw name (existing tests key not-run entries by raw name); out of scope, since only the fatal entry was required to carry the normal label.
 - No GPU run was possible here; all new tests stub the transport and the torch/transformers stacks, and the CI-only import check (`test_importing_the_tool_pulls_in_no_gpu_or_whisper_stack`) still passes.
 
