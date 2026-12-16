@@ -33,6 +33,7 @@ Run the full suite with `.venv/bin` first on PATH (single `-q`; if it prints no 
 ## Result
 
 1. What changed: one line each.
+
 - `tools/asr_bakeoff.py`: `find_gemini_repetition` (run of one trimmed line >= `GEMINI_LOOP_MIN_REPEAT = 6`) plus `GeminiRepetitionLoop(ApiIncompleteResponse)` raised from `parse_gemini_response` for STOP and non-STOP responses alike, with the message `repetition loop: <line> repeated <n> times (finishReason <reason>, <tokens> output tokens)`.
 - `tools/asr_bakeoff.py`: on a loop, `run_gemini` retries the chunk once from 5 s earlier (`GEMINI_LOOP_RETRY_SHIFT_S`, clamped at 0) under its own shifted cache offsets, logging the retry and its result; a retry that also loops fails with the loop message and its own failed-chunk capture.
 - `tests/test_asr_bakeoff.py`: 7 tests (detector true/false, exact loop message, old message kept, STOP-loop raises while doubled-line STOP parses, retry success with shifted cache key, double-loop failure with capture).
@@ -41,12 +42,24 @@ Run the full suite with `.venv/bin` first on PATH (single `-q`; if it prints no 
 - `.procoder/todo/20261215-gemini-repetition-loop.md`: this Result.
 
 2. Evidence: commands run and outcome, per criterion.
+
 - TDD red: the 7 new tests failed before any production edit (`AttributeError` on the missing names; the double-loop run showed the old `Gemini finishReason MAX_TOKENS` message).
 - Criterion 1: `python -m pytest tests/test_asr_bakeoff.py -q` green; detector returns `("Forever", 10)` on the doubled-lines-then-`Forever`-x10 fixture and `None` on doubled-lines-only; retry test asserts 3 requests (chunk 0, loop, retry), a `repetition loop ... retrying once` log line, and exactly one chunk record at the shifted start.
 - Criterion 2: genuine-MAX_TOKENS test asserts the old `Gemini finishReason MAX_TOKENS: chunk is incomplete` message and `not isinstance(..., GeminiRepetitionLoop)`; both retry tests assert the failed-capture file exists.
 - Criterion 3: full suite `python -m pytest -q` exit 0, dots only with no summary line; `procoder check` gate `4 clean, 0 unformatted, 0 out of scope, 309 hygiene finding(s) (0 blocking)`; `git diff --stat origin/main...HEAD` lists only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md`, `CHANGELOG.md`, `.procoder/todo/20261215-gemini-repetition-loop.md`.
 
 3. Escalations.
+
 - No temperature knob: the documented `generationConfig.audioTranscriptionConfig` for this request shape is `{languageCodes, wordTimestamp, diarization, customVocabulary, mode}` (docs comment above `GEMINI_PREFIX`, read 2026-12-15), with no sampling field in either Transcribe guide, so the retry varies the audio boundary instead; cited in code, README and here.
 - Detection and retry apply to both transcribe-1 and 3.5 responses because the parse path is shared; the observed failure was transcribe-1 only.
 
+## Review
+
+0161657 reviewer @ code-reviewer3: REJECT, verdict file reviews/20261215-gemini-repetition-loop/reviewer-0161657.json
+
+Checked: HEAD is 0161657 (matches REVIEW_SHA); `git diff --stat origin/main...HEAD` lists only the five Owns files. Detector true/false cases, exact loop-message text, genuine MAX_TOKENS message, STOP-loop handling, cache isolation, and the failure capture on a double loop pass; the detector threshold and retry-shift mutations each fail their new tests in a scratch copy. Full suite with `.venv/bin` first on PATH: `5754 passed in 314.56s (0:05:14)`; `procoder lint` reports 0 findings; no trailer or local path.
+
+Findings:
+- **K1 [should-fix] `tools/asr_bakeoff.py:3515,3529,3556,3595`:** the retry cuts `[retry_start, end]` with `retry_start = offset - 5 s` and appends its parsed result to `results` without trimming the preceding chunk. Gemini's chunks are contiguous (`_silence_chunk_wav` sets the next start to the previous end), so the retry re-transcribes the previous chunk's last 5 s; `ep["text"] = " ".join(r["text"] for r in results ...)` (and the words/segments lists) now contains those words twice, inflating WER/agreement. Add a test where the retry response includes the previous chunk's content and trim the overlapping prefix or otherwise de-duplicate.
+- **K2 [should-fix] `tools/asr_bakeoff.py:2907,2988`:** `GEMINI_LOOP_MIN_REPEAT = 6` treats any six identical trimmed lines as a loop, including STOP responses. A legitimate repeated line or chant (for example `Forever` six times) is indistinguishable from the #140 failure; the retry then re-sends from 5 s earlier and, if the retry repeats the same chant, fails and discards the good chunk. The tests only exercise runs of 2 and 10, so this false-positive cost is not covered; require a stronger signal (higher threshold, non-STOP/MAX_TOKENS, or additional repetition shape) before failing a chunk.
+- **K3 [nit] `tools/asr_bakeoff.py:3520-3560`:** when the original looping response is retried successfully, `_write_failed_gemini_response` is never called for that looping response (capture only happens in the outer `ApiIncompleteResponse` handler). If the Description's "failed-chunk capture still saves it" is meant to cover every loop, save the original before retrying; the success test does not assert the capture file despite the Result claiming both retry tests do.
