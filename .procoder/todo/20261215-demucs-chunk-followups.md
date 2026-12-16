@@ -6,7 +6,7 @@ Type: code
 Review: single
 Assigned: coder (Freebuff)
 Reason: Two info findings from the review of the chunked Demucs separation (20261214-demucs-chunked) were left open at merge. I3 from the original #118 review (model and segment in the cache key) is already done, so it is not part of this task.
-Owns: tools/separate_vocals.py, tests/test_separate_vocals.py (or the test file that covers separate_vocals today), CHANGELOG.md (one [Unreleased] > Fixed line), .procoder/todo/20261215-demucs-chunk-followups.md
+Owns: tools/separate_vocals.py, docs/asr-bakeoff/README.md (the separate_vocals section, one sentence), tests/test_separate_vocals.py (or the test file that covers separate_vocals today), CHANGELOG.md (one [Unreleased] > Fixed line), .procoder/todo/20261215-demucs-chunk-followups.md
 Checkout: a worktree on branch `fix/demucs-chunk-followups`, from origin/main
 
 ## Description
@@ -46,3 +46,9 @@ Evidence (all with `.venv/bin` first on PATH):
 
 Escalations:
 - Scope note: the Description asks for the README sentence while Owns lists only the module docstring; I added the one README sentence and report it here so the stat shows it. No GPU or real Demucs run was attempted; all new tests stub the separator and convert seams on CPU.
+
+## Review
+
+5ace503 reviewer @ code-reviewer3: PASS, verdict file reviews/20261215-demucs-chunk-followups/reviewer-5ace503.json
+
+Checked: HEAD is 5ace503 (matches REVIEW_SHA). I1 is fixed and mutation-checked in a scratch copy: disabling the expected-frame clamp/pad path fails the ±2-frame blend, short-last-window and far-off tests; the 8-frame tolerance is justified, a 1000-frame gap still fails with a clear tolerance error, and the adjustment log is once per episode. I2's key is unchanged and the CPU/CUDA reuse test fails when a `device` parameter is added to `cache_key`; the module docstring and README sentence match the code, and the single-pass path is untouched. Full suite with `.venv/bin` first on PATH: `5747 passed in 316.36s (0:05:16)`; `procoder lint` reports 0 findings. **N1 [nit]:** `docs/asr-bakeoff/README.md` is not in the task's Owns list even though the Description explicitly requires the sentence; add it to Owns or move the sentence, otherwise the Owns-only diff criterion is not literally met. The change itself is behaviorally sound and the diff has no trailer or local path.
