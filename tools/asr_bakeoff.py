@@ -269,6 +269,8 @@ class FatalCudaError(RuntimeError):
 
 
 def _reraise_if_fatal_cuda(exc: BaseException, run: object) -> None:
+    if isinstance(exc, FatalCudaError):
+        raise exc  # already wrapped by an inner catch: re-raise unchanged, never double-wrap
     if is_fatal_cuda_error(exc):
         raise FatalCudaError(exc, run) from exc
 
@@ -1325,7 +1327,9 @@ def _cohere_aligner_mismatch(processor, model, tokenizer=None) -> str:
     14965-class CTC head (transformers v5.27.1 processing_utils.py:2044-2058)."""
     classes = _cohere_ctc_vocab_size(model)
     if classes is None:
-        return ""
+        # Fail closed: with no class count the blank id cannot be verified, so a
+        # wrong root tokenizer would only surface as per-chunk aligner errors.
+        return "alignment tokenizer mismatch (class count could not be read; cannot verify the blank id)"
     tokenizer = tokenizer if tokenizer is not None else getattr(processor, "alignment_tokenizer", None)
     try:
         if tokenizer is None:
@@ -3506,6 +3510,34 @@ def is_granite_name(name: str) -> bool:
     return name.lower().startswith("ibm-granite/")
 
 
+def _entrant_label(name: str, run, *, device: str, compute_type: str, qwen_context: str, granite_biasing: str) -> str:
+    """The normal report label for an entrant, shared by the success path and the fatal-CUDA path.
+
+    The order matches the run_entrant dispatch: a moss: or api: id can look like
+    another family, so those routers come first. _fatal_cuda_entry prefers the
+    partial run's label, so stamping this there keeps a later fresh-process report
+    for the same model on the same label (merge's duplicate-label refusal)."""
+    if is_moss_name(name):
+        return moss_label(
+            name,
+            getattr(run, "moss_chunk_s", 0) or MOSS_CHUNK_S_DEFAULT,
+            getattr(run, "moss_max_new_tokens", 0) or MOSS_MAX_NEW_TOKENS_DEFAULT,
+        )
+    if is_gemini_name(name):
+        return gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
+    if is_api_name(name):
+        return name
+    if is_whisper_name(name):
+        return f"{name} ({compute_type})"
+    if is_qwen_name(name):
+        return qwen_label(f"{name} (fp16)" if device == "cuda" else name, qwen_context)
+    if is_cohere_name(name):
+        return f"{name} (fp16)" if device == "cuda" else name
+    if is_granite_name(name):
+        return granite_label(f"{name} (fp16)" if device == "cuda" else name, granite_biasing)
+    return f"{name} (fp16)" if device == "cuda" else name
+
+
 def run_entrant(
     name: str,
     videos: list[str],
@@ -3543,61 +3575,60 @@ def run_entrant(
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
     run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun
-    if is_moss_name(name):  # first: a moss: model id can look like any other family
-        run = run_moss(
-            name,
-            videos,
-            moss_base=moss_base,
-            moss_key_env=moss_key_env,
-            chunk_s=moss_chunk_s,
-            max_new_tokens=moss_max_new_tokens,
-            out_path=out_path,
+    try:
+        if is_moss_name(name):  # first: a moss: model id can look like any other family
+            run = run_moss(
+                name,
+                videos,
+                moss_base=moss_base,
+                moss_key_env=moss_key_env,
+                chunk_s=moss_chunk_s,
+                max_new_tokens=moss_max_new_tokens,
+                out_path=out_path,
+            )
+        elif is_gemini_name(name):
+            run = run_gemini(
+                name,
+                videos,
+                gemini_key_env=gemini_key_env,
+                arm=gemini_arm,
+                chunk_min_s=gemini_chunk_min_s,
+                chunk_max_s=gemini_chunk_max_s,
+                glossaries=gemini_glossaries,
+                out_path=out_path,
+                timeout_s=gemini_timeout_s,
+                max_output_tokens=gemini_max_output_tokens,
+            )
+        elif is_api_name(name):  # after moss and gemini: an api: name can look like any other family
+            run = run_api(
+                name,
+                videos,
+                api_base=api_base,
+                api_key_env=api_key_env,
+                chunk_s=api_chunk_s,
+                out_path=out_path,
+                silence_chunks=api_silence_chunks,
+            )
+        elif is_whisper_name(name):
+            run = run_whisper(name, videos, compute_type, model_dir)
+        elif is_qwen_name(name):
+            run = run_qwen(name, videos, device, context_for=qwen_context_for)
+        elif is_cohere_name(name):
+            run = run_cohere(name, videos, device, chunk_s=cohere_chunk_s, transcript_mode=cohere_transcript_mode)
+        elif is_granite_name(name):
+            run = run_granite(name, videos, device, keywords_for=granite_keywords_for, bias_mode=granite_biasing)
+        else:
+            run = run_nemo(name, videos, device)
+    except FatalCudaError as e:
+        # Stamp the normal report label on the partial run so the fatal entry
+        # merges with a later fresh-process report for the same model and dtype.
+        e.run.label = getattr(e.run, "label", None) or _entrant_label(
+            name, e.run, device=device, compute_type=compute_type, qwen_context=qwen_context, granite_biasing=granite_biasing
         )
-        label = moss_label(
-            name,
-            getattr(run, "moss_chunk_s", 0) or MOSS_CHUNK_S_DEFAULT,
-            getattr(run, "moss_max_new_tokens", 0) or MOSS_MAX_NEW_TOKENS_DEFAULT,
-        )
-    elif is_gemini_name(name):
-        run = run_gemini(
-            name,
-            videos,
-            gemini_key_env=gemini_key_env,
-            arm=gemini_arm,
-            chunk_min_s=gemini_chunk_min_s,
-            chunk_max_s=gemini_chunk_max_s,
-            glossaries=gemini_glossaries,
-            out_path=out_path,
-            timeout_s=gemini_timeout_s,
-            max_output_tokens=gemini_max_output_tokens,
-        )
-        label = gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
-    elif is_api_name(name):  # after moss and gemini: an api: name can look like any other family
-        run = run_api(
-            name,
-            videos,
-            api_base=api_base,
-            api_key_env=api_key_env,
-            chunk_s=api_chunk_s,
-            out_path=out_path,
-            silence_chunks=api_silence_chunks,
-        )
-        label = name
-    elif is_whisper_name(name):
-        run = run_whisper(name, videos, compute_type, model_dir)
-        label = f"{name} ({compute_type})"
-    elif is_qwen_name(name):
-        run = run_qwen(name, videos, device, context_for=qwen_context_for)
-        label = qwen_label(f"{name} (fp16)" if device == "cuda" else name, qwen_context)
-    elif is_cohere_name(name):
-        run = run_cohere(name, videos, device, chunk_s=cohere_chunk_s, transcript_mode=cohere_transcript_mode)
-        label = f"{name} (fp16)" if device == "cuda" else name
-    elif is_granite_name(name):
-        run = run_granite(name, videos, device, keywords_for=granite_keywords_for, bias_mode=granite_biasing)
-        label = granite_label(f"{name} (fp16)" if device == "cuda" else name, granite_biasing)
-    else:
-        run = run_nemo(name, videos, device)
-        label = f"{name} (fp16)" if device == "cuda" else name
+        raise
+    label = getattr(run, "label", None) or _entrant_label(
+        name, run, device=device, compute_type=compute_type, qwen_context=qwen_context, granite_biasing=granite_biasing
+    )
 
     entry: dict = {
         "model": label,

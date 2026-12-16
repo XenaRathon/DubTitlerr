@@ -549,15 +549,21 @@ class _Inputs(dict):
 
 
 class _FakeAlignTokenizer:
-    def __init__(self, size, blank_id):
+    def __init__(self, size, blank_id, vocab=None):
         self._size = size
         self._blank = blank_id
+        self._vocab = vocab
 
     def __len__(self):
         return self._size
 
     def convert_tokens_to_ids(self, token):
         return self._blank
+
+    def get_vocab(self):
+        if self._vocab is not None:
+            return self._vocab
+        return {f"tok{i}": i for i in range(self._size)}
 
 
 def _fake_cohere_stack(
@@ -570,6 +576,7 @@ def _fake_cohere_stack(
     ctc_vocab=14965,
     explicit_tok=(14716, 14964),
     explicit_fails=False,
+    align_exc=None,
 ):
     """Install fake torch/transformers modules. `chunks` is one (text, aligned) per audio chunk."""
     calls = {
@@ -613,7 +620,7 @@ def _fake_cohere_stack(
             idx = calls["align_calls"]
             calls["align_calls"] += 1
             if idx in align_fail:
-                raise ValueError("targets values must be less than the CTC dimension")
+                raise align_exc if align_exc is not None else ValueError("targets values must be less than the CTC dimension")
             return [logits]
 
     class Model:
@@ -2269,6 +2276,42 @@ def test_cohere_aligner_mismatch_not_fixable_disables_aligner_and_keeps_text(mon
     assert "aligner: aligner-disabled: alignment tokenizer mismatch" in capsys.readouterr().out
 
 
+def test_cohere_aligner_disables_once_when_the_class_count_cannot_be_read(monkeypatch, capsys):
+    # A config with no alignment_head_config.vocab_size must fail closed: one
+    # subfolder retry, then the one-time aligner-disabled path with a logged line.
+    _local_audio(monkeypatch, seconds=1)
+    calls = _fake_cohere_stack(
+        monkeypatch,
+        [("Hi.", {})],
+        align_tok_size=14716,
+        align_blank=14964,
+        ctc_vocab=None,
+    )
+    entry = ab.run_entrant("CohereLabs/cohere-transcribe-2.0-nano", ["e1.mkv"], "int8", "/m", "cuda", cohere_chunk_s=1.0)
+    assert calls["explicit_align_loads"] == [("CohereLabs/cohere-transcribe-2.0-nano", "alignment_tokenizer")]
+    assert calls["align_calls"] == 0
+    assert "aligner-disabled" in entry["aligner_error"]
+    assert "could not be read" in entry["aligner_error"]
+    ep = entry["episodes"][0]
+    assert ep["text"] == "Hi."
+    assert ep["unaligned_words"] == 1
+    out = capsys.readouterr().out
+    assert "could not be read" in out
+    assert "WER keeps the text" in out
+
+
+def test_cohere_aligner_guard_reports_a_label_id_above_the_blank():
+    # Blank id is the last CTC class, but a vocabulary label sits above it: the
+    # max_label <= blank_id clause is the only thing reporting this mismatch.
+    blank, classes = 14964, 14965
+    tok = _FakeAlignTokenizer(14716, blank, {"blank": blank, "other": 15000})
+    processor = types.SimpleNamespace(alignment_tokenizer=tok, word_start_token="blank")
+    model = types.SimpleNamespace(config=types.SimpleNamespace(alignment_head_config=types.SimpleNamespace(vocab_size=classes)))
+    mismatch = ab._cohere_aligner_mismatch(processor, model)
+    assert mismatch != ""
+    assert "mismatch" in mismatch
+
+
 @pytest.mark.parametrize(
     "exc",
     [
@@ -2294,6 +2337,53 @@ def test_is_fatal_cuda_error_matches_sticky_cuda_failures(exc):
 )
 def test_is_fatal_cuda_error_does_not_match_ordinary_failures(exc):
     assert not ab.is_fatal_cuda_error(exc)
+
+
+def test_reraise_if_fatal_cuda_passes_an_existing_fatal_through_unchanged():
+    # The Cohere align catch and the episode catch nest: without this guard the
+    # episode catch wraps the inner FatalCudaError a second time and the report
+    # error reads "cuda-fatal: FatalCudaError: RuntimeError: ...".
+    run = ab.NemoRun("nvidia/parakeet-tdt-0.6b-v3")
+    inner = RuntimeError("CUDA error: an illegal memory access was encountered")
+    fatal = ab.FatalCudaError(inner, run)
+    with pytest.raises(ab.FatalCudaError) as caught:
+        ab._reraise_if_fatal_cuda(fatal, run)
+    assert caught.value is fatal
+    assert caught.value.cause is inner
+
+
+def test_fatal_cuda_inside_the_cohere_aligner_reaches_the_report_only_once(monkeypatch, capsys):
+    _local_audio(monkeypatch, seconds=1)
+    boom = RuntimeError("CUDA error: an illegal memory access was encountered")
+    _fake_cohere_stack(monkeypatch, [("Hi.", {})], align_fail={0}, align_exc=boom)
+    with pytest.raises(ab.FatalCudaError) as caught:
+        ab.run_cohere("CohereLabs/cohere-transcribe-2.0", ["e1.mkv"], "cuda", chunk_s=1.0)
+    assert caught.value.cause is boom
+    assert not isinstance(caught.value.cause, ab.FatalCudaError)
+    entry = ab._fatal_cuda_entry("CohereLabs/cohere-transcribe-2.0", caught.value)
+    assert entry["error"] == f"cuda-fatal: RuntimeError: {boom}"
+    assert "FatalCudaError" not in entry["error"]
+
+
+def test_main_console_line_names_a_fatal_cuda_error_once(tmp_path, monkeypatch, capsys):
+    partial = ab.CohereRun("CohereLabs/cohere-transcribe-2.0-nano")
+    partial.episodes = [{"episode": "done.mkv", "wall_s": 0.1, "text": "kept so far"}]
+    boom = RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    def fail_entrant(name, *a, **k):
+        raise ab.FatalCudaError(boom, partial)
+
+    monkeypatch.setattr(ab, "run_entrant", fail_entrant)
+    out = tmp_path / "r.json"
+    assert ab.main(["e1.mkv", "--models", "CohereLabs/cohere-transcribe-2.0-nano", "--out", str(out)]) == 1
+    report = json.loads(out.read_text())
+    assert report["entrants"][0]["error"] == f"cuda-fatal: RuntimeError: {boom}"
+    printed = capsys.readouterr().out
+    assert "FatalCudaError" not in printed
+    assert (
+        "CUDA fatal error in CohereLabs/cohere-transcribe-2.0-nano: "
+        "RuntimeError: CUDA error: an illegal memory access was encountered" in printed
+    )
 
 
 def _ok_main_entry(model, text="hello"):
@@ -2406,6 +2496,44 @@ def test_fatal_cuda_error_does_not_skip_a_gemini_entrant(tmp_path, monkeypatch, 
     assert by_model[models[0]]["error"].startswith("cuda-fatal:")
     assert by_model[models[1]]["verdict"] == "ok"
     assert by_model[models[2]]["error"] == "not-run: cuda-fatal earlier"
+
+
+@pytest.mark.parametrize(
+    "name,make_run,runner",
+    [
+        ("large-v3-turbo", ab.WhisperRun, "run_whisper"),
+        ("nvidia/parakeet-tdt-0.6b-v3", ab.NemoRun, "run_nemo"),
+        ("CohereLabs/cohere-transcribe-2.0-nano", ab.CohereRun, "run_cohere"),
+    ],
+)
+def test_fatal_cuda_entry_uses_the_normal_report_label(monkeypatch, name, make_run, runner):
+    # The fatal entry must carry the same model label a normal entry for the same
+    # model and dtype carries, or a merge treats them as different entrants.
+    def make_ok():
+        run = make_run(name)
+        run.segments = [{"text": "hello world"}]
+        run.episodes = [{"episode": "e1.mkv", "wall_s": 0.1}]
+        run.load_s = 0.1
+        run.peak_vram_mib = 10
+        return run
+
+    monkeypatch.setattr(ab, runner, lambda *a, **k: make_ok())
+    normal = ab.run_entrant(name, ["e1.mkv"], "int8", "/m", "cuda")
+    assert normal["verdict"] == "ok"
+
+    partial = make_run(name)
+    partial.episodes = [{"episode": "e1.mkv", "wall_s": 0.1, "text": "kept so far"}]
+    boom = RuntimeError("CUDA error: an illegal memory access was encountered")
+
+    def fail(*a, **k):
+        raise ab.FatalCudaError(boom, partial)
+
+    monkeypatch.setattr(ab, runner, fail)
+    with pytest.raises(ab.FatalCudaError) as caught:
+        ab.run_entrant(name, ["e1.mkv"], "int8", "/m", "cuda")
+    fatal = ab._fatal_cuda_entry(name, caught.value)
+    assert fatal["model"] == normal["model"]
+    assert "(int8)" in fatal["model"] or "(fp16)" in fatal["model"]
 
 
 def test_same_out_rerun_does_not_resume_another_input_with_the_same_basename(monkeypatch, tmp_path, _no_network):
