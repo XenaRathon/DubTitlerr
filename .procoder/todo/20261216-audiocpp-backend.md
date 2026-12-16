@@ -1,6 +1,6 @@
 # feat: audio.cpp (Cohere Transcribe 2) ASR backend behind ASR_BACKEND
 
-Status: open
+Status: closed 2026-12-16
 Created: 2026-12-16
 Type: code
 Review: single
@@ -30,11 +30,37 @@ Rules:
 
 ## Acceptance criteria
 
-- [ ] `ASR_BACKEND=audiocpp` (and its aliases) runs `generate.py` through `asr_audiocpp.AudioCppModel`; with it unset or any other value, behaviour, default model and imports are unchanged; both are tested.
-- [ ] The selected backend, model path and its source are logged once; switching backend changes the stamp/cache key (tested); `asr_audiocpp.py` is in the Dockerfile COPY line and the drift test passes.
-- [ ] The ASR_BACKEND/AUDIOCPP_* variables are registered and documented as the repo requires, README and wiki Reference have the section and CHANGELOG the line; nothing from the "Do NOT take" list is in the diff; the full suite and `procoder check` pass.
+- [x] `ASR_BACKEND=audiocpp` (and its aliases) runs `generate.py` through `asr_audiocpp.AudioCppModel`; with it unset or any other value, behaviour, default model and imports are unchanged; both are tested.
+- [x] The selected backend, model path and its source are logged once; switching backend changes the stamp/cache key (tested); `asr_audiocpp.py` is in the Dockerfile COPY line and the drift test passes.
+- [x] The ASR_BACKEND/AUDIOCPP_* variables are registered and documented as the repo requires, README and wiki Reference have the section and CHANGELOG the line; nothing from the "Do NOT take" list is in the diff; the full suite and `procoder check` pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=cd50e2d31f8598e9fad87d58e81c6b2b792b4ed87c5f8754c948613690d6dafb -->
+
+Head: b5d7699db5e7b58b20fdb94e13b1519783338325
+Criteria sha256: b1d6e57bd8dda6bfb2dda7f395c50099068cc82dbe0a57bc2e0c2bb9a5242448
+
+- reviewer: code-reviewer3; review_sha 70e1ccc86fc0bcf2033027b8fbcf63867aeb93a6; verdict PASS; file /home/xena/work/code/.team/reviews/20261216-audiocpp-backend/reviewer-70e1ccc.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859566994/job/153640411690 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859566994/job/153640411802 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859566994/job/153640410958 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153640763063                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859569647/job/153640406243 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859569647/job/153640405304 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859569647/job/153640405801 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859569647/job/153640406153 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859569647/job/153640406312 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49859569647/job/153640406932 |
+
+<!-- close-gate:end -->
 
 ## Result
 
