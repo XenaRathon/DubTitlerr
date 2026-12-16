@@ -77,3 +77,11 @@ Evidence:
 - **N1 [nit] `tests/test_generate_batch.py:87` and `:104`:** the tests inject only `extract_wav` returning False and a batch `ValueError`; neither of the exception paths above (an extract exception or a per-episode `RuntimeError` in fallback) is covered, so both defects pass the suite.
 
 **Evidence:** targeted `tests/test_generate_batch.py tests/test_generate.py tests/test_asr_audiocpp.py tests/test_settings_registry_scan.py tests/test_settings_registry.py` passed; full suite (`.venv/bin` first on PATH, `python -m pytest -q`) passed all collected tests, 5806 per the coder's summary; `ruff check` on the changed code passes. The diff is limited to the seven Owns files and contains no `strip_word_repeat_loops`, whisper.cpp, SSH or unrelated code. `process()` refactor and the batching-off path match main, and the batch-size setting/log/docs and temp-dir cleanup on the tested paths are correct.
+
+9e5ed79276f3efc288a9e191be5896a4ed82ad07 reviewer @ code-reviewer3: PASS
+
+- **K1:** `_prepare_batch` now isolates per-episode preflight/extract/`media_duration` exceptions: non-GPU exceptions log, call `_record_episode_failure` (crash record, no fail marker), set that episode to `error`, and keep the rest ready; RuntimeError follows the single-path GPU exit through `_abort_batch_gpu_error`. Re-probing `extract_wav` raising `TimeoutExpired` on ep1 left ep0 ready and ep1 `error`.
+- **K2:** fallback now clears the stored `.fail` markers first and sets each marker just before that episode's attempt. The re-probe produced `[False, True, False]` (ep0 committed, ep1 RuntimeError, ep2 unattempted), and the early-stop/whole-batch GPU/prepare-GPU tests assert attempted versus unattempted markers correctly.
+- **N1:** the new tests cover the extract/preflight exception paths, fallback RuntimeError marker state, early-stop markers and prepare-time GPU error. Mutation check: reverting `generate.py` to round 1 made four new tests fail (`extract exception`, `preflight exception`, `fallback RuntimeError`, `prepare GPU`); restored cleanly.
+
+The fix diff is limited to `generate.py`, `tests/test_generate_batch.py` and the task file; no unrelated code or new temp-dir leak. Targeted tests pass; full suite (`.venv/bin` first on PATH) passed all collected tests, 5810 per the coder's summary; ruff check passes.
