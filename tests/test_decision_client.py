@@ -60,11 +60,12 @@ def test_the_key_comes_from_the_named_env_var_only(monkeypatch):
     monkeypatch.delenv("TEST_DECISION_KEY")
     with pytest.raises(dc.DecisionError) as e:
         dc.decide(MODEL, {}, CHOICE_Q, "TEST_DECISION_KEY", post=lambda *a, **k: pytest.fail("no key, no request"))
-    assert "TEST_DECISION_KEY" in str(e.value)
+    assert "openrouter API key is missing from the environment" in str(e.value)
+    assert "TEST_DECISION_KEY" not in str(e.value)  # the env var NAME is never in the text
     monkeypatch.setenv("TEST_DECISION_KEY", "bad key\nwith newline")
     with pytest.raises(dc.DecisionError) as e:
         dc.decide(MODEL, {}, CHOICE_Q, "TEST_DECISION_KEY", post=lambda *a, **k: pytest.fail("bad key, no request"))
-    assert "bad key" not in str(e.value)
+    assert "bad key" not in str(e.value) and "TEST_DECISION_KEY" not in str(e.value)
     monkeypatch.setenv("TEST_DECISION_KEY", KEY + "\r")  # CRLF .env: stripped
     seen = []
     dc.decide(MODEL, {}, CHOICE_Q, "TEST_DECISION_KEY", post=_post_returning(_ok(), seen))
@@ -794,6 +795,47 @@ def test_celeris_bad_responses_fail_closed(monkeypatch, resp):
         )
 
 
+@pytest.mark.parametrize("kind", ["choice", "score"])
+@pytest.mark.parametrize("confidence", ["missing", None, "high", float("nan"), float("inf"), -0.1, 1.1, True])
+def test_celeris_confidence_must_be_present_and_finite_in_range(monkeypatch, kind, confidence):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    if kind == "choice":
+        q, ans = CELERIS_CHOICE_Q, _celeris_choice_resp()["answers"][0]
+    else:
+        q = {
+            "frustration": {
+                "type": "score",
+                "instructions": "How frustrated?",
+                "criteria": {"Calm": "calm", "Annoyed": "annoyed", "Angry": "angry"},
+            }
+        }
+        ans = {
+            "type": "score",
+            "name": "frustration",
+            "score": 1,
+            "probabilities": [
+                {"value": 0, "label": "Calm", "probability": 0.1},
+                {"value": 1, "label": "Annoyed", "probability": 0.8},
+                {"value": 2, "label": "Angry", "probability": 0.1},
+            ],
+            "confidence": 0.8,
+        }
+    if confidence == "missing":
+        ans.pop("confidence", None)
+    else:
+        ans["confidence"] = confidence
+    resp = {"model": CELERIS_MODEL, "answers": [ans]}
+    with pytest.raises(dc.DecisionError, match="confidence|non-finite"):
+        dc.decide(
+            CELERIS_MODEL,
+            {"show": "S"},
+            q,
+            "CELERIS_API_KEY",
+            provider="celeris",
+            post=_post_returning(resp),
+        )
+
+
 @pytest.mark.parametrize("probability", [-0.1, 1.1, "0.5", None, True, float("nan"), float("inf")])
 def test_celeris_predicate_probability_must_be_in_range(monkeypatch, probability):
     monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
@@ -809,9 +851,9 @@ def test_celeris_predicate_probability_must_be_in_range(monkeypatch, probability
         )
 
 
-def test_celeris_missing_key_names_the_variable_and_makes_no_request(monkeypatch):
+def test_celeris_missing_key_hides_the_variable_name_and_makes_no_request(monkeypatch):
     monkeypatch.delenv("CELERIS_API_KEY", raising=False)
-    with pytest.raises(dc.DecisionError, match="CELERIS_API_KEY"):
+    with pytest.raises(dc.DecisionError) as e:
         dc.decide(
             CELERIS_MODEL,
             {},
@@ -820,6 +862,25 @@ def test_celeris_missing_key_names_the_variable_and_makes_no_request(monkeypatch
             provider="celeris",
             post=lambda *a, **k: pytest.fail("no request"),
         )
+    msg = str(e.value)
+    assert "celeris" in msg and "API key is missing from the environment" in msg
+    assert "CELERIS_API_KEY" not in msg
+
+
+def test_celeris_bad_key_hides_the_variable_name(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", "bad key")
+    with pytest.raises(dc.DecisionError) as e:
+        dc.decide(
+            CELERIS_MODEL,
+            {},
+            CELERIS_CHOICE_Q,
+            "CELERIS_API_KEY",
+            provider="celeris",
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+    msg = str(e.value)
+    assert "celeris" in msg and "API key" in msg and "spaces or control characters" in msg
+    assert "CELERIS_API_KEY" not in msg
 
 
 class _FakeCelerisClientServer:

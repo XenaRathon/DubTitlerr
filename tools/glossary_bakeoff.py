@@ -1167,7 +1167,8 @@ def main(argv=None):
         if os.path.realpath(a.out) == os.path.realpath(a.items):
             ap.error("--out must not be the --items file (results would be appended into the item set)")
         if arm.third_party and not os.environ.get(arm.key_env, "").strip():
-            ap.error(f"NOT RUN: arm {arm.name} needs the API key in the environment variable {arm.key_env}, which is not set")
+            # Fixed wording naming the arm only: the env var NAME is never interpolated into printed text.
+            ap.error(f"NOT RUN: arm {arm.name} needs its API key in the environment, which is not set")
         return cmd_run(a)
     for flag in ("glossaries", "wiki_cache"):
         if not os.path.isdir(getattr(a, flag)):

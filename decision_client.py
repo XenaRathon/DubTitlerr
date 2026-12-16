@@ -305,8 +305,8 @@ def validate_celeris_response(model, questions, resp):
             if mapped[choice] < max(mapped.values()) - 1e-9:
                 raise DecisionError(f"bad response: answer {qid!r} picked an option its own probabilities rank lower")
             conf = raw.get("confidence")
-            if conf is not None and not _is_prob(conf):
-                raise DecisionError(f"bad response: answer {qid!r} has a confidence outside 0..1")
+            if not _is_prob(conf):
+                raise DecisionError(f"bad response: answer {qid!r} has a missing or invalid confidence (must be in 0..1)")
             out[qid] = {"type": "choice", "choice": choice, "probabilities": mapped, "confidence": conf}
         else:  # score
             if raw.get("type") != "score":
@@ -333,8 +333,8 @@ def validate_celeris_response(model, questions, resp):
             if len(mapped) != n or abs(sum(mapped.values()) - 1) > 0.02:
                 raise DecisionError(f"bad response: answer {qid!r} has inconsistent probabilities")
             conf = raw.get("confidence")
-            if conf is not None and not _is_prob(conf):
-                raise DecisionError(f"bad response: answer {qid!r} has a confidence outside 0..1")
+            if not _is_prob(conf):
+                raise DecisionError(f"bad response: answer {qid!r} has a missing or invalid confidence (must be in 0..1)")
             out[qid] = {"type": "score", "score": score, "probabilities": mapped, "confidence": conf}
     usage = resp.get("usage")
     return out, (usage if isinstance(usage, dict) else {}), served
@@ -379,10 +379,11 @@ def decide(
     _check_state(model, state)
     raw_key = os.environ.get(key_env, "")
     if not raw_key.strip():
-        raise DecisionError(f"env var {key_env} is not set")
+        # Fixed wording: the env var NAME is never interpolated into text (CodeQL clear-text logging rule).
+        raise DecisionError(f"the {provider} API key is missing from the environment")
     key = repair.clean_api_key(raw_key)
     if key is None:
-        raise DecisionError(f"the key in env var {key_env} contains spaces or control characters")
+        raise DecisionError(f"the {provider} API key contains spaces or control characters")
     post = post or repair._post_json
     sleep = sleep or time.sleep
     body = (

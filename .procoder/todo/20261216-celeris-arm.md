@@ -85,6 +85,43 @@ E   AssertionError: assert '## Tokens in/out, estimated cost, latency' in '# Glo
 - `ruff check` and `ruff format --check`: clean on `decision_client.py`, `tools/glossary_bakeoff.py`, `tests/test_decision_client.py`, `tests/test_glossary_bakeoff.py`.
 - `procoder check`: `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 182 hygiene finding(s) (0 blocking)`.
 
+### Round 2
+
+**What changed**
+
+- `tools/glossary_bakeoff.py`: the `NOT RUN` line now uses fixed wording that names only the arm: `NOT RUN: arm <name> needs its API key in the environment, which is not set`. No `key_env` value is interpolated. This single line is shared by all third-party arms (`celeris`, `jev`, `longcat-2.5`, `nemotron-super`), so the same rule applies to them; their tests were updated to assert the env var name is absent.
+- `decision_client.py`: `decide()` key errors now use fixed wording naming the provider: `the <provider> API key is missing from the environment` and `the <provider> API key contains spaces or control characters`. No `key_env` value is interpolated. These two lines are shared by all providers (`openrouter`, `commandcode`, `celeris`), so the same rule applies to them; shared tests were updated.
+- `decision_client.py`: `validate_celeris_response()` now requires `confidence` to be present and a finite number in `[0, 1]` on choice and score answers (`not _is_prob(conf)` raises `DecisionError`). Missing, `null`, string, `NaN`/`Infinity`, boolean, and out-of-range values all fail closed.
+- `tests/test_decision_client.py`: updated the Celeris missing-key test and the shared key test to assert the env var name is absent and the fixed message is present; added a bad-key test; added `test_celeris_confidence_must_be_present_and_finite_in_range` (choice and score x missing, `None`, string, `NaN`, `Infinity`, `-0.1`, `1.1`, `True`).
+- `tests/test_glossary_bakeoff.py`: updated the Celeris NOT RUN test to assert `CELERIS_API_KEY` is absent from stderr and that the arm name and message are present; updated the shared Jev NOT RUN test for the same rule.
+- `tests/test_glossary_decision.py`: updated the shared preflight missing-key case to expect the fixed message and assert the env var name is absent from the problem text.
+
+**RED lines before the fix**
+
+```
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[missing-choice]
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[missing-score]
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[None-choice]
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[None-score]
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[nan-choice]
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[nan-score]
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[inf-choice]
+FAILED tests/test_decision_client.py::test_celeris_confidence_must_be_present_and_finite_in_range[inf-score]
+FAILED tests/test_decision_client.py::test_celeris_missing_key_hides_the_variable_name_and_makes_no_request
+FAILED tests/test_decision_client.py::test_celeris_bad_key_hides_the_variable_name
+FAILED tests/test_glossary_bakeoff.py::test_a_third_party_arm_without_its_key_exits_naming_the_arm_only
+FAILED tests/test_glossary_bakeoff.py::test_celeris_without_its_key_is_not_run_and_hides_the_variable_name
+12 failed, 8 passed, 276 deselected in 0.68s
+```
+
+**Evidence**
+
+- Focused tests (`.venv/bin` first on PATH): `python -m pytest -o addopts= -q tests/test_decision_client.py tests/test_glossary_bakeoff.py` -> `296 passed in 8.94s`; `tests/test_glossary_decision.py` -> `78 passed in 33.87s`.
+- Full suite (`.venv/bin` first on PATH, single `-q`): `5864 passed in 318.44s (0:05:18)`.
+- `ruff check` and `ruff format --check`: clean on the 5 changed files.
+- `procoder check` (`.venv/bin` first on PATH; without it the gate picks `/usr/bin/pytest` and errors): `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 230 hygiene finding(s) (0 blocking)`.
+- No real Celeris API call was made; no key was printed.
+
 ## Review
 
 69f5d85e8fdde238bc83d584ad60b3cbbc4d252e reviewer @ code-reviewer2: REJECT, verdict file reviews/20261216-celeris-arm/reviewer-69f5d85.json

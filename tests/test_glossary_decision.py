@@ -424,7 +424,7 @@ def test_defaults_follow_the_models_provider(monkeypatch):
         ({"VERIFY_DECISION_FALLBACK": "maybe"}, "VERIFY_DECISION_FALLBACK"),
         ({"VERIFY_DECISION_URL": "https://evil.example.com/x"}, "host"),
         ({"VERIFY_DECISION_URL": "http://openrouter.ai/api/alpha/decisions"}, "https"),
-        ({"VERIFY_DECISION_KEY_ENV": "NO_SUCH_KEY_VAR"}, "NO_SUCH_KEY_VAR"),
+        ({"VERIFY_DECISION_KEY_ENV": "NO_SUCH_KEY_VAR"}, "API key is missing from the environment"),
     ],
 )
 def test_the_decision_preflight_names_what_is_wrong(decision, monkeypatch, env, mention):
@@ -434,6 +434,8 @@ def test_the_decision_preflight_names_what_is_wrong(decision, monkeypatch, env, 
         monkeypatch.setenv(k, v)
     problem = gv.backend_problem()
     assert mention in problem and KEY not in problem
+    if "VERIFY_DECISION_KEY_ENV" in env:
+        assert "NO_SUCH_KEY_VAR" not in problem  # the env var NAME is never in the text
 
 
 def test_the_preflight_makes_no_request(decision):

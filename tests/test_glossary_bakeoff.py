@@ -618,12 +618,13 @@ def test_the_startup_line_mentions_quotes_when_acquire_can_send_them(tmp_path, i
     assert "transcript quotes" in capsys.readouterr().out.splitlines()[0]
 
 
-def test_a_third_party_arm_without_its_key_exits_naming_only_the_variable(tmp_path, items_file, monkeypatch, capsys):
+def test_a_third_party_arm_without_its_key_exits_naming_the_arm_only(tmp_path, items_file, monkeypatch, capsys):
     monkeypatch.delenv("COMMANDCODE_API_KEY")
     with pytest.raises(SystemExit) as e:
         _run(tmp_path, items_file, "jev")
     err = capsys.readouterr().err
-    assert e.value.code == 2 and "COMMANDCODE_API_KEY" in err
+    assert e.value.code == 2 and "NOT RUN" in err and "arm jev" in err
+    assert "API key" in err and "not set" in err and "COMMANDCODE_API_KEY" not in err
     assert "OPENROUTER" not in err  # no OpenRouter fallback for jev
 
 
@@ -1701,12 +1702,13 @@ def test_the_startup_line_names_the_celeris_host(tmp_path, items_file, monkeypat
     assert "show title" in first and "mined term" in first and "wiki candidate titles" in first
 
 
-def test_celeris_without_its_key_is_not_run_and_names_only_the_variable(tmp_path, items_file, monkeypatch, capsys):
+def test_celeris_without_its_key_is_not_run_and_hides_the_variable_name(tmp_path, items_file, monkeypatch, capsys):
     monkeypatch.delenv("CELERIS_API_KEY")
     with pytest.raises(SystemExit) as e:
         _run(tmp_path, items_file, "celeris")
     err = capsys.readouterr().err
-    assert e.value.code == 2 and "NOT RUN" in err and "CELERIS_API_KEY" in err
+    assert e.value.code == 2 and "NOT RUN" in err and "arm celeris" in err
+    assert "API key" in err and "not set" in err and "CELERIS_API_KEY" not in err
     assert "OPENROUTER" not in err and not (tmp_path / "res" / "out.jsonl").exists()
 
 
