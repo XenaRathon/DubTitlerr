@@ -102,7 +102,7 @@ def plan_quiet_energy_chunks(
                 split = (search_start + search_end) // 2
             elif _np is not None:
                 region = _np.asarray(samples[search_start:search_end], dtype=_np.float64)
-                n_wins = (len(region) - win + win - 1) // win
+                n_wins = len(region) // win
                 if n_wins > 0:
                     trimmed = region[: n_wins * win].reshape(n_wins, win)
                     energies = _np.sum(trimmed * trimmed, axis=1)
@@ -110,8 +110,8 @@ def plan_quiet_energy_chunks(
                     split = search_start + best * win
             else:
                 min_energy = float("inf")
-                upper = search_end - search_start - win
-                for i in range(0, upper, win):
+                region_len = search_end - search_start
+                for i in range(0, region_len - win + 1, win):
                     seg = samples[search_start + i : search_start + i + win]
                     energy = sum(float(v) * float(v) for v in seg)
                     if energy < min_energy:
@@ -250,6 +250,20 @@ def load_audiocpp_words(
     )
 
 
+def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
+    """Read one integer environment setting once, validating it against the registry's range."""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a whole number between {lo} and {hi} (got {raw!r})") from None
+    if not lo <= value <= hi:
+        raise ValueError(f"{name} must be between {lo} and {hi} (got {value})")
+    return value
+
+
 class AudioCppModel:
     """Drop-in `WhisperModel`-compatible wrapper around `audiocpp_cli`."""
 
@@ -264,8 +278,9 @@ class AudioCppModel:
         self.device = device or "cuda"
         self.cli_bin = os.environ.get("AUDIOCPP_CLI_BIN", "audiocpp_cli").strip() or "audiocpp_cli"
         self.family = os.environ.get("AUDIOCPP_FAMILY", "cohere_asr2").strip() or "cohere_asr2"
-        self.timeout = int(os.environ.get("AUDIOCPP_CLI_TIMEOUT", "7200"))
-        self.sample_rate = int(os.environ.get("AUDIOCPP_SAMPLE_RATE", "16000"))
+        self.timeout = _env_int("AUDIOCPP_CLI_TIMEOUT", 7200, lo=1, hi=86400)
+        self.sample_rate = _env_int("AUDIOCPP_SAMPLE_RATE", 16000, lo=1, hi=384000)
+        self.chunk_batch = _env_int("AUDIOCPP_CHUNK_BATCH", 8, lo=1, hi=64)
 
         env_backend = os.environ.get("AUDIOCPP_BACKEND", "").strip()
         if env_backend:
@@ -420,7 +435,7 @@ class AudioCppModel:
         """Run `audiocpp_cli` on `audio` and return `(segments, info)` matching `faster_whisper`."""
         self._validate_runtime()
 
-        chunk_batch = int(os.environ.get("AUDIOCPP_CHUNK_BATCH", "8"))
+        chunk_batch = self.chunk_batch
         if chunk_batch > 1:
             wav_data = _read_wav_pcm16_mono(audio)
             if wav_data is not None:

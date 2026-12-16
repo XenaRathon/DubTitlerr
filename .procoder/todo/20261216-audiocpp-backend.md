@@ -60,6 +60,23 @@ Rules:
 
 - Note for review: `MODEL` feeds `decoder_identity()`/`words.json` `model` (the transcript cache key) and the lastrun `model` field, and now changes with the backend/model. `common.write_stamp` itself has no model field and `common.py` is outside Owns, so a backend switch invalidates cached words (text-tier replay re-transcribes) rather than invalidating an already-valid `.dubtitles.done` stamp. Confirm whether a stamp-level field is wanted as a follow-up.
 
+### Round 2
+
+1. What changed
+
+- `README.md`, `docs/wiki/Reference.md` (K1): the ASR_BACKEND text now states that switching the backend or model applies to episodes that still need transcribing and to cached-words checks, not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model/backend field, as with `WHISPER_MODEL`). It documents the existing way to force a re-transcribe: delete the episode's `.dubtitles.done` stamp and sidecars (as in How-To-Guides "Redo an episode from scratch"); the next sweep re-transcribes it.
+- `tests/test_asr_audiocpp.py` (K1): `test_a_valid_done_stamp_is_kept_when_the_backend_changes` pins `process()` returning `already-muxed` and the nested `needs_work()` returning false with a valid stamp while the backend/model differs, with a comment pointing at the docs. No stamp-format or `common.py` change.
+- `asr_audiocpp.py` (K2): `_env_int()` parses each of `AUDIOCPP_CLI_TIMEOUT` (1..86400), `AUDIOCPP_SAMPLE_RATE` (1..384000) and `AUDIOCPP_CHUNK_BATCH` (1..64) once in `AudioCppModel.__init__`, validating the registry's min/max and raising `ValueError` naming the variable; `transcribe()` reuses `self.chunk_batch`. Tests cover non-int, zero, negative, fractional and over-max values plus the accepted bounds.
+- `asr_audiocpp.py` (N1): the quiet-window search now uses `n_wins = len(region) // win` and, in the pure-Python fallback, `range(0, region_len - win + 1, win)`, so the final full 100 ms analysis window is included. `test_plan_quiet_energy_chunks_includes_the_last_analysis_window` puts the quiet point in the last 100 ms and runs both the numpy and fallback paths.
+
+2. Evidence
+
+- Targeted: `tests/test_asr_audiocpp.py tests/test_dockerfile_copy.py tests/test_settings_registry_scan.py tests/test_settings_registry.py tests/test_generate_asr_device.py` → `87 passed in 1.48s`.
+- `ruff check` → `All checks passed!`; `ruff format --check` → `2 files already formatted`.
+- Full suite (`.venv/bin` first on PATH, `python -m pytest`): `5788 passed in 309.12s (0:05:09)`.
+- `procoder check` (`.venv/bin` first on PATH, changed files listed above): `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 32 hygiene finding(s) (0 blocking)`.
+- `git diff --stat origin/main...HEAD` lists only the Owns files.
+
 ## Review
 
 d53c5b08ffba1a1b6d52fef94efd08970056e01e reviewer @ code-reviewer3: REJECT

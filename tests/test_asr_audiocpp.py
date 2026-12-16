@@ -464,3 +464,76 @@ def test_audiocpp_log_line_reports_the_default_model_path_when_env_is_unset(monk
     expected = os.path.join(str(tmp_path), generate.AUDIOCPP_DEFAULT_MODEL)
     out = capsys.readouterr().out
     assert f"asr backend=audiocpp model={expected} source=default" in out
+
+
+def test_a_valid_done_stamp_is_kept_when_the_backend_changes(tmp_path, monkeypatch):
+    """The done stamp has no backend/model field (existing design, as with WHISPER_MODEL): switching ASR_BACKEND
+    leaves a stamped episode alone. To force a re-transcription, delete .dubtitles.done and its sidecars, as in
+    README "ASR backend" and docs/wiki/How-To-Guides.md "Redo an episode from scratch"."""
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    common.write_stamp(str(tmp_path / ("ep" + generate.STAMP_SUFFIX)), str(video), mode="mux")
+    monkeypatch.setenv("ASR_BACKEND", "audiocpp")
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(tmp_path / "cohere.gguf"))
+    monkeypatch.setattr(generate, "MODEL", f"audiocpp:{tmp_path / 'cohere.gguf'}")
+
+    assert generate.process(str(video)) == "already-muxed"
+    needs_work = next(
+        types.FunctionType(const, vars(generate))
+        for const in generate.main.__code__.co_consts
+        if isinstance(const, type(generate.main.__code__)) and const.co_name == "needs_work"
+    )
+    assert needs_work(str(video)) is False
+
+
+@pytest.mark.parametrize("var", ["AUDIOCPP_CLI_TIMEOUT", "AUDIOCPP_SAMPLE_RATE", "AUDIOCPP_CHUNK_BATCH"])
+@pytest.mark.parametrize("raw", ["not-an-int", "0", "-5", "1.5"])
+def test_audiocpp_int_env_settings_reject_bad_values_naming_the_variable(monkeypatch, var, raw):
+    for name in ("AUDIOCPP_CLI_TIMEOUT", "AUDIOCPP_SAMPLE_RATE", "AUDIOCPP_CHUNK_BATCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(var, raw)
+    with pytest.raises(ValueError, match=var):
+        asr_audiocpp.AudioCppModel()
+
+
+@pytest.mark.parametrize(
+    "var, raw",
+    [
+        ("AUDIOCPP_CLI_TIMEOUT", "86401"),
+        ("AUDIOCPP_SAMPLE_RATE", "384001"),
+        ("AUDIOCPP_CHUNK_BATCH", "65"),
+    ],
+)
+def test_audiocpp_int_env_settings_reject_values_above_the_registry_max(monkeypatch, var, raw):
+    for name in ("AUDIOCPP_CLI_TIMEOUT", "AUDIOCPP_SAMPLE_RATE", "AUDIOCPP_CHUNK_BATCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(var, raw)
+    with pytest.raises(ValueError, match=var):
+        asr_audiocpp.AudioCppModel()
+
+
+def test_audiocpp_int_env_settings_accept_the_registry_bounds(monkeypatch):
+    monkeypatch.setenv("AUDIOCPP_CLI_TIMEOUT", "86400")
+    monkeypatch.setenv("AUDIOCPP_SAMPLE_RATE", "384000")
+    monkeypatch.setenv("AUDIOCPP_CHUNK_BATCH", "64")
+    model = asr_audiocpp.AudioCppModel()
+    assert (model.timeout, model.sample_rate, model.chunk_batch) == (86400, 384000, 64)
+
+
+@pytest.mark.parametrize("use_numpy", [True, False])
+def test_plan_quiet_energy_chunks_includes_the_last_analysis_window(monkeypatch, use_numpy):
+    if use_numpy and asr_audiocpp._np is None:
+        pytest.skip("numpy is not installed")
+    if not use_numpy:
+        monkeypatch.setattr(asr_audiocpp, "_np", None)
+    sr = 16000
+    chunk_seconds = 35.0
+    chunk_samples = int(chunk_seconds * sr)
+    quiet_start = chunk_samples - 1600  # the last 100 ms of the trailing 5 s search window
+    samples = [1] * (40 * sr)
+    samples[quiet_start : quiet_start + 1600] = [0] * 1600
+
+    chunks = asr_audiocpp.plan_quiet_energy_chunks(samples, sample_rate=sr, chunk_seconds=chunk_seconds)
+
+    assert chunks == [(0, quiet_start), (quiet_start, 40 * sr)]
