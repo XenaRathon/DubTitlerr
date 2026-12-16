@@ -202,6 +202,7 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `AUDIOCPP_BACKEND`                   | _(by device)_    | compute backend passed to `audiocpp_cli --backend` (cpu when `ASR_DEVICE=cpu`, else cuda)      |
 | `AUDIOCPP_SAMPLE_RATE`               | `16000`          | sample rate used to convert word sample offsets to seconds                                     |
 | `AUDIOCPP_CHUNK_BATCH`               | `8`              | chunks per batch call for long files; `1` disables chunked calls                               |
+| `AUDIOCPP_BATCH_SIZE`                | `4`              | episodes per batch call; `1` disables episode batching                                         |
 | `AUDIOCPP_CLI_TIMEOUT`               | `7200`           | seconds one `audiocpp_cli` invocation may take                                                 |
 | `AUDIOCPP_EXTRA_ARGS`                | _(unset)_        | extra CLI flags, shell-split without running a shell                                           |
 
