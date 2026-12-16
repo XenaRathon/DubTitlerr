@@ -1,6 +1,6 @@
 # feat(tools): celeris-1.1-decision arm in the glossary bake-off
 
-Status: open
+Status: closed 2026-12-16
 Created: 2026-12-16
 Type: code
 Review: single
@@ -32,11 +32,37 @@ Work:
 
 ## Acceptance criteria
 
-- [ ] `celeris` is an arm in the glossary bake-off using the Celeris decisions URL and `CELERIS_API_KEY`; its model id is accepted only on its own URL; the key never appears in any log, result, stdout or stderr (tested); 429 trips the breaker and 402 stops cleanly (tested).
-- [ ] The bake-off report carries tokens in/out, estimated cost and latency per arm, so jev and celeris can be compared on the same items; the response mapping is tested against the documented response shape.
-- [ ] RED lines for the new tests are in the Result; the full suite, ruff and `procoder check` pass; nothing outside Owns changed.
+- [x] `celeris` is an arm in the glossary bake-off using the Celeris decisions URL and `CELERIS_API_KEY`; its model id is accepted only on its own URL; the key never appears in any log, result, stdout or stderr (tested); 429 trips the breaker and 402 stops cleanly (tested).
+- [x] The bake-off report carries tokens in/out, estimated cost and latency per arm, so jev and celeris can be compared on the same items; the response mapping is tested against the documented response shape.
+- [x] RED lines for the new tests are in the Result; the full suite, ruff and `procoder check` pass; nothing outside Owns changed.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=56af8a6bef00c641c9c8329542b51f192a8437c8f35463c2bc12bc6f9fbcdb4a -->
+
+Head: d6526d6f3b2686e4d53ecd27cc77a0e0948e5226
+Criteria sha256: a46a18c32c5a783125bcea8916f09372fa2402ef2c2932c42d4cc96a0cdc1723
+
+- reviewer: code-reviewer2; review_sha f2b54517f4f580823086731d772ef307c984b214; verdict PASS; file /home/xena/work/code/.team/reviews/20261216-celeris-arm/reviewer-f2b5451.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927567343/job/153882313925 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927567343/job/153882314245 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927567343/job/153882313513 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153882598137                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927569298/job/153911402260 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927569298/job/153911484743 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927569298/job/153911404263 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927569298/job/153911404642 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927569298/job/153911405015 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49927569298/job/153911471693 |
+
+<!-- close-gate:end -->
 
 ## Result
 
