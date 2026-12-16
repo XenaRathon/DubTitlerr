@@ -11,6 +11,7 @@ that shipped since.
 ### Added
 
 - **Experimental `ASR_BACKEND=audiocpp` backend (audio.cpp / Cohere Transcribe 2).** `ASR_BACKEND=audiocpp` (aliases `audio.cpp`, `cohere`) transcribes through `asr_audiocpp.py` and `audiocpp_cli` instead of faster-whisper; `AUDIOCPP_*` configure the binary, model path, family, compute backend, sample rate, chunk batch, timeout and extra flags. `AUDIOCPP_BATCH_SIZE` (default `4`, range 1..64) batches episodes into one `audiocpp_cli` call and overlaps WAV extraction for the next batch; `1` disables batching. Experimental and not the tested default; the bake-off keeps faster-whisper. Contributed by an outside contributor.
+- **Opt-in remote ffmpeg over SSH for sshfs libraries.** `FFMPEG_SSH=1` runs `ffmpeg` on the media host over SSH and streams only the audio or subtitle result back, for paths mapped by `FFMPEG_SSH_MAP`, `FFMPEG_SSH_HOST` with prefixes, or `/proc/mounts` sshfs mounts (longest prefix wins; `FFMPEG_SSH_CONNECT_TIMEOUT` configures ssh). Off by default; remote host must have `ffmpeg` and be trusted, host-key checking stays in your ssh config, and fallbacks to local ffmpeg are logged and counted. Not part of the tested Docker path. Contributed by an outside contributor.
 
 ## 0.4.2 - 2026-12-16
 

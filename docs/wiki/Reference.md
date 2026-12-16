@@ -195,6 +195,12 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `SHOW_NAME`                          | _(empty)_        | Override the show name derived from the path                                                   |
 | `GLOSSARY_FILE`                      | _(empty)_        | Override the glossary resolved from the show                                                   |
 | `FFMPEG_TIMEOUT` / `FFPROBE_TIMEOUT` | `1800` / `60`    | Seconds                                                                                        |
+| `FFMPEG_SSH`                         | `0`              | `1` opts into running ffmpeg on the media host over SSH for mapped paths                       |
+| `FFMPEG_SSH_MAP`                     | _(unset)_        | comma-separated `local=host:remote` mappings; longest prefix wins                              |
+| `FFMPEG_SSH_HOST`                    | _(unset)_        | ssh host for paths under `FFMPEG_SSH_LOCAL_PREFIX`                                             |
+| `FFMPEG_SSH_LOCAL_PREFIX`            | `/`              | local path prefix mapped to `FFMPEG_SSH_REMOTE_PREFIX` on `FFMPEG_SSH_HOST`                    |
+| `FFMPEG_SSH_REMOTE_PREFIX`           | `/`              | remote path prefix paired with `FFMPEG_SSH_LOCAL_PREFIX`                                       |
+| `FFMPEG_SSH_CONNECT_TIMEOUT`         | `15`             | ssh `ConnectTimeout` in seconds (1..300)                                                       |
 | `ASR_BACKEND`                        | _(unset)_        | `audiocpp`/`audio.cpp`/`cohere`: experimental audio.cpp backend; else faster-whisper           |
 | `AUDIOCPP_MODEL`                     | _(default path)_ | GGUF model path for `ASR_BACKEND=audiocpp`; default is `MODEL_DIR/cohere-transcribe-2.gguf`    |
 | `AUDIOCPP_CLI_BIN`                   | `audiocpp_cli`   | `audiocpp_cli` binary name or path                                                             |
@@ -207,6 +213,8 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `AUDIOCPP_EXTRA_ARGS`                | _(unset)_        | extra CLI flags, shell-split without running a shell                                           |
 
 `ASR_BACKEND=audiocpp` selects the experimental Cohere Transcribe 2 backend through audio.cpp; it is not the tested default, and the bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars (see [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)); the next sweep re-transcribes it.
+
+`FFMPEG_SSH=1` opts into running `ffmpeg` on the media host over SSH for paths matched by `FFMPEG_SSH_MAP`, `FFMPEG_SSH_HOST` + prefixes, or `/proc/mounts` sshfs mounts (longest prefix wins). It is off by default and does not auto-detect sshfs. `ffmpeg` must be installed on the remote host and you must trust that host; host-key checking and keys stay in your own ssh config. This is not part of the Docker image's tested path. SSH use and every fallback to local ffmpeg are logged.
 
 ### Repair
 

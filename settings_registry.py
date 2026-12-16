@@ -302,6 +302,78 @@ def _load_tail():
 
 _load_tail()
 
+# --- opt-in remote ffmpeg over SSH (FFMPEG_SSH) ----------------------------------------------------------------------------
+_add(
+    "FFMPEG_SSH",
+    "transcription",
+    "Remote ffmpeg over SSH",
+    "Off by default. When on, ffmpeg runs on the media host over SSH for paths mapped by FFMPEG_SSH_MAP, FFMPEG_SSH_HOST or an sshfs mount.",
+    "bool",
+    False,
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "FFMPEG_SSH_MAP",
+    "transcription",
+    "SSH path mappings",
+    "Comma-separated local_prefix=host:remote_path mappings for remote ffmpeg; the longest matching prefix wins.",
+    "string",
+    "",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "FFMPEG_SSH_HOST",
+    "transcription",
+    "SSH host",
+    "Host for remote ffmpeg when the path is under FFMPEG_SSH_LOCAL_PREFIX; host-key checking stays in your ssh config.",
+    "string",
+    "",
+    "gen",
+    "next_show",
+    advanced=True,
+    pattern=r"|(?!-)[^\s\x00-\x1f\x7f\x80-\x9f]+",
+    pattern_help="must be a host such as user@nas without leading '-' or whitespace",
+)
+_add(
+    "FFMPEG_SSH_LOCAL_PREFIX",
+    "transcription",
+    "SSH local prefix",
+    "Local path prefix mapped to FFMPEG_SSH_REMOTE_PREFIX on FFMPEG_SSH_HOST.",
+    "string",
+    "/",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "FFMPEG_SSH_REMOTE_PREFIX",
+    "transcription",
+    "SSH remote prefix",
+    "Remote path prefix corresponding to FFMPEG_SSH_LOCAL_PREFIX on FFMPEG_SSH_HOST.",
+    "string",
+    "/",
+    "gen",
+    "next_show",
+    advanced=True,
+)
+_add(
+    "FFMPEG_SSH_CONNECT_TIMEOUT",
+    "transcription",
+    "SSH connect timeout (s)",
+    "ConnectTimeout passed to ssh for remote ffmpeg.",
+    "int",
+    15,
+    "gen",
+    "next_show",
+    advanced=True,
+    min=1,
+    max=300,
+)
+
 # --- experimental audio.cpp ASR backend (ASR_BACKEND=audiocpp) --------------------------------------------------------------
 _add(
     "ASR_BACKEND",
