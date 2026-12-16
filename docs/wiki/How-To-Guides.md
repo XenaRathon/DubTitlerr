@@ -731,7 +731,7 @@ Community glossaries live in their own repository with a pull-request path for c
 
 **Problem:** you want to try another speech model on your own episodes before you change `WHISPER_MODEL`. These tools are for people working on DubTitlerr or testing models. A normal install never runs them, and they need their own virtual environment (see `docs/asr-bakeoff/README.md` in the repository).
 
-- **The harness:** `tools/asr_bakeoff.py` runs each model you name over the episodes you give it and writes a metrics report (word error rate against a reference, memory, time). Local models, Cohere Transcribe 2, an OpenAI-compatible `api:<model>` endpoint and `gemini:<model>` are supported.
+- **The harness:** `tools/asr_bakeoff.py` runs each model you name over the episodes you give it and writes a metrics report (word error rate against a reference, memory, time). Local models, Cohere Transcribe 2, IBM Granite Speech, an OpenAI-compatible `api:<model>` endpoint, `moss:<model>` and `gemini:<model>` are supported. Every report records the Python, package, CUDA and GPU versions that produced it, so two reports can be checked for a mismatch before you compare them. Speaker and sound-cue tags such as `<|speaker:1|>` and `[swoosh sound]` are stripped from a model's text before it is scored.
 - **Gemini:** put your key in `GEMINI_API_KEY` (or name another variable with `--gemini-key-env`) and run, for example:
 
   ```sh
@@ -741,8 +741,12 @@ Community glossaries live in their own repository with a pull-request path for c
 
   `--gemini-arm timing` asks for word timestamps and speakers; `--gemini-arm vocab` sends a custom vocabulary built from the show's glossary and needs `--glossaries DIR`. The API refuses both together, so compare them in two runs. **This uploads the episode's dub audio, a commercial recording, to Google.** On the free tier Google may use the audio to improve its products, and people may review it. Run it only on audio you may send, and use a paid project if that is not acceptable. A rerun continues from the chunks already finished.
 
+  `--gemini-max-output-tokens` caps how much text one request may return (default 262144). When Gemini stops a chunk for any reason other than finishing, the response is saved under `failed/` in the cache folder so you can read what it said, the chunk is not cached, and a rerun tries it again.
+
+- **MOSS:** `moss:<model>` talks to a MOSS-Transcribe-Diarize server that you run yourself (SGLang or vLLM). Point `--moss-base` at it (default `http://localhost:8000`); a key is read from the variable `--moss-key-env` names (default `MOSS_API_KEY`), and an empty or unset variable sends none. `--moss-chunk-s` (default 600 seconds) and `--moss-max-new-tokens` (default 65536) tune each request. Speaker ids restart in every chunk, so S01 in one chunk is not S01 in the next.
+
 - **Long films and memory:** `tools/separate_vocals.py` splits the dub track into overlapping windows, so system RAM follows the window and not the film. `--chunk-min` is the window in minutes (default 10; `0` goes back to one pass) and `--chunk-overlap` the crossfade in seconds (default 5). `--chunk-min` limits system RAM per window; it does not limit GPU memory. If the GPU runs out of memory, lower `--segment` (default 7.8 seconds; `docs/asr-bakeoff/demucs.md` suggests `--segment 4` for a 6 GB card) or use `--device cpu`.
-- **Results:** measured numbers for the newer models are not published yet. [Choosing an ASR model](Choosing-an-ASR-Model.md) has the measured evidence behind today's defaults.
+- **Results:** [Choosing an ASR model](Choosing-an-ASR-Model.md) has the measured evidence behind today's defaults, including a December 2026 round on one show.
 
 ---
 
