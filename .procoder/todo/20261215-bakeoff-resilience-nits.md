@@ -29,3 +29,22 @@ Merge origin/main into your branch before you finish. Run the full suite with `.
 ## Evidence
 
 ## Result
+
+Done on branch `fix/bakeoff-resilience-nits`; `origin/main` (4c725d3) was already the base, so no merge was needed. No push.
+
+What changed (one line each):
+- `tools/asr_bakeoff.py`: N1 re-raises an existing `FatalCudaError` unchanged instead of wrapping it again; N2 returns a "class count could not be read" mismatch when the CTC class count is unreadable, so the run fails closed through the existing one-time aligner-disabled path; new `_entrant_label` helper computes the normal report label for both the success and fatal paths, and `run_entrant` stamps it on a fatal partial run (N4).
+- `tests/test_asr_bakeoff.py`: one failing-first test per nit, plus `_FakeAlignTokenizer` gained an optional vocab (default behavior unchanged) and `_fake_cohere_stack` an `align_exc` knob (default unchanged).
+- `CHANGELOG.md`: one `[Unreleased]` > Fixed line for the four nits.
+- `.procoder/todo/20261215-bakeoff-resilience-nits.md`: this Result.
+
+Evidence (all with `.venv/bin` first on PATH):
+- New tests failed before the fix (6 red: N1 identity + N1 run_cohere cause, N2 fail-closed, N4 all 3 families; the N3 and console-line pins passed pre-fix by construction).
+- N3 mutation: with `and max_label <= blank_id` deleted, `test_cohere_aligner_guard_reports_a_label_id_above_the_blank` fails (`assert '' != ''`); production file restored byte-identical from backup (verified with `grep -n`, clause at line 1340).
+- After the fix: new-test subset `8 passed`; full `tests/test_asr_bakeoff.py` green; full suite `python -m pytest -q` prints dots only with no summary line, exit code 0 (5742 collected via `--collect-only -q`).
+- `procoder check`: first run `1 clean, 1 unformatted, 0 unchecked, 0 out of scope, 300 hygiene finding(s) (0 blocking)`, exit 1 — the only format diff in new code was the helper signature (pre-existing style drift untouched); collapsed it to one line, re-ran: `3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 300 hygiene finding(s) (0 blocking)`, exit 0.
+- `git diff --stat origin/main...HEAD` lists only Owns files.
+
+Escalations:
+- `_not_run_cuda_entry` still uses the raw name (existing tests key not-run entries by raw name); out of scope, since only the fatal entry was required to carry the normal label.
+- No GPU run was possible here; all new tests stub the transport and the torch/transformers stacks, and the CI-only import check (`test_importing_the_tool_pulls_in_no_gpu_or_whisper_stack`) still passes.
