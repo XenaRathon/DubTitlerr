@@ -4082,14 +4082,21 @@ def test_parse_gemini_response_genuine_max_tokens_keeps_the_old_message():
     assert str(exc.value) == "Gemini finishReason MAX_TOKENS: chunk is incomplete"
 
 
-def test_parse_gemini_response_stop_with_a_loop_raises_but_doubled_lines_pass():
-    with pytest.raises(ab.GeminiRepetitionLoop, match="finishReason STOP"):
-        ab.parse_gemini_response(_g_loop_doc(_g_loop_lines(), finish_reason="STOP", tokens=900), 0.0)
-    ok = ab.parse_gemini_response(
+def test_parse_gemini_response_stop_with_repeated_lines_parses_fine():
+    # A chant on a normally finished chunk is speech, not a loop: STOP never raises.
+    lines = ["Forever"] * 6
+    ok = ab.parse_gemini_response(_g_loop_doc(lines, finish_reason="STOP"), 0.0)
+    assert ok["text"] == "\n".join(lines)
+    ok2 = ab.parse_gemini_response(
         _g_loop_doc(["Hold the line.", "Hold the line.", "Onward.", "Onward."], finish_reason="STOP"),
         0.0,
     )
-    assert ok["text"] == "Hold the line.\nHold the line.\nOnward.\nOnward."
+    assert ok2["text"] == "Hold the line.\nHold the line.\nOnward.\nOnward."
+
+
+def test_parse_gemini_response_max_tokens_repeated_lines_raise_the_loop():
+    with pytest.raises(ab.GeminiRepetitionLoop, match="repetition loop: Forever repeated 6 times"):
+        ab.parse_gemini_response(_g_loop_doc(["Forever"] * 6), 0.0)
 
 
 def _spy_chunk_wav(monkeypatch, seen):
@@ -4103,6 +4110,38 @@ def _spy_chunk_wav(monkeypatch, seen):
     monkeypatch.setattr(ab, "chunk_wav", spy)
 
 
+def _g_retry_words(*parts):
+    # A STOP doc with one part per word-group, so the retry carries separately trimmable segments."
+    return (
+        200,
+        {},
+        {
+            "candidates": [
+                {
+                    "finishReason": "STOP",
+                    "content": {
+                        "parts": [
+                            {
+                                "audioTranscription": {
+                                    "words": [
+                                        {
+                                            "word": word,
+                                            "startOffset": f"{start:.3f}s",
+                                            "endOffset": f"{end:.3f}s",
+                                        }
+                                        for word, start, end in words
+                                    ]
+                                }
+                            }
+                            for words in parts
+                        ]
+                    },
+                }
+            ]
+        },
+    )
+
+
 def test_gemini_loop_retry_succeeds_and_caches_under_its_own_key(monkeypatch, tmp_path, _no_network, capsys):
     seen = {}
     _spy_chunk_wav(monkeypatch, seen)
@@ -4111,7 +4150,8 @@ def test_gemini_loop_retry_succeeds_and_caches_under_its_own_key(monkeypatch, tm
     t = _Transport(
         _g_words(("Hi", 0.1, 0.2)),
         loop,
-        _g_words(("Again", 0.1, 0.2)),
+        # The shifted retry re-reads chunk 0's tail: "Hi" at 0.5 s is already transcribed.
+        _g_retry_words([("Hi", 0.5, 0.6)], [("Again", 2.5, 2.6)]),
     )
     run = _run_gemini(monkeypatch, t, arm="timing", seconds=3, out_path=out_path, chunk_min_s=1.0, chunk_max_s=2.0)
     assert run.ok, run.episodes
@@ -4127,6 +4167,13 @@ def test_gemini_loop_retry_succeeds_and_caches_under_its_own_key(monkeypatch, tm
     assert recs[0]["start"] == pytest.approx(retry_start)
     assert recs[0]["end"] == pytest.approx(3.0)
     assert recs[0]["start"] != pytest.approx(offsets[1])
+    # The overlap is trimmed: chunk 0's "Hi" appears once in the merged episode.
+    assert run.episodes[0]["text"] == "Hi Again"
+    assert [w["text"] for w in run.words] == ["Hi", "Again"]
+    # The original looping response is captured before the retry, win or lose.
+    files = list((tmp_path / "failed").glob("*.json"))
+    assert len(files) == 1
+    assert "Forever" in files[0].read_text()
 
 
 def test_gemini_loop_retry_that_also_loops_fails_with_the_loop_message(monkeypatch, tmp_path, _no_network):
@@ -4138,5 +4185,21 @@ def test_gemini_loop_retry_that_also_loops_fails_with_the_loop_message(monkeypat
     ep = run.episodes[0]
     assert "repetition loop" in ep["error"] and "MAX_TOKENS" in ep["error"]
     assert len(t.calls) == 3, "chunk 0 ok, chunk 1 loops, the loop retries once, then gives up"
-    assert len(list((tmp_path / "failed").glob("*.json"))) == 1, "the retry's response is still captured"
+    assert len(list((tmp_path / "failed").glob("*.json"))) == 1, "only the original looping response is captured"
     assert [r.get("index") for r in _chunk_records(tmp_path)] == [0], "only the good chunk is cached"
+
+
+def test_gemini_loop_on_vocab_arm_fails_without_retry(monkeypatch, tmp_path, _no_network, capsys):
+    # The text-only arm has no timestamps to trim an overlap, and the Transcribe docs
+    # document no sampling knob for the request, so a loop fails instead of retrying.
+    out_path = str(tmp_path / "gem.json")
+    loop = (200, {}, _g_loop_doc(_g_loop_lines()))
+    t = _Transport(loop)
+    run = _run_gemini(
+        monkeypatch, t, arm="vocab", glossaries=str(tmp_path), seconds=1, out_path=out_path, chunk_min_s=1.0, chunk_max_s=2.0
+    )
+    ep = run.episodes[0]
+    assert "repetition loop" in ep["error"] and "MAX_TOKENS" in ep["error"]
+    assert len(t.calls) == 1, "no retry without timestamps to trim the overlap"
+    assert "no retry" in capsys.readouterr().out
+    assert len(list((tmp_path / "failed").glob("*.json"))) == 1

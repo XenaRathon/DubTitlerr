@@ -60,6 +60,24 @@ Run the full suite with `.venv/bin` first on PATH (single `-q`; if it prints no 
 Checked: HEAD is 0161657 (matches REVIEW_SHA); `git diff --stat origin/main...HEAD` lists only the five Owns files. Detector true/false cases, exact loop-message text, genuine MAX_TOKENS message, STOP-loop handling, cache isolation, and the failure capture on a double loop pass; the detector threshold and retry-shift mutations each fail their new tests in a scratch copy. Full suite with `.venv/bin` first on PATH: `5754 passed in 314.56s (0:05:14)`; `procoder lint` reports 0 findings; no trailer or local path.
 
 Findings:
+
 - **K1 [should-fix] `tools/asr_bakeoff.py:3515,3529,3556,3595`:** the retry cuts `[retry_start, end]` with `retry_start = offset - 5 s` and appends its parsed result to `results` without trimming the preceding chunk. Gemini's chunks are contiguous (`_silence_chunk_wav` sets the next start to the previous end), so the retry re-transcribes the previous chunk's last 5 s; `ep["text"] = " ".join(r["text"] for r in results ...)` (and the words/segments lists) now contains those words twice, inflating WER/agreement. Add a test where the retry response includes the previous chunk's content and trim the overlapping prefix or otherwise de-duplicate.
 - **K2 [should-fix] `tools/asr_bakeoff.py:2907,2988`:** `GEMINI_LOOP_MIN_REPEAT = 6` treats any six identical trimmed lines as a loop, including STOP responses. A legitimate repeated line or chant (for example `Forever` six times) is indistinguishable from the #140 failure; the retry then re-sends from 5 s earlier and, if the retry repeats the same chant, fails and discards the good chunk. The tests only exercise runs of 2 and 10, so this false-positive cost is not covered; require a stronger signal (higher threshold, non-STOP/MAX_TOKENS, or additional repetition shape) before failing a chunk.
 - **K3 [nit] `tools/asr_bakeoff.py:3520-3560`:** when the original looping response is retried successfully, `_write_failed_gemini_response` is never called for that looping response (capture only happens in the outer `ApiIncompleteResponse` handler). If the Description's "failed-chunk capture still saves it" is meant to cover every loop, save the original before retrying; the success test does not assert the capture file despite the Result claiming both retry tests do.
+
+## Round 2 (fix1: reviewer K1-K3)
+
+1. What changed: one line each.
+
+- `tools/asr_bakeoff.py`: `parse_gemini_response` raises the loop error only for responses that finished without STOP; a STOP chant parses as before (threshold and reasoning unchanged).
+- `tools/asr_bakeoff.py`: `_trim_gemini_retry_to_chunk` drops retry words and timed segments starting before the original chunk start and rebuilds the text, so the previous chunk's tail merges once; a retry with no timestamps or nothing new keeps the loop error.
+- `tools/asr_bakeoff.py`: the vocab arm never retries (no timestamps to trim; the Transcribe guides document no sampling knob for this request shape); the original looping response is captured before any retry and the outer handler skips its own save for that chunk.
+- `tests/test_asr_bakeoff.py`: STOP with six identical lines parses, the same lines with MAX_TOKENS raise; the retry-success test asserts the merged text holds chunk 0's word once plus the capture file; the vocab-loop test asserts one request and no retry.
+- `docs/asr-bakeoff/README.md` and `CHANGELOG.md`: wording updated to match (STOP parses, vocab never retries, overlap trimmed, capture before retry).
+
+2. Evidence: commands run and outcome, per finding.
+
+- Failing first: the STOP test raised the loop error, the success test merged `Hi Hi Again`, the vocab test retried instead of logging `no retry`; all three fail for those reasons without the fix.
+- Full suite with `.venv/bin` first on PATH: `5756 passed in 307.21s (0:05:07)`.
+- Gate over `git diff origin/main...HEAD --name-only`: `5 clean, 0 unformatted, 0 blocking`.
+- Temperature citations: the generateContent transcribe parameter reference lists only `language_codes`, `custom_vocabulary`, `word_timestamp`, `diarization`, `mode` (https://ai.google.dev/gemini-api/docs/generate-content/transcribe); the transcribe-1 model page documents the same fields and no sampling parameter (https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1).

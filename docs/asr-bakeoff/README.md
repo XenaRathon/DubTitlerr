@@ -295,14 +295,17 @@ response is saved before the error is reported as `<cache dir>/failed/<episode>-
 `finishReason`, `usageMetadata` and `text` (no key, headers or URL); the chunk stays uncached so a rerun retries it, and
 a write failure is logged without masking the original error.
 
-- **Repetition loops (seen on `gemini-transcribe-1`).** A chunk response whose text is a run of the same line 6+ times in
-  a row (`GEMINI_LOOP_MIN_REPEAT`; a doubled line alone never counts) fails by name as
-  `repetition loop: <line> repeated <n> times (finishReason <reason>, <tokens> output tokens)` instead of only
-  `MAX_TOKENS`, for STOP and non-STOP responses alike. The chunk is retried once from 5 s earlier
+- **Repetition loops (seen on `gemini-transcribe-1`).** A chunk response that finished without STOP whose text is a
+  run of the same line 6+ times in a row (`GEMINI_LOOP_MIN_REPEAT`; a doubled line alone never counts) fails by name
+  as `repetition loop: <line> repeated <n> times (finishReason <reason>, <tokens> output tokens)` instead of only
+  `MAX_TOKENS`. A STOP response that repeats a line is a chant in the audio and parses as before. The original
+  looping response is captured before anything else. The timing arm then retries the chunk once from 5 s earlier
   (`GEMINI_LOOP_RETRY_SHIFT_S`, clamped at the episode start) under its own shifted cache offsets, so the failed
-  boundary is never reused or poisoned; the retry and its result are logged, and a retry that also loops fails with the
-  loop message and its own failed-chunk capture. No temperature knob is used: the documented
-  `generationConfig.audioTranscriptionConfig` for this request shape has no sampling field.
+  boundary is never reused or poisoned, and trims every retry word and timed segment starting before the original
+  chunk start, so the previous chunk's tail is not transcribed twice; the retry and its result are logged, and a
+  retry that also loops fails with the loop message. The vocab arm never retries: its text has no timestamps to trim
+  an overlap, and the Transcribe guides document no sampling knob for this request shape (parameter reference: only
+  `language_codes`, `custom_vocabulary`, `word_timestamp`, `diarization`, `mode`).
 
 **Privacy.** A Gemini entrant uploads the episode's dub audio, a commercial recording, to Google. On the free tier the
 pricing page marks "Used to improve our products: Yes"; the logs policy says unpaid-services data may be reviewed by
