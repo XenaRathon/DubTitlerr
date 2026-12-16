@@ -151,13 +151,14 @@ def _run(
     api=None,
     chunk_min=sv.CHUNK_MIN_DEFAULT,
     chunk_overlap=sv.CHUNK_OVERLAP_DEFAULT,
+    device="cuda",
 ):
     out = tmp_path / "out"
     return sv.separate_episodes(
         [str(v) for v in videos],
         str(out),
         model="htdemucs",
-        device="cuda",
+        device=device,
         segment=7.8,
         chunk_min=chunk_min,
         chunk_overlap=chunk_overlap,
@@ -857,3 +858,114 @@ def test_window_temp_files_are_removed_on_success_and_failure(tmp_path, monkeypa
     assert not any(os.path.exists(path) for path in sep2.calls + api2.saved)
     assert not list(td.glob("window-*"))
     assert not [p for p in (tmp_path / "out").iterdir() if p.name.startswith(".vocals-")]
+
+
+class ShiftConvert:
+    """A stand-in for the 44.1 kHz round trip gaining or losing a few frames per window stem."""
+
+    def __init__(self, delta, only_index=None):
+        self.delta = delta
+        self.only_index = only_index
+        self.calls = []
+
+    def __call__(self, src, dst):
+        index = len(self.calls)
+        self.calls.append(src)
+        with wave.open(src, "rb") as w:
+            channels, width, rate = w.getnchannels(), w.getsampwidth(), w.getframerate()
+            frames = w.getnframes()
+            data = w.readframes(frames)
+        if self.only_index is None or index == self.only_index:
+            if self.delta < 0:
+                data = data[: (frames + self.delta) * 2]
+            elif self.delta > 0:
+                data = data + b"\0\0" * self.delta
+        with wave.open(dst, "wb") as w:
+            w.setnchannels(channels)
+            w.setsampwidth(width)
+            w.setframerate(rate)
+            w.writeframes(data)
+
+
+@pytest.mark.parametrize("delta", [2, -2])
+def test_window_stem_a_couple_frames_off_blends_to_the_planned_length(tmp_path, capsys, delta):
+    video = tmp_path / "long.mkv"
+    failures = _run(
+        tmp_path,
+        [video],
+        separator=PassThroughSeparator(),
+        api=CopyingApi(),
+        extract=make_extract(seconds=12.0),
+        convert=ShiftConvert(delta),
+        chunk_min=0.1,  # 6 s windows, 1 s overlap -> [96000, 96000, 32000] frames
+        chunk_overlap=1.0,
+        torch=FakeTorch(FakeCuda(available=False)),
+    )
+    assert failures == 0
+    wav, _ = sv.stem_paths(str(tmp_path / "out"), str(video), chunk_min=0.1, chunk_overlap=1.0)
+    assert len(_read_samples(wav)) == 12 * 16000, "the blend pads/trims back to the plan"
+    assert capsys.readouterr().out.count("frame count adjusted") == 1, "one log line per episode"
+
+
+def test_last_window_a_few_frames_short_of_the_overlap_still_succeeds(tmp_path, capsys):
+    total = 176001  # windows [96000, 96000, 16001]: the last is one frame over the 16000-frame overlap
+
+    def extract(_video, td):
+        path = os.path.join(td, "a.wav")
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(16000)
+            w.writeframes(b"\0\0" * total)
+        return path
+
+    video = tmp_path / "long.mkv"
+    failures = _run(
+        tmp_path,
+        [video],
+        separator=PassThroughSeparator(),
+        api=CopyingApi(),
+        extract=extract,
+        convert=ShiftConvert(-2, only_index=2),  # the round trip eats two frames of the last window
+        chunk_min=0.1,
+        chunk_overlap=1.0,
+        torch=FakeTorch(FakeCuda(available=False)),
+    )
+    assert failures == 0
+    wav, _ = sv.stem_paths(str(tmp_path / "out"), str(video), chunk_min=0.1, chunk_overlap=1.0)
+    assert len(_read_samples(wav)) == total
+    assert "frame count adjusted" in capsys.readouterr().out
+
+
+def test_window_stem_far_off_the_plan_still_fails_loudly(tmp_path):
+    video = tmp_path / "long.mkv"
+    failures = _run(
+        tmp_path,
+        [video],
+        separator=PassThroughSeparator(),
+        api=CopyingApi(),
+        extract=make_extract(seconds=12.0),
+        convert=ShiftConvert(-1000, only_index=1),
+        chunk_min=0.1,
+        chunk_overlap=1.0,
+        torch=FakeTorch(FakeCuda(available=False)),
+    )
+    assert failures == 1
+    _, cost_path = sv.stem_paths(str(tmp_path / "out"), str(video), chunk_min=0.1, chunk_overlap=1.0)
+    assert "tolerance" in json.loads(open(cost_path, encoding="utf-8").read())["error"]
+
+
+def test_cpu_and_cuda_share_one_cache_file_by_design(tmp_path):
+    import inspect
+
+    assert "device" not in inspect.signature(sv.cache_key).parameters
+    assert "device" not in inspect.signature(sv.stem_paths).parameters
+    video = tmp_path / "ep.mkv"
+    extract_calls = []
+    sep = FakeSeparator()
+    extract = make_extract(seconds=2.0, calls=extract_calls)
+    assert _run(tmp_path, [video], separator=sep, extract=extract, device="cuda") == 0
+    wav, _ = sv.stem_paths(str(tmp_path / "out"), str(video))
+    assert os.path.exists(wav)
+    assert _run(tmp_path, [video], separator=sep, extract=extract, device="cpu") == 0
+    assert len(extract_calls) == 1 and len(sep.calls) == 1, "the cpu run reused the cuda stem"
