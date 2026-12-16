@@ -1965,6 +1965,12 @@ class ApiIncompleteResponse(ApiError):
     a complete transcript, so it must not be cached and a rerun retries it."""
 
 
+class GeminiRepetitionLoop(ApiIncompleteResponse):
+    """A Gemini chunk response that degenerated into a line-repetition loop (issue #140): every line twice, then one word
+    repeated to the end, finishing MAX_TOKENS after only 792 output tokens of a 262144 cap. A subclass of
+    ApiIncompleteResponse, so the failed-chunk capture and the stop-the-run handling stay exactly today's."""
+
+
 def is_api_name(name: str) -> bool:
     """An ``api:<model>`` entry. Checked before every router but moss: ``api:openai/whisper-large-v3`` would otherwise go to
     faster-whisper and ``api:cohere/transcribe-2`` to NeMo."""
@@ -2892,6 +2898,23 @@ GEMINI_TIMEOUT_S_DEFAULT = 600.0
 # Documented ceiling for gemini-transcribe-1 output tokens (AI Studio model page, "Token and audio limits").
 GEMINI_MAX_OUTPUT_TOKENS_DEFAULT = 262144
 
+# A run of the same trimmed line repeated this many times in a row is a degenerate
+# repetition loop, not speech: the #140 failure emitted every line twice (a run of 2
+# is benign duplication), then one word about ten times to the end. 6 is three times
+# the benign baseline and below the observed ~10, so it names the failure without
+# flagging doubled lines; a genuine chorus rarely repeats one identical line 6 times
+# in a row inside a single chunk.
+GEMINI_LOOP_MIN_REPEAT = 6
+
+# How far earlier a looping chunk's retry starts: small against the 600-840 s chunks,
+# but enough to move the cut off the boundary that triggered the loop. No temperature
+# knob instead: the documented generationConfig.audioTranscriptionConfig for this
+# shape is {languageCodes, wordTimestamp, diarization, customVocabulary, mode} (see
+# the docs comment above GEMINI_PREFIX, read 2026-12-15) -- the Transcribe guides
+# document no sampling/temperature field for transcription, so the retry varies the
+# audio boundary, never an undocumented request field.
+GEMINI_LOOP_RETRY_SHIFT_S = 5.0
+
 
 def _positive_int_flag(text: str) -> int:
     try:
@@ -2962,6 +2985,113 @@ def _gemini_duration_s(value) -> float | None:
     return None
 
 
+def find_gemini_repetition(text: str) -> tuple[str, int] | None:
+    """The longest run of the same trimmed non-empty line repeated consecutively, if it reaches GEMINI_LOOP_MIN_REPEAT.
+
+    Pure shape check on the chunk's response text: blank lines are skipped, not counted. Returns (line, count), longest
+    run first-wins on ties, else None."""
+    best: tuple[str, int] | None = None
+    cur_line: str | None = None
+    cur_n = 0
+
+    def flush() -> None:
+        nonlocal best
+        if cur_line is not None and cur_n >= GEMINI_LOOP_MIN_REPEAT:
+            if best is None or cur_n > best[1]:
+                best = (cur_line, cur_n)
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if line == cur_line:
+            cur_n += 1
+        else:
+            flush()
+            cur_line, cur_n = line, 1
+    flush()
+    return best
+
+
+def _gemini_loop_message(doc: dict, loop: tuple[str, int]) -> str:
+    """The loop failure message: the repeated line (truncated), its count, finishReason and output tokens."""
+    line, count = loop
+    short = line if len(line) <= 80 else line[:77] + "..."
+    reason = "STOP"
+    for cand in doc.get("candidates") or []:
+        finish = cand.get("finishReason") if isinstance(cand, dict) else None
+        if finish != "STOP":
+            reason = finish if isinstance(finish, str) and finish else "missing"
+            break
+    usage = doc.get("usageMetadata") if isinstance(doc, dict) else None
+    tokens = None
+    if isinstance(usage, dict):
+        tokens = usage.get("candidatesTokenCount", usage.get("totalTokenCount"))
+    tok_str = f"{tokens}" if isinstance(tokens, (int, float)) and not isinstance(tokens, bool) else "unknown"
+    return f"repetition loop: {short} repeated {count} times (finishReason {reason}, {tok_str} output tokens)"
+
+
+def _trim_gemini_retry_to_chunk(result: dict, offset: float) -> dict:
+    """Drop a shifted retry's overlap: keep only words starting at or after the original chunk start.
+
+    Absolute timestamps (the retry was parsed with the shifted start as its offset) decide, and a word is kept when
+    its start is >= offset. Each timed segment is rebuilt from its kept words (start/end from the first/last kept
+    word, text from their words, speaker id kept) and dropped when no word survives, so text, words and segments
+    stay in step even for one segment covering the whole retry audio; untimed segments are kept since they cannot
+    be placed, and the text is rebuilt from the clipped segments so the merged episode holds the previous chunk's
+    tail once, not twice."""
+    kept_words = [w for w in result.get("words", []) if w.get("start", offset) >= offset]
+    used = [False] * len(kept_words)
+    segments: list[dict] = []
+    for seg in result.get("segments", []):
+        seg_start = seg.get("start")
+        seg_end = seg.get("end")
+        if not isinstance(seg_start, (int, float)) or not isinstance(seg_end, (int, float)):
+            segments.append(seg)
+            continue
+        picked: list[dict] = []
+        for i, w in enumerate(kept_words):
+            if used[i]:
+                continue
+            w_start = w.get("start")
+            if not isinstance(w_start, (int, float)):
+                continue
+            if seg_start - 1e-6 <= w_start <= seg_end + 1e-6:
+                used[i] = True
+                picked.append(w)
+        if not picked:
+            continue
+        clipped = {
+            "text": " ".join(str(w.get("text", "")) for w in picked if w.get("text")),
+            "start": min(w["start"] for w in picked),
+            "end": max(w.get("end", w["start"]) for w in picked),
+        }
+        if seg.get("speaker") is not None:
+            clipped["speaker"] = seg["speaker"]
+        segments.append(clipped)
+    result["words"] = kept_words
+    result["segments"] = segments
+    result["text"] = " ".join(s["text"] for s in segments if s.get("text"))
+    return result
+
+
+def _slice_wav_range(src_path: str, dst_path: str, start_s: float, end_s: float) -> None:
+    """Copy the [start_s, end_s) frame range of a wav to a new wav, carrying the source params."""
+    import wave
+
+    with wave.open(src_path, "rb") as src:
+        rate = src.getframerate()
+        params = src.getparams()
+        nframes = src.getnframes()
+        start_f = max(0, int(round(start_s * rate)))
+        end_f = max(start_f, min(nframes, int(round(end_s * rate))))
+        src.setpos(start_f)
+        frames = src.readframes(end_f - start_f)
+    with wave.open(dst_path, "wb") as dst:
+        dst.setparams(params)
+        dst.writeframes(frames)
+
+
 def parse_gemini_response(doc: dict, offset: float, arm: str = "timing") -> dict:
     """One chunk response -> the parse_api_response shape, with per-word/per-segment speaker ids kept.
 
@@ -2972,11 +3102,6 @@ def parse_gemini_response(doc: dict, offset: float, arm: str = "timing") -> dict
         err = doc.get("error")
         msg = err.get("message") if isinstance(err, dict) else (str(err) if err else "no candidates")
         raise ValueError(f"Gemini response has no candidates: {msg}")
-    for cand in cands:
-        finish = cand.get("finishReason") if isinstance(cand, dict) else None
-        if finish != "STOP":
-            reason = finish if isinstance(finish, str) and finish else "missing"
-            raise ApiIncompleteResponse(f"Gemini finishReason {reason}: chunk is incomplete")
     parts = ((cands[0].get("content") or {}).get("parts") or []) if isinstance(cands[0], dict) else []
     words: list[dict] = []
     segments: list[dict] = []
@@ -3024,6 +3149,19 @@ def parse_gemini_response(doc: dict, offset: float, arm: str = "timing") -> dict
         elif part_text and speaker:
             segments.append({"text": part_text, "speaker": str(speaker)})
     text = " ".join(t for t in texts if t).strip()
+    unfinished: str | None = None
+    for cand in cands:
+        finish = cand.get("finishReason") if isinstance(cand, dict) else None
+        if finish != "STOP":
+            unfinished = finish if isinstance(finish, str) and finish else "missing"
+            break
+    if unfinished is not None:
+        # Only a response that finished WITHOUT STOP can be a loop: a STOP response
+        # that repeats a line is a chant in the audio, not a degenerate decode.
+        loop = find_gemini_repetition(text)
+        if loop is not None:
+            raise GeminiRepetitionLoop(_gemini_loop_message(doc, loop))
+        raise ApiIncompleteResponse(f"Gemini finishReason {unfinished}: chunk is incomplete")
     timed_segments = any(isinstance(s.get("start"), (int, float)) and isinstance(s.get("end"), (int, float)) for s in segments)
     if words:
         timing = "word"
@@ -3379,6 +3517,7 @@ def run_gemini(
         ep_codecs: set[str] = set()
         at_chunk: int | None = None
         cacheable = True
+        loop_capture_saved = False
         raw_doc: dict | None = None
         try:
             with tempfile.TemporaryDirectory() as td:
@@ -3387,6 +3526,7 @@ def run_gemini(
                     raise ApiError("no-eng-dub-or-extract-failed")
                 for index, (offset, chunk_path) in enumerate(chunk_wav(wav, max_s, td, min_s=min_s)):
                     at_chunk = index
+                    loop_capture_saved = False
                     end = _chunk_end_s(offset, chunk_path)
                     cached = cache.get_chunk(input_key, index, offset, end) if cache else None
                     if cached is not None:
@@ -3416,12 +3556,89 @@ def run_gemini(
                         raise ApiError(
                             f"HTTP 200 error: {_error_text(json.dumps(doc).encode('utf-8'), key)}", 200, retries, waited
                         )
-                    result = parse_gemini_response(doc, offset, arm)
-                    result["codec"] = codec_label
-                    results.append(result)
-                    ep_codecs.add(codec_label)
-                    if cache:
-                        cache.put_chunk(input_key, index, result, offset, end)
+                    try:
+                        result = parse_gemini_response(doc, offset, arm)
+                    except GeminiRepetitionLoop as loop_err:
+                        # The original looping response is captured before retrying, so a
+                        # successful retry still leaves the evidence (the outer handler
+                        # skips its own save for this chunk via loop_capture_saved).
+                        _write_failed_gemini_response(cache, ep["episode"], index, doc, log)
+                        loop_capture_saved = True
+                        if arm == "vocab":
+                            # The text-only arm has no timestamps, so a shifted retry's
+                            # overlap could not be trimmed; and the Transcribe guides
+                            # document no sampling knob for this request shape (parameter
+                            # reference lists only language_codes, custom_vocabulary,
+                            # word_timestamp, diarization, mode -- https://ai.google.dev/gemini-api/docs/generate-content/transcribe
+                            # and https://docs.cloud.google.com/gemini/platform/models/gemini/transcribe-1),
+                            # so there is no other documented request change to retry with.
+                            log(f"chunk {index}: {loop_err} -- no retry on the vocab arm")
+                            raise
+                        # One visible retry with a different request: the chunk re-cut
+                        # GEMINI_LOOP_RETRY_SHIFT_S earlier. The shifted start/end differ from
+                        # the failed boundary, so this neither uses nor poisons that boundary's
+                        # cache entry; the retry lands under its own shifted offsets.
+                        retry_start = max(0.0, offset - GEMINI_LOOP_RETRY_SHIFT_S)
+                        if retry_start >= offset:
+                            log(f"chunk {index}: {loop_err} -- at the episode start, no earlier audio to retry from")
+                            raise
+                        log(f"chunk {index}: {loop_err} -- retrying once from {retry_start:.1f}s")
+                        retry_hit = cache.get_chunk(input_key, index, retry_start, end) if cache else None
+                        if retry_hit is not None:
+                            result = retry_hit
+                            if result.get("codec"):
+                                ep_codecs.add(str(result["codec"]))
+                            results.append(result)
+                            log(f"chunk {index}: retry reused the shifted cache entry")
+                        else:
+                            retry_path = os.path.join(td, f"chunk_{index:03d}_retry.wav")
+                            _slice_wav_range(wav, retry_path, retry_start, end)
+                            retry_body, retry_codec = gemini_chunk_body(retry_path, config, max_output_tokens=max_output_tokens)
+                            retry_doc, retry_retries, retry_waited = _request_json(
+                                url,
+                                headers,
+                                retry_body,
+                                key=key,
+                                transport=transport,
+                                sleep=sleep,
+                                rng=rng,
+                                log=log,
+                                verbose_json_on_400=False,
+                                timeout=timeout_s,
+                                ambiguous_timeout_retries=1,
+                            )
+                            raw_doc = retry_doc
+                            ep["retries"] += retry_retries
+                            ep["wait_s"] += retry_waited
+                            if isinstance(retry_doc, dict) and retry_doc.get("error"):
+                                raise ApiError(
+                                    f"HTTP 200 error: {_error_text(json.dumps(retry_doc).encode('utf-8'), key)}",
+                                    200,
+                                    retry_retries,
+                                    retry_waited,
+                                ) from None  # a new error on the retry, not caused by the loop
+                            result = parse_gemini_response(retry_doc, retry_start, arm)
+                            if result.get("timing") == "text":
+                                # No absolute times: the overlap cannot be trimmed, so the
+                                # retry must not merge (it would double the transcript).
+                                log(f"chunk {index}: retry has no timestamps to trim the overlap -- keeping the loop error")
+                                raise loop_err
+                            result = _trim_gemini_retry_to_chunk(result, offset)
+                            if not result.get("words") and not result.get("text"):
+                                log(f"chunk {index}: retry holds only already-transcribed audio -- keeping the loop error")
+                                raise loop_err
+                            result["codec"] = retry_codec
+                            results.append(result)
+                            ep_codecs.add(retry_codec)
+                            if cache:
+                                cache.put_chunk(input_key, index, result, retry_start, end)
+                            log(f"chunk {index}: retry from {retry_start:.1f}s ok")
+                    else:
+                        result["codec"] = codec_label
+                        results.append(result)
+                        ep_codecs.add(codec_label)
+                        if cache:
+                            cache.put_chunk(input_key, index, result, offset, end)
         except ApiAuthError as e:
             stopped_auth = _api_auth_stop(run, ep, e, at_chunk, log)
             if stopped_auth is None:
@@ -3432,7 +3649,11 @@ def run_gemini(
             ep["wait_s"] += e.waited
             ep["error"] = _redact(str(e), key) if at_chunk is None else f"chunk {at_chunk}: {_redact(str(e), key)}"
             if isinstance(e, ApiIncompleteResponse):
-                _write_failed_gemini_response(cache, ep["episode"], at_chunk, raw_doc if isinstance(raw_doc, dict) else {}, log)
+                if not loop_capture_saved:
+                    # The loop path saves the original response before retrying;
+                    # only save here when that did not already happen for this chunk.
+                    raw = raw_doc if isinstance(raw_doc, dict) else {}
+                    _write_failed_gemini_response(cache, ep["episode"], at_chunk, raw, log)
                 cacheable = False
                 stopped = f"incomplete response at {ep['episode']} chunk {at_chunk}: {_redact(str(e), key)}"
                 run.incomplete = stopped
