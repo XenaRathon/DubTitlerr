@@ -410,6 +410,19 @@ _add(
     min=1,
     max=64,
 )
+_add(
+    "AUDIOCPP_BATCH_SIZE",
+    "transcription",
+    "audio.cpp episode batch size",
+    "Episodes transcribe stage batches per audiocpp_cli call; 1 disables batching.",
+    "int",
+    4,
+    "gen",
+    "next_show",
+    advanced=True,
+    min=1,
+    max=64,
+)
 
 # Enumerations and formats for the connection-managed keys, and the three that an old runtime.env could carry: those stay storable
 # (the one-time migration writes them) and resettable, but are changed through Connections, never edited as plain values.

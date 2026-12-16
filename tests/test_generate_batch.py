@@ -1,0 +1,347 @@
+"""Batching several episodes into one audiocpp_cli call: isolation, ordering, cleanup and
+the single-path fallbacks. No GPU, no CLI binary: the model and media seams are faked."""
+
+import json
+import os
+import sys
+
+import pytest
+
+import generate
+
+
+class _Seg:
+    def __init__(self, text="hello."):
+        self.text = text
+        self.start = 0.0
+        self.end = 1.0
+        self.no_speech_prob = 0.0
+        self.avg_logprob = -0.1
+        self.words = []
+
+
+class _BatchModel:
+    def __init__(self, *, batch_error=None, fail_single_wav=None, on_batch=None):
+        self.batch_error = batch_error
+        self.fail_single_wav = fail_single_wav
+        self.on_batch = on_batch
+        self.batch_calls = []
+        self.single_calls = []
+
+    def transcribe_batch(self, wavs, **kwargs):
+        self.batch_calls.append(list(wavs))
+        if self.on_batch:
+            self.on_batch()
+        if self.batch_error:
+            raise self.batch_error
+        return [([_Seg(f"text {i}")], None) for i in range(len(wavs))]
+
+    def transcribe(self, wav, **kwargs):
+        self.single_calls.append(wav)
+        if self.fail_single_wav and os.path.basename(wav) == self.fail_single_wav:
+            raise ValueError("corrupt episode")
+        return [_Seg("text")], None
+
+
+def _video(tmp_path, name):
+    p = tmp_path / name
+    p.write_bytes(b"x" * 1000)
+    return str(p)
+
+
+def _wire_process_batch(monkeypatch, *, bad_extract=None):
+    monkeypatch.setattr(
+        generate,
+        "_preflight_video",
+        lambda video: (
+            os.path.splitext(video)[0],
+            1,
+            os.path.splitext(video)[0] + ".dubtitles.fail",
+        ),
+    )
+
+    def fake_extract(video, idx, wav):
+        if os.path.basename(video) == bad_extract:
+            return False
+        with open(wav, "wb") as f:
+            f.write(b"wav")
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
+    committed = []
+
+    def fake_commit(video, stem, idx, fail, segs, duration):
+        committed.append(os.path.basename(video))
+        try:
+            os.remove(fail)
+        except OSError:
+            pass
+        generate._LAST_STATS.clear()
+        return "ok"
+
+    monkeypatch.setattr(generate, "_commit_transcription", fake_commit)
+    return committed
+
+
+def test_process_batch_isolates_extract_failure_and_commits_in_order(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(3)]
+    committed = _wire_process_batch(monkeypatch, bad_extract="ep1.mkv")
+    model = _BatchModel()
+    monkeypatch.setattr(generate, "WMODEL", model)
+
+    td, results, ready = generate._prepare_batch(vids)
+    assert os.path.isdir(td.name)
+    out = generate.process_batch(vids, prepared=(td, results, ready))
+
+    assert out == {vids[0]: "ok", vids[1]: "extract-failed", vids[2]: "ok"}
+    assert len(model.batch_calls) == 1 and len(model.batch_calls[0]) == 2
+    assert committed == ["ep0.mkv", "ep2.mkv"]
+    assert not os.path.exists(td.name)
+    assert not os.path.exists(os.path.splitext(vids[0])[0] + ".dubtitles.fail")
+
+
+def test_process_batch_isolates_one_transcription_failure(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(3)]
+    committed = _wire_process_batch(monkeypatch)
+    model = _BatchModel(batch_error=ValueError("batch failed"), fail_single_wav="0001.wav")
+    monkeypatch.setattr(generate, "WMODEL", model)
+
+    td, results, ready = generate._prepare_batch(vids)
+    out = generate.process_batch(vids, prepared=(td, results, ready))
+
+    assert out == {vids[0]: "ok", vids[1]: "error", vids[2]: "ok"}
+    assert committed == ["ep0.mkv", "ep2.mkv"]
+    assert len(model.batch_calls) == 1
+    assert len(model.single_calls) == 3
+    assert not os.path.exists(td.name)
+    assert not os.path.exists(os.path.splitext(vids[1])[0] + ".dubtitles.fail")
+    crash = json.loads(open(os.path.splitext(vids[1])[0] + ".dubtitles.crash.json").read())
+    assert crash["exc_type"] == "ValueError" and crash["path"] == vids[1]
+    assert not os.path.exists(os.path.splitext(vids[0])[0] + ".dubtitles.crash.json")
+
+
+def test_process_batch_cleans_temp_wavs_when_batch_raises_gpu_error(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+    model = _BatchModel(batch_error=RuntimeError("CUDA error: out of memory"))
+    monkeypatch.setattr(generate, "WMODEL", model)
+
+    td, results, ready = generate._prepare_batch(vids)
+    with pytest.raises(RuntimeError):
+        generate.process_batch(vids, prepared=(td, results, ready))
+
+    assert not os.path.exists(td.name)
+    # The in-flight markers stay in place for the GPU-error relauncher, as in process().
+    for v in vids:
+        assert os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
+
+
+def test_prefetched_batch_temp_wavs_are_removed_on_early_stop(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(4)]
+    _wire_process_batch(monkeypatch)
+    stop = tmp_path / "stop"
+    monkeypatch.setenv("STOP_FLAG", str(stop))
+    monkeypatch.setattr(generate, "_run_status", lambda video, sweep: None)
+
+    model = _BatchModel(on_batch=lambda: stop.write_text(""))
+    monkeypatch.setattr(generate, "WMODEL", model)
+
+    created = []
+    real_prepare = generate._prepare_batch
+
+    def tracking_prepare(videos):
+        out = real_prepare(videos)
+        created.append(out[0].name)
+        return out
+
+    monkeypatch.setattr(generate, "_prepare_batch", tracking_prepare)
+
+    transcribed, totals = generate._batch_transcribe(vids, 2, "")
+
+    assert transcribed == 2
+    assert totals["cards_written"] == 0
+    assert len(model.batch_calls) == 1
+    assert len(created) == 2  # batch 0 and the prefetched batch 1
+    for d in created:
+        assert not os.path.exists(d)
+
+
+def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_size=None, process_fn=None):
+    if backend:
+        monkeypatch.setenv("ASR_BACKEND", backend)
+    else:
+        monkeypatch.delenv("ASR_BACKEND", raising=False)
+    if batch_size is None:
+        monkeypatch.delenv("AUDIOCPP_BATCH_SIZE", raising=False)
+    else:
+        monkeypatch.setenv("AUDIOCPP_BATCH_SIZE", str(batch_size))
+    monkeypatch.setenv("SHOW_NAME", "BatchShow")
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
+    monkeypatch.setattr(generate, "_load_model", lambda: model)
+    monkeypatch.setattr(generate, "partition_todo", lambda todo: (list(todo), []))
+    monkeypatch.setattr(generate, "_staleness_census", lambda files: {"transcribe_stale": len(files), "text_stale": len(files)})
+    if process_fn is not None:
+        monkeypatch.setattr(generate, "process", process_fn)
+    monkeypatch.setattr(sys, "argv", ["generate.py", *vids])
+    generate.main()
+
+
+def test_main_batches_audiocpp_episodes(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(5)]
+    committed = _wire_process_batch(monkeypatch)
+    model = _BatchModel()
+    monkeypatch.setattr(generate, "process", lambda v: pytest.fail("single path used for a batch"))
+
+    _run_main(monkeypatch, tmp_path, vids, model, batch_size=2)
+
+    assert [len(c) for c in model.batch_calls] == [2, 2, 1]
+    assert committed == [f"ep{i}.mkv" for i in range(5)]
+    out = capsys.readouterr().out
+    assert "asr batch size=2 source=env AUDIOCPP_BATCH_SIZE" in out
+
+
+def test_main_batch_size_one_falls_back_to_process(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    seen = []
+
+    def fake_process(v):
+        seen.append(os.path.basename(v))
+        return "ok"
+
+    class ModelWithoutBatchSupport:
+        def transcribe_batch(self, wavs, **kwargs):
+            raise AssertionError("transcribe_batch must not run at size 1")
+
+    _run_main(
+        monkeypatch,
+        tmp_path,
+        vids,
+        ModelWithoutBatchSupport(),
+        batch_size=1,
+        process_fn=fake_process,
+    )
+
+    assert seen == ["ep0.mkv", "ep1.mkv"]
+    assert "asr batch size=1 source=env AUDIOCPP_BATCH_SIZE" in capsys.readouterr().out
+
+
+def test_main_faster_whisper_model_without_transcribe_batch_uses_process(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    seen = []
+
+    def fake_process(v):
+        seen.append(os.path.basename(v))
+        return "ok"
+
+    class FasterWhisperLike:
+        pass
+
+    _run_main(
+        monkeypatch,
+        tmp_path,
+        vids,
+        FasterWhisperLike(),
+        backend=None,
+        process_fn=fake_process,
+    )
+
+    assert seen == ["ep0.mkv", "ep1.mkv"]
+    assert "asr batch size=" not in capsys.readouterr().out
+
+
+def test_main_audiocpp_model_without_transcribe_batch_falls_back_to_process(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    seen = []
+
+    def fake_process(v):
+        seen.append(os.path.basename(v))
+        return "ok"
+
+    _run_main(
+        monkeypatch,
+        tmp_path,
+        vids,
+        object(),
+        batch_size=4,
+        process_fn=fake_process,
+    )
+
+    assert seen == ["ep0.mkv", "ep1.mkv"]
+    assert "asr batch size=4 source=env AUDIOCPP_BATCH_SIZE" in capsys.readouterr().out
+
+
+def test_main_batch_gpu_error_exits_3_and_keeps_markers(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+    model = _BatchModel(batch_error=RuntimeError("CUDA error: out of memory"))
+    monkeypatch.setattr(generate, "process", lambda v: pytest.fail("single path used for a batch"))
+
+    with pytest.raises(SystemExit) as ei:
+        _run_main(monkeypatch, tmp_path, vids, model, batch_size=2)
+    assert ei.value.code == 3
+    for v in vids:
+        assert os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
+
+
+def test_main_batch_cublas_hint_exits_78_and_drops_markers(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+    monkeypatch.setattr(generate, "COMPUTE", "int8")
+    model = _BatchModel(batch_error=RuntimeError("cuBLAS failed with status CUBLAS_STATUS_NOT_SUPPORTED"))
+    monkeypatch.setattr(generate, "process", lambda v: pytest.fail("single path used for a batch"))
+
+    with pytest.raises(SystemExit) as ei:
+        _run_main(monkeypatch, tmp_path, vids, model, batch_size=2)
+    assert ei.value.code == generate.EXIT_GPU_CONFIG
+    assert generate.CUBLAS_INT8_HINT in capsys.readouterr().out
+    for v in vids:
+        assert not os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
+
+
+def test_main_logs_default_batch_size(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, "ep0.mkv")]
+    seen = []
+
+    def fake_process(v):
+        seen.append(v)
+        return "ok"
+
+    _run_main(
+        monkeypatch,
+        tmp_path,
+        vids,
+        object(),
+        batch_size=None,
+        process_fn=fake_process,
+    )
+
+    assert seen == vids
+    assert "asr batch size=4 source=default" in capsys.readouterr().out
+
+
+def test_batch_size_accepts_bounds_and_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("AUDIOCPP_BATCH_SIZE", raising=False)
+    assert generate._batch_size() == 4
+    monkeypatch.setenv("AUDIOCPP_BATCH_SIZE", " ")
+    assert generate._batch_size() == 4
+    monkeypatch.setenv("AUDIOCPP_BATCH_SIZE", "1")
+    assert generate._batch_size() == 1
+    monkeypatch.setenv("AUDIOCPP_BATCH_SIZE", "64")
+    assert generate._batch_size() == 64
+
+
+@pytest.mark.parametrize("raw", ["0", "-1", "65", "1.5", "abc"])
+def test_batch_size_rejects_invalid_values_naming_the_variable(monkeypatch, raw):
+    monkeypatch.setenv("AUDIOCPP_BATCH_SIZE", raw)
+    with pytest.raises(ValueError, match="AUDIOCPP_BATCH_SIZE"):
+        generate._batch_size()
+
+
+def test_main_rejects_invalid_batch_size_with_a_named_error(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, "ep0.mkv")]
+    with pytest.raises(SystemExit) as ei:
+        _run_main(monkeypatch, tmp_path, vids, object(), batch_size=0, process_fn=lambda v: "ok")
+    assert ei.value.code == 2
+    assert "AUDIOCPP_BATCH_SIZE" in capsys.readouterr().out

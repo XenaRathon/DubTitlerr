@@ -14,6 +14,7 @@ Checkout: a worktree on branch `feat/audiocpp-batch`, from origin/main
 Read the contributor's patch ~/work/code/.team/inbox/audiocpp-contrib.patch, the generate.py hunks: `_preflight_video`, `_segs_to_words`, `_commit_transcription`, `_prepare_batch`, `process_batch` and the main-loop batching with a one-worker ThreadPoolExecutor. Port them onto current main, which already has the backend (#147).
 
 Rules:
+
 1. **Behaviour must not change for anything but audiocpp with batch size > 1.** With faster-whisper (no `transcribe_batch`) or `AUDIOCPP_BATCH_SIZE=1`, the main loop calls `process()` exactly as now. `process()` after the split must do the same thing as today for every existing test (the split is a pure refactor; all current tests stay green untouched).
 2. `AUDIOCPP_BATCH_SIZE` (default from the patch, 4; min 1): register and document it like the other `AUDIOCPP_*` settings; parse once with range validation and an error that names the variable; log the batch size in use, and that it came from the default or the env var.
 3. Per-episode failure isolation: one episode failing to extract or transcribe must not lose the others in the batch; each episode keeps its own crash marker (`fail` file), result status and words.json write exactly as in the single path. A whole-batch GPU error behaves like the single path's GPU error (read what `process()` does with `FatalCudaError`/RuntimeError and match it).
@@ -33,3 +34,24 @@ Rules:
 ## Evidence
 
 ## Result
+
+Ported the episode batching onto current main.
+
+- `generate.py`: split `process()` into `_preflight_video`, `_transcribe_wav`, `_segs_to_words` and `_commit_transcription` (plus `_record_episode_failure` shared with the single loop), so the single path is the same sequence of checks, extraction, transcription and commit. Added `_prepare_batch` (up-front preflight/extraction into a `TemporaryDirectory`), `process_batch` (one `transcribe_batch` call, committing each episode as soon as its result is read), and `_batch_transcribe` (ordered slices of `transcribe_todo` with a one-worker `ThreadPoolExecutor` prefetching the next batch's WAVs).
+- `AUDIOCPP_BATCH_SIZE`: `_batch_size()` parses once against 1..64, defaults to 4 and raises a `ValueError` naming the variable on bad input; registered in `settings_registry.py` (int, default 4, min 1, max 64) and documented in `README.md`, `docs/wiki/Reference.md` and `CHANGELOG.md`. Main logs `asr batch size=N source=default` or `source=env AUDIOCPP_BATCH_SIZE`; invalid values log `FATAL: AUDIOCPP_BATCH_SIZE ...` and exit 2.
+- Isolation: extraction failures are per-episode statuses in `_prepare_batch` and never enter the model call. A whole-batch GPU `RuntimeError` is re-raised to the batch loop's single-path handling (exit 3, in-flight markers kept; cuBLAS int8 hint exits 78 and drops the batch's markers). Any other batch transcription failure falls back to one episode at a time using the already-extracted WAVs: healthy episodes commit, the failing episode gets `status=error`, its `.fail` marker is removed and its `.dubtitles.crash.json` written exactly as the single path. Commit failures are isolated per episode the same way.
+- Incremental persistence: each episode's `_commit_transcription` (words.json then text stages) runs immediately after its result is available, inside the batch loop, and `_BATCH_STATS` snapshots `_LAST_STATS` per episode so `lastrun.json` totals stay correct when several episodes commit in one batch.
+- Temp WAVs: `process_batch` cleans its temp dir in `finally` on success, failure and GPU exceptions; `_batch_transcribe` cleans a prefetched next batch (including a still-running `_prepare_batch` future) on stop, exception and `finally`, and `_prepare_batch` cleans up if extraction/preflight raises.
+- Watch/queue behaviour: `partition_todo`, `needs_work` and the text loop are untouched. The batch path takes consecutive slices of the same ordered `transcribe_todo`, so episode order is identical; `common.stop_requested()` is checked before starting each batch and before submitting each prefetch (single path checks before each episode), logging the same `stop requested: not starting` line for the first episode of the skipped batch and cleaning the prefetch; each episode still gets its `→ <basename>` line and `_run_status(v, sweep)` call. There is no `seen` state in `generate.py`; none was added or changed.
+- Fallbacks: batching requires `WMODEL` to have `transcribe_batch`, batch size > 1 and at least two transcribe episodes; otherwise the existing `process()` loop runs unchanged. Artifact/status handling uses `_BATCH_STATS` only inside batch mode.
+- `asr_audiocpp.py` needed no `transcribe_batch` changes for this step; its existing batch entry point is used as-is.
+
+Tests (`tests/test_generate_batch.py`, 19 cases): batch of three with one extract failure, a batch transcription failure isolating one episode (crash record and markers checked), GPU error cleanup and exit 3/78 in main, early-stop cleanup of the prefetched batch's temp WAVs, main batching order and one `transcribe_batch` per batch, size 1 and no-`transcribe_batch` fallbacks to `process()`, default/env log lines, `_batch_size()` bounds/default and invalid-value errors naming the variable.
+
+Evidence:
+
+- Full suite (`.venv/bin` first on `PATH`): `5806 passed in 306.58s (0:05:06)`.
+- `ruff check` and `ruff format --check` clean on changed Python files.
+- `procoder check`: `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 148 hygiene finding(s) (0 blocking)`.
+
+Commit: feat(asr): batch episodes through one audiocpp call (no trailer, not pushed).
