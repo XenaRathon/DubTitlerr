@@ -204,15 +204,16 @@ for every arm and 9 were wrong for every arm.
 
 What the table suggests, with the numbers behind each suggestion:
 
-- **Start with Celeris and the rule question for the lowest published cost.** `celeris@rule` scored
+- **Start with Celeris and the rule question for the lowest cost among the paid arms.** `celeris@rule` scored
   75.0%, 31/34 attested names and 50/74 plain-word cases right (its plain row is 74.1%, 28/34 and
   52/74). It leaves fewer ordinary-word false matches than CommandCode Jev: 50/74 plain-word cases
   right against 47/74 for Jev plain and 43/74 for Jev@rule, and the plain row's over-matched rate
   is 20.4% against Jev's 25.0%.
   - Cost: Celeris's published price is $0.004 per 1M input tokens with output free, about $0.0003
     for the earlier 345-request comparison run. Jev's is $0.042 per 1M input tokens (output $0),
-    about $0.0064 for that run. Roughly 1,000 Celeris decisions cost under one cent (December
-    2026).
+    about $0.0064 for that run. The maintainer's Celeris usage dashboard (December 2026) showed
+    about 1,070 requests and 230,000 tokens using about one cent of credit, so roughly 1,000
+    Celeris decisions cost about one cent.
   - Speed: Celeris's plain run had a median latency of 0.14 s against Jev's 0.24 s.
 - **Use Jev when catching the most names matters.** CommandCode's `typesafe/jev` found 32/34
   attested names (73.1%, 47/74 plain words right), and OpenRouter's `typesafe/jev-1.13` also found
@@ -222,8 +223,8 @@ What the table suggests, with the numbers behind each suggestion:
   missed 0.9% of items and found 32/34 attested names, but over-matched 25.0% and kept 47/74
   plain-word cases right (73.1%).
 - **If you already hold an OpenRouter key,** `openai/gpt-6-luna-decisions` scored 76.9% with 30/34
-  names and 53/74 plain words right; `typesafe/jev-1.13` scored 78.7% with 32/34 and 53/74. Both
-  are inside the ±9-point interval of every other arm.
+  names and 53/74 plain words right; `typesafe/jev-1.13` scored 78.7% with 32/34 and 53/74. The
+  95% intervals of the arms overlap, so no arm is significantly better than another.
 
 Model ids and prices rotate. OpenRouter withdrew `inception/mercury-decide:free` in December 2026
 (a live call returned HTTP 404), and `pplx-decider-v1.1-27b` and `mercury-decide` returned 404 and
@@ -346,5 +347,5 @@ the decision backend is opt-in.
 - **The planned comparison of small open-weight decision models** for local use.
 
 Until one of those changes, the measured choice is: Celeris with the rule question for the lowest
-cost, or plain Jev when catching the most names matters most. Neither is required; with no hosted
+cost among the paid arms, or plain Jev when catching the most names matters most. Neither is required; with no hosted
 Connection chosen, the local default stands.

@@ -57,7 +57,12 @@ Reader: a DubTitlerr user choosing a speech, repair or decision model. Page type
 
 - **documentation-writer:** kept the page's structure (at-a-glance table, ASR, repair, decisions). Split the long Celeris recommendation into the accuracy comparison plus separate cost and speed sub-bullets, so the dollar and latency figures can be found at a glance. Added a "Still being measured" subsection under repair with the DeepSeek placeholder, and rewrote the Local models subsection in the decision section to carry the open-weight placeholder (Kev-4B, h2o-lightning-4b, d1-2B, Laya, Clef-Flash, Wald-4B). No number, caveat, source or link was removed or added.
 - **humanize:** docs profile. Removed the bold lead-in and the dash splice in the One Piece small-episode paragraph and the pooled caveats paragraph (the dash now a comma pair), and changed the three backend list separators from dashes to colons. Tables and the bold-term provider bullets were left alone. No claims added.
+- **Review nits (reviewer-6a9f03a):** F1 the one-cent figure is now attributed to the maintainer's Celeris usage dashboard (about 1,070 requests, 230,000 tokens, about one cent); F2 "lowest published cost" and "lowest cost" now read "lowest cost among the paid arms"; F3 the "inside the ±9-point interval" sentence now says the 95% intervals overlap and no arm is significantly better than another. Wording only.
 
 ### Escalations
 
 - None. Criterion for documentation-writer and humanize is left for the writer seat as instructed.
+
+### Review verdicts
+
+- 6a9f03adc0f6aa53c7fc6e2c1a93597919e2eeb0 reviewer @ code-reviewer: PASS
