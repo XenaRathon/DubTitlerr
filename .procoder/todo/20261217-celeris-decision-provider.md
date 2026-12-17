@@ -65,3 +65,9 @@ Implemented and committed on `feat/celeris-decision-provider`: content commit `9
 
 - 731f8c5af8228f44003a1a52dde4f19020b5a856 reviewer @ freebuff: REJECT
 
+### Round 2 (F1 from reviewer-731f8c5)
+
+- `settings_connections.py`: `validate_stages` now catches `ValueError` from `parts.port` and returns the `must be https ... default https port` field error for a malformed or out-of-range port instead of crashing.
+- Tests: added malformed-port cases (non-numeric `:abc` and out-of-range `:99999`) through `validate_stages` (`tests/test_settings_connections.py`), PUT `/api/settings` returning 400 with `stages.decision` field error (`tests/test_settings_api_connections.py`), and `settings_store.load()` not raising while dropping the stage with a note (`tests/test_settings_store.py`).
+- Evidence: RED first with six failures (`ValueError: Port could not be cast to integer value as 'abc'` / `Port out of range 0-65535`) before the catch; all three test files pass after the fix. Full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0`. Gate `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `EXIT=0`, `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 86 hygiene finding(s) (0 blocking)`.
+

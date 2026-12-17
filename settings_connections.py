@@ -233,8 +233,15 @@ def validate_stages(stages, connections):
                     f"points at a host decision_client.py will not call ({d_host}); "
                     f"allowed hosts are openrouter.ai, api.commandcode.ai, inference.celeris.ai, or loopback"
                 )
-            elif not loopback and (parts.scheme != "https" or parts.port not in (None, 443)):
-                errors[stage] = "must be https on the decision client's provider host (loopback is for tests)"
+            elif not loopback:
+                try:
+                    port_ok = parts.port in (None, 443)
+                except ValueError:  # a malformed or out-of-range port must be a field error, never a crash
+                    port_ok = False
+                if parts.scheme != "https" or not port_ok:
+                    errors[stage] = (
+                        "must be https on the decision client's provider host and the default https port (loopback is for tests)"
+                    )
     if not errors:
         verify, acquire = stages.get("verify"), stages.get("acquire")
         if acquire and verify and verify != VIA_DECISION and acquire != verify:

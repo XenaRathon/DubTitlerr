@@ -166,6 +166,24 @@ def test_the_decision_stage_accepts_celeris_over_https_and_refuses_plain_http(en
     assert status == 400 and "https" in payload["errors"]["stages.decision"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://inference.celeris.ai:abc/celeris-1-decision/v1/decisions",
+        "https://inference.celeris.ai:99999/celeris-1-decision/v1/decisions",
+    ],
+)
+def test_a_decision_connection_with_a_malformed_port_returns_400_with_the_field_error(env, url):
+    celeris = {
+        "name": "celeris",
+        "kind": "openai",
+        "url": url,
+        "model": "celeris-1.1-decision",
+    }
+    status, payload = put(env, connections=[celeris], stages={"decision": "celeris"})
+    assert status == 400 and "default https port" in payload["errors"]["stages.decision"]
+
+
 class Response:
     status = 200
 

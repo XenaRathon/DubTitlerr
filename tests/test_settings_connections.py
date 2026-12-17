@@ -122,6 +122,19 @@ def test_stage_rules_refuse_host_decision_client_will_not_call():
     assert conns.validate_stages({"decision": "loopback"}, connections) == {}
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://inference.celeris.ai:abc/celeris-1-decision/v1/decisions",
+        "https://inference.celeris.ai:99999/celeris-1-decision/v1/decisions",
+    ],
+)
+def test_a_decision_connection_with_a_malformed_port_is_refused_not_a_crash(url):
+    celeris = conn(name="celeris", kind="openai", url=url, model="celeris-1.1-decision")
+    message = conns.validate_stages({"decision": "celeris"}, [celeris]).get("decision", "")
+    assert "https" in message and "default https port" in message
+
+
 def test_the_decision_connection_accepts_celeris_over_https_and_refuses_plain_http_or_other_hosts():
     celeris = conn(name="celeris", kind="openai", url=decision_client.CELERIS_URL, model="celeris-1.1-decision")
     assert conns.validate_stages({"decision": "celeris"}, [celeris]) == {}
