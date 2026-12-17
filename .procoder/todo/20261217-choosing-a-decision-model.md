@@ -69,6 +69,7 @@ Reader: a DubTitlerr user choosing a speech, repair or decision model. Page type
 - 6a9f03adc0f6aa53c7fc6e2c1a93597919e2eeb0 reviewer @ code-reviewer: PASS
 - b9e55c7fcc6cccf717b3e9023ba3e7e741c30e38 reviewer @ code-reviewer: REJECT
 - 8d150a51ee947b80a83d84faa6388f43c1797859 reviewer @ code-reviewer: PASS
+- c1022954d0d8c105d2ef556c95050250699c0b91 reviewer @ freebuff: REJECT
 
 ### Round 4
 
