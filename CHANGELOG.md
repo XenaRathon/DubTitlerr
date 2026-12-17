@@ -10,6 +10,7 @@ that shipped since.
 
 ### Added
 
+- **Local llama.cpp decision provider.** `VERIFY_DECISION_PROVIDER=local` (or a decision Connection of kind `local` with a URL and model) sends the documented `POST /v1/systemone` request to a self-hosted llama.cpp decision model, with an optional `LOCAL_DECISION_API_KEY` bearer key, https to any host or plain http to loopback/private addresses only (bad ports refused), plain v1 verify framing, and a `local-decision` bake-off arm using `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` / `_MODEL`.
 - **Celeris as a production glossary decision provider.** Setting `VERIFY_DECISION_MODEL=celeris-1.1-decision` (or a decision Connection with Celeris's URL and model) selects Celeris's OpenAI Decisions API with `CELERIS_API_KEY` by default, and verify uses the rule-explicit wording from the bake-off for Celeris only; OpenRouter and CommandCode keep framing v1.
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 

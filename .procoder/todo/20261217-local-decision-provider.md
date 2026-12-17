@@ -35,3 +35,34 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Result
 
+Implemented on branch `feat/local-decision-provider`.
+
+### Docs read for the `/v1/systemone` shape
+
+`npx ctx7@latest library llama.cpp "server systemone endpoint"` returned `Monthly quota exceeded`, so I read the current `ggml-org/llama.cpp` `tools/server/README.md` raw on `master` (`https://raw.githubusercontent.com/ggml-org/llama.cpp/master/tools/server/README.md`, 2793 lines).
+
+- `### POST /v1/systemone: TypeSafe-compatible System One API` starts at line 1974. Its documented options are `state` (string/object/array), optional `files` (lines 1984-1986, with `images`/`audio` aliases lines 1988-1990), and `questions` (lines 1990-2004; `type`, `instructions`, `criteria`, plus model-specific extras). No `model` body field is listed for `/v1/systemone`, and the request examples (lines 2076+ and 2123+) omit it. The router section says POST endpoints (chat/completions, completions, infill, etc.) route by the JSON body `model` field (lines 2283-2292); whether single-model `/v1/systemone` ignores or accepts an extra `model` is not documented, so the local provider sends the documented `{state, questions}` body and validates the response's `model` echo against the configured model id.
+- Response fields: `model`, `answers` (per-question `choice` with `choice`/`probabilities`/`confidence`, `noul` with `noul`, `score` etc.), and `usage` (`input_tokens`, `output_tokens` always 0) at lines 2037-2067. `validate_response` already accepts that shape, so malformed or mismatched replies raise `DecisionError` (no guessed pick).
+
+### What changed
+
+- `decision_client.py`: added provider `local` (`PROVIDERS["local"] = ("", None)`); arbitrary model ids (no allow-list); documented `{state, questions}` request and existing strict response validation; `local_endpoint_problem()` enforces https to any host, plain http only for loopback/private ranges (RFC 1918, unique-local IPv6; link-local/metadata refused), parses ports with `settings_registry.url_port` (bad ports are `DecisionError`, never crashes), rejects userinfo, and uses the existing non-redirecting transport; optional bearer key sent only when the named env var is set and never logged.
+- `glossary_decision.py`: `VERIFY_DECISION_PROVIDER` (openrouter/commandcode/celeris/local; empty derives from model id); provider `local` requires both `VERIFY_DECISION_URL` and `VERIFY_DECISION_MODEL` with clear `ConfigError`s; `DEFAULT_KEY_ENV["local"] = "LOCAL_DECISION_API_KEY"`; local keeps the plain v1 `verify_question` framing (Celeris-only rule text unchanged); docs string updated.
+- `settings_connections.py`: Connection kind `local` accepted for the decision stage, offered in `rules()`/stage kinds; local decision Connection requires URL and model and validates URL safety via the shared `local_endpoint_problem` (bad ports refused); key storage allowed for local https/loopback-private; `_stage_env` exports `VERIFY_DECISION_PROVIDER=local` for local decision Connections (empty for hosted kinds).
+- `settings_registry.py`: added `VERIFY_DECISION_PROVIDER` connection-managed row and `LOCAL_DECISION_API_KEY` bootstrap secret row.
+- `tools/glossary_bakeoff.py`: added `local-decision` decision arm (`provider="local"`, `key_env="LOCAL_DECISION_API_KEY"`, `third_party=False`) with `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` / `_MODEL` overrides, a clear preflight when either is missing, local startup line, and quote-less acquire safety.
+- `docs/wiki/Reference.md`: decision rows for provider, URL/model rules, key-env default, local key; connection kind and decision host bullets updated.
+- `CHANGELOG.md`: one `[Unreleased] Added` line.
+- Tests added in `tests/test_decision_client.py`, `tests/test_glossary_decision.py`, `tests/test_settings_connections.py`, `tests/test_settings_api_connections.py`, `tests/test_settings_registry.py`, `tests/test_glossary_bakeoff.py`.
+
+### Evidence
+
+- RED first: local tests failed before implementation (unknown provider `local`, missing registry rows, Connection kind `local` rejected, missing `local-decision` arm); after implementation focused suites passed.
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0` (output reached `[100%]`; repo `pyproject.toml` adds a second `-q`).
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `EXIT=0`, `procoder gate: 13 clean, 0 unformatted, 0 unchecked, 0 out of scope, 457 hygiene finding(s) (0 blocking)`.
+- Scope: `git diff --stat` lists only Owns files; `docs/wiki/Choosing-a-Model.md` was not edited.
+
+### Escalations
+
+None.
+

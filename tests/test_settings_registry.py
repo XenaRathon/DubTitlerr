@@ -90,6 +90,15 @@ def test_celeris_api_key_is_a_bootstrap_secret_row():
     assert entry["label"] and entry["help"]
 
 
+def test_the_local_decision_provider_settings_have_registry_rows():
+    provider = reg.REGISTRY["VERIFY_DECISION_PROVIDER"]
+    assert provider["category"] == "connections" and provider["default"] == ""
+    assert provider["managed_by"] == "connections" and provider["editable"] is False
+    key = reg.REGISTRY["LOCAL_DECISION_API_KEY"]
+    assert key["category"] == "connections" and key["type"] == "secret" and key["secret"] is True
+    assert key["managed_by"] == "bootstrap" and key["applies"] == "next_show" and set(key["scope"]) == {"gen", "merge"}
+
+
 def test_only_first_wave_entries_are_editable_and_secrets_are_flagged():
     assert {k for k, e in reg.REGISTRY.items() if e["editable"]} == {k for keys in FIRST_WAVE.values() for k in keys}
     assert {k for k, e in reg.REGISTRY.items() if e["secret"] and e["editable"]} == {

@@ -97,6 +97,18 @@ RULE_INSTRUCTION = (
 )
 
 
+def test_the_local_provider_uses_the_plain_v1_framing():
+    _, v1, _ = gd.verify_question("One Piece", "Zoro", TITLES)
+    _, local, local_options = gd.verify_question("One Piece", "Zoro", TITLES, provider="local")
+    assert local["pick"]["instructions"] == v1["pick"]["instructions"]
+    assert local_options == {"c1": "Roronoa Zoro", "c2": "Zorro"}
+    assert local["pick"]["criteria"] == {
+        "c1": "Roronoa Zoro",
+        "c2": "Zorro",
+        "none": "no candidate is the same named entity",
+    }
+
+
 def test_verify_question_uses_the_rule_text_only_for_celeris():
     _, v1, v1_options = gd.verify_question("One Piece", "Zoro", TITLES)
     _, celeris, celeris_options = gd.verify_question("One Piece", "Zoro", TITLES, provider="celeris")
@@ -497,6 +509,53 @@ def test_adjudicate_verify_round_trips_through_a_stub_celeris_transport(monkeypa
         "Authorization": "Bearer ck_test_SENTINEL_CELERIS_ROUND_TRIP",
         "User-Agent": gd.decision_client.USER_AGENT,
     }
+
+
+def test_the_local_provider_settings_need_url_and_model_and_default_their_key_env(monkeypatch):
+    for name in ("VERIFY_DECISION_PROVIDER", "VERIFY_DECISION_MODEL", "VERIFY_DECISION_URL", "VERIFY_DECISION_KEY_ENV"):
+        monkeypatch.delenv(name, raising=False)
+    env = {
+        "VERIFY_DECISION_PROVIDER": "local",
+        "VERIFY_DECISION_MODEL": "laya-q8",
+        "VERIFY_DECISION_URL": "http://127.0.0.1:8080/v1/systemone",
+    }
+    s = gd.settings(env)
+    assert (s.provider, s.key_env, s.model, s.url) == (
+        "local",
+        "LOCAL_DECISION_API_KEY",
+        "laya-q8",
+        "http://127.0.0.1:8080/v1/systemone",
+    )
+    assert gd.DEFAULT_KEY_ENV["local"] == "LOCAL_DECISION_API_KEY"
+
+
+@pytest.mark.parametrize(
+    "env,needle",
+    [
+        (
+            {"VERIFY_DECISION_PROVIDER": "local", "VERIFY_DECISION_MODEL": "m", "VERIFY_DECISION_URL": ""},
+            "VERIFY_DECISION_URL",
+        ),
+        (
+            {
+                "VERIFY_DECISION_PROVIDER": "local",
+                "VERIFY_DECISION_MODEL": "",
+                "VERIFY_DECISION_URL": "http://127.0.0.1:8080/v1/systemone",
+            },
+            "VERIFY_DECISION_MODEL",
+        ),
+    ],
+)
+def test_the_local_provider_needs_a_url_and_a_model(env, needle):
+    with pytest.raises(gd.ConfigError) as e:
+        gd.settings(env)
+    assert needle in str(e.value) and "local" in str(e.value).lower()
+
+
+def test_an_unknown_decision_provider_is_a_config_error():
+    with pytest.raises(gd.ConfigError) as e:
+        gd.settings({"VERIFY_DECISION_PROVIDER": "bogus", "VERIFY_DECISION_MODEL": "m", "VERIFY_DECISION_URL": "https://x"})
+    assert "VERIFY_DECISION_PROVIDER" in str(e.value) and "bogus" in str(e.value)
 
 
 def test_defaults_follow_the_models_provider(monkeypatch):

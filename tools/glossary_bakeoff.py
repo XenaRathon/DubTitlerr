@@ -485,6 +485,8 @@ ARMS = {
         Arm("jev", "decision", "typesafe/jev", decision_client.COMMANDCODE_URL, "COMMANDCODE_API_KEY", provider="commandcode"),
         # celeris-1.1-decision on Celeris's OpenAI Decisions API: its own key, model id and price; no fallback.
         Arm("celeris", "decision", "celeris-1.1-decision", decision_client.CELERIS_URL, "CELERIS_API_KEY", provider="celeris"),
+        # Self-hosted llama.cpp /v1/systemone; URL and MODEL come from GLOSSARY_BAKEOFF_LOCAL_DECISION_URL/_MODEL.
+        Arm("local-decision", "decision", key_env="LOCAL_DECISION_API_KEY", provider="local", third_party=False),
     )
 }
 NONE_OPTION = glossary_decision.NONE_OPTION  # the v1 questions live in production: one implementation
@@ -816,6 +818,7 @@ def _acquire_decision(arm, item):
     a, b = item["variant"], item["canonical"]
     q = glossary_decision.acquire_noul_question(item["show"], a, b)
     instructions = q["instructions"]
+    qv, qc = qv or [], qc or []
     if _is_span(arm):
         body = f"Spelling A: {a}\n" + "\n".join(qv) + f"\nSpelling B: {b}\n" + "\n".join(qc)
         state = {
@@ -913,6 +916,13 @@ def _ends_with_newline(path):
 
 
 def _startup_line(arm, stage):
+    if arm.kind == "decision" and arm.provider == "local":
+        url = _arm_setting(arm, "url")
+        host = urllib.parse.urlsplit(url).netloc or url
+        return (
+            f"run: arm={arm.name} ({_arm_setting(arm, 'model')}) sends to {host}: "
+            "verify items: show title, mined term, wiki candidate titles"
+        )
     if not arm.third_party:
         url = glossary_verify.VERIFY_LLAMACPP_URL if glossary_verify.VERIFY_BACKEND == "llamacpp" else glossary_verify.OLLAMA
         return f"run: arm={arm.name} goes only to the production llm_chat endpoint ({urllib.parse.urlsplit(url).netloc or url})"
@@ -1004,6 +1014,8 @@ def cmd_run(a):
     head = f"run: request estimate for {arm.name}:"
     if arm.third_party:
         print(f"{head} at most {worst} request(s) ({n_send} item(s) to send, worst case with retries)", flush=True)
+    elif arm.kind == "decision":
+        print(f"{head} at most {worst} request(s) to the local decision endpoint ({n_send} item(s) to send)", flush=True)
     else:
         print(f"{head} no third-party requests ({n_send} item(s) go to the production llm_chat endpoint)", flush=True)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
@@ -1292,6 +1304,11 @@ def main(argv=None):
             ap.error(
                 f"--arm {a.arm}: {RULE_SUFFIX} is only valid for choice decision arms (a Span arm takes noul questions only)"
             )
+        if arm.provider == "local":
+            if not _arm_setting(arm, "url").strip():
+                ap.error("NOT RUN: arm local-decision needs its URL in GLOSSARY_BAKEOFF_LOCAL_DECISION_URL")
+            if not _arm_setting(arm, "model").strip():
+                ap.error("NOT RUN: arm local-decision needs its MODEL in GLOSSARY_BAKEOFF_LOCAL_DECISION_MODEL")
         if a.explain and arm.provider != "celeris":
             ap.error("--explain is only valid for the celeris arms")
         if os.path.realpath(a.out) == os.path.realpath(a.items):

@@ -305,3 +305,67 @@ def test_key_problem_requires_at_least_eight_characters():
     assert conns.key_problem(hosted, "abc1234") != ""
     assert "one line" in conns.key_problem(hosted, "abc1234")
     assert conns.key_problem(hosted, "abc12345") == ""
+
+
+# --- local decision provider connection (llama.cpp /v1/systemone) ---------------------------------------------
+
+
+def test_a_local_decision_connection_is_valid_requires_a_model_and_exports_its_provider():
+    localdec = conn(name="localdec", kind="local", url="http://127.0.0.1:8080/v1/systemone", model="laya-q8")
+    clean, errors = conns.validate_connection(localdec)
+    assert errors == {} and clean["kind"] == "local"
+    assert conns.validate_stages({"decision": "localdec"}, [localdec]) == {}
+    nomodel = {**localdec, "model": ""}
+    assert "model" in conns.validate_stages({"decision": "localdec"}, [nomodel])["decision"]
+    gen = dict(conns.expand(state_with({"decision": "localdec"}, [localdec]), "gen"))
+    assert gen["VERIFY_DECISION_PROVIDER"] == "local"
+    assert gen["VERIFY_DECISION_URL"] == localdec["url"] and gen["VERIFY_DECISION_MODEL"] == "laya-q8"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://llama.example.com/v1/systemone",
+        "https://203.0.113.10:8443/v1/systemone",
+        "http://127.0.0.1:8080/v1/systemone",
+        "http://localhost:8080/v1/systemone",
+        "http://[::1]:8080/v1/systemone",
+        "http://10.0.0.4:8080/v1/systemone",
+        "http://172.16.5.4:8080/v1/systemone",
+        "http://192.168.1.5:8080/v1/systemone",
+        "http://[fd00::1]:8080/v1/systemone",
+    ],
+)
+def test_a_local_decision_connection_accepts_https_any_host_and_http_loopback_or_private(url):
+    localdec = conn(name="localdec", kind="local", url=url, model="laya-q8")
+    assert conns.validate_stages({"decision": "localdec"}, [localdec]) == {}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/v1/systemone",
+        "http://8.8.8.8:8080/v1/systemone",
+        "http://169.254.1.1:8080/v1/systemone",
+        "http://[fe80::1]:8080/v1/systemone",
+        "http://127.0.0.1:abc/v1/systemone",
+        "http://127.0.0.1:99999/v1/systemone",
+    ],
+)
+def test_a_local_decision_connection_refuses_unsafe_http_and_bad_ports_without_crashing(url):
+    localdec = conn(name="localdec", kind="local", url=url, model="laya-q8")
+    errors = conns.validate_stages({"decision": "localdec"}, [localdec])
+    assert errors.get("decision")
+
+
+def test_a_local_decision_connection_key_is_allowed_only_to_a_safe_endpoint():
+    localdec = conn(name="localdec", kind="local", url="https://llama.example.com/v1/systemone", model="laya-q8")
+    assert conns.key_problem(localdec, "local-key-0123456789") == ""
+    assert conns.key_problem({**localdec, "url": "http://192.168.1.5:8080/v1/systemone"}, "local-key-0123456789") == ""
+    assert "https" in conns.key_problem({**localdec, "url": "http://example.com/v1/systemone"}, "local-key-0123456789")
+
+
+def test_conns_rules_offer_local_for_the_decision_stage():
+    assert "local" in conns.rules()["kinds"]
+    decision = next(s for s in conns.rules()["stages"] if s["id"] == "decision")
+    assert "local" in decision["kinds"]
