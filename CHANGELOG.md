@@ -12,6 +12,10 @@ that shipped since.
 
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 
+### Changed
+
+- **Docs: README, wiki Home and CONTRIBUTING.** The README now puts the install path before the opt-in setups, adds [CONTRIBUTING.md](CONTRIBUTING.md), and its What's new is pointer-sized; wiki Home's What's new matches, and its Roadmap starts with Scryer compatibility, a state database and a download-first community.
+
 ## 0.4.3 - 2026-12-17
 
 A patch release on 0.4.2. Two opt-in features for people with unusual setups, and no upgrade notes: both are off by default, nothing in 0.4.3 changes where your files go or bumps `TEXT_VERSION`, and the default speech model is unchanged (faster-whisper `large-v3-turbo`, int8, beam 7). The rest is developer tooling for comparing speech and glossary models that a normal install never runs.
