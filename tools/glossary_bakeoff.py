@@ -10,7 +10,7 @@ specs/glossary-decision-bakeoff/spec.md.
   python3 tools/glossary_bakeoff.py build-set --glossaries DIR --wiki-cache DIR --out items.jsonl [--show TEXT ...]
   python3 tools/glossary_bakeoff.py run --items items.jsonl --arm NAME --out results/NAME.jsonl
         [--stage verify|acquire|both] [--only gold|all|nocall] [--sample N --seed S] [--limit N]
-        [--reverse] [--delay S] [--retry-errors]
+        [--reverse] [--delay S] [--retry-errors] [--explain]
 
 Offline by construction: no network, no model, no production module changed. The candidate list of every
 verify item is recomputed with the production `glossary_verify.candidates` (TOPK 6, cutoff 0.62), so what a
@@ -56,7 +56,10 @@ id, arm, order ("fwd" | "rev"), raw, parsed, latency_s, usage, error (+ local: t
   * resumable: a (id, arm, order) already present without error is skipped; errored rows are skipped too
     unless --retry-errors (the retry appends a new row; the latest row for a key wins at score time);
   * no-call controls (zero candidates) are answered locally by the production rule and sent nowhere;
-  * the confidence threshold of the decision arms is NOT applied here: tau is swept at score time.
+  * the confidence threshold of the decision arms is NOT applied here: tau is swept at score time;
+  * `--explain` (Celeris arms only) adds `x_celeris: {"explain": true}` and a top-level `explanation` field to
+    each row (absent without the flag); a missing or malformed explanation is "" and counted at the end. Plain and
+    explain rows use separate results files; the resumable key includes the mode so they cannot collide.
 The `jev` decision arm runs on CommandCode's Provider API (COMMANDCODE_API_KEY); the `celeris` decision arm runs on
 Celeris's OpenAI Decisions API (CELERIS_API_KEY, model celeris-1.1-decision); the other decision arms use OpenRouter's
 decisions API (OPENROUTER_JEV_API_KEY). There is no fallback between providers. A 402 payment-required response is a
@@ -437,6 +440,7 @@ class Arm:
     base: str = ""  # for an @v2 arm, the name of the registry entry it was made from
     provider: str = "openrouter"  # decision arms: which decisions API (see decision_client.PROVIDERS)
     delay: float = 0.0  # default pause between calls (seconds); --delay overrides, including with 0
+    explain: bool = False  # Celeris only: request x_celeris explain and store the sentence on each row
 
 
 _LONGCAT_URL = "https://api.longcat.chat/openai/v1/chat/completions"
@@ -567,6 +571,13 @@ def _clean_answer(a):
     return {k: a[k] for k in ANSWER_FIELDS if k in a} if isinstance(a, dict) else a
 
 
+def _explanation_for(res, qid):
+    exps = getattr(res, "explanations", None)
+    if not isinstance(exps, dict):
+        return ""
+    return decision_client.clean_explanation(exps.get(qid, ""))
+
+
 def _is_span(arm):
     return _arm_setting(arm, "model").startswith("respan/span-01-lite")
 
@@ -669,7 +680,13 @@ def render_cost_section(summary):
 
 def _decide(arm, state, questions):
     return decision_client.decide(
-        _arm_setting(arm, "model"), state, questions, arm.key_env, provider=arm.provider, url=_arm_setting(arm, "url")
+        _arm_setting(arm, "model"),
+        state,
+        questions,
+        arm.key_env,
+        provider=arm.provider,
+        url=_arm_setting(arm, "url"),
+        explain=arm.explain,
     )
 
 
@@ -690,7 +707,10 @@ def _verify_decision_v2(arm, item, titles):
         "probabilities": ans.get("probabilities"),
         "confidence": ans.get("confidence"),
     }
-    return _row({"answer": _clean_answer(ans), "options": options}, parsed, res.latency_s, res.usage, served_model=res.model)
+    row = _row({"answer": _clean_answer(ans), "options": options}, parsed, res.latency_s, res.usage, served_model=res.model)
+    if arm.explain:
+        row["explanation"] = _explanation_for(res, "pick")
+    return row
 
 
 def _verify_span_v2(arm, item, titles):
@@ -735,7 +755,10 @@ def _verify_decision(arm, item, titles):
         "probabilities": ans.get("probabilities"),
         "confidence": ans.get("confidence"),
     }
-    return _row({"answer": _clean_answer(ans), "options": options}, parsed, res.latency_s, res.usage, served_model=res.model)
+    row = _row({"answer": _clean_answer(ans), "options": options}, parsed, res.latency_s, res.usage, served_model=res.model)
+    if arm.explain:
+        row["explanation"] = _explanation_for(res, "pick")
+    return row
 
 
 def _verify_span(arm, item, titles):
@@ -780,7 +803,10 @@ def _acquire_decision(arm, item):
     p = ans["noul"]  # P(the two spellings are one entity), a raw float: no threshold is applied here
     # `confidence` is the probability of the answer given (max of p and 1 - p); acquire is judged-only in score.
     parsed = {"same_entity": p >= 0.5, "noul": p, "confidence": max(p, 1 - p)}
-    return _row(ans, parsed, res.latency_s, res.usage, served_model=res.model)
+    row = _row(ans, parsed, res.latency_s, res.usage, served_model=res.model)
+    if arm.explain:
+        row["explanation"] = _explanation_for(res, "same")
+    return row
 
 
 def run_item(arm, item, order):
@@ -823,8 +849,8 @@ def _load_items(path):
 
 
 def _load_done(path):
-    """{(id, arm, order): errored?} from an existing results file, the latest row per key winning.
-    A torn last line (a crash mid-write) is ignored."""
+    """{(id, arm, order, explain): errored?} from an existing results file, the latest row per key winning.
+    explain is whether the row has the explanation field; a torn last line (a crash mid-write) is ignored."""
     state = {}
     if not os.path.exists(path):
         return state
@@ -832,10 +858,26 @@ def _load_done(path):
         for line in f:
             try:
                 r = json.loads(line)
-                state[(r["id"], r["arm"], r["order"])] = bool(r.get("error"))
+                state[(r["id"], r["arm"], r["order"], "explanation" in r)] = bool(r.get("error"))
             except (ValueError, KeyError, TypeError):
                 continue
     return state
+
+
+def _file_explain_modes(path):
+    """Which row modes an existing results file holds: False for plain rows, True for rows with explanation."""
+    modes = set()
+    if not os.path.isfile(path):
+        return modes
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(r, dict) and all(k in r for k in ("id", "arm", "order")):
+                modes.add("explanation" in r)
+    return modes
 
 
 def _ends_with_newline(path):
@@ -883,7 +925,8 @@ def _request_estimate(arm, items, order, done, retry_errors, reverse):
             continue
         if _v2_needs_two_options(arm, item):
             continue
-        if (item["id"], arm.name, order) in done and (not done[(item["id"], arm.name, order)] or not retry_errors):
+        key = (item["id"], arm.name, order, arm.explain)
+        if key in done and (not done[key] or not retry_errors):
             continue
         if item["stage"] == "verify" and (item.get("no_call") or not item.get("candidates")):
             continue
@@ -900,6 +943,8 @@ def _secret_forms(secret):
 
 def cmd_run(a):
     arm = resolve_arm(a.arm)
+    if a.explain:
+        arm = replace(arm, explain=True)
     items, bad = _load_items(a.items)
     if a.stage != "both":
         items = [i for i in items if i["stage"] == a.stage]
@@ -923,7 +968,16 @@ def cmd_run(a):
     else:
         print(f"{head} no third-party requests ({n_send} item(s) go to the production llm_chat endpoint)", flush=True)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
-    n = {"sent": 0, "local": 0, "resumed": 0, "errors": 0, "no_quotes": 0, "not_applicable": 0, "single": 0}
+    n = {
+        "sent": 0,
+        "local": 0,
+        "resumed": 0,
+        "errors": 0,
+        "no_quotes": 0,
+        "not_applicable": 0,
+        "single": 0,
+        "explanation_missing": 0,
+    }
     handled = streak = 0
     limited = limited_429 = payment_required = False
     secret = repair.clean_api_key(os.environ.get(arm.key_env, "")) if arm.key_env else None
@@ -931,7 +985,7 @@ def cmd_run(a):
         if out.tell() and not _ends_with_newline(a.out):
             out.write("\n")  # a crash mid-row left a torn line; do not glue the next row onto it
         for item in items:
-            key = (item["id"], arm.name, order)
+            key = (item["id"], arm.name, order, arm.explain)
             if item["stage"] == "acquire" and (a.reverse or arm.framing == "v2"):
                 n["not_applicable"] += 1  # an acquire pair has no candidate list to reverse; v2 changes no acquire question
                 continue
@@ -947,10 +1001,16 @@ def cmd_run(a):
             if item["stage"] == "verify" and (item.get("no_call") or not item.get("candidates")):
                 body = _row(None, {"canonical": "", "confidence": "none"}, 0.0, None, None, local=True)
                 n["local"] += 1
+                if arm.explain:
+                    body["explanation"] = ""
             else:
                 if n["sent"] and delay:
                     _sleep(delay)
                 body = run_item(arm, item, order)
+                if arm.explain:
+                    body.setdefault("explanation", "")
+                    if not body.get("error") and not body["explanation"]:
+                        n["explanation_missing"] += 1
                 n["sent"] += 1
                 n["errors"] += 1 if body["error"] else 0
                 streak = streak + 1 if body["error"] else 0
@@ -970,11 +1030,14 @@ def cmd_run(a):
             handled += 1
             if handled % 25 == 0:
                 print(f"run: {handled}/{len(items)} items, {n['errors']} errors", file=sys.stderr, flush=True)
-    print(
+    summary = (
         f"run {arm.name} ({order}): sent {n['sent']}, local no-call {n['local']}, resumed {n['resumed']}, errors {n['errors']}, "
         f"skipped (no quotes): {n['no_quotes']}, skipped (not applicable): {n['not_applicable']}, "
         f"skipped (single candidate, v2 needs two options): {n['single']}, bad item lines: {bad}"
     )
+    if arm.explain:
+        summary += f", explanations missing: {n['explanation_missing']}"
+    print(summary)
     if payment_required:
         print(
             "run: HTTP 402 payment required (prepaid credit exhausted), stopping; add credit, "
@@ -1109,6 +1172,11 @@ def main(argv=None):
         help="pause between sent calls (default: the arm's own, see ARMS)",
     )
     rn.add_argument("--retry-errors", action="store_true", help="re-run rows that ended in an error")
+    rn.add_argument(
+        "--explain",
+        action="store_true",
+        help="Celeris arms only: ask for one explanation sentence per question (x_celeris.explain=true)",
+    )
     sc = sub.add_parser("score", help="score run results offline against the item set (no network)")
     sc.add_argument("--items", required=True, help="items.jsonl from build-set")
     sc.add_argument("--results", required=True, nargs="+", metavar="FILE", help="result files from run (latest row per key wins)")
@@ -1164,11 +1232,18 @@ def main(argv=None):
         if not os.path.isfile(a.items):
             ap.error(f"--items: {a.items!r} is not a file")
         arm = resolve_arm(a.arm)
+        if a.explain and arm.provider != "celeris":
+            ap.error("--explain is only valid for the celeris arms")
         if os.path.realpath(a.out) == os.path.realpath(a.items):
             ap.error("--out must not be the --items file (results would be appended into the item set)")
         if arm.third_party and not os.environ.get(arm.key_env, "").strip():
             # Fixed wording naming the arm only: the env var NAME is never interpolated into printed text.
             ap.error(f"NOT RUN: arm {arm.name} needs its API key in the environment, which is not set")
+        modes = _file_explain_modes(a.out)
+        if modes and modes != {a.explain}:
+            ap.error(
+                f"--out {a.out!r} holds rows from a different mode; use a separate results file per mode (--explain vs plain)"
+            )
         return cmd_run(a)
     for flag in ("glossaries", "wiki_cache"):
         if not os.path.isdir(getattr(a, flag)):
