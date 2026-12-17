@@ -152,6 +152,20 @@ def test_decision_stage_refuses_host_decision_client_will_not_call(env):
     assert "decision_client" in payload["errors"]["stages.decision"]
 
 
+def test_the_decision_stage_accepts_celeris_over_https_and_refuses_plain_http(env):
+    celeris = {
+        "name": "celeris",
+        "kind": "openai",
+        "url": "https://inference.celeris.ai/celeris-1-decision/v1/decisions",
+        "model": "celeris-1.1-decision",
+    }
+    status, payload = put(env, connections=[celeris], stages={"decision": "celeris"})
+    assert status == 200, payload
+    bad = {**celeris, "url": "http://inference.celeris.ai/celeris-1-decision/v1/decisions"}
+    status, payload = put(env, connections=[bad], stages={"decision": "celeris"})
+    assert status == 400 and "https" in payload["errors"]["stages.decision"]
+
+
 class Response:
     status = 200
 

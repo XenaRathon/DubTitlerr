@@ -45,7 +45,6 @@ DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 USER_AGENT = "DubTitlerr-glossary-bakeoff/1.0"  # an honest UA; OpenRouter accepts it
 ALLOWED_MODELS = frozenset(
     {
-        "inception/mercury-decide:free",
         "respan/span-01-lite",
         "respan/span-01-lite:free",
         "upstage/solar-decide-flash",

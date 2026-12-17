@@ -9,7 +9,7 @@ import decision_client as dc
 import repair
 
 KEY = "sk-SENTINEL-KEY-12345"  # gitleaks:allow -- test fixture, not a real credential
-MODEL = "inception/mercury-decide:free"
+MODEL = "upstage/solar-decide-flash"
 CHOICE_Q = {
     "pick": {"type": "choice", "instructions": "Which?", "criteria": {"c1": "Zoro", "c2": "Luffy", "none": "no candidate"}}
 }
@@ -95,11 +95,23 @@ def test_http_errors_carry_the_status_only(capsys):
     assert str(e.value) == "HTTP 401" and e.value.status == 401 and KEY not in repr(e.value)
 
 
+def test_the_withdrawn_mercury_default_is_rejected_before_any_request():
+    assert "inception/mercury-decide:free" not in dc.ALLOWED_MODELS
+    with pytest.raises(dc.DecisionError, match="allowlist"):
+        dc.decide(
+            "inception/mercury-decide:free",
+            {},
+            CHOICE_Q,
+            "TEST_DECISION_KEY",
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+
+
 def test_an_unknown_model_is_rejected_before_any_request():
     with pytest.raises(dc.DecisionError, match="allowlist"):
         dc.decide("someone/else", {}, CHOICE_Q, "TEST_DECISION_KEY", post=lambda *a, **k: pytest.fail("no request"))
     assert {"typesafe/jev-1.13", "perplexity/pplx-decider-v1.3:free", "perplexity/pplx-decider-v1.2"} <= dc.ALLOWED_MODELS
-    assert len(dc.ALLOWED_MODELS) == 9
+    assert len(dc.ALLOWED_MODELS) == 8
 
 
 @pytest.mark.parametrize("model", ["perplexity/pplx-decider-v1.3:free", "perplexity/pplx-decider-v1.2"])
@@ -305,8 +317,14 @@ def test_a_dated_version_suffix_is_accepted_and_the_served_id_is_kept():
 
 
 def test_the_free_tag_is_a_routing_tag_not_part_of_the_identity():
-    res = dc.decide(MODEL, {}, CHOICE_Q, "TEST_DECISION_KEY", post=_post_returning(_ok(model="inception/mercury-decide")))
-    assert res.model == "inception/mercury-decide"
+    res = dc.decide(
+        "perplexity/pplx-decider-v1.3:free",
+        {},
+        CHOICE_Q,
+        "TEST_DECISION_KEY",
+        post=_post_returning(_ok(model="perplexity/pplx-decider-v1.3")),
+    )
+    assert res.model == "perplexity/pplx-decider-v1.3"
 
 
 def test_non_finite_numbers_anywhere_in_the_response_are_rejected():
@@ -520,12 +538,6 @@ def test_the_default_hosts_are_accepted():
 QNOUL = {"q": {"type": "noul", "instructions": "Same entity?", "criteria": {"true": "yes", "false": "no"}}}
 REAL_NOUL = [
     # (requested model, provider, served model echoed by the server, the answer as captured)
-    (
-        "inception/mercury-decide:free",
-        "openrouter",
-        "inception/mercury-decide-20260930",
-        {"type": "noul", "noul": 0.9669140186318742},
-    ),
     ("respan/span-01-lite", "openrouter", "respan/span-01-lite-20260925", {"type": "noul", "noul": 0.11070899}),
     ("typesafe/jev", "commandcode", "typesafe/jev", {"type": "noul", "noul": 0.79}),
 ]
