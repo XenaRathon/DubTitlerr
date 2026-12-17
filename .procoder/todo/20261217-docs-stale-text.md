@@ -60,3 +60,10 @@ HEAD (content commit): 66d516cf6799da8f9cadc3238835c9199e3f0204 (branch `docs/st
 ### Escalations
 
 - `procoder agents --all` also proposes `.codex/AGENTS.md` (missing) and `.procoder/hosts.json` (`["all"]`); neither is in Owns, so both were skipped. The gate passes without them; mention if you want them committed.
+
+## Review
+
+5c1f2f7ef3ce36688698ce10280b2884ad45b4bf reviewer @ code-reviewer2: PASS, verdict file reviews/20261217-docs-stale-text/reviewer-5c1f2f7.json
+
+- nit `.env.example:7` — "pin a release tag instead (e.g. a release tag such as v0.4.x)" repeats "release tag"; "(e.g. v0.4.x)" or "(e.g. a tag such as v0.4.x)" reads plainly. Verified.
+- info `README.md:72` — matches the task's requested edit, but `compose.yaml:44` sets `MERGE_ROOTS` from `${ANIME_ROOT:-/media/Anime Library}`, so a `MERGE_ROOTS` value in `.env` is not read by the Compose Quickstart (harmless: `ANIME_ROOT` drives all three roots). Verified.
