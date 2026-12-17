@@ -49,6 +49,24 @@ The tool takes the CC path as an argument. IMPORTANT, public repo: never commit 
 
 3. Escalations: none. No push made.
 
+### Round 2 (review round 1 fixes F1-F7)
+
+1. What changed:
+
+- `tools/glossary_cc_key.py`: attestation is now about the term only: a candidate is attested when the term (or a safe spelling variant) occurs capitalised at a non-sentence-initial position in the CC with lowercase not the majority, and the term (or that variant) is a whole word of the title or the whole title (F2: no generic title word attests). Safe spelling variant (F1, F5): 6+ letters on both sides, edit distance at most 1 (at most 2 when both are 9+), in either direction; short words match only exactly. Multiple attested candidates all enter `gold_accept` with the best by candidate order as `gold` (F3). Gold `none` now also requires zero capitalised non-sentence-initial occurrences (F4). SRT parsing splits cues on timecode lines and drops cue index lines (F6). The near-variant scan skips function words and sentence-initial-only words (F7). Module docstring updated to the new rule.
+- `tests/test_glossary_cc_key.py`: updated the old variant/lowercase-majority/conflict/common-word tests to the new rule and added synthetic tests for F1-F7 (unrelated near variants, generic title word, all attested candidates accepted, gold none with a mid-sentence capital, short variant Miroh/Miro, malformed SRT without blank lines plus empty CC, function-word near-variant scan), plus a 6+ safe-variant positive test.
+
+2. Evidence:
+
+- RED before implementation (`pytest tests/test_glossary_cc_key.py -q` on the old tool): 9 failed — `test_safe_spelling_variant_of_six_plus_letters_is_a_match`, `test_truncated_prefix_that_is_not_a_name_part_is_not_a_match`, `test_common_lowercase_word_is_not_a_match`, `test_all_attested_candidates_are_accepted`, `test_unrelated_near_variants_do_not_produce_gold`, `test_a_generic_title_word_does_not_attest_a_candidate`, `test_gold_none_requires_no_capitalised_mid_sentence_occurrence`, `test_short_spelling_variants_under_six_letters_are_not_gold`, `test_malformed_srt_without_blank_separators_does_not_join_cues_and_empty_cc`. The final F7 test also fails on the old tool (`derive` for Tomo with "Too late, he said." gave reason "near spelling variant 'Too' with no attested candidate").
+- Focused tests: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_glossary_cc_key.py` -> `19 passed in 0.11s`.
+- Full suite (`.venv/bin` first on PATH, single `-q`): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `5957 passed in 311.74s (0:05:11)`.
+- `procoder check` (with `.venv/bin` first on PATH): `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 32 hygiene finding(s) (0 blocking)`, exit 0.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/glossary_cc_key.py tests/test_glossary_cc_key.py` -> `All checks passed!`; `ruff format --check tools/glossary_cc_key.py tests/test_glossary_cc_key.py` -> `2 files already formatted`; `git diff --check` clean.
+- F5 note: under the lead's 6+ rule the review's short Miroh/Miro pair is unsure with a near-variant reason (both under 6 letters); the safe-variant fix is covered by the 6+ Marlowe/Marlow test.
+
+3. Escalations: none. No push made.
+
 ## Review
 
 e1ac7100ddbf3634021e7af25e198cf1f867e9cf reviewer @ code-reviewer4: REJECT, verdict file reviews/20261216-cc-answer-key/reviewer-e1ac710.json

@@ -106,12 +106,16 @@ def test_full_title_or_given_name_or_surname_or_word_of_longer_title_is_a_match(
         assert row["show"] == "One Piece"
 
 
-def test_spelling_variant_of_an_attested_candidate_is_a_match(tmp_path):
-    items = [_item("Kiro", ["Kira Vance"])]
-    gold, unsure = _derive(tmp_path, items, ["We saw Kira at the gate."])
+def test_safe_spelling_variant_of_six_plus_letters_is_a_match(tmp_path):
+    gold, unsure = _derive(tmp_path, [_item("Marlowe", ["Marlow Pirates"])], ["We saw Marlowe at the gate."], tag="a")
     assert unsure == []
-    assert [r["gold"] for r in gold] == ["Kira Vance"]
-    assert gold[0]["basis"] == "Kira"
+    assert [r["gold"] for r in gold] == ["Marlow Pirates"]
+    assert gold[0]["basis"] == "Marlowe"
+
+    gold, unsure = _derive(tmp_path, [_item("Marlowe", ["Marlowe Pirates"])], ["We saw Marlow at the gate."], tag="b")
+    assert unsure == []
+    assert [r["gold"] for r in gold] == ["Marlowe Pirates"]
+    assert gold[0]["basis"] == "Marlow"
 
 
 def test_truncated_prefix_that_is_not_a_name_part_is_not_a_match(tmp_path):
@@ -119,12 +123,12 @@ def test_truncated_prefix_that_is_not_a_name_part_is_not_a_match(tmp_path):
     gold, unsure = _derive(tmp_path, items, ["We saw Kira at the gate."])
     assert gold == []
     assert len(unsure) == 1
-    assert "does not match" in unsure[0]["reason"]
+    assert "near spelling variant" in unsure[0]["reason"]
 
 
 def test_common_lowercase_word_is_not_a_match(tmp_path):
     items = [_item("Pirate", ["Pirate King"])]
-    gold, unsure = _derive(tmp_path, items, ["The pirate laughed.", "I saw King today."])
+    gold, unsure = _derive(tmp_path, items, ["The pirate laughed.", "I saw Pirate today.", "The pirate ran."])
     assert gold == []
     assert len(unsure) == 1
     assert "common word" in unsure[0]["reason"]
@@ -143,7 +147,7 @@ def test_term_used_only_as_an_ordinary_lowercase_word_gives_gold_none(tmp_path):
 
 def test_lowercase_majority_blocks_attestation(tmp_path):
     items = [_item("kira", ["Kira"])]
-    gold, unsure = _derive(tmp_path, items, ["I met kira.", "kira ran.", "kira waved.", "We saw Kira."])
+    gold, unsure = _derive(tmp_path, items, ["I met kira.", "kira ran.", "kira waved.", "Kira waited."])
     assert unsure == []
     assert [r["gold"] for r in gold] == ["none"]
 
@@ -156,13 +160,85 @@ def test_a_sentence_initial_capital_alone_is_not_attestation(tmp_path):
     assert "sentence-initial" in unsure[0]["reason"]
 
 
-def test_several_attested_candidates_conflict_and_go_to_unsure(tmp_path):
-    items = [_item("Kira", ["Kira Vance", "Kira Sato"])]
-    gold, unsure = _derive(tmp_path, items, ["I saw Kira today."])
+def test_all_attested_candidates_are_accepted(tmp_path):
+    items = [_item("Kira", ["Kira", "Kira Vance"])]
+    gold, unsure = _derive(tmp_path, items, ["I saw Kira Vance today."])
+    assert unsure == []
+    assert len(gold) == 1
+    row = gold[0]
+    assert row["gold"] == "Kira"
+    assert row["gold_accept"] == ["Kira", "Kira Vance"]
+    assert row["basis"] == "Kira"
+
+
+def test_unrelated_near_variants_do_not_produce_gold(tmp_path):
+    pairs = [
+        ("Manager", "Ange"),
+        ("Lock", "Loki"),
+        ("Kong", "King"),
+        ("Rifle", "Ripley"),
+        ("Triple", "Ripley"),
+        ("Change", "Ange"),
+        ("Pangaea", "Ange"),
+        ("Hazard", "Harald"),
+    ]
+    for n, (term, title) in enumerate(pairs):
+        gold, unsure = _derive(tmp_path, [_item(term, [title])], [f"We saw {title} today."], tag=f"f1-{n}")
+        assert gold == [], (term, title, gold)
+        assert len(unsure) == 1
+        assert "near spelling variant" in unsure[0]["reason"]
+
+
+def test_a_generic_title_word_does_not_attest_a_candidate(tmp_path):
+    gold, unsure = _derive(tmp_path, [_item("Marlo", ["Marlo Crew"])], ["The Crew arrived."], tag="a")
     assert gold == []
     assert len(unsure) == 1
-    reason = unsure[0]["reason"]
-    assert "Kira Vance" in reason and "Kira Sato" in reason
+
+    gold, unsure = _derive(tmp_path, [_item("Marlo", ["Marlo Crew"])], ["The Crew arrived.", "We saw Marlo today."], tag="b")
+    assert unsure == []
+    assert [r["gold"] for r in gold] == ["Marlo Crew"]
+    assert gold[0]["basis"] == "Marlo"
+
+
+def test_gold_none_requires_no_capitalised_mid_sentence_occurrence(tmp_path):
+    items = [_item("Kira", ["Marlo"])]
+    gold, unsure = _derive(tmp_path, items, ["kira ran.", "kira waved.", "We saw Kira."])
+    assert gold == []
+    assert len(unsure) == 1
+    assert "mostly lowercase" in unsure[0]["reason"]
+
+
+def test_short_spelling_variants_under_six_letters_are_not_gold(tmp_path):
+    gold, unsure = _derive(tmp_path, [_item("Miroh", ["Miro"])], ["I saw Miro."])
+    assert gold == []
+    assert len(unsure) == 1
+    assert "near spelling variant" in unsure[0]["reason"]
+
+
+def test_malformed_srt_without_blank_separators_does_not_join_cues_and_empty_cc(tmp_path):
+    p = tmp_path / "malformed.srt"
+    p.write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\nI saw Kira\n2\n00:00:02,500 --> 00:00:03,500\nVance ran.\n",
+        encoding="utf-8",
+    )
+    lines = cc.clean_cc(p.read_text(encoding="utf-8"))
+    assert lines == ["I saw Kira", "Vance ran."]
+    gold, unsure = cc.derive([_item("Kira Vance", ["Kira Vance"])], lines, "One Piece")
+    assert gold == []
+    assert len(unsure) == 1
+
+    gold, unsure = _derive(tmp_path, [_item("Kira", ["Kira Vance"])], [], tag="empty")
+    assert gold == []
+    assert len(unsure) == 1
+    assert "not in the CC" in unsure[0]["reason"]
+
+
+def test_near_variant_scan_skips_function_words_and_sentence_initial_words(tmp_path):
+    gold, unsure = _derive(tmp_path, [_item("Tomo", ["Maribe"])], ["Too late, he said."])
+    assert gold == []
+    assert len(unsure) == 1
+    assert "not in the CC" in unsure[0]["reason"]
+    assert "spelling variant" not in unsure[0]["reason"]
 
 
 def test_term_not_in_cc_and_near_variant_only_go_to_unsure(tmp_path):

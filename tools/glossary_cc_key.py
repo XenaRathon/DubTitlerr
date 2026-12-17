@@ -10,21 +10,24 @@ the repository; the CC file is passed as a path.
   python3 tools/glossary_cc_key.py score --items items.jsonl --gold gold-cc.jsonl --results FILE [FILE ...]
 
 `derive` looks at each verify item of the show (show starts with --show-prefix) that has candidates and
-is not a no-call control. The CC text is cleaned first: markup tags are removed, and music-note lines
-and lines that are only bracketed sound cues are dropped. A candidate title is ATTESTED when its full
-title, or one of its name parts (a word of 3+ letters that starts with a capital) occurs capitalised in
-the CC, at least once away from a sentence start, and the CC does not mostly use that word lowercase.
+is not a no-call control. The CC text is cleaned first: cues are split on timecode lines, markup tags
+are removed, and music-note lines and lines that are only bracketed sound cues are dropped.
+
+Attestation is about the TERM, not the candidate's other words. A candidate title is ATTESTED when
+(a) the term itself occurs in the CC capitalised at a non-sentence-initial position (or, failing that, a
+safe spelling variant of the term does), with lowercase not the majority usage, AND (b) the term (or
+that safe variant) is a whole word of the title, or the whole title. A safe spelling variant needs 6+
+letters on both sides and an edit distance of at most 1 (at most 2 when both have 9+ letters); short
+words match exactly or not at all. A generic title word that is not the term never attests.
 
 Outcome, never a guess:
-  * exactly one candidate is attested AND the item term matches it (equal, a name part of the candidate,
-    or a spelling variant of the candidate or one of its name parts; a common lowercase word or a
-    truncated prefix that is not a name part does not match) -> a gold row for that title, with the CC
-    word that attested it in `basis`;
+  * one or more candidates are attested -> a gold row accepting every attested candidate, with the best
+    one by candidate order as `gold`, and the CC word that attested them in `basis`;
   * no candidate is attested and the term occurs only as an ordinary lowercase word in the CC (lowercase
-    is its majority usage) -> a gold row for `none`;
-  * anything else (several conflicting candidates, only a sentence-initial capital, the term not in the
-    CC, a near spelling variant with no attested candidate, an ordinary common word as the term) -> one
-    row in the unsure file with the reason.
+    is its majority usage and it has no capitalised non-sentence-initial occurrence) -> `none`;
+  * anything else (only a sentence-initial capital, the term not in the CC, the term capitalised but not
+    a name part of any candidate, a majority-lowercase common word that also occurs capitalised, a near
+    spelling variant with no attested candidate) -> one row in the unsure file with the reason.
 
 `score` uses the open-bake-off row shape and canonical-answer convention (`glossary_score.load_items`,
 `load_results`, `row_pick`, `wilson`): the forward (`order: "fwd"`) result row per item and arm. Gold
@@ -57,17 +60,20 @@ _VARIANT_MIN_SIM = 0.85
 
 
 def _srt_blocks(text):
-    """Text lines of each SRT cue, wrapped cue lines joined with a space."""
+    """Text lines of each SRT cue, split on timecode lines with cue index lines dropped."""
     text = text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
-    for block in re.split(r"\n\s*\n", text):
-        lines = [ln.strip() for ln in block.split("\n") if ln.strip()]
-        if not lines:
-            continue
-        if len(lines) > 1 and lines[0].isdigit() and "-->" in lines[1]:
-            lines = lines[2:]
-        elif "-->" in lines[0]:
-            lines = lines[1:]
-        body = [ln for ln in lines if "-->" not in ln]
+    lines = [ln.strip() for ln in text.split("\n")]
+    time_idx = [i for i, ln in enumerate(lines) if "-->" in ln]
+    if not time_idx:
+        for ln in lines:
+            if ln and not ln.isdigit():
+                yield ln
+        return
+    starts = [i - 1 if i > 0 and lines[i - 1].isdigit() else i for i in time_idx]
+    for k, start in enumerate(starts):
+        end = starts[k + 1] if k + 1 < len(starts) else len(lines)
+        i = start + 1 if lines[start].isdigit() else start
+        body = [ln for ln in lines[i + 1 : end] if ln and "-->" not in ln]
         if body:
             yield " ".join(body)
 
@@ -105,7 +111,7 @@ def _sentence_initial(text, start):
 
 
 def _find_occurrences(text, tokens):
-    """[(start, capitalised, sentence_initial)] for a word or token phrase."""
+    """[(start, capitalised, sentence_initial, hit)] for a word or token phrase."""
     if not tokens:
         return []
     pattern = r"[^A-Za-z\n]+".join(re.escape(t) for t in tokens)
@@ -114,7 +120,7 @@ def _find_occurrences(text, tokens):
     for m in rx.finditer(text):
         hit = m.group(0)
         first = next((c for c in hit if c.isalpha()), "")
-        out.append((m.start(), first.isupper(), _sentence_initial(text, m.start())))
+        out.append((m.start(), first.isupper(), _sentence_initial(text, m.start()), hit))
     return out
 
 
@@ -130,82 +136,117 @@ def _usage(text, tokens):
         "cap_non_initial": len(cap_non_initial),
         "sentence_initial_only": bool(cap) and not cap_non_initial,
         "attested": bool(cap_non_initial) and len(lower) <= len(cap),
+        "attesting": cap_non_initial[0][3] if cap_non_initial else None,
     }
 
 
-def _name_parts(title):
-    """Words of 3+ letters that start with a capital, in title order."""
-    return [w for w in _words(title) if len(re.sub(r"[^A-Za-z]", "", w)) >= 3 and w[0].isupper()]
+def _word_index(text):
+    """casefold token -> capitalised/lowercase counts and first non-initial capitalised form."""
+    stats = {}
+    for m in _WORD_RE.finditer(text):
+        tok = m.group(0)
+        key = tok.casefold()
+        st = stats.setdefault(key, {"cap": 0, "lower": 0, "non_initial_cap": 0, "form": None})
+        first = next((c for c in tok if c.isalpha()), "")
+        if first.isupper():
+            st["cap"] += 1
+            if not _sentence_initial(text, m.start()):
+                st["non_initial_cap"] += 1
+                if st["form"] is None:
+                    st["form"] = tok
+        else:
+            st["lower"] += 1
+    return stats
 
 
-def _attest_candidate(title, text):
-    """(basis CC word, None) when attested, else (None, sentence-initial-only needle or None)."""
-    needles = [(title, _words(title))]
-    needles += [(part, [part]) for part in _name_parts(title)]
-    seen = set()
-    sentence_hit = None
-    for needle, tokens in needles:
-        key = _tokens_key(tokens)
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        u = _usage(text, tokens)
-        if u["attested"]:
-            return needle, None
-        if u["sentence_initial_only"] and sentence_hit is None:
-            sentence_hit = needle
-    return None, sentence_hit
+def _letters(s):
+    return re.sub(r"[^A-Za-z]", "", s)
 
 
-def _variant(a, b):
-    """A spelling variant of the same name; a truncated prefix is not a variant."""
-    ra = glossary_acquire.reduce_form(a)
-    rb = glossary_acquire.reduce_form(b)
+def _edit_distance(a, b):
+    if a == b:
+        return 0
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[len(b)]
+
+
+def _safe_variant(a, b):
+    """A safe spelling variant: 6+ letters on both sides, edit distance 1 (2 when both 9+)."""
+    ra, rb = glossary_acquire.reduce_form(a), glossary_acquire.reduce_form(b)
     if not ra or not rb or ra == rb:
         return False
-    if ra.startswith(rb) or rb.startswith(ra):
+    na, nb = len(_letters(ra)), len(_letters(rb))
+    if na < 6 or nb < 6:
         return False
-    return glossary_acquire.similarity(a, b) >= _VARIANT_MIN_SIM
+    limit = 2 if (na >= 9 and nb >= 9) else 1
+    if abs(na - nb) > limit:
+        return False
+    return _edit_distance(ra, rb) <= limit
 
 
-def _term_matches(term, title, text):
-    """(True, None) or (False, reason) under the maintainer's match rule."""
-    tw, cw = _words(term), _words(title)
-    if not tw:
-        return False, "term has no words"
-    tu = _usage(text, tw)
-    if tu["lower"] > tu["cap"]:
-        return False, f"term {term!r} is a common word in the CC (mostly lowercase); common word does not match"
+def _title_part(tw, cw, basis):
+    """True when the term (or its safe variant basis word) is a whole word of the title or the whole title."""
+    if not cw or not tw:
+        return False
     tkey = _tokens_key(tw)
-    if tkey == _tokens_key(cw):
-        return True, None
-    ckeys = [_tokens_key(cw[i : i + len(tw)]) for i in range(len(cw) - len(tw) + 1)]
-    if tkey in ckeys:
-        return True, None
-    rt, rtitle = glossary_acquire.reduce_form(term), glossary_acquire.reduce_form(title)
-    if rt and rt == rtitle:
-        return True, None
-    if _variant(term, title):
-        return True, None
-    if len(tw) == 1 and any(_variant(tw[0], part) for part in _name_parts(title)):
-        return True, None
-    return (
-        False,
-        f"term {term!r} does not match the attested candidate {title!r}: "
-        "not a name part and not a spelling variant (a truncated prefix is not a name part)",
-    )
+    if _tokens_key(cw) == tkey:
+        return True
+    n = len(tw)
+    for i in range(len(cw) - n + 1):
+        if _tokens_key(cw[i : i + n]) == tkey:
+            return True
+    if len(tw) == 1:
+        term_word = tw[0]
+        for w in cw:
+            lw = w.casefold()
+            if lw == term_word.casefold() or (basis and lw == basis.casefold()):
+                return True
+            if _safe_variant(term_word, w):
+                return True
+    return False
 
 
-def _near_variant(text, term):
-    """A capitalised CC word that is a near spelling variant of a word of the term, if any."""
-    words = [w for w in _words(term) if len(w) >= 3]
+def _attest_term(text, tw, stats):
+    """(basis CC word or None, term exact usage). Variant attestation needs 6+ letters."""
+    tu = _usage(text, tw)
+    if tu["attested"]:
+        return tu["attesting"], tu
+    if len(tw) == 1:
+        term_word = tw[0]
+        for key in sorted(stats):
+            st = stats[key]
+            if not st["non_initial_cap"] or st["lower"] > st["cap"]:
+                continue
+            if _safe_variant(term_word, key):
+                return st["form"], tu
+    return None, tu
+
+
+_STOPWORDS = frozenset(
+    "a an and are as at be but by for from had has have he her him his i if in into is it its me my no "
+    "not of on or our out she so that the their them then there these they this those to too up us was we "
+    "were what when where which who will with would you your".split()
+)
+
+
+def _near_variant(tw, stats):
+    """A capitalised non-initial, non-function CC word similar to a term word, if any."""
+    words = [w for w in tw if len(_letters(w)) >= 3]
     if not words:
         return None
-    for tok in _words(text):
-        if not (tok[0].isupper() or tok.isupper()):
+    for key in sorted(stats):
+        if key in _STOPWORDS or len(_letters(key)) < 3:
             continue
-        if any(_variant(w, tok) for w in words):
-            return tok
+        st = stats[key]
+        if not st["non_initial_cap"]:
+            continue
+        if any(glossary_acquire.similarity(w, key) >= _VARIANT_MIN_SIM for w in words):
+            return st["form"]
     return None
 
 
@@ -215,6 +256,7 @@ def _near_variant(text, term):
 def derive(items, cc_lines, show_prefix):
     """(gold rows, unsure rows) for the selected verify items. Never guesses."""
     text = "\n".join(cc_lines)
+    stats = _word_index(text)
     prefix = (show_prefix or "").casefold()
     gold_rows, unsure_rows = [], []
     for item in items:
@@ -236,36 +278,26 @@ def derive(items, cc_lines, show_prefix):
         if not titles:
             continue
         base = {"id": item.get("id"), "show": show, "term": term}
-        attested, sentence_hits = [], []
-        for title in titles:
-            basis, sent = _attest_candidate(title, text)
-            if basis is not None:
-                attested.append((title, basis))
-            elif sent:
-                sentence_hits.append((title, sent))
-        if len(attested) == 1:
-            title, basis = attested[0]
-            ok, why = _term_matches(term, title, text)
-            if ok:
-                gold_rows.append(
-                    {
-                        **base,
-                        "gold": title,
-                        "gold_accept": [title],
-                        "gold_source": "cc",
-                        "gold_kind": "attested",
-                        "basis": basis,
-                    }
-                )
-            else:
-                unsure_rows.append({**base, "reason": why})
+        tw = _words(term)
+        basis_word, tu = _attest_term(text, tw, stats)
+        attested = []
+        if basis_word is not None:
+            for title in titles:
+                if _title_part(tw, _words(title), basis_word):
+                    attested.append(title)
+        if attested:
+            gold_rows.append(
+                {
+                    **base,
+                    "gold": attested[0],
+                    "gold_accept": list(attested),
+                    "gold_source": "cc",
+                    "gold_kind": "attested",
+                    "basis": basis_word,
+                }
+            )
             continue
-        if len(attested) > 1:
-            listed = ", ".join(title for title, _ in attested)
-            unsure_rows.append({**base, "reason": f"several conflicting candidates attested: {listed}"})
-            continue
-        tu = _usage(text, _words(term))
-        if tu["lower"] > tu["cap"]:
+        if tu["lower"] > tu["cap"] and tu["cap_non_initial"] == 0 and tu["lower"] > 0:
             gold_rows.append(
                 {
                     **base,
@@ -277,17 +309,19 @@ def derive(items, cc_lines, show_prefix):
                 }
             )
             continue
-        if sentence_hits:
-            title, word = sentence_hits[0]
-            reason = f"only a sentence-initial capital in the CC ({word!r} in {title!r})"
-        elif tu["sentence_initial_only"] or (tu["cap"] and not tu["cap_non_initial"] and not tu["lower"]):
+        if tu["cap_non_initial"] > 0 or basis_word is not None:
+            if tu["lower"] > tu["cap"]:
+                reason = f"term {term!r} is mostly lowercase in the CC (common word) despite a capitalised occurrence"
+            elif basis_word is not None:
+                reason = f"term occurs in the CC but is not a name part of any candidate ({term!r})"
+            else:
+                reason = f"term occurs capitalised in the CC but no candidate is attested ({term!r})"
+        elif tu["cap"] and tu["cap_non_initial"] == 0:
             reason = f"only a sentence-initial capital in the CC ({term!r})"
-        elif tu["cap_non_initial"]:
-            reason = f"term occurs capitalised in the CC but no candidate is attested ({term!r})"
         else:
-            variant = _near_variant(text, term)
+            variant = _near_variant(tw, stats)
             if variant:
-                reason = f"near spelling variant {variant!r} with no attested candidate"
+                reason = f"near spelling variant {variant!r} does not match the term (no attested candidate)"
             else:
                 reason = "term not in the CC"
         unsure_rows.append({**base, "reason": reason})
