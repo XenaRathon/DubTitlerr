@@ -460,6 +460,10 @@ says so up front and stops at the first HTTP 404 with "model id not found, likel
 the dead model id per item. A 429 still honours `Retry-After` and trips the existing breaker, including for the `:free`
 arm.
 
+## Rule-explicit framing (`@rule`)
+
+`run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`, `jev-openrouter@rule`) is the rule-explicit framing arm: it asks the v1 verify question (candidate titles plus `none`, parsed as v1) with a frozen instruction stating the maintainer's rule (a full or partial name counts as a match; a common word or a truncated non-name does not). It covers verify items on choice decision arms only: acquire items are skipped, `--explain` works on `celeris@rule`, and its rows carry the full arm name and `"framing": "rule"`. It is reported next to v1 (and `@v2`), never instead of them.
+
 ## CC-track answer key (`tools/glossary_cc_key.py`)
 
 `derive --items items.jsonl --cc FILE.srt --show-prefix "One Piece" --out gold-cc.jsonl --unsure unsure.jsonl` builds

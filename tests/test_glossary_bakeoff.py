@@ -1595,6 +1595,124 @@ def test_the_request_estimate_for_a_v2_arm_leaves_out_single_candidate_and_acqui
     assert "at most 12 request(s) (4 item(s)" in capsys.readouterr().out  # 4 two-candidate items x 3
 
 
+# =====================================================================================
+# Framing @rule: rule-explicit question framing for the choice decision arms
+# =====================================================================================
+
+RULE_INSTRUCTION = (
+    'A term was mined from the English dub of "{show}". Pick the candidate wiki page that the term "{term}" names. '
+    "The term names a candidate when it is that candidate's full name, a part of it (a given name, a surname, or one "
+    "word of a longer name or title), or a spelling variant of one of those. A common word that only appears in or "
+    "resembles a candidate's name does not name it, and neither does a shortened word that is not itself a name part. "
+    'Choose "none" if the term names no candidate.'
+)
+
+
+def test_at_rule_arms_resolve_for_choice_decision_arms():
+    assert gb.RULE_INSTRUCTION == RULE_INSTRUCTION
+    for base_name in ("celeris", "jev", "jev-openrouter", "mercury-decide"):
+        base = gb.ARMS[base_name]
+        arm = gb.resolve_arm(f"{base_name}@rule")
+        assert arm.name == f"{base_name}@rule" and arm.framing == "rule" and arm.base == base_name
+        assert (arm.model, arm.url, arm.key_env, arm.provider, arm.kind) == (
+            base.model,
+            base.url,
+            base.key_env,
+            base.provider,
+            base.kind,
+        )
+        assert f"{base_name}@rule" in gb.ARM_CHOICES
+    assert gb.resolve_arm("celeris") is gb.ARMS["celeris"] and gb.ARMS["celeris"].framing == "v1"
+
+
+def test_resolve_arm_refuses_rule_for_span_and_non_decision_arms():
+    for bad in ("span-01-lite@rule", "longcat-2.5@rule", "qwen-local@rule", "nope@rule"):
+        with pytest.raises(KeyError):
+            gb.resolve_arm(bad)
+
+
+@pytest.mark.parametrize("bad", ["longcat-2.5@rule", "qwen-local@rule", "nemotron-super@rule", "nope@rule"])
+def test_only_decision_arms_have_a_rule(tmp_path, items_file, bad):
+    with pytest.raises(SystemExit) as e:
+        gb.main(["run", "--items", str(items_file), "--arm", bad, "--out", str(tmp_path / "o.jsonl")])
+    assert e.value.code == 2
+
+
+def test_the_rule_framing_refusal_for_a_span_arm_is_a_clear_argparse_error(tmp_path, items_file, capsys):
+    with pytest.raises(SystemExit) as e:
+        gb.main(["run", "--items", str(items_file), "--arm", "span-01-lite@rule", "--out", str(tmp_path / "o.jsonl")])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "@rule" in err and "Span" in err
+
+
+def test_the_rule_verify_question_is_v1_shape_with_the_frozen_instruction(tmp_path, items_file, monkeypatch):
+    seen = []
+    _fake_decide(monkeypatch, lambda m, s, q: _choice_for(q, "c2", 0.81), seen)
+    _, rows, _ = _run(tmp_path, items_file, "celeris@rule", "--stage", "verify", "--only", "gold")
+    q = seen[0]["questions"]["pick"]
+    assert q["type"] == "choice"
+    assert q["criteria"] == {"c1": "Zoro", "c2": "Roronoa Zoro", "none": "no candidate is the same named entity"}
+    assert q["instructions"] == RULE_INSTRUCTION.format(show="Alpha Show", term="Zoro")
+    assert seen[0]["state"] == {"show": "Alpha Show", "term": "Zoro"}
+    assert seen[0]["model"] == "celeris-1.1-decision" and seen[0]["key_env"] == "CELERIS_API_KEY"
+    r = rows[0]
+    assert r["arm"] == "celeris@rule" and r["framing"] == "rule" and r["order"] == "fwd" and r["error"] is None
+    assert r["parsed"]["canonical"] == "Roronoa Zoro" and r["parsed"]["choice"] == "c2"
+    assert r["parsed"]["confidence"] == 0.81
+
+
+def test_a_none_answer_under_rule_parses_to_canonical_empty(tmp_path, items_file, monkeypatch):
+    seen = []
+    _fake_decide(monkeypatch, lambda m, s, q: _choice_for(q, "none", 0.72), seen)
+    _, rows, _ = _run(tmp_path, items_file, "jev@rule", "--stage", "verify", "--only", "gold")
+    assert rows[0]["parsed"]["choice"] == "none" and rows[0]["parsed"]["canonical"] == ""
+
+
+def test_rule_runs_no_acquire_items_and_says_so(tmp_path, items_file, monkeypatch, capsys):
+    _fake_decide(monkeypatch, lambda m, s, q: _choice_for(q, "c1", 0.9))
+    _, rows, _ = _run(tmp_path, items_file, "mercury-decide@rule", "--stage", "both")
+    assert rows and all(r["id"].startswith("verify:") for r in rows)
+    assert "skipped (not applicable): 2" in capsys.readouterr().out
+
+
+def test_rule_and_v1_and_v2_rows_share_one_results_file_without_colliding(tmp_path, items_file, monkeypatch):
+    _fake_decide(monkeypatch, lambda m, s, q: _choice_for(q, "c1", 0.9) if "pick" in q else {})
+    out = tmp_path / "res" / "both.jsonl"
+    for arm in ("mercury-decide", "mercury-decide@rule", "mercury-decide@v2"):
+        gb.main(["run", "--items", str(items_file), "--arm", arm, "--out", str(out), "--stage", "verify", "--only", "gold"])
+    rows = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert sorted(r["arm"] for r in rows) == ["mercury-decide", "mercury-decide@rule", "mercury-decide@v2"]
+    assert "framing" not in next(r for r in rows if r["arm"] == "mercury-decide")
+    assert next(r for r in rows if r["arm"] == "mercury-decide@rule")["framing"] == "rule"
+    gb.main(
+        [
+            "run",
+            "--items",
+            str(items_file),
+            "--arm",
+            "mercury-decide@rule",
+            "--out",
+            str(out),
+            "--stage",
+            "verify",
+            "--only",
+            "gold",
+        ]
+    )
+    assert len(out.read_text(encoding="utf-8").splitlines()) == 3  # resume skipped only its own finished row
+
+
+def test_explain_is_allowed_for_the_celeris_rule_arm(tmp_path, items_file, monkeypatch):
+    srv = _FakeCelerisForRun()
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        _, rows, _ = _run(tmp_path, items_file, "celeris@rule", "--stage", "verify", "--only", "gold", "--explain", out="e.jsonl")
+    finally:
+        srv.close()
+    assert rows[0]["arm"] == "celeris@rule" and rows[0]["explanation"] == "Why pick."
+    assert srv.requests[0]["body"]["x_celeris"] == {"explain": True}
+
+
 # --- the Celeris arm (celeris-1.1-decision, OpenAI Decisions API shape) ---------------------------------------
 
 
