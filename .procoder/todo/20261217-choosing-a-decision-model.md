@@ -1,6 +1,6 @@
 # docs: a "Choosing a model" wiki page (speech, repair, decision) with the bake-off numbers
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-17
 Type: code
 Review: single
@@ -27,10 +27,36 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Acceptance criteria
 
-- [ ] docs/wiki/Choosing-a-Model.md exists with ASR, repair and decision sections (ASR linking the existing ASR page, which is unchanged), and its decision section says no hosted model is chosen by default, lists each working provider with its key variable, and gives the One Piece key results table with every number traceable to the sources and the uncertainty stated.
-- [ ] Each recommendation cites a number from the table; Home and README link the page; documentation-writer and humanize ran on it (writer seat, per page in Result); full suite and procoder check pass; diff --stat lists only Owns files.
+- [x] docs/wiki/Choosing-a-Model.md exists with ASR, repair and decision sections (ASR linking the existing ASR page, which is unchanged), and its decision section says no hosted model is chosen by default, lists each working provider with its key variable, and gives the One Piece key results table with every number traceable to the sources and the uncertainty stated.
+- [x] Each recommendation cites a number from the table; Home and README link the page; documentation-writer and humanize ran on it (writer seat, per page in Result); full suite and procoder check pass; diff --stat lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=07efc1da28e114f8cf57d830108b7559a18dee97980199471455d08c2d7a55cf -->
+
+Head: d1c9a1fa71a9933c8ac07efa452d5b5531118e22
+Criteria sha256: 6aa477b1a076b4c932b3dd8dfaa5232d84080b9c5bfa7ef75c2da8cc4711d51c
+
+- reviewer: coder3; review_sha 5146f8fec009b0f5fba47ff586a74e21de021ecf; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-choosing-a-decision-model/reviewer-5146f8f.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175539861/job/154734569535 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175539861/job/154734569456 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175539861/job/154734569194 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154734843705                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175545277/job/154734581583 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175545277/job/154734580955 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175545277/job/154734581618 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175545277/job/154734581551 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175545277/job/154734581575 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50175545277/job/154734581509 |
+
+<!-- close-gate:end -->
 
 ## Result
 
