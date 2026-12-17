@@ -10,6 +10,7 @@ that shipped since.
 
 ### Added
 
+- **Docs drift checker and documentation skill.** `scripts/check_docs_drift.py` checks versions, the quickstart, sidecar wording, experimental labels, issue-template examples and other cross-surface facts; `skills/dubtitlerr-documentation/` holds the canonical facts and release checklist.
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 
 ### Changed
