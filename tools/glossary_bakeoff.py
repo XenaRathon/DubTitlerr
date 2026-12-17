@@ -437,8 +437,8 @@ class Arm:
     key_env: str = ""
     extra_body: dict = field(default_factory=dict)
     third_party: bool = True
-    framing: str = "v1"  # "v2" for an `<arm>@v2` name: the post-hoc question framing (see V2_INSTRUCTION)
-    base: str = ""  # for an @v2 arm, the name of the registry entry it was made from
+    framing: str = "v1"  # "v2" or "rule" for an `<arm>@v2` / `<arm>@rule` name (see V2_INSTRUCTION, RULE_INSTRUCTION)
+    base: str = ""  # for an @v2 / @rule arm, the name of the registry entry it was made from
     provider: str = "openrouter"  # decision arms: which decisions API (see decision_client.PROVIDERS)
     delay: float = 0.0  # default pause between calls (seconds); --delay overrides, including with 0
     explain: bool = False  # Celeris only: request x_celeris explain and store the sentence on each row
@@ -502,18 +502,43 @@ V2_INSTRUCTION = (
 V2_SPAN_QUESTION = "Is the output a correct answer to the input?"
 V2_SPAN_CRITERIA = {"true": "the output is the wiki title the term refers to", "false": "it is not"}
 
+# Framing `@rule` states the maintainer's matching rule in the v1 question (the v1 shape over candidates PLUS none stays
+# unchanged; only the instruction text changes). Reported NEXT TO v1, never instead of it. Scope: verify items, choice
+# decision arms only (a Span arm takes noul questions only). The wording is frozen.
+RULE_SUFFIX = "@rule"
+RULE_INSTRUCTION = (
+    'A term was mined from the English dub of "{show}". Pick the candidate wiki page that the term "{term}" names. '
+    "The term names a candidate when it is that candidate's full name, a part of it (a given name, a surname, or one "
+    "word of a longer name or title), or a spelling variant of one of those. A common word that only appears in or "
+    "resembles a candidate's name does not name it, and neither does a shortened word that is not itself a name part. "
+    'Choose "none" if the term names no candidate.'
+)
+_SPAN_MODEL_PREFIX = "respan/span-01-lite"
+
 
 def resolve_arm(name):
-    """The registry entry for an arm name; `<decision arm>@v2` is that entry with framing v2 (rows carry the full name)."""
-    if name.endswith(V2_SUFFIX):
-        base = ARMS[name[: -len(V2_SUFFIX)]]
-        if base.kind != "decision":
-            raise KeyError(name)
-        return replace(base, name=name, framing="v2", base=base.name)
+    """The registry entry for an arm name; `<decision arm>@v2` and `<choice decision arm>@rule` are that entry with
+    framing v2 / rule (rows carry the full name)."""
+    for suffix, framing in ((V2_SUFFIX, "v2"), (RULE_SUFFIX, "rule")):
+        if name.endswith(suffix):
+            base = ARMS[name[: -len(suffix)]]
+            if base.kind != "decision":
+                raise KeyError(name)
+            if framing == "rule" and base.model.startswith(_SPAN_MODEL_PREFIX):
+                raise KeyError(name)
+            return replace(base, name=name, framing=framing, base=base.name)
     return ARMS[name]
 
 
-ARM_CHOICES = sorted([*ARMS, *(f"{n}{V2_SUFFIX}" for n, a in ARMS.items() if a.kind == "decision")])
+ARM_CHOICES = sorted(
+    [
+        *ARMS,
+        *(f"{n}{V2_SUFFIX}" for n, a in ARMS.items() if a.kind == "decision"),
+        # Span arms are listed so the run command can refuse @rule with a clear argparse message rather than a bare
+        # 'invalid choice'; resolve_arm still refuses them.
+        *(f"{n}{RULE_SUFFIX}" for n, a in ARMS.items() if a.kind == "decision"),
+    ]
+)
 
 
 def _arm_setting(arm, field_name):
@@ -585,7 +610,7 @@ def _explanation_for(res, qid):
 
 
 def _is_span(arm):
-    return _arm_setting(arm, "model").startswith("respan/span-01-lite")
+    return _arm_setting(arm, "model").startswith(_SPAN_MODEL_PREFIX)
 
 
 def _row(raw=None, parsed=None, latency=0.0, usage=None, error=None, **extra):
@@ -752,6 +777,8 @@ def _verify_decision(arm, item, titles):
     if _is_span(arm):
         return _verify_span(arm, item, titles)
     state, questions, options = glossary_decision.verify_question(item["show"], item["term"], titles)
+    if arm.framing == "rule":
+        questions["pick"]["instructions"] = RULE_INSTRUCTION.format(show=item["show"], term=item["term"])
     res = _decide(arm, state, questions)
     ans = res.answers["pick"]
     choice = ans["choice"]
@@ -900,9 +927,14 @@ def _startup_line(arm, stage):
     parts = []
     if stage in ("verify", "both"):
         parts.append("verify items: show title, mined term, wiki candidate titles")
-    if stage in ("acquire", "both") and arm.framing != "v2":
+    if stage in ("acquire", "both") and arm.framing not in ("v2", "rule"):
         parts.append("acquire items WITH quotes only: the two spellings and transcript quotes")
-    note = " [post-hoc framing v2: reported next to v1; no acquire items]" if arm.framing == "v2" else ""
+    if arm.framing == "v2":
+        note = " [post-hoc framing v2: reported next to v1; no acquire items]"
+    elif arm.framing == "rule":
+        note = " [framing rule: reported next to v1; no acquire items]"
+    else:
+        note = ""
     return f"run: arm={arm.name} ({_arm_setting(arm, 'model')}) sends to {host}: " + "; ".join(parts) + note
 
 
@@ -927,7 +959,9 @@ def _request_estimate(arm, items, order, done, retry_errors, reverse):
     """(items that would be sent, worst-case request count) for this run, before the first call."""
     n = total = 0
     for item in items:
-        if item["stage"] == "acquire" and (reverse or arm.framing == "v2" or (arm.third_party and _quotes(item) is None)):
+        if item["stage"] == "acquire" and (
+            reverse or arm.framing in ("v2", "rule") or (arm.third_party and _quotes(item) is None)
+        ):
             continue
         if _v2_needs_two_options(arm, item):
             continue
@@ -998,8 +1032,8 @@ def cmd_run(a):
             out.write("\n")  # a crash mid-row left a torn line; do not glue the next row onto it
         for item in items:
             key = (item["id"], arm.name, order, arm.explain)
-            if item["stage"] == "acquire" and (a.reverse or arm.framing == "v2"):
-                n["not_applicable"] += 1  # an acquire pair has no candidate list to reverse; v2 changes no acquire question
+            if item["stage"] == "acquire" and (a.reverse or arm.framing in ("v2", "rule")):
+                n["not_applicable"] += 1  # an acquire pair has no candidate list to reverse; v2/rule change no acquire question
                 continue
             if _v2_needs_two_options(arm, item):
                 n["single"] += 1
@@ -1253,7 +1287,18 @@ def main(argv=None):
     if a.cmd == "run":
         if not os.path.isfile(a.items):
             ap.error(f"--items: {a.items!r} is not a file")
-        arm = resolve_arm(a.arm)
+        try:
+            arm = resolve_arm(a.arm)
+        except KeyError:
+            if a.arm.endswith(RULE_SUFFIX):
+                ap.error(
+                    f"--arm {a.arm}: {RULE_SUFFIX} is only valid for choice decision arms (a Span arm takes noul questions only)"
+                )
+            raise
+        if arm.framing == "rule" and _is_span(arm):
+            ap.error(
+                f"--arm {a.arm}: {RULE_SUFFIX} is only valid for choice decision arms (a Span arm takes noul questions only)"
+            )
         if a.explain and arm.provider != "celeris":
             ap.error("--explain is only valid for the celeris arms")
         if os.path.realpath(a.out) == os.path.realpath(a.items):
