@@ -10,6 +10,7 @@ that shipped since.
 
 ### Added
 
+- **Docs: "Choosing a model" wiki page.** One page for choosing the speech, repair and decision models, with the bake-off numbers, the rule-explicit decision question, each provider's key variable, and why no hosted model is chosen by default.
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 
 ### Fixed

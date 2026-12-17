@@ -25,6 +25,7 @@ It runs as one container, per episode, incrementally.
 | Look up a variable, a filename, a schema    | **[Reference](Reference.md)**                                                             |
 | Understand why it behaves the way it does   | **[Why it works this way](Why-It-Works-This-Way.md)**                                     |
 | Pick a transcription model for your GPU     | **[Choosing an ASR model](Choosing-an-ASR-Model.md)**                                     |
+| Pick a model: speech, repair or decisions   | **[Choosing a model](Choosing-a-Model.md)**                                               |
 | Point an AI agent at the project            | **[Agent guide](https://github.com/xenarathon/DubTitlerr/blob/main/docs/AGENT-GUIDE.md)** |
 
 ---

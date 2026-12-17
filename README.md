@@ -92,6 +92,7 @@ Then open `http://<host>:8842/review/setup` to create the admin account. Finishe
 | [Reference](https://github.com/XenaRathon/DubTitlerr/wiki/Reference)                         | Every variable, glossary field, sidecar, stage outcome, and route.        |
 | [Why it works this way](https://github.com/XenaRathon/DubTitlerr/wiki/Why-It-Works-This-Way) | The reasoning behind the guards, queues, and defaults.                    |
 | [Choosing an ASR model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-an-ASR-Model) | Measured evidence behind the transcription defaults.                      |
+| [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model)           | Measured evidence for picking ASR, repair and decision models.            |
 | [Agent guide](docs/AGENT-GUIDE.md)                                                           | Setup, troubleshooting, and contributing in agent-actionable form.        |
 
 ## Upgrading from 0.3.0
