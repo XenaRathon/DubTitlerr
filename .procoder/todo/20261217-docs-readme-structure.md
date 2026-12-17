@@ -29,9 +29,6 @@ Gate: procoder check and the full test suite (.venv/bin first on PATH, single -q
 
 ## Evidence
 
-47c49209228360aefa927cf1126459655e1b5dcb reviewer @ code-reviewer: REJECT
-0aae95e222f810a2a558635ddcbc8a9090ddeec7 reviewer @ code-reviewer: PASS
-
 ## Result
 
 Round 2 (fixes for the reviewer's REJECT of 47c4920). Work is on branch `docs/readme-structure`; HEAD is the commit that contains this file (its sha is in the writer's report and `git log -1`), no AI trailer, not pushed.
@@ -65,3 +62,8 @@ Skills loaded with the Skill tool: documentation-writer, then humanize (docs pro
 ### Escalations
 
 - The older Home.md roadmap item "Porting from the SaxxyToo fork" (#117) names a third-party fork's handle. It is on main already and outside this task, so it is untouched; the boss or user decides whether to reword it.
+
+### Review verdicts
+
+- 47c49209228360aefa927cf1126459655e1b5dcb reviewer @ code-reviewer: REJECT
+- 0aae95e222f810a2a558635ddcbc8a9090ddeec7 reviewer @ code-reviewer: PASS
