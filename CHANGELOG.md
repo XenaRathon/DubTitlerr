@@ -15,6 +15,7 @@ that shipped since.
 ### Fixed
 
 - **Docs: stale text corrected.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in and drop the retired Jules instructions; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
+- **Docs: AGENTS.md rewritten for agent readers.** Same rules and facts, tighter wording; the per-editor copies regenerated from it.
 
 ## 0.4.3 - 2026-12-17
 
