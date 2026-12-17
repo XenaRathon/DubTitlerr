@@ -1,6 +1,6 @@
 # feat(tools): a CC-track answer key for the glossary bake-off
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-16
 Type: code
 Review: single
@@ -13,20 +13,46 @@ Checkout: a worktree on branch `feat/cc-answer-key`, from origin/main
 
 Two subcommands in a new `tools/glossary_cc_key.py`, reading `items.jsonl` (from `glossary_bakeoff build-set`) and a CC subtitle file given by path:
 
-- `derive --items items.jsonl --cc FILE.srt --show-prefix "One Piece" --out gold-cc.jsonl --unsure unsure.jsonl`: for each verify item of that show that has candidates and is not a no-call control, decide from the CC text only. Clean the CC first (drop `<i>` and other tags, music-note and bracketed sound-effect lines). A candidate is *attested* when its full title, or one of its name parts (a word of 3+ letters that starts with a capital), occurs capitalised in the CC and the lowercase form of that word is not the way the CC mostly uses it. Then: exactly one candidate attested -> gold = that candidate (accepted set = every attested candidate); the term occurs in the CC only as an ordinary lowercase word and no candidate is attested -> gold = `none`; anything else (several conflicting candidates, only a sentence-initial capital, the term not in the CC at all, a near spelling variant with no attested candidate) -> `unsure`, written with the reason, never guessed. Every gold row records its basis (which CC word attested it) so it can be checked by hand.
+- `derive --items items.jsonl --cc FILE.srt --show-prefix "One Piece" --out gold-cc.jsonl --unsure unsure.jsonl`: for each verify item of that show that has candidates and is not a no-call control, decide from the CC text only. Clean the CC first (drop `<i>` and other tags, music-note and bracketed sound-effect lines). A candidate is _attested_ when its full title, or one of its name parts (a word of 3+ letters that starts with a capital), occurs capitalised in the CC and the lowercase form of that word is not the way the CC mostly uses it. Then: exactly one candidate attested -> gold = that candidate (accepted set = every attested candidate); the term occurs in the CC only as an ordinary lowercase word and no candidate is attested -> gold = `none`; anything else (several conflicting candidates, only a sentence-initial capital, the term not in the CC at all, a near spelling variant with no attested candidate) -> `unsure`, written with the reason, never guessed. Every gold row records its basis (which CC word attested it) so it can be checked by hand.
 - `score --items items.jsonl --gold gold-cc.jsonl --results FILE [FILE ...]`: for each arm in the results, over the gold items it answered: correct, wrong title, missed (said none where a title was right), over-matched (picked a title where none was right), n, and rates with Wilson 95% intervals; an arm's failed or missing rows count as a miss and are listed. Use the same row shape and canonical-answer convention as `glossary_bakeoff score` (reuse its helpers, do not copy them). Results files may contain explain-mode rows (an extra `explanation` field): ignore it.
 
 The tool takes the CC path as an argument. IMPORTANT, public repo: never commit any real subtitle text, real episode lines or real CC content; tests use tiny synthetic fixtures only (made-up names and lines). The task file and the docs carry no local paths or personal data.
 
 ## Acceptance criteria
 
-- [ ] `derive` produces a gold row (accepted titles and a recorded basis) only when exactly the rules above hold, `none` gold for a term used only as an ordinary word, and writes every other case to the unsure file with a reason; it never guesses.
-- [ ] A name part or spelling variant of an attested candidate counts as a match (given name, surname, one word of a longer title); a common word or a truncated prefix that is not a name part does not; there are tests for each of these with synthetic names.
-- [ ] CC cleaning drops tags, music-note lines and bracketed sound cues before matching, and handles a sentence-initial capital without treating it as attestation on its own.
-- [ ] `score` reports correct / wrong / missed / over-matched per arm with Wilson intervals over the gold items, counts failed or missing rows as misses, and ignores an `explanation` field.
-- [ ] Tests first with RED lines; the full suite, `procoder check` and ruff pass; no real subtitle text anywhere in the diff.
+- [x] `derive` produces a gold row (accepted titles and a recorded basis) only when exactly the rules above hold, `none` gold for a term used only as an ordinary word, and writes every other case to the unsure file with a reason; it never guesses.
+- [x] A name part or spelling variant of an attested candidate counts as a match (given name, surname, one word of a longer title); a common word or a truncated prefix that is not a name part does not; there are tests for each of these with synthetic names.
+- [x] CC cleaning drops tags, music-note lines and bracketed sound cues before matching, and handles a sentence-initial capital without treating it as attestation on its own.
+- [x] `score` reports correct / wrong / missed / over-matched per arm with Wilson intervals over the gold items, counts failed or missing rows as misses, and ignores an `explanation` field.
+- [x] Tests first with RED lines; the full suite, `procoder check` and ruff pass; no real subtitle text anywhere in the diff.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=ad27237ae0c634198f8149a995009c3ec963c2d544e3c34048a4761ef08710c7 -->
+
+Head: 3d578b50336e43d82f1f6942db9a2bd879ed9a1b
+Criteria sha256: 0843265b8c766cd6315b220774c1a86d82957702e19e86bad0e1a1a910056d00
+
+- reviewer: code-reviewer4; review_sha bc55c453594708338aad105f7a4e5a63ff83bb7c; verdict PASS; file /home/xena/work/code/.team/reviews/20261216-cc-answer-key/reviewer-bc55c45.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991986196/job/154097594434 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991986196/job/154097594558 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991986196/job/154097594039 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154097828499                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991991566/job/154097606738 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991991566/job/154097607136 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991991566/job/154097607139 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991991566/job/154097607049 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991991566/job/154097607273 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49991991566/job/154097607034 |
+
+<!-- close-gate:end -->
 
 ## Result
 
