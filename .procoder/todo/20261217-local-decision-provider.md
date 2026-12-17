@@ -66,3 +66,7 @@ Implemented on branch `feat/local-decision-provider`.
 
 None.
 
+### Review verdicts
+
+- e7018722610dafd4dea2a13c3965801e32f9fc14 reviewer @ coder2: REJECT
+
