@@ -58,6 +58,7 @@ None.
 ### Review verdicts
 
 - fc396051e2d50029af25b6a0eb5366dcbda3226b reviewer @ freebuff: REJECT
+- 90d1cfa419c720e60b319abda3ff8f5a7568fdd2 reviewer @ freebuff: PASS
 
 ### Round 2
 
