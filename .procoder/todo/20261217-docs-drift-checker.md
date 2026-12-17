@@ -1,6 +1,6 @@
 # feat(docs): adopt a docs drift checker (scripts/check_docs_drift.py) and the dubtitlerr-documentation skill (#160)
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-17
 Type: code
 Review: single
@@ -28,11 +28,37 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Acceptance criteria
 
-- [ ] scripts/check_docs_drift.py implements the base rules plus the listed changes, stdlib only and read-only, with a test per rule (clean and dirty) that fails without the rule, and reports no hard findings on origin/main (output pasted).
-- [ ] skills/dubtitlerr-documentation/ holds the corrected SKILL.md and references, and the writing-for-agents skill ran on them (writer seat, per file in Result); AGENT-GUIDE and CHANGELOG each gain one line; no workflow file changed.
-- [ ] Full suite and procoder check pass; diff --stat lists only Owns files.
+- [x] scripts/check_docs_drift.py implements the base rules plus the listed changes, stdlib only and read-only, with a test per rule (clean and dirty) that fails without the rule, and reports no hard findings on origin/main (output pasted).
+- [x] skills/dubtitlerr-documentation/ holds the corrected SKILL.md and references, and the writing-for-agents skill ran on them (writer seat, per file in Result); AGENT-GUIDE and CHANGELOG each gain one line; no workflow file changed.
+- [x] Full suite and procoder check pass; diff --stat lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=6063826a437840a5f1d76d00a930aacee95e0972a33b652f28e976eadb005a32 -->
+
+Head: bb69437e828a5f127f1a1b805686311f4c791629
+Criteria sha256: 7b97839380e8711bfdbe5cc81a7a52b3afeab6f6d6d8833a860c849988074045
+
+- reviewer: freebuff; review_sha c8d459e2681f19bdb16f2e177e68111671b5618a; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-docs-drift-checker/reviewer-c8d459e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165638369/job/154699981834 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165638369/job/154699981926 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165638369/job/154699981246 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154700409853                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165644519/job/154699993206 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165644519/job/154699993299 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165644519/job/154699992769 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165644519/job/154699993176 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165644519/job/154699993417 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50165644519/job/154699993310 |
+
+<!-- close-gate:end -->
 
 ## Result
 
