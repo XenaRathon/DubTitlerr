@@ -1,9 +1,9 @@
 # Canonical facts — DubTitlerr
 
 **Stamp: v0.4.3, verified 2026-12-17 against the released tag and the live
-repo/site/wiki.** Update this file FIRST on every release, then propagate to
-the surfaces in its Source column. A fact not listed here is not canonical —
-add it with its source before restating it anywhere.
+repo/site/wiki.** On every release, update this file first, then propagate to
+the surfaces in its Source column. Add a fact here, with its source, before
+restating it anywhere; only listed facts are canonical.
 
 | Fact                  | Value as of v0.4.3                                                                                                                                                                                                                                        | Canonical source                                  |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |

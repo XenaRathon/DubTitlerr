@@ -64,3 +64,13 @@ Content commit: 67b00e30eb20b38b72a7c897f56a181f1555a356 (branch `feat/docs-drif
 ### Suggested workflow step (no workflow file changed)
 
 Add a docs-drift job to `.github/workflows/ci.yml` (or a separate `docs-drift.yml`) on `pull_request` paths `README.md`, `CHANGELOG.md`, `AGENTS.md`, `docs/**`, `skills/**`, `.env.example`, `.github/ISSUE_TEMPLATE/**`, `scripts/check_docs_drift.py` and the per-editor rule files: checkout the app, shallow-clone the public site repo (and optionally the subtitles repo) into sibling directories, read the release version from `pyproject.toml`, and run `python3 scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version "$VER" --subtitles ../DubTitlerr-subtitles`. Run the same command from a scheduled/nightly job against main before a tag; do not use `--strict` until the sunset-dated upgrade-tellings warning is retired.
+
+### Writer passes
+
+Reader: an agent (or maintainer) editing docs or cutting a release. writing-for-agents pass; every fact, command and rule kept.
+
+- `skills/dubtitlerr-documentation/SKILL.md` — description rewritten as a trigger pointer (editing README/CHANGELOG/AGENTS/wiki/site, before every release) carrying the exact checker command; body is now imperative ("You are that someone"), rules tightened, negations turned positive (hand-edit ban -> "the copies are generated output"), surface table and per-editor list unchanged, `procoder format` applied.
+- `skills/dubtitlerr-documentation/references/canonical-facts.md` — stamp paragraph reworded (update first, add with source before restating); table and sunset notices untouched.
+- `skills/dubtitlerr-documentation/references/release-checklist.md` — intro shortened; steps 5, 7, 8, 10 reworded with completion criteria ("Done when it exits 0 and prints OK", anchors "land on a heading"); inventory table untouched.
+- `docs/AGENT-GUIDE.md` — the one new line is already a command plus pointer; unchanged.
+- Spot-checked against README: sidecar filenames `.eng.dubtitles.ass`/`.srt`, image Python 3.10 vs source 3.11+. Escalations: none.

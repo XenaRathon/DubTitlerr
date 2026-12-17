@@ -1,8 +1,8 @@
 # Release checklist — DubTitlerr documentation
 
 Run top to bottom on every release. Steps marked **[maintainer]** wait for the
-maintainer; everything else is agent work. Release tags are cut only with the
-maintainer's approval; the docs work below is what makes that approval a formality.
+maintainer; the rest is agent work. The maintainer approves the tag; finishing
+this list first makes that approval a formality.
 
 1. **CHANGELOG.md** — add the new section at the top, format
    `## X.Y.Z - YYYY-MM-DD` (this heading is what the site's whats-new page and
@@ -28,7 +28,7 @@ maintainer's approval; the docs work below is what makes that approval a formali
    `.kilo/rules/procoder.md`, `.kilocode/rules/procoder.md`,
    `.kiro/steering/procoder.md`, `.qoder/rules/procoder.md`,
    `.roo/rules/procoder.md`, `.windsurf/rules/procoder.md` and
-   `skills/procoder/SKILL.md`); do not hand-edit them.
+   `skills/procoder/SKILL.md`); they are generated output.
 6. **Site repo (`dubtitlerr.com`)** —
    - `src/content/docs/docs/getting-started.md`: new pin;
    - `src/content/docs/docs/whats-new.md`: expanded summary for the release,
@@ -38,9 +38,9 @@ maintainer's approval; the docs work below is what makes that approval a formali
      constants;
    - site `AGENTS.md`: the "latest released tag (`vX.Y.Z` at the time of
      writing)" line.
-7. **Run the drift checker and fix everything it finds.** Warnings are
-   blockers by policy even though the tool exits 0 without `--strict` (except
-   notices the checker marks as sunset-dated):
+7. **Run the drift checker and fix everything it finds.** Treat warnings as
+   blockers even though the tool exits 0 without `--strict`, except notices
+   the checker marks as sunset-dated:
 
    ```sh
    python3 scripts/check_docs_drift.py \
@@ -50,17 +50,17 @@ maintainer's approval; the docs work below is what makes that approval a formali
      --wiki /path/to/DubTitlerr.wiki   # optional clone of the live wiki
    ```
 
-   Expected clean result: exit 0 and "OK: no drift found."
+   Done when it exits 0 and prints "OK: no drift found."
 
 8. **Verify anchors.** Every `#anchor` another surface points at
    (`Reference#publish-gate`, `CHANGELOG.md#XYZ---date`, in-page `#asr-backend`
-   links) resolves in the changed files.
+   links) resolves in the changed files. Done when each one lands on a heading.
 9. **[maintainer] Cut the tag and publish the release.** The release body is
    the new CHANGELOG section, pasted verbatim.
 10. **Sunset review.** Walk the sunset-dated notices table in
-    `references/canonical-facts.md` and remove/keep each notice per its rule.
-    Removing one means editing every telling at once (README, site whats-new,
-    site getting-started, wiki Home) and re-running the checker.
+    `references/canonical-facts.md`; keep or remove each notice per its rule.
+    Remove a notice from every telling at once (README, site whats-new, site
+    getting-started, wiki Home), then re-run the checker.
 
 ## Known-telling inventory (what must move together)
 

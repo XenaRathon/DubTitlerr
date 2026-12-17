@@ -1,10 +1,10 @@
 ---
 name: dubtitlerr-documentation
 description: >-
-  Keep DubTitlerr's documentation and website consistent with the released
-  DubTitlerr. Use this skill when changing README.md, CHANGELOG.md, AGENTS.md,
-  docs/wiki/*, the docs site (dubtitlerr.com), or when preparing a release,
-  writing release notes, or checking whether the surfaces have drifted apart.
+  Use when editing README.md, CHANGELOG.md, AGENTS.md, docs/wiki/*, or the
+  dubtitlerr.com site, and before every release, to keep every public surface
+  agreeing with the latest released tag. Check drift with
+  `python3 scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version X.Y.Z`.
 license: GPL-3.0
 metadata:
   category: documentation
@@ -13,72 +13,67 @@ metadata:
 
 # DubTitlerr documentation
 
-DubTitlerr's product facts live on several surfaces that are edited by hand: the
-app repo's README, CHANGELOG, AGENTS.md and its generated per-editor copies,
-docs/wiki/*, and the dubtitlerr.com repo (homepage + docs pages). They agree
-only because someone keeps agreeing them. This skill is that someone's
-procedure.
+DubTitlerr's product facts live on several hand-edited surfaces: the app
+repo's README, CHANGELOG, AGENTS.md (plus its generated per-editor copies) and
+docs/wiki/\*, and the dubtitlerr.com repo (homepage and docs pages). They agree
+only while someone keeps them agreeing. You are that someone.
 
-## The rules
+## Rules
 
-1. **Released facts only on public surfaces.** A claim on README, the wiki, or
-   dubtitlerr.com must hold for the latest _released_ tag, not for main. Work
-   that exists only on main stays off every public surface until it is released.
-   This is the site repo's AGENTS.md "facts rule"; it governs all surfaces.
+1. **Released facts only.** A claim on README, the wiki or dubtitlerr.com must
+   hold for the latest _released_ tag. Work that exists only on main stays off
+   every public surface until release. This is the site repo's AGENTS.md
+   "facts rule"; it governs all surfaces.
 2. **Label experimental work.** Anything opt-in and not the tested default
-   (ASR_BACKEND=audiocpp, FFMPEG_SSH) is written as experimental, off by
-   default, with what the _default_ does stated. Never present it as the
-   pipeline's behavior.
-3. **No invented facts.** No user counts, no accuracy figures, no timings, no
-   player-support claims, no testimonials. If a number would help, open an
+   (`ASR_BACKEND=audiocpp`, `FFMPEG_SSH`) reads as experimental and off by
+   default, with the _default_ behavior stated beside it.
+3. **Invent nothing.** User counts, accuracy figures, timings, player-support
+   claims and testimonials need a measurement. If a number would help, open an
    issue describing what to measure and how.
-4. **One claim, one canonical home.** Before you restate a fact on another
-   surface, check `references/canonical-facts.md` for the home the fact already
-   has. Restate only with a link to the home, or as an exact copy that the
-   release checklist keeps in sync (quickstart block, upgrade caution).
-5. **Update the canonical facts first.** When a release changes a default, a
-   filename, a threshold, or a behavior, edit `references/canonical-facts.md`
-   in the same PR, then propagate.
+4. **One home per claim.** Look the fact up in `references/canonical-facts.md`
+   before restating it. Restate it as a link to its home, or as an exact copy
+   the release checklist keeps in sync (quickstart block, upgrade caution).
+5. **Canonical facts first.** When a release changes a default, filename,
+   threshold or behavior, edit `references/canonical-facts.md` in the same PR,
+   then propagate.
 
-## Where things live
+## Surfaces
 
-| Surface   | Path                            | Role                                                                                                                                                                                                                                                                                                                                                                                          |
-| --------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| App repo  | `README.md`                     | Pitch, install, quickstart, upgrade notes, what's new; its Quickstart block is the source copied verbatim to the site                                                                                                                                                                                                                                                                         |
-| App repo  | `CHANGELOG.md`                  | Full release record (the source of release notes)                                                                                                                                                                                                                                                                                                                                             |
-| App repo  | `AGENTS.md` + per-editor copies | Agent-facing notes; `procoder agents` regenerates `.agents/rules/procoder.md`, `.clinerules/procoder.md`, `.cursor/rules/procoder.mdc`, `.github/copilot-instructions.md`, `.kilo/rules/procoder.md`, `.kilocode/rules/procoder.md`, `.kiro/steering/procoder.md`, `.qoder/rules/procoder.md`, `.roo/rules/procoder.md`, `.windsurf/rules/procoder.md` and `skills/procoder/SKILL.md` from it |
-| App repo  | `docs/wiki/*.md`                | Mirrors of the live GitHub wiki; edit here, then sync to the wiki                                                                                                                                                                                                                                                                                                                             |
-| App repo  | `docs/AGENT-GUIDE.md`           | Agent setup, CI checks, PR checklist, sign-off list                                                                                                                                                                                                                                                                                                                                           |
-| Site repo | `src/pages/index.astro`         | Homepage; the `install` const copies the README Quickstart verbatim                                                                                                                                                                                                                                                                                                                           |
-| Site repo | `src/content/docs/docs/*.md`    | Getting started, What's new, Configuration, Links; getting-started copies the README Quickstart verbatim                                                                                                                                                                                                                                                                                      |
-| Companion | `DubTitlerr-subtitles`          | Published files; every file is unreviewed machine output — say so wherever you mention it                                                                                                                                                                                                                                                                                                     |
+| Surface   | Path                            | Role                                                                                                                                                                                                                                                                                                                                                                                    |
+| --------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| App repo  | `README.md`                     | Pitch, install, quickstart, upgrade notes, what's new. Its Quickstart block is the source the site copies verbatim.                                                                                                                                                                                                                                                                     |
+| App repo  | `CHANGELOG.md`                  | Full release record; source of release notes                                                                                                                                                                                                                                                                                                                                            |
+| App repo  | `AGENTS.md` + per-editor copies | Agent notes. `procoder agents` regenerates `.agents/rules/procoder.md`, `.clinerules/procoder.md`, `.cursor/rules/procoder.mdc`, `.github/copilot-instructions.md`, `.kilo/rules/procoder.md`, `.kilocode/rules/procoder.md`, `.kiro/steering/procoder.md`, `.qoder/rules/procoder.md`, `.roo/rules/procoder.md`, `.windsurf/rules/procoder.md` and `skills/procoder/SKILL.md` from it. |
+| App repo  | `docs/wiki/*.md`                | Mirrors of the live GitHub wiki; edit here, then sync to the wiki                                                                                                                                                                                                                                                                                                                       |
+| App repo  | `docs/AGENT-GUIDE.md`           | Agent setup, CI checks, PR checklist, sign-off list                                                                                                                                                                                                                                                                                                                                     |
+| Site repo | `src/pages/index.astro`         | Homepage; the `install` const copies the README Quickstart verbatim                                                                                                                                                                                                                                                                                                                     |
+| Site repo | `src/content/docs/docs/*.md`    | Getting started (copies the README Quickstart verbatim), What's new, Configuration, Links                                                                                                                                                                                                                                                                                               |
+| Companion | `DubTitlerr-subtitles`          | Published files; every file is unreviewed machine output, so say so wherever you mention it                                                                                                                                                                                                                                                                                             |
 
 ## On every change
 
-- If you touch a fact that appears on more than one surface, update every
-  surface in the same PR and run `scripts/check_docs_drift.py` (see
-  `references/release-checklist.md` for the command).
-- The install/quickstart block has one source: `README.md`. It is copied
-  verbatim to site getting-started and the homepage `install` const. Change all
-  three or none.
-- The 0.3.0 upgrade caution exists in four tellings (README full steps, site
-  whats-new full steps, site getting-started condensed, wiki Home condensed).
-  They must agree; the checker watches them as sunset-dated warnings.
-- If `AGENTS.md` changes, regenerate every per-editor copy and
-  `skills/procoder/SKILL.md` from it with `procoder agents`; do not hand-edit
-  the copies.
+- A fact on more than one surface changes on every surface in the same PR.
+  Then run the checker (command in `references/release-checklist.md`, step 7).
+- The quickstart block has one source, `README.md`, copied verbatim to site
+  getting-started and the homepage `install` const. Change all three or none.
+- The 0.3.0 upgrade caution has four tellings (README full, site whats-new
+  full, site getting-started condensed, wiki Home condensed). Keep them
+  agreeing; the checker reports them as sunset-dated warnings.
+- After editing `AGENTS.md`, run `procoder agents` to regenerate every
+  per-editor copy and `skills/procoder/SKILL.md`; the copies are generated
+  output.
 
 ## On every release
 
-Follow `references/release-checklist.md` end to end, then run the drift
-checker with the new version before the tag is cut. Release tags wait for the
+Work `references/release-checklist.md` end to end, then run the drift checker
+with the new version before the tag is cut. Release tags wait for the
 maintainer's approval; the docs work does not.
 
 ## Terminology
 
-- **Dubtitle** — the project's word for dub-matching subtitles. Use it.
-- **Reference track** — the show's own English subtitle track that repair
-  anchors on. Until the surfaces agree on this name, match whatever wording the
-  surface already uses and do not introduce a new synonym.
-- **Sidecar** — the default delivery: the subtitle beside the video, the video
-  untouched. Mux is the opt-in exception and is always described as such.
+- **Dubtitle**: the project's word for dub-matching subtitles.
+- **Reference track**: the show's own English subtitle track that repair
+  anchors on. Surfaces do not yet agree on this name; reuse the wording the
+  surface you are editing already has, and coin no synonym.
+- **Sidecar**: the default delivery, the subtitle beside the untouched video.
+  Mux is the opt-in exception; always describe it as such.
