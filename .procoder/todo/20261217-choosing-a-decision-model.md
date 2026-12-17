@@ -33,3 +33,24 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 ## Evidence
 
 ## Result
+
+Content commit: 26e5b5c7eda055fbd807866235640c1ada246644 (branch `docs/choosing-a-decision-model`, not pushed). Draft complete; the writer seat's documentation-writer and humanize passes remain for the writer.
+
+### What changed
+
+- `docs/wiki/Choosing-a-Model.md` (new) — one understanding-oriented page with an at-a-glance table and sections for speech recognition (ASR), repair, and glossary decisions. Covers the One Piece S23E09 and pooled Kaguya + One Piece ASR results, the repair backends/models and the 107-verdict repair comparison plus the 2026-09-01 anchored bake-off, and all decision-model content from the earlier draft; `Choosing-a-Decision-Model.md` was not added. Links `Choosing-an-ASR-Model.md`, which is unchanged.
+- `docs/wiki/Home.md` — one row in the Start here page list linking `Choosing-a-Model.md`.
+- `README.md` — one row in the Documentation table linking the wiki `Choosing-a-Model` page.
+- `CHANGELOG.md` — one line under `[Unreleased]` → `### Added` naming the page.
+- Task file — carried the maintainer's updated Description and applied `procoder format` (mechanical); this Result added.
+
+### Evidence
+
+- **ASR facts.** One Piece S23E09 results (exact full/lyrics-free WER, bootstrap verdicts, 510 cues / 2,394 words / 49 song cues / 307 words / 2,087 lyrics-free words, Gemini addendum) from the 2026-12-17 One Piece S23E09 ASR handoff. Pooled lyrics-free and full tables (13,563 / 16,081 words, 2,000 paired resamples, exact errors/WER/diffs, Kaguya lyrics-free figures, caveats) from the 2026-12-17 pooled lyrics-free handoff. No numbers added beyond those two files; no transcript or subtitle text copied.
+- **Repair facts.** Local default `REPAIR_BACKEND=llamacpp`, `REPAIR_MODEL=qwen3-4b-instruct` at `repair.py:171,177`; the 107-verdict One Pace table (Q8_0, all models, hit/trap/wrong/s per line) and the three unjudged candidates from `docs/superpowers/specs/2026-08-31-public-beta-design.md:342-371`; the 2026-09-01 anchored bake-off (four candidates, zero hallucinations / drops / verbatim imports) and the 59/90 vs 43/90 unanchored result from `repair.py:158-171`; test-before-switch tooling from `docs/wiki/How-To-Guides.md:311-345`. No measured hosted-repair comparison exists in the repo, and the page says so.
+- **Decision facts.** 108-item One Piece key table and caveats (`34`/`74`, ±9 points, 50/50/9, 7 arms, 404 arms, $0.004/$0.042 and latency) and `@rule` table/findings from `research/board-audit-input/152-full.md:59-96`; the 400-item run figures from `152-full.md:5-25,48-57`; verify/acquire questions, defaults and sent fields from `glossary_decision.py:9-30,63-97,162-163,265-274`; providers/key variables/model ids from `decision_client.py:47-70` and the Celeris task file lines 16-27; Celeris usage sentence added per the lead note and cited as **maintainer's Celeris usage dashboard, 2026-12-17**; PLAN.md for the Celeris/answer-key background.
+- **Verification.** `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` (full suite) → `EXIT=0`; `procoder check` → `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)`; no `Choosing-a-Decision-Model` references remain. `git diff --stat` lists only Owns files.
+
+### Escalations
+
+- None. Criterion for documentation-writer and humanize is left for the writer seat as instructed.
