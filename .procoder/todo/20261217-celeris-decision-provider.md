@@ -1,6 +1,6 @@
 # feat(glossary): Celeris as a production decision provider, with the rule-explicit verify framing
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-17
 Type: code
 Review: single
@@ -23,11 +23,37 @@ Gate: full suite (.venv/bin first on PATH, `python -m pytest -q; echo EXIT=$?`, 
 
 ## Acceptance criteria
 
-- [ ] With the decision model set to celeris-1.1-decision, production verify calls Celeris with key variable CELERIS_API_KEY by default, and the Connections setting accepts https inference.celeris.ai (plus the existing hosts) and rejects other hosts, with tests that fail without the change.
-- [ ] The Celeris verify question uses the rule-explicit instruction, byte-identical to the bake-off's, from one shared constant; other providers keep framing v1; acquire is unchanged; the bake-off tests pass unchanged.
-- [ ] VERIFY_DECISION_MODEL has no default: the decision backend without a model fails with a clear ConfigError before any call, Mercury is gone from the allow-list, arm list, docs and default, with tests; Reference, .env.example and CHANGELOG updated with facts only; full suite and procoder check pass; diff --stat lists only Owns files.
+- [x] With the decision model set to celeris-1.1-decision, production verify calls Celeris with key variable CELERIS_API_KEY by default, and the Connections setting accepts https inference.celeris.ai (plus the existing hosts) and rejects other hosts, with tests that fail without the change.
+- [x] The Celeris verify question uses the rule-explicit instruction, byte-identical to the bake-off's, from one shared constant; other providers keep framing v1; acquire is unchanged; the bake-off tests pass unchanged.
+- [x] VERIFY_DECISION_MODEL has no default: the decision backend without a model fails with a clear ConfigError before any call, Mercury is gone from the allow-list, arm list, docs and default, with tests; Reference, .env.example and CHANGELOG updated with facts only; full suite and procoder check pass; diff --stat lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=566f362f227672db70c5a9ec933bfa5c28a645418e1cdcfc9be2e3f47af9c30c -->
+
+Head: 98a081e05d85ee4326f6d43d7583d668ef625528
+Criteria sha256: 2da94d68573dac899a617285f51704cb4ea6a773f4bf9eceab4a762f8257d710
+
+- reviewer: freebuff; review_sha 88bcf69f7dc30bf12ecf4951d39cf9eeab3ef93f; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-celeris-decision-provider/reviewer-88bcf69.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156610390/job/154668103236 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156610390/job/154668103267 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156610390/job/154668102131 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154668438220                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156606274/job/154668077939 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156606274/job/154668078229 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156606274/job/154668078486 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156606274/job/154668078465 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156606274/job/154668078502 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50156606274/job/154668078325 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -86,4 +112,3 @@ Implemented and committed on `feat/celeris-decision-provider`: content commit `9
   - `settings_api.py:468,491` read `self.port` on an `http.client` connection object, not a parsed user URL, so they are not port-parse sites.
 - Tests added for `:abc` and `:99999` at each path: `check_test_target` direct and `POST /api/settings/test` (`tests/test_settings_connections.py`, `tests/test_settings_api_connections.py`); `validate_stages` and API PUT decision error (already from round 2); `decision_client.decide` (`tests/test_decision_client.py`) and `glossary_decision.problem()` (`tests/test_glossary_decision.py`).
 - Evidence: RED first showed `ValueError: Port could not be cast to integer value as 'abc'` / `Port out of range 0-65535` escaping these paths; focused tests, full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0`, and gate `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `EXIT=0`, `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 219 hygiene finding(s) (0 blocking)`.
-
