@@ -50,3 +50,7 @@ Follow the existing OpenRouter arms in `tools/glossary_bakeoff.py` (`_DECISIONS`
 - No real API calls: tests use fake 127.0.0.1 servers and a fake test key only.
 
 3. Escalations: none. No push made.
+
+## Review
+
+4a4ca30c9080a15d4a245f301ddfe485186e1fdb reviewer @ code-reviewer2: PASS, verdict file reviews/20261216-openrouter-arms/reviewer-4a4ca30.json
