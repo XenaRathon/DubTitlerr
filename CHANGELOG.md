@@ -10,6 +10,7 @@ that shipped since.
 
 ### Added
 
+- **Developer tool: name-level scoring in the repair bake-off.** `tools/bakeoff.py --name-score DIR --glossary FILE` rescores an existing run directory offline, reporting fixed, broken, inserted, missed, unchanged-correct and net glossary-name counts per arm in markdown and JSON (optional per-line detail), with no model calls.
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 
 ### Changed

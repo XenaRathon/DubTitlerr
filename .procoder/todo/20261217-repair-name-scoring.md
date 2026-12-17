@@ -34,3 +34,24 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Result
 
+Implemented on branch `feat/repair-name-scoring`: name-level scoring for the repair bake-off, computed offline from existing run output.
+
+### What changed
+
+- `tools/repair_name_score.py` (new): glossary alias identity builder (names, phrases, and both sides of `hard_fixes`/`token_fixes`/`phrase_fixes`), case- and punctuation-insensitive whole-word presence matching, per-line classification into fixed/broken/inserted/missed/unchanged-correct and `net = fixed - broken - inserted`, run-directory loader (current `--json` `{arm: rows}` files, bare row-list files, JSONL rows, and `--dump-refs` files; rows with their own `ref` or refs matched by original text), markdown table and JSON report output, optional per-line JSONL detail. Error/empty markers count as no change. The module docstring explains that matching is glossary-driven, so a reference spelling absent from the glossary is invisible and counts against the glossary.
+- `tools/bakeoff.py`: added `--name-score DIR` offline mode (with `--glossary`, optional `--refs`, `--json` summary, `--markdown` file, `--detail` JSONL), returning before card/model loading so no model or network call is made; anchored `--refs` runs also print the name-score markdown table after the existing report.
+- `tests/test_repair_name_score.py` (new): invented-name tests for each count and net, alias/case/punctuation/whole-word matching, a reference spelling different from the glossary, an empty glossary, and the offline CLI over an existing run directory with model/network calls patched to fail.
+- `docs/AGENT-GUIDE.md`: one line on the `tools/bakeoff.py` row describing `--name-score`.
+- `CHANGELOG.md`: one `[Unreleased] > Added` line for name-level scoring.
+
+### Evidence
+
+- RED first: `python -m pytest -q tests/test_repair_name_score.py` failed at collection with `ModuleNotFoundError: No module named 'tools.repair_name_score'` before the module and CLI existed; after implementation the same file passed (5 tests).
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0` (output reached `[100%]`; repo `pyproject.toml` adds a second `-q`).
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `EXIT=0`, `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 31 hygiene finding(s) (0 blocking)`.
+- Scope: only Owns files changed (`tools/bakeoff.py`, `tools/repair_name_score.py`, `tests/test_repair_name_score.py`, `docs/AGENT-GUIDE.md`, `CHANGELOG.md`, this task file).
+
+### Escalations
+
+None.
+
