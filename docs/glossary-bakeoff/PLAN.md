@@ -449,3 +449,16 @@ an object keyed by question name), caps explanations at 500 characters and strip
 malformed `x_celeris` leaves the answer in place with an empty explanation and is counted at the end of the run. Plain
 and explain runs use separate results files: a file holding the other mode is rejected, and the resumable key includes
 the mode.
+
+## CC-track answer key (`tools/glossary_cc_key.py`)
+
+`derive --items items.jsonl --cc FILE.srt --show-prefix "One Piece" --out gold-cc.jsonl --unsure unsure.jsonl` builds
+a gold key for one show's verify items from an embedded human English CC track given by path (never committed),
+cleaning tags, music-note lines and bracketed sound cues first. A candidate is attested when its full title or a
+3+-letter capitalised name part occurs capitalised in the CC, away from a sentence start, and the CC does not mostly
+use that word lowercase; exactly one attested candidate that matches the term (equal, a name part, or a spelling
+variant; common words and truncated prefixes do not match) yields a gold row with the attesting CC word as its
+`basis`, an ordinary lowercase-only term yields gold `none`, and every other case goes to the unsure file with a
+reason. `score --items items.jsonl --gold gold-cc.jsonl --results FILE ...` reports correct, wrong title, missed and
+over-matched picks per arm over the gold items with Wilson 95% intervals, counts failed or missing rows as misses and
+lists them, and ignores an `explanation` field.
