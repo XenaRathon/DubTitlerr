@@ -74,3 +74,7 @@ Reader: an agent (or maintainer) editing docs or cutting a release. writing-for-
 - `skills/dubtitlerr-documentation/references/release-checklist.md` — intro shortened; steps 5, 7, 8, 10 reworded with completion criteria ("Done when it exits 0 and prints OK", anchors "land on a heading"); inventory table untouched.
 - `docs/AGENT-GUIDE.md` — the one new line is already a command plus pointer; unchanged.
 - Spot-checked against README: sidecar filenames `.eng.dubtitles.ass`/`.srt`, image Python 3.10 vs source 3.11+. Escalations: none.
+
+### Review verdicts
+
+- 2b8882e3983eca0c0d8a473eb71845bb05102921 reviewer @ code-reviewer: REJECT
