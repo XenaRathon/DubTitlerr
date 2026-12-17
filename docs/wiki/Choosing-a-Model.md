@@ -212,8 +212,9 @@ What the table suggests, with the numbers behind each suggestion:
   - Cost: Celeris's published price is $0.004 per 1M input tokens with output free, about $0.0003
     for the earlier 345-request comparison run. Jev's is $0.042 per 1M input tokens (output $0),
     about $0.0064 for that run. The maintainer's Celeris usage dashboard (December 2026) showed
-    about 1,070 requests and 230,000 tokens using about one cent of credit, so roughly 1,000
-    Celeris decisions cost about one cent.
+    about 1,070 requests and 230,000 tokens with the balance still at $4.99 of $5.00 (it rounds
+    to the cent). At the published price those tokens cost about $0.001, so roughly 1,000 Celeris
+    decisions cost about a tenth of a cent.
   - Speed: Celeris's plain run had a median latency of 0.14 s against Jev's 0.24 s.
 - **Use Jev when catching the most names matters.** CommandCode's `typesafe/jev` found 32/34
   attested names (73.1%, 47/74 plain words right), and OpenRouter's `typesafe/jev-1.13` also found
