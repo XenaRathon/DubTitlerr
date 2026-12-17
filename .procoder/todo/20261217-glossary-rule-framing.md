@@ -1,6 +1,6 @@
 # feat(tools): rule-explicit question framing (@rule) for the glossary bake-off decision arms
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-17
 Type: code
 Review: single
@@ -25,11 +25,37 @@ Gate: the full suite (.venv/bin first on PATH, single -q), ruff, procoder check.
 
 ## Acceptance criteria
 
-- [ ] `<decision arm>@rule` resolves for choice decision arms, asks the v1 verify question (candidates plus none) with exactly RULE_INSTRUCTION, parses as v1, and is refused for span and non-decision arms.
-- [ ] Acquire items are skipped under @rule, --explain works with celeris@rule, and @rule rows never resume from v1 or v2 rows.
-- [ ] Tests written RED first cover the above with no network; the full suite, ruff and procoder check pass; glossary_decision.py is unchanged; PLAN.md and CHANGELOG each get their short entry.
+- [x] `<decision arm>@rule` resolves for choice decision arms, asks the v1 verify question (candidates plus none) with exactly RULE_INSTRUCTION, parses as v1, and is refused for span and non-decision arms.
+- [x] Acquire items are skipped under @rule, --explain works with celeris@rule, and @rule rows never resume from v1 or v2 rows.
+- [x] Tests written RED first cover the above with no network; the full suite, ruff and procoder check pass; glossary_decision.py is unchanged; PLAN.md and CHANGELOG each get their short entry.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=156d2bf7602605f3a4b1db1efe52cd40710ff27b4fc214cc9034bb6a01d45f68 -->
+
+Head: 835410ceae45147b6c6bf672a7d7435893d10da5
+Criteria sha256: 00e2157b9ae2e1fd66f3f408dc13dc76c28f03b91879b22e4f36e1c74ce19379
+
+- reviewer: freebuff; review_sha 5618920b96cc2e3c5eb53b6a61d0ae15d96c353d; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-glossary-rule-framing/reviewer-5618920.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096267479/job/154455717864 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096267479/job/154455718646 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096267479/job/154455718616 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154456313498                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096349223/job/154455979586 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096349223/job/154455981327 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096349223/job/154455980627 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096349223/job/154455980073 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096349223/job/154455980518 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50096349223/job/154455980248 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -60,4 +86,3 @@ None.
 5618920 reviewer @ freebuff: PASS
 
 No findings.
-
