@@ -57,8 +57,11 @@ id, arm, order ("fwd" | "rev"), raw, parsed, latency_s, usage, error (+ local: t
     unless --retry-errors (the retry appends a new row; the latest row for a key wins at score time);
   * no-call controls (zero candidates) are answered locally by the production rule and sent nowhere;
   * the confidence threshold of the decision arms is NOT applied here: tau is swept at score time.
-The `jev` decision arm runs on CommandCode's Provider API (COMMANDCODE_API_KEY); the other decision arms use
-OpenRouter's decisions API (OPENROUTER_JEV_API_KEY). There is no OpenRouter fallback for jev.
+The `jev` decision arm runs on CommandCode's Provider API (COMMANDCODE_API_KEY); the `celeris` decision arm runs on
+Celeris's OpenAI Decisions API (CELERIS_API_KEY, model celeris-1.1-decision); the other decision arms use OpenRouter's
+decisions API (OPENROUTER_JEV_API_KEY). There is no fallback between providers. A 402 payment-required response is a
+hard stop (exit 4); a 429 streak trips the breaker (exit 3). The score report adds a per-arm table of tokens in/out,
+estimated cost (where a public price is known) and latency next to the existing fields.
 PRIVACY: a third-party arm receives, for verify items, only the show title, the mined term and the wiki candidate
 titles; for acquire items it receives the two spellings and the transcript quotes, so acquire items without
 quotes are not sent to third-party arms. The first line printed says exactly this."""
@@ -471,6 +474,8 @@ ARMS = {
         Arm("gpt-6-luna-decisions", "decision", "openai/gpt-6-luna-decisions", _DECISIONS, _JEV_KEY),
         # jev runs on CommandCode's Provider API (user instruction), with its own key and no OpenRouter fallback.
         Arm("jev", "decision", "typesafe/jev", decision_client.COMMANDCODE_URL, "COMMANDCODE_API_KEY", provider="commandcode"),
+        # celeris-1.1-decision on Celeris's OpenAI Decisions API: its own key, model id and price; no fallback.
+        Arm("celeris", "decision", "celeris-1.1-decision", decision_client.CELERIS_URL, "CELERIS_API_KEY", provider="celeris"),
     )
 }
 NONE_OPTION = glossary_decision.NONE_OPTION  # the v1 questions live in production: one implementation
@@ -594,6 +599,72 @@ def _acquire_text(arm, item):
     if cap.error or adj.get("unavailable"):
         return _row(raw=cap.raw, error=cap.error or "unparseable answer", latency=cap.latency, usage=cap.usage)
     return _row(cap.raw, {"same_entity": adj["same_entity"], "confidence": adj["confidence"]}, cap.latency, cap.usage)
+
+
+# Public list prices in USD per million tokens, for arms whose price we know. celeris-1.1-decision: US$0.004 per
+# million input tokens, output free (https://docs.celeris.ai/pricing). Other arms have no configured price: n/a.
+ARM_PRICES_USD_PER_MTOK = {"celeris": {"input": 0.004, "output": 0.0}}
+
+
+def _arm_price(arm_name):
+    return ARM_PRICES_USD_PER_MTOK.get(arm_name.split("@", 1)[0])
+
+
+def _token_input_output(tokens):
+    """(input tokens, output tokens) from a report tokens map, accepting both provider naming styles."""
+    tokens = tokens if isinstance(tokens, dict) else {}
+
+    def pick(*keys):
+        for key in keys:
+            value = tokens.get(key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return value
+        return None
+
+    return pick("input_tokens", "prompt_tokens"), pick("output_tokens", "completion_tokens")
+
+
+def cost_summary(report):
+    """Per-arm tokens in/out, estimated cost (USD, where a price is configured) and latency, for the score report."""
+    out = {}
+    for arm, metrics in sorted((report.get("arms") or {}).items()):
+        metrics = metrics if isinstance(metrics, dict) else {}
+        tin, tout = _token_input_output(metrics.get("tokens"))
+        price = _arm_price(arm)
+        cost = None
+        if price is not None and tin is not None and tout is not None:
+            cost = round(tin * price["input"] / 1e6 + tout * price["output"] / 1e6, 6)
+        lat = metrics.get("latency") if isinstance(metrics.get("latency"), dict) else {}
+        out[arm] = {
+            "input_tokens": tin,
+            "output_tokens": tout,
+            "estimated_cost_usd": cost,
+            "latency_median_s": lat.get("median"),
+            "latency_p95_s": lat.get("p95"),
+        }
+    return out
+
+
+def render_cost_section(summary):
+    """Markdown table appended to the score report without changing the existing report sections."""
+    lines = [
+        "## Tokens in/out, estimated cost, latency",
+        "",
+        "Per arm over the rows it ran. Estimated cost uses the public list price where one is configured "
+        "(celeris-1.1-decision: US$0.004 per million input tokens, output free); n/a means no price is configured "
+        "or no token usage was recorded.",
+        "",
+        "| arm | input tokens | output tokens | estimated cost (USD) | latency median / p95 (s) |",
+        "| --- | ---: | ---: | ---: | --- |",
+    ]
+    for arm, row in sorted(summary.items()):
+        tin = "n/a" if row["input_tokens"] is None else str(int(row["input_tokens"]))
+        tout = "n/a" if row["output_tokens"] is None else str(int(row["output_tokens"]))
+        cost = "n/a" if row["estimated_cost_usd"] is None else f"{row['estimated_cost_usd']:.6f}"
+        med, p95 = row["latency_median_s"], row["latency_p95_s"]
+        latency = f"{'n/a' if med is None else f'{med:.2f}'} / {'n/a' if p95 is None else f'{p95:.2f}'}"
+        lines.append(f"| {arm} | {tin} | {tout} | {cost} | {latency} |")
+    return "\n".join(lines) + "\n"
 
 
 def _decide(arm, state, questions):
@@ -854,7 +925,7 @@ def cmd_run(a):
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     n = {"sent": 0, "local": 0, "resumed": 0, "errors": 0, "no_quotes": 0, "not_applicable": 0, "single": 0}
     handled = streak = 0
-    limited = limited_429 = False
+    limited = limited_429 = payment_required = False
     secret = repair.clean_api_key(os.environ.get(arm.key_env, "")) if arm.key_env else None
     with open(a.out, "a", encoding="utf-8") as out:
         if out.tell() and not _ends_with_newline(a.out):
@@ -890,6 +961,9 @@ def cmd_run(a):
                 line = line.replace(form, "***")  # defence in depth: nothing a server echoes may carry the key to disk
             out.write(line + "\n")
             out.flush()
+            payment_required = bool(body.get("error")) and re.search(r"\b402\b", body["error"]) is not None
+            if payment_required:
+                break  # hard stop: prepaid credit is exhausted; do not spend more requests
             if streak >= ERROR_STREAK:
                 limited = True
                 break
@@ -901,6 +975,13 @@ def cmd_run(a):
         f"skipped (no quotes): {n['no_quotes']}, skipped (not applicable): {n['not_applicable']}, "
         f"skipped (single candidate, v2 needs two options): {n['single']}, bad item lines: {bad}"
     )
+    if payment_required:
+        print(
+            "run: HTTP 402 payment required (prepaid credit exhausted), stopping; add credit, "
+            "then resume later with --retry-errors",
+            file=sys.stderr,
+        )
+        return 4
     if limited:
         why = "rate limited" if limited_429 else "provider failing"
         print(f"run: {why}, resume later with --retry-errors ({ERROR_STREAK} failed requests in a row)", file=sys.stderr)
@@ -914,7 +995,8 @@ def cmd_score(a):
     judged = glossary_score.load_judged(a.judged) if a.judged else None
     policy = getattr(a, "policy", "production")
     report = glossary_score.build_report(items, rows, a.baseline, a.tau_step, judged, policy=policy)
-    text = glossary_score.render_markdown(report)
+    report["cost_summary"] = cost_summary(report)
+    text = glossary_score.render_markdown(report) + render_cost_section(report["cost_summary"])
     try:
         if a.out:
             with open(a.out, "w", encoding="utf-8", newline="\n") as f:
@@ -1085,7 +1167,8 @@ def main(argv=None):
         if os.path.realpath(a.out) == os.path.realpath(a.items):
             ap.error("--out must not be the --items file (results would be appended into the item set)")
         if arm.third_party and not os.environ.get(arm.key_env, "").strip():
-            ap.error(f"arm {arm.name} needs the API key in the environment variable {arm.key_env}, which is not set")
+            # Fixed wording naming the arm only: the env var NAME is never interpolated into printed text.
+            ap.error(f"NOT RUN: arm {arm.name} needs its API key in the environment, which is not set")
         return cmd_run(a)
     for flag in ("glossaries", "wiki_cache"):
         if not os.path.isdir(getattr(a, flag)):

@@ -428,3 +428,16 @@ cannot take a per-episode prompt as it stands. The new tool needs its own transc
 **Total:** about 600 lines of tool and 300 of tests; one coder task of about a day.
 
 A redacted `docs/glossary-bakeoff/README.md` is added after the run, not by the coding task.
+
+## Decision arm: Celeris (`celeris`)
+
+`run --arm celeris` (and `celeris@v2`) adds `celeris-1.1-decision` next to `jev` on the same items. It sends the same
+verify/acquire fields as the other decision arms to `POST https://inference.celeris.ai/celeris-1-decision/v1/decisions`
+with the key from `CELERIS_API_KEY` and no fallback between providers. The endpoint uses Celeris's OpenAI Decisions API
+format (`input` as a serialized string, an ordered `questions` list with `choice`/`choices`, `noul` as `predicate`, and
+`score`/`levels`); `decision_client` maps the ordered `answers` list back to the internal shape and validates it strictly.
+A 429 streak trips the run's breaker; a 402 (`insufficient_quota`, prepaid credit exhausted) stops the run at that row
+with exit 4 and no retry. The price is US$0.004 per million input tokens and output is free
+(https://docs.celeris.ai/pricing); the score report adds per-arm tokens in/out, estimated cost where a price is known,
+and latency. The key comes only from the environment variable and is never written to results or logs; without it the
+run prints a NOT-RUN line naming the variable.
