@@ -36,7 +36,7 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Result
 
-Content commit: 67b00e30eb20b38b72a7c897f56a181f1555a356 (branch `feat/docs-drift-checker`, not pushed). `## Evidence` left empty.
+Content commit: 67b00e30eb20b38b72a7c897f56a181f1555a356 (branch `feat/docs-drift-checker`, not pushed). The Evidence section is left empty.
 
 ### What changed
 
@@ -59,7 +59,7 @@ Content commit: 67b00e30eb20b38b72a7c897f56a181f1555a356 (branch `feat/docs-drif
 
   exit 0; no hard or warn findings to judge.
 
-- `git diff --stat` for the content commit lists only Owns files; `## Evidence` untouched.
+- `git diff --stat` for the content commit lists only Owns files; the Evidence section is untouched.
 
 ### Suggested workflow step (no workflow file changed)
 
@@ -78,3 +78,15 @@ Reader: an agent (or maintainer) editing docs or cutting a release. writing-for-
 ### Review verdicts
 
 - 2b8882e3983eca0c0d8a473eb71845bb05102921 reviewer @ code-reviewer: REJECT
+
+### Round 2 (reviewer findings F1-F6)
+
+Content commit: 37f8c156eca58fe9102c313545602e07bbc4ae8a.
+
+- **F1 fixed.** `VERSION_START`/`VERSION_END` now allow a sentence-ending period and reject a fourth numeric component, used by both `site-whats-new-release` and `bug-template-version`; tests cover "Release 0.4.3." passing and "Release 0.4.3.1." failing.
+- **F2 fixed.** `CONCRETE_VERSION_RE` uses the same boundary; the dirty bug-template test now uses `v0.3.0.` and a four-part `v0.3.0.1` test asserts no finding.
+- **F3 fixed.** `--wiki` is passed into `rule_version_pinned`, so it takes effect without `--subtitles`; both `version-pinned` and `wiki-subtitles-honesty` report a missing wiki Home under `--wiki` instead of falling back to `docs/wiki/Home.md`. Tests cover `--wiki` without `--subtitles`, missing Home no-fallback, and the CLI path.
+- **F4 fixed.** Result now refers to the Evidence section in words; no literal level-2 heading text remains in Result (the section itself stays empty).
+- **F5 fixed.** The `experimental-labeled` word test edits only the ASR paragraph and asserts on the ASR-subsection finding.
+- **F6 fixed.** `canonical-facts.md` now carries the `pyproject.toml`/`uv.lock` package-version fact and the `.github/ISSUE_TEMPLATE/*.yml` version-example fact; `SKILL.md` surfaces and the release checklist name both surfaces.
+- **Verification.** `tests/test_check_docs_drift.py`: 42 tests pass (`EXIT=0`). Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?` → `EXIT=0`. Real-repo checker run at 0.4.3 against the site checkout: `OK: no drift found.` exit 0. `procoder check` → 0 blocking; the Evidence section is empty.
