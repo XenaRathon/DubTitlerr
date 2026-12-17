@@ -408,6 +408,7 @@ def test_a_local_decision_connection_accepts_mapped_or_6to4_private_addresses(ur
     [
         "http://[::ffff:8.8.8.8]:8080/v1/systemone",
         "http://[2002:0808:0808::]:8080/v1/systemone",
+        "http://[64:ff9b:1:808:8:800:a00:1]:8080/v1/systemone",
     ],
 )
 def test_a_local_decision_connection_refuses_mapped_or_6to4_public_addresses(url):

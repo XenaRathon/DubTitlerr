@@ -404,24 +404,36 @@ _PRIVATE_NETS = (
     ipaddress.IPv6Network("fc00::/7"),
 )
 _METADATA_IPS = {ipaddress.ip_address("100.100.100.200"), ipaddress.ip_address("fd00:ec2::254")}
-_NAT64_NETS = (ipaddress.ip_network("64:ff9b::/96"), ipaddress.ip_network("64:ff9b:1::/48"))
+_NAT64_96 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_48 = ipaddress.ip_network("64:ff9b:1::/48")
 
 
-def _unwrapped_ips(addr):
-    yield addr
-    mapped = getattr(addr, "ipv4_mapped", None)
-    if mapped is not None:
-        yield mapped
-    embedded = getattr(addr, "sixtofour", None)
-    if embedded is not None:
-        yield embedded
+def _nat64_ipv4(addr):
+    """The RFC 6052 IPv4 embedded in a NAT64 address: bytes 12-15 for /96, bytes 6-7 and 9-10 for /48."""
+    if addr.version != 6:
+        return None
+    packed = addr.packed
+    if addr in _NAT64_96:
+        return ipaddress.IPv4Address(packed[12:16])
+    if addr in _NAT64_48:
+        return ipaddress.IPv4Address(packed[6:8] + packed[9:11])
+    return None
+
+
+def _meaningful_ips(addr):
+    """The address(es) a connection would actually reach: wrappers unwrap to their embedded IPv4."""
     if addr.version == 6:
-        for prefix in _NAT64_NETS:
-            if addr in prefix:
-                yield ipaddress.IPv4Address(int(addr) & 0xFFFFFFFF)
-                if prefix.prefixlen == 48:
-                    packed = addr.packed
-                    yield ipaddress.IPv4Address(packed[6:8] + packed[9:11])
+        if addr.ipv4_mapped is not None:
+            yield addr.ipv4_mapped
+            return
+        if addr.sixtofour is not None:
+            yield addr.sixtofour
+            return
+        nat64 = _nat64_ipv4(addr)
+        if nat64 is not None:
+            yield nat64
+            return
+    yield addr
 
 
 def _local_address_problem(host):
@@ -431,14 +443,14 @@ def _local_address_problem(host):
         addr = ipaddress.ip_address(host.strip("[]"))
     except ValueError:
         return "plain http is only allowed for loopback or private-network addresses"
-    candidates = list(_unwrapped_ips(addr))
+    candidates = list(_meaningful_ips(addr))
     for item in candidates:
         if item in _METADATA_IPS or any(item in net for net in _LINK_LOCAL_NETS if item.version == net.version):
             return "must not point at a link-local or metadata address"
     for item in candidates:
-        if item.is_loopback or any(item in net for net in _PRIVATE_NETS if item.version == net.version):
-            return ""
-    return "plain http is only allowed for loopback or private-network addresses"
+        if not item.is_loopback and not any(item in net for net in _PRIVATE_NETS if item.version == net.version):
+            return "plain http is only allowed for loopback or private-network addresses"
+    return ""
 
 
 def local_endpoint_problem(url):

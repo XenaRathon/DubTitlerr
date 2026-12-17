@@ -1503,6 +1503,7 @@ def test_local_provider_treats_mapped_or_6to4_private_addresses_as_private(url):
         "http://[::ffff:8.8.8.8]:8080/v1/systemone",
         "http://[2002:0808:0808::]:8080/v1/systemone",
         "http://[64:ff9b::808:808]:8080/v1/systemone",
+        "http://[64:ff9b:1:808:8:800:a00:1]:8080/v1/systemone",
         "http://[::ffff:169.254.1.1]:8080/v1/systemone",
         "http://[::ffff:100.100.100.200]:8080/v1/systemone",
     ],

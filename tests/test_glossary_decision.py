@@ -901,3 +901,13 @@ def test_the_local_provider_settings_and_preflight_refuse_malformed_ipv6_urls(mo
     assert "VERIFY_DECISION_URL" in str(e.value) and "local" in str(e.value).lower()
     problem = gd.problem()
     assert "VERIFY_DECISION_URL" in problem and "local" in problem.lower()
+
+
+def test_the_local_provider_settings_refuse_the_nat64_public_embedded_example(monkeypatch):
+    monkeypatch.setenv("VERIFY_DECISION_PROVIDER", "local")
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", "laya-q8")
+    monkeypatch.setenv("VERIFY_DECISION_URL", "http://[64:ff9b:1:808:8:800:a00:1]:8080/v1/systemone")
+    with pytest.raises(gd.ConfigError) as e:
+        gd.settings()
+    assert "VERIFY_DECISION_URL" in str(e.value) and "local" in str(e.value).lower()
+    assert "VERIFY_DECISION_URL" in gd.problem()

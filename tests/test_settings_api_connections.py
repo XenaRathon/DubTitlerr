@@ -532,3 +532,14 @@ def test_a_malformed_ipv6_local_decision_connection_returns_400_not_a_crash(env,
     assert status == 400 and (
         "url" in payload["errors"].get("connections.localdec.url", "") or "connections.localdec.url" in payload["errors"]
     )
+
+
+def test_a_nat64_local_decision_connection_with_public_embedded_ipv4_is_refused(env):
+    localdec = {
+        "name": "localdec",
+        "kind": "local",
+        "url": "http://[64:ff9b:1:808:8:800:a00:1]:8080/v1/systemone",
+        "model": "laya-q8",
+    }
+    status, payload = put(env, connections=[localdec], stages={"decision": "localdec"})
+    assert status == 400 and "decision" in payload["errors"]["stages.decision"]
