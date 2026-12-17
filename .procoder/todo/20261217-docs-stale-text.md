@@ -35,3 +35,28 @@ Gate: procoder check, the full test suite (.venv/bin first on PATH, single -q; r
 
 ## Result
 
+HEAD (content commit): 66d516cf6799da8f9cadc3238835c9199e3f0204 (branch `docs/stale-text-fixes`, not pushed).
+
+### What changed
+
+- `AGENTS.md` — line 3 now says sidecar beside the video is the default and muxing is opt-in with `OUTPUT_MODE=mux`; removed the "Working alongside Jules" section (including the `jules` label delegation instruction).
+- Per-editor copies (`.agents/rules/procoder.md`, `.clinerules/procoder.md`, `.cursor/rules/procoder.mdc`, `.github/copilot-instructions.md`, `.kilo/rules/procoder.md`, `.kilocode/rules/procoder.md`, `.kiro/steering/procoder.md`, `.qoder/rules/procoder.md`, `.roo/rules/procoder.md`, `.windsurf/rules/procoder.md`) and `skills/procoder/SKILL.md` — regenerated from `procoder agents --all` output, not hand-edited.
+- `docs/wiki/Home.md` — intro names the sidecar default and `OUTPUT_MODE=mux` opt-in; Related repositories says the subtitles are finished dubtitle files published straight from the pipeline, unreviewed machine output (see that repository's README).
+- `.env.example` — media-path comment states sidecar default leaves video untouched and mux mode rewrites in place keeping a 14-day backup; pin example is generic ("a release tag such as v0.4.x"); comment beside `ANIME_ROOT` notes MERGE_ROOTS/MUX_ROOTS must point at the same library because their built-in defaults differ.
+- `README.md` — Quickstart `# edit .env:` line adds MERGE_ROOTS (only that line changed).
+- `.github/ISSUE_TEMPLATE/bug.yml` — version example and placeholder changed from v0.3.0 to generic v0.4.x wording.
+- `CHANGELOG.md` — one line under `## [Unreleased]` → `### Fixed` describing the stale-text fixes.
+
+### Evidence (defaults verified in code)
+
+- `OUTPUT_MODE` default `sidecar`, valid values `sidecar`/`mux`: `common.py:264-265`, `common.py:272-278`; `mux.py:28`, `mux.py:837`; sidecar leaves video untouched and mux rewrites it: `common.py:256-260`.
+- Backup retention default 14 days (`MUX_BACKUP_DAYS`, 0-365): `mux.py:128`, `mux.py:137-147`.
+- `ANIME_ROOT` default `/media/Anime Library`: `review_requests.py:17`, `settings_registry.py:154`, `review_webhooks.py:20`. `MERGE_ROOTS`/`MUX_ROOTS` default `/data/Media/Anime Library`: `dub_signs_merge.py:204`, `mux.py:89`, `repair.py:192`, `review_server.py:98`, `settings_registry.py:155-156`. The reviewer's claim is confirmed; `compose.yaml:41-45` already maps all three to `${ANIME_ROOT}` and warns of the differing defaults.
+- `procoder check`: `procoder gate: 15 clean, 0 unformatted, 0 unchecked, 2 out of scope, 17 hygiene finding(s) (0 blocking)` (exit 0).
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` → exit 0, all tests passed (no failure summary).
+- Grep for `muxes the result into a live media library` and `Working alongside Jules` outside `.procoder/` and `CHANGELOG.md`: no matches (exit 1). Grep for `jules` in AGENTS.md and all generated copies: no matches (exit 1). Grep for `v0.3.0` in bug.yml and .env.example: no matches (exit 1).
+- `git diff --stat`: only Owns files (17 files: AGENTS.md, 10 per-editor copies, skills/procoder/SKILL.md, docs/wiki/Home.md, .env.example, README.md, .github/ISSUE_TEMPLATE/bug.yml, CHANGELOG.md) plus this task file's Result.
+
+### Escalations
+
+- `procoder agents --all` also proposes `.codex/AGENTS.md` (missing) and `.procoder/hosts.json` (`["all"]`); neither is in Owns, so both were skipped. The gate passes without them; mention if you want them committed.
