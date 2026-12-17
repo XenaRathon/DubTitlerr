@@ -59,3 +59,11 @@ None.
 
 - fc396051e2d50029af25b6a0eb5366dcbda3226b reviewer @ freebuff: REJECT
 
+### Round 2
+
+- `tools/repair_name_score.py`: `load_run_dir` accepts only result rows carrying `out` and rejects rows marked `name_score_detail` or carrying `names`/`counts`; `write_outputs` marks every detail row with `name_score_detail: true`; module docstring notes detail rows are ignored as input.
+- `tests/test_repair_name_score.py`: added `test_rescoring_a_run_dir_that_holds_its_detail_file_gives_the_same_counts`, writing `--detail` inside the run directory, rescoring twice, and asserting identical counts.
+- Target tests: `.venv/bin/python -m pytest -q tests/test_repair_name_score.py` -> 6 passed, EXIT=0.
+- Full suite (allowed form): `.venv/bin/python -m pytest -q` -> EXIT=1; failures are environment-only (subprocess `python3` on PATH lacks `pysubs2`, e.g. `tests/test_sidecar_output.py`), not the name-score tests.
+- Blocked command (refused by seat shell rules, not run; lead to run): `PATH=/home/xena/work/code/DubTitlerr/.venv/bin:$PATH procoder check`. Plain `procoder check` reached 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, with 1 blocking finding (`python tests: FAILED`, 0 passed, 0 failed from the same Python environment).
+

@@ -181,3 +181,50 @@ def test_offline_cli_scores_an_existing_run_directory_without_any_model_call(tmp
     assert report["arms"]["arm-b"]["fixed"] == 1 and report["arms"]["arm-b"]["net"] == 1
     lines = [json.loads(line) for line in detail.read_text().splitlines()]
     assert lines and lines[0]["arm"] == "arm-a" and lines[0]["orig"] == "Alldr waits at the gate."
+
+
+def test_rescoring_a_run_dir_that_holds_its_detail_file_gives_the_same_counts(tmp_path, monkeypatch, capsys):
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / "arm-a.json").write_text(
+        json.dumps(
+            {
+                "arm-a": [
+                    {
+                        "orig": "Alldr waits at the gate.",
+                        "out": "Alder waits at the gate.",
+                        "ref": "Alder waits at the gate.",
+                        "admitted": True,
+                    },
+                    {"orig": "Bramble runs.", "out": "Brambl runs.", "ref": "Bramble runs.", "admitted": False},
+                    {"orig": "Nobody is here.", "out": "Cinder is here.", "ref": "Nobody is here.", "admitted": True},
+                ]
+            }
+        )
+    )
+    gpath = tmp_path / "g.json"
+    gpath.write_text(json.dumps({"names": ["Alder", "Bramble", "Cinder"]}))
+    detail = run / "detail.jsonl"
+
+    def score(out_json):
+        monkeypatch.setattr(
+            bo.sys,
+            "argv",
+            ["bakeoff", "--name-score", str(run), "--glossary", str(gpath), "--json", str(out_json), "--detail", str(detail)],
+        )
+        bo.main()
+        capsys.readouterr()
+        return json.loads(out_json.read_text())
+
+    first = score(tmp_path / "names1.json")
+    assert detail.exists()
+    second = score(tmp_path / "names2.json")
+    assert second == first
+    assert second["arms"]["arm-a"] == {
+        "fixed": 1,
+        "broken": 1,
+        "inserted": 1,
+        "missed": 0,
+        "unchanged_correct": 0,
+        "net": -1,
+    }

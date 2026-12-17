@@ -25,6 +25,8 @@ Name counts are per target per glossary entry (a repeated name counts once on th
 empty markers (`<ERROR ...>`, `<EMPTY ...>`) count as no change: repaired names fall back to the ASR
 line. `--name-score DIR` scores an existing bake-off run directory offline: result JSON files from
 `tools/bakeoff.py --json` plus a `--dump-refs` refs file when rows do not carry their own `ref`.
+Per-line detail rows are marked and ignored as input, so a detail file inside the run directory
+does not affect rescoring.
 """
 
 from __future__ import annotations
@@ -185,8 +187,15 @@ def summarize_arms(arms_rows, entries):
     return summary, details
 
 
+DETAIL_MARKER = "name_score_detail"
+
+
+def _is_detail_row(value):
+    return isinstance(value, dict) and (value.get(DETAIL_MARKER) is True or "names" in value or "counts" in value)
+
+
 def _is_result_row(value):
-    return isinstance(value, dict) and any(k in value for k in ("orig", "text")) and any(k in value for k in ("out", "repaired"))
+    return isinstance(value, dict) and not _is_detail_row(value) and any(k in value for k in ("orig", "text")) and "out" in value
 
 
 def _load_ref_targets(path):
@@ -309,4 +318,4 @@ def write_outputs(summary, details, json_path=None, markdown_path=None, detail_p
     if detail_path:
         with open(detail_path, "w", encoding="utf-8", newline="\n") as f:
             for row in details:
-                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                f.write(json.dumps({DETAIL_MARKER: True, **row}, ensure_ascii=False) + "\n")
