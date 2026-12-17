@@ -48,3 +48,19 @@ Follow the existing `celeris` arm (#151). Vendor docs: https://docs.celeris.ai/ 
 - `procoder check` (with `.venv/bin` first on PATH): `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 198 hygiene finding(s) (0 blocking)`.
 
 3. Escalations: none. No real API calls; no push.
+
+## Review
+
+dd4863c93d17032d1dc277053dfb0a2fcb42d3fe reviewer @ code-reviewer2: PASS, verdict file reviews/20261216-celeris-explain/reviewer-dd4863c.json
+
+- **I1 info, `.procoder/todo/20261216-celeris-explain.md:23`**: the criteria section uses plain `- ` bullets rather than top-level `- [ ]` checklist items, so `close-gate --criteria-hash` refuses with the message quoted in the brief. The verdict JSON uses the SHA-256 of that section's normalized text (`d0daef1414870bffcc4216697839d8238ffd460b8ebc9a93fba9159a30ebebd2`); the lead should convert the six criteria to checklist items and recompute the hash before closing.
+
+Verified against the current task and the live Celeris docs:
+
+- (1) Without `--explain`, `_celeris_body` returns the same body object with no `x_celeris`; with `--explain`, the only added field is `x_celeris: {"explain": true}`. Tests compare the recorded request bodies.
+- (2) The docs specify `/v1/decisions` returns `x_celeris.explanations` as a list in answer order (and System One uses an object keyed by question name); `_celeris_explanations` accepts both shapes, maps lists in question/answer order, and ignores unknown keys.
+- (3) `clean_explanation` caps text at 500 characters, strips Cc/Cf/Cs/Co/Zl/Zp characters, collapses whitespace, and rejects non-strings. A missing/malformed `x_celeris` leaves the answer intact, stores `explanation: ""`, and counts `explanations missing`. No explanation reaches logs or output unbounded.
+- (4) Explain rows carry the top-level `explanation` field; the resume key is `(id, arm, order, explain)`, old files load as plain rows, and an `--out` file holding the other mode is rejected. Tests cover mixed keys, resumed explain rows and mode rejection.
+- (5) `--explain` is accepted for `celeris` and `celeris@v2` and rejected with exit 2 for `jev`, `mercury-decide`, `longcat-2.5` and `qwen-local`.
+- (6) No key-named variable is interpolated into printed or raised text on the new paths; the row-level secret scrub covers explanation text, verified by a test with the key echoed in the explanation.
+- (7) Focused tests: `406 passed in 49.13s`; full suite with `.venv/bin` first on PATH: `5938 passed in 324.34s (0:05:24)`; `git diff --check` clean. No real Celeris API call was made.
