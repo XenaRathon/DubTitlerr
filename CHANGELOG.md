@@ -13,9 +13,15 @@ that shipped since.
 - **Celeris as a production glossary decision provider.** Setting `VERIFY_DECISION_MODEL=celeris-1.1-decision` (or a decision Connection with Celeris's URL and model) selects Celeris's OpenAI Decisions API with `CELERIS_API_KEY` by default, and verify uses the rule-explicit wording from the bake-off for Celeris only; OpenRouter and CommandCode keep framing v1.
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 
+### Changed
+
+- **Docs: README, wiki Home and CONTRIBUTING.** The README now puts the install path before the opt-in setups, adds [CONTRIBUTING.md](CONTRIBUTING.md), and its What's new is pointer-sized; wiki Home's What's new matches, and its Roadmap starts with Scryer compatibility, a state database and a download-first community.
+
 ### Fixed
 
 - **The shipped decision-model default was withdrawn by OpenRouter.** `inception/mercury-decide:free` now returns HTTP 404 and has been removed from the decision allow-list and the bake-off arms; `VERIFY_DECISION_MODEL` has no default, so choose a decision model or a decision Connection before enabling the decision backend.
+- **Docs: stale text corrected.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in and drop the retired Jules instructions; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
+- **Docs: AGENTS.md rewritten for agent readers.** Same rules and facts, tighter wording; the per-editor copies regenerated from it.
 
 ## 0.4.3 - 2026-12-17
 

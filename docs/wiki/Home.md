@@ -5,7 +5,7 @@
 Most anime already ships an English subtitle track, but it is a translation of the _Japanese_
 audio — different wording, sometimes different meaning. Watching a dub with it on gives you
 two scripts at once. DubTitlerr transcribes the dub audio itself, corrects the proper nouns,
-and writes the result back into the file as a subtitle track your player picks up.
+and writes the result beside the video as a sidecar subtitle file your player picks up (embedding it in the file as a subtitle track is opt-in with `OUTPUT_MODE=mux`).
 
 It runs as one container, per episode, incrementally.
 
@@ -81,11 +81,7 @@ the default output changed from muxing to a sidecar file.
 
 ## What's new in 0.4.3
 
-0.4.3 needs no upgrade steps, and the default speech model is unchanged: faster-whisper `large-v3-turbo` at int8, beam 7.
-
-- **Experimental audio.cpp backend.** `ASR_BACKEND=audiocpp` transcribes with Cohere Transcribe 2 instead. It is opt-in and experimental, and you supply the `audiocpp_cli` binary and model. See the [Reference](Reference.md#transcription) settings.
-- **Remote ffmpeg over SSH.** `FFMPEG_SSH=1` runs `ffmpeg` on the machine that holds your files, for libraries on a slow sshfs mount.
-- **Developer tools.** The Gemini loop that 0.4.2 listed as a known issue is now detected and retried in the speech bake-off. The glossary bake-off gained a Celeris arm, refreshed OpenRouter arms and an answer-key tool. See [Compare speech models (developer tools)](How-To-Guides.md#compare-speech-models-developer-tools).
+0.4.3 needs no upgrade steps and keeps the default speech model: faster-whisper `large-v3-turbo` at int8, beam 7. It adds two opt-in switches: the experimental audio.cpp backend (`ASR_BACKEND=audiocpp`, see the [Reference](Reference.md#transcription)) and remote ffmpeg over SSH (`FFMPEG_SSH=1`) for libraries on a slow sshfs mount.
 
 The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#043---2026-12-17) has the full list.
 
@@ -93,8 +89,13 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 
 ## Roadmap
 
-- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; today only the Sonarr and Radarr webhooks exist.
+- **Scryer compatibility** - planned beside the Arr API work; today only the Sonarr and Radarr webhooks exist.
 - **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library.
+- **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
+  and finished subtitles instead of building everything yourself. The glossary repository
+  below is the first piece, and community glossary sync is tracked in
+  [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
+- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; today only the Sonarr and Radarr webhooks exist.
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
@@ -110,10 +111,6 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
   first blind test on three episodes of one arc preferred the referenced output over the
   glossary-only output on 34 of 65 contested lines, against 7 the other way. It needs a wider test
   and a spot-check before it is built.
-- **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
-  and finished subtitles instead of building everything yourself. The glossary repository
-  below is the first piece, and community glossary sync is tracked in
-  [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
 - **The repair and decision backend as a setting, with no bundled model** - choose the endpoint and
   model yourself in Settings, and the image ships none (#112).
 - **Porting from the SaxxyToo fork** - bring over more of the fork's changes (#117). Sidecar output
@@ -134,5 +131,5 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 ## Related repositories
 
 - **Glossaries** — community per-show name dictionaries, pulled into `GLOSSARY_DIR`.
-- **Subtitles** — finished dubtitle files for episodes that have had a human review pass,
-  published as review completes.
+- **Subtitles** — finished dubtitle files published straight from the pipeline:
+  unreviewed machine output (see that repository's README).

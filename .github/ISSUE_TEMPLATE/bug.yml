@@ -11,8 +11,8 @@ body:
     id: version
     attributes:
       label: DubTitlerr version or image tag
-      description: The release or image tag you run, e.g. `ghcr.io/xenarathon/dubtitlerr:v0.3.0`. If you run `:latest`, say so and give the date you pulled it.
-      placeholder: v0.3.0
+      description: The release or image tag you run, such as `ghcr.io/xenarathon/dubtitlerr:v0.4.x`. If you run `:latest`, say so and give the date you pulled it.
+      placeholder: v0.4.x
     validations:
       required: true
   - type: dropdown
