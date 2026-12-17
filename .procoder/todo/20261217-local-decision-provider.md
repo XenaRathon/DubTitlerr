@@ -1,6 +1,6 @@
 # feat(glossary): a "local" decision provider for a self-hosted decision model (llama.cpp server)
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-17
 Type: code
 Review: single
@@ -27,11 +27,37 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Acceptance criteria
 
-- [ ] Provider "local" sends the documented llama.cpp decision request to a user-set URL and model, parses the reply, and refuses malformed replies, unsafe http hosts and bad ports without crashing; the optional key is sent only when set and never logged.
-- [ ] Settings and the decision Connection offer it with clear config errors; Celeris rule framing is unchanged; the bake-off has a local-decision arm with env overrides.
-- [ ] Tests cover each behaviour and fail without the change; full suite and procoder check pass; diff --stat lists only Owns files; Reference and CHANGELOG updated.
+- [x] Provider "local" sends the documented llama.cpp decision request to a user-set URL and model, parses the reply, and refuses malformed replies, unsafe http hosts and bad ports without crashing; the optional key is sent only when set and never logged.
+- [x] Settings and the decision Connection offer it with clear config errors; Celeris rule framing is unchanged; the bake-off has a local-decision arm with env overrides.
+- [x] Tests cover each behaviour and fail without the change; full suite and procoder check pass; diff --stat lists only Owns files; Reference and CHANGELOG updated.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=255059cabc97c989c4e21a82f7d73051c067650cc337bc4cc1695c44a8b201de -->
+
+Head: 830a6e2c619da4fb55b0a543bf2b1e786fbad321
+Criteria sha256: c7fb63477c9bc10bf9821084bcde440dec22474dd55fd0982fdcbadbfe43e3ea
+
+- reviewer: coder2; review_sha 28355f0b5f8e59e19c8e0f0044b62c38959f3c09; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-local-decision-provider/reviewer-28355f0.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180689069/job/154752470321 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180689069/job/154752469525 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180689069/job/154752469953 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154752746772                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180693053/job/154752476568 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180693053/job/154752476623 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180693053/job/154752476169 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180693053/job/154752476553 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180693053/job/154752476656 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50180693053/job/154752476598 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -71,7 +97,6 @@ None.
 - e7018722610dafd4dea2a13c3965801e32f9fc14 reviewer @ coder2: REJECT
 - b405893888e6cc8b62af092ebdf8c4383240aab0 reviewer @ coder2: REJECT
 - 28355f0b5f8e59e19c8e0f0044b62c38959f3c09 reviewer @ coder2: PASS
-
 
 ### Round 2 (F1 and F2 from reviewer-e701872)
 
