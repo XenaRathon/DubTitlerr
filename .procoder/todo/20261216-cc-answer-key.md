@@ -86,6 +86,25 @@ The tool takes the CC path as an argument. IMPORTANT, public repo: never commit 
 
 3. Escalations: none. No push made.
 
+### Round 4 (CodeQL + merge)
+
+1. What changed:
+
+- `tools/glossary_cc_key.py`: replaced the nested-quantifier `_BRACKET_LINE_RE` with `_BRACKET_GROUP_RE = re.compile(r"\[[^\]]*\]|\([^)]*\)")` and `_is_sound_cue`, which removes the bracket/parenthesis groups with one non-nested substitution and drops a line only when at least one group was removed and what remains is whitespace and trailing `.!?…`. Other regexes checked: `_TAG_RE` has no nested quantifier; `_WORD_RE` repeats a non-letter separator before the letters, so the classes do not overlap; `_find_occurrences`, the whitespace collapse and `_letters` have no nested quantifiers.
+- `tests/test_glossary_cc_key.py`: added `test_bracketed_sound_cue_lines_are_dropped_only_when_nothing_but_punctuation_remains` (sound cues dropped, lines with words outside the brackets kept) and `test_pathological_bracket_groups_clean_in_linear_time` (`"[] " * 5000 + "x"` and `"[ ()" * 5000`, `time.perf_counter` bound 1.0 s).
+- Merge: `git merge origin/main` into `feat/cc-answer-key`; conflicts only in `CHANGELOG.md` and `docs/glossary-bakeoff/PLAN.md`, resolved by keeping both sides (main's OpenRouter line and paragraph, this branch's CC-key line and paragraph). No other file changed by the conflict resolution; no force-push or rebase. Fix commit `0945a6b`, merge commit `bc55c45`.
+
+2. Evidence:
+
+- RED before the fix: `timeout 10 pytest tests/test_glossary_cc_key.py -k "bracketed_sound_cue or pathological" -q` on the old code -> exit 124 (killed after 10 s on the pathological test; the old nested regex backtracked exponentially, `"[] " * 16 + "x"` took 4.86 ms and doubled per repeat). The behaviour test passed on the old code and on the new code (same drop/keep cases).
+- Focused tests: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_glossary_cc_key.py` -> `25 passed in 0.13s`. Both 5000-repeat pathological lines clean in under 1 s on the new code (measured ~0.03 s worst).
+- Full suite (`.venv/bin` first on PATH, single `-q`): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `5979 passed in 320.24s (0:05:20)`.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check .` -> `All checks passed!`; `ruff format --check tools/glossary_cc_key.py tests/test_glossary_cc_key.py` -> `2 files already formatted`; `git diff --check` clean.
+- Merge check: `git diff origin/main..HEAD -- CHANGELOG.md docs/glossary-bakeoff/PLAN.md` adds only the CC-key line and paragraph (1 and 15 lines); main's OpenRouter line and paragraph remain.
+- `procoder check tools/glossary_cc_key.py tests/test_glossary_cc_key.py` (with `.venv/bin` first on PATH) -> `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 35 hygiene finding(s) (0 blocking)`, exit 0. The default `procoder check` on the dirty worktree reports only the task file's pre-existing unformatted Description line (`*attested*` vs `_attested_`, outside `## Result`, left unchanged as in round 3) and exits 1 because the task file is the only uncommitted file.
+
+3. Escalations: none. No push made.
+
 ## Review
 
 e1ac7100ddbf3634021e7af25e198cf1f867e9cf reviewer @ code-reviewer4: REJECT, verdict file reviews/20261216-cc-answer-key/reviewer-e1ac710.json
