@@ -12,6 +12,10 @@ that shipped since.
 
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 
+### Fixed
+
+- **Docs: stale text corrected.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in and drop the retired Jules instructions; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
+
 ## 0.4.3 - 2026-12-17
 
 A patch release on 0.4.2. Two opt-in features for people with unusual setups, and no upgrade notes: both are off by default, nothing in 0.4.3 changes where your files go or bumps `TEXT_VERSION`, and the default speech model is unchanged (faster-whisper `large-v3-turbo`, int8, beam 7). The rest is developer tooling for comparing speech and glossary models that a normal install never runs.
