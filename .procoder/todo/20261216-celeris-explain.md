@@ -64,3 +64,5 @@ Verified against the current task and the live Celeris docs:
 - (5) `--explain` is accepted for `celeris` and `celeris@v2` and rejected with exit 2 for `jev`, `mercury-decide`, `longcat-2.5` and `qwen-local`.
 - (6) No key-named variable is interpolated into printed or raised text on the new paths; the row-level secret scrub covers explanation text, verified by a test with the key echoed in the explanation.
 - (7) Focused tests: `406 passed in 49.13s`; full suite with `.venv/bin` first on PATH: `5938 passed in 324.34s (0:05:24)`; `git diff --check` clean. No real Celeris API call was made.
+
+dd4863c93d17032d1dc277053dfb0a2fcb42d3fe reviewer @ code-reviewer2: PASS (criteria re-hashed after the checklist conversion)
