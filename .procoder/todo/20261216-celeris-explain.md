@@ -20,12 +20,12 @@ Follow the existing `celeris` arm (#151). Vendor docs: https://docs.celeris.ai/ 
 
 ## Acceptance criteria
 
-- `--explain` adds `x_celeris: {"explain": true}` to the request and nothing else; without it the request is unchanged (a test compares bodies).
-- The explanation is read from `x_celeris.explanations` by question name, length-capped and control-stripped, and stored on the row as `explanation`.
-- A response without, or with a malformed, `x_celeris` still yields the answer and a counted empty explanation.
-- `--explain` with a non-celeris arm is rejected with a clear message.
-- Explain rows and plain rows do not collide in a resumable results file.
-- Tests written first with RED lines; the full suite, `procoder check` and ruff pass; no key in any output.
+- [ ] `--explain` adds `x_celeris: {"explain": true}` to the request and nothing else; without it the request is unchanged (a test compares bodies).
+- [ ] The explanation is read from `x_celeris.explanations` by question name, length-capped and control-stripped, and stored on the row as `explanation`.
+- [ ] A response without, or with a malformed, `x_celeris` still yields the answer and a counted empty explanation.
+- [ ] `--explain` with a non-celeris arm is rejected with a clear message.
+- [ ] Explain rows and plain rows do not collide in a resumable results file.
+- [ ] Tests written first with RED lines; the full suite, `procoder check` and ruff pass; no key in any output.
 
 ## Evidence
 
