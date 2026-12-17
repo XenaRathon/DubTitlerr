@@ -50,6 +50,8 @@ ALLOWED_MODELS = frozenset(
         "respan/span-01-lite:free",
         "upstage/solar-decide-flash",
         "perplexity/pplx-decider-v1.1-27b",
+        "perplexity/pplx-decider-v1.2",
+        "perplexity/pplx-decider-v1.3:free",
         "openai/gpt-6-luna-decisions",
         "typesafe/jev-1.13",
     }

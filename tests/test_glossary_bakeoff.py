@@ -304,7 +304,8 @@ def test_the_registry_names_every_arm_with_its_endpoint_and_key():
     r = gb.ARMS
     assert set(r) == {
         "qwen-local", "longcat-2.5", "nemotron-super",
-        "mercury-decide", "span-01-lite", "solar-decide-flash", "pplx-decider", "gpt-6-luna-decisions", "jev", "celeris",
+        "mercury-decide", "span-01-lite", "solar-decide-flash", "pplx-decider", "gpt-6-luna-decisions",
+        "pplx-decider-1.3-free", "pplx-decider-1.2", "jev-openrouter", "jev", "celeris",
     }  # fmt: skip
     assert r["longcat-2.5"].url == "https://api.longcat.chat/openai/v1/chat/completions"
     assert r["longcat-2.5"].key_env == "LONGCATAI_API_KEY" and r["longcat-2.5"].extra_body == {"thinking": {"type": "disabled"}}
@@ -1968,3 +1969,170 @@ def test_the_score_report_shows_tokens_in_out_estimated_cost_and_latency_per_arm
     assert cs["celeris"]["estimated_cost_usd"] == pytest.approx(0.004)
     assert cs["celeris"]["latency_median_s"] == pytest.approx(0.25)
     assert cs["jev"]["estimated_cost_usd"] is None and cs["qwen-local"]["input_tokens"] == 1000
+
+
+# --- OpenRouter decision arms refreshed (issue #152 probe on 2026-12-16) ------------------------------------
+
+
+class _FakeOpenRouterForRun:
+    """127.0.0.1 stand-in for OpenRouter's /api/alpha/decisions."""
+
+    def __init__(self, status=200, body=None, retry_after=None):
+        outer = self
+        self.requests = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length", 0))
+                req_body = json.loads(self.rfile.read(length))
+                outer.requests.append(
+                    {
+                        "path": self.path,
+                        "auth": self.headers.get("Authorization"),
+                        "ua": self.headers.get("User-Agent"),
+                        "body": req_body,
+                    }
+                )
+                ok = {
+                    "model": req_body["model"],
+                    "answers": _decision_answer_with(),
+                    "usage": {"input_tokens": 3, "output_tokens": 1},
+                }
+                payload = json.dumps(body if body is not None else ok).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                if retry_after is not None:
+                    self.send_header("Retry-After", str(retry_after))
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.srv.server_port}/api/alpha/decisions"
+
+    def close(self):
+        self.srv.shutdown()
+
+
+_URL_ENV = {
+    "pplx-decider-1.3-free": "GLOSSARY_BAKEOFF_PPLX_DECIDER_1_3_FREE_URL",
+    "pplx-decider-1.2": "GLOSSARY_BAKEOFF_PPLX_DECIDER_1_2_URL",
+    "jev-openrouter": "GLOSSARY_BAKEOFF_JEV_OPENROUTER_URL",
+    "mercury-decide": "GLOSSARY_BAKEOFF_MERCURY_DECIDE_URL",
+    "pplx-decider": "GLOSSARY_BAKEOFF_PPLX_DECIDER_URL",
+}
+_NEW_OPENROUTER_ARMS = ("pplx-decider-1.3-free", "pplx-decider-1.2", "jev-openrouter")
+_RETIRED_OPENROUTER_ARMS = ("mercury-decide", "pplx-decider")
+
+
+def test_the_new_openrouter_arms_and_the_retired_ones_are_marked_in_the_registry():
+    r = gb.ARMS
+    assert r["pplx-decider-1.3-free"].model == "perplexity/pplx-decider-v1.3:free"
+    assert r["pplx-decider-1.2"].model == "perplexity/pplx-decider-v1.2"
+    assert r["jev-openrouter"].model == "typesafe/jev-1.13"
+    for name in _NEW_OPENROUTER_ARMS:
+        a = r[name]
+        assert a.kind == "decision" and a.provider == "openrouter" and a.key_env == "OPENROUTER_JEV_API_KEY"
+        assert a.url == dc.DECISIONS_URL and a.model in dc.ALLOWED_MODELS and a.retired is False
+    for name in _RETIRED_OPENROUTER_ARMS:
+        assert r[name].retired is True and name in gb.ARM_CHOICES
+    assert all(not r[name].retired for name in _NEW_OPENROUTER_ARMS)
+
+
+@pytest.mark.parametrize("arm", _NEW_OPENROUTER_ARMS)
+def test_a_new_openrouter_arm_runs_end_to_end_on_the_shared_key_and_server(tmp_path, items_file, monkeypatch, capsys, arm):
+    srv = _FakeOpenRouterForRun()
+    monkeypatch.setenv(_URL_ENV[arm], srv.url)
+    try:
+        code, rows, outp = _run(tmp_path, items_file, arm, "--stage", "verify", "--only", "gold", out=f"{arm}.jsonl")
+    finally:
+        srv.close()
+    out = capsys.readouterr()
+    assert code == 0 and len(rows) == 1 and rows[0]["error"] is None
+    assert rows[0]["parsed"]["choice"] == "c1" and rows[0]["served_model"] == gb.ARMS[arm].model
+    r = srv.requests[0]
+    assert r["path"] == "/api/alpha/decisions" and r["auth"] == f"Bearer {KEY}"
+    assert r["ua"] == dc.USER_AGENT and r["body"]["model"] == gb.ARMS[arm].model
+    assert gb.ARMS[arm].model in out.out
+    text = outp.read_text(encoding="utf-8") + out.out + out.err
+    assert KEY not in text and "OPENROUTER_JEV_API_KEY" not in text
+
+
+@pytest.mark.parametrize("arm", _NEW_OPENROUTER_ARMS)
+def test_the_startup_line_names_openrouter_and_the_model_for_the_new_arms(tmp_path, items_file, monkeypatch, capsys, arm):
+    _fake_decide(monkeypatch, _decision_answer_with())
+    _run(tmp_path, items_file, arm, "--stage", "verify")
+    first = capsys.readouterr().out.splitlines()[0]
+    assert "sends to openrouter.ai" in first and gb.ARMS[arm].model in first
+
+
+def test_a_new_openrouter_arm_without_its_key_is_not_run_and_never_names_the_variable(tmp_path, items_file, monkeypatch, capsys):
+    monkeypatch.delenv("OPENROUTER_JEV_API_KEY")
+    outp = tmp_path / "res" / "out.jsonl"
+    with pytest.raises(SystemExit) as e:
+        gb.main(["run", "--items", str(items_file), "--arm", "pplx-decider-1.3-free", "--out", str(outp)])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "NOT RUN" in err and "arm pplx-decider-1.3-free" in err
+    assert "API key" in err and "not set" in err
+    assert "OPENROUTER_JEV_API_KEY" not in err and "OPENROUTER" not in err
+    assert not outp.exists()
+
+
+def test_the_retired_openrouter_arms_stay_selectable_and_old_results_still_score(tmp_path, items_file, capsys):
+    item = _vitem("Zoro", ["Zoro", "Roronoa Zoro"], gold="Zoro")
+    item.update(gold_kind="exact", gold_accept=["Zoro"], gold_source="curated")
+    p = tmp_path / "old-items.jsonl"
+    p.write_text(json.dumps(item) + "\n", encoding="utf-8")
+    rows = [
+        {
+            "id": item["id"], "arm": arm, "order": "fwd", "raw": {}, "latency_s": 0.5,
+            "parsed": {"choice": "c1", "canonical": "Zoro", "probabilities": None, "confidence": 0.9},
+            "usage": None, "error": None,
+        }
+        for arm in _RETIRED_OPENROUTER_ARMS
+    ]  # fmt: skip
+    res = tmp_path / "old-results.jsonl"
+    res.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    code = gb.main(["score", "--items", str(p), "--results", str(res)])
+    out = capsys.readouterr().out
+    assert code == 0 and "mercury-decide" in out and "pplx-decider" in out
+
+
+@pytest.mark.parametrize("arm", _RETIRED_OPENROUTER_ARMS)
+def test_a_404_from_a_retired_arm_stops_the_run_at_the_first_item_and_says_likely_retired(tmp_path, monkeypatch, capsys, arm):
+    srv = _FakeOpenRouterForRun(status=404, body={"error": f"model id not found for key {KEY}"})
+    monkeypatch.setenv(_URL_ENV[arm], srv.url)
+    try:
+        code, rows, outp = _run(tmp_path, _many(tmp_path, 20), arm, out=f"{arm}.jsonl")
+    finally:
+        srv.close()
+    out = capsys.readouterr()
+    assert code == 5 and len(rows) == 1 and len(srv.requests) == 1
+    assert rows[0]["error"] == "HTTP 404" and rows[0]["parsed"] is None
+    assert "retired" in "\n".join(out.out.splitlines()[:3])
+    assert "HTTP 404" in out.err and "model id not found" in out.err and "likely retired" in out.err
+    assert "stopping" in out.err
+    assert KEY not in outp.read_text(encoding="utf-8") + out.out + out.err
+
+
+@pytest.mark.parametrize("arm", _NEW_OPENROUTER_ARMS)
+def test_a_429_honours_retry_after_and_trips_the_breaker_for_the_new_arms(tmp_path, monkeypatch, capsys, arm):
+    srv = _FakeOpenRouterForRun(status=429, body={"error": f"rate limited for key {KEY}"}, retry_after=1)
+    slept = []
+    monkeypatch.setenv(_URL_ENV[arm], srv.url)
+    monkeypatch.setattr(dc.time, "sleep", slept.append)
+    try:
+        code, rows, outp = _run(tmp_path, _many(tmp_path, 20), arm, out=f"{arm}-429.jsonl")
+    finally:
+        srv.close()
+    out = capsys.readouterr()
+    assert code == 3 and len(rows) == 5 and len(srv.requests) == 15
+    assert slept == [1.0] * 10
+    assert all(r["error"] == "HTTP 429" for r in rows)
+    assert "rate limited, resume later with --retry-errors" in out.err
+    text = outp.read_text(encoding="utf-8") + out.out + out.err
+    assert KEY not in text and "OPENROUTER_JEV_API_KEY" not in text
