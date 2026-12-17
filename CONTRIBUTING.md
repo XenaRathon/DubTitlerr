@@ -7,7 +7,7 @@ Open an issue and pick a form:
 
 The bug form asks for your version or image tag, install method, GPU or CPU, logs (with keys and
 tokens redacted), and the show. The feature form asks for the problem and the proposal. Usage
-questions go to the docs site, https://dubtitlerr.com. For security issues, use the
+questions go to the [docs site](https://dubtitlerr.com). For security issues, use the
 [security policy](https://github.com/XenaRathon/DubTitlerr/security/policy).
 
 ## An easy first contribution: a glossary fix

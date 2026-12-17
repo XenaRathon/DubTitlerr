@@ -89,13 +89,13 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 
 ## Roadmap
 
-- **Scryer compatibility** - a Scryer webhook route alongside Sonarr and Radarr ([SaxxyToo/DubTitlerr#199](https://github.com/SaxxyToo/DubTitlerr/issues/199)); today only the Sonarr and Radarr webhooks exist.
+- **Scryer compatibility** - Scryer downloads queued automatically the way Sonarr and Radarr ones are, through webhooks.
 - **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library.
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
   and finished subtitles instead of building everything yourself. The glossary repository
   below is the first piece, and community glossary sync is tracked in
   [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
-- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; today only the Sonarr and Radarr webhooks exist.
+- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists.
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
