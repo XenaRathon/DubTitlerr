@@ -51,7 +51,8 @@ import tools.glossary_score as glossary_score  # noqa: E402
 
 _TAG_RE = re.compile(r"<[^>]*>|\{\\[^}]*\}")
 _MUSIC_RE = re.compile(r"[\u2669-\u266f]")  # ♩♪♫♬♭♮♯
-_BRACKET_LINE_RE = re.compile(r"^(?:\s*(?:\[[^\]]*\]|\([^)]*\))\s*)+[.!?…]*$")
+_BRACKET_GROUP_RE = re.compile(r"\[[^\]]*\]|\([^)]*\)")
+_TRAILING_PUNCT = frozenset(".!?…")
 _WORD_RE = re.compile(r"[A-Za-z]+(?:['\u2019\-][A-Za-z]+)*")
 _VARIANT_MIN_SIM = 0.85
 
@@ -83,13 +84,22 @@ def _srt_blocks(text):
             yield " ".join(body)
 
 
+def _is_sound_cue(line):
+    """True when removing bracket/parenthesis groups leaves only whitespace and trailing punctuation."""
+    rest, n = _BRACKET_GROUP_RE.subn("", line)
+    if not n:
+        return False
+    rest = rest.lstrip()
+    return all(c in _TRAILING_PUNCT for c in rest)
+
+
 def clean_cc(text):
     """Cleaned CC lines: tags gone, music-note and bracket-only sound-cue cues dropped."""
     out = []
     for line in _srt_blocks(text):
         line = _TAG_RE.sub("", line)
         line = re.sub(r"\s+", " ", line).strip()
-        if not line or _MUSIC_RE.search(line) or _BRACKET_LINE_RE.match(line):
+        if not line or _MUSIC_RE.search(line) or _is_sound_cue(line):
             continue
         out.append(line)
     return out

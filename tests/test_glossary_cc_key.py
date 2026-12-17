@@ -1,6 +1,7 @@
 """`tools/glossary_cc_key.py`: the CC-track answer key for the glossary bake-off. Synthetic names and lines only."""
 
 import json
+import time
 
 import tools.glossary_cc_key as cc
 import tools.glossary_score as gs
@@ -74,6 +75,48 @@ def test_clean_cc_strips_tags_and_drops_music_and_bracketed_sound_cue_lines(tmp_
     )
     lines = cc.clean_cc(p.read_text(encoding="utf-8"))
     assert lines == ["Then Kira spoke.", "A plain line.", "Top Kira text."]
+
+
+def test_bracketed_sound_cue_lines_are_dropped_only_when_nothing_but_punctuation_remains():
+    raw = "\n".join(
+        [
+            "[door slams]",
+            "(sighs)",
+            "[]",
+            "()",
+            "[door slams]!",
+            "(sighs) ...",
+            "[a] [b].",
+            "[a]. [b]",
+            "[tag] Kira spoke.",
+            "[door slams] Kira spoke.",
+            "Kira (quietly) spoke.",
+            "(quietly) Kira spoke.",
+            "A [b] line.",
+        ]
+    )
+    assert cc.clean_cc(raw) == [
+        "[a]. [b]",
+        "[tag] Kira spoke.",
+        "[door slams] Kira spoke.",
+        "Kira (quietly) spoke.",
+        "(quietly) Kira spoke.",
+        "A [b] line.",
+    ]
+
+
+def test_pathological_bracket_groups_clean_in_linear_time():
+    mixed = "[] " * 5000 + "x"
+    start = time.perf_counter()
+    out = cc.clean_cc(mixed)
+    assert time.perf_counter() - start < 1.0
+    assert out == [mixed.strip()]
+
+    unclosed = "[ ()" * 5000
+    start = time.perf_counter()
+    out = cc.clean_cc(unclosed)
+    assert time.perf_counter() - start < 1.0
+    assert out == [unclosed.strip()]
 
 
 def test_music_and_bracket_lines_never_attest_a_candidate(tmp_path):
