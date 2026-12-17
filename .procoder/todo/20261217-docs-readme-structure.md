@@ -1,6 +1,6 @@
 # docs: README order, release notes as pointers, CONTRIBUTING.md, wiki roadmap matches README
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-17
 Type: code
 Review: single
@@ -23,11 +23,37 @@ Gate: procoder check and the full test suite (.venv/bin first on PATH, single -q
 
 ## Acceptance criteria
 
-- [ ] README follows the given order with the two opt-in sections merged under one heading and content unchanged, every in-repo link to a moved anchor updated, and its What's new is at most three user-facing bullets plus the CHANGELOG link.
-- [ ] Wiki Home's What's new is a two-line summary plus the CHANGELOG link, and its Roadmap starts with the README's three next-up items in order (Scryer described only from the README and its issue), other items unchanged.
-- [ ] CONTRIBUTING.md exists, covers issue forms, a glossary fix as first contribution, first-task labels that exist, and points to AGENT-GUIDE for code; README links it; documentation-writer then humanize ran on README, wiki Home and CONTRIBUTING (per page in Result); procoder check and the full suite pass; diff --stat lists only Owns files.
+- [x] README follows the given order with the two opt-in sections merged under one heading and content unchanged, every in-repo link to a moved anchor updated, and its What's new is at most three user-facing bullets plus the CHANGELOG link.
+- [x] Wiki Home's What's new is a two-line summary plus the CHANGELOG link, and its Roadmap starts with the README's three next-up items in order (Scryer described only from the README and its issue), other items unchanged.
+- [x] CONTRIBUTING.md exists, covers issue forms, a glossary fix as first contribution, first-task labels that exist, and points to AGENT-GUIDE for code; README links it; documentation-writer then humanize ran on README, wiki Home and CONTRIBUTING (per page in Result); procoder check and the full suite pass; diff --stat lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=86536b308d1c7994cecde83d6662b0df7f9f6e9fadeaf9b489eb25d669273758 -->
+
+Head: 6753717636dae320dfb83f3b93324b8dbbf50a65
+Criteria sha256: 5c1767e1d440aa5a99680a4ca31569517df9fec107060e7579042f7fce7c5f2d
+
+- reviewer: code-reviewer; review_sha 0aae95e222f810a2a558635ddcbc8a9090ddeec7; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-docs-readme-structure/reviewer-0aae95e.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121828229/job/154545724711 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121828229/job/154545725348 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121828229/job/154545725399 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154546190680                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121827770/job/154545712897 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121827770/job/154545713753 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121827770/job/154545713637 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121827770/job/154545713470 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121827770/job/154545713790 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50121827770/job/154545713681 |
+
+<!-- close-gate:end -->
 
 ## Result
 
