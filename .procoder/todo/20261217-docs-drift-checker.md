@@ -36,3 +36,31 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Result
 
+Content commit: 67b00e30eb20b38b72a7c897f56a181f1555a356 (branch `feat/docs-drift-checker`, not pushed). `## Evidence` left empty.
+
+### What changed
+
+- `scripts/check_docs_drift.py` (new) — stdlib-only, read-only, Python 3.10-compatible checker based on Fo's package, same CLI (`--app`, `--site`, `--version`, `--subtitles`, `--wiki`, `--strict`, `--json`; exit 1 on hard findings or on warnings with `--strict`). Rules: `version-pinned` (README/site get-started/homepage pins, CHANGELOG heading, wiki Home tag example, plus the new exact `pyproject.toml` `version = "X.Y.Z"` check), `quickstart-parity`, `stale-mux-framing` (Muse's four broader unqualified-mux patterns, line-window qualifier `OUTPUT_MODE=mux` or whole-word `opt-in`/`opt in`, covering `AGENTS.md`, the 10 per-editor copies `procoder agents` generates, `skills/**/SKILL.md`, README, `docs/**/*.md`, `.env.example`, and site surfaces), `required-landing-content` (Muse's README/site-getting-started/homepage checks), `experimental-labeled` (new README shape `## Opt-in and experimental setups` → `### ASR backend`), `bug-template-version` (new; concrete versions in `.github/ISSUE_TEMPLATE/*.yml` older than `--version` fail, generic `vX.Y.x` is allowed), `site-whats-new-release` (new; site whats-new must name the release), `site-facts-rule`, `env-example-current`, `upgrade-tellings` (all warnings now, messages say sunset-dated), `subtitle-count-drift`, `wiki-subtitles-honesty`. No MERGE_ROOTS rule.
+- `tests/test_check_docs_drift.py` (new) — 36 tests: clean fixture has no findings, at least one dirty case per rule, qualifier/window and whole-word `opt-in` cases, CLI exit codes, `--strict`, `--json`, and wrong-version failure. All 36 pass with `.venv`.
+- `tests/fixtures/docs_drift/` (new) — clean app/site/subtitles fixture with current README heading structure, all per-editor copies, pyproject version, generic issue-template version, site whats-new naming 0.4.3, and quickstart blocks.
+- `skills/dubtitlerr-documentation/` (new) — corrected Fo skill files: `SKILL.md` (README is the source of the quickstart copied to the site; per-editor copies listed and regenerated with `procoder agents`), `references/canonical-facts.md` (`KEEP_LANGS` row corrected: original-language audio and signs/songs/`mul` subtitle tracks are kept too, old Dubtitles tracks replaced; glossary companion row no longer claims a license or CI-gate fact that could not be verified; install-pin source direction explicit), `references/release-checklist.md` (per-editor copies in step 5 and the telling inventory; site whats-new names the release; `procoder agents` regeneration). Factual and complete; **writing-for-agents pass on these three files remains for the writer seat**.
+- `docs/AGENT-GUIDE.md` — one line in section 3 pointing at `scripts/check_docs_drift.py` and how to run it.
+- `CHANGELOG.md` — one line under `[Unreleased]` → `### Added`.
+
+### Verification
+
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?` → `EXIT=0`.
+- `procoder check` → `procoder gate: 27 clean, 0 unformatted, 0 unchecked, 4 out of scope, 52 hygiene finding(s) (0 blocking)` (run before the Result commit; only the Result commit changed after).
+- Checker run on current `origin/main` worktree against the site checkout at `--version 0.4.3` (from outside the repo with `python3 -I`), output pasted:
+
+  ```
+  OK: no drift found.
+  ```
+
+  exit 0; no hard or warn findings to judge.
+
+- `git diff --stat` for the content commit lists only Owns files; `## Evidence` untouched.
+
+### Suggested workflow step (no workflow file changed)
+
+Add a docs-drift job to `.github/workflows/ci.yml` (or a separate `docs-drift.yml`) on `pull_request` paths `README.md`, `CHANGELOG.md`, `AGENTS.md`, `docs/**`, `skills/**`, `.env.example`, `.github/ISSUE_TEMPLATE/**`, `scripts/check_docs_drift.py` and the per-editor rule files: checkout the app, shallow-clone the public site repo (and optionally the subtitles repo) into sibling directories, read the release version from `pyproject.toml`, and run `python3 scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version "$VER" --subtitles ../DubTitlerr-subtitles`. Run the same command from a scheduled/nightly job against main before a tag; do not use `--strict` until the sunset-dated upgrade-tellings warning is retired.
