@@ -72,10 +72,22 @@ the show.
   API with a key (see [Repair with a hosted model](How-To-Guides.md#repair-with-a-hosted-model)).
 - A library with English dub audio, laid out as `Show Name (Year)/Season 01/…S01E01…`.
 
-**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.2` rather than
+**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.3` rather than
 `:latest`; [Your first show](Your-First-Show.md) shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
+
+---
+
+## What's new in 0.4.3
+
+0.4.3 needs no upgrade steps, and the default speech model is unchanged: faster-whisper `large-v3-turbo` at int8, beam 7.
+
+- **Experimental audio.cpp backend.** `ASR_BACKEND=audiocpp` transcribes with Cohere Transcribe 2 instead. It is opt-in and experimental, and you supply the `audiocpp_cli` binary and model. See the [Reference](Reference.md#transcription) settings.
+- **Remote ffmpeg over SSH.** `FFMPEG_SSH=1` runs `ffmpeg` on the machine that holds your files, for libraries on a slow sshfs mount.
+- **Developer tools.** The Gemini loop that 0.4.2 listed as a known issue is now detected and retried in the speech bake-off. The glossary bake-off gained a Celeris arm, refreshed OpenRouter arms and an answer-key tool. See [Compare speech models (developer tools)](How-To-Guides.md#compare-speech-models-developer-tools).
+
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#043---2026-12-17) has the full list.
 
 ---
 

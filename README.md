@@ -69,7 +69,7 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.2
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.3
 docker compose up -d
 ```
 
@@ -98,13 +98,20 @@ Then open `http://<host>:8842/review/setup` to create the admin account. Finishe
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.4.2
+## What's new in 0.4.3
 
-0.4.2 needs no upgrade steps. Most of it is for people who compare speech models: the developer bake-off tool gained Granite and MOSS entrants, a record of the environment in each report, and a cleaner score (speaker and sound-cue tags no longer count as words). A first round of results is on the [Choosing an ASR model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-an-ASR-Model) page: on one show, `large-v3-turbo` at int8 stays the default. For glossaries there is a new `glossary_audit.py` (run it from a source checkout; the image does not contain it), which reports junk names that an older intake left behind, and `WIKI_HOST_ALLOW=*`, which opts into any public https MediaWiki; wiki fetches are also stricter about which addresses they contact. The full list is in the [changelog](CHANGELOG.md#042---2026-12-16).
+0.4.3 needs no upgrade steps. It adds two opt-in switches and leaves the defaults alone: transcription is still faster-whisper `large-v3-turbo` at int8 with beam 7.
+
+- **An experimental speech backend.** `ASR_BACKEND=audiocpp` transcribes with Cohere Transcribe 2 through audio.cpp. It is experimental and off by default, it needs a binary and model you supply (see [ASR backend](#asr-backend)), and it can send several episodes through one call (`AUDIOCPP_BATCH_SIZE`, default 4).
+- **Remote ffmpeg over SSH.** `FFMPEG_SSH=1` runs `ffmpeg` on the machine that holds your files, which helps when a library sits on a slow sshfs mount (see [Remote ffmpeg over SSH](#remote-ffmpeg-over-ssh)).
+- **The Gemini loop is handled in the bake-off tool.** The 0.4.2 notes called a `gemini-transcribe-1` repetition loop a known issue. The tool now detects it, names it, and retries the chunk once.
+- **Glossary bake-off tooling,** for people comparing decision models: a Celeris arm with optional one-sentence explanations, refreshed OpenRouter arms, and an answer-key tool built from a closed-caption track. A normal install never runs these.
+
+The full list is in the [changelog](CHANGELOG.md#043---2026-12-17).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.2`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.3`) instead of `:latest`.
 
 ## Roadmap
 

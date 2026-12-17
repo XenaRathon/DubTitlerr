@@ -184,9 +184,9 @@ Running Demucs over the dub track before transcribing did not improve any model'
 
 The Cohere entrant times each word with a separate alignment step. That step needs a tokenizer that is cached by one online load of the model. A run that is offline from the start falls back to the model's root tokenizer (16384 ids, blank id 13764), which does not fit the 14965-class alignment head. The bake-off tool then retries with the tokenizer stored in the model's subfolder, and if that still does not fit it turns the aligner off for the run and reports why. The transcript text is kept, but words without a time cannot become subtitle cues, and the report counts them as `unaligned_words`. The details are in [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md), under "Resilience on GPU runs".
 
-### Known issue: Gemini transcribe-1 can loop
+### Gemini transcribe-1 can loop (handled since 0.4.3)
 
-On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API reports as `MAX_TOKENS`. A fix is not merged yet ([#140](https://github.com/XenaRathon/DubTitlerr/issues/140)).
+On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API reports as `MAX_TOKENS` ([#140](https://github.com/XenaRathon/DubTitlerr/issues/140)). Since 0.4.3 the bake-off tool recognises it: a chunk that did not end normally and repeats one line six or more times fails as a `repetition loop` instead of a bare `MAX_TOKENS`. The timing arm retries that chunk once, starting five seconds earlier; the vocab arm does not retry. The model itself is unchanged, so a chunk can still loop. The details are in [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md).
 
 ### Not done yet
 
