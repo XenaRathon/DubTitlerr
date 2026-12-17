@@ -49,9 +49,8 @@ Gemini transcribe-1 ran without a GPU: full WER 20.43%, bootstrap difference +3.
 ([-0.25, +9.07]) tie; lyrics-free WER 12.46%, difference +2.03 pt ([-4.71, +10.67]) tie. Granite
 4.1 2B Plus and MOSS Transcribe-Diarize were not run.
 
-**This is a small episode.** One Piece S23E09 is 2,394 words against Kaguya's 13,687, so the
-intervals are wide (turbo beam 7: 8.6 to 29.0%); treat it as a second data point, not a stronger
-one. Demucs + turbo tied plain turbo here (-0.5 pt [-1.9, +0.8]); there is no evidence for
+This is a small episode: 2,394 words against Kaguya's 13,687, so the intervals are wide (turbo
+beam 7: 8.6 to 29.0%). Treat it as a second data point, not a stronger one. Demucs + turbo tied plain turbo here (-0.5 pt [-1.9, +0.8]); there is no evidence for
 Demucs by default in these results.
 
 ### Pooled lyrics-free comparison (Kaguya + One Piece, 2026-12-17)
@@ -88,7 +87,7 @@ Gemini t-1 21.65%.
 Caveats: the lyrics-free lens is not neutral, because it drops song cues from the reference so
 every sung line a model transcribes counts as an insertion (turbo and Cohere transcribe the
 songs; Gemini skips them). Kaguya's Gemini run deleted a sung end-credits stretch (about 46% of
-its full deletions are sung lyrics). One Piece is small — about 15% of the pooled mix — and the
+its full deletions are sung lyrics). One Piece is small, about 15% of the pooled mix, and the
 song rules differ by source. The earlier Kaguya full-reference table is in
 [Choosing an ASR model](Choosing-an-ASR-Model.md).
 
@@ -103,12 +102,12 @@ audio.cpp (you supply the binary and model); Gemini is a bake-off entrant in `to
 **The local default is `REPAIR_BACKEND=llamacpp` with `REPAIR_MODEL=qwen3-4b-instruct`.** The
 supported repair backends are:
 
-- `llamacpp` (default) — llama.cpp chat endpoint (`REPAIR_LLAMACPP_URL`). Start the server with
+- `llamacpp` (default): llama.cpp chat endpoint (`REPAIR_LLAMACPP_URL`). Start the server with
   `--jinja`, or `chat_template_kwargs.enable_thinking=false` is ignored and a thinking-capable
   model can spend its whole budget reasoning and return empty content. `qwen3-4b-instruct` has no
   thinking mode.
-- `ollama` — Ollama endpoint (`OLLAMA_URL`).
-- `openai` — any OpenAI-compatible chat API (`REPAIR_OPENAI_URL`), with the key variable named by
+- `ollama`: Ollama endpoint (`OLLAMA_URL`).
+- `openai`: any OpenAI-compatible chat API (`REPAIR_OPENAI_URL`), with the key variable named by
   `REPAIR_OPENAI_KEY_ENV`.
 
 `REPAIR_MODEL_SECONDARY` names a second-opinion model for name changes on the same backend
@@ -159,6 +158,10 @@ and `phi4-mini` fabricated an entire line on MARRIAGETOXIN. `qwen3-4b-instruct` 
 2026-08-31 unanchored verdict-bake-off's exact-match leader (59/90 against `nanbeige4.2-3b`'s
 43/90).
 
+### Still being measured
+
+DeepSeek and the local default, scored on the One Piece closed captions: results pending.
+
 ---
 
 ## Glossary decisions
@@ -204,11 +207,13 @@ What the table suggests, with the numbers behind each suggestion:
 - **Start with Celeris and the rule question for the lowest published cost.** `celeris@rule` scored
   75.0%, 31/34 attested names and 50/74 plain-word cases right (its plain row is 74.1%, 28/34 and
   52/74). It leaves fewer ordinary-word false matches than CommandCode Jev: 50/74 plain-word cases
-  right against 47/74 for Jev plain and 43/74 for Jev@rule; the plain row's over-matched rate is
-  20.4% against Jev's 25.0%. Celeris's published price is $0.004 per 1M input tokens with output
-  free, about $0.0003 for the earlier 345-request comparison run, against Jev's $0.042 per 1M
-  input tokens (output $0) and about $0.0064 for that run. Roughly 1,000 Celeris decisions cost
-  under one cent (December 2026). Its plain run's median latency was 0.14 s against Jev's 0.24 s.
+  right against 47/74 for Jev plain and 43/74 for Jev@rule, and the plain row's over-matched rate
+  is 20.4% against Jev's 25.0%.
+  - Cost: Celeris's published price is $0.004 per 1M input tokens with output free, about $0.0003
+    for the earlier 345-request comparison run. Jev's is $0.042 per 1M input tokens (output $0),
+    about $0.0064 for that run. Roughly 1,000 Celeris decisions cost under one cent (December
+    2026).
+  - Speed: Celeris's plain run had a median latency of 0.14 s against Jev's 0.24 s.
 - **Use Jev when catching the most names matters.** CommandCode's `typesafe/jev` found 32/34
   attested names (73.1%, 47/74 plain words right), and OpenRouter's `typesafe/jev-1.13` also found
   32/34 (78.7%, 53/74). Keep the plain question: the rule dropped CommandCode Jev to 26/34 and
@@ -320,9 +325,12 @@ unreliable as reasoning. That reading led to the rule-explicit prompt.
 
 ### Local models
 
-A comparison of small open-weight decision models is planned. Until it is published, the local
-default stands: `VERIFY_MODEL=qwen3:8b` through a local backend, and no hosted model is chosen for
-you. If you have no hosted key, keep the local default; the decision backend is opt-in.
+Local open-weight decision models (Kev-4B, h2o-lightning-4b, d1-2B, Laya, Clef-Flash, Wald-4B):
+results pending.
+
+Until they are published, the local default stands: `VERIFY_MODEL=qwen3:8b` through a local
+backend, and no hosted model is chosen for you. If you have no hosted key, keep the local default;
+the decision backend is opt-in.
 
 ### When this could change
 

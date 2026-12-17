@@ -51,6 +51,13 @@ Content commit: 26e5b5c7eda055fbd807866235640c1ada246644 (branch `docs/choosing-
 - **Decision facts.** 108-item One Piece key table and caveats (`34`/`74`, ±9 points, 50/50/9, 7 arms, 404 arms, $0.004/$0.042 and latency) and `@rule` table/findings from `research/board-audit-input/152-full.md:59-96`; the 400-item run figures from `152-full.md:5-25,48-57`; verify/acquire questions, defaults and sent fields from `glossary_decision.py:9-30,63-97,162-163,265-274`; providers/key variables/model ids from `decision_client.py:47-70` and the Celeris task file lines 16-27; Celeris usage sentence added per the lead note and cited as **maintainer's Celeris usage dashboard, 2026-12-17**; PLAN.md for the Celeris/answer-key background.
 - **Verification.** `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` (full suite) → `EXIT=0`; `procoder check` → `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)`; no `Choosing-a-Decision-Model` references remain. `git diff --stat` lists only Owns files.
 
+### Writer passes
+
+Reader: a DubTitlerr user choosing a speech, repair or decision model. Page type: explanation. Applied to `docs/wiki/Choosing-a-Model.md`; the README and Home link rows were checked and left as they are (one row each, link target `Choosing-a-Model`).
+
+- **documentation-writer:** kept the page's structure (at-a-glance table, ASR, repair, decisions). Split the long Celeris recommendation into the accuracy comparison plus separate cost and speed sub-bullets, so the dollar and latency figures can be found at a glance. Added a "Still being measured" subsection under repair with the DeepSeek placeholder, and rewrote the Local models subsection in the decision section to carry the open-weight placeholder (Kev-4B, h2o-lightning-4b, d1-2B, Laya, Clef-Flash, Wald-4B). No number, caveat, source or link was removed or added.
+- **humanize:** docs profile. Removed the bold lead-in and the dash splice in the One Piece small-episode paragraph and the pooled caveats paragraph (the dash now a comma pair), and changed the three backend list separators from dashes to colons. Tables and the bold-term provider bullets were left alone. No claims added.
+
 ### Escalations
 
 - None. Criterion for documentation-writer and humanize is left for the writer seat as instructed.
