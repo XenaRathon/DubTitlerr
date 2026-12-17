@@ -88,6 +88,7 @@ def test_stage_rules_name_the_stage_and_the_reason():
     assert conns.validate_stages({"verify": "@decision", "decision": "cloud", "acquire": "local"}, connections) == {}
     nomodel = [conn(name="bare", kind="openai", url="https://openrouter.ai/api/alpha/decisions", model="")]
     assert "model" in conns.validate_stages({"verify": "bare"}, nomodel)["verify"]
+    assert "model" in conns.validate_stages({"decision": "bare"}, nomodel)["decision"]
     assert conns.validate_stages({"repair": "bare"}, nomodel) == {}
     assert "decision connection first" in conns.validate_stages({"verify": "@decision"}, connections)["verify"]
 
@@ -108,7 +109,7 @@ def test_stage_rules_refuse_two_different_ollama_connections_across_all_five_sta
 def test_stage_rules_refuse_host_decision_client_will_not_call():
     connections = [
         conn(name="unsupported_cloud", kind="openai", url="https://api.openai.com/v1/chat/completions", model="gpt-4o"),
-        conn(name="openrouter", kind="openai", url=decision_client.DECISIONS_URL, model="inception/mercury-decide:free"),
+        conn(name="openrouter", kind="openai", url=decision_client.DECISIONS_URL, model="upstage/solar-decide-flash"),
         conn(name="commandcode", kind="openai", url=decision_client.COMMANDCODE_URL, model="typesafe/jev"),
         conn(name="loopback", kind="openai", url="http://127.0.0.1:8000/v1", model="m"),
     ]
@@ -119,6 +120,46 @@ def test_stage_rules_refuse_host_decision_client_will_not_call():
     assert conns.validate_stages({"decision": "openrouter"}, connections) == {}
     assert conns.validate_stages({"decision": "commandcode"}, connections) == {}
     assert conns.validate_stages({"decision": "loopback"}, connections) == {}
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://inference.celeris.ai:abc/celeris-1-decision/v1/decisions",
+        "https://inference.celeris.ai:99999/celeris-1-decision/v1/decisions",
+    ],
+)
+def test_a_decision_connection_with_a_malformed_port_is_refused_not_a_crash(url):
+    celeris = conn(name="celeris", kind="openai", url=url, model="celeris-1.1-decision")
+    message = conns.validate_stages({"decision": "celeris"}, [celeris]).get("decision", "")
+    assert "https" in message and "default https port" in message
+
+
+def test_the_decision_connection_accepts_celeris_over_https_and_refuses_plain_http_or_other_hosts():
+    celeris = conn(name="celeris", kind="openai", url=decision_client.CELERIS_URL, model="celeris-1.1-decision")
+    assert conns.validate_stages({"decision": "celeris"}, [celeris]) == {}
+    for bad_url in (
+        "http://inference.celeris.ai/celeris-1-decision/v1/decisions",
+        "https://inference.celeris.ai:8443/celeris-1-decision/v1/decisions",
+    ):
+        bad = {**celeris, "url": bad_url}
+        assert "https" in conns.validate_stages({"decision": "celeris"}, [bad]).get("decision", "")
+    other = {**celeris, "url": "https://api.celeris.ai/celeris-1-decision/v1/decisions"}
+    message = conns.validate_stages({"decision": "celeris"}, [other]).get("decision", "")
+    assert "inference.celeris.ai" in message and "decision_client" in message
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://openrouter.ai:abc/v1",
+        "https://openrouter.ai:99999/v1",
+    ],
+)
+def test_check_test_target_refuses_a_malformed_port_without_resolving(url, monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("a malformed port must not be resolved"))
+    target, ips, problem = conns.check_test_target(url)
+    assert target is None and ips == [] and "port" in problem
 
 
 def test_check_test_target_refuses_link_local_and_probes_checked_address(monkeypatch):

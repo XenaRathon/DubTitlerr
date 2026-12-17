@@ -365,9 +365,10 @@ among the wiki's candidates and reports how confident it is; on the same audit i
 expansions, 38 of them right.
 
 **Know where your text goes.** Each decision sends the **show name, the term and the candidate
-wiki titles** to the provider. No dialogue goes. CommandCode's `typesafe/jev`, the model the
-maintainer uses, bills per call; OpenRouter's `inception/mercury-decide:free` does not, and in
-testing it wrote few names, most of them right.
+wiki titles** to the provider. No dialogue goes. There is no default decision model: choose one
+on the decision Connection or set `VERIFY_DECISION_MODEL`. CommandCode's `typesafe/jev`, the model
+the maintainer uses, bills per call; Celeris's `celeris-1.1-decision` uses `CELERIS_API_KEY` and
+its verify question uses the rule-explicit wording.
 
 **1. Give the container the key by name.** The key lives in a host environment variable. Config
 carries only the variable's name.
@@ -379,8 +380,9 @@ environment:
   COMMANDCODE_API_KEY: ${COMMANDCODE_API_KEY}
 ```
 
-`VERIFY_DECISION_KEY_ENV` defaults to `COMMANDCODE_API_KEY` for CommandCode models and
-`OPENROUTER_JEV_API_KEY` for OpenRouter ones. Set it only when you use a different name.
+`VERIFY_DECISION_KEY_ENV` defaults to `COMMANDCODE_API_KEY` for CommandCode models,
+`OPENROUTER_JEV_API_KEY` for OpenRouter ones, and `CELERIS_API_KEY` for Celeris. Set it only when
+you use a different name.
 
 **2. Try it on a copy.** Verify rewrites the glossary it is given.
 
