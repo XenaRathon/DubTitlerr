@@ -55,3 +55,9 @@ Implemented and committed on `feat/glossary-rule-framing` at HEAD `73d1dcbf75709
 
 None.
 
+## Review
+
+5618920 reviewer @ freebuff: PASS
+
+No findings.
+
