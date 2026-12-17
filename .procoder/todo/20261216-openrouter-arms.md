@@ -1,6 +1,6 @@
 # feat(tools): refresh the OpenRouter decision arms in the glossary bake-off
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-16
 Type: code
 Review: single
@@ -20,13 +20,39 @@ Follow the existing OpenRouter arms in `tools/glossary_bakeoff.py` (`_DECISIONS`
 
 ## Acceptance criteria
 
-- [ ] The two new Perplexity ids are in `ALLOWED_MODELS` and arms `pplx-decider-1.3-free`, `pplx-decider-1.2` and `jev-openrouter` run through the OpenRouter decisions path with `OPENROUTER_JEV_API_KEY`; the model id is valid only for its own provider, as before.
-- [ ] A 404 from a retired model id stops the run at the first row with a clear message and is not retried per item; existing result files for the retired arms still score.
-- [ ] A 429 honours `Retry-After` and trips the breaker for the new arms, as for the other arms.
-- [ ] No key value and no key-named variable in any printed or raised text; a test greps captured output for a fake key.
-- [ ] Tests first with RED lines (fake local server for the 404 and 429 paths); the full suite, `procoder check` and ruff pass.
+- [x] The two new Perplexity ids are in `ALLOWED_MODELS` and arms `pplx-decider-1.3-free`, `pplx-decider-1.2` and `jev-openrouter` run through the OpenRouter decisions path with `OPENROUTER_JEV_API_KEY`; the model id is valid only for its own provider, as before.
+- [x] A 404 from a retired model id stops the run at the first row with a clear message and is not retried per item; existing result files for the retired arms still score.
+- [x] A 429 honours `Retry-After` and trips the breaker for the new arms, as for the other arms.
+- [x] No key value and no key-named variable in any printed or raised text; a test greps captured output for a fake key.
+- [x] Tests first with RED lines (fake local server for the 404 and 429 paths); the full suite, `procoder check` and ruff pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=6adba03753474469d0394273964c9b06883c0c319f178f977a8a501b56d0c2ae -->
+
+Head: d10937015e1c20c3c1f5b88c92cbfa7cb56624fd
+Criteria sha256: 03f1d3b41c498fb8fd044f9b17341c2a45de396cd9dec30084ef02dd566b7575
+
+- reviewer: code-reviewer2; review_sha 4a4ca30c9080a15d4a245f301ddfe485186e1fdb; verdict PASS; file /home/xena/work/code/.team/reviews/20261216-openrouter-arms/reviewer-4a4ca30.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970194518/job/154026282082 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970194518/job/154026282494 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970194518/job/154026282402 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154026538631                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970197491/job/154026285861 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970197491/job/154026286069 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970197491/job/154026285419 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970197491/job/154026286012 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970197491/job/154026285982 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49970197491/job/154026286137 |
+
+<!-- close-gate:end -->
 
 ## Result
 
