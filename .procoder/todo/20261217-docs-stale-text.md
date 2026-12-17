@@ -61,6 +61,15 @@ HEAD (content commit): 66d516cf6799da8f9cadc3238835c9199e3f0204 (branch `docs/st
 
 - `procoder agents --all` also proposes `.codex/AGENTS.md` (missing) and `.procoder/hosts.json` (`["all"]`); neither is in Owns, so both were skipped. The gate passes without them; mention if you want them committed.
 
+### Round 2
+
+Reviewer2's info note is correct: `compose.yaml:43-45` sets `ANIME_ROOT`, `MERGE_ROOTS` and `MUX_ROOTS` all from `${ANIME_ROOT:-/media/Anime Library}`, so on the Compose Quickstart path a `MERGE_ROOTS` value in `.env` is never read and the trap only exists without Compose (built-in defaults: `dub_signs_merge.py:204`, `mux.py:89`, `repair.py:192`, `review_server.py:98`, `settings_registry.py:155-156` give `/data/Media/Anime Library`; `ANIME_ROOT` at `review_requests.py:17` and `settings_registry.py:154` gives `/media/Anime Library`).
+
+- `README.md` — the `# edit .env:` Quickstart line restored to origin/main exactly (no `MERGE_ROOTS`); `git diff origin/main -- README.md` is now empty.
+- `.env.example` — the two-line MERGE_ROOTS comment replaced by one true for both paths: "# compose.yaml sets MERGE_ROOTS and MUX_ROOTS from ANIME_ROOT. Without Compose, set them to this same library yourself: their built-in defaults (/data/Media/Anime Library) differ from ANIME_ROOT's." Also the pin example now reads "# release tag instead (e.g. v0.4.x) for reproducible version stamps." (no repeated "release tag").
+
+Evidence: `procoder check` 0 blocking; full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` exit 0. Commit with no trailer, not pushed.
+
 ## Review
 
 5c1f2f7ef3ce36688698ce10280b2884ad45b4bf reviewer @ code-reviewer2: PASS, verdict file reviews/20261217-docs-stale-text/reviewer-5c1f2f7.json
