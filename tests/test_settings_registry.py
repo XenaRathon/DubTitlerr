@@ -82,6 +82,14 @@ def test_restart_means_a_server_or_container_scope_and_back():
         assert (entry["applies"] == "restart") == reads_at_boot, key
 
 
+def test_celeris_api_key_is_a_bootstrap_secret_row():
+    entry = reg.REGISTRY["CELERIS_API_KEY"]
+    assert entry["category"] == "connections" and entry["type"] == "secret" and entry["secret"] is True
+    assert entry["managed_by"] == "bootstrap" and entry["editable"] is False
+    assert entry["applies"] == "next_show" and set(entry["scope"]) == {"gen", "merge"}
+    assert entry["label"] and entry["help"]
+
+
 def test_only_first_wave_entries_are_editable_and_secrets_are_flagged():
     assert {k for k, e in reg.REGISTRY.items() if e["editable"]} == {k for keys in FIRST_WAVE.values() for k in keys}
     assert {k for k, e in reg.REGISTRY.items() if e["secret"] and e["editable"]} == {
@@ -89,6 +97,11 @@ def test_only_first_wave_entries_are_editable_and_secrets_are_flagged():
         "WATCHSTATE_API_KEY",
         "WEBHOOK_TOKEN",
     }
+
+
+def test_verify_decision_model_has_no_default():
+    entry = reg.REGISTRY["VERIFY_DECISION_MODEL"]
+    assert entry["default"] == "" and entry["managed_by"] == "connections"
 
 
 def test_validate_accepts_canonical_values_and_rejects_the_rest():

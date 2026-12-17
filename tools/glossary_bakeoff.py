@@ -473,7 +473,6 @@ ARMS = {
             {"chat_template_kwargs": {"enable_thinking": False}},
             delay=1.6,
         ),  # fmt: skip
-        Arm("mercury-decide", "decision", "inception/mercury-decide:free", _DECISIONS, _JEV_KEY, retired=True),
         Arm("span-01-lite", "decision", "respan/span-01-lite", _DECISIONS, _JEV_KEY),
         Arm("solar-decide-flash", "decision", "upstage/solar-decide-flash", _DECISIONS, _JEV_KEY),
         Arm("pplx-decider", "decision", "perplexity/pplx-decider-v1.1-27b", _DECISIONS, _JEV_KEY, retired=True),
@@ -506,13 +505,7 @@ V2_SPAN_CRITERIA = {"true": "the output is the wiki title the term refers to", "
 # unchanged; only the instruction text changes). Reported NEXT TO v1, never instead of it. Scope: verify items, choice
 # decision arms only (a Span arm takes noul questions only). The wording is frozen.
 RULE_SUFFIX = "@rule"
-RULE_INSTRUCTION = (
-    'A term was mined from the English dub of "{show}". Pick the candidate wiki page that the term "{term}" names. '
-    "The term names a candidate when it is that candidate's full name, a part of it (a given name, a surname, or one "
-    "word of a longer name or title), or a spelling variant of one of those. A common word that only appears in or "
-    "resembles a candidate's name does not name it, and neither does a shortened word that is not itself a name part. "
-    'Choose "none" if the term names no candidate.'
-)
+RULE_INSTRUCTION = glossary_decision.RULE_INSTRUCTION  # production owns the frozen text (one source)
 _SPAN_MODEL_PREFIX = "respan/span-01-lite"
 
 

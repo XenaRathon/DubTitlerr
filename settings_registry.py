@@ -264,12 +264,13 @@ VERIFY_LLAMACPP_URL^connections^url^""^gen,merge^next_show^connections^Verify ll
 VERIFY_OPENAI_URL^connections^url^""^gen,merge^next_show^connections^Verify hosted URL^Derived from the verify Connection.
 VERIFY_OPENAI_KEY_ENV^connections^string^""^gen,merge^next_show^connections^Verify key variable^Name of the variable holding the verify key.
 VERIFY_OPENAI_EXTRA_BODY^connections^string^""^gen,merge^next_show^connections^Verify extra body^JSON merged into hosted verify requests.
-VERIFY_DECISION_MODEL^connections^string^"inception/mercury-decide:free"^gen,merge^next_show^connections^Decision model^Derived from the decision Connection.
+VERIFY_DECISION_MODEL^connections^string^""^gen,merge^next_show^connections^Decision model^Derived from the decision Connection.
 VERIFY_DECISION_URL^connections^url^""^gen,merge^next_show^connections^Decision URL^Derived from the decision Connection.
 VERIFY_DECISION_KEY_ENV^connections^string^""^gen,merge^next_show^connections^Decision key variable^Name of the variable holding the decision key.
 ACQUIRE_BACKEND^connections^enum^""^gen,merge^next_show^connections^Acquire backend^Derived from the acquire Connection.
 OPENROUTER_JEV_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^OpenRouter key^Key variable read by name from the container environment.
 COMMANDCODE_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^CommandCode key^Key variable read by name from the container environment.
+CELERIS_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^Celeris key^Key variable read by name from the container environment.
 LONGCATAI_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^LongCat key^Key variable read by name from the container environment.
 IDLE_CHECK_INTERVAL^schedule^int^60^gen^next_sweep^-^Idle check interval (s)^How often the idle wait looks for requests.
 REQUEST_POLL_INTERVAL^schedule^int^60^gen^next_sweep^-^Request poll interval (s)^How often the idle wait looks for run requests.
@@ -530,6 +531,16 @@ def keys_for_scope(scope):
 
 
 # --- values ---------------------------------------------------------------------------------------------------------------
+
+
+def url_port(parts_or_url):
+    """(port, why): the URL's explicit port (None when absent), or (None, "unparseable port") when malformed or out of
+    range. Turns urllib.parse's ValueError into a refusal every caller can return or raise."""
+    parts = urllib.parse.urlsplit(parts_or_url) if isinstance(parts_or_url, str) else parts_or_url
+    try:
+        return parts.port, ""
+    except ValueError:
+        return None, "unparseable port"
 
 
 def url_problem(url):

@@ -40,12 +40,12 @@ import urllib.parse
 from dataclasses import dataclass, field
 
 import repair
+import settings_registry
 
 DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions"
 USER_AGENT = "DubTitlerr-glossary-bakeoff/1.0"  # an honest UA; OpenRouter accepts it
 ALLOWED_MODELS = frozenset(
     {
-        "inception/mercury-decide:free",
         "respan/span-01-lite",
         "respan/span-01-lite:free",
         "upstage/solar-decide-flash",
@@ -420,7 +420,8 @@ def decide(
         # A key goes only to its own provider's host (loopback is for tests), even when the URL came from an env override.
         raise DecisionError(f"request host {host!r} is not the {provider} host")
     parts = urllib.parse.urlsplit(url)
-    if host != "127.0.0.1" and host != "localhost" and (parts.scheme != "https" or parts.port not in (None, 443)):
+    port, port_problem = settings_registry.url_port(parts)
+    if host != "127.0.0.1" and host != "localhost" and (parts.scheme != "https" or port_problem or port not in (None, 443)):
         # The key would leave in clear text, or for a service that is not the provider's API: https on the default port only.
         raise DecisionError(f"the {provider} endpoint must be https on the default port")
     if model not in allowed:

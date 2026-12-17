@@ -56,14 +56,6 @@ flowchart LR
 - Per-show glossary mined from your files and wiki-verified, with a per-show wiki override.
 - Per-episode Plex refresh as each episode finishes.
 
-## ASR backend
-
-Transcription uses faster-whisper by default (`large-v3-turbo`, or `WHISPER_MODEL`). Set `ASR_BACKEND=audiocpp` (aliases `audio.cpp` and `cohere`) to use the experimental audio.cpp backend for Cohere Transcribe 2 instead. It needs the `audiocpp_cli` binary and a GGUF model: `AUDIOCPP_MODEL` gives the model path (default `MODEL_DIR/cohere-transcribe-2.gguf`), and `AUDIOCPP_CLI_BIN`, `AUDIOCPP_FAMILY`, `AUDIOCPP_BACKEND`, `AUDIOCPP_SAMPLE_RATE`, `AUDIOCPP_CHUNK_BATCH`, `AUDIOCPP_BATCH_SIZE`, `AUDIOCPP_CLI_TIMEOUT` and `AUDIOCPP_EXTRA_ARGS` configure the CLI. `AUDIOCPP_BATCH_SIZE` (default `4`, range 1 to 64) batches that many episodes into one `audiocpp_cli` call and overlaps the next batch's WAV extraction; `1` disables batching (faster-whisper always runs one episode at a time). It is experimental and not the tested default; the model bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars, as in [Redo an episode from scratch](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#redo-an-episode-from-scratch); the next sweep re-transcribes it.
-
-## Remote ffmpeg over SSH
-
-If your media lives on an sshfs mount and decoding through the mount is slow, set `FFMPEG_SSH=1` to run `ffmpeg` on the file's own host and stream only the audio or subtitle result back over SSH. It is off by default (unset, `0`, `false`, `no` or `off`) and does not auto-detect sshfs mounts. Map local paths to the remote host with `FFMPEG_SSH_MAP` (`local=host:remote` entries), `FFMPEG_SSH_HOST` with `FFMPEG_SSH_LOCAL_PREFIX`/`FFMPEG_SSH_REMOTE_PREFIX`, or `/proc/mounts` sshfs entries; the longest matching prefix wins. `FFMPEG_SSH_CONNECT_TIMEOUT` sets ssh's `ConnectTimeout` (default 15 seconds). `ffmpeg` must be installed on the remote host, and you must trust that host; host-key checking and keys are left to your own ssh config. This path is not part of the Docker image's tested setup. SSH use and any fallback to local ffmpeg are logged.
-
 ## Quickstart
 
 ```sh
@@ -94,6 +86,17 @@ Then open `http://<host>:8842/review/setup` to create the admin account. Finishe
 | [Choosing an ASR model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-an-ASR-Model) | Measured evidence behind the transcription defaults.                      |
 | [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model)           | Measured evidence for picking ASR, repair and decision models.            |
 | [Agent guide](docs/AGENT-GUIDE.md)                                                           | Setup, troubleshooting, and contributing in agent-actionable form.        |
+| [Contributing](CONTRIBUTING.md)                                                              | Report a bug or feature, find a first task, or make a code change.        |
+
+## Opt-in and experimental setups
+
+### ASR backend
+
+Transcription uses faster-whisper by default (`large-v3-turbo`, or `WHISPER_MODEL`). Set `ASR_BACKEND=audiocpp` (aliases `audio.cpp` and `cohere`) to use the experimental audio.cpp backend for Cohere Transcribe 2 instead. It needs the `audiocpp_cli` binary and a GGUF model: `AUDIOCPP_MODEL` gives the model path (default `MODEL_DIR/cohere-transcribe-2.gguf`), and `AUDIOCPP_CLI_BIN`, `AUDIOCPP_FAMILY`, `AUDIOCPP_BACKEND`, `AUDIOCPP_SAMPLE_RATE`, `AUDIOCPP_CHUNK_BATCH`, `AUDIOCPP_BATCH_SIZE`, `AUDIOCPP_CLI_TIMEOUT` and `AUDIOCPP_EXTRA_ARGS` configure the CLI. `AUDIOCPP_BATCH_SIZE` (default `4`, range 1 to 64) batches that many episodes into one `audiocpp_cli` call and overlaps the next batch's WAV extraction; `1` disables batching (faster-whisper always runs one episode at a time). It is experimental and not the tested default; the model bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars, as in [Redo an episode from scratch](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#redo-an-episode-from-scratch); the next sweep re-transcribes it.
+
+### Remote ffmpeg over SSH
+
+If your media lives on an sshfs mount and decoding through the mount is slow, set `FFMPEG_SSH=1` to run `ffmpeg` on the file's own host and stream only the audio or subtitle result back over SSH. It is off by default (unset, `0`, `false`, `no` or `off`) and does not auto-detect sshfs mounts. Map local paths to the remote host with `FFMPEG_SSH_MAP` (`local=host:remote` entries), `FFMPEG_SSH_HOST` with `FFMPEG_SSH_LOCAL_PREFIX`/`FFMPEG_SSH_REMOTE_PREFIX`, or `/proc/mounts` sshfs entries; the longest matching prefix wins. `FFMPEG_SSH_CONNECT_TIMEOUT` sets ssh's `ConnectTimeout` (default 15 seconds). `ffmpeg` must be installed on the remote host, and you must trust that host; host-key checking and keys are left to your own ssh config. This path is not part of the Docker image's tested setup. SSH use and any fallback to local ffmpeg are logged.
 
 ## Upgrading from 0.3.0
 
@@ -101,12 +104,10 @@ Then open `http://<host>:8842/review/setup` to create the admin account. Finishe
 
 ## What's new in 0.4.3
 
-0.4.3 needs no upgrade steps. It adds two opt-in switches and leaves the defaults alone: transcription is still faster-whisper `large-v3-turbo` at int8 with beam 7.
+0.4.3 needs no upgrade steps and leaves the defaults alone: transcription is still faster-whisper `large-v3-turbo` at int8 with beam 7.
 
-- **An experimental speech backend.** `ASR_BACKEND=audiocpp` transcribes with Cohere Transcribe 2 through audio.cpp. It is experimental and off by default, it needs a binary and model you supply (see [ASR backend](#asr-backend)), and it can send several episodes through one call (`AUDIOCPP_BATCH_SIZE`, default 4).
+- **Experimental speech backend.** `ASR_BACKEND=audiocpp` transcribes with Cohere Transcribe 2 through audio.cpp. It is experimental and off by default, and it needs a binary and model you supply (see [ASR backend](#asr-backend)).
 - **Remote ffmpeg over SSH.** `FFMPEG_SSH=1` runs `ffmpeg` on the machine that holds your files, which helps when a library sits on a slow sshfs mount (see [Remote ffmpeg over SSH](#remote-ffmpeg-over-ssh)).
-- **The Gemini loop is handled in the bake-off tool.** The 0.4.2 notes called a `gemini-transcribe-1` repetition loop a known issue. The tool now detects it, names it, and retries the chunk once.
-- **Glossary bake-off tooling,** for people comparing decision models: a Celeris arm with optional one-sentence explanations, refreshed OpenRouter arms, and an answer-key tool built from a closed-caption track. A normal install never runs these.
 
 The full list is in the [changelog](CHANGELOG.md#043---2026-12-17).
 
