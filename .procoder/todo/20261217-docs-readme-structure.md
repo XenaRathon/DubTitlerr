@@ -31,3 +31,32 @@ Gate: procoder check and the full test suite (.venv/bin first on PATH, single -q
 
 ## Result
 
+Implemented and committed on `docs/readme-structure` at HEAD `1b960b0efdce9daed864cb54970251899bfe412c` (no AI trailer, not pushed).
+
+### What changed
+
+- `README.md`: reordered to The problem -> How it works -> Features -> Quickstart -> Requirements -> Documentation -> Opt-in and experimental setups -> Upgrading from 0.3.0 -> What's new -> Status -> Roadmap -> Reporting problems -> License -> A note on how this was built. The old `## ASR backend` and `## Remote ffmpeg over SSH` sections were moved unchanged under `## Opt-in and experimental setups` as `###` subsections. What's new keeps two user-facing bullets (audio.cpp backend, remote ffmpeg over SSH) and links to the changelog section; developer tooling bullets removed. Added a Contributing row to the Documentation table linking `CONTRIBUTING.md`.
+- `docs/wiki/Home.md`: What's new is a two-sentence summary (no upgrade steps, default speech model unchanged, two opt-in switches) plus the same `CHANGELOG.md#043---2026-12-17` link. Roadmap now starts with Scryer compatibility, a state database after 0.4.0, and a download-first community as 1.0, in that order; all other items follow unchanged.
+- `CONTRIBUTING.md` (new, 31 lines): issue forms for bugs and feature requests (plus docs site and security policy), a glossary fix in `DubTitlerr-glossaries` as an easy first contribution, `good first issue` and `documentation` label links, and a pointer to `docs/AGENT-GUIDE.md` for code changes. No mention of Jules.
+- `CHANGELOG.md`: one `[Unreleased]` docs line under `### Changed`.
+
+### Evidence
+
+- README order: `grep -n '^## \|^### ' README.md` printed lines 11, 25, 47, 59, 70, 77, 90 (`## Opt-in and experimental setups`), 92 (`### ASR backend`), 96 (`### Remote ffmpeg over SSH`), 100, 104, 113, 117, 121, 125, 129 in the required order.
+- Opt-in bodies unchanged: a Python comparison against `git show HEAD~1:README.md` returned `asr body unchanged: True` and `ssh body unchanged: True` (only heading level changed).
+- Moved anchors: `grep -oE '\]\([^)]*#[^)]*\)' README.md docs/wiki/Home.md CHANGELOG.md` shows the only README anchors to the moved sections are `#asr-backend` and `#remote-ffmpeg-over-ssh`, which still match the `###` subsections; the new `#opt-in-and-experimental-setups` has no inbound links. No other moved-anchor link exists in README/docs/CHANGELOG `[Unreleased]`.
+- Wiki Home: `sed -n '/^## Roadmap/,/^---$/p' docs/wiki/Home.md | grep '^- \*\*'` first three bullets are `Scryer compatibility`, `A state database, after 0.4.0`, `Download-first community, 1.0`. The Scryer line cites `[SaxxyToo/DubTitlerr#199](https://github.com/SaxxyToo/DubTitlerr/issues/199)`, whose body says "a Scryer webhook route, alongside Sonarr and Radarr". No issue in `XenaRathon/DubTitlerr` mentions Scryer (fetched every page of `/issues?state=all` and checked every title and body; issue search for Scryer returned 0), so the one matching public issue was used.
+- Labels check: `https://api.github.com/repos/XenaRathon/DubTitlerr/labels?per_page=100` lists both `good first issue` and `documentation`; CONTRIBUTING.md links both label pages.
+- CHANGELOG line: the `[Unreleased]` section has exactly one new docs bullet (`Docs: README, wiki Home and CONTRIBUTING`).
+- Documentation-writer and humanize passes (docs profile, minimal edits only):
+  - `README.md`: documentation-writer pass kept Diátaxis structure and placed the install path before the opt-in appendix; humanize pass trimmed What's new to two plain user-facing bullets and left existing voice unchanged.
+  - `docs/wiki/Home.md`: documentation-writer pass turned What's new into a pointer and ordered the roadmap from README; humanize pass kept the two-sentence summary plain and made no further edits.
+  - `CONTRIBUTING.md`: documentation-writer pass structured it as report -> first contribution -> find a task -> code changes; humanize pass kept plain verbs and headings, wrapped lines to the repo style, and made no further edits.
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` exited 0.
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` exited 0: `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)`.
+- Scope: `git show --stat --oneline HEAD` lists only `CHANGELOG.md`, `CONTRIBUTING.md`, `README.md`, `docs/wiki/Home.md`.
+
+### Escalations
+
+None. Note for the record: the task asked for the matching Scryer GitHub issue; no `XenaRathon/DubTitlerr` issue mentions Scryer, so the wiki item cites the only matching public issue (`SaxxyToo/DubTitlerr#199`).
+
