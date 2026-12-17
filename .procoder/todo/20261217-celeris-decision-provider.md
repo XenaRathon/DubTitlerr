@@ -61,3 +61,7 @@ Implemented and committed on `feat/celeris-decision-provider`: content commit `9
 - `docs/glossary-bakeoff/PLAN.md:457` still mentions the removed `mercury-decide` arm; left alone per the lead's instruction that it is a dated plan.
 - The Connections page has no separate provider dropdown today; Celeris is selected the same way as OpenRouter and CommandCode, by setting the decision Connection's model to `celeris-1.1-decision` with the Celeris URL. If a distinct Celeris kind in the Connections UI was intended, that is a follow-up.
 
+### Review verdicts
+
+- 731f8c5af8228f44003a1a52dde4f19020b5a856 reviewer @ freebuff: REJECT
+
