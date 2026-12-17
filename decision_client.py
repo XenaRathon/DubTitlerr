@@ -436,19 +436,19 @@ def _local_address_problem(host):
         if item in _METADATA_IPS or any(item in net for net in _LINK_LOCAL_NETS if item.version == net.version):
             return "must not point at a link-local or metadata address"
     for item in candidates:
-        if item.is_loopback:
-            continue
-        if any(item in net for net in _PRIVATE_NETS if item.version == net.version):
-            continue
-        return "plain http is only allowed for loopback or private-network addresses"
-    return ""
+        if item.is_loopback or any(item in net for net in _PRIVATE_NETS if item.version == net.version):
+            return ""
+    return "plain http is only allowed for loopback or private-network addresses"
 
 
 def local_endpoint_problem(url):
     """Why ``url`` is not a safe local decision endpoint, or "". https any host; http loopback/private only."""
     if not isinstance(url, str) or not url.strip():
         return "the local endpoint URL is required"
-    parts = urllib.parse.urlsplit(url.strip())
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return "must be a valid URL"
     if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         return "must not contain a user name or password"
     port, port_problem = settings_registry.url_port(parts)

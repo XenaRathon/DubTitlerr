@@ -156,13 +156,17 @@ def validate_connection(item):
     if not isinstance(url, str) or not url.strip():
         errors["url"] = "is required"
     else:
-        parts = urllib.parse.urlsplit(url.strip())
-        if parts.query or parts.fragment:
-            errors["url"] = "must not contain a query or fragment; tokens belong in a secret field"
+        try:
+            parts = urllib.parse.urlsplit(url.strip())
+        except ValueError:
+            errors["url"] = "is not a valid URL"
         else:
-            why = reg.url_problem(url.strip()) or host_problem(url.strip())
-            if why:
-                errors["url"] = why
+            if parts.query or parts.fragment:
+                errors["url"] = "must not contain a query or fragment; tokens belong in a secret field"
+            else:
+                why = reg.url_problem(url.strip()) or host_problem(url.strip())
+                if why:
+                    errors["url"] = why
     model = item.get("model", "")
     if not isinstance(model, str) or (model and not reg.MODEL_RE.fullmatch(model)):
         errors["model"] = "must look like qwen3-4b-instruct"
@@ -245,7 +249,11 @@ def validate_stages(stages, connections):
                 if why:
                     errors[stage] = f"local decision endpoint refused: {why}"
             else:
-                parts = urllib.parse.urlsplit(url)
+                try:
+                    parts = urllib.parse.urlsplit(url)
+                except ValueError:
+                    errors[stage] = "is not a valid URL"
+                    continue
                 d_host = (parts.hostname or "").lower()
                 loopback = d_host in ("127.0.0.1", "localhost", "::1")
                 if d_host not in allowed_decision_hosts():

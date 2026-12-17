@@ -70,3 +70,10 @@ None.
 
 - e7018722610dafd4dea2a13c3965801e32f9fc14 reviewer @ coder2: REJECT
 
+
+### Round 2 (F1 and F2 from reviewer-e701872)
+
+- `decision_client.py` F1: `local_endpoint_problem()` catches `ValueError` from `urllib.parse.urlsplit` and returns `must be a valid URL`; `decide()` turns that into `DecisionError`, `glossary_decision.settings()` validates the local URL and raises `ConfigError` (so `problem()` returns the refusal without a traceback), and `settings_connections.validate_connection()` catches `ValueError` from its own `urlsplit`, while `validate_stages()`/`key_problem()` go through `local_endpoint_problem`. Tests cover all three F1 examples (`http://[::1`, `http://[::ffff:127.0.0.1]@evil.com/x`, `http://[v1]/x`) on decide, settings/problem, Connection validation and API PUT.
+- `decision_client.py` F2: `_local_address_problem()` now classifies an IPv4-mapped, 6to4 or NAT64 address by its unwrapped IPv4 candidate (private mapped/6to4 accepted; link-local/metadata/public rejected). Tests cover mapped/6to4 private acceptance and mapped/6to4 public/link-local refusal through both `decide()` and Connection validation.
+- F3 (plain http to a hostname) left as the reviewer's design note, no change.
+- Evidence: RED before the fix (F1 raised `ValueError`/wrong refusal, F2 over-refused mapped/6to4 private URLs); after the fix full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0`, and `procoder check` -> `EXIT=0`, `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 240 hygiene finding(s) (0 blocking)`.

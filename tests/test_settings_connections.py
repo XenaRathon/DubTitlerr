@@ -369,3 +369,47 @@ def test_conns_rules_offer_local_for_the_decision_stage():
     assert "local" in conns.rules()["kinds"]
     decision = next(s for s in conns.rules()["stages"] if s["id"] == "decision")
     assert "local" in decision["kinds"]
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::1",
+        "http://[::ffff:127.0.0.1]@evil.com/x",
+        "http://[v1]/x",
+    ],
+)
+def test_a_malformed_ipv6_local_decision_connection_is_a_field_error_not_a_crash(url):
+    localdec = conn(name="localdec", kind="local", url=url, model="laya-q8")
+    _, errors = conns.validate_connection(localdec)
+    assert "url" in errors
+    local_clean = {**localdec, "url": "https://llama.example.com/v1/systemone"}
+    _, errors_stage = conns.validate_connection({**local_clean, "url": url})
+    assert errors_stage.get("url")
+    assert conns.validate_stages({"decision": "localdec"}, [localdec]).get("decision")
+    assert conns.key_problem(localdec, "local-key-0123456789")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::ffff:10.0.0.1]:8080/v1/systemone",
+        "http://[2002:0a00:0001::]:8080/v1/systemone",
+    ],
+)
+def test_a_local_decision_connection_accepts_mapped_or_6to4_private_addresses(url):
+    localdec = conn(name="localdec", kind="local", url=url, model="laya-q8")
+    assert conns.validate_stages({"decision": "localdec"}, [localdec]) == {}
+    assert conns.key_problem(localdec, "local-key-0123456789") == ""
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::ffff:8.8.8.8]:8080/v1/systemone",
+        "http://[2002:0808:0808::]:8080/v1/systemone",
+    ],
+)
+def test_a_local_decision_connection_refuses_mapped_or_6to4_public_addresses(url):
+    localdec = conn(name="localdec", kind="local", url=url, model="laya-q8")
+    assert conns.validate_stages({"decision": "localdec"}, [localdec]).get("decision")

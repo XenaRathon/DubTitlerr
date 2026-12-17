@@ -882,3 +882,22 @@ def test_the_new_decision_defaults(monkeypatch):
     monkeypatch.setenv("VERIFY_DECISION_MODEL", MODEL)
     s = gd.settings()
     assert (s.breaker, s.workers, s.retries) == (5, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::1",
+        "http://[::ffff:127.0.0.1]@evil.com/x",
+        "http://[v1]/x",
+    ],
+)
+def test_the_local_provider_settings_and_preflight_refuse_malformed_ipv6_urls(monkeypatch, url):
+    monkeypatch.setenv("VERIFY_DECISION_PROVIDER", "local")
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", "laya-q8")
+    monkeypatch.setenv("VERIFY_DECISION_URL", url)
+    with pytest.raises(gd.ConfigError) as e:
+        gd.settings()
+    assert "VERIFY_DECISION_URL" in str(e.value) and "local" in str(e.value).lower()
+    problem = gd.problem()
+    assert "VERIFY_DECISION_URL" in problem and "local" in problem.lower()

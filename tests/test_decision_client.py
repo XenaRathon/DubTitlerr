@@ -1451,3 +1451,70 @@ def test_local_provider_does_not_follow_redirects(monkeypatch):
     with pytest.raises(dc.DecisionHTTPError) as e:
         dc.decide(LOCAL_MODEL, {}, CHOICE_Q, "LOCAL_DECISION_API_KEY", provider="local", url=LOCAL_URL, post=post)
     assert e.value.status == 302 and len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::1",
+        "http://[::ffff:127.0.0.1]@evil.com/x",
+        "http://[v1]/x",
+        "https://[::1",
+    ],
+)
+def test_local_provider_malformed_ipv6_urls_are_refusals_not_crashes(url):
+    with pytest.raises(dc.DecisionError, match="local endpoint"):
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=url,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::ffff:10.0.0.1]:8080/v1/systemone",
+        "http://[::ffff:192.168.1.5]:8080/v1/systemone",
+        "http://[2002:0a00:0001::]:8080/v1/systemone",
+        "http://[64:ff9b::a00:1]:8080/v1/systemone",
+    ],
+)
+def test_local_provider_treats_mapped_or_6to4_private_addresses_as_private(url):
+    res = dc.decide(
+        LOCAL_MODEL,
+        {},
+        CHOICE_Q,
+        "LOCAL_DECISION_API_KEY",
+        provider="local",
+        url=url,
+        post=_post_returning(_local_ok()),
+    )
+    assert res.answers["pick"]["choice"] == "c1"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::ffff:8.8.8.8]:8080/v1/systemone",
+        "http://[2002:0808:0808::]:8080/v1/systemone",
+        "http://[64:ff9b::808:808]:8080/v1/systemone",
+        "http://[::ffff:169.254.1.1]:8080/v1/systemone",
+        "http://[::ffff:100.100.100.200]:8080/v1/systemone",
+    ],
+)
+def test_local_provider_refuses_mapped_or_6to4_public_or_link_local_addresses(url):
+    with pytest.raises(dc.DecisionError, match="local endpoint"):
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=url,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )

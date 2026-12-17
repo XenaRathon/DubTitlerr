@@ -523,3 +523,12 @@ def test_a_local_decision_connection_is_accepted_and_safe(env):
     bad = {**localdec, "url": "http://example.com/v1/systemone"}
     status, payload = put(env, connections=[bad], stages={"decision": "localdec"})
     assert status == 400 and "decision" in payload["errors"]["stages.decision"]
+
+
+@pytest.mark.parametrize("url", ["http://[::1", "http://[::ffff:127.0.0.1]@evil.com/x", "http://[v1]/x"])
+def test_a_malformed_ipv6_local_decision_connection_returns_400_not_a_crash(env, url):
+    localdec = {"name": "localdec", "kind": "local", "url": url, "model": "laya-q8"}
+    status, payload = put(env, connections=[localdec], stages={"decision": "localdec"})
+    assert status == 400 and (
+        "url" in payload["errors"].get("connections.localdec.url", "") or "connections.localdec.url" in payload["errors"]
+    )

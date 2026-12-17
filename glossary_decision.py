@@ -180,6 +180,9 @@ def settings(env=None):
             raise ConfigError("VERIFY_DECISION_MODEL is empty for the local decision provider: set a model id")
         if not url:
             raise ConfigError("VERIFY_DECISION_URL is empty for the local decision provider: set the llama.cpp /v1/systemone URL")
+        problem = decision_client.local_endpoint_problem(url)
+        if problem:
+            raise ConfigError(f"VERIFY_DECISION_URL is refused for the local decision provider: {problem}")
     else:
         if not model:
             raise ConfigError(
