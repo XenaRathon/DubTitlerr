@@ -21,7 +21,9 @@ Three providers: OpenRouter (default, DECISIONS_URL, its model ids in ALLOWED_MO
 (provider="celeris", CELERIS_URL, model celeris-1.1-decision). Each id is valid only for its own provider; the URL,
 request/response shape and the key variable are chosen per call. The `jev` arm of the glossary bake-off uses
 CommandCode and the `celeris` arm uses Celeris; Celeris's `input`/`questions` list and `answers` list are translated
-to and from the internal state/answers shape, with a strict Celeris-specific validator (fail closed).
+to and from the internal state/answers shape, with a strict Celeris-specific validator (fail closed). `explain=True`
+(provider="celeris" only) sends `x_celeris: {"explain": true}` and maps cleaned `x_celeris.explanations` by question
+name; a missing or malformed x_celeris never fails the answer.
 
 Span-01 Lite is the odd one: its state must be {"input": [{role, content}...], "output": {role, content}} and it
 accepts only `noul` questions with plain-string instructions and {"true": str, "false": str} criteria."""
@@ -33,6 +35,7 @@ import math
 import os
 import re
 import time
+import unicodedata
 import urllib.parse
 from dataclasses import dataclass, field
 
@@ -68,6 +71,8 @@ SPAN_MODELS = frozenset({"respan/span-01-lite", "respan/span-01-lite:free"})
 QUESTION_TYPES = ("choice", "noul", "score")
 MAX_RETRIES = 2
 SLEEP_BUDGET_S = 60.0
+MAX_EXPLANATION_CHARS = 500
+_EXPLANATION_BAD_CATEGORIES = frozenset(("Cc", "Cf", "Cs", "Co", "Zl", "Zp"))
 
 
 class DecisionError(Exception):
@@ -87,6 +92,7 @@ class DecisionResult:
     latency_s: float
     model: str
     raw: dict = field(default_factory=dict, repr=False)
+    explanations: dict = field(default_factory=dict, repr=False)
 
 
 def _is_number(x):
@@ -147,6 +153,22 @@ def _find_nonfinite(obj):
     if isinstance(obj, list):
         return any(_find_nonfinite(v) for v in obj)
     return False
+
+
+def clean_explanation(value):
+    """Untrusted Celeris explanation text as a single bounded line: control/format characters removed, whitespace
+    collapsed, at most MAX_EXPLANATION_CHARS characters. Non-strings become ""."""
+    if not isinstance(value, str):
+        return ""
+    chars = []
+    for ch in value:
+        if unicodedata.category(ch) in _EXPLANATION_BAD_CATEGORIES:
+            if ch.isspace() or ch in "\u2028\u2029":
+                chars.append(" ")
+            continue
+        chars.append(ch)
+    text = " ".join("".join(chars).split())
+    return text[:MAX_EXPLANATION_CHARS].rstrip()
 
 
 def _same_model(requested, served):
@@ -244,10 +266,35 @@ def _celeris_questions(questions):
     return out
 
 
-def _celeris_body(model, state, questions):
+def _celeris_body(model, state, questions, *, explain=False):
     """Celeris takes `input` (a string or user messages; structured data is serialized to a string) and a questions list."""
     inp = state if isinstance(state, str) else json.dumps(state, ensure_ascii=False)
-    return {"model": model, "input": inp, "questions": _celeris_questions(questions)}
+    body = {"model": model, "input": inp, "questions": _celeris_questions(questions)}
+    if explain:
+        body["x_celeris"] = {"explain": True}
+    return body
+
+
+def _celeris_explanations(resp, questions):
+    """Clean explanations keyed by question name; missing or malformed x_celeris yields {}. Never raises.
+
+    The OpenAI Decisions API (/v1/decisions) returns x_celeris.explanations as a list in the same order as
+    answers. The System One API returns an object keyed by question name, so accept that shape too."""
+    qids = list(questions)
+    out = {}
+    x_celeris = resp.get("x_celeris") if isinstance(resp, dict) else None
+    explanations = x_celeris.get("explanations") if isinstance(x_celeris, dict) else None
+    if isinstance(explanations, dict):
+        for qid in qids:
+            text = clean_explanation(explanations.get(qid))
+            if text:
+                out[qid] = text
+    elif isinstance(explanations, list) and len(explanations) == len(qids):
+        for qid, value in zip(qids, explanations, strict=True):
+            text = clean_explanation(value)
+            if text:
+                out[qid] = text
+    return out
 
 
 def validate_celeris_response(model, questions, resp):
@@ -255,7 +302,8 @@ def validate_celeris_response(model, questions, resp):
     answers shape: predicate -> noul, choice probabilities list -> dict, score probabilities list -> dict."""
     if not isinstance(resp, dict):
         raise DecisionError("bad response: not an object")
-    if _find_nonfinite(resp):
+    # x_celeris is an optional extension: malformed content there must never fail the answer.
+    if _find_nonfinite({k: v for k, v in resp.items() if k != "x_celeris"}):
         raise DecisionError("bad response: contains a non-finite number (NaN or Infinity)")
     served = resp.get("model")
     if not isinstance(served, str) or not served:
@@ -352,11 +400,14 @@ def decide(
     sleep=None,
     retries=MAX_RETRIES,
     sleep_budget=SLEEP_BUDGET_S,
+    explain=False,
 ):
     """Ask the decisions API of ``provider`` ("openrouter" by default, or "commandcode"); ``url`` defaults to that
     provider's endpoint. Raises DecisionError (never returns a guessed answer)."""
     if provider not in PROVIDERS:
         raise DecisionError(f"unknown provider {provider!r}")
+    if explain and provider != "celeris":
+        raise DecisionError("explain is only supported for the celeris provider")
     default_url, allowed = PROVIDERS[provider]
     url = url or default_url
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
@@ -387,7 +438,7 @@ def decide(
     post = post or repair._post_json
     sleep = sleep or time.sleep
     body = (
-        _celeris_body(model, state, questions)
+        _celeris_body(model, state, questions, explain=explain)
         if provider == "celeris"
         else {"model": model, "state": state, "questions": questions}
     )
@@ -420,6 +471,8 @@ def decide(
         raise DecisionHTTPError(status)
     if provider == "celeris":
         answers, usage, served = validate_celeris_response(model, questions, resp)
+        explanations = _celeris_explanations(resp, questions) if explain else {}
     else:
         answers, usage, served = validate_response(model, questions, resp)
-    return DecisionResult(answers=answers, usage=usage, latency_s=latency, model=served, raw=resp)
+        explanations = {}
+    return DecisionResult(answers=answers, usage=usage, latency_s=latency, model=served, raw=resp, explanations=explanations)

@@ -30,3 +30,21 @@ Follow the existing `celeris` arm (#151). Vendor docs: https://docs.celeris.ai/ 
 ## Evidence
 
 ## Result
+
+1. What changed:
+
+- `decision_client.py`: `decide(..., explain=True)` (celeris provider only) adds the single top-level `x_celeris: {"explain": true}` request field and returns cleaned explanations keyed by question name; accepts the `/v1/decisions` list in answer order and an object keyed by question name, caps text at 500 chars, strips control/format characters, and keeps the answer when `x_celeris` is missing or malformed.
+- `tools/glossary_bakeoff.py`: `run --arm celeris --explain` (also `celeris@v2`) is allowed; other arms are rejected with a clear message. Explain mode stores a top-level `explanation` field on each row (absent when not asked; empty when missing/malformed), counts `explanations missing` in the run summary, and scrubs the key as before. Without the flag the request body is unchanged. Plain and explain rows need separate results files: an `--out` file holding the other mode is rejected, and the resumable key is `(id, arm, order, explain)`.
+- `tests/test_decision_client.py`, `tests/test_glossary_bakeoff.py`: added coverage for the request body, explanation mapping and cleaning, cap, malformed/missing `x_celeris`, non-celeris rejection, mode separation and resume keys, and key scrubbing.
+- `docs/glossary-bakeoff/PLAN.md`, `CHANGELOG.md`: added one paragraph and one line.
+
+2. Evidence:
+
+- RED before implementation: `27 failed, 301 deselected in 5.36s` and `22 failed, 306 deselected in 4.85s` (new tests; missing `explain`, `--explain`, and explain mode in resume key).
+- Focused tests: `406 passed in 49.38s` (`tests/test_decision_client.py tests/test_glossary_bakeoff.py tests/test_glossary_decision.py`).
+- Full suite (`.venv/bin` first on PATH): `5938 passed in 318.68s (0:05:18)`.
+- Ruff: `All checks passed!`; `4 files already formatted`.
+- Vendor docs re-checked at https://docs.celeris.ai/decisions.md: `/v1/decisions` returns `x_celeris.explanations` as a list in answer order; the client accepts that and an object keyed by question name.
+- `procoder check` (with `.venv/bin` first on PATH): `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 198 hygiene finding(s) (0 blocking)`.
+
+3. Escalations: none. No real API calls; no push.

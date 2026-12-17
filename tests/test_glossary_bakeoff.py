@@ -1597,13 +1597,18 @@ def test_the_request_estimate_for_a_v2_arm_leaves_out_single_candidate_and_acqui
 # --- the Celeris arm (celeris-1.1-decision, OpenAI Decisions API shape) ---------------------------------------
 
 
+_NO_X_CELERIS = object()
+_DEFAULT_EXPLANATIONS = object()
+
+
 class _FakeCelerisForRun:
     """127.0.0.1 stand-in for Celeris /celeris-1-decision/v1/decisions."""
 
-    def __init__(self, status=200, body=None, retry_after=None, predicate=0.9):
+    def __init__(self, status=200, body=None, retry_after=None, predicate=0.9, explain_response=_DEFAULT_EXPLANATIONS):
         outer = self
         self.requests = []
         self._predicate = predicate
+        self._explain_response = explain_response
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
@@ -1656,7 +1661,7 @@ class _FakeCelerisForRun:
                 )
             else:
                 answers.append({"type": "predicate", "name": q["name"], "probability": self._predicate})
-        return {
+        resp = {
             "model": "celeris-1.1-decision",
             "answers": answers,
             "usage": {
@@ -1667,6 +1672,12 @@ class _FakeCelerisForRun:
                 "total_tokens": 12,
             },
         }
+        if (req_body.get("x_celeris") or {}).get("explain") is True:
+            if self._explain_response is _DEFAULT_EXPLANATIONS:
+                resp["x_celeris"] = {"explanations": [f"Why {a['name']}." for a in answers]}
+            elif self._explain_response is not _NO_X_CELERIS:
+                resp["x_celeris"] = self._explain_response
+        return resp
 
     def close(self):
         self.srv.shutdown()
@@ -1741,6 +1752,146 @@ def test_celeris_end_to_end_against_a_fake_celeris_server(tmp_path, items_file, 
     out = capsys.readouterr()
     text = outp.read_text(encoding="utf-8") + aoutp.read_text(encoding="utf-8") + out.out + out.err
     assert CELERIS_KEY not in text
+
+
+def test_explain_flag_adds_only_x_celeris_to_the_celeris_request_and_plain_is_unchanged(
+    tmp_path, items_file, monkeypatch, capsys
+):
+    srv = _FakeCelerisForRun()
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        _, plain_rows, _ = _run(tmp_path, items_file, "celeris", "--stage", "verify", "--only", "gold", out="plain.jsonl")
+        _, exp_rows, _ = _run(
+            tmp_path, items_file, "celeris", "--stage", "verify", "--only", "gold", "--explain", out="explain.jsonl"
+        )
+    finally:
+        srv.close()
+    plain_req, exp_req = srv.requests[0]["body"], srv.requests[1]["body"]
+    assert "x_celeris" not in plain_req
+    assert exp_req == {**plain_req, "x_celeris": {"explain": True}}
+    assert set(exp_req) - set(plain_req) == {"x_celeris"}
+    assert "explanation" not in plain_rows[0]
+    assert exp_rows[0]["explanation"] == "Why pick."
+    assert "Why pick." not in json.dumps(exp_rows[0]["raw"]) + json.dumps(exp_rows[0]["parsed"])
+    assert "explanations missing: 0" in capsys.readouterr().out
+
+
+def test_explain_is_allowed_for_the_celeris_v2_arm(tmp_path, items_file, monkeypatch):
+    srv = _FakeCelerisForRun()
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        _, rows, _ = _run(tmp_path, items_file, "celeris@v2", "--stage", "verify", "--only", "gold", "--explain", out="e.jsonl")
+    finally:
+        srv.close()
+    assert rows[0]["arm"] == "celeris@v2" and rows[0]["explanation"] == "Why pick."
+    assert srv.requests[0]["body"]["x_celeris"] == {"explain": True}
+
+
+@pytest.mark.parametrize("arm", ["jev", "mercury-decide", "longcat-2.5", "qwen-local"])
+def test_explain_with_a_non_celeris_arm_is_rejected_with_a_clear_message(tmp_path, items_file, capsys, arm):
+    out = tmp_path / "res" / "out.jsonl"
+    with pytest.raises(SystemExit) as e:
+        gb.main(["run", "--items", str(items_file), "--arm", arm, "--out", str(out), "--explain"])
+    err = capsys.readouterr().err
+    assert e.value.code == 2 and "--explain" in err and "celeris" in err
+    assert not out.exists()
+
+
+def test_the_explanation_is_sanitized_and_capped_on_the_row(tmp_path, items_file, monkeypatch):
+    srv = _FakeCelerisForRun(explain_response={"explanations": ["\x00\x07  " + "word\nnext \u202e" * 200]})
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        _, rows, _ = _run(tmp_path, items_file, "celeris", "--stage", "verify", "--only", "gold", "--explain", out="e.jsonl")
+    finally:
+        srv.close()
+    exp = rows[0]["explanation"]
+    assert 400 < len(exp) <= dc.MAX_EXPLANATION_CHARS and exp.startswith("word next word next")
+    assert not any(ord(c) < 32 or ord(c) == 127 or c == "\u202e" for c in exp)
+    assert "word next" not in json.dumps(rows[0]["raw"]) + json.dumps(rows[0]["parsed"])
+
+
+@pytest.mark.parametrize(
+    "x_celeris",
+    [
+        _NO_X_CELERIS,
+        "bad",
+        {},
+        {"explanations": "bad"},
+        {"explanations": []},
+        {"explanations": [42]},
+        {"explanations": {"pick": 42}},
+    ],
+)
+def test_missing_or_malformed_x_celeris_keeps_the_answer_and_counts_empty_explanations(
+    tmp_path, items_file, monkeypatch, capsys, x_celeris
+):
+    srv = _FakeCelerisForRun(explain_response=x_celeris)
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        _, rows, _ = _run(tmp_path, items_file, "celeris", "--stage", "verify", "--explain", out="e.jsonl")
+    finally:
+        srv.close()
+    sent = [r for r in rows if not r.get("local")]
+    assert len(sent) == 2 and all(r["error"] is None and r["parsed"]["canonical"] for r in sent)
+    assert all(r["explanation"] == "" for r in rows)
+    assert "explanations missing: 2" in capsys.readouterr().out
+
+
+def test_the_key_never_appears_in_the_explanation_or_output(tmp_path, items_file, monkeypatch, capsys):
+    srv = _FakeCelerisForRun(explain_response={"explanations": [f"leak {CELERIS_KEY}"]})
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        _, rows, outp = _run(tmp_path, items_file, "celeris", "--stage", "verify", "--only", "gold", "--explain", out="e.jsonl")
+    finally:
+        srv.close()
+    out = capsys.readouterr()
+    text = outp.read_text(encoding="utf-8") + out.out + out.err
+    assert CELERIS_KEY not in text and rows[0]["explanation"] == "leak ***"
+
+
+def test_explain_rows_and_plain_rows_do_not_collide_in_a_resumable_results_file(tmp_path, items_file, monkeypatch, capsys):
+    srv = _FakeCelerisForRun()
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_CELERIS_URL", srv.url)
+    try:
+        out = tmp_path / "res" / "shared.jsonl"
+        gb.main(["run", "--items", str(items_file), "--arm", "celeris", "--out", str(out), "--stage", "verify", "--only", "gold"])
+        before = out.read_text(encoding="utf-8")
+        with pytest.raises(SystemExit) as e:
+            gb.main(
+                [
+                    "run", "--items", str(items_file), "--arm", "celeris", "--out", str(out),
+                    "--stage", "verify", "--only", "gold", "--explain",
+                ]
+            )  # fmt: skip
+        err = capsys.readouterr().err
+        assert e.value.code == 2 and "separate results file" in err
+        assert out.read_text(encoding="utf-8") == before
+        eout = tmp_path / "res" / "explain.jsonl"
+        for _ in range(2):
+            gb.main(
+                [
+                    "run", "--items", str(items_file), "--arm", "celeris", "--out", str(eout),
+                    "--stage", "verify", "--only", "gold", "--explain",
+                ]
+            )  # fmt: skip
+        erows = [json.loads(line) for line in eout.read_text(encoding="utf-8").splitlines()]
+        assert len(erows) == 1 and erows[0]["explanation"] == "Why pick."
+        with pytest.raises(SystemExit) as e:
+            gb.main(
+                ["run", "--items", str(items_file), "--arm", "celeris", "--out", str(eout), "--stage", "verify", "--only", "gold"]
+            )
+        assert e.value.code == 2 and "separate results file" in capsys.readouterr().err
+    finally:
+        srv.close()
+
+
+def test_the_resume_key_distinguishes_plain_and_explain_rows(tmp_path):
+    p = tmp_path / "mixed.jsonl"
+    base = {"id": "i", "arm": "celeris", "order": "fwd", "error": None}
+    p.write_text(json.dumps(base) + "\n" + json.dumps({**base, "explanation": ""}) + "\n", encoding="utf-8")
+    done = gb._load_done(p)
+    assert done[("i", "celeris", "fwd", False)] is False
+    assert done[("i", "celeris", "fwd", True)] is False
 
 
 def test_a_celeris_429_trips_the_breaker_without_leaking_the_key(tmp_path, monkeypatch, capsys):

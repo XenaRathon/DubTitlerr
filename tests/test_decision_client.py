@@ -1,6 +1,7 @@
 """decision_client.py: OpenRouter's alpha decisions API. No network: the transport is faked."""
 
 import json
+import unicodedata
 
 import pytest
 
@@ -881,6 +882,130 @@ def test_celeris_bad_key_hides_the_variable_name(monkeypatch):
     msg = str(e.value)
     assert "celeris" in msg and "API key" in msg and "spaces or control characters" in msg
     assert "CELERIS_API_KEY" not in msg
+
+
+def test_celeris_explain_adds_only_x_celeris_to_the_request_body(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    seen = []
+    res_plain = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S", "term": "T"},
+        CELERIS_CHOICE_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        post=_post_returning(_celeris_choice_resp(), seen),
+    )
+    res_explain = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S", "term": "T"},
+        CELERIS_CHOICE_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        explain=True,
+        post=_post_returning(_celeris_choice_resp(), seen),
+    )
+    plain, explained = seen[0][1], seen[1][1]
+    assert "x_celeris" not in plain
+    assert explained == {**plain, "x_celeris": {"explain": True}}
+    assert set(explained) - set(plain) == {"x_celeris"}
+    assert res_plain.explanations == {} and res_explain.explanations == {}
+
+
+def test_celeris_explanations_list_is_mapped_by_question_name_and_cleaned(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    questions = {**CELERIS_CHOICE_Q, **CELERIS_NOUL_Q}
+    resp = _celeris_choice_resp()
+    resp["answers"].append({"type": "predicate", "name": "same", "probability": 0.9})
+    resp["x_celeris"] = {"explanations": ["  Picked\x00 c1.\nNext line  ", "  Same entity.  "]}
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S"},
+        questions,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        explain=True,
+        post=_post_returning(resp),
+    )
+    assert res.explanations == {"pick": "Picked c1. Next line", "same": "Same entity."}
+
+
+def test_celeris_explanations_object_is_keyed_by_question_name(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    resp = _celeris_choice_resp()
+    resp["x_celeris"] = {"explanations": {"other": "ignored", "pick": "Chose Zoro."}}
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S"},
+        CELERIS_CHOICE_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        explain=True,
+        post=_post_returning(resp),
+    )
+    assert res.explanations == {"pick": "Chose Zoro."}
+
+
+def test_celeris_explanation_is_length_capped_and_strips_control_characters(monkeypatch):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    resp = _celeris_choice_resp()
+    resp["x_celeris"] = {"explanations": ["\x00\x07\x1b" + ("word\nnext \u202e" * 200)]}
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S"},
+        CELERIS_CHOICE_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        explain=True,
+        post=_post_returning(resp),
+    )
+    got = res.explanations["pick"]
+    assert 400 < len(got) <= dc.MAX_EXPLANATION_CHARS
+    assert got.startswith("word next word next")
+    assert not any(unicodedata.category(c) in {"Cc", "Cf", "Cs", "Co", "Zl", "Zp"} for c in got)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {},
+        {"x_celeris": None},
+        {"x_celeris": "bad"},
+        {"x_celeris": {}},
+        {"x_celeris": {"explanations": None}},
+        {"x_celeris": {"explanations": "bad"}},
+        {"x_celeris": {"explanations": []}},
+        {"x_celeris": {"explanations": [42]}},
+        {"x_celeris": {"explanations": {"pick": 42}}},
+        {"x_celeris": {"explanations": [float("nan")]}},
+    ],
+)
+def test_celeris_bad_or_missing_x_celeris_keeps_the_answer_and_empty_explanation(monkeypatch, extra):
+    monkeypatch.setenv("CELERIS_API_KEY", CK_KEY)
+    resp = {**_celeris_choice_resp(), **extra}
+    res = dc.decide(
+        CELERIS_MODEL,
+        {"show": "S"},
+        CELERIS_CHOICE_Q,
+        "CELERIS_API_KEY",
+        provider="celeris",
+        explain=True,
+        post=_post_returning(resp),
+    )
+    assert res.answers["pick"]["choice"] == "c1" and res.answers["pick"]["confidence"] == 0.8
+    assert res.explanations.get("pick", "") == ""
+
+
+def test_explain_is_rejected_for_a_non_celeris_provider():
+    with pytest.raises(dc.DecisionError, match="explain.*celeris"):
+        dc.decide(
+            MODEL,
+            {},
+            CHOICE_Q,
+            "TEST_DECISION_KEY",
+            provider="openrouter",
+            explain=True,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
 
 
 class _FakeCelerisClientServer:

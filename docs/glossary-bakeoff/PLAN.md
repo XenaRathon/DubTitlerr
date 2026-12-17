@@ -441,3 +441,11 @@ with exit 4 and no retry. The price is US$0.004 per million input tokens and out
 (https://docs.celeris.ai/pricing); the score report adds per-arm tokens in/out, estimated cost where a price is known,
 and latency. The key comes only from the environment variable and is never written to results or logs; without it the
 run prints a NOT-RUN line naming the variable.
+
+`run --arm celeris --explain` (and `celeris@v2`) adds the optional top-level `x_celeris: {"explain": true}` request
+field and stores the returned sentence in the row's `explanation` field; without the flag the request is unchanged and
+the field is absent. The client accepts the OpenAI Decisions API's list of `x_celeris.explanations` in answer order (and
+an object keyed by question name), caps explanations at 500 characters and strips control characters. A missing or
+malformed `x_celeris` leaves the answer in place with an empty explanation and is counted at the end of the run. Plain
+and explain runs use separate results files: a file holding the other mode is rejected, and the resumable key includes
+the mode.
