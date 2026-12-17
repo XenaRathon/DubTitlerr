@@ -69,6 +69,7 @@ None.
 ### Review verdicts
 
 - e7018722610dafd4dea2a13c3965801e32f9fc14 reviewer @ coder2: REJECT
+- b405893888e6cc8b62af092ebdf8c4383240aab0 reviewer @ coder2: REJECT
 
 
 ### Round 2 (F1 and F2 from reviewer-e701872)
