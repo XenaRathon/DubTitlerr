@@ -24,7 +24,7 @@ Base: Fo's package at /home/xena/scratch-dubtitlerr-ab/docs-review-packages/fo/ 
 3. **Skill** skills/dubtitlerr-documentation/: Fo's SKILL.md and references, corrected per the evaluation (KEEP_LANGS wording: original-language audio and signs/songs are kept too; glossaries "license undecided" claim removed unless verified; per-editor copies in the release checklist; the README/site quickstart source direction: README is the source copied to the site). The writer seat runs the writing-for-agents skill on these files after you; leave them factual and complete.
 4. One AGENT-GUIDE line pointing at the checker and how to run it; one CHANGELOG line. No CI workflow change (that is the maintainer's to push; describe the suggested workflow step in Result).
 
-Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?`) and procoder check. Commit with no AI trailer; don't push. Leave ## Evidence empty.
+Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?`) and procoder check. Commit with no AI trailer; don't push. Leave the Evidence section empty.
 
 ## Acceptance criteria
 
