@@ -116,9 +116,8 @@ same variables.
 
 **Know where your text goes.** Every repair request carries the dub line, the lines around it,
 the glossary names and the overlapping fansub line. A hosted repair API is your choice with your
-own key; the repository has no measured comparison of hosted repair models. `tools/bakeoff.py`
-can test a candidate on real target lines before you switch (`--openai-url`, `--key-env`,
-`--models`).
+own key; the One Piece comparison below includes a hosted model. `tools/bakeoff.py` can test a
+candidate on real target lines before you switch (`--openai-url`, `--key-env`, `--models`).
 
 ### Measured repair comparison (2026-08-31)
 

@@ -78,3 +78,8 @@ Reader: a DubTitlerr user choosing a speech, repair or decision model. Page type
 - Filled the repair results at the One Piece closed-caption section: baseline 17.21% / 10.45% (105 targets); DeepSeek v4.1-flash reasoning off 17.54% / 10.83% (+0.33 pt, 95% interval above 0; 24/27 accepted, 0 failures, about $0.003, 70 s); reasoning on 53% failed at max_tokens 1024 and 17% still failed at 8192 (about $0.14, 23 min, same tie); local qwen3-4b-instruct 17.67% / 10.97% (+0.46 pt; 23/24 accepted, 0 failures, 15 s); stated that no repair model beats no repair on this measure and why, that a name-level score is being added, and the `REPAIR_EXTRA_BODY` reasoning-off fields with the `repair.py` truncation log message. No provider recommended.
 - Left the local decision-model "results pending" line as it was.
 - Verification: full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?` → `EXIT=0`; `procoder check` → `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 5 hygiene finding(s) (0 blocking)`; the Evidence section is empty.
+
+### Round 5
+
+- Fixed reviewer F1 at `docs/wiki/Choosing-a-Model.md` lines 118-119: replaced "the repository has no measured comparison of hosted repair models" with "the One Piece comparison below includes a hosted model", keeping the cloud-choice wording and naming no recommended provider or default. Checked the rest of the page for sentences the One Piece table contradicts; none remained.
+- Verification: full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` → `EXIT=0`; `procoder check` → 0 blocking; the Evidence section is empty.
