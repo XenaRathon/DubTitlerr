@@ -1,6 +1,6 @@
 # feat(tools): opt-in Celeris explanations in the glossary bake-off
 
-Status: open
+Status: closed 2026-12-17
 Created: 2026-12-16
 Type: code
 Review: single
@@ -20,14 +20,40 @@ Follow the existing `celeris` arm (#151). Vendor docs: https://docs.celeris.ai/ 
 
 ## Acceptance criteria
 
-- [ ] `--explain` adds `x_celeris: {"explain": true}` to the request and nothing else; without it the request is unchanged (a test compares bodies).
-- [ ] The explanation is read from `x_celeris.explanations` by question name, length-capped and control-stripped, and stored on the row as `explanation`.
-- [ ] A response without, or with a malformed, `x_celeris` still yields the answer and a counted empty explanation.
-- [ ] `--explain` with a non-celeris arm is rejected with a clear message.
-- [ ] Explain rows and plain rows do not collide in a resumable results file.
-- [ ] Tests written first with RED lines; the full suite, `procoder check` and ruff pass; no key in any output.
+- [x] `--explain` adds `x_celeris: {"explain": true}` to the request and nothing else; without it the request is unchanged (a test compares bodies).
+- [x] The explanation is read from `x_celeris.explanations` by question name, length-capped and control-stripped, and stored on the row as `explanation`.
+- [x] A response without, or with a malformed, `x_celeris` still yields the answer and a counted empty explanation.
+- [x] `--explain` with a non-celeris arm is rejected with a clear message.
+- [x] Explain rows and plain rows do not collide in a resumable results file.
+- [x] Tests written first with RED lines; the full suite, `procoder check` and ruff pass; no key in any output.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d3682299e86149463fb5051d4907ae051b0febadaccf5cd181dabe61cc61f71c -->
+
+Head: 9d31ff343d71d05e73cd5eb22a2bf556cc263763
+Criteria sha256: 367434cc5ab35cb3f4bb8b61cc9fae8610c93145a58c10af50bf3efaec4fee12
+
+- reviewer: code-reviewer2; review_sha dd4863c93d17032d1dc277053dfb0a2fcb42d3fe; verdict PASS; file /home/xena/work/code/.team/reviews/20261216-celeris-explain/reviewer-dd4863c.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949597622/job/153957865596 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949597622/job/153957865606 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949597622/job/153957865128 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/153958272085                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949605725/job/153958018618 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949605725/job/153958018037 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949605725/job/153958018547 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949605725/job/153958018489 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949605725/job/153958018647 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/49949605725/job/153958018594 |
+
+<!-- close-gate:end -->
 
 ## Result
 
