@@ -76,3 +76,5 @@ Evidence: `procoder check` 0 blocking; full suite `PATH="$PWD/.venv/bin:$PATH" p
 
 - nit `.env.example:7` — "pin a release tag instead (e.g. a release tag such as v0.4.x)" repeats "release tag"; "(e.g. v0.4.x)" or "(e.g. a tag such as v0.4.x)" reads plainly. Verified.
 - info `README.md:72` — matches the task's requested edit, but `compose.yaml:44` sets `MERGE_ROOTS` from `${ANIME_ROOT:-/media/Anime Library}`, so a `MERGE_ROOTS` value in `.env` is not read by the Compose Quickstart (harmless: `ANIME_ROOT` drives all three roots). Verified.
+
+f20e71b110f83b4a4cf7df294d7d66473e309c2e reviewer @ code-reviewer2: PASS, verdict file reviews/20261217-docs-stale-text/reviewer-f20e71b.json
