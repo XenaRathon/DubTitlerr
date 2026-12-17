@@ -69,3 +69,11 @@ Reader: a DubTitlerr user choosing a speech, repair or decision model. Page type
 - 6a9f03adc0f6aa53c7fc6e2c1a93597919e2eeb0 reviewer @ code-reviewer: PASS
 - b9e55c7fcc6cccf717b3e9023ba3e7e741c30e38 reviewer @ code-reviewer: REJECT
 - 8d150a51ee947b80a83d84faa6388f43c1797859 reviewer @ code-reviewer: PASS
+
+### Round 4
+
+- Merged `origin/main` (Celeris production provider) and resolved `CHANGELOG.md` keeping both sides' `[Unreleased]` lines (Celeris provider entry and the "Choosing a model" page entry); no conflict markers. Merge commit: 433fdeadd41213ca22e7288f29fda2a55807309c.
+- Checked the page against main: no hosted decision-model default, Celeris via `CELERIS_API_KEY`/`celeris-1.1-decision` with the rule-explicit verify question, Mercury gone, Jev kept. No statement needed changing.
+- Filled the repair results at the One Piece closed-caption section: baseline 17.21% / 10.45% (105 targets); DeepSeek v4.1-flash reasoning off 17.54% / 10.83% (+0.33 pt, 95% interval above 0; 24/27 accepted, 0 failures, about $0.003, 70 s); reasoning on 53% failed at max_tokens 1024 and 17% still failed at 8192 (about $0.14, 23 min, same tie); local qwen3-4b-instruct 17.67% / 10.97% (+0.46 pt; 23/24 accepted, 0 failures, 15 s); stated that no repair model beats no repair on this measure and why, that a name-level score is being added, and the `REPAIR_EXTRA_BODY` reasoning-off fields with the `repair.py` truncation log message. No provider recommended.
+- Left the local decision-model "results pending" line as it was.
+- Verification: full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?` → `EXIT=0`; `procoder check` → `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 5 hygiene finding(s) (0 blocking)`; the Evidence section is empty.

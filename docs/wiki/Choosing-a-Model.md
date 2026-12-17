@@ -158,9 +158,29 @@ and `phi4-mini` fabricated an entire line on MARRIAGETOXIN. `qwen3-4b-instruct` 
 2026-08-31 unanchored verdict-bake-off's exact-match leader (59/90 against `nanbeige4.2-3b`'s
 43/90).
 
-### Still being measured
+### Repair on the One Piece closed captions (2026-12-17)
 
-DeepSeek and the local default, scored on the One Piece closed captions: results pending.
+Tested on One Piece S23E09 against the English closed captions: 105 repair targets, baseline
+error rate with no repair 17.21% full / 10.45% without songs.
+
+| Run                                                                | Error rate, full | Error rate, without songs | Change vs no repair                                                                                             | Notes                                                                                        |
+| ------------------------------------------------------------------ | ---------------: | ------------------------: | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| No repair (baseline)                                               |           17.21% |                    10.45% | baseline                                                                                                        | —                                                                                            |
+| DeepSeek v4.1-flash, reasoning off                                 |           17.54% |                    10.83% | slightly worse (+0.33 pt; 95% interval above 0)                                                                 | 24 of 27 proposed repairs accepted; 0 failed requests; about $0.003 and 70 s for the episode |
+| DeepSeek v4.1-flash, reasoning on, max_tokens 1024                 |                — |                         — | 53% of requests failed (reasoning used the token budget before any answer); at 8192 tokens, same error-rate tie | at 8192 tokens: 17% still failed, about $0.14 and 23 min                                     |
+| Local qwen3-4b-instruct (the default; llama.cpp on a consumer GPU) |           17.67% |                    10.97% | slightly worse (+0.46 pt)                                                                                       | 23 of 24 accepted; 0 failures; 15 s                                                          |
+
+**On this measure no repair model beats no repair.** Almost every accepted repair is a name edit,
+and the captions often spell names differently, so this error-rate measure cannot reward a
+correct name fix. A name-level score is being added; this section will be updated.
+
+**Switching reasoning off.** Use `REPAIR_EXTRA_BODY` (or the repair Connection's extra-body
+field; `openai` backend only) to pass the provider's switch: `{"reasoning_effort":"none"}` for
+OpenDesign Go-style OpenAI-compatible providers, `{"reasoning":{"enabled":false}}` for
+OpenRouter. Check your provider's docs for its field. Otherwise a reasoning model that spends its
+`max_tokens` budget returns empty content and repair logs
+`llm fail: truncated (finish_reason=length): raise REPAIR_MAX_TOKENS or disable reasoning via REPAIR_EXTRA_BODY`
+(`repair.py`).
 
 ---
 
