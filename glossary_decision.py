@@ -1,4 +1,4 @@
-"""The glossary stages' DECISION backend: a decision model (Mercury Decide, Jev, ...) answers verify's and acquire's questions.
+"""The glossary stages' DECISION backend: a decision model (Jev, Celeris, ...) answers verify's and acquire's questions.
 
 One implementation for production and the bake-off: tools/glossary_bakeoff.py imports the question builders from here, so what
 the evaluation measured is what runs. The transport, response validation, key hygiene and https/host binding are
@@ -20,11 +20,11 @@ Either way `counters()` says how many calls were made, succeeded, failed, fell b
 one summary line and put the same numbers in their report, so a rebuild can prove the old model was not used silently.
 
 Environment (all optional; read per call):
-  VERIFY_DECISION_MODEL      default inception/mercury-decide:free (any id decision_client allows for its provider; not Span)
+  VERIFY_DECISION_MODEL      no default: choose a model (OpenRouter, CommandCode or Celeris; not Span)
   VERIFY_DECISION_URL        the provider's endpoint; default per provider; https on the provider's host. Loopback
                              (127.0.0.1 / localhost) is also accepted, for tests, in production too
-  VERIFY_DECISION_KEY_ENV    the NAME of the env var holding the key; default OPENROUTER_JEV_API_KEY (OpenRouter models) or
-                             COMMANDCODE_API_KEY (typesafe/jev)
+  VERIFY_DECISION_KEY_ENV    the NAME of the env var holding the key; default OPENROUTER_JEV_API_KEY (OpenRouter models),
+                             COMMANDCODE_API_KEY (typesafe/jev) or CELERIS_API_KEY (celeris-1.1-decision)
   VERIFY_DECISION_TAU        default 0.5, in [0, 1]
   ACQUIRE_DECISION_TAU       default 0.8, in [0.5, 1]
   VERIFY_DECISION_FALLBACK   none (default) | local
@@ -46,8 +46,11 @@ import decision_client
 from common import log
 
 NONE_OPTION = "no candidate is the same named entity"
-DEFAULT_MODEL = "inception/mercury-decide:free"
-DEFAULT_KEY_ENV = {"openrouter": "OPENROUTER_JEV_API_KEY", "commandcode": "COMMANDCODE_API_KEY"}
+DEFAULT_KEY_ENV = {
+    "openrouter": "OPENROUTER_JEV_API_KEY",
+    "commandcode": "COMMANDCODE_API_KEY",
+    "celeris": "CELERIS_API_KEY",
+}
 FALLBACKS = ("none", "local")
 
 
@@ -60,15 +63,29 @@ FALLBACKS = ("none", "local")
 DECISION_CLIENT_VERSION = "1"
 
 
-def verify_question(show, term, titles):
-    """(state, questions, options) for one verify item: options maps c1.. to the candidate titles, in the order given."""
+VERIFY_V1_INSTRUCTION = (
+    'A term was mined from the English dub of "{show}". Pick the candidate wiki page that is the '
+    'SAME named entity as the term "{term}". Choose "none" if no candidate is the same entity.'
+)
+# Rule-explicit framing (the bake-off's RULE_INSTRUCTION): verify on Celeris uses this wording; other providers keep v1.
+RULE_INSTRUCTION = (
+    'A term was mined from the English dub of "{show}". Pick the candidate wiki page that the term "{term}" names. '
+    "The term names a candidate when it is that candidate's full name, a part of it (a given name, a surname, or one "
+    "word of a longer name or title), or a spelling variant of one of those. A common word that only appears in or "
+    "resembles a candidate's name does not name it, and neither does a shortened word that is not itself a name part. "
+    'Choose "none" if the term names no candidate.'
+)
+
+
+def verify_question(show, term, titles, provider="openrouter"):
+    """(state, questions, options) for one verify item: options maps c1.. to the candidate titles, in the order given.
+
+    Celeris gets the rule-explicit instruction; every other provider keeps framing v1."""
     options = {f"c{i}": t for i, t in enumerate(titles, 1)}
+    instruction = RULE_INSTRUCTION if provider == "celeris" else VERIFY_V1_INSTRUCTION
     q = {
         "type": "choice",
-        "instructions": (
-            f'A term was mined from the English dub of "{show}". Pick the candidate wiki page that is the '
-            f'SAME named entity as the term "{term}". Choose "none" if no candidate is the same entity.'
-        ),
+        "instructions": instruction.format(show=show, term=term),
         "criteria": {**options, "none": NONE_OPTION},
     }
     return {"show": show, "term": term}, {"pick": q}, options
@@ -145,12 +162,22 @@ def _count(env, name, default, lo, hi):
 def settings(env=None):
     """The decision settings from the environment (defaults above); ConfigError when one is unusable."""
     env = os.environ if env is None else env
-    model = (env.get("VERIFY_DECISION_MODEL") or "").strip() or DEFAULT_MODEL
+    model = (env.get("VERIFY_DECISION_MODEL") or "").strip()
+    if not model:
+        raise ConfigError(
+            "VERIFY_DECISION_MODEL is empty: choose a decision model (OpenRouter, CommandCode or Celeris) "
+            "through a decision Connection or VERIFY_DECISION_MODEL"
+        )
     if model in decision_client.SPAN_MODELS:
         raise ConfigError(
             "VERIFY_DECISION_MODEL: Span models score one candidate at a time and cannot answer the choice question"
         )
-    provider = "commandcode" if model in decision_client.COMMANDCODE_MODELS else "openrouter"
+    if model in decision_client.COMMANDCODE_MODELS:
+        provider = "commandcode"
+    elif model in decision_client.CELERIS_MODELS:
+        provider = "celeris"
+    else:
+        provider = "openrouter"
     fallback = (env.get("VERIFY_DECISION_FALLBACK") or "").strip() or "none"
     if fallback not in FALLBACKS:
         raise ConfigError(f"VERIFY_DECISION_FALLBACK must be one of {', '.join(FALLBACKS)}")
@@ -304,7 +331,7 @@ def adjudicate_verify(term, titles, show, local):
             return local()
         _bump("pending")
         return None
-    state, questions, options = verify_question(show, term, titles)
+    state, questions, options = verify_question(show, term, titles, provider=s.provider)
     _bump("calls")
     try:
         ans = _decide(s, state, questions).answers["pick"]
