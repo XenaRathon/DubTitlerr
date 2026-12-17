@@ -98,7 +98,22 @@ def test_http_errors_carry_the_status_only(capsys):
 def test_an_unknown_model_is_rejected_before_any_request():
     with pytest.raises(dc.DecisionError, match="allowlist"):
         dc.decide("someone/else", {}, CHOICE_Q, "TEST_DECISION_KEY", post=lambda *a, **k: pytest.fail("no request"))
-    assert "typesafe/jev-1.13" in dc.ALLOWED_MODELS and len(dc.ALLOWED_MODELS) == 7
+    assert {"typesafe/jev-1.13", "perplexity/pplx-decider-v1.3:free", "perplexity/pplx-decider-v1.2"} <= dc.ALLOWED_MODELS
+    assert len(dc.ALLOWED_MODELS) == 9
+
+
+@pytest.mark.parametrize("model", ["perplexity/pplx-decider-v1.3:free", "perplexity/pplx-decider-v1.2"])
+def test_the_new_perplexity_ids_are_allowed_on_openrouter_only(model):
+    assert model in dc.ALLOWED_MODELS and model not in dc.COMMANDCODE_MODELS and model not in dc.CELERIS_MODELS
+    seen = []
+    res = dc.decide(model, {"show": "S"}, CHOICE_Q, "TEST_DECISION_KEY", post=_post_returning(_ok(model=model), seen))
+    assert res.model == model and seen[0][0] == dc.DECISIONS_URL
+    for provider, key_env in (("commandcode", "COMMANDCODE_API_KEY"), ("celeris", "CELERIS_API_KEY")):
+        with pytest.raises(dc.DecisionError, match="allowlist"):
+            dc.decide(model, {"show": "S"}, CHOICE_Q, key_env, provider=provider, post=lambda *a, **k: pytest.fail("no request"))
+    for other in ("typesafe/jev", "celeris-1.1-decision"):
+        with pytest.raises(dc.DecisionError, match="allowlist"):
+            dc.decide(other, {}, CHOICE_Q, "TEST_DECISION_KEY", post=lambda *a, **k: pytest.fail("no request"))
 
 
 def test_429_then_200_is_retried_and_honours_retry_after():

@@ -450,6 +450,16 @@ malformed `x_celeris` leaves the answer in place with an empty explanation and i
 and explain runs use separate results files: a file holding the other mode is rejected, and the resumable key includes
 the mode.
 
+## OpenRouter decision arms (refresh 2026-12-16)
+
+The live probe found `perplexity/pplx-decider-v1.3:free` and `perplexity/pplx-decider-v1.2` answering, so
+`pplx-decider-1.3-free` and `pplx-decider-1.2` join the OpenRouter arms, and `jev-openrouter` puts OpenRouter's
+`typesafe/jev-1.13` next to CommandCode's `jev` (all three use `OPENROUTER_JEV_API_KEY`). `mercury-decide` and
+`pplx-decider` (v1.1-27b) stay selectable and their old result files still score, but they are marked retired: a run
+says so up front and stops at the first HTTP 404 with "model id not found, likely retired" (exit 5) instead of retrying
+the dead model id per item. A 429 still honours `Retry-After` and trips the existing breaker, including for the `:free`
+arm.
+
 ## CC-track answer key (`tools/glossary_cc_key.py`)
 
 `derive --items items.jsonl --cc FILE.srt --show-prefix "One Piece" --out gold-cc.jsonl --unsure unsure.jsonl` builds

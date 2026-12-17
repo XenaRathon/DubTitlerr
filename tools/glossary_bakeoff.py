@@ -63,8 +63,9 @@ id, arm, order ("fwd" | "rev"), raw, parsed, latency_s, usage, error (+ local: t
 The `jev` decision arm runs on CommandCode's Provider API (COMMANDCODE_API_KEY); the `celeris` decision arm runs on
 Celeris's OpenAI Decisions API (CELERIS_API_KEY, model celeris-1.1-decision); the other decision arms use OpenRouter's
 decisions API (OPENROUTER_JEV_API_KEY). There is no fallback between providers. A 402 payment-required response is a
-hard stop (exit 4); a 429 streak trips the breaker (exit 3). The score report adds a per-arm table of tokens in/out,
-estimated cost (where a public price is known) and latency next to the existing fields.
+hard stop (exit 4); a 404 (model id not found, likely retired) stops the run at the first row (exit 5); a 429 streak
+trips the breaker (exit 3). Arms marked `retired` stay selectable and say so up front. The score report adds a per-arm
+table of tokens in/out, estimated cost (where a public price is known) and latency next to the existing fields.
 PRIVACY: a third-party arm receives, for verify items, only the show title, the mined term and the wiki candidate
 titles; for acquire items it receives the two spellings and the transcript quotes, so acquire items without
 quotes are not sent to third-party arms. The first line printed says exactly this."""
@@ -441,6 +442,7 @@ class Arm:
     provider: str = "openrouter"  # decision arms: which decisions API (see decision_client.PROVIDERS)
     delay: float = 0.0  # default pause between calls (seconds); --delay overrides, including with 0
     explain: bool = False  # Celeris only: request x_celeris explain and store the sentence on each row
+    retired: bool = False  # the live probe on 2026-12-16 got HTTP 404 for its model id: say so and stop at the first 404
 
 
 _LONGCAT_URL = "https://api.longcat.chat/openai/v1/chat/completions"
@@ -471,11 +473,15 @@ ARMS = {
             {"chat_template_kwargs": {"enable_thinking": False}},
             delay=1.6,
         ),  # fmt: skip
-        Arm("mercury-decide", "decision", "inception/mercury-decide:free", _DECISIONS, _JEV_KEY),
+        Arm("mercury-decide", "decision", "inception/mercury-decide:free", _DECISIONS, _JEV_KEY, retired=True),
         Arm("span-01-lite", "decision", "respan/span-01-lite", _DECISIONS, _JEV_KEY),
         Arm("solar-decide-flash", "decision", "upstage/solar-decide-flash", _DECISIONS, _JEV_KEY),
-        Arm("pplx-decider", "decision", "perplexity/pplx-decider-v1.1-27b", _DECISIONS, _JEV_KEY),
+        Arm("pplx-decider", "decision", "perplexity/pplx-decider-v1.1-27b", _DECISIONS, _JEV_KEY, retired=True),
+        Arm("pplx-decider-1.3-free", "decision", "perplexity/pplx-decider-v1.3:free", _DECISIONS, _JEV_KEY),
+        Arm("pplx-decider-1.2", "decision", "perplexity/pplx-decider-v1.2", _DECISIONS, _JEV_KEY),
         Arm("gpt-6-luna-decisions", "decision", "openai/gpt-6-luna-decisions", _DECISIONS, _JEV_KEY),
+        # OpenRouter's own Jev id, next to CommandCode's `jev`, so the two can be compared on the same items.
+        Arm("jev-openrouter", "decision", "typesafe/jev-1.13", _DECISIONS, _JEV_KEY),
         # jev runs on CommandCode's Provider API (user instruction), with its own key and no OpenRouter fallback.
         Arm("jev", "decision", "typesafe/jev", decision_client.COMMANDCODE_URL, "COMMANDCODE_API_KEY", provider="commandcode"),
         # celeris-1.1-decision on Celeris's OpenAI Decisions API: its own key, model id and price; no fallback.
@@ -960,6 +966,12 @@ def cmd_run(a):
     order = "rev" if a.reverse else "fwd"
     delay = arm.delay if a.delay is None else a.delay
     print(_startup_line(arm, a.stage), flush=True)
+    if arm.retired:
+        print(
+            f"run: warning: arm {arm.name} is marked retired: model id {_arm_setting(arm, 'model')} "
+            "returned HTTP 404 in the 2026-12-16 probe; a 404 stops the run at the first row",
+            flush=True,
+        )
     done = _load_done(a.out)
     n_send, worst = _request_estimate(arm, items, order, done, a.retry_errors, a.reverse)
     head = f"run: request estimate for {arm.name}:"
@@ -979,7 +991,7 @@ def cmd_run(a):
         "explanation_missing": 0,
     }
     handled = streak = 0
-    limited = limited_429 = payment_required = False
+    limited = limited_429 = payment_required = not_found = False
     secret = repair.clean_api_key(os.environ.get(arm.key_env, "")) if arm.key_env else None
     with open(a.out, "a", encoding="utf-8") as out:
         if out.tell() and not _ends_with_newline(a.out):
@@ -1024,6 +1036,9 @@ def cmd_run(a):
             payment_required = bool(body.get("error")) and re.search(r"\b402\b", body["error"]) is not None
             if payment_required:
                 break  # hard stop: prepaid credit is exhausted; do not spend more requests
+            not_found = bool(body.get("error")) and re.search(r"\b404\b", body["error"]) is not None
+            if not_found:
+                break  # run-level stop: the model id is dead, do not retry it for every item
             if streak >= ERROR_STREAK:
                 limited = True
                 break
@@ -1045,6 +1060,13 @@ def cmd_run(a):
             file=sys.stderr,
         )
         return 4
+    if not_found:
+        print(
+            "run: HTTP 404 model id not found, likely retired, stopping at the first row; "
+            "use another arm or update the model id (no per-item retry loop)",
+            file=sys.stderr,
+        )
+        return 5
     if limited:
         why = "rate limited" if limited_429 else "provider failing"
         print(f"run: {why}, resume later with --retry-errors ({ERROR_STREAK} failed requests in a row)", file=sys.stderr)
