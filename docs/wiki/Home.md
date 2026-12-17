@@ -5,7 +5,7 @@
 Most anime already ships an English subtitle track, but it is a translation of the _Japanese_
 audio — different wording, sometimes different meaning. Watching a dub with it on gives you
 two scripts at once. DubTitlerr transcribes the dub audio itself, corrects the proper nouns,
-and writes the result back into the file as a subtitle track your player picks up.
+and writes the result beside the video as a sidecar subtitle file your player picks up (embedding it in the file as a subtitle track is opt-in with `OUTPUT_MODE=mux`).
 
 It runs as one container, per episode, incrementally.
 
@@ -131,5 +131,5 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 ## Related repositories
 
 - **Glossaries** — community per-show name dictionaries, pulled into `GLOSSARY_DIR`.
-- **Subtitles** — finished dubtitle files for episodes that have had a human review pass,
-  published as review completes.
+- **Subtitles** — finished dubtitle files published straight from the pipeline:
+  unreviewed machine output (see that repository's README).

@@ -16,6 +16,11 @@ that shipped since.
 
 - **Docs: README, wiki Home and CONTRIBUTING.** The README now puts the install path before the opt-in setups, adds [CONTRIBUTING.md](CONTRIBUTING.md), and its What's new is pointer-sized; wiki Home's What's new matches, and its Roadmap starts with Scryer compatibility, a state database and a download-first community.
 
+### Fixed
+
+- **Docs: stale text corrected.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in and drop the retired Jules instructions; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
+- **Docs: AGENTS.md rewritten for agent readers.** Same rules and facts, tighter wording; the per-editor copies regenerated from it.
+
 ## 0.4.3 - 2026-12-17
 
 A patch release on 0.4.2. Two opt-in features for people with unusual setups, and no upgrade notes: both are off by default, nothing in 0.4.3 changes where your files go or bumps `TEXT_VERSION`, and the default speech model is unchanged (faster-whisper `large-v3-turbo`, int8, beam 7). The rest is developer tooling for comparing speech and glossary models that a normal install never runs.
