@@ -12,6 +12,10 @@ that shipped since.
 
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 
+### Changed
+
+- **Docs: README, wiki Home and CONTRIBUTING.** The README now puts the install path before the opt-in setups, adds [CONTRIBUTING.md](CONTRIBUTING.md), and its What's new is pointer-sized; wiki Home's What's new matches, and its Roadmap starts with Scryer compatibility, a state database and a download-first community.
+
 ### Fixed
 
 - **Docs: stale text corrected.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in and drop the retired Jules instructions; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
