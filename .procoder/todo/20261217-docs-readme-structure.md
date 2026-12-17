@@ -29,6 +29,8 @@ Gate: procoder check and the full test suite (.venv/bin first on PATH, single -q
 
 ## Evidence
 
+47c49209228360aefa927cf1126459655e1b5dcb reviewer @ code-reviewer: REJECT: wiki Home changed the existing Arr API roadmap item, the new Scryer item lacks its required issue citation and adds an unsupported webhook claim beyond README, and CONTRIBUTING claims AGENT-GUIDE covers commit style when it does not
+
 ## Result
 
 Implemented and committed on `docs/readme-structure` at HEAD `1b960b0efdce9daed864cb54970251899bfe412c` (no AI trailer, not pushed).
