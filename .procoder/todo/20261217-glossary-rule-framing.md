@@ -33,3 +33,25 @@ Gate: the full suite (.venv/bin first on PATH, single -q), ruff, procoder check.
 
 ## Result
 
+Implemented and committed on `feat/glossary-rule-framing` at HEAD `73d1dcbf757097f200fcd7a2cc7251775749f1d3` (no AI trailer, not pushed).
+
+### What changed
+
+- `tools/glossary_bakeoff.py`: added `RULE_SUFFIX` / frozen `RULE_INSTRUCTION`; `resolve_arm` builds `<choice decision arm>@rule` with framing `"rule"`, refuses Span and non-decision arms; `@rule` uses the v1 verify question (candidates + `none`) with only the instruction replaced and parses exactly as v1; acquire items are skipped and counted as not applicable; `--explain` works on `celeris@rule`; rows carry the full arm name and `"framing": "rule"` (distinct resume key from v1/v2).
+- `tests/test_glossary_bakeoff.py`: new tests for `@rule` resolution, refusals, frozen question with none, none -> canonical `""`, acquire skipping, resume non-collision with v1/v2, and `--explain` on `celeris@rule` (existing fake clients, no network).
+- `docs/glossary-bakeoff/PLAN.md`: one paragraph on `@rule`, reported next to v1 and `@v2`.
+- `CHANGELOG.md`: one `[Unreleased]` entry for the `@rule` framing.
+
+### Evidence
+
+- RED first: `PATH="$PWD/.venv/bin:$PATH" python -m pytest tests/test_glossary_bakeoff.py -q -k "rule or RULE"` failed 7 new tests before implementation (`SystemExit: 2` invalid choice `celeris@rule`); after implementation the same selection passed 13 tests.
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` exited 0.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff format --check tools/glossary_bakeoff.py tests/test_glossary_bakeoff.py` -> `2 files already formatted`; `ruff check ...` -> `All checks passed!`.
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 168 hygiene finding(s) (0 blocking)` (exit 0).
+- `git status` showed only the four owned files changed; `glossary_decision.py` is untouched.
+- Commit: `73d1dcbf757097f200fcd7a2cc7251775749f1d3` — `20261217-glossary-rule-framing: rule-explicit @rule framing for choice decision arms`.
+
+### Escalations
+
+None.
+
