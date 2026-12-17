@@ -67,6 +67,25 @@ The tool takes the CC path as an argument. IMPORTANT, public repo: never commit 
 
 3. Escalations: none. No push made.
 
+### Round 3 (review round 2 fixes F8-F11)
+
+1. What changed:
+
+- `tools/glossary_cc_key.py`: the gold `none` branch now also requires `basis_word is None`, so a capitalised mid-sentence safe variant of the term goes to unsure instead of gold none (F8); when the attested basis is a variant that is not a name part of any candidate, the unsure reason names the variant. `_srt_blocks` marks any standalone numeric line before a timecode (also across blank lines) as a cue index and drops it from cue bodies (F10).
+- `docs/glossary-bakeoff/PLAN.md`: the CC-track answer key paragraph now describes term-only attestation (the term or a safe 6+/9+ variant, a name part or the whole title; a generic title word never attests), all-attested acceptance, and gold none only when the term has no capitalised non-initial occurrence and no variant attestation (F9).
+- `tests/test_glossary_cc_key.py`: added four synthetic tests: F8 gold none with a capitalised variant, F10 blank line between index and timecode, F11 5-letter pair Kirah/Kiran rejected both ways, F11 9+ pair Marlborough/Marlbrugh accepted both ways.
+
+2. Evidence:
+
+- RED before the fix (`pytest tests/test_glossary_cc_key.py -q`): 21 passed, 2 failed — `test_gold_none_requires_no_safe_variant_capitalised_occurrence` (emitted gold none for Marlowe) and `test_blank_line_between_index_and_timecode_drops_the_index` (cleaned to `['I saw Kira 2', 'Vance ran.']`). The two F11 tests passed on the unmutated code and are proven by mutation below.
+- F11 mutation checks: changing `na < 6 or nb < 6` to `< 5` made `test_five_letter_pairs_are_not_safe_variants_on_either_side` fail (mutant emitted gold for Kirah/Kiran); changing `limit = 2 if (na >= 9 and nb >= 9) else 1` to `limit = 1` made `test_nine_letter_plus_pair_with_edit_distance_two_is_a_safe_variant` fail (Marlborough/Marlbrugh went unsure). Both mutations reverted.
+- Focused tests: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_glossary_cc_key.py` -> `23 passed in 0.32s`.
+- Full suite (`.venv/bin` first on PATH, single `-q`): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `5961 passed in 312.43s (0:05:12)`.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/glossary_cc_key.py tests/test_glossary_cc_key.py` -> `All checks passed!`; `ruff format --check tools/glossary_cc_key.py tests/test_glossary_cc_key.py` -> `2 files already formatted`; `git diff --check` clean.
+- `procoder check` (with `.venv/bin` first on PATH): `procoder gate: 3 clean, 1 unformatted, 0 unchecked, 0 out of scope, 36 hygiene finding(s) (0 blocking)`, exit 0. The one unformatted file is the task file's original Description line (`*attested*` vs `_attested_`), outside `## Result`, so it was left unchanged.
+
+3. Escalations: none. No push made.
+
 ## Review
 
 e1ac7100ddbf3634021e7af25e198cf1f867e9cf reviewer @ code-reviewer4: REJECT, verdict file reviews/20261216-cc-answer-key/reviewer-e1ac710.json
@@ -95,7 +114,7 @@ Mutation checks: removing the lowercase-majority guard (`len(lower) <= len(cap)`
 
 Findings, most severe first:
 
-- F8 (should-fix) tools/glossary_cc_key.py:300 - the gold none branch checks only the exact term's cap_non_initial and ignores a safe-variant attestation already found in basis_word. Concrete: item term Marlowe, candidates Kira Vance, cleaned CC ["marlowe ran.", "We saw Marlow."] -> strictly safely attests the variant Marlow (basis_word = "Marlow") with no candidate carrying the term, yet derive emits gold none (basis "marlowe") instead of unsure. The rules make a safe variant of the term count as the term, so a capitalised non-sentence-initial variant means the term is not "only lowercase"; require basis_word is None (or zero variant capitalised occurrences) before gold none. Add a test.
+- F8 (should-fix) tools/glossary_cc_key.py:300 - the gold none branch checks only the exact term's cap_non_initial and ignores a safe-variant attestation already found in basis_word. Concrete: item term Marlowe, candidates Kira Vance, cleaned CC ["marlowe ran.", "We saw Marlow."] -> attestation finds the safe variant Marlow (basis_word = "Marlow") with no candidate carrying the term, yet derive emits gold none (basis "marlowe") instead of unsure. The rules make a safe variant of the term count as the term, so a capitalised non-sentence-initial variant means the term is not "only lowercase"; require basis_word is None (or zero variant capitalised occurrences) before gold none. Add a test.
 - F9 (should-fix) docs/glossary-bakeoff/PLAN.md:458 - the shipped paragraph still says a candidate is attested when its full title or a 3+-letter capitalised name part occurs, and that exactly one attested candidate yields gold (lines 457-461). That contradicts the round-2 rule and code: synthetic Marlo / Marlo Crew with "The Crew arrived." is gold under the doc text but unsure in the tool, and the Kira / [Kira, Kira Vance] case accepts both candidates rather than one. Update the paragraph to describe term-only attestation, the 6+/9+ safe-variant rule, and all-attested acceptance.
 - F10 (nit) tools/glossary_cc_key.py:72 - _srt_blocks drops a cue index only when it is immediately before the timecode line; with a blank line between index and timecode ("I saw Kira\n\n2\n\n00:..." style) clean_cc yields ["I saw Kira 2", "Vance ran."], leaking the index into the previous cue body instead of dropping it. No checked-in malformed-SRT test covers that shape; drop standalone numeric index lines outside cue bodies too.
 - F11 (nit) tests/test_glossary_cc_key.py:109 - the safe-variant boundary cases from the design are untested: mutating tools/glossary_cc_key.py:184 `na < 6 or nb < 6` to `< 5`, and separately mutating tools/glossary_cc_key.py:186 `limit = 2 if (na >= 9 and nb >= 9) else 1` to `limit = 1`, both leave all checked-in tests green while changing behaviour (5/5 pairs Kirah/Kiran become gold; 9+ distance-2 Marlborough/Marlbrugh stops matching). Add a 5-letter both-sides rejection test and a 9+ distance-2 acceptance test.

@@ -454,11 +454,13 @@ the mode.
 
 `derive --items items.jsonl --cc FILE.srt --show-prefix "One Piece" --out gold-cc.jsonl --unsure unsure.jsonl` builds
 a gold key for one show's verify items from an embedded human English CC track given by path (never committed),
-cleaning tags, music-note lines and bracketed sound cues first. A candidate is attested when its full title or a
-3+-letter capitalised name part occurs capitalised in the CC, away from a sentence start, and the CC does not mostly
-use that word lowercase; exactly one attested candidate that matches the term (equal, a name part, or a spelling
-variant; common words and truncated prefixes do not match) yields a gold row with the attesting CC word as its
-`basis`, an ordinary lowercase-only term yields gold `none`, and every other case goes to the unsure file with a
-reason. `score --items items.jsonl --gold gold-cc.jsonl --results FILE ...` reports correct, wrong title, missed and
+cleaning tags, music-note lines and bracketed sound cues first. Attestation is about the term: a candidate is
+attested when the term itself, or a safe spelling variant of it, occurs capitalised mid-sentence in the CC (lowercase
+not the majority usage) and is a name part of the candidate title or the whole title; a generic title word never
+attests. A safe variant needs 6+ letters on both sides and edit distance at most 1 (at most 2 when both are 9+);
+shorter words match only exactly. Every attested candidate is accepted in a gold row, with the best by candidate
+order as `gold` and the attesting CC word as its `basis`. Gold `none` needs the term only lowercase: no capitalised
+non-sentence-initial occurrence and no variant attestation. Every other case goes to the unsure file with a reason.
+`score --items items.jsonl --gold gold-cc.jsonl --results FILE ...` reports correct, wrong title, missed and
 over-matched picks per arm over the gold items with Wilson 95% intervals, counts failed or missing rows as misses and
 lists them, and ignores an `explanation` field.

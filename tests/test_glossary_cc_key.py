@@ -215,6 +215,45 @@ def test_short_spelling_variants_under_six_letters_are_not_gold(tmp_path):
     assert "near spelling variant" in unsure[0]["reason"]
 
 
+def test_five_letter_pairs_are_not_safe_variants_on_either_side(tmp_path):
+    gold, unsure = _derive(tmp_path, [_item("Kirah", ["Kiran"])], ["I saw Kiran."], tag="a")
+    assert gold == []
+    assert len(unsure) == 1
+
+    gold, unsure = _derive(tmp_path, [_item("Kiran", ["Kirah"])], ["I saw Kirah."], tag="b")
+    assert gold == []
+    assert len(unsure) == 1
+
+
+def test_nine_letter_plus_pair_with_edit_distance_two_is_a_safe_variant(tmp_path):
+    gold, unsure = _derive(tmp_path, [_item("Marlborough", ["Marlbrugh"])], ["We saw Marlbrugh today."], tag="a")
+    assert unsure == []
+    assert [r["gold"] for r in gold] == ["Marlbrugh"]
+    assert gold[0]["basis"] == "Marlbrugh"
+
+    gold, unsure = _derive(tmp_path, [_item("Marlbrugh", ["Marlborough"])], ["We saw Marlborough today."], tag="b")
+    assert unsure == []
+    assert [r["gold"] for r in gold] == ["Marlborough"]
+    assert gold[0]["basis"] == "Marlborough"
+
+
+def test_gold_none_requires_no_safe_variant_capitalised_occurrence(tmp_path):
+    items = [_item("Marlowe", ["Kira Vance"])]
+    gold, unsure = _derive(tmp_path, items, ["marlowe ran.", "We saw Marlow."])
+    assert gold == []
+    assert len(unsure) == 1
+
+
+def test_blank_line_between_index_and_timecode_drops_the_index(tmp_path):
+    p = tmp_path / "spaced.srt"
+    p.write_text(
+        "1\n00:00:01,000 --> 00:00:02,000\nI saw Kira\n\n2\n\n00:00:02,500 --> 00:00:03,500\nVance ran.\n",
+        encoding="utf-8",
+    )
+    lines = cc.clean_cc(p.read_text(encoding="utf-8"))
+    assert lines == ["I saw Kira", "Vance ran."]
+
+
 def test_malformed_srt_without_blank_separators_does_not_join_cues_and_empty_cc(tmp_path):
     p = tmp_path / "malformed.srt"
     p.write_text(

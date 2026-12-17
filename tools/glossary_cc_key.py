@@ -69,11 +69,16 @@ def _srt_blocks(text):
             if ln and not ln.isdigit():
                 yield ln
         return
-    starts = [i - 1 if i > 0 and lines[i - 1].isdigit() else i for i in time_idx]
-    for k, start in enumerate(starts):
-        end = starts[k + 1] if k + 1 < len(starts) else len(lines)
-        i = start + 1 if lines[start].isdigit() else start
-        body = [ln for ln in lines[i + 1 : end] if ln and "-->" not in ln]
+    index_lines = set()
+    for i in time_idx:
+        j = i - 1
+        while j >= 0 and not lines[j]:
+            j -= 1
+        if j >= 0 and lines[j].isdigit():
+            index_lines.add(j)
+    for k, i in enumerate(time_idx):
+        end = time_idx[k + 1] if k + 1 < len(time_idx) else len(lines)
+        body = [lines[j] for j in range(i + 1, end) if lines[j] and "-->" not in lines[j] and j not in index_lines]
         if body:
             yield " ".join(body)
 
@@ -297,7 +302,7 @@ def derive(items, cc_lines, show_prefix):
                 }
             )
             continue
-        if tu["lower"] > tu["cap"] and tu["cap_non_initial"] == 0 and tu["lower"] > 0:
+        if basis_word is None and tu["lower"] > tu["cap"] and tu["cap_non_initial"] == 0 and tu["lower"] > 0:
             gold_rows.append(
                 {
                     **base,
@@ -310,7 +315,9 @@ def derive(items, cc_lines, show_prefix):
             )
             continue
         if tu["cap_non_initial"] > 0 or basis_word is not None:
-            if tu["lower"] > tu["cap"]:
+            if basis_word is not None and basis_word.casefold() != term.casefold():
+                reason = f"spelling variant {basis_word!r} of the term occurs in the CC but is not a name part of any candidate"
+            elif tu["lower"] > tu["cap"]:
                 reason = f"term {term!r} is mostly lowercase in the CC (common word) despite a capitalised occurrence"
             elif basis_word is not None:
                 reason = f"term occurs in the CC but is not a name part of any candidate ({term!r})"
