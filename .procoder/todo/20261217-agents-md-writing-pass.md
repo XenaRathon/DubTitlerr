@@ -23,6 +23,8 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Evidence
 
+ef0d06bbab78c3b4807c6e57942a2f710d667270 reviewer @ code-reviewer: PASS
+
 ## Result
 
 Done: AGENTS.md rewritten with the writing-for-agents skill (loaded via the Skill tool); the 11 per-editor copies regenerated; one CHANGELOG [Unreleased] line. Reader: coding agents working in DubTitlerr. No rule or fact added, removed or changed in meaning.
