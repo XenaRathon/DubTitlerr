@@ -13,7 +13,7 @@ import glossary_decision as gd
 import glossary_verify as gv
 
 KEY = "sk-or-SECRET-key-0123456789"  # gitleaks:allow -- test fixture, not a real credential
-MODEL = "inception/mercury-decide:free"
+MODEL = "upstage/solar-decide-flash"
 TITLES = ["Roronoa Zoro", "Zorro"]
 
 
@@ -57,6 +57,7 @@ def decision(monkeypatch):
     monkeypatch.setenv("VERIFY_DECISION_KEY_ENV", "TEST_DECISION_KEY")
     for name in ("VERIFY_DECISION_MODEL", "VERIFY_DECISION_TAU", "ACQUIRE_DECISION_TAU", "VERIFY_DECISION_FALLBACK"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", MODEL)
     monkeypatch.setattr(gv, "VERIFY_BACKEND", "decision")
     monkeypatch.setenv("ACQUIRE_BACKEND", "decision")  # acquire is local by default under decision verify; these tests opt in
     monkeypatch.setattr(gv, "BACKEND_PROBLEM", "")
@@ -87,6 +88,37 @@ def test_the_verify_question_is_the_v1_framing_word_for_word():
     }
 
 
+RULE_INSTRUCTION = (
+    'A term was mined from the English dub of "{show}". Pick the candidate wiki page that the term "{term}" names. '
+    "The term names a candidate when it is that candidate's full name, a part of it (a given name, a surname, or one "
+    "word of a longer name or title), or a spelling variant of one of those. A common word that only appears in or "
+    "resembles a candidate's name does not name it, and neither does a shortened word that is not itself a name part. "
+    'Choose "none" if the term names no candidate.'
+)
+
+
+def test_verify_question_uses_the_rule_text_only_for_celeris():
+    _, v1, v1_options = gd.verify_question("One Piece", "Zoro", TITLES)
+    _, celeris, celeris_options = gd.verify_question("One Piece", "Zoro", TITLES, provider="celeris")
+    _, commandcode, _ = gd.verify_question("One Piece", "Zoro", TITLES, provider="commandcode")
+    assert v1_options == celeris_options == {"c1": "Roronoa Zoro", "c2": "Zorro"}
+    assert (
+        v1["pick"]["criteria"]
+        == celeris["pick"]["criteria"]
+        == {
+            "c1": "Roronoa Zoro",
+            "c2": "Zorro",
+            "none": "no candidate is the same named entity",
+        }
+    )
+    assert commandcode["pick"]["instructions"] == v1["pick"]["instructions"]
+    assert celeris["pick"]["instructions"] == RULE_INSTRUCTION.format(show="One Piece", term="Zoro")
+    assert gd.RULE_INSTRUCTION == RULE_INSTRUCTION
+    import tools.glossary_bakeoff as gb
+
+    assert gb.RULE_INSTRUCTION == gd.RULE_INSTRUCTION
+
+
 def test_the_acquire_question_is_the_v1_framing_word_for_word():
     state, questions = gd.acquire_question("One Piece", "Zorro", "Zoro", ["q1"], ["q2"])
     assert state == {"show": "One Piece", "spelling_a": "Zorro", "spelling_b": "Zoro", "quotes_a": ["q1"], "quotes_b": ["q2"]}
@@ -110,9 +142,9 @@ def test_the_harness_and_production_build_the_same_requests(decision, monkeypatc
     assert gb.NONE_OPTION is gd.NONE_OPTION
     srv = decision(lambda q, b: choice_answer("c1", 0.9))
     gv.adjudicate("Zoro", TITLES, "One Piece")
-    arm = gb.resolve_arm("mercury-decide")
+    arm = gb.resolve_arm("solar-decide-flash")
     item = {"stage": "verify", "term": "Zoro", "show": "One Piece", "candidates": [{"title": t} for t in TITLES]}
-    monkeypatch.setenv("GLOSSARY_BAKEOFF_MERCURY_DECIDE_URL", srv.base + "/api/alpha/decisions")
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_SOLAR_DECIDE_FLASH_URL", srv.base + "/api/alpha/decisions")
     monkeypatch.setenv(arm.key_env, KEY)
     gb._verify_decision(arm, item, TITLES)
     prod, harness = srv.requests[0]["body"], srv.requests[1]["body"]
@@ -395,9 +427,82 @@ def test_the_key_appears_in_no_log_row_or_report(decision, tmp_path, monkeypatch
 # ---- configuration -----------------------------------------------------------------------------------------------------------
 
 
+def test_the_celeris_model_selects_celeris_and_its_own_key(monkeypatch):
+    for name in ("VERIFY_DECISION_MODEL", "VERIFY_DECISION_URL", "VERIFY_DECISION_KEY_ENV", "VERIFY_DECISION_TAU"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", "celeris-1.1-decision")
+    s = gd.settings()
+    assert (s.provider, s.key_env) == ("celeris", "CELERIS_API_KEY")
+    assert gd.DEFAULT_KEY_ENV["celeris"] == "CELERIS_API_KEY"
+
+
+def test_settings_has_no_default_model_and_names_the_setting_and_providers(monkeypatch):
+    monkeypatch.delenv("VERIFY_DECISION_MODEL", raising=False)
+    with pytest.raises(gd.ConfigError) as e:
+        gd.settings()
+    message = str(e.value)
+    assert "VERIFY_DECISION_MODEL" in message
+    assert all(name in message for name in ("OpenRouter", "CommandCode", "Celeris"))
+
+
+def test_adjudicate_verify_with_no_model_raises_before_any_call(monkeypatch):
+    monkeypatch.delenv("VERIFY_DECISION_MODEL", raising=False)
+    monkeypatch.setattr(
+        gd.decision_client.repair,
+        "_post_json",
+        lambda *a, **k: pytest.fail("no request without a decision model"),
+    )
+    with pytest.raises(gd.ConfigError) as e:
+        gd.adjudicate_verify("Zoro", TITLES, "One Piece", lambda: pytest.fail("the local model must not be used"))
+    assert "VERIFY_DECISION_MODEL" in str(e.value)
+
+
+def test_adjudicate_verify_round_trips_through_a_stub_celeris_transport(monkeypatch):
+    for name in ("VERIFY_DECISION_MODEL", "VERIFY_DECISION_URL", "VERIFY_DECISION_KEY_ENV", "VERIFY_DECISION_TAU"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", "celeris-1.1-decision")
+    monkeypatch.setenv("CELERIS_API_KEY", "ck_test_SENTINEL_CELERIS_ROUND_TRIP")
+    seen = []
+
+    def post(url, body, headers=None):
+        seen.append((url, body, headers))
+        return {
+            "model": "celeris-1.1-decision",
+            "answers": [
+                {
+                    "type": "choice",
+                    "name": "pick",
+                    "choice": "c1",
+                    "probabilities": [
+                        {"value": "c1", "probability": 0.9},
+                        {"value": "c2", "probability": 0.04},
+                        {"value": "none", "probability": 0.06},
+                    ],
+                    "confidence": 0.9,
+                }
+            ],
+            "usage": {"input_tokens": 10, "output_tokens": 0, "total_tokens": 10},
+        }
+
+    monkeypatch.setattr(gd.decision_client.repair, "_post_json", post)
+    gd.reset()
+    out = gd.adjudicate_verify("Zoro", TITLES, "One Piece", lambda: pytest.fail("the local model must not be used"))
+    assert out == {"canonical": "Roronoa Zoro", "confidence": "high", "dub_note": ""}
+    url, body, headers = seen[0]
+    assert url == "https://inference.celeris.ai/celeris-1-decision/v1/decisions"
+    assert body["model"] == "celeris-1.1-decision"
+    assert body["questions"][0]["instructions"] == RULE_INSTRUCTION.format(show="One Piece", term="Zoro")
+    assert [c["value"] for c in body["questions"][0]["choices"]] == ["c1", "c2", "none"]
+    assert headers == {
+        "Authorization": "Bearer ck_test_SENTINEL_CELERIS_ROUND_TRIP",
+        "User-Agent": gd.decision_client.USER_AGENT,
+    }
+
+
 def test_defaults_follow_the_models_provider(monkeypatch):
     for name in ("VERIFY_DECISION_MODEL", "VERIFY_DECISION_URL", "VERIFY_DECISION_KEY_ENV", "VERIFY_DECISION_TAU"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", MODEL)
     s = gd.settings()
     assert (s.model, s.provider, s.key_env, s.tau, s.acquire_tau, s.fallback) == (
         MODEL,
@@ -410,6 +515,12 @@ def test_defaults_follow_the_models_provider(monkeypatch):
     monkeypatch.setenv("VERIFY_DECISION_MODEL", "typesafe/jev")
     s = gd.settings()
     assert (s.provider, s.key_env) == ("commandcode", "COMMANDCODE_API_KEY")
+
+
+def test_the_decision_preflight_with_no_model_returns_the_config_error(decision, monkeypatch):
+    monkeypatch.delenv("VERIFY_DECISION_MODEL", raising=False)
+    problem = gv.backend_problem()
+    assert "VERIFY_DECISION_MODEL" in problem and "Celeris" in problem
 
 
 @pytest.mark.parametrize(
@@ -436,6 +547,21 @@ def test_the_decision_preflight_names_what_is_wrong(decision, monkeypatch, env, 
     assert mention in problem and KEY not in problem
     if "VERIFY_DECISION_KEY_ENV" in env:
         assert "NO_SUCH_KEY_VAR" not in problem  # the env var NAME is never in the text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://inference.celeris.ai:abc/celeris-1-decision/v1/decisions",
+        "https://inference.celeris.ai:99999/celeris-1-decision/v1/decisions",
+    ],
+)
+def test_the_decision_preflight_refuses_a_malformed_port_url(monkeypatch, url):
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", "celeris-1.1-decision")
+    monkeypatch.setenv("CELERIS_API_KEY", "ck_test_SENTINEL_CELERIS_PREFLIGHT_PORT")
+    monkeypatch.setenv("VERIFY_DECISION_URL", url)
+    problem = gd.problem()
+    assert "must be https on the default port" in problem
 
 
 def test_the_preflight_makes_no_request(decision):
@@ -694,5 +820,6 @@ def test_the_new_decision_settings_are_validated(decision, monkeypatch, env):
 def test_the_new_decision_defaults(monkeypatch):
     for name in ("VERIFY_DECISION_BREAKER", "VERIFY_DECISION_WORKERS", "VERIFY_DECISION_RETRIES"):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", MODEL)
     s = gd.settings()
     assert (s.breaker, s.workers, s.retries) == (5, 1, 0)

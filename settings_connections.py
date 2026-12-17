@@ -107,7 +107,10 @@ def check_test_target(url):
     Returns (url, checked_ips, "") on success, keeping the hostname in the URL."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+    port, port_problem = reg.url_port(parts)
+    if port_problem:
+        return None, [], port_problem
+    port = port or (443 if parts.scheme == "https" else 80)
     try:
         addrs = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror as e:
@@ -225,12 +228,20 @@ def validate_stages(stages, connections):
         elif stage in ("verify", "decision", "acquire") and by_name[name]["kind"] == "openai" and not by_name[name]["model"]:
             errors[stage] = "needs a connection with a model (the hosted glossary stages have no default)"
         elif stage == "decision":
-            d_host = (urllib.parse.urlsplit(by_name[name]["url"]).hostname or "").lower()
+            parts = urllib.parse.urlsplit(by_name[name]["url"])
+            d_host = (parts.hostname or "").lower()
+            loopback = d_host in ("127.0.0.1", "localhost", "::1")
             if d_host not in allowed_decision_hosts():
                 errors[stage] = (
                     f"points at a host decision_client.py will not call ({d_host}); "
-                    f"allowed hosts are openrouter.ai, api.commandcode.ai, or loopback"
+                    f"allowed hosts are openrouter.ai, api.commandcode.ai, inference.celeris.ai, or loopback"
                 )
+            elif not loopback:
+                port, port_problem = reg.url_port(parts)
+                if parts.scheme != "https" or port_problem or port not in (None, 443):
+                    errors[stage] = (
+                        "must be https on the decision client's provider host and the default https port (loopback is for tests)"
+                    )
     if not errors:
         verify, acquire = stages.get("verify"), stages.get("acquire")
         if acquire and verify and verify != VIA_DECISION and acquire != verify:

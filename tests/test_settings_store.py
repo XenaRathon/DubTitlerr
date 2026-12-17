@@ -81,6 +81,40 @@ def test_a_key_the_registry_lost_is_ignored_but_kept_in_the_file(env, tmp_path):
     assert json.loads((tmp_path / "settings.json").read_text())["values"] == {"OLD_KEY": 1, "WHISPER_BEAM_SIZE": 4}
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://inference.celeris.ai:abc/celeris-1-decision/v1/decisions",
+        "https://inference.celeris.ai:99999/celeris-1-decision/v1/decisions",
+    ],
+)
+def test_a_decision_stage_with_a_malformed_port_is_dropped_on_load_not_a_crash(env, tmp_path, url):
+    (tmp_path / "settings.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "rev": 1,
+                "values": {},
+                "connections": [
+                    {
+                        "name": "celeris",
+                        "kind": "openai",
+                        "url": url,
+                        "model": "celeris-1.1-decision",
+                        "extra_body": {},
+                        "timeout_connect": 10.0,
+                        "timeout_read": 120.0,
+                    }
+                ],
+                "stages": {"decision": "celeris"},
+            }
+        )
+    )
+    state = store.load(env)
+    assert state.error == "" and state.stages == {}
+    assert any("stage decision ignored" in note and "default https port" in note for note in state.notes)
+
+
 def test_hand_edited_garbage_never_reaches_a_consumer(env, tmp_path):
     (tmp_path / "settings.json").write_text(
         json.dumps({"version": 1, "values": {"WHISPER_BEAM_SIZE": 999, "RESCAN_INTERVAL": 60, "REQUIRE_ENG": False}})
