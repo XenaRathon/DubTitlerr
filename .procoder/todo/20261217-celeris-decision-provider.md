@@ -72,3 +72,17 @@ Implemented and committed on `feat/celeris-decision-provider`: content commit `9
 - Tests: added malformed-port cases (non-numeric `:abc` and out-of-range `:99999`) through `validate_stages` (`tests/test_settings_connections.py`), PUT `/api/settings` returning 400 with `stages.decision` field error (`tests/test_settings_api_connections.py`), and `settings_store.load()` not raising while dropping the stage with a note (`tests/test_settings_store.py`).
 - Evidence: RED first with six failures (`ValueError: Port could not be cast to integer value as 'abc'` / `Port out of range 0-65535`) before the catch; all three test files pass after the fix. Full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0`. Gate `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `EXIT=0`, `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 86 hygiene finding(s) (0 blocking)`.
 
+### Round 3 (F2 and F3 from reviewer-119e61a)
+
+- Added `settings_registry.url_port(parts_or_url)` -> `(port, why)`, turning `urllib.parse`'s `ValueError` into `(None, "unparseable port")`; used at every unguarded `parts.port` read in this task's Owns files:
+  - `settings_connections.py:110` `check_test_target`: malformed port returns `(None, [], "unparseable port")`; `POST /api/settings/test` now returns `ok: false` with that error instead of crashing.
+  - `settings_connections.py:238` `validate_stages` decision branch: malformed port returns the `must be https ... default https port` field error.
+  - `decision_client.py:422` `decide`: malformed port raises `DecisionError("the {provider} endpoint must be https on the default port")`; `glossary_decision.problem()` reports it as a refusal.
+- Whole-repo `parts.port` audit (production sites):
+  - Fixed above: `settings_connections.py:110`, `settings_connections.py:238`, `decision_client.py:422`.
+  - Already guarded, unchanged (outside Owns): `glossary_verify.py:852` catches `ValueError` in `_wiki_url_problem` and returns `"unparseable port"`; `settings_store.py:75` catches `ValueError` in `redact_url` and returns `"[unparseable url]"`.
+  - Unguarded and outside Owns, escalated for a follow-up: `common.py:1428` (`_post_json`, user-supplied model URL; callers often catch `Exception`, but direct calls can raise), `repair.py:520` (`_post_json`, user-supplied repair URL), `review_requests.py:897` (`_strip_url_userinfo`, constructed netloc; `parts.port` sits outside the `urlsplit` try).
+  - `settings_api.py:468,491` read `self.port` on an `http.client` connection object, not a parsed user URL, so they are not port-parse sites.
+- Tests added for `:abc` and `:99999` at each path: `check_test_target` direct and `POST /api/settings/test` (`tests/test_settings_connections.py`, `tests/test_settings_api_connections.py`); `validate_stages` and API PUT decision error (already from round 2); `decision_client.decide` (`tests/test_decision_client.py`) and `glossary_decision.problem()` (`tests/test_glossary_decision.py`).
+- Evidence: RED first showed `ValueError: Port could not be cast to integer value as 'abc'` / `Port out of range 0-65535` escaping these paths; focused tests, full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0`, and gate `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `EXIT=0`, `procoder gate: 7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 219 hygiene finding(s) (0 blocking)`.
+

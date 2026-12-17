@@ -149,6 +149,19 @@ def test_the_decision_connection_accepts_celeris_over_https_and_refuses_plain_ht
     assert "inference.celeris.ai" in message and "decision_client" in message
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://openrouter.ai:abc/v1",
+        "https://openrouter.ai:99999/v1",
+    ],
+)
+def test_check_test_target_refuses_a_malformed_port_without_resolving(url, monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **k: pytest.fail("a malformed port must not be resolved"))
+    target, ips, problem = conns.check_test_target(url)
+    assert target is None and ips == [] and "port" in problem
+
+
 def test_check_test_target_refuses_link_local_and_probes_checked_address(monkeypatch):
     # 1. Host resolves to link-local -> refused
     def mock_gai_link_local(host, port, *args, **kwargs):

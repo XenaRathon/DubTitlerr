@@ -184,6 +184,21 @@ def test_a_decision_connection_with_a_malformed_port_returns_400_with_the_field_
     assert status == 400 and "default https port" in payload["errors"]["stages.decision"]
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://openrouter.ai:abc/v1/chat/completions",
+        "https://openrouter.ai:99999/v1/chat/completions",
+    ],
+)
+def test_the_test_action_with_a_malformed_port_fails_cleanly_instead_of_crashing(env, url):
+    bad = {**CLOUD, "name": "badport", "url": url}
+    status, _ = put(env, connections=[bad], stages={"verify": "badport"})
+    assert status == 200
+    status, payload = api.handle("POST", "/api/settings/test", {"connection": "badport"}, environ=env)
+    assert status == 200 and payload["ok"] is False and "port" in payload["error"]
+
+
 class Response:
     status = 200
 

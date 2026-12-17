@@ -609,6 +609,8 @@ def test_score_answers_keep_their_previous_strict_rule():
         ("commandcode", "typesafe/jev", "https://api.commandcode.ai:80/provider/v1/systemone"),
         ("openrouter", MODEL, "http://openrouter.ai/api/alpha/decisions"),
         ("openrouter", MODEL, "https://openrouter.ai:8443/api/alpha/decisions"),
+        ("openrouter", MODEL, "https://openrouter.ai:abc/api/alpha/decisions"),
+        ("openrouter", MODEL, "https://openrouter.ai:99999/api/alpha/decisions"),
         ("openrouter", MODEL, "ftp://openrouter.ai/api/alpha/decisions"),
     ],
 )

@@ -533,6 +533,16 @@ def keys_for_scope(scope):
 # --- values ---------------------------------------------------------------------------------------------------------------
 
 
+def url_port(parts_or_url):
+    """(port, why): the URL's explicit port (None when absent), or (None, "unparseable port") when malformed or out of
+    range. Turns urllib.parse's ValueError into a refusal every caller can return or raise."""
+    parts = urllib.parse.urlsplit(parts_or_url) if isinstance(parts_or_url, str) else parts_or_url
+    try:
+        return parts.port, ""
+    except ValueError:
+        return None, "unparseable port"
+
+
 def url_problem(url):
     """Why ``url`` may not be stored, or "" when it may: http(s), no spaces or shell characters, no user name or password."""
     if not URL_RE.fullmatch(url):

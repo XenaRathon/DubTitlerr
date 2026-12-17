@@ -107,7 +107,10 @@ def check_test_target(url):
     Returns (url, checked_ips, "") on success, keeping the hostname in the URL."""
     parts = urllib.parse.urlsplit(url)
     host = parts.hostname or ""
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+    port, port_problem = reg.url_port(parts)
+    if port_problem:
+        return None, [], port_problem
+    port = port or (443 if parts.scheme == "https" else 80)
     try:
         addrs = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     except socket.gaierror as e:
@@ -234,11 +237,8 @@ def validate_stages(stages, connections):
                     f"allowed hosts are openrouter.ai, api.commandcode.ai, inference.celeris.ai, or loopback"
                 )
             elif not loopback:
-                try:
-                    port_ok = parts.port in (None, 443)
-                except ValueError:  # a malformed or out-of-range port must be a field error, never a crash
-                    port_ok = False
-                if parts.scheme != "https" or not port_ok:
+                port, port_problem = reg.url_port(parts)
+                if parts.scheme != "https" or port_problem or port not in (None, 443):
                     errors[stage] = (
                         "must be https on the decision client's provider host and the default https port (loopback is for tests)"
                     )

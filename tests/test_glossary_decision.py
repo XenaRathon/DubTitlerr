@@ -549,6 +549,21 @@ def test_the_decision_preflight_names_what_is_wrong(decision, monkeypatch, env, 
         assert "NO_SUCH_KEY_VAR" not in problem  # the env var NAME is never in the text
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://inference.celeris.ai:abc/celeris-1-decision/v1/decisions",
+        "https://inference.celeris.ai:99999/celeris-1-decision/v1/decisions",
+    ],
+)
+def test_the_decision_preflight_refuses_a_malformed_port_url(monkeypatch, url):
+    monkeypatch.setenv("VERIFY_DECISION_MODEL", "celeris-1.1-decision")
+    monkeypatch.setenv("CELERIS_API_KEY", "ck_test_SENTINEL_CELERIS_PREFLIGHT_PORT")
+    monkeypatch.setenv("VERIFY_DECISION_URL", url)
+    problem = gd.problem()
+    assert "must be https on the default port" in problem
+
+
 def test_the_preflight_makes_no_request(decision):
     srv = decision(lambda q, b: choice_answer("c1", 0.9))
     assert gv.backend_problem() == "" and srv.requests == []
