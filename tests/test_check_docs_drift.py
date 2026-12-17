@@ -60,7 +60,7 @@ def _rules(findings, rule, severity=None):
     return [f for f in findings if f.rule == rule and (severity is None or f.severity == severity)]
 
 
-def _run_cli(root, *extra, version="0.4.3"):
+def _run_cli(root, *extra, version="0.4.3", with_subtitles=True):
     cmd = [
         sys.executable,
         "-I",
@@ -71,10 +71,10 @@ def _run_cli(root, *extra, version="0.4.3"):
         str(root / "site"),
         "--version",
         version,
-        "--subtitles",
-        str(root / "subtitles"),
-        *extra,
     ]
+    if with_subtitles:
+        cmd += ["--subtitles", str(root / "subtitles")]
+    cmd += list(extra)
     return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
 
@@ -190,9 +190,15 @@ def test_experimental_labeled_flags_old_asr_heading(tmp_path):
 
 def test_experimental_labeled_flags_missing_experimental_word(tmp_path):
     root = _tree(tmp_path)
-    path = root / "app/README.md"
-    path.write_text(path.read_text(encoding="utf-8").replace("experimental", "optional"), encoding="utf-8")
-    assert _rules(_findings(root), "experimental-labeled", "hard")
+    _replace(
+        root,
+        "app/README.md",
+        "use the experimental audio.cpp backend",
+        "use the optional audio.cpp backend",
+    )
+    _replace(root, "app/README.md", "It is experimental and not the tested default.", "It is not the tested default.")
+    found = _rules(_findings(root), "experimental-labeled", "hard")
+    assert any("ASR backend subsection does not say 'experimental'" in f.message for f in found)
 
 
 def test_experimental_labeled_flags_site_off_by_default(tmp_path):
@@ -203,9 +209,15 @@ def test_experimental_labeled_flags_site_off_by_default(tmp_path):
 
 def test_bug_template_versions_flags_older_concrete_version(tmp_path):
     root = _tree(tmp_path)
-    _replace(root, "app/.github/ISSUE_TEMPLATE/bug.yml", "v0.4.x", "v0.3.0")
+    _replace(root, "app/.github/ISSUE_TEMPLATE/bug.yml", "v0.4.x", "v0.3.0.")
     found = _rules(_findings(root), "bug-template-version", "hard")
     assert any("v0.3.0" in f.message for f in found)
+
+
+def test_bug_template_versions_ignores_four_part_version(tmp_path):
+    root = _tree(tmp_path)
+    _replace(root, "app/.github/ISSUE_TEMPLATE/bug.yml", "v0.4.x", "v0.3.0.1")
+    assert not _rules(_findings(root), "bug-template-version")
 
 
 def test_bug_template_versions_allows_generic_and_current_examples(tmp_path):
@@ -217,6 +229,26 @@ def test_bug_template_versions_allows_generic_and_current_examples(tmp_path):
 def test_site_whats_new_release_flags_missing_release(tmp_path):
     root = _tree(tmp_path)
     _replace(root, "site/src/content/docs/docs/whats-new.md", "0.4.3", "0.4.2")
+    assert _rules(_findings(root), "site-whats-new-release", "hard")
+
+
+def test_site_whats_new_release_accepts_sentence_ending_period(tmp_path):
+    root = _tree(tmp_path)
+    _write(
+        root,
+        "site/src/content/docs/docs/whats-new.md",
+        "# What's new\n\nRelease 0.4.3.\n\nUpgrading from 0.3.0: set OUTPUT_MODE=mux.\n",
+    )
+    assert not _rules(_findings(root), "site-whats-new-release")
+
+
+def test_site_whats_new_release_rejects_four_part_version(tmp_path):
+    root = _tree(tmp_path)
+    _write(
+        root,
+        "site/src/content/docs/docs/whats-new.md",
+        "# What's new\n\nRelease 0.4.3.1.\n\nUpgrading from 0.3.0: set OUTPUT_MODE=mux.\n",
+    )
     assert _rules(_findings(root), "site-whats-new-release", "hard")
 
 
@@ -281,6 +313,31 @@ def test_wiki_subtitles_honesty_flags_lost_banner(tmp_path):
     )
     found = _rules(_findings(root), "wiki-subtitles-honesty", "warn")
     assert any("unreviewed banner" in f.message for f in found)
+
+
+def test_wiki_option_checked_without_subtitles(tmp_path):
+    root = _tree(tmp_path)
+    _write(root, "wiki/Home.md", "# Home\n\nPin a release tag such as `v0.4.2`.\n")
+    found = _findings(root, subtitles=False, wiki=str(root / "wiki"))
+    assert any(f.rule == "version-pinned" and f.path == "wiki/Home.md" for f in found)
+    _write(root, "wiki/Home.md", "# Home\n\nPin a release tag such as `v0.4.3`.\n")
+    assert not _rules(_findings(root, subtitles=False, wiki=str(root / "wiki")), "version-pinned")
+
+
+def test_wiki_option_missing_home_does_not_fall_back(tmp_path):
+    root = _tree(tmp_path)
+    (root / "wiki").mkdir()
+    found = _findings(root, subtitles=True, wiki=str(root / "wiki"))
+    assert any(f.rule == "version-pinned" and f.severity == "hard" and f.path == "wiki/Home.md" for f in found)
+    assert any(f.rule == "wiki-subtitles-honesty" and f.severity == "warn" and f.path == "wiki/Home.md" for f in found)
+
+
+def test_cli_wiki_without_subtitles_flags_stale_home(tmp_path):
+    root = _tree(tmp_path)
+    _write(root, "wiki/Home.md", "# Home\n\nPin a release tag such as `v0.4.2`.\n")
+    result = _run_cli(root, "--wiki", str(root / "wiki"), with_subtitles=False)
+    assert result.returncode == 1
+    assert "[HARD] version-pinned: wiki/Home.md" in result.stdout
 
 
 def test_cli_clean_json(tmp_path):

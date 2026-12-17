@@ -110,7 +110,10 @@ STALE_MUX_PATTERNS = [
 # qualifier. "opt-in"/"opt in" as whole words only: "option" must not silence a claim.
 MUX_QUALIFIER_RE = re.compile(r"OUTPUT_MODE\s*[=:]\s*mux\b|\bopt[- ]in\b", re.I)
 
-CONCRETE_VERSION_RE = re.compile(r"(?<![\d.])v?(\d+)\.(\d+)\.(\d+)(?![\d.])")
+# A version ends at a sentence period too, but not at a fourth numeric component.
+VERSION_START = r"(?<![0-9A-Za-z.])"
+VERSION_END = r"(?![0-9A-Za-z])(?!\.\d)"
+CONCRETE_VERSION_RE = re.compile(VERSION_START + r"v?(\d+)\.(\d+)\.(\d+)" + VERSION_END)
 
 
 def collect(root, globs):
@@ -125,7 +128,7 @@ def collect(root, globs):
     return files
 
 
-def rule_version_pinned(version, app, site, out):
+def rule_version_pinned(version, app, site, out, wiki=None):
     v = version.lstrip("v")
     pin = f"DUBTITLERR_TAG=v{v}"
     pin_like = [
@@ -144,11 +147,17 @@ def rule_version_pinned(version, app, site, out):
         out.append(Finding("version-pinned", "hard", "CHANGELOG.md", "file not found"))
     elif not re.search(rf"^##\s*\[?{re.escape(v)}\]?\s*[-\u2014]", changelog, re.M):
         out.append(Finding("version-pinned", "hard", "CHANGELOG.md", f"no CHANGELOG section for {v}"))
-    home = collect(app, ["docs/wiki/Home.md"]).get("docs/wiki/Home.md")
+    if wiki:
+        home = read(Path(wiki) / "Home.md")
+        home_rel = "wiki/Home.md"
+    else:
+        home = collect(app, ["docs/wiki/Home.md"]).get("docs/wiki/Home.md")
+        home_rel = "docs/wiki/Home.md"
     if home is None:
-        out.append(Finding("version-pinned", "hard", "docs/wiki/Home.md", "file not found"))
+        why = "file not found under --wiki" if wiki else "file not found"
+        out.append(Finding("version-pinned", "hard", home_rel, why))
     elif f"`v{v}`" not in home:
-        out.append(Finding("version-pinned", "hard", "docs/wiki/Home.md", f"no `v{v}` tag example"))
+        out.append(Finding("version-pinned", "hard", home_rel, f"no `v{v}` tag example"))
     pyproject = collect(app, ["pyproject.toml"]).get("pyproject.toml")
     if pyproject is None:
         out.append(Finding("version-pinned", "hard", "pyproject.toml", "file not found"))
@@ -301,7 +310,7 @@ def rule_site_whats_new_release(version, site, out):
     text = collect(site, [rel]).get(rel)
     if text is None:
         out.append(Finding("site-whats-new-release", "hard", rel, "file not found"))
-    elif not re.search(rf"(?<![0-9A-Za-z.])v?{re.escape(v)}(?![0-9A-Za-z.])", text):
+    elif not re.search(VERSION_START + rf"v?{re.escape(v)}" + VERSION_END, text):
         out.append(Finding("site-whats-new-release", "hard", rel, f"does not name release v{v}"))
 
 
@@ -331,13 +340,15 @@ def rule_subtitle_counts(sub, out):
 
 
 def rule_wiki_vs_subtitles(app, wiki_root, sub, out):
-    home = None
     if wiki_root:
         home = read(Path(wiki_root) / "Home.md")
-    if home is None:
+        home_rel = "wiki/Home.md"
+    else:
         home = collect(app, ["docs/wiki/Home.md"]).get("docs/wiki/Home.md")
+        home_rel = "docs/wiki/Home.md"
     if home is None:
-        out.append(Finding("wiki-subtitles-honesty", "warn", "docs/wiki/Home.md", "not found"))
+        why = "not found under --wiki" if wiki_root else "not found"
+        out.append(Finding("wiki-subtitles-honesty", "warn", home_rel, why))
         return
     stext = flat(collect(sub, ["README.md"]).get("README.md", "")) if sub else ""
     if stext and "has not completed human review" in stext and "have had a human review pass" in home:
@@ -345,7 +356,7 @@ def rule_wiki_vs_subtitles(app, wiki_root, sub, out):
             Finding(
                 "wiki-subtitles-honesty",
                 "warn",
-                "docs/wiki/Home.md",
+                home_rel,
                 "Related repositories says reviewed files; subtitles repo says unreviewed",
             )
         )
@@ -391,7 +402,7 @@ def rule_upgrade_tellings(app, site, out):
 
 def collect_findings(app, site, version, subtitles=None, wiki=None):
     out = []
-    rule_version_pinned(version, app, site, out)
+    rule_version_pinned(version, app, site, out, wiki=wiki)
     rule_quickstart_parity(app, site, out)
     rule_stale_mux_framing(app, site, out)
     rule_required_landing_content(app, site, out)

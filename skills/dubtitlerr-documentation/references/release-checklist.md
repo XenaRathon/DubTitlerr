@@ -4,9 +4,11 @@ Run top to bottom on every release. Steps marked **[maintainer]** wait for the
 maintainer; the rest is agent work. The maintainer approves the tag; finishing
 this list first makes that approval a formality.
 
-1. **CHANGELOG.md** — add the new section at the top, format
-   `## X.Y.Z - YYYY-MM-DD` (this heading is what the site's whats-new page and
-   the drift checker anchor to).
+1. **CHANGELOG.md and release metadata** — add the new section at the top,
+   format `## X.Y.Z - YYYY-MM-DD` (this heading is what the site's whats-new
+   page and the drift checker anchor to). Set `pyproject.toml`'s `version`
+   (and `uv.lock`'s project version) to `X.Y.Z`, and keep
+   `.github/ISSUE_TEMPLATE/*.yml` version examples generic or current.
 2. **Update `references/canonical-facts.md` first** — bump the stamp
    (version + date), then edit every row the release changed, plus any
    new fact worth carrying. This file is the source the other surfaces are
