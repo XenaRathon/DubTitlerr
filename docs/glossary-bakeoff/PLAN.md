@@ -459,3 +459,18 @@ The live probe found `perplexity/pplx-decider-v1.3:free` and `perplexity/pplx-de
 says so up front and stops at the first HTTP 404 with "model id not found, likely retired" (exit 5) instead of retrying
 the dead model id per item. A 429 still honours `Retry-After` and trips the existing breaker, including for the `:free`
 arm.
+
+## CC-track answer key (`tools/glossary_cc_key.py`)
+
+`derive --items items.jsonl --cc FILE.srt --show-prefix "One Piece" --out gold-cc.jsonl --unsure unsure.jsonl` builds
+a gold key for one show's verify items from an embedded human English CC track given by path (never committed),
+cleaning tags, music-note lines and bracketed sound cues first. Attestation is about the term: a candidate is
+attested when the term itself, or a safe spelling variant of it, occurs capitalised mid-sentence in the CC (lowercase
+not the majority usage) and is a name part of the candidate title or the whole title; a generic title word never
+attests. A safe variant needs 6+ letters on both sides and edit distance at most 1 (at most 2 when both are 9+);
+shorter words match only exactly. Every attested candidate is accepted in a gold row, with the best by candidate
+order as `gold` and the attesting CC word as its `basis`. Gold `none` needs the term only lowercase: no capitalised
+non-sentence-initial occurrence and no variant attestation. Every other case goes to the unsure file with a reason.
+`score --items items.jsonl --gold gold-cc.jsonl --results FILE ...` reports correct, wrong title, missed and
+over-matched picks per arm over the gold items with Wilson 95% intervals, counts failed or missing rows as misses and
+lists them, and ignores an `explanation` field.
