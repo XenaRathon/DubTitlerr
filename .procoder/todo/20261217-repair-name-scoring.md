@@ -55,3 +55,7 @@ Implemented on branch `feat/repair-name-scoring`: name-level scoring for the rep
 
 None.
 
+### Review verdicts
+
+- fc396051e2d50029af25b6a0eb5366dcbda3226b reviewer @ freebuff: REJECT
+
