@@ -27,5 +27,7 @@ smallest entry points.
 
 ## Code changes
 
-Setup, tests, commit style and the PR checklist are in
+Setup, tests, conventions and the PR checklist are in
 [docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md). Read it before opening a PR that changes code.
+Commit messages follow Conventional Commits (`fix:`, `feat:`, `docs:`); see
+[AGENTS.md](AGENTS.md).
