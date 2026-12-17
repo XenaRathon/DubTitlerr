@@ -305,15 +305,20 @@ def test_the_registry_names_every_arm_with_its_endpoint_and_key():
     assert set(r) == {
         "qwen-local", "longcat-2.5", "nemotron-super",
         "span-01-lite", "solar-decide-flash", "pplx-decider", "gpt-6-luna-decisions",
-        "pplx-decider-1.3-free", "pplx-decider-1.2", "jev-openrouter", "jev", "celeris",
+        "pplx-decider-1.3-free", "pplx-decider-1.2", "jev-openrouter", "jev", "celeris", "local-decision",
     }  # fmt: skip
     assert r["longcat-2.5"].url == "https://api.longcat.chat/openai/v1/chat/completions"
     assert r["longcat-2.5"].key_env == "LONGCATAI_API_KEY" and r["longcat-2.5"].extra_body == {"thinking": {"type": "disabled"}}
     assert r["nemotron-super"].key_env == "NVIDIA_API_KEY"
     assert r["nemotron-super"].extra_body == {"chat_template_kwargs": {"enable_thinking": False}}
-    assert {r[n].key_env for n in r if r[n].kind == "decision" and n not in ("jev", "celeris")} == {"OPENROUTER_JEV_API_KEY"}
-    assert all(r[n].model in dc.ALLOWED_MODELS for n in r if r[n].kind == "decision" and n not in ("jev", "celeris"))
-    assert r["qwen-local"].third_party is False and all(r[n].third_party for n in r if n != "qwen-local")
+    assert {r[n].key_env for n in r if r[n].kind == "decision" and n not in ("jev", "celeris", "local-decision")} == {
+        "OPENROUTER_JEV_API_KEY"
+    }
+    assert all(
+        r[n].model in dc.ALLOWED_MODELS for n in r if r[n].kind == "decision" and n not in ("jev", "celeris", "local-decision")
+    )
+    assert r["qwen-local"].third_party is False and r["local-decision"].third_party is False
+    assert all(r[n].third_party for n in r if n not in ("qwen-local", "local-decision"))
 
 
 def test_qwen_local_goes_through_common_llm_chat_with_the_production_prompt_and_parse(tmp_path, items_file, monkeypatch):
@@ -1171,7 +1176,9 @@ def test_the_jev_arm_is_commandcode_with_no_openrouter_fallback():
     assert jev.url == "https://api.commandcode.ai/provider/v1/systemone" and jev.model == "typesafe/jev"
     assert jev.key_env == "COMMANDCODE_API_KEY" and jev.provider == "commandcode" and jev.kind == "decision"
     assert all(
-        gb.ARMS[n].provider == "openrouter" for n in gb.ARMS if gb.ARMS[n].kind == "decision" and n not in ("jev", "celeris")
+        gb.ARMS[n].provider == "openrouter"
+        for n in gb.ARMS
+        if gb.ARMS[n].kind == "decision" and n not in ("jev", "celeris", "local-decision")
     )
     assert jev.model in dc.COMMANDCODE_MODELS and jev.model not in dc.ALLOWED_MODELS
 
@@ -1816,6 +1823,35 @@ def test_the_celeris_arm_is_the_decisions_endpoint_with_its_own_key_and_model():
     assert c.provider == "celeris" and c.kind == "decision"
     assert c.model in dc.CELERIS_MODELS and c.model not in dc.ALLOWED_MODELS and c.model not in dc.COMMANDCODE_MODELS
     assert [n for n, a in gb.ARMS.items() if a.provider == "celeris"] == ["celeris"]
+
+
+def test_the_local_decision_arm_uses_url_and_model_env_overrides(tmp_path, items_file, monkeypatch):
+    arm = gb.ARMS["local-decision"]
+    assert arm.provider == "local" and arm.kind == "decision" and arm.third_party is False
+    assert "local-decision" in gb.ARM_CHOICES
+    seen = []
+
+    def fake(model, state, questions, key_env, **kw):
+        seen.append({"model": model, "key_env": key_env, **kw})
+        return dc.DecisionResult(answers=_decision_answer_with(), usage={}, latency_s=0.1, model=model)
+
+    monkeypatch.setattr(dc, "decide", fake)
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_LOCAL_DECISION_URL", "http://127.0.0.1:8081/v1/systemone")
+    monkeypatch.setenv("GLOSSARY_BAKEOFF_LOCAL_DECISION_MODEL", "laya-q8")
+    monkeypatch.delenv("LOCAL_DECISION_API_KEY", raising=False)
+    code, rows, _ = _run(tmp_path, items_file, "local-decision", "--stage", "verify", "--only", "gold")
+    assert code == 0 and rows and rows[0]["arm"] == "local-decision" and rows[0]["error"] is None
+    assert seen[0]["model"] == "laya-q8" and seen[0]["key_env"] == "LOCAL_DECISION_API_KEY"
+    assert seen[0]["provider"] == "local" and seen[0]["url"] == "http://127.0.0.1:8081/v1/systemone"
+    assert rows[0]["parsed"]["canonical"] == "Zoro"
+
+
+def test_the_local_decision_arm_requires_url_and_model_env_overrides(tmp_path, items_file, monkeypatch, capsys):
+    monkeypatch.delenv("GLOSSARY_BAKEOFF_LOCAL_DECISION_URL", raising=False)
+    monkeypatch.delenv("GLOSSARY_BAKEOFF_LOCAL_DECISION_MODEL", raising=False)
+    with pytest.raises(SystemExit) as e:
+        _run(tmp_path, items_file, "local-decision", "--stage", "verify", "--only", "gold")
+    assert e.value.code == 2 and "LOCAL_DECISION" in capsys.readouterr().err
 
 
 def test_celeris_passes_its_provider_url_and_key_env_to_the_client(tmp_path, items_file, monkeypatch):

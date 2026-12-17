@@ -509,3 +509,37 @@ def test_get_to_put_round_trip_preserves_extra_body(env):
     status, payload = put(env, connections=[{**LOCAL, "extra_body": {"set": True}}])
     assert status == 400
     assert "OpenAI-compatible" in payload["errors"]["connections.local.extra_body"]
+
+
+def test_a_local_decision_connection_is_accepted_and_safe(env):
+    localdec = {
+        "name": "localdec",
+        "kind": "local",
+        "url": "http://127.0.0.1:8080/v1/systemone",
+        "model": "laya-q8",
+    }
+    status, payload = put(env, connections=[localdec], stages={"decision": "localdec"})
+    assert status == 200, payload
+    bad = {**localdec, "url": "http://example.com/v1/systemone"}
+    status, payload = put(env, connections=[bad], stages={"decision": "localdec"})
+    assert status == 400 and "decision" in payload["errors"]["stages.decision"]
+
+
+@pytest.mark.parametrize("url", ["http://[::1", "http://[::ffff:127.0.0.1]@evil.com/x", "http://[v1]/x"])
+def test_a_malformed_ipv6_local_decision_connection_returns_400_not_a_crash(env, url):
+    localdec = {"name": "localdec", "kind": "local", "url": url, "model": "laya-q8"}
+    status, payload = put(env, connections=[localdec], stages={"decision": "localdec"})
+    assert status == 400 and (
+        "url" in payload["errors"].get("connections.localdec.url", "") or "connections.localdec.url" in payload["errors"]
+    )
+
+
+def test_a_nat64_local_decision_connection_with_public_embedded_ipv4_is_refused(env):
+    localdec = {
+        "name": "localdec",
+        "kind": "local",
+        "url": "http://[64:ff9b:1:808:8:800:a00:1]:8080/v1/systemone",
+        "model": "laya-q8",
+    }
+    status, payload = put(env, connections=[localdec], stages={"decision": "localdec"})
+    assert status == 400 and "decision" in payload["errors"]["stages.decision"]

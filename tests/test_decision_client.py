@@ -1243,3 +1243,279 @@ def test_celeris_score_question_sends_levels_and_maps_the_documented_answer(monk
         "probabilities": {"0": 0.03, "1": 0.57, "2": 0.4},
         "confidence": 0.36,
     }
+
+
+# --- the local decision provider (llama.cpp /v1/systemone) ------------------------------------------------------
+
+LOCAL_MODEL = "laya-q8"
+LOCAL_URL = "http://127.0.0.1:8080/v1/systemone"
+
+
+def _local_ok(model=LOCAL_MODEL, choice="c1"):
+    return {
+        "model": model,
+        "answers": {
+            "pick": {
+                "type": "choice",
+                "choice": choice,
+                "probabilities": {"c1": 0.8, "c2": 0.1, "none": 0.1},
+                "confidence": 0.8,
+            }
+        },
+        "usage": {"input_tokens": 12, "output_tokens": 0},
+    }
+
+
+def test_local_provider_sends_the_documented_systemone_request_and_no_model_field(monkeypatch):
+    monkeypatch.delenv("LOCAL_DECISION_API_KEY", raising=False)
+    seen = []
+    res = dc.decide(
+        LOCAL_MODEL,
+        {"show": "S"},
+        CHOICE_Q,
+        "LOCAL_DECISION_API_KEY",
+        provider="local",
+        url=LOCAL_URL,
+        post=_post_returning(_local_ok(), seen),
+    )
+    url, body, headers = seen[0]
+    assert url == LOCAL_URL
+    assert body == {"state": {"show": "S"}, "questions": CHOICE_Q}
+    assert "Authorization" not in headers and headers["User-Agent"] == dc.USER_AGENT
+    assert res.answers["pick"]["choice"] == "c1" and res.model == LOCAL_MODEL
+    assert res.usage == {"input_tokens": 12, "output_tokens": 0}
+
+
+def test_local_provider_accepts_any_model_id_and_maps_noul_reply():
+    resp = {"model": "my-own/model-Q8", "answers": {"same": {"type": "noul", "noul": 0.7}}, "usage": {"input_tokens": 4}}
+    res = dc.decide(
+        "my-own/model-Q8",
+        {"show": "S"},
+        NOUL_Q,
+        "LOCAL_DECISION_API_KEY",
+        provider="local",
+        url="https://llama.example.com:8443/v1/systemone",
+        post=_post_returning(resp),
+    )
+    assert res.answers == {"same": {"type": "noul", "noul": 0.7}} and res.model == "my-own/model-Q8"
+
+
+@pytest.mark.parametrize(
+    "resp",
+    [
+        None,
+        [],
+        {"model": LOCAL_MODEL},
+        {"model": LOCAL_MODEL, "answers": {}},
+        {"model": "other-model", "answers": _local_ok()["answers"], "usage": {}},
+        {"model": LOCAL_MODEL, "answers": {"pick": {"type": "choice", "choice": "c9"}}},
+        {"model": LOCAL_MODEL, "answers": {"pick": {"type": "choice", "choice": "c1", "confidence": 2}}},
+    ],
+)
+def test_local_provider_malformed_replies_are_refused_not_crashed(resp):
+    with pytest.raises(dc.DecisionError, match="bad response"):
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=LOCAL_URL,
+            post=_post_returning(resp),
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://llama.example.com/v1/systemone",
+        "https://203.0.113.10:8443/v1/systemone",
+        "http://127.0.0.1:8080/v1/systemone",
+        "http://localhost:8080/v1/systemone",
+        "http://[::1]:8080/v1/systemone",
+        "http://10.0.0.4:8080/v1/systemone",
+        "http://172.16.5.4:8080/v1/systemone",
+        "http://192.168.1.5:8080/v1/systemone",
+        "http://[fd00::1]:8080/v1/systemone",
+    ],
+)
+def test_local_provider_url_safety_allows_https_and_http_loopback_or_private(url):
+    res = dc.decide(
+        LOCAL_MODEL,
+        {},
+        CHOICE_Q,
+        "LOCAL_DECISION_API_KEY",
+        provider="local",
+        url=url,
+        post=_post_returning(_local_ok()),
+    )
+    assert res.answers["pick"]["choice"] == "c1"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://example.com/v1/systemone",
+        "http://8.8.8.8:8080/v1/systemone",
+        "http://169.254.1.1:8080/v1/systemone",
+        "http://[fe80::1]:8080/v1/systemone",
+        "http://[fd00:ec2::254]:8080/v1/systemone",
+        "http://100.100.100.200:8080/v1/systemone",
+        "ftp://127.0.0.1/v1/systemone",
+        "http://user:pw@127.0.0.1:8080/v1/systemone",
+    ],
+)
+def test_local_provider_refuses_unsafe_http_hosts(url):
+    with pytest.raises(dc.DecisionError, match=r"refused|http|private|loopback|scheme"):
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=url,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:abc/v1/systemone",
+        "http://127.0.0.1:99999/v1/systemone",
+        "https://llama.example.com:abc/v1/systemone",
+        "https://llama.example.com:99999/v1/systemone",
+    ],
+)
+def test_local_provider_bad_port_is_a_refusal_not_a_crash(url):
+    with pytest.raises(dc.DecisionError, match="port"):
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=url,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+
+
+def test_local_provider_optional_key_header_is_sent_only_when_set_and_never_logged(monkeypatch, capsys):
+    monkeypatch.delenv("LOCAL_DECISION_API_KEY", raising=False)
+    seen = []
+    dc.decide(
+        LOCAL_MODEL,
+        {},
+        CHOICE_Q,
+        "LOCAL_DECISION_API_KEY",
+        provider="local",
+        url=LOCAL_URL,
+        post=_post_returning(_local_ok(), seen),
+    )
+    assert "Authorization" not in seen[0][2]
+    monkeypatch.setenv("LOCAL_DECISION_API_KEY", "local-secret-0123456789")
+    seen.clear()
+    dc.decide(
+        LOCAL_MODEL,
+        {},
+        CHOICE_Q,
+        "LOCAL_DECISION_API_KEY",
+        provider="local",
+        url=LOCAL_URL,
+        post=_post_returning(_local_ok(), seen),
+    )
+    assert seen[0][2]["Authorization"] == "Bearer local-secret-0123456789"
+    monkeypatch.setenv("LOCAL_DECISION_API_KEY", "bad key")
+    with pytest.raises(dc.DecisionError) as e:
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=LOCAL_URL,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+    assert "bad key" not in str(e.value) and "LOCAL_DECISION_API_KEY" not in str(e.value)
+    out = capsys.readouterr().out + capsys.readouterr().err
+    assert "local-secret-0123456789" not in out
+
+
+def test_local_provider_does_not_follow_redirects(monkeypatch):
+    calls = []
+
+    def post(url, body, headers=None):
+        calls.append(url)
+        raise repair._HttpError(302, "HTTP 302")
+
+    with pytest.raises(dc.DecisionHTTPError) as e:
+        dc.decide(LOCAL_MODEL, {}, CHOICE_Q, "LOCAL_DECISION_API_KEY", provider="local", url=LOCAL_URL, post=post)
+    assert e.value.status == 302 and len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::1",
+        "http://[::ffff:127.0.0.1]@evil.com/x",
+        "http://[v1]/x",
+        "https://[::1",
+    ],
+)
+def test_local_provider_malformed_ipv6_urls_are_refusals_not_crashes(url):
+    with pytest.raises(dc.DecisionError, match="local endpoint"):
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=url,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::ffff:10.0.0.1]:8080/v1/systemone",
+        "http://[::ffff:192.168.1.5]:8080/v1/systemone",
+        "http://[2002:0a00:0001::]:8080/v1/systemone",
+        "http://[64:ff9b::a00:1]:8080/v1/systemone",
+    ],
+)
+def test_local_provider_treats_mapped_or_6to4_private_addresses_as_private(url):
+    res = dc.decide(
+        LOCAL_MODEL,
+        {},
+        CHOICE_Q,
+        "LOCAL_DECISION_API_KEY",
+        provider="local",
+        url=url,
+        post=_post_returning(_local_ok()),
+    )
+    assert res.answers["pick"]["choice"] == "c1"
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://[::ffff:8.8.8.8]:8080/v1/systemone",
+        "http://[2002:0808:0808::]:8080/v1/systemone",
+        "http://[64:ff9b::808:808]:8080/v1/systemone",
+        "http://[64:ff9b:1:808:8:800:a00:1]:8080/v1/systemone",
+        "http://[::ffff:169.254.1.1]:8080/v1/systemone",
+        "http://[::ffff:100.100.100.200]:8080/v1/systemone",
+    ],
+)
+def test_local_provider_refuses_mapped_or_6to4_public_or_link_local_addresses(url):
+    with pytest.raises(dc.DecisionError, match="local endpoint"):
+        dc.decide(
+            LOCAL_MODEL,
+            {},
+            CHOICE_Q,
+            "LOCAL_DECISION_API_KEY",
+            provider="local",
+            url=url,
+            post=lambda *a, **k: pytest.fail("no request"),
+        )
