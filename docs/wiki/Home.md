@@ -73,18 +73,18 @@ the show.
   API with a key (see [Repair with a hosted model](How-To-Guides.md#repair-with-a-hosted-model)).
 - A library with English dub audio, laid out as `Show Name (Year)/Season 01/…S01E01…`.
 
-**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.3` rather than
+**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.4` rather than
 `:latest`; [Your first show](Your-First-Show.md) shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.4.3
+## What's new in 0.4.4
 
-0.4.3 needs no upgrade steps and keeps the default speech model: faster-whisper `large-v3-turbo` at int8, beam 7. It adds two opt-in switches: the experimental audio.cpp backend (`ASR_BACKEND=audiocpp`, see the [Reference](Reference.md#transcription)) and remote ffmpeg over SSH (`FFMPEG_SSH=1`) for libraries on a slow sshfs mount.
+0.4.4 adds Celeris and a local llama.cpp server as decision-model providers, with no hosted decision model chosen by default: choose your own model and key. It also adds name-level repair results on [Choosing a model](Choosing-a-Model.md), changelog fragments and a docs drift checker.
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#043---2026-12-17) has the full list.
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#044---2026-12-18) has the full list.
 
 ---
 

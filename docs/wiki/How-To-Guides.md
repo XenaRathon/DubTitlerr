@@ -365,10 +365,11 @@ among the wiki's candidates and reports how confident it is; on the same audit i
 expansions, 38 of them right.
 
 **Know where your text goes.** Each decision sends the **show name, the term and the candidate
-wiki titles** to the provider. No dialogue goes. There is no default decision model: choose one
-on the decision Connection or set `VERIFY_DECISION_MODEL`. CommandCode's `typesafe/jev`, the model
-the maintainer uses, bills per call; Celeris's `celeris-1.1-decision` uses `CELERIS_API_KEY` and
-its verify question uses the rule-explicit wording.
+wiki titles** to the provider; with a local llama.cpp server they stay on your machine. No
+dialogue goes. There is no default decision model: choose one on the decision Connection or set
+`VERIFY_DECISION_MODEL`; hosted providers may bill per call. Celeris's
+`celeris-1.1-decision` uses `CELERIS_API_KEY` and its verify question uses the rule-explicit
+wording. For the measured comparisons, see [Choosing a model](Choosing-a-Model.md).
 
 **1. Give the container the key by name.** The key lives in a host environment variable. Config
 carries only the variable's name.
@@ -380,9 +381,14 @@ environment:
   COMMANDCODE_API_KEY: ${COMMANDCODE_API_KEY}
 ```
 
+To use a local llama.cpp decision server instead, set `VERIFY_DECISION_PROVIDER=local`,
+`VERIFY_DECISION_MODEL` to the model it reports, and `VERIFY_DECISION_URL` to its `/v1/systemone`
+URL; `LOCAL_DECISION_API_KEY` is optional. The local endpoint accepts https to any host or plain
+http only to a loopback or private-network address; bad ports are refused.
+
 `VERIFY_DECISION_KEY_ENV` defaults to `COMMANDCODE_API_KEY` for CommandCode models,
-`OPENROUTER_JEV_API_KEY` for OpenRouter ones, and `CELERIS_API_KEY` for Celeris. Set it only when
-you use a different name.
+`OPENROUTER_JEV_API_KEY` for OpenRouter ones, `CELERIS_API_KEY` for Celeris and
+`LOCAL_DECISION_API_KEY` for local. Set it only when you use a different name.
 
 **2. Try it on a copy.** Verify rewrites the glossary it is given.
 
@@ -748,7 +754,7 @@ Community glossaries live in their own repository with a pull-request path for c
 - **MOSS:** `moss:<model>` talks to a MOSS-Transcribe-Diarize server that you run yourself (SGLang or vLLM). Point `--moss-base` at it (default `http://localhost:8000`); a key is read from the variable `--moss-key-env` names (default `MOSS_API_KEY`), and an empty or unset variable sends none. `--moss-chunk-s` (default 600 seconds) and `--moss-max-new-tokens` (default 65536) tune each request. Speaker ids restart in every chunk, so S01 in one chunk is not S01 in the next.
 
 - **Long films and memory:** `tools/separate_vocals.py` splits the dub track into overlapping windows, so system RAM follows the window and not the film. `--chunk-min` is the window in minutes (default 10; `0` goes back to one pass) and `--chunk-overlap` the crossfade in seconds (default 5). `--chunk-min` limits system RAM per window; it does not limit GPU memory. If the GPU runs out of memory, lower `--segment` (default 7.8 seconds; `docs/asr-bakeoff/demucs.md` suggests `--segment 4` for a 6 GB card) or use `--device cpu`.
-- **Glossary decision models:** `tools/glossary_bakeoff.py` puts the same verify and acquire questions to several decision models (`run --arm <name>`, then `score`), and since 0.4.3 it has a `celeris` arm (key in `CELERIS_API_KEY`), refreshed OpenRouter arms, and `--explain`, which asks Celeris for a one-sentence reason with each answer (it needs its own results file). Celeris is a decision model priced at $0.004 per million input tokens, with free output. `tools/glossary_cc_key.py` builds an answer key for one show from a closed-caption track that you supply by path, and scores each arm against it. No verdict has been reached: the maintainer's own judging is still pending. On one episode of one franchise (108 items in the key), seven arms were statistically tied, with 95% intervals of about nine points either way, and they failed in different ways: Celeris is conservative and misses partial names, while the Jev-style arms over-match plain words. The arms agreed with each other on about 90% of a 400-item sample. That is one episode, not a general ranking. The plan and arm details are in `docs/glossary-bakeoff/PLAN.md`.
+- **Glossary decision models:** `tools/glossary_bakeoff.py` puts the same verify and acquire questions to several decision models (`run --arm <name>`, then `score`), and since 0.4.3 it has a `celeris` arm (key in `CELERIS_API_KEY`), refreshed OpenRouter arms, and `--explain`, which asks Celeris for a one-sentence reason with each answer (it needs its own results file). Since 0.4.4 it also has a `local-decision` arm, configured with `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` and `GLOSSARY_BAKEOFF_LOCAL_DECISION_MODEL` (optional `LOCAL_DECISION_API_KEY`). `tools/glossary_cc_key.py` builds an answer key for one show from a closed-caption track that you supply by path, and scores each arm against it. The measured comparisons, their caveats and the model choices are on [Choosing a model](Choosing-a-Model.md); one episode is not a general ranking. The plan and arm details are in `docs/glossary-bakeoff/PLAN.md`.
 - **Results:** [Choosing an ASR model](Choosing-an-ASR-Model.md) has the measured evidence behind today's defaults, including a December 2026 round on one show.
 
 ---

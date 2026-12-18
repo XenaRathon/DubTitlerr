@@ -26,7 +26,7 @@ Environment=GITHUB_USER=
 Environment=GITHUB_PAT=
 # The image to run: the released one by default. A host sets DUBTITLERR_IMAGE in
 # /etc/default/dubtitlerr-publish to the full reference its worker runs (for example a pinned
-# ghcr.io/xenarathon/dubtitlerr:v0.4.3, or a locally built tag), so publishing exports with
+# ghcr.io/xenarathon/dubtitlerr:v0.4.4, or a locally built tag), so publishing exports with
 # the same code that produced the subtitles. This line comes BEFORE EnvironmentFile so the
 # file overrides it. The image carries the app at /app (Dockerfile.builder COPYs it there), so
 # no source checkout is mounted: what publishes is the release, not whatever a checkout holds.
