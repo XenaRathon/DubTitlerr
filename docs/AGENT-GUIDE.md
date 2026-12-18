@@ -189,6 +189,7 @@ Both finish clean before a PR. Conventions:
 PR checklist:
 
 - [ ] A user-visible change has a `changelog.d/<short-slug>.md` fragment and `CHANGELOG.md` is not edited directly.
+- [ ] A change to an env var, default, stamp or output filename, `TEXT_VERSION`/`TRANSCRIBE_VERSION`, webhook route or payload, or image tag has a `### Contract changes` section in its changelog fragment.
 - [ ] Tests cover the behaviour and its failure path.
 - [ ] A failed stage cannot leave a current-looking `.done` stamp or overwrite the last good output.
 - [ ] New settings, outcomes and sidecars are documented where their full list lives (section 3).
