@@ -10,7 +10,6 @@ that shipped since.
 
 ### Added
 
-- **Docs drift checker and documentation skill.** `scripts/check_docs_drift.py` checks versions, the quickstart, sidecar wording, experimental labels, issue-template examples and other cross-surface facts; `skills/dubtitlerr-documentation/` holds the canonical facts and release checklist.
 - **Developer tool: name-level scoring in the repair bake-off.** `tools/bakeoff.py --name-score DIR --glossary FILE` rescores an existing run directory offline, reporting fixed, broken, inserted, missed, unchanged-correct and net glossary-name counts per arm in markdown and JSON (optional per-line detail), with no model calls.
 - **Local llama.cpp decision provider.** `VERIFY_DECISION_PROVIDER=local` (or a decision Connection of kind `local` with a URL and model) sends the documented `POST /v1/systemone` request to a self-hosted llama.cpp decision model, with an optional `LOCAL_DECISION_API_KEY` bearer key, https to any host or plain http to loopback/private addresses only (bad ports refused), plain v1 verify framing, and a `local-decision` bake-off arm using `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` / `_MODEL`.
 - **Celeris as a production glossary decision provider.** Setting `VERIFY_DECISION_MODEL=celeris-1.1-decision` (or a decision Connection with Celeris's URL and model) selects Celeris's OpenAI Decisions API with `CELERIS_API_KEY` by default, and verify uses the rule-explicit wording from the bake-off for Celeris only; OpenRouter and CommandCode keep framing v1.
