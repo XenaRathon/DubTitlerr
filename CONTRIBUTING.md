@@ -32,6 +32,9 @@ Setup, tests, conventions and the PR checklist are in
 Commit messages follow Conventional Commits (`fix:`, `feat:`, `docs:`); see
 [AGENTS.md](AGENTS.md).
 
-For a user-visible change, add a changelog fragment at `changelog.d/<short-slug>.md` (first line the
-`###` section, then the bullet line(s)); do not edit `CHANGELOG.md` directly. See
-[changelog.d/README.md](changelog.d/README.md).
+For a user-visible change, add a changelog fragment at `changelog.d/<short-slug>.md` (one or more
+`###` section headings, each followed by its bullet line(s)); do not edit `CHANGELOG.md` directly.
+If the change adds, renames or removes an env var, changes a default, a stamp or output file name
+(for example `.dubtitles.done` or `OUTPUT_SUFFIX`), `TEXT_VERSION` or `TRANSCRIBE_VERSION`, a webhook
+route or payload, or an image tag, add a `### Contract changes` section to the fragment as well.
+See [changelog.d/README.md](changelog.d/README.md).

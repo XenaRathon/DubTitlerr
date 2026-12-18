@@ -54,12 +54,20 @@ this list first makes that approval a formality.
 
    Done when it exits 0 and prints "OK: no drift found."
 
-8. **Verify anchors.** Every `#anchor` another surface points at
+8. **Audit Contract changes before tagging.** Read the folded
+   `### Contract changes` section at the top of the new release section against
+   `git diff <last tag>..HEAD` for `settings_registry.py`, `common.py` version
+   constants and stamp names, webhook routes and Dockerfiles. Every item in
+   that list that changed since the last tag is listed there; a release without
+   the section is not tagged. Done when every changed item is covered (and
+   `- None.` appears only when none changed).
+
+9. **Verify anchors.** Every `#anchor` another surface points at
    (`Reference#publish-gate`, `CHANGELOG.md#XYZ---date`, in-page `#asr-backend`
    links) resolves in the changed files. Done when each one lands on a heading.
-9. **[maintainer] Cut the tag and publish the release.** The release body is
-   the new CHANGELOG section, pasted verbatim.
-10. **Sunset review.** Walk the sunset-dated notices table in
+10. **[maintainer] Cut the tag and publish the release.** The release body is
+    the new CHANGELOG section, pasted verbatim.
+11. **Sunset review.** Walk the sunset-dated notices table in
     `references/canonical-facts.md`; keep or remove each notice per its rule.
     Remove a notice from every telling at once (README, site whats-new, site
     getting-started, wiki Home), then re-run the checker.

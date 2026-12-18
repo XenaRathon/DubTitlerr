@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Fold CHANGELOG.md [Unreleased] entries and changelog.d fragments into a dated release section.
 
-A PR writes one fragment `changelog.d/<slug>.md`: the first line is the `###` section heading
-(`### Added`, `### Changed`, `### Fixed`, `### Security`, `### Removed`), followed by the bullet
-line(s) exactly as they should appear in CHANGELOG.md. This script moves the current [Unreleased]
-entries plus every fragment into a new `## X.Y.Z - YYYY-MM-DD` section, leaves [Unreleased] empty,
-and deletes the folded fragment files. `--dry-run` prints the new section and changes nothing.
-Bad fragments (unknown heading or empty body) are errors and nothing is written.
+A PR writes one fragment `changelog.d/<slug>.md`: one or more `###` section headings
+(`### Contract changes`, `### Added`, `### Changed`, `### Fixed`, `### Security`, `### Removed`),
+each followed by the bullet line(s) exactly as they should appear in CHANGELOG.md. This script
+moves the current [Unreleased] entries plus every fragment into a new `## X.Y.Z - YYYY-MM-DD`
+section, leaves [Unreleased] empty, and deletes the folded fragment files. `### Contract changes`
+is always placed first; when nothing supplies it, it is rendered with the single line `- None.`
+so the section is never omitted. `--dry-run` prints the new section and changes nothing. Bad
+fragments (unknown heading or empty body) are errors and nothing is written.
 """
 
 from __future__ import annotations
@@ -18,7 +20,8 @@ import re
 import sys
 import tempfile
 
-SECTION_ORDER = ("### Added", "### Changed", "### Fixed", "### Security", "### Removed")
+CONTRACT_HEADING = "### Contract changes"
+SECTION_ORDER = (CONTRACT_HEADING, "### Added", "### Changed", "### Fixed", "### Security", "### Removed")
 UNRELEASED = "## [Unreleased]"
 _VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -46,6 +49,36 @@ def _fragment_files(fragments_dir):
     return [os.path.join(fragments_dir, name) for name in names if os.path.isfile(os.path.join(fragments_dir, name))]
 
 
+def _parse_fragment_lines(path, lines):
+    sections = []
+    heading = None
+    body = []
+    for raw in lines:
+        line = raw.rstrip()
+        if line.startswith("### "):
+            if heading is not None:
+                trimmed = _trim_blank(body)
+                if not trimmed:
+                    raise FoldError(f"{path}: empty body for {heading}")
+                sections.append((heading, trimmed))
+            heading = line.strip()
+            if heading not in SECTION_ORDER:
+                raise FoldError(f"{path}: unknown heading {heading!r} (expected one of {', '.join(SECTION_ORDER)})")
+            body = []
+        elif heading is None:
+            if line.strip():
+                raise FoldError(f"{path}: missing section heading")
+        else:
+            body.append(raw)
+    if heading is None:
+        raise FoldError(f"{path}: missing section heading")
+    trimmed = _trim_blank(body)
+    if not trimmed:
+        raise FoldError(f"{path}: empty body for {heading}")
+    sections.append((heading, trimmed))
+    return sections
+
+
 def _read_fragment(path):
     try:
         with open(path, encoding="utf-8") as f:
@@ -55,13 +88,7 @@ def _read_fragment(path):
     lines = text.splitlines()
     if not lines or not lines[0].strip():
         raise FoldError(f"{path}: missing section heading")
-    heading = lines[0].strip()
-    if heading not in SECTION_ORDER:
-        raise FoldError(f"{path}: unknown heading {heading!r} (expected one of {', '.join(SECTION_ORDER)})")
-    body = _trim_blank(lines[1:])
-    if not body:
-        raise FoldError(f"{path}: empty body")
-    return heading, body
+    return _parse_fragment_lines(path, lines)
 
 
 def _parse_unreleased(body_lines):
@@ -136,8 +163,8 @@ def fold(changelog_path="CHANGELOG.md", fragments_dir="changelog.d", version="",
     fragment_paths = _fragment_files(fragments_dir)
     fragments = []
     for path in fragment_paths:
-        heading, body = _read_fragment(path)
-        fragments.append((path, heading, body))
+        for heading, body in _read_fragment(path):
+            fragments.append((path, heading, body))
 
     try:
         with open(changelog_path, encoding="utf-8") as f:
@@ -151,6 +178,8 @@ def fold(changelog_path="CHANGELOG.md", fragments_dir="changelog.d", version="",
 
     if not fragments and not preamble and not any(sections.values()):
         return None
+    if not sections[CONTRACT_HEADING]:
+        sections[CONTRACT_HEADING] = ["- None."]
 
     section = _render_section(version, date, preamble, sections)
     if dry_run:
@@ -159,7 +188,7 @@ def fold(changelog_path="CHANGELOG.md", fragments_dir="changelog.d", version="",
     new_lines = [*lines[: start + 1], "", *section.splitlines(), "", *lines[end:]]
     new_text = "\n".join(new_lines).rstrip("\n") + "\n"
     _atomic_write(changelog_path, new_text)
-    for path, _heading, _body in fragments:
+    for path in fragment_paths:
         os.unlink(path)
     return section
 
