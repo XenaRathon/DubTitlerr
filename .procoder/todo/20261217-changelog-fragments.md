@@ -55,3 +55,7 @@ Before tagging, run: `scripts/changelog_fold.py --version X.Y.Z --date <today>` 
 
 None.
 
+### Review verdicts
+
+- a186db1d7514ffb45e97807826c2d2a510d231ad reviewer @ freebuff: PASS
+
