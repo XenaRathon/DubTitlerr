@@ -41,3 +41,7 @@ Updated the repair section of `docs/wiki/Choosing-a-Model.md` only:
 - Replaced the pending name-level note with the name-level results table (fixed/broken/inserted/net), explained the WER and name lenses and the `tools/bakeoff.py --name-score` tool, included the One Piece caveat and "No model broke a correct name in any episode", and named no provider as a recommendation or default.
 - Added `changelog.d/repair-name-results.md` under `### Changed`; `CHANGELOG.md` untouched.
 - Verification: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` → `EXIT=0`; `procoder check` → `procoder gate: 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)`; `git diff --stat` lists only Owns files. The Evidence section remains empty.
+
+### Review verdicts
+
+- 5603ce33086e2c08ac373461668ff3945b5519db reviewer @ freebuff: PASS
