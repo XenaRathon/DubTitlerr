@@ -264,6 +264,7 @@ VERIFY_LLAMACPP_URL^connections^url^""^gen,merge^next_show^connections^Verify ll
 VERIFY_OPENAI_URL^connections^url^""^gen,merge^next_show^connections^Verify hosted URL^Derived from the verify Connection.
 VERIFY_OPENAI_KEY_ENV^connections^string^""^gen,merge^next_show^connections^Verify key variable^Name of the variable holding the verify key.
 VERIFY_OPENAI_EXTRA_BODY^connections^string^""^gen,merge^next_show^connections^Verify extra body^JSON merged into hosted verify requests.
+VERIFY_DECISION_PROVIDER^connections^string^""^gen,merge^next_show^connections^Decision provider^Derived from the decision Connection (local, or empty to derive from the model id).
 VERIFY_DECISION_MODEL^connections^string^""^gen,merge^next_show^connections^Decision model^Derived from the decision Connection.
 VERIFY_DECISION_URL^connections^url^""^gen,merge^next_show^connections^Decision URL^Derived from the decision Connection.
 VERIFY_DECISION_KEY_ENV^connections^string^""^gen,merge^next_show^connections^Decision key variable^Name of the variable holding the decision key.
@@ -271,6 +272,7 @@ ACQUIRE_BACKEND^connections^enum^""^gen,merge^next_show^connections^Acquire back
 OPENROUTER_JEV_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^OpenRouter key^Key variable read by name from the container environment.
 COMMANDCODE_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^CommandCode key^Key variable read by name from the container environment.
 CELERIS_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^Celeris key^Key variable read by name from the container environment.
+LOCAL_DECISION_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^Local decision key^Key variable read by name from the container environment.
 LONGCATAI_API_KEY^connections^secret^^gen,merge^next_show^bootstrap^LongCat key^Key variable read by name from the container environment.
 IDLE_CHECK_INTERVAL^schedule^int^60^gen^next_sweep^-^Idle check interval (s)^How often the idle wait looks for requests.
 REQUEST_POLL_INTERVAL^schedule^int^60^gen^next_sweep^-^Request poll interval (s)^How often the idle wait looks for run requests.

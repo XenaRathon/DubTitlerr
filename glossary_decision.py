@@ -20,11 +20,15 @@ Either way `counters()` says how many calls were made, succeeded, failed, fell b
 one summary line and put the same numbers in their report, so a rebuild can prove the old model was not used silently.
 
 Environment (all optional; read per call):
-  VERIFY_DECISION_MODEL      no default: choose a model (OpenRouter, CommandCode or Celeris; not Span)
+  VERIFY_DECISION_PROVIDER   openrouter | commandcode | celeris | local; empty derives it from the model id. `local`
+                             is a self-hosted llama.cpp `/v1/systemone` server and needs both URL and model
+  VERIFY_DECISION_MODEL      no default: choose a model (OpenRouter, CommandCode, Celeris or local; not Span)
   VERIFY_DECISION_URL        the provider's endpoint; default per provider; https on the provider's host. Loopback
-                             (127.0.0.1 / localhost) is also accepted, for tests, in production too
+                             (127.0.0.1 / localhost) is also accepted, for tests, in production too. For `local`, https to
+                             any host or plain http only to loopback/private addresses
   VERIFY_DECISION_KEY_ENV    the NAME of the env var holding the key; default OPENROUTER_JEV_API_KEY (OpenRouter models),
-                             COMMANDCODE_API_KEY (typesafe/jev) or CELERIS_API_KEY (celeris-1.1-decision)
+                             COMMANDCODE_API_KEY (typesafe/jev), CELERIS_API_KEY (celeris-1.1-decision) or
+                             LOCAL_DECISION_API_KEY (local, optional)
   VERIFY_DECISION_TAU        default 0.5, in [0, 1]
   ACQUIRE_DECISION_TAU       default 0.8, in [0.5, 1]
   VERIFY_DECISION_FALLBACK   none (default) | local
@@ -50,6 +54,7 @@ DEFAULT_KEY_ENV = {
     "openrouter": "OPENROUTER_JEV_API_KEY",
     "commandcode": "COMMANDCODE_API_KEY",
     "celeris": "CELERIS_API_KEY",
+    "local": "LOCAL_DECISION_API_KEY",
 }
 FALLBACKS = ("none", "local")
 
@@ -163,28 +168,46 @@ def settings(env=None):
     """The decision settings from the environment (defaults above); ConfigError when one is unusable."""
     env = os.environ if env is None else env
     model = (env.get("VERIFY_DECISION_MODEL") or "").strip()
-    if not model:
+    url = (env.get("VERIFY_DECISION_URL") or "").strip() or None
+    provider_env = (env.get("VERIFY_DECISION_PROVIDER") or "").strip().lower()
+    if provider_env and provider_env not in decision_client.PROVIDERS:
         raise ConfigError(
-            "VERIFY_DECISION_MODEL is empty: choose a decision model (OpenRouter, CommandCode or Celeris) "
-            "through a decision Connection or VERIFY_DECISION_MODEL"
+            f"VERIFY_DECISION_PROVIDER must be one of openrouter, commandcode, celeris or local (got {provider_env!r})"
         )
-    if model in decision_client.SPAN_MODELS:
-        raise ConfigError(
-            "VERIFY_DECISION_MODEL: Span models score one candidate at a time and cannot answer the choice question"
-        )
-    if model in decision_client.COMMANDCODE_MODELS:
-        provider = "commandcode"
-    elif model in decision_client.CELERIS_MODELS:
-        provider = "celeris"
+    if provider_env == "local":
+        provider = "local"
+        if not model:
+            raise ConfigError("VERIFY_DECISION_MODEL is empty for the local decision provider: set a model id")
+        if not url:
+            raise ConfigError("VERIFY_DECISION_URL is empty for the local decision provider: set the llama.cpp /v1/systemone URL")
+        problem = decision_client.local_endpoint_problem(url)
+        if problem:
+            raise ConfigError(f"VERIFY_DECISION_URL is refused for the local decision provider: {problem}")
     else:
-        provider = "openrouter"
+        if not model:
+            raise ConfigError(
+                "VERIFY_DECISION_MODEL is empty: choose a decision model (OpenRouter, CommandCode, Celeris or local) "
+                "through a decision Connection or VERIFY_DECISION_MODEL"
+            )
+        if model in decision_client.SPAN_MODELS:
+            raise ConfigError(
+                "VERIFY_DECISION_MODEL: Span models score one candidate at a time and cannot answer the choice question"
+            )
+        if provider_env:
+            provider = provider_env
+        elif model in decision_client.COMMANDCODE_MODELS:
+            provider = "commandcode"
+        elif model in decision_client.CELERIS_MODELS:
+            provider = "celeris"
+        else:
+            provider = "openrouter"
     fallback = (env.get("VERIFY_DECISION_FALLBACK") or "").strip() or "none"
     if fallback not in FALLBACKS:
         raise ConfigError(f"VERIFY_DECISION_FALLBACK must be one of {', '.join(FALLBACKS)}")
     return Settings(
         model=model,
         provider=provider,
-        url=(env.get("VERIFY_DECISION_URL") or "").strip() or None,
+        url=url,
         key_env=(env.get("VERIFY_DECISION_KEY_ENV") or "").strip() or DEFAULT_KEY_ENV[provider],
         tau=_fraction(env, "VERIFY_DECISION_TAU", 0.5, 0.0),
         acquire_tau=_fraction(env, "ACQUIRE_DECISION_TAU", 0.8, 0.5),
@@ -292,7 +315,8 @@ def summary_line():
 def announce(stage):
     """Say at the start of a run which fields leave the machine and where: the host only, never a path, query or key."""
     s = settings()
-    host = urllib.parse.urlsplit(s.url or decision_client.PROVIDERS[s.provider][0]).hostname
+    default_url = decision_client.PROVIDERS[s.provider][0]
+    host = urllib.parse.urlsplit(s.url or default_url).hostname
     if stage == "acquire":
         what = "the show name, both spellings of each pair and up to a few transcript lines quoting each"
     else:
