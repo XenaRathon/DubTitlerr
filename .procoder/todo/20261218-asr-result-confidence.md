@@ -74,6 +74,8 @@ e3f97ec reviewer @ agy Gemini 4 Hydrogen high: REJECT, verdict file reviews/2026
 - should-fix F1 (generate.py:1218): a pre-change audio.cpp words.json cache (model `audiocpp:<path>`, neutral prob 1.0 / nsp 0.0, no backend/confidence_source) is accepted by `read_words` and inferred as `whisper` with no missing fields, so it replays with no confidence log, `avg_logprob` 0.0 / `no_speech_prob` 0.0 and `unknown-conf=0` instead of being treated as unknown or invalidated.
 - nit F2 (generate.py:1290): Whisper word probability 0.0 (and a missing probability attribute) now stays 0.0/None instead of base's coercing to 1.0, changing card confidence/flags/repair targets for that edge input; intended per the adapter rule but not documented as a Whisper-path difference.
 
+17f38fa reviewer @ agy Gemini 4 Hydrogen high: PASS, verdict file reviews/20261218-asr-result-confidence/reviewer-17f38fa.json
+
 ### Round 2
 
 Fixed both review findings with red-then-green tests, merged `origin/main` (PR #179, `8ad856f`) by merge commit `affd8653e41f998aee84d71ec0d3096be406a942` (no rebase, no force), and moved the contract note under its own `### Contract changes` heading.
