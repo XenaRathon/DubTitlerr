@@ -1,6 +1,6 @@
 # feat(release): a "Contract changes" section at the top of every release's notes
 
-Status: open
+Status: review
 Created: 2026-12-18
 Type: code
 Review: single
