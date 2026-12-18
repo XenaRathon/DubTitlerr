@@ -315,15 +315,24 @@ def has_low_prob_word(c):
     whose avg_logprob still looks fine overall. Missing/empty ``word_probs`` (older
     conf.json files predating A6, or a card generate.py couldn't join any words to) ->
     False, backward-compatible."""
-    return any(p < LOW_WORD_PROB for p in c.get("word_probs", []))
+    return any(p is not None and p < LOW_WORD_PROB for p in c.get("word_probs", []))
 
 
 def is_target(c, gloss):
     """A conf row to send to the LLM: it must be speech (low no_speech_prob) AND either
-    mid-confidence-or-lower, name-suspect, OR containing a very-low-confidence word."""
-    if c.get("no_speech_prob", 1.0) > NSP_MAX:
+    mid-confidence-or-lower, name-suspect, OR containing a very-low-confidence word.
+
+    Unknown confidence (``None`` or missing) is neither rejected as non-speech nor
+    treated as confident: unknown no_speech_prob passes the speech gate, and unknown
+    avg_logprob does not trigger the confidence branch, while confidence-independent
+    rules such as the glossary name check still make the card eligible."""
+    nsp = c.get("no_speech_prob")
+    if nsp is not None and nsp > NSP_MAX:
         return False
-    return c.get("avg_logprob", 0.0) < LOGPROB_MIN or has_low_prob_word(c) or glossary.name_suspect(c.get("text", ""), gloss)
+    lp = c.get("avg_logprob")
+    if lp is not None and lp < LOGPROB_MIN:
+        return True
+    return has_low_prob_word(c) or glossary.name_suspect(c.get("text", ""), gloss)
 
 
 def _glossary_terms(gloss, arc=None, episode=None):

@@ -45,13 +45,14 @@ def test_parse_audiocpp_words_splits_on_pause_and_sentence_end():
     assert segs[0].text == "Hello."
     assert segs[0].start == pytest.approx(1.0)
     assert segs[0].end == pytest.approx(1.5)
-    assert segs[0].words[0].probability == 1.0
+    assert segs[0].no_speech_prob is None and segs[0].avg_logprob is None
+    assert segs[0].words[0].probability is None
 
     assert segs[1].text == "World again"
     assert segs[1].start == pytest.approx(1.6)
     assert segs[1].end == pytest.approx(2.5)
     assert segs[1].words[0].probability == pytest.approx(0.85)
-    assert segs[1].words[1].probability == 1.0
+    assert segs[1].words[1].probability is None
 
     assert segs[2].text == "Later"
     assert segs[2].start == pytest.approx(3.5)

@@ -61,6 +61,7 @@ import time
 
 from faster_whisper import WhisperModel
 
+import asr_result
 import common
 import glossary
 import hallucination
@@ -145,6 +146,11 @@ def _asr_backend() -> str:
     return os.environ.get("ASR_BACKEND", "").strip().lower()
 
 
+def _backend_name() -> str:
+    """Canonical backend name for logs and decoder identity."""
+    return "audiocpp" if _asr_backend() in AUDIOCPP_BACKENDS else "faster-whisper"
+
+
 def _audiocpp_model_path() -> tuple[str, str]:
     """(model path, where it came from) for the audio.cpp backend: AUDIOCPP_MODEL, or the default beside the other models."""
     env_model = os.environ.get("AUDIOCPP_MODEL", "").strip()
@@ -202,13 +208,24 @@ def load_glossary():
 
 
 def decoder_identity() -> dict:
-    """What today's process would use to transcribe."""
-    return {
+    """What today's process would use to transcribe, including the backend.
+
+    The default faster-whisper identity keeps its original four fields and adds
+    ``backend``; audio.cpp also records its model path and family, so switching
+    backends or audio.cpp models invalidates cached words instead of reusing another
+    decoder's transcript. Old faster-whisper words.json files lack ``backend`` and are
+    treated by common.read_words as unknown-field, not as a mismatch, so they stay valid."""
+    ident = {
         "model": MODEL,
         "initial_prompt": INITIAL_PROMPT,
         "compute_type": COMPUTE,
         "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
+        "backend": _backend_name(),
     }
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        ident["audiocpp_model"] = _audiocpp_model_path()[0]
+        ident["audiocpp_family"] = os.environ.get("AUDIOCPP_FAMILY", "cohere_asr2").strip() or "cohere_asr2"
+    return ident
 
 
 # Plex "local extras" subfolders + creditless/scene clips — never real episodes, often
@@ -532,6 +549,10 @@ def extract_wav(video, idx, wav):
     return os.path.exists(wav) and os.path.getsize(wav) > 1000
 
 
+def _round_opt(value):
+    return None if value is None else round(value, 3)
+
+
 def _card_word_probs(card, words, rec=None):
     """Per-word linear probabilities for one card (V2 A6), joined by time overlap
     against the full per-episode word list built in process()'s transcribe loop.
@@ -562,7 +583,7 @@ def _card_word_probs(card, words, rec=None):
         return []
     a = card.get("source_start", card["start"])
     b = card.get("source_end", card["end"])
-    return [round(w["prob"], 3) for w in words if w["end"] > a and w["start"] < b]
+    return [None if w.get("prob") is None else round(w["prob"], 3) for w in words if w["end"] > a and w["start"] < b]
 
 
 QC_SUFFIX = ".dubtitles.qc.json"
@@ -573,7 +594,17 @@ STALE_SUFFIX = ".stale"  # parked, not deleted -- see park_stale_sidecars
 SIDECAR_SUFFIXES = (".eng.dubtitles.ass", ".eng.dubtitles.srt", ".dubtitles.conf.json", QC_SUFFIX, WORDS_SUFFIX)
 
 
-def write_words(stem, words, segments, audio_duration, initial_prompt=""):
+def write_words(
+    stem,
+    words,
+    segments,
+    audio_duration,
+    initial_prompt="",
+    *,
+    confidence_source=None,
+    confidence_missing_fields=None,
+    backend=None,
+):
     """Persist the word list so a TEXT-tier change can re-run without the GPU.
 
     Written at exactly one point: AFTER punctuation.restore() has mutated word["text"]
@@ -595,6 +626,13 @@ def write_words(stem, words, segments, audio_duration, initial_prompt=""):
     _normalize/_clamp_to_segments/_dejitter are pure and cost microseconds, and
     _card_word_probs() joins against this same untransformed list, so storing the
     post-transform words would make the replay diverge from the original run for no gain."""
+    if confidence_source not in asr_result.CONFIDENCE_SOURCES:
+        confidence_source, inferred_missing = asr_result.confidence_from_dicts(words, segments)
+    else:
+        inferred_missing = []
+    if confidence_missing_fields is None:
+        confidence_missing_fields = inferred_missing
+    identity = decoder_identity()
     doc = {
         "schema_version": WORDS_SCHEMA_VERSION,
         "transcribe_version": TRANSCRIBE_VERSION,
@@ -602,10 +640,20 @@ def write_words(stem, words, segments, audio_duration, initial_prompt=""):
         "initial_prompt": initial_prompt,
         "compute_type": COMPUTE,
         "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
-        "audio_duration": audio_duration,
-        "segments": segments,
-        "words": words,
+        "backend": backend or identity.get("backend", _backend_name()),
     }
+    for key in ("audiocpp_model", "audiocpp_family"):
+        if key in identity:
+            doc[key] = identity[key]
+    doc.update(
+        {
+            "confidence_source": confidence_source,
+            "confidence_missing_fields": list(confidence_missing_fields),
+            "audio_duration": audio_duration,
+            "segments": segments,
+            "words": words,
+        }
+    )
     _atomic_write(out_for(stem + WORDS_SUFFIX), lambda f: json.dump(doc, f))
 
 
@@ -963,7 +1011,18 @@ def _cascade_infeasible(stem, fail, exc):
     return "cascade-infeasible"
 
 
-def text_stages(stem, words, segments, audio_duration, rec, fail):
+def text_stages(
+    stem,
+    words,
+    segments,
+    audio_duration,
+    rec,
+    fail,
+    *,
+    confidence_source=None,
+    confidence_missing_fields=None,
+    backend=None,
+):
     """Everything downstream of the word list: reflow, glossary correction, the
     hallucination gate, layout re-validation, and the srt/conf write.
 
@@ -972,6 +1031,15 @@ def text_stages(stem, words, segments, audio_duration, rec, fail):
     cards than the run it claims to reproduce -- undetectable without comparing two full
     runs of the same episode. Everything above this line is the transcribe tier; this is
     the text tier, and it costs CPU minutes."""
+    inferred_source, inferred_missing = asr_result.confidence_from_dicts(words, segments)
+    if confidence_source not in asr_result.CONFIDENCE_SOURCES:
+        confidence_source = inferred_source
+    if confidence_missing_fields is None:
+        confidence_missing_fields = inferred_missing
+    backend = backend or _backend_name()
+    if confidence_source != "whisper":
+        missing = ",".join(confidence_missing_fields) or "none"
+        log(f"  confidence: backend={backend} source={confidence_source} missing={missing}")
     # A1: reflow whisper's words into clean, well-timed cards. C1: name-correct each card.
     # B1: drop near-certain hallucinations, flag the suspect, collapse runaway repeat runs.
     merge_log, cascade_log = [], []
@@ -1016,8 +1084,8 @@ def text_stages(stem, words, segments, audio_duration, rec, fail):
             # THIS pair; sidecars written before C6 simply lack it and fall back.
             "source_start": round(c["source_start"], 3),
             "source_end": round(c["source_end"], 3),
-            "avg_logprob": round(c["avg_logprob"], 3),
-            "no_speech_prob": round(c["no_speech_prob"], 3),
+            "avg_logprob": _round_opt(c["avg_logprob"]),
+            "no_speech_prob": _round_opt(c["no_speech_prob"]),
             "text": c["text"].replace("\n", " "),
         }
         if c.get("flag"):
@@ -1051,9 +1119,16 @@ def text_stages(stem, words, segments, audio_duration, rec, fail):
     rec.count("orphan_candidates", sum(1 for c in cards if c.get("orphan")))
     rec.count("merged_backward", len(merge_log))
     _record_cascades(rec, cards, cascade_log)
-    low = sum(1 for c in conf if c["avg_logprob"] < -0.8 or c["no_speech_prob"] > 0.6)
+    low = sum(
+        1
+        for c in conf
+        if (c["avg_logprob"] is not None and c["avg_logprob"] < -0.8)
+        or (c["no_speech_prob"] is not None and c["no_speech_prob"] > 0.6)
+    )
+    unknown_conf = sum(1 for c in conf if c["avg_logprob"] is None or c["no_speech_prob"] is None)
     flagged = sum(1 for c in conf if c.get("flag"))
     rec.count("low_conf", low)
+    rec.count("unknown_conf", unknown_conf)
     rec.count("flagged", flagged)  # both were logged and
     _write_qc(rec, stem)  # then thrown away
     # Only now is the replacement COMPLETE -- srt, conf AND sidecar. Dropping the parked
@@ -1065,15 +1140,23 @@ def text_stages(stem, words, segments, audio_duration, rec, fail):
     over_cps = sum(1 for f in faults if "over_cps" in f)  # sidecar counts, so the number
     bad = sum(1 for f in faults if f)  # an operator reads cannot differ
     collapsed_n = len(kept) - len(collapsed)
+    known_lp = [c["avg_logprob"] for c in conf if c["avg_logprob"] is not None]
+    meanlp = f"{sum(known_lp) / len(known_lp):.2f}" if known_lp else "n/a"
     log(
         f"  cards={len(rows)} name-fixes={fixes} dropped-hallucination={dropped} "
-        f"collapsed={collapsed_n} flagged={flagged} low-conf={low} "
+        f"collapsed={collapsed_n} flagged={flagged} low-conf={low} unknown-conf={unknown_conf} "
         f"max_dur={max_dur:.1f}s over_cps={over_cps} violations={bad} "
-        f"meanlp={sum(c['avg_logprob'] for c in conf) / max(1, len(conf)):.2f}"
+        f"meanlp={meanlp}"
     )
     _LAST_STATS.clear()  # V2 C1: this episode's contribution to the show's lastrun.json
     _LAST_STATS.update(
-        {"cards_written": len(rows), "dropped_hallucination": dropped, "collapsed_runs": collapsed_n, "flagged": flagged}
+        {
+            "cards_written": len(rows),
+            "dropped_hallucination": dropped,
+            "collapsed_runs": collapsed_n,
+            "flagged": flagged,
+            "unknown_conf": unknown_conf,
+        }
     )
     return "ok"
 
@@ -1129,13 +1212,26 @@ def process_text(video):
     _note_words_stats(rec)
     if superseded_stamp(read_stamp(stem + STAMP_SUFFIX), video):
         park_stale_sidecars(stem, (".eng.dubtitles.ass",))
+    words = doc["words"]
+    segments = doc.get("segments") or []
+    source = doc.get("confidence_source")
+    missing = doc.get("confidence_missing_fields")
+    if source not in asr_result.CONFIDENCE_SOURCES or missing is None:
+        inferred_source, inferred_missing = asr_result.confidence_from_dicts(words, segments)
+        if source not in asr_result.CONFIDENCE_SOURCES:
+            source = inferred_source
+        if missing is None:
+            missing = inferred_missing
     return text_stages(
         stem,
-        doc["words"],
-        doc.get("segments") or [],
+        words,
+        segments,
         doc.get("audio_duration"),
         rec,
         stem + ".dubtitles.fail",
+        confidence_source=source,
+        confidence_missing_fields=missing,
+        backend=doc.get("backend") or _backend_name(),
     )
 
 
@@ -1172,19 +1268,29 @@ def _preflight_video(video):
     return stem, idx, fail
 
 
+def _coerce_asr_result(segs):
+    if isinstance(segs, asr_result.ASRResult):
+        return segs
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        return asr_result.from_audiocpp(segs)
+    return asr_result.from_faster_whisper(segs)
+
+
 def _segs_to_words(segs):
-    """Adapt whisper-shaped segments to the plain dicts reflow expects."""
+    """Adapt an ASRResult (or raw Whisper-shaped segments) to the dicts reflow expects.
+
+    Unknown confidence is preserved as ``None`` -- the old neutral defaults
+    (prob 1.0 / no_speech_prob 0.0) silently disabled confidence-gated behaviour."""
+    result = _coerce_asr_result(segs)
     words, segments = [], []
-    for si, s in enumerate(segs):
+    for si, s in enumerate(result.segments):
         segments.append({"start": s.start, "end": s.end, "no_speech_prob": s.no_speech_prob})
-        sw = s.words or []
-        if sw:
-            for w in sw:
-                words.append(
-                    {"text": w.word, "start": w.start, "end": w.end, "prob": getattr(w, "probability", 1.0) or 1.0, "seg": si}
-                )
+        if s.words:
+            for w in s.words:
+                words.append({"text": w.word, "start": w.start, "end": w.end, "prob": w.prob, "seg": si})
         else:  # no word timestamps -> whole segment as one "word"
-            words.append({"text": s.text, "start": s.start, "end": s.end, "prob": min(1.0, math.exp(s.avg_logprob)), "seg": si})
+            prob = None if s.avg_logprob is None else min(1.0, math.exp(s.avg_logprob))
+            words.append({"text": s.text, "start": s.start, "end": s.end, "prob": prob, "seg": si})
     return words, segments
 
 
@@ -1223,14 +1329,15 @@ def _transcribe_wav(wav):
     # recovers that dialogue (faster-whisper's recommended anti-collapse setting). The glossary
     # initial_prompt still biases names; C1 correction + the LLM repair restore cross-line context.
     # (hallucination_silence_threshold also removed — it skipped real speech.)
-    # Consume the (lazy) generator while the wav still exists.
-    return list(segs)
+    # Consume the (lazy) generator while the wav still exists, then adapt it to the
+    # shared ASRResult shape (unknown confidence stays None).
+    return _coerce_asr_result(list(segs))
 
 
 def _transcribe_batch_wavs(wavs):
     """Run the configured ASR model over several extracted WAVs in one batch call."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
-    return WMODEL.transcribe_batch(
+    batch = WMODEL.transcribe_batch(
         wavs,
         language="en",
         task="transcribe",
@@ -1243,11 +1350,19 @@ def _transcribe_batch_wavs(wavs):
         log_prob_threshold=-2.0,
         initial_prompt=INITIAL_PROMPT,
     )
+    out = []
+    for item in batch:
+        segs = item[0] if isinstance(item, tuple) else item
+        out.append(_coerce_asr_result(segs))
+    return out
 
 
 def _commit_transcription(video, stem, idx, fail, segs, audio_duration):
     """Persist one episode's transcription: words.json first, then every text stage."""
-    words, segments = _segs_to_words(segs)
+    result = _coerce_asr_result(segs)
+    words, segments = _segs_to_words(result)
+    missing_fields = asr_result.missing_confidence_fields(result)
+    backend = _backend_name()
     audio_duration = _apply_audio_start_offset(words, segments, audio_duration, audio_start_time(video, idx))
     try:
         os.remove(fail)  # transcription finished -> clear in-flight mark
@@ -1268,11 +1383,30 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration):
     # episode its cheap path, not its run. It is COUNTED, because an uncacheable episode
     # that says nothing looks identical to one that simply needed transcribing.
     try:
-        write_words(stem, words, segments, audio_duration, initial_prompt=INITIAL_PROMPT)
+        write_words(
+            stem,
+            words,
+            segments,
+            audio_duration,
+            initial_prompt=INITIAL_PROMPT,
+            confidence_source=result.confidence_source,
+            confidence_missing_fields=missing_fields,
+            backend=backend,
+        )
     except Exception as e:
         rec.count("words_missing")
         log("words.json write failed (episode stays GPU-only):", stem, e)
-    return text_stages(stem, words, segments, audio_duration, rec, fail)
+    return text_stages(
+        stem,
+        words,
+        segments,
+        audio_duration,
+        rec,
+        fail,
+        confidence_source=result.confidence_source,
+        confidence_missing_fields=missing_fields,
+        backend=backend,
+    )
 
 
 def process(video):
@@ -1422,6 +1556,7 @@ def build_lastrun(show, elapsed_s, episodes_total, transcribed, totals, census, 
         "dropped_hallucination": totals["dropped_hallucination"],
         "collapsed_runs": totals["collapsed_runs"],
         "flagged": totals["flagged"],
+        "unknown_conf": totals.get("unknown_conf", 0),
         # GPU-hours vs CPU-minutes: reported separately or the split means nothing.
         "transcribe_stale": census["transcribe_stale"],
         "text_stale": census["text_stale"],
@@ -1552,7 +1687,7 @@ def _batch_transcribe(videos, batch_size, sweep):
     """The batched transcribe loop: slices ``transcribe_todo`` in order, prefetches the next
     batch's WAVs on one worker thread, and commits each episode before the next batch."""
     transcribed = 0
-    totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0}
+    totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
     batches = [videos[i : i + batch_size] for i in range(0, len(videos), batch_size)]
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     next_future = None
@@ -1689,7 +1824,7 @@ def main():
         log("text-tier work only — skipping the model load")
     t0 = time.monotonic()  # V2 C1: per-show run summary
     transcribed = 0
-    totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0}
+    totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
     # Text tier first: it is CPU-minutes per episode, so the cheap wins land before the
     # GPU queue starts consuming the night.
     for v in text_todo:

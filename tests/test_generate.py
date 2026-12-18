@@ -1452,17 +1452,17 @@ def test_a_replay_from_the_sidecar_reproduces_the_original_cards(tmp_path):
     assert [c["source_start"] for c in replayed] == [c["source_start"] for c in original]
 
 
-def test_a_replay_without_segments_would_lose_the_confidences(tmp_path):
-    """Pins WHY segments are persisted. Without them every card reports nsp 0.0, and the
-    music drop rule and maybe_silence flag go inert on the cheap path -- the exact
-    dead-rule failure the 2026-08-21 review was written about."""
+def test_a_replay_without_segments_reports_unknown_nsp_not_zero(tmp_path):
+    """Pins WHY segments are persisted. Without them the card's nsp is unknown (None),
+    not 0.0/clean confidence -- the old neutral default silently made the cheap path look
+    confident."""
     import reflow
 
     words, segments = _clamped_fixture()
     with_segments = reflow.reflow(words, segments, audio_duration=7.0)
     without = reflow.reflow(words, [], audio_duration=7.0)
     assert any(c["no_speech_prob"] > 0 for c in with_segments)
-    assert all(c["no_speech_prob"] == 0.0 for c in without)
+    assert all(c["no_speech_prob"] is None for c in without)
 
 
 def test_the_sidecar_is_group_writable_and_atomic(tmp_path):
@@ -2032,6 +2032,7 @@ def test_decoder_identity_reports_the_active_decoder_settings(monkeypatch):
         "initial_prompt": generate.INITIAL_PROMPT,
         "compute_type": generate.COMPUTE,
         "beam_size": 5,
+        "backend": "faster-whisper",
     }
 
 

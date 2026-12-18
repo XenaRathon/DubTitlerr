@@ -8,12 +8,12 @@ objects into the plain dicts below and calls :func:`reflow`.
 Data shapes
 -----------
 word    : {"text": str, "start": float|None, "end": float|None,
-           "prob": float, "seg": int}   # seg = index into ``segments``
-segment : {"start": float, "end": float, "no_speech_prob": float}
+           "prob": float|None, "seg": int}   # seg = index into ``segments``; unknown prob is None
+segment : {"start": float, "end": float, "no_speech_prob": float|None}
 Card    : {"start": float, "end": float,               # DISPLAY timing (after timing)
            "source_start": float, "source_end": float, # SOURCE timing (spoken span)
            "text": str,                                # text may hold one '\\n'
-           "avg_logprob": float, "no_speech_prob": float}
+           "avg_logprob": float|None, "no_speech_prob": float|None}
 
 The cards satisfy the A1 spec: Netflix readability profile, start pinned to the
 spoken onset, never gluing across a >0.5 s pause, end extended into trailing
@@ -409,13 +409,28 @@ def time_cards(groups: list[list[dict]], audio_duration: float | None = None) ->
     return list(zip(st, en, strict=False)), records
 
 
-def card_confidence(words: list[dict], segments: list[dict]) -> tuple[float, float]:
+def card_confidence(words: list[dict], segments: list[dict]) -> tuple[float | None, float | None]:
     """Per-card confidence: avg_logprob = mean ln(max(prob, PROB_FLOOR)) over the
-    card's words; no_speech_prob = max over the segments the words came from."""
-    logs = [math.log(max(w.get("prob", PROB_FLOOR), PROB_FLOOR)) for w in words]
-    avg = sum(logs) / len(logs) if logs else math.log(PROB_FLOOR)
+    card's words; no_speech_prob = max over the segments the words came from.
+
+    Unknown confidence stays ``None`` (never a neutral 0.0 or a PROB_FLOOR default): a
+    card is only given a numeric avg_logprob when every word has a probability, and a
+    numeric no_speech_prob when every referenced segment has one."""
+    if not words:
+        avg = None
+    else:
+        probs = [w.get("prob") for w in words]
+        if any(p is None for p in probs):
+            avg = None
+        else:
+            logs = [math.log(max(p, PROB_FLOOR)) for p in probs]
+            avg = sum(logs) / len(logs)
+
     segs = {w.get("seg", 0) for w in words}
-    nsp = max((segments[s].get("no_speech_prob", 0.0) for s in segs if s < len(segments)), default=0.0)
+    if not segs or any(s < 0 or s >= len(segments) or segments[s].get("no_speech_prob") is None for s in segs):
+        nsp = None
+    else:
+        nsp = max(segments[s]["no_speech_prob"] for s in segs)
     return avg, nsp
 
 
