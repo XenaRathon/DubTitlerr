@@ -1,6 +1,6 @@
 # chore(release): changelog fragments so PRs stop conflicting on CHANGELOG.md
 
-Status: open
+Status: closed 2026-12-18
 Created: 2026-12-17
 Type: code
 Review: single
@@ -22,11 +22,37 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Acceptance criteria
 
-- [ ] changelog.d/ with a README and the fragment format; scripts/changelog_fold.py folds [Unreleased] plus fragments into a dated version section, deletes folded fragments, supports --dry-run, and refuses bad fragments without writing.
-- [ ] Tests cover every case listed and fail without the code; CONTRIBUTING and the AGENT-GUIDE checklist point PRs at fragments (and AGENTS.md plus copies if it mentioned CHANGELOG).
-- [ ] Full suite and procoder check pass; diff --stat lists only Owns files; CHANGELOG.md and workflows untouched.
+- [x] changelog.d/ with a README and the fragment format; scripts/changelog_fold.py folds [Unreleased] plus fragments into a dated version section, deletes folded fragments, supports --dry-run, and refuses bad fragments without writing.
+- [x] Tests cover every case listed and fail without the code; CONTRIBUTING and the AGENT-GUIDE checklist point PRs at fragments (and AGENTS.md plus copies if it mentioned CHANGELOG).
+- [x] Full suite and procoder check pass; diff --stat lists only Owns files; CHANGELOG.md and workflows untouched.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=581ead156552346217b5e4c0a74833dc164aa770b41efdace95047c1982956d9 -->
+
+Head: f3483c95606105fbaf2f8e3c55a9b78e0825d67f
+Criteria sha256: 07294e1947e4e3b35888acab619c65c5b0c77b20a8777153f8a661531c1d0b28
+
+- reviewer: freebuff; review_sha a186db1d7514ffb45e97807826c2d2a510d231ad; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-changelog-fragments/reviewer-a186db1.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193953095/job/154798070392 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193953095/job/154798069931 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193953095/job/154798070530 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154798459678                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193957415/job/154798078001 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193957415/job/154798078066 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193957415/job/154798077577 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193957415/job/154798078142 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193957415/job/154798078280 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50193957415/job/154798078050 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -58,4 +84,3 @@ None.
 ### Review verdicts
 
 - a186db1d7514ffb45e97807826c2d2a510d231ad reviewer @ freebuff: PASS
-
