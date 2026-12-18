@@ -70,6 +70,7 @@ import ordering  # noqa: E402
 import qc  # noqa: E402
 import reflow  # noqa: E402
 import repair  # noqa: E402
+import tools.repair_name_score as name_score  # noqa: E402
 
 
 def load_cards(raw_path, conf_path):
@@ -1005,7 +1006,33 @@ def main():
         action="store_true",
         help="with --refs: run even though the glossary file differs from the one the refs were cut with",
     )
+    ap.add_argument(
+        "--name-score",
+        metavar="DIR",
+        help="score an existing run output directory by glossary names (offline; no model calls)",
+    )
+    ap.add_argument(
+        "--markdown",
+        metavar="OUT.md",
+        help="with --name-score: also write the markdown name-score table to this file",
+    )
+    ap.add_argument(
+        "--detail",
+        metavar="OUT.jsonl",
+        help="with --name-score: write per-line name detail to this JSONL file (local; may hold line text)",
+    )
     a = ap.parse_args()
+
+    if a.name_score:
+        if not os.path.isdir(a.name_score):
+            sys.exit(f"--name-score: {a.name_score!r} is not a directory")
+        if a.dump_refs:
+            sys.exit("--name-score scores an existing run directory; do not combine it with --dump-refs")
+        gloss = glossary.load(a.glossary)
+        summary, details = name_score.score_directory(a.name_score, gloss, refs_path=a.refs or None)
+        print(name_score.format_markdown(summary))
+        name_score.write_outputs(summary, details, a.json, a.markdown, a.detail)
+        return
 
     if a.dump_refs and a.refs:
         sys.exit("--dump-refs and --refs are two separate steps; give one")
@@ -1138,6 +1165,17 @@ def main():
 
     bounds = [*coverage_bounds(scores, all_targets, targets, a.limit, gloss), *extra_bounds]
     print(format_summary(rank_models(scores, a.shortlist), bounds))
+    if a.refs:
+        arms_rows = {
+            m: [
+                {"orig": c["text"], "out": outs[m][i] if i < len(outs[m]) else "", "ref": c.get("_ref", "")}
+                for i, c in enumerate(targets)
+            ]
+            for m in a.models
+        }
+        name_summary, _ = name_score.summarize_arms(arms_rows, name_score.glossary_name_entries(gloss))
+        print("\n=== NAME SCORE (glossary names in ref/ASR/repaired) ===")
+        print(name_score.format_markdown(name_summary))
 
 
 if __name__ == "__main__":

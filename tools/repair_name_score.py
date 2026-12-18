@@ -1,0 +1,321 @@
+"""Name-level scoring for the repair bake-off.
+
+The WER lens cannot judge name repair: almost every accepted repair is a name edit, and a reference
+subtitle track often spells names differently from the show's glossary. This module scores repair
+outputs by the glossary names present in three lines per target: the reference subtitle line, the
+original ASR line, and the arm's repaired line.
+
+Matching is **glossary-driven**. A glossary entry is its canonical spelling plus any aliases from
+`hard_fixes`/`token_fixes`/`phrase_fixes` (the misspelled and corrected sides). Text is compared
+case- and punctuation-insensitively, whole-word, so `ALDER,` matches `Alder` and `Alderwood` does
+not. Consequently, a name the reference spells differently from the glossary and without an alias
+for that spelling is invisible: it never counts as present in the reference, so a repair to the
+glossary spelling cannot count as fixed (and if it was absent from the ASR line it counts as
+inserted). That is the deliberate cost of a glossary-driven score.
+
+Per target and name entry:
+  fixed              in the reference, absent from the ASR line, present after repair
+  broken             present in the ASR line and the reference, absent after repair
+  inserted           present after repair only (in neither the ASR line nor the reference)
+  missed             in the reference, absent from the ASR line and still absent after repair
+  unchanged-correct  in the reference, the ASR line and after repair
+  net                fixed - broken - inserted
+
+Name counts are per target per glossary entry (a repeated name counts once on that line). Error and
+empty markers (`<ERROR ...>`, `<EMPTY ...>`) count as no change: repaired names fall back to the ASR
+line. `--name-score DIR` scores an existing bake-off run directory offline: result JSON files from
+`tools/bakeoff.py --json` plus a `--dump-refs` refs file when rows do not carry their own `ref`.
+Per-line detail rows are marked and ignored as input, so a detail file inside the run directory
+does not affect rescoring.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import dataclass
+
+COUNT_FIELDS = ("fixed", "broken", "inserted", "missed", "unchanged_correct")
+_TOKEN_RE = re.compile(r"[^\W_]+")
+
+
+@dataclass(frozen=True)
+class NameEntry:
+    """One glossary name identity and its normalized whole-word aliases."""
+
+    name: str
+    aliases: tuple[tuple[str, ...], ...]
+
+
+def _tokens(text):
+    """Lower-cased alphanumeric word tokens (case- and punctuation-insensitive)."""
+    return tuple(_TOKEN_RE.findall((text or "").casefold()))
+
+
+def _add_alias(aliases, text):
+    toks = _tokens(text)
+    if toks and toks not in aliases:
+        aliases.append(toks)
+
+
+def glossary_name_entries(gloss):
+    """Every glossary name identity with its aliases, in glossary order.
+
+    Names and phrases are canonical identities; the keys and values of token_fixes/phrase_fixes (or
+    raw hard_fixes) are added to the identity of the corrected spelling. Aliases merge when their
+    canonical spellings differ only by case or punctuation."""
+    cfg = gloss or {}
+    fixes = {}
+    for field in ("token_fixes", "phrase_fixes", "hard_fixes"):
+        for wrong, right in (cfg.get(field) or {}).items():
+            if isinstance(wrong, str) and isinstance(right, str) and wrong.strip() and right.strip():
+                fixes[wrong] = right
+
+    canonical, aliases_by_key = {}, {}
+
+    def key_for(text):
+        toks = _tokens(text)
+        if not toks:
+            return None
+        key = " ".join(toks)
+        if key not in canonical:
+            canonical[key] = text
+            aliases_by_key[key] = []
+        return key
+
+    for field in ("names", "phrases"):
+        for raw in cfg.get(field) or []:
+            if isinstance(raw, str):
+                key = key_for(raw)
+                if key:
+                    _add_alias(aliases_by_key[key], raw)
+    for wrong, right in fixes.items():
+        key = key_for(right)
+        if key:
+            _add_alias(aliases_by_key[key], right)
+            _add_alias(aliases_by_key[key], wrong)
+
+    return [NameEntry(canonical[key], tuple(aliases_by_key[key])) for key in canonical]
+
+
+def present_indices(text, entries):
+    """Indices of glossary name entries present in ``text`` as whole-word alias matches."""
+    toks = _tokens(text)
+    if not toks:
+        return set()
+    found = set()
+    for i, entry in enumerate(entries):
+        for alias in entry.aliases:
+            n = len(alias)
+            if n <= len(toks) and any(toks[j : j + n] == alias for j in range(len(toks) - n + 1)):
+                found.add(i)
+                break
+    return found
+
+
+def classify_line(ref, orig, repaired, entries):
+    """({count: n}, {name: status}) for one target line."""
+    in_ref, in_orig, in_rep = present_indices(ref, entries), present_indices(orig, entries), present_indices(repaired, entries)
+    counts = dict.fromkeys(COUNT_FIELDS, 0)
+    names = {}
+    for i, entry in enumerate(entries):
+        r, o, p = i in in_ref, i in in_orig, i in in_rep
+        if r and not o and p:
+            kind = "fixed"
+        elif r and o and not p:
+            kind = "broken"
+        elif not r and not o and p:
+            kind = "inserted"
+        elif r and not o and not p:
+            kind = "missed"
+        elif r and o and p:
+            kind = "unchanged_correct"
+        else:
+            continue
+        counts[kind] += 1
+        names[entry.name] = kind
+    return counts, names
+
+
+def _row_text(row, *keys):
+    for key in keys:
+        value = row.get(key)
+        if isinstance(value, str):
+            return value
+    return ""
+
+
+def _no_change_marker(text):
+    return not isinstance(text, str) or text.startswith(("<ERROR", "<EMPTY"))
+
+
+def score_rows(rows, entries):
+    """(totals, per-line details) for one arm's rows. ``rows`` carry orig/out/ref (or repaired/reference)."""
+    totals = dict.fromkeys((*COUNT_FIELDS, "net"), 0)
+    details = []
+    for i, row in enumerate(rows):
+        row = row if isinstance(row, dict) else {}
+        orig = _row_text(row, "orig", "text")
+        raw_out = _row_text(row, "out", "repaired")
+        repaired = orig if _no_change_marker(raw_out) else raw_out
+        ref = _row_text(row, "ref", "reference")
+        counts, names = classify_line(ref, orig, repaired, entries)
+        for field in COUNT_FIELDS:
+            totals[field] += counts[field]
+        details.append(
+            {
+                "idx": i,
+                "orig": orig,
+                "ref": ref,
+                "repaired": repaired,
+                "names": names,
+                "counts": {field: counts[field] for field in COUNT_FIELDS},
+            }
+        )
+    totals["net"] = totals["fixed"] - totals["broken"] - totals["inserted"]
+    return totals, details
+
+
+def summarize_arms(arms_rows, entries):
+    """({arm: counts}, [per-line detail with arm]) for already-loaded arm rows."""
+    summary, details = {}, []
+    for arm in sorted(arms_rows):
+        totals, rows = score_rows(arms_rows[arm], entries)
+        summary[arm] = totals
+        details.extend({"arm": arm, **row} for row in rows)
+    return summary, details
+
+
+DETAIL_MARKER = "name_score_detail"
+
+
+def _is_detail_row(value):
+    return isinstance(value, dict) and (value.get(DETAIL_MARKER) is True or "names" in value or "counts" in value)
+
+
+def _is_result_row(value):
+    return isinstance(value, dict) and not _is_detail_row(value) and any(k in value for k in ("orig", "text")) and "out" in value
+
+
+def _load_ref_targets(path):
+    try:
+        data = json.load(open(path, encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise SystemExit(f"name-score: cannot read refs file {path!r} ({type(e).__name__})") from None
+    targets = data.get("targets") if isinstance(data, dict) else None
+    if not isinstance(targets, list):
+        raise SystemExit(f"name-score: {path!r} is not a --dump-refs file")
+    return [t for t in targets if isinstance(t, dict)]
+
+
+def load_run_dir(run_dir, refs_path=None):
+    """({arm: rows}, refs targets) from a bake-off run output directory.
+
+    Reads `--json` result files (a `{arm: [rows]}` object, a bare row list named after the file, or
+    JSONL rows with an arm/model field) and any `--dump-refs` refs file (an object with a `targets`
+    list). A refs file passed explicitly overrides files found in the directory."""
+    arms, ref_targets = {}, []
+    try:
+        names = sorted(os.listdir(run_dir))
+    except OSError as e:
+        raise SystemExit(f"name-score: cannot read directory {run_dir!r} ({type(e).__name__})") from None
+    for fname in names:
+        if fname.startswith(".") or not fname.endswith((".json", ".jsonl")):
+            continue
+        path = os.path.join(run_dir, fname)
+        if not os.path.isfile(path):
+            continue
+        if fname.endswith(".jsonl"):
+            try:
+                lines = [json.loads(line) for line in open(path, encoding="utf-8") if line.strip()]
+            except (OSError, ValueError):
+                continue
+            for row in lines:
+                if not _is_result_row(row):
+                    continue
+                arm = row.get("arm") or row.get("model") or os.path.splitext(fname)[0]
+                arms.setdefault(str(arm), []).append(row)
+            continue
+        try:
+            data = json.load(open(path, encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and isinstance(data.get("targets"), list):
+            ref_targets.extend(t for t in data["targets"] if isinstance(t, dict))
+            continue
+        if isinstance(data, dict):
+            for arm, rows in data.items():
+                if isinstance(rows, list) and rows and all(_is_result_row(r) for r in rows):
+                    arms.setdefault(str(arm), []).extend(rows)
+            continue
+        if isinstance(data, list) and data and all(_is_result_row(r) for r in data):
+            arm = data[0].get("arm") or data[0].get("model") or os.path.splitext(fname)[0]
+            arms.setdefault(str(arm), []).extend(data)
+    if refs_path:
+        ref_targets = _load_ref_targets(refs_path)
+
+    # Rows from newer anchored runs carry their own ref. Older rows are paired by original text
+    # against the refs targets, skipping targets the run filtered out (e.g. unanchored ones).
+    for rows in arms.values():
+        pointer = 0
+        for row in rows:
+            if isinstance(row.get("ref"), str):
+                continue
+            if isinstance(row.get("reference"), str):
+                row["ref"] = row["reference"]
+                continue
+            orig = _row_text(row, "orig", "text")
+            ref = ""
+            for j in range(pointer, len(ref_targets)):
+                if ref_targets[j].get("text") == orig:
+                    ref = ref_targets[j].get("ref", "")
+                    pointer = j + 1
+                    break
+            row["ref"] = ref if isinstance(ref, str) else ""
+    return arms, ref_targets
+
+
+def score_directory(run_dir, gloss, refs_path=None):
+    """(summary, details) for every arm found in a bake-off run output directory."""
+    arms, _ = load_run_dir(run_dir, refs_path)
+    return summarize_arms(arms, glossary_name_entries(gloss))
+
+
+def _escape_cell(text):
+    return str(text).replace("|", "\\|")
+
+
+def format_markdown(summary):
+    """The counts-only markdown table, one row per arm."""
+    lines = [
+        "| arm | fixed | broken | inserted | missed | unchanged-correct | net |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for arm in sorted(summary):
+        s = summary[arm]
+        lines.append(
+            f"| {_escape_cell(arm)} | {s['fixed']} | {s['broken']} | {s['inserted']} | "
+            f"{s['missed']} | {s['unchanged_correct']} | {s['net']} |"
+        )
+    return "\n".join(lines)
+
+
+def report_json(summary):
+    """The counts-only JSON report."""
+    return {"arms": summary}
+
+
+def write_outputs(summary, details, json_path=None, markdown_path=None, detail_path=None):
+    """Write the optional markdown, JSON summary and per-line JSONL detail files."""
+    if markdown_path:
+        with open(markdown_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(format_markdown(summary) + "\n")
+    if json_path:
+        with open(json_path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(report_json(summary), f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    if detail_path:
+        with open(detail_path, "w", encoding="utf-8", newline="\n") as f:
+            for row in details:
+                f.write(json.dumps({DETAIL_MARKER: True, **row}, ensure_ascii=False) + "\n")
