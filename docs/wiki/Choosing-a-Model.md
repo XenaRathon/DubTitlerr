@@ -116,7 +116,7 @@ same variables.
 
 **Know where your text goes.** Every repair request carries the dub line, the lines around it,
 the glossary names and the overlapping fansub line. A hosted repair API is your choice with your
-own key; the One Piece comparison below includes a hosted model. `tools/bakeoff.py` can test a
+own key; the comparison below includes hosted models. `tools/bakeoff.py` can test a
 candidate on real target lines before you switch (`--openai-url`, `--key-env`, `--models`).
 
 ### Measured repair comparison (2026-08-31)
@@ -157,21 +157,43 @@ and `phi4-mini` fabricated an entire line on MARRIAGETOXIN. `qwen3-4b-instruct` 
 2026-08-31 unanchored verdict-bake-off's exact-match leader (59/90 against `nanbeige4.2-3b`'s
 43/90).
 
-### Repair on the One Piece closed captions (2026-12-17)
+### Repair results on three sources
 
-Tested on One Piece S23E09 against the English closed captions: 105 repair targets, baseline
-error rate with no repair 17.21% full / 10.45% without songs.
+Three sources with a glossary and an English ASS reference track were tested: Frieren S01E19,
+Fire Force S02E01 and One Piece S23E09. One Piece has 105 repair targets and a baseline error
+rate with no repair of 17.21% full / 10.45% without songs.
 
-| Run                                                                | Error rate, full | Error rate, without songs | Change vs no repair                                                                                             | Notes                                                                                        |
-| ------------------------------------------------------------------ | ---------------: | ------------------------: | --------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| No repair (baseline)                                               |           17.21% |                    10.45% | baseline                                                                                                        | —                                                                                            |
-| DeepSeek v4.1-flash, reasoning off                                 |           17.54% |                    10.83% | slightly worse (+0.33 pt; 95% interval above 0)                                                                 | 24 of 27 proposed repairs accepted; 0 failed requests; about $0.003 and 70 s for the episode |
-| DeepSeek v4.1-flash, reasoning on, max_tokens 1024                 |                — |                         — | 53% of requests failed (reasoning used the token budget before any answer); at 8192 tokens, same error-rate tie | at 8192 tokens: 17% still failed, about $0.14 and 23 min                                     |
-| Local qwen3-4b-instruct (the default; llama.cpp on a consumer GPU) |           17.67% |                    10.97% | slightly worse (+0.46 pt)                                                                                       | 23 of 24 accepted; 0 failures; 15 s                                                          |
+**Two lenses.** Word error rate compares the repaired text with the reference subtitle track word
+by word, so a correct name the captions spell differently still counts as an error and the metric
+cannot reward a correct name fix. The name lens counts glossary names against the episode's
+reference subtitle track and glossary with `tools/bakeoff.py --name-score`: fixed, broken,
+inserted, missed, unchanged-correct and net (`fixed - broken - inserted`).
 
-**On this measure no repair model beats no repair.** Almost every accepted repair is a name edit,
-and the captions often spell names differently, so this error-rate measure cannot reward a
-correct name fix. A name-level score is being added; this section will be updated.
+| Run                                                                | Frieren S01E19 | Fire Force S02E01 | One Piece S23E09 (full) | One Piece S23E09 (without songs) | Notes                                                                                                                                                                       |
+| ------------------------------------------------------------------ | -------------: | ----------------: | ----------------------: | -------------------------------: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No repair (baseline)                                               |          6.99% |            13.62% |                  17.21% |                           10.45% | baseline                                                                                                                                                                    |
+| Local qwen3-4b-instruct (the default; llama.cpp on a consumer GPU) |          6.79% |            13.85% |                  17.67% |                           10.97% | slightly worse than no repair on One Piece (+0.46 pt; 95% interval above 0); 23 of 24 accepted; 0 failures; 15-18 s per episode                                             |
+| DeepSeek v4.1-flash, reasoning off                                 |          6.71% |            13.22% |                  17.54% |                           10.83% | slightly worse than no repair on One Piece (+0.33 pt; 95% interval above 0); 24 of 27 proposed repairs accepted; 0 failed requests; 70-90 s per episode, about $0.002-0.003 |
+| DeepSeek v4.1-flash, reasoning on, max_tokens 1024                 |              — |                 — |                       — |                                — | 53% of requests failed (reasoning used the token budget before any answer); at 8192 tokens 17% still failed, same error-rate tie, about $0.14 and 23 min                    |
+| LongCat-2.5, thinking off                                          |          7.31% |            13.71% |                  17.34% |                           10.59% | 3-4.5 min per episode                                                                                                                                                       |
+
+On WER, no repair model beats no repair. Pooled WER: every arm ties no repair.
+
+#### Name-level results
+
+Each cell is fixed/broken/inserted/net; net = fixed - broken - inserted.
+
+| Source                       | local qwen3-4b | DeepSeek v4.1-flash (reasoning off) | LongCat-2.5 (thinking off) |
+| ---------------------------- | -------------- | ----------------------------------- | -------------------------- |
+| Frieren S01E19               | 6/0/5/+1       | 7/0/0/+7                            | 7/0/3/+4                   |
+| Fire Force S02E01            | 9/0/7/+2       | 10/0/1/+9                           | 11/0/2/+9                  |
+| One Piece S23E09             | 1/0/9/-8       | 2/0/9/-7                            | 4/0/10/-6                  |
+| Pooled, Frieren + Fire Force | 15/0/12/+3     | 17/0/1/+16                          | 18/0/5/+13                 |
+
+No model broke a correct name in any episode.
+
+**One Piece caveat:** this episode's caption track spells almost none of the glossary names the
+glossary way, so its rows cannot credit correct repairs; treat them as uninformative.
 
 **Switching reasoning off.** Use `REPAIR_EXTRA_BODY` (or the repair Connection's extra-body
 field; `openai` backend only) to pass the provider's switch: `{"reasoning_effort":"none"}` for
