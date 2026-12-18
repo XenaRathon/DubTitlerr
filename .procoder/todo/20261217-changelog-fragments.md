@@ -30,3 +30,28 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Result
 
+Implemented on branch `feat/changelog-fragments`.
+
+### What changed
+
+- `changelog.d/README.md` and `.gitkeep`: fragment directory and format (first line `### Added|Changed|Fixed|Security|Removed`, then the bullet line(s) exactly as they should appear).
+- `scripts/changelog_fold.py`: stdlib-only `--version X.Y.Z --date YYYY-MM-DD [--dry-run]` folder; validates every fragment before touching anything (unknown heading or empty body -> exit 1 naming the file, nothing written), moves `[Unreleased]` entries plus sorted fragments into a `## X.Y.Z - YYYY-MM-DD` section grouped in the order `CHANGELOG.md` uses (`Added`, `Changed`, `Fixed`, `Security`, `Removed`), leaves `[Unreleased]` empty, writes atomically, deletes folded fragment `.md` files (keeps `README.md`/`.gitkeep`), and no-ops with `nothing to fold` when both are empty.
+- `tests/test_changelog_fold.py`: invented-entry tests for `[Unreleased]` only, fragments only, both, several headings/order, unknown heading, empty fragment, `--dry-run`, no-op, and heading format.
+- `CONTRIBUTING.md`, `docs/AGENT-GUIDE.md` (convention and PR checklist), `.github/PULL_REQUEST_TEMPLATE.md`: point PRs at `changelog.d/<short-slug>.md` instead of editing `CHANGELOG.md` directly. Also updated `.procoder/github/PULL_REQUEST_TEMPLATE.md`, the procoder gate's master copy required to sync `.github/PULL_REQUEST_TEMPLATE.md`.
+- `AGENTS.md` was not changed: it does not mention CHANGELOG lines, so no per-editor copies were regenerated. `CHANGELOG.md`, `.github/workflows/`, and `scripts/check_docs_drift.py` were not touched.
+
+### Evidence
+
+- RED first: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_changelog_fold.py` failed at collection with `ModuleNotFoundError: No module named 'scripts.changelog_fold'`; after implementation the same file passed (8 tests).
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q` -> `EXIT=0` (output reached `[100%]`).
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> `EXIT=0`, `procoder gate: 6 clean, 0 unformatted, 0 unchecked, 1 out of scope, 15 hygiene finding(s) (0 blocking)`.
+- Scope: `git status` shows only `changelog.d/`, `scripts/changelog_fold.py`, `tests/test_changelog_fold.py`, `CONTRIBUTING.md`, `docs/AGENT-GUIDE.md`, `.github/PULL_REQUEST_TEMPLATE.md`, `.procoder/github/PULL_REQUEST_TEMPLATE.md`, and this task file.
+
+### Nightly release procedure change (one line)
+
+Before tagging, run: `scripts/changelog_fold.py --version X.Y.Z --date <today>` (e.g. `python3 scripts/changelog_fold.py --version X.Y.Z --date 2026-12-17`) to fold the fragments and `[Unreleased]` entries into the dated release section.
+
+### Escalations
+
+None.
+

@@ -165,10 +165,11 @@ Both finish clean before a PR. Conventions:
 - Write product sidecars through `common.atomic_write` (temporary file plus `os.replace`), so a failed write leaves the previous output intact.
 - Record each stage result through `common.write_stage` with a name from `common.STAGE_OUTCOMES`; a failed outcome blocks mux.
 - For API failures log a fixed diagnostic, the exception class or the HTTP status. Response bodies and exception text can carry a key.
-- Put user-visible changes under `## [Unreleased]` in `CHANGELOG.md`. A release moves them under a dated `## <version>` heading, and updates this guide, the README and the wiki in the same pass. `TRANSCRIBE_VERSION` and `TEXT_VERSION` in `common.py` decide whether a change reaches already-processed episodes; read their history before deciding on a bump.
+- Put user-visible changes in a `changelog.d/<short-slug>.md` fragment: the first line is the `###` section (`### Added`, `### Changed`, `### Fixed`, `### Security` or `### Removed`), followed by the bullet line(s) exactly as they should appear; do not edit `CHANGELOG.md` directly. A release folds the fragments and the current `[Unreleased]` entries into a dated `## X.Y.Z - YYYY-MM-DD` heading with `scripts/changelog_fold.py --version X.Y.Z --date YYYY-MM-DD`, and updates this guide, the README and the wiki in the same pass. `TRANSCRIBE_VERSION` and `TEXT_VERSION` in `common.py` decide whether a change reaches already-processed episodes; read their history before deciding on a bump.
 
 PR checklist:
 
+- [ ] A user-visible change has a `changelog.d/<short-slug>.md` fragment and `CHANGELOG.md` is not edited directly.
 - [ ] Tests cover the behaviour and its failure path.
 - [ ] A failed stage cannot leave a current-looking `.done` stamp or overwrite the last good output.
 - [ ] New settings, outcomes and sidecars are documented where their full list lives (section 3).
