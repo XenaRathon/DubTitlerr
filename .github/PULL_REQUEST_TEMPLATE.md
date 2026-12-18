@@ -14,6 +14,10 @@
 
 <!-- What was run, and what proved it works. "Tests pass" needs the command. -->
 
+## Changelog
+
+<!-- User-visible change? Add a changelog.d/<short-slug>.md fragment; do not edit CHANGELOG.md directly. -->
+
 ## Notes for the reviewer
 
 <!-- Anything that saves the reviewer time: where to start, what to skip. -->
