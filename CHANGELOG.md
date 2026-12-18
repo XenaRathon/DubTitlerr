@@ -10,11 +10,11 @@ that shipped since.
 
 ## 0.4.4 - 2026-12-18
 
-A patch release on 0.4.3. It adds optional decision-model providers and measured guidance for choosing models; the default speech model and sidecar output are unchanged.
+A patch release on 0.4.3. It adds optional decision-model providers and measured guidance for choosing models; the default speech model and sidecar output are unchanged. The shipped decision-model default (`inception/mercury-decide:free`) was withdrawn by OpenRouter (HTTP 404) and removed, so `VERIFY_DECISION_MODEL` has no default and verification needs a chosen provider (see the [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model) page).
 
 ### Added
 
-- **Celeris as a production glossary decision provider.** Set `VERIFY_DECISION_MODEL=celeris-1.1-decision` (or configure a decision Connection with Celeris's URL and `celeris-1.1-decision`) and verification uses Celeris's OpenAI Decisions API with the key named by `CELERIS_API_KEY` by default. Verify uses the rule-explicit wording from the bake-off for Celeris only; OpenRouter and CommandCode keep the v1 wording. The decision Connection accepts the Celeris host over https. `inception/mercury-decide:free` now returns HTTP 404 and has been removed from the decision allow-list and the bake-off arms; `VERIFY_DECISION_MODEL` has no default, so choose a decision model or a decision Connection before enabling the decision backend.
+- **Celeris as a production glossary decision provider.** Set `VERIFY_DECISION_MODEL=celeris-1.1-decision` (or configure a decision Connection with Celeris's URL and `celeris-1.1-decision`) and verification uses Celeris's OpenAI Decisions API with the key named by `CELERIS_API_KEY` by default. Verify uses the rule-explicit wording from the bake-off for Celeris only; OpenRouter and CommandCode keep the v1 wording. The decision Connection accepts the Celeris host over https.
 - **Local llama.cpp decision provider.** Set `VERIFY_DECISION_PROVIDER=local` with `VERIFY_DECISION_MODEL` and `VERIFY_DECISION_URL` (or configure a `local` decision Connection) to send the documented `POST /v1/systemone` request to a self-hosted llama.cpp decision server. It uses plain v1 verify framing, accepts https to any host or plain http only to a loopback or private-network address (bad ports are refused), and sends the optional bearer key named by `LOCAL_DECISION_API_KEY` only when that variable is set. The bake-off gains a `local-decision` arm with `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` / `_MODEL` overrides.
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
 - **Developer tool: name-level scoring in the repair bake-off.** `tools/bakeoff.py --name-score DIR --glossary FILE` rescores an existing run directory offline, reporting fixed, broken, inserted, missed, unchanged-correct and net glossary-name counts per arm in markdown and JSON (optional per-line detail), with no model calls.
@@ -30,6 +30,7 @@ A patch release on 0.4.3. It adds optional decision-model providers and measured
 
 ### Fixed
 
+- **The shipped decision-model default was withdrawn.** OpenRouter withdrew `inception/mercury-decide:free` (HTTP 404), so it has been removed from the decision allow-list and the bake-off arms. `VERIFY_DECISION_MODEL` has no default and verification needs a chosen provider or decision Connection (see the [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model) page).
 - **Docs: stale text and agent notes.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in, drop the retired Jules instructions, and are rewritten for agent readers with the same rules and facts; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
 
 ## 0.4.3 - 2026-12-17
