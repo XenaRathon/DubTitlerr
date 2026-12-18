@@ -1,6 +1,6 @@
 # feat(release): a "Contract changes" section at the top of every release's notes
 
-Status: open
+Status: closed 2026-12-18
 Created: 2026-12-18
 Type: code
 Review: single
@@ -28,9 +28,9 @@ Mechanism (decided): a fragment heading `### Contract changes` that `scripts/cha
 
 ## Evidence
 
-<!-- close-gate:begin sha256=65dcd2c2acdf9cf7e9d2fd244154734aea3cd6b6f5f9314975c3cb5be90fb8c1 -->
+<!-- close-gate:begin sha256=f8d65a19765b7c3d0822e14d7d2db92a8b578fbf4829ec47b0d4233a76df9882 -->
 
-Head: 96abf8356feeaa1b08703753295ff94068028629
+Head: 5e04bca6f6c2523e55761a7e2952a0b497e8b683
 Criteria sha256: fd00068216ff2c9173b3cf4784f82854efce449e1517d5eec7aa7952b30e60eb
 
 - reviewer: code-reviewer; review_sha 3cf63092d1152ade6807f83950c2597166d5e074; verdict PASS; file /home/xena/work/code/.team/reviews/20261218-contract-changes-notes/reviewer-3cf6309.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
@@ -41,16 +41,16 @@ CI source: gh api XenaRathon/DubTitlerr
 
 | Check                           | Conclusion | URL                                                                                |
 | ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
-| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50390997183/job/155468642253 |
-| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50390997183/job/155468642072 |
-| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50390997183/job/155468641554 |
-| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/155469090913                         |
-| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468657080 |
-| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468657008 |
-| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468657073 |
-| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468656995 |
-| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468656967 |
-| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468656422 |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392404621/job/155473573585 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392404621/job/155473573426 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392404621/job/155473573073 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/155473944408                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392415566/job/155473600884 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392415566/job/155473600358 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392415566/job/155473600713 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392415566/job/155473600787 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392415566/job/155473601113 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50392415566/job/155473600936 |
 
 <!-- close-gate:end -->
 
