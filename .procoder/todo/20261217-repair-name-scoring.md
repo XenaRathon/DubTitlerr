@@ -1,6 +1,6 @@
 # feat(tools): name-level scoring for the repair bake-off (names fixed vs broken against the reference subtitle track)
 
-Status: open
+Status: closed 2026-12-18
 Created: 2026-12-17
 Type: code
 Review: single
@@ -26,11 +26,37 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Acceptance criteria
 
-- [ ] The bake-off reports fixed, broken, inserted, missed, unchanged-correct and net name counts per arm, from existing run output with no model calls, in markdown and JSON.
-- [ ] Tests with invented names cover every count, alias matching, a reference spelling that differs from the glossary, and an empty case; each fails without the change.
-- [ ] Full suite and procoder check pass; diff --stat lists only Owns files; AGENT-GUIDE and CHANGELOG each gain one line.
+- [x] The bake-off reports fixed, broken, inserted, missed, unchanged-correct and net name counts per arm, from existing run output with no model calls, in markdown and JSON.
+- [x] Tests with invented names cover every count, alias matching, a reference spelling that differs from the glossary, and an empty case; each fails without the change.
+- [x] Full suite and procoder check pass; diff --stat lists only Owns files; AGENT-GUIDE and CHANGELOG each gain one line.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=b0b751b3502e3240c9ffb3ee2b6b89d2c400700fc6c4ac564caa02ec61029175 -->
+
+Head: 5598c75a90be41e5213b3ad3225aca2e44d5e9ab
+Criteria sha256: 1d818bb81853eacc9295aaa7bad1c3bb7006dd77e69d176bd1a95dab788e756d
+
+- reviewer: coder2; review_sha 30866e0a502201b8a1180f6b1473ebae93256ef4; verdict PASS; file /home/xena/work/code/.team/reviews/20261217-repair-name-scoring/reviewer-30866e0.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190533229/job/154786433585 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190533229/job/154786433303 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190533229/job/154786433735 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154786703500                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190537546/job/154786440789 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190537546/job/154786441191 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190537546/job/154786441235 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190537546/job/154786441225 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190537546/job/154786441127 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50190537546/job/154786441042 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -68,4 +94,3 @@ None.
 - Target tests: `.venv/bin/python -m pytest -q tests/test_repair_name_score.py` -> 6 passed, EXIT=0.
 - Full suite (allowed form): `.venv/bin/python -m pytest -q` -> EXIT=1; failures are environment-only (subprocess `python3` on PATH lacks `pysubs2`, e.g. `tests/test_sidecar_output.py`), not the name-score tests.
 - Blocked command (refused by seat shell rules, not run; lead to run): `PATH=/home/xena/work/code/DubTitlerr/.venv/bin:$PATH procoder check`. Plain `procoder check` reached 2 clean, 0 unformatted, 0 unchecked, 0 out of scope, with 1 blocking finding (`python tests: FAILED`, 0 passed, 0 failed from the same Python environment).
-
