@@ -40,7 +40,10 @@ def test_fold_unreleased_only_moves_entries_into_the_dated_section(tmp_path, mon
     _setup(tmp_path, unreleased="### Added\n\n- **Old note.** Kept.\n")
     assert _run(monkeypatch, tmp_path) == 0
     text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "## [Unreleased]\n\n## 0.5.0 - 2026-12-18\n\n### Added\n\n- **Old note.** Kept." in text
+    assert (
+        "## [Unreleased]\n\n## 0.5.0 - 2026-12-18\n\n### Contract changes\n\n- None.\n\n### Added\n\n- **Old note.** Kept."
+        in text
+    )
     assert "## 0.4.3 - 2026-12-17" in text and "- **Old release entry.**" in text
     assert text.count("## [Unreleased]") == 1
 
@@ -55,7 +58,11 @@ def test_fold_fragments_only_and_deletes_them(tmp_path, monkeypatch):
     )
     assert _run(monkeypatch, tmp_path) == 0
     text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert "## 0.5.0 - 2026-12-18\n\n### Added\n\n- **Added via fragment.**\n\n### Fixed\n\n- **Fixed via fragment.**" in text
+    assert (
+        "## 0.5.0 - 2026-12-18\n\n### Contract changes\n\n- None.\n\n"
+        "### Added\n\n- **Added via fragment.**\n\n"
+        "### Fixed\n\n- **Fixed via fragment.**"
+    ) in text
     assert not (d / "one.md").exists() and not (d / "two.md").exists()
     assert (d / "README.md").exists() and (d / ".gitkeep").exists()
 
@@ -73,6 +80,7 @@ def test_fold_merges_unreleased_and_fragments_with_existing_entries_first(tmp_pa
     text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
     block = text.split("## 0.5.0 - 2026-12-18\n\n", 1)[1].split("\n\n## 0.4.3", 1)[0]
     assert block == (
+        "### Contract changes\n\n- None.\n\n"
         "### Added\n\n- Existing added.\n- Fragment added.\n\n"
         "### Changed\n\n- Existing changed.\n\n"
         "### Fixed\n\n- Fragment fixed."
@@ -94,7 +102,14 @@ def test_fold_groups_all_sections_in_the_order_changelog_uses(tmp_path, monkeypa
     text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
     block = text.split("## 0.5.0 - 2026-12-18\n\n", 1)[1].split("\n\n## 0.4.3", 1)[0]
     headings = re.findall(r"^### .+$", block, flags=re.M)
-    assert headings == ["### Added", "### Changed", "### Fixed", "### Security", "### Removed"]
+    assert headings == [
+        "### Contract changes",
+        "### Added",
+        "### Changed",
+        "### Fixed",
+        "### Security",
+        "### Removed",
+    ]
     assert "## 0.5.0 - 2026-12-18" in text
 
 
@@ -128,6 +143,8 @@ def test_dry_run_prints_the_new_section_and_changes_nothing(tmp_path, monkeypatc
     assert _run(monkeypatch, tmp_path, "--dry-run") == 0
     out = capsys.readouterr().out
     assert "## 0.5.0 - 2026-12-18" in out
+    assert "### Contract changes\n\n- None." in out
+    assert out.index("### Contract changes") < out.index("### Added") < out.index("### Changed")
     assert "### Added\n\n- Fragment added." in out and "### Changed\n\n- Existing changed." in out
     assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == before
     assert (d / "frag.md").exists()
@@ -139,3 +156,68 @@ def test_no_fragments_and_empty_unreleased_is_a_noop(tmp_path, monkeypatch, caps
     assert _run(monkeypatch, tmp_path) == 0
     assert "nothing to fold" in capsys.readouterr().out.lower()
     assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == before
+
+
+def test_contract_changes_section_is_first_when_a_fragment_has_one(tmp_path, monkeypatch):
+    _setup(
+        tmp_path,
+        fragments={
+            "contract.md": "### Contract changes\n\n- Added env var `NEW_SETTING`.\n",
+            "added.md": "### Added\n\n- New feature.\n",
+        },
+    )
+    assert _run(monkeypatch, tmp_path) == 0
+    text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
+    block = text.split("## 0.5.0 - 2026-12-18\n\n", 1)[1].split("\n\n## 0.4.3", 1)[0]
+    assert block == ("### Contract changes\n\n- Added env var `NEW_SETTING`.\n\n### Added\n\n- New feature.")
+
+
+def test_a_mixed_fragment_can_carry_contract_and_added_sections(tmp_path, monkeypatch):
+    _setup(
+        tmp_path,
+        fragments={
+            "mixed.md": (
+                "### Added\n\n- Added via mixed fragment.\n\n### Contract changes\n\n- Changed the default for `OUTPUT_SUFFIX`.\n"
+            ),
+            "fixed.md": "### Fixed\n\n- Fixed via another fragment.\n",
+        },
+    )
+    assert _run(monkeypatch, tmp_path) == 0
+    text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
+    block = text.split("## 0.5.0 - 2026-12-18\n\n", 1)[1].split("\n\n## 0.4.3", 1)[0]
+    headings = re.findall(r"^### .+$", block, flags=re.M)
+    assert headings == ["### Contract changes", "### Added", "### Fixed"]
+    assert "### Contract changes\n\n- Changed the default for `OUTPUT_SUFFIX`." in block
+    assert "### Added\n\n- Added via mixed fragment." in block
+    assert "### Fixed\n\n- Fixed via another fragment." in block
+    assert not (tmp_path / "changelog.d" / "mixed.md").exists()
+
+
+def test_contract_changes_default_is_not_used_when_a_fragment_provides_it(tmp_path, monkeypatch):
+    _setup(
+        tmp_path,
+        fragments={"contract.md": "### Contract changes\n\n- Removed env var `OLD_SETTING`.\n"},
+    )
+    assert _run(monkeypatch, tmp_path) == 0
+    text = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert "### Contract changes\n\n- Removed env var `OLD_SETTING`." in text
+    assert "- None." not in text.split("## 0.5.0 - 2026-12-18", 1)[1].split("## 0.4.3", 1)[0]
+
+
+def test_dry_run_with_contract_line_prints_it_first_and_changes_nothing(tmp_path, monkeypatch, capsys):
+    d = _setup(
+        tmp_path,
+        fragments={
+            "mixed.md": (
+                "### Changed\n\n- Changed thing.\n\n### Contract changes\n\n- Added webhook route `/api/webhook/new`.\n"
+            ),
+        },
+    )
+    before = (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert _run(monkeypatch, tmp_path, "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert out.startswith("## 0.5.0 - 2026-12-18\n\n### Contract changes\n\n- Added webhook route `/api/webhook/new`.")
+    assert out.index("### Contract changes") < out.index("### Changed")
+    assert "- None." not in out
+    assert (tmp_path / "CHANGELOG.md").read_text(encoding="utf-8") == before
+    assert (d / "mixed.md").exists()
