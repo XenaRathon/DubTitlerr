@@ -331,6 +331,25 @@ GOLDEN_CARDS_JSON = (
 )
 
 
+def _assert_struct_close(actual, expected):
+    if isinstance(expected, dict):
+        assert isinstance(actual, dict)
+        assert actual.keys() == expected.keys()
+        for key in expected:
+            _assert_struct_close(actual[key], expected[key])
+    elif isinstance(expected, list):
+        assert isinstance(actual, list)
+        assert len(actual) == len(expected)
+        for got, want in zip(actual, expected, strict=True):
+            _assert_struct_close(got, want)
+    elif isinstance(expected, float):
+        assert isinstance(actual, (int, float)) and not isinstance(actual, bool)
+        # libm math.log() can differ by an ULP between platforms/runners.
+        assert math.isclose(actual, expected, rel_tol=1e-12, abs_tol=0.0)
+    else:
+        assert actual == expected
+
+
 def test_whisper_golden_cards_conf_targets_and_flags_are_byte_identical(monkeypatch, tmp_path, capsys):
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"x" * 1000)
@@ -358,7 +377,7 @@ def test_whisper_golden_cards_conf_targets_and_flags_are_byte_identical(monkeypa
     for c in cards:
         c["word_probs"] = generate._card_word_probs(c, words)
         c["flag"] = hallucination.flag_reason(c)
-    assert json.dumps(cards) == GOLDEN_CARDS_JSON
+    _assert_struct_close(cards, json.loads(GOLDEN_CARDS_JSON))
 
     g = glossary.load("")
     assert [i for i, c in enumerate(conf) if repair.is_target(c, g)] == [1]

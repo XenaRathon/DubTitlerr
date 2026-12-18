@@ -93,3 +93,9 @@ Fixed both review findings with red-then-green tests, merged `origin/main` (PR #
 - Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0, `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 145 hygiene finding(s) (0 blocking)`.
 - `procoder format` was applied to `generate.py`, `asr_result.py`, `tests/test_asr_result.py` and the task file; all report formatted/clean.
 - No commit trailer, no push.
+
+### CI fix
+
+- `tests/test_asr_result.py`: replaced the exact `json.dumps(cards) == GOLDEN_CARDS_JSON` assertion with `_assert_struct_close`, which compares cards structurally and float fields with `math.isclose(rel_tol=1e-12, abs_tol=0.0)` (the CI runner's libm differs by an ULP in `avg_logprob`). `conf.json` comparisons (`GOLDEN_CONF_JSON`, `EDGE_GOLDEN_CONF_JSON`), repair targets and `low_conf` flags remain exact. Searched the new tests for other hard-coded full-precision floats: only `GOLDEN_CARDS_JSON` had them; the edge fixture uses exact `0.0`/`0.1`/`1.0` values and stays exact.
+- Evidence: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_asr_result.py` -> exit 0 (`18 passed`); full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -o cache_dir=/tmp/pytest-cache-asrresult` -> exit 0, `6182 passed in 344.18s (0:05:44)` (cache dir redirected to `/tmp` because `/home` transiently filled during the earlier plain run, which failed in `pytest_sessionfinish` writing `.pytest_cache` after the tests; no test failures); `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0, `procoder gate: 1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 21 hygiene finding(s) (0 blocking)`.
+- Status and acceptance criteria were left untouched, as instructed.
