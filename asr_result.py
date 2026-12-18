@@ -117,18 +117,22 @@ def missing_confidence_fields(result: ASRResult) -> list[str]:
     return [name for name in CONFIDENCE_FIELDS if absent[name]]
 
 
-def _adapt_segments(segments: Iterable) -> ASRResult:
+def _adapt_segments(segments: Iterable, *, legacy_whisper_prob: bool = False) -> ASRResult:
     adapted: list[ASRSegment] = []
     for seg in segments or []:
         raw_words = _get(seg, "words", None) or []
         words: list[ASRWord] = []
         for w in raw_words:
+            prob = _word_prob(w)
+            if legacy_whisper_prob:
+                # bb9e7d3's Whisper path: missing/None/0.0 probability coerced to 1.0.
+                prob = prob or 1.0
             words.append(
                 ASRWord(
                     word=_get(w, "word", ""),
                     start=_get(w, "start"),
                     end=_get(w, "end"),
-                    prob=_word_prob(w),
+                    prob=prob,
                 )
             )
         adapted.append(
@@ -145,8 +149,11 @@ def _adapt_segments(segments: Iterable) -> ASRResult:
 
 
 def from_faster_whisper(segments: Iterable) -> ASRResult:
-    """Adapt faster-whisper segments without changing any real confidence value."""
-    return _adapt_segments(segments)
+    """Adapt faster-whisper segments, preserving its legacy word-probability coercion.
+
+    bb9e7d3 mapped a missing or 0.0 per-word probability to 1.0 (`getattr(...) or 1.0`);
+    the Whisper golden contract keeps that byte-identical."""
+    return _adapt_segments(segments, legacy_whisper_prob=True)
 
 
 def from_audiocpp(segments: Iterable) -> ASRResult:

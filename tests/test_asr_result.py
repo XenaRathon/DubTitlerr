@@ -40,12 +40,30 @@ class _Seg:
         self.no_speech_prob, self.avg_logprob, self.words = nsp, avg, words
 
 
+class _NoProbWord:
+    def __init__(self, word, start, end):
+        self.word, self.start, self.end = word, start, end
+
+
 class _FakeModel:
     def __init__(self, segs):
         self.segs = segs
 
     def transcribe(self, *a, **kw):
         return iter(self.segs), object()
+
+
+def _edge_whisper_fixture():
+    return [
+        _Seg(
+            0.0,
+            1.0,
+            " plain line.",
+            0.1,
+            -0.4,
+            [_Word(" plain", 0.0, 0.4, 0.0), _NoProbWord(" line.", 0.5, 1.0)],
+        )
+    ]
 
 
 def _whisper_fixture():
@@ -86,8 +104,9 @@ def test_asr_result_requires_a_valid_confidence_source_and_keeps_unknown_none():
 
 def test_faster_whisper_adapter_preserves_values_and_reports_whisper():
     raw = _whisper_fixture()
-    # A real 0.0 probability and a real 0.0 nsp/avg are data, not "missing".
+    # Whisper's legacy path coerced 0.0 and a missing probability attribute to 1.0.
     raw[0].words[0].probability = 0.0
+    raw[0].words.append(_NoProbWord(" tail", 1.1, 1.3))
     result = asr_result.from_faster_whisper(raw)
 
     assert result.confidence_source == "whisper"
@@ -96,8 +115,9 @@ def test_faster_whisper_adapter_preserves_values_and_reports_whisper():
     assert result.segments[0].text == " north gate opens."
     assert result.segments[0].avg_logprob == -0.2
     assert result.segments[0].no_speech_prob == 0.12
-    assert [w.word for w in result.segments[0].words] == [" north", " gate", " opens."]
-    assert result.segments[0].words[0].prob == 0.0
+    assert [w.word for w in result.segments[0].words] == [" north", " gate", " opens.", " tail"]
+    assert result.segments[0].words[0].prob == 1.0
+    assert result.segments[0].words[3].prob == 1.0
     assert result.segments[1].words[0].prob == 0.20
 
 
@@ -113,15 +133,15 @@ def test_adapter_unknowns_are_none_and_sources_are_data_driven():
     assert segment_only.segments[0].words == []
     assert asr_result.missing_confidence_fields(segment_only) == ["prob"]
 
-    # One missing field is partial; no confidence at all is none.
-    partial = asr_result.from_faster_whisper([_Seg(0.0, 1.0, " line.", None, -0.2, [_Word(" line.", 0.0, 1.0, None)])])
+    # Partial/none are for backends that really report less confidence (e.g. audio.cpp).
+    partial = asr_result.from_audiocpp([_Seg(0.0, 1.0, " line.", None, -0.2, [_Word(" line.", 0.0, 1.0, None)])])
     assert partial.confidence_source == "partial"
     assert partial.segments[0].avg_logprob == -0.2
     assert partial.segments[0].no_speech_prob is None
     assert partial.segments[0].words[0].prob is None
     assert asr_result.missing_confidence_fields(partial) == ["no_speech_prob", "prob"]
 
-    none = asr_result.from_faster_whisper([_Seg(0.0, 1.0, " line.", None, None, [_Word(" line.", 0.0, 1.0, None)])])
+    none = asr_result.from_audiocpp([_Seg(0.0, 1.0, " line.", None, None, [_Word(" line.", 0.0, 1.0, None)])])
     assert none.confidence_source == "none"
 
 
@@ -343,6 +363,111 @@ def test_whisper_golden_cards_conf_targets_and_flags_are_byte_identical(monkeypa
     g = glossary.load("")
     assert [i for i, c in enumerate(conf) if repair.is_target(c, g)] == [1]
     assert [c.get("flag") for c in conf] == [None, "low_conf"]
+
+
+EDGE_GOLDEN_CONF_JSON = (
+    '[{"start": 0.0, "end": 1.0, "source_start": 0.0, "source_end": 1.0, "avg_logprob": 0.0, '
+    '"no_speech_prob": 0.1, "text": "plain line.", "word_probs": [1.0, 1.0]}]'
+)
+EDGE_GOLDEN_CARDS_JSON = (
+    '[{"source_start": 0.0, "source_end": 1.0, "start": 0.0, "end": 1.0, "text": "plain line.", '
+    '"avg_logprob": 0.0, "no_speech_prob": 0.1, "orphan": false, "word_probs": [1.0, 1.0], "flag": null}]'
+)
+
+
+def test_whisper_golden_zero_and_missing_probability_coerce_like_bb9e7d3(monkeypatch, tmp_path, capsys):
+    v = tmp_path / "edge.mkv"
+    v.write_bytes(b"x" * 1000)
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: 1.2)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel(_edge_whisper_fixture()))
+
+    assert generate.process(str(v)) == "ok"
+    out = capsys.readouterr().out
+    assert "confidence:" not in out
+    assert "unknown-conf=0 " in [ln for ln in out.splitlines() if " cards=" in ln][0]
+    conf_path = tmp_path / "edge.dubtitles.conf.json"
+    assert conf_path.read_text() == EDGE_GOLDEN_CONF_JSON
+
+    result = asr_result.from_faster_whisper(_edge_whisper_fixture())
+    words, segments = generate._segs_to_words(result)
+    cards = reflow.reflow(words, segments, audio_duration=1.2)
+    for c in cards:
+        c["word_probs"] = generate._card_word_probs(c, words)
+        c["flag"] = hallucination.flag_reason(c)
+    assert json.dumps(cards) == EDGE_GOLDEN_CARDS_JSON
+    conf = json.loads(EDGE_GOLDEN_CONF_JSON)
+    g = glossary.load("")
+    assert [i for i, c in enumerate(conf) if repair.is_target(c, g)] == []
+    assert [c.get("flag") for c in conf] == [None]
+
+
+def test_pre_change_audiocpp_words_cache_is_treated_as_unknown_confidence(monkeypatch, tmp_path, capsys):
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    stem = str(tmp_path / "ep")
+    model_path = tmp_path / "old.gguf"
+    monkeypatch.setenv("ASR_BACKEND", "audiocpp")
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model_path))
+    monkeypatch.setenv("AUDIOCPP_FAMILY", "cohere_asr2")
+    monkeypatch.setattr(generate, "MODEL", f"audiocpp:{model_path}")
+    old_doc = {
+        "schema_version": 2,
+        "transcribe_version": common.TRANSCRIBE_VERSION,
+        "model": f"audiocpp:{model_path}",
+        "initial_prompt": generate.INITIAL_PROMPT,
+        "compute_type": generate.COMPUTE,
+        "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
+        "audio_duration": 1.2,
+        "segments": [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.0}],
+        "words": [{"text": " hello.", "start": 0.0, "end": 1.0, "prob": 1.0, "seg": 0}],
+    }
+    with open(stem + common.WORDS_SUFFIX, "w") as f:
+        json.dump(old_doc, f)
+
+    assert generate.process_text(str(v)) == "ok"
+    out = capsys.readouterr().out
+    lines = [ln for ln in out.splitlines() if "confidence:" in ln]
+    assert lines == ["  confidence: backend=audiocpp source=none missing=avg_logprob,no_speech_prob,prob"]
+    conf = json.loads((tmp_path / "ep.dubtitles.conf.json").read_text())
+    assert conf[0]["avg_logprob"] is None and conf[0]["no_speech_prob"] is None
+    assert conf[0].get("flag") is None
+    assert conf[0]["word_probs"] == [None]
+    summary = [ln for ln in out.splitlines() if " cards=" in ln][0]
+    assert "low-conf=0 " in summary and "unknown-conf=1 " in summary and "meanlp=n/a" in summary
+
+
+def test_pre_change_whisper_words_cache_stays_fully_confident_and_unchanged(monkeypatch, tmp_path, capsys):
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    stem = str(tmp_path / "ep")
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+    old_doc = {
+        "schema_version": 2,
+        "transcribe_version": common.TRANSCRIBE_VERSION,
+        "model": generate.MODEL,
+        "initial_prompt": generate.INITIAL_PROMPT,
+        "compute_type": generate.COMPUTE,
+        "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
+        "audio_duration": 1.2,
+        "segments": [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        "words": [{"text": " hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+    }
+    with open(stem + common.WORDS_SUFFIX, "w") as f:
+        json.dump(old_doc, f)
+
+    assert generate.process_text(str(v)) == "ok"
+    out = capsys.readouterr().out
+    assert "confidence:" not in out
+    conf = json.loads((tmp_path / "ep.dubtitles.conf.json").read_text())
+    assert conf[0]["avg_logprob"] == pytest.approx(round(math.log(0.9), 3))
+    assert conf[0]["no_speech_prob"] == 0.1
+    assert conf[0]["word_probs"] == [0.9]
+    summary = [ln for ln in out.splitlines() if " cards=" in ln][0]
+    assert "unknown-conf=0 " in summary
 
 
 def test_repair_with_unknown_confidence_still_targets_name_suspect_and_records(monkeypatch, tmp_path):

@@ -1216,7 +1216,23 @@ def process_text(video):
     segments = doc.get("segments") or []
     source = doc.get("confidence_source")
     missing = doc.get("confidence_missing_fields")
-    if source not in asr_result.CONFIDENCE_SOURCES or missing is None:
+    model = str(doc.get("model") or "")
+    backend = doc.get("backend") or _backend_name()
+    # Pre-change audio.cpp caches stored the adapter's old neutral placeholders
+    # (prob 1.0, no_speech_prob 0.0) and had no confidence metadata. They are not real
+    # confidence: strip those values at load so the replay is treated as unknown
+    # (logged and counted) while the transcript itself stays usable. Whisper caches
+    # without metadata keep their real numeric confidence.
+    legacy_audiocpp = source not in asr_result.CONFIDENCE_SOURCES and (
+        model.startswith("audiocpp:") or doc.get("backend") == "audiocpp"
+    )
+    if legacy_audiocpp:
+        words = [{**w, "prob": None} for w in words]
+        segments = [{**s, "no_speech_prob": None, **({"avg_logprob": None} if "avg_logprob" in s else {})} for s in segments]
+        source = "none"
+        missing = list(asr_result.CONFIDENCE_FIELDS)
+        backend = "audiocpp"
+    elif source not in asr_result.CONFIDENCE_SOURCES or missing is None:
         inferred_source, inferred_missing = asr_result.confidence_from_dicts(words, segments)
         if source not in asr_result.CONFIDENCE_SOURCES:
             source = inferred_source
@@ -1231,7 +1247,7 @@ def process_text(video):
         stem + ".dubtitles.fail",
         confidence_source=source,
         confidence_missing_fields=missing,
-        backend=doc.get("backend") or _backend_name(),
+        backend=backend,
     )
 
 
