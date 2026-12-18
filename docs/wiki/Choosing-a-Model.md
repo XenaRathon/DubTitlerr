@@ -16,7 +16,7 @@ history in full, see [Choosing an ASR model](Choosing-an-ASR-Model.md).
 | ----------------- | -------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Speech (ASR)      | `WHISPER_MODEL=large-v3-turbo`, `COMPUTE_TYPE=int8`, `WHISPER_BEAM_SIZE=7`             | Stays. New One Piece and pooled Kaguya + One Piece results: every alternative tied or lost. Cloud backends are your choice with your own key. See [Choosing an ASR model](Choosing-an-ASR-Model.md). |
 | Repair            | `REPAIR_BACKEND=llamacpp`, `REPAIR_MODEL=qwen3-4b-instruct`                            | Stays. On 107 human verdicts it led exact matches (56) with 1 trap; a live anchored bake-off found it the only candidate with zero hallucinations. Hosted APIs are your choice with your own key.    |
-| Glossary decision | opt-in through the verify or acquire Connection; local `VERIFY_MODEL=qwen3:8b` default | No hosted model is chosen for you. On the 108-item One Piece key the hosted arms were statistically tied; pick Celeris with the rule question for cost, Jev for the most names caught.               |
+| Glossary decision | opt-in through the verify or acquire Connection; local `VERIFY_MODEL=qwen3:8b` default | No hosted model is chosen for you. On the 108-item One Piece key the hosted arms were statistically tied; the measured numbers and caveats are below.                                                |
 
 ---
 
@@ -214,7 +214,7 @@ through the verify or acquire Connection. Until you choose a decision Connection
 runs on the local default: `VERIFY_MODEL=qwen3:8b` through a local backend. When you do opt in,
 bring whichever provider key you already have.
 
-Three providers work:
+Four providers work:
 
 - **OpenRouter** — reads `OPENROUTER_JEV_API_KEY`. The arms with published numbers on it are
   `typesafe/jev-1.13`, `openai/gpt-6-luna-decisions`, `upstage/solar-decide-flash`,
@@ -223,6 +223,11 @@ Three providers work:
 - **Celeris** — reads `CELERIS_API_KEY`; model `celeris-1.1-decision`. In production, verify sends
   Celeris the rule-explicit question (the `@rule` framing below); the other providers keep the
   plain question.
+- **Local llama.cpp** — `VERIFY_DECISION_PROVIDER=local` with `VERIFY_DECISION_MODEL` and
+  `VERIFY_DECISION_URL` set to the server's `/v1/systemone` URL; optional
+  `LOCAL_DECISION_API_KEY`. It keeps the plain v1 question, accepts https to any host or plain
+  http only to a loopback or private-network address (bad ports refused), and sends the key only
+  when set.
 
 `VERIFY_DECISION_KEY_ENV` defaults to the key variable for the model's provider, so set it only
 when you use a different variable name. A model id is valid only for its own provider:
@@ -243,13 +248,12 @@ for every arm and 9 were wrong for every arm.
 | pplx-decider-1.3:free                  | 71.3% (77/108) |   4.6% |        24.1% |                        29/34 |                          48/74 |
 | pplx-decider-1.2                       | 68.5% (74/108) |   8.3% |        22.2% |                        24/34 |                          50/74 |
 
-What the table suggests, with the numbers behind each suggestion:
+What the numbers show:
 
-- **Start with Celeris and the rule question for the lowest cost among the paid arms.** `celeris@rule` scored
-  75.0%, 31/34 attested names and 50/74 plain-word cases right (its plain row is 74.1%, 28/34 and
-  52/74). It leaves fewer ordinary-word false matches than CommandCode Jev: 50/74 plain-word cases
-  right against 47/74 for Jev plain and 43/74 for Jev@rule, and the plain row's over-matched rate
-  is 20.4% against Jev's 25.0%.
+- **Celeris with the rule question** scored 75.0%, 31/34 attested names and 50/74 plain-word
+  cases right (its plain row is 74.1%, 28/34 and 52/74). It left fewer ordinary-word false
+  matches than CommandCode Jev: 50/74 plain-word cases right against 47/74 for Jev plain and
+  43/74 for Jev@rule, and the plain row's over-matched rate was 20.4% against Jev's 25.0%.
   - Cost: Celeris's published price is $0.004 per 1M input tokens with output free, about $0.0003
     for the earlier 345-request comparison run. Jev's is $0.042 per 1M input tokens (output $0),
     about $0.0064 for that run. The maintainer's Celeris usage dashboard (December 2026) showed
@@ -257,16 +261,14 @@ What the table suggests, with the numbers behind each suggestion:
     to the cent). At the published price those tokens cost about $0.001, so roughly 1,000 Celeris
     decisions cost about a tenth of a cent.
   - Speed: Celeris's plain run had a median latency of 0.14 s against Jev's 0.24 s.
-- **Use Jev when catching the most names matters.** CommandCode's `typesafe/jev` found 32/34
-  attested names (73.1%, 47/74 plain words right), and OpenRouter's `typesafe/jev-1.13` also found
-  32/34 (78.7%, 53/74). Keep the plain question: the rule dropped CommandCode Jev to 26/34 and
-  63.9%.
-- **Use `solar-decide-flash` if missing a name matters most and over-matching matters less.** It
-  missed 0.9% of items and found 32/34 attested names, but over-matched 25.0% and kept 47/74
-  plain-word cases right (73.1%).
-- **If you already hold an OpenRouter key,** `openai/gpt-6-luna-decisions` scored 76.9% with 30/34
-  names and 53/74 plain words right; `typesafe/jev-1.13` scored 78.7% with 32/34 and 53/74. The
-  95% intervals of the arms overlap, so no arm is significantly better than another.
+- **Jev caught the most names.** CommandCode's `typesafe/jev` found 32/34 attested names (73.1%,
+  47/74 plain words right), and OpenRouter's `typesafe/jev-1.13` also found 32/34 (78.7%, 53/74).
+  Under the rule question CommandCode Jev scored 26/34 and 63.9%.
+- **`solar-decide-flash`** missed 0.9% of items and found 32/34 attested names, but over-matched
+  25.0% and kept 47/74 plain-word cases right (73.1%).
+- **OpenRouter arms:** `openai/gpt-6-luna-decisions` scored 76.9% with 30/34 names and 53/74 plain
+  words right; `typesafe/jev-1.13` scored 78.7% with 32/34 and 53/74. The 95% intervals of the
+  arms overlap, so no arm is significantly better than another.
 
 Model ids and prices rotate. OpenRouter withdrew `inception/mercury-decide:free` in December 2026
 (a live call returned HTTP 404), and `pplx-decider-v1.1-27b` and `mercury-decide` returned 404 and
@@ -388,6 +390,5 @@ the decision backend is opt-in.
   2026); rerun the bake-off before relying on a row above.
 - **The planned comparison of small open-weight decision models** for local use.
 
-Until one of those changes, the measured choice is: Celeris with the rule question for the lowest
-cost among the paid arms, or plain Jev when catching the most names matters most. Neither is required; with no hosted
-Connection chosen, the local default stands.
+Until one of those changes, the numbers above are evidence only: no hosted provider is chosen or
+recommended for you. With no hosted Connection chosen, the local default stands.

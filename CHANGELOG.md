@@ -8,23 +8,30 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.4.4 - 2026-12-18
+
+A patch release on 0.4.3. It adds optional decision-model providers and measured guidance for choosing models; the default speech model and sidecar output are unchanged. The shipped decision-model default (`inception/mercury-decide:free`) was withdrawn by OpenRouter (HTTP 404) and removed, so `VERIFY_DECISION_MODEL` has no default and verification needs a chosen provider (see the [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model) page).
+
 ### Added
 
-- **Developer tool: name-level scoring in the repair bake-off.** `tools/bakeoff.py --name-score DIR --glossary FILE` rescores an existing run directory offline, reporting fixed, broken, inserted, missed, unchanged-correct and net glossary-name counts per arm in markdown and JSON (optional per-line detail), with no model calls.
-- **Local llama.cpp decision provider.** `VERIFY_DECISION_PROVIDER=local` (or a decision Connection of kind `local` with a URL and model) sends the documented `POST /v1/systemone` request to a self-hosted llama.cpp decision model, with an optional `LOCAL_DECISION_API_KEY` bearer key, https to any host or plain http to loopback/private addresses only (bad ports refused), plain v1 verify framing, and a `local-decision` bake-off arm using `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` / `_MODEL`.
-- **Celeris as a production glossary decision provider.** Setting `VERIFY_DECISION_MODEL=celeris-1.1-decision` (or a decision Connection with Celeris's URL and model) selects Celeris's OpenAI Decisions API with `CELERIS_API_KEY` by default, and verify uses the rule-explicit wording from the bake-off for Celeris only; OpenRouter and CommandCode keep framing v1.
-- **Docs: "Choosing a model" wiki page.** One page for choosing the speech, repair and decision models, with the bake-off numbers, the rule-explicit decision question, each provider's key variable, and why no hosted model is chosen by default.
+- **Celeris as a production glossary decision provider.** Set `VERIFY_DECISION_MODEL=celeris-1.1-decision` (or configure a decision Connection with Celeris's URL and `celeris-1.1-decision`) and verification uses Celeris's OpenAI Decisions API with the key named by `CELERIS_API_KEY` by default. Verify uses the rule-explicit wording from the bake-off for Celeris only; OpenRouter and CommandCode keep the v1 wording. The decision Connection accepts the Celeris host over https.
+- **Local llama.cpp decision provider.** Set `VERIFY_DECISION_PROVIDER=local` with `VERIFY_DECISION_MODEL` and `VERIFY_DECISION_URL` (or configure a `local` decision Connection) to send the documented `POST /v1/systemone` request to a self-hosted llama.cpp decision server. It uses plain v1 verify framing, accepts https to any host or plain http only to a loopback or private-network address (bad ports are refused), and sends the optional bearer key named by `LOCAL_DECISION_API_KEY` only when that variable is set. The bake-off gains a `local-decision` arm with `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` / `_MODEL` overrides.
 - **Developer tool: rule-explicit `@rule` framing in the glossary bake-off.** `tools/glossary_bakeoff.py run --arm <choice decision arm>@rule` (for example `celeris@rule`, `jev@rule`) asks the v1 verify question with a frozen rule instruction; it is refused for Span and non-decision arms, skips acquire items, and its rows carry the full arm name and `"framing": "rule"`.
+- **Developer tool: name-level scoring in the repair bake-off.** `tools/bakeoff.py --name-score DIR --glossary FILE` rescores an existing run directory offline, reporting fixed, broken, inserted, missed, unchanged-correct and net glossary-name counts per arm in markdown and JSON (optional per-line detail), with no model calls.
+- **Docs: "Choosing a model" wiki page.** One page for choosing the speech, repair and decision models, with the bake-off numbers, the rule-explicit decision question, each provider's key variable, and why no hosted model is chosen by default.
+- **Docs drift checker and documentation skill.** `scripts/check_docs_drift.py` checks versions, the quickstart, sidecar wording, experimental labels, issue-template examples and other cross-surface facts; `skills/dubtitlerr-documentation/` holds the canonical facts and release checklist.
 
 ### Changed
 
-- **Docs: README, wiki Home and CONTRIBUTING.** The README now puts the install path before the opt-in setups, adds [CONTRIBUTING.md](CONTRIBUTING.md), and its What's new is pointer-sized; wiki Home's What's new matches, and its Roadmap starts with Scryer compatibility, a state database and a download-first community.
+- **Changelog fragments for pull requests.** User-visible changes now add a `changelog.d/<slug>.md` fragment instead of editing `CHANGELOG.md`; `scripts/changelog_fold.py` folds the fragments and the `[Unreleased]` section into the dated release section. CONTRIBUTING, the pull request template and the agent guide point at fragments.
+- **Docs: README, wiki Home, CONTRIBUTING and wording.** The README puts the install path before the opt-in setups, adds [CONTRIBUTING.md](CONTRIBUTING.md), and its What's new is pointer-sized; wiki Home's What's new matches, and its Roadmap starts with Scryer compatibility, a state database and a download-first community. The 0.4.3 documentation wording pass is included.
+- **Docs: name-level and three-source repair results on the "Choosing a model" page.** The repair section now reports WER and glossary-name results for Frieren, Fire Force and One Piece, explains both lenses, and names `tools/bakeoff.py --name-score`.
+- **Dependency updates.** GitHub Actions are updated to `actions/checkout` v7.0.1, `actions/setup-python` v7.1.0, `actions/setup-node` v7.2.0 and `google/osv-scanner-action` v2.7.1. The optional Cohere bake-off requirements raise `transformers[torch,audio]` from `>=5.27.0` to `>=5.27.1`; the runtime dependencies are unchanged.
 
 ### Fixed
 
-- **The shipped decision-model default was withdrawn by OpenRouter.** `inception/mercury-decide:free` now returns HTTP 404 and has been removed from the decision allow-list and the bake-off arms; `VERIFY_DECISION_MODEL` has no default, so choose a decision model or a decision Connection before enabling the decision backend.
-- **Docs: stale text corrected.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in and drop the retired Jules instructions; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
-- **Docs: AGENTS.md rewritten for agent readers.** Same rules and facts, tighter wording; the per-editor copies regenerated from it.
+- **The shipped decision-model default was withdrawn.** OpenRouter withdrew `inception/mercury-decide:free` (HTTP 404), so it has been removed from the decision allow-list and the bake-off arms. `VERIFY_DECISION_MODEL` has no default and verification needs a chosen provider or decision Connection (see the [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model) page).
+- **Docs: stale text and agent notes.** AGENTS.md and the per-editor copies regenerated from it now describe the sidecar default with mux as opt-in, drop the retired Jules instructions, and are rewritten for agent readers with the same rules and facts; the wiki Home page, `.env.example`, the README Quickstart and the bug report form no longer describe pre-0.4.0 behaviour or pin ageing examples.
 
 ## 0.4.3 - 2026-12-17
 
