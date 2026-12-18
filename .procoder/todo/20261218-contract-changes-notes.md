@@ -1,6 +1,6 @@
 # feat(release): a "Contract changes" section at the top of every release's notes
 
-Status: review
+Status: open
 Created: 2026-12-18
 Type: code
 Review: single
@@ -22,11 +22,37 @@ Mechanism (decided): a fragment heading `### Contract changes` that `scripts/cha
 
 ## Acceptance criteria
 
-- [ ] The fold places `### Contract changes` first in every folded version section, with `- None.` when no fragment has one; tests cover ordering, the default, a mixed fragment and dry-run.
-- [ ] changelog.d/README.md, CONTRIBUTING, AGENT-GUIDE and the release checklist describe the rule and what counts as a contract change.
-- [ ] Full suite and procoder check pass; diff --stat lists only Owns files.
+- [x] The fold places `### Contract changes` first in every folded version section, with `- None.` when no fragment has one; tests cover ordering, the default, a mixed fragment and dry-run.
+- [x] changelog.d/README.md, CONTRIBUTING, AGENT-GUIDE and the release checklist describe the rule and what counts as a contract change.
+- [x] Full suite and procoder check pass; diff --stat lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=65dcd2c2acdf9cf7e9d2fd244154734aea3cd6b6f5f9314975c3cb5be90fb8c1 -->
+
+Head: 96abf8356feeaa1b08703753295ff94068028629
+Criteria sha256: fd00068216ff2c9173b3cf4784f82854efce449e1517d5eec7aa7952b30e60eb
+
+- reviewer: code-reviewer; review_sha 3cf63092d1152ade6807f83950c2597166d5e074; verdict PASS; file /home/xena/work/code/.team/reviews/20261218-contract-changes-notes/reviewer-3cf6309.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50390997183/job/155468642253 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50390997183/job/155468642072 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50390997183/job/155468641554 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/155469090913                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468657080 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468657008 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468657073 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468656995 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468656967 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50391002955/job/155468656422 |
+
+<!-- close-gate:end -->
 
 ## Result
 
