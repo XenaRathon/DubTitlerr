@@ -1,0 +1,10 @@
+---
+// fixture homepage
+---
+const install = `curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
+curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.3
+docker compose up -d`;
+
+<p>An experimental audio.cpp backend. Opt in with ASR_BACKEND=audiocpp. It is off by default.</p>
+<p>By default the subtitle is saved beside the video. <a href="/docs/getting-started/">Get started</a></p>

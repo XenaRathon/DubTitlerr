@@ -1,0 +1,4 @@
+[project]
+name = "dubtitlerr"
+version = "0.4.3"
+requires-python = ">=3.11"

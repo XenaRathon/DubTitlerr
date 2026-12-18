@@ -103,6 +103,7 @@ Each step ends with the result that means it worked.
 - Compose mounts, roots and environment wiring: `compose.yaml`.
 - Dependencies, Python floor, pytest settings, Ruff rules: `pyproject.toml`.
 - Repair backend behaviour and its variables: the header docstring of `repair.py`.
+- Docs drift checker: `python3 scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version X.Y.Z` checks README, wiki, CHANGELOG, agent notes and the site; see `skills/dubtitlerr-documentation/references/release-checklist.md`.
 
 For a minimum run, set `MEDIA_ROOT`, `CONFIG_ROOT` and a reachable repair endpoint; Compose supplies the rest.
 
