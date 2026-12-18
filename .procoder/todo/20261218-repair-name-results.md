@@ -1,6 +1,6 @@
 # docs: name-level repair results on the Choosing a Model page
 
-Status: open
+Status: closed 2026-12-18
 Created: 2026-12-18
 Type: code
 Review: single
@@ -27,11 +27,37 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Acceptance criteria
 
-- [ ] The repair section shows the WER table with all four arms on the three sources and the name-level table exactly as given, explains both lenses and the One Piece caveat, and names no provider as a recommendation or default.
-- [ ] A changelog.d fragment is added; CHANGELOG.md is untouched.
-- [ ] Full suite and procoder check pass; diff --stat lists only Owns files.
+- [x] The repair section shows the WER table with all four arms on the three sources and the name-level table exactly as given, explains both lenses and the One Piece caveat, and names no provider as a recommendation or default.
+- [x] A changelog.d fragment is added; CHANGELOG.md is untouched.
+- [x] Full suite and procoder check pass; diff --stat lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=e3aee7201713e56b962bed79f905076eafd7927fcf08495f15cd49ec8935d8ef -->
+
+Head: 339a9c918d8ddf89368cead450fe1359f6ae97dc
+Criteria sha256: 54e290f60a41afcc5b5c57fba336a3944dc04aea00e43534382b616cdcd38352
+
+- reviewer: freebuff; review_sha 5603ce33086e2c08ac373461668ff3945b5519db; verdict PASS; file /home/xena/work/code/.team/reviews/20261218-repair-name-results/reviewer-5603ce3.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203671307/job/154830857189 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203671307/job/154830856740 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203671307/job/154830857190 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/154831049416                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203672922/job/154830857860 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203672922/job/154830857526 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203672922/job/154830858569 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203672922/job/154830858192 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203672922/job/154830857731 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50203672922/job/154830857973 |
+
+<!-- close-gate:end -->
 
 ## Result
 
