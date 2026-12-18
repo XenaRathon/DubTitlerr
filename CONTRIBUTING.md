@@ -31,3 +31,7 @@ Setup, tests, conventions and the PR checklist are in
 [docs/AGENT-GUIDE.md](docs/AGENT-GUIDE.md). Read it before opening a PR that changes code.
 Commit messages follow Conventional Commits (`fix:`, `feat:`, `docs:`); see
 [AGENTS.md](AGENTS.md).
+
+For a user-visible change, add a changelog fragment at `changelog.d/<short-slug>.md` (first line the
+`###` section, then the bullet line(s)); do not edit `CHANGELOG.md` directly. See
+[changelog.d/README.md](changelog.d/README.md).

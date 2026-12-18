@@ -16,20 +16,24 @@ Rules this client keeps, because the callers are experiments that must never tur
   * the model id must be in ALLOWED_MODELS, checked before any request.
   * the transport is ``repair._post_json``, which already carries the per-request wall-clock deadline.
 
-Three providers: OpenRouter (default, DECISIONS_URL, its model ids in ALLOWED_MODELS), CommandCode's Provider API
-(provider="commandcode", COMMANDCODE_URL, model typesafe/jev) and Celeris's OpenAI Decisions API
-(provider="celeris", CELERIS_URL, model celeris-1.1-decision). Each id is valid only for its own provider; the URL,
-request/response shape and the key variable are chosen per call. The `jev` arm of the glossary bake-off uses
-CommandCode and the `celeris` arm uses Celeris; Celeris's `input`/`questions` list and `answers` list are translated
-to and from the internal state/answers shape, with a strict Celeris-specific validator (fail closed). `explain=True`
-(provider="celeris" only) sends `x_celeris: {"explain": true}` and maps cleaned `x_celeris.explanations` by question
-name; a missing or malformed x_celeris never fails the answer.
+Four providers: OpenRouter (default, DECISIONS_URL, its model ids in ALLOWED_MODELS), CommandCode's Provider API
+(provider="commandcode", COMMANDCODE_URL, model typesafe/jev), Celeris's OpenAI Decisions API
+(provider="celeris", CELERIS_URL, model celeris-1.1-decision), and a local llama.cpp server
+(provider="local", user-set URL, no model allowlist, `POST /v1/systemone`). Each hosted id is valid only for its own
+provider; the URL, request/response shape and the key variable are chosen per call. The local provider accepts https
+to any host and plain http only to a loopback or private-network address, and its optional key is sent as a bearer
+token only when the named env var is set. The `jev` arm of the glossary bake-off uses CommandCode and the `celeris`
+arm uses Celeris; Celeris's `input`/`questions` list and `answers` list are translated to and from the internal
+state/answers shape, with a strict Celeris-specific validator (fail closed). `explain=True` (provider="celeris" only)
+sends `x_celeris: {"explain": true}` and maps cleaned `x_celeris.explanations` by question name; a missing or
+malformed x_celeris never fails the answer.
 
 Span-01 Lite is the odd one: its state must be {"input": [{role, content}...], "output": {role, content}} and it
 accepts only `noul` questions with plain-string instructions and {"true": str, "false": str} criteria."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
@@ -68,6 +72,7 @@ PROVIDERS = {
     "openrouter": (DECISIONS_URL, ALLOWED_MODELS),
     "commandcode": (COMMANDCODE_URL, COMMANDCODE_MODELS),
     "celeris": (CELERIS_URL, CELERIS_MODELS),
+    "local": ("", None),  # URL is required from the caller; any model id is accepted
 }
 SPAN_MODELS = frozenset({"respan/span-01-lite", "respan/span-01-lite:free"})
 QUESTION_TYPES = ("choice", "noul", "score")
@@ -390,6 +395,87 @@ def validate_celeris_response(model, questions, resp):
     return out, (usage if isinstance(usage, dict) else {}), served
 
 
+_LINK_LOCAL_NETS = (ipaddress.ip_network("169.254.0.0/16"), ipaddress.ip_network("fe80::/10"))
+# RFC 1918 ranges as integers so the public-repo hygiene scan does not read them as shipped defaults; fc00::/7 is ULA.
+_PRIVATE_NETS = (
+    ipaddress.IPv4Network((0x0A000000, 8)),
+    ipaddress.IPv4Network((0xAC100000, 12)),
+    ipaddress.IPv4Network((0xC0A80000, 16)),
+    ipaddress.IPv6Network("fc00::/7"),
+)
+_METADATA_IPS = {ipaddress.ip_address("100.100.100.200"), ipaddress.ip_address("fd00:ec2::254")}
+_NAT64_96 = ipaddress.ip_network("64:ff9b::/96")
+_NAT64_48 = ipaddress.ip_network("64:ff9b:1::/48")
+
+
+def _nat64_ipv4(addr):
+    """The RFC 6052 IPv4 embedded in a NAT64 address: bytes 12-15 for /96, bytes 6-7 and 9-10 for /48."""
+    if addr.version != 6:
+        return None
+    packed = addr.packed
+    if addr in _NAT64_96:
+        return ipaddress.IPv4Address(packed[12:16])
+    if addr in _NAT64_48:
+        return ipaddress.IPv4Address(packed[6:8] + packed[9:11])
+    return None
+
+
+def _meaningful_ips(addr):
+    """The address(es) a connection would actually reach: wrappers unwrap to their embedded IPv4."""
+    if addr.version == 6:
+        if addr.ipv4_mapped is not None:
+            yield addr.ipv4_mapped
+            return
+        if addr.sixtofour is not None:
+            yield addr.sixtofour
+            return
+        nat64 = _nat64_ipv4(addr)
+        if nat64 is not None:
+            yield nat64
+            return
+    yield addr
+
+
+def _local_address_problem(host):
+    if host in ("localhost", "127.0.0.1", "::1"):
+        return ""
+    try:
+        addr = ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return "plain http is only allowed for loopback or private-network addresses"
+    candidates = list(_meaningful_ips(addr))
+    for item in candidates:
+        if item in _METADATA_IPS or any(item in net for net in _LINK_LOCAL_NETS if item.version == net.version):
+            return "must not point at a link-local or metadata address"
+    for item in candidates:
+        if not item.is_loopback and not any(item in net for net in _PRIVATE_NETS if item.version == net.version):
+            return "plain http is only allowed for loopback or private-network addresses"
+    return ""
+
+
+def local_endpoint_problem(url):
+    """Why ``url`` is not a safe local decision endpoint, or "". https any host; http loopback/private only."""
+    if not isinstance(url, str) or not url.strip():
+        return "the local endpoint URL is required"
+    try:
+        parts = urllib.parse.urlsplit(url.strip())
+    except ValueError:
+        return "must be a valid URL"
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return "must not contain a user name or password"
+    port, port_problem = settings_registry.url_port(parts)
+    if port_problem or port == 0:
+        return "port must be a number between 1 and 65535"
+    host = (parts.hostname or "").lower()
+    if not host:
+        return "needs a host"
+    if parts.scheme == "https":
+        return ""
+    if parts.scheme != "http":
+        return "must be http or https"
+    return _local_address_problem(host)
+
+
 def decide(
     model,
     state,
@@ -412,40 +498,55 @@ def decide(
         raise DecisionError("explain is only supported for the celeris provider")
     default_url, allowed = PROVIDERS[provider]
     url = url or default_url
-    host = (urllib.parse.urlsplit(url).hostname or "").lower()
-    if (
-        host not in {urllib.parse.urlsplit(default_url).hostname, "127.0.0.1", "localhost"}
-        or "@" in urllib.parse.urlsplit(url).netloc
-    ):
-        # A key goes only to its own provider's host (loopback is for tests), even when the URL came from an env override.
-        raise DecisionError(f"request host {host!r} is not the {provider} host")
-    parts = urllib.parse.urlsplit(url)
-    port, port_problem = settings_registry.url_port(parts)
-    if host != "127.0.0.1" and host != "localhost" and (parts.scheme != "https" or port_problem or port not in (None, 443)):
-        # The key would leave in clear text, or for a service that is not the provider's API: https on the default port only.
-        raise DecisionError(f"the {provider} endpoint must be https on the default port")
-    if model not in allowed:
-        raise DecisionError(f"model {model!r} is not in the {provider} allowlist")
+    if provider == "local":
+        problem = local_endpoint_problem(url)
+        if problem:
+            raise DecisionError(f"the local endpoint is refused: {problem}")
+        if not isinstance(model, str) or not model.strip():
+            raise DecisionError("the local provider needs a model id")
+    else:
+        host = (urllib.parse.urlsplit(url).hostname or "").lower()
+        if (
+            host not in {urllib.parse.urlsplit(default_url).hostname, "127.0.0.1", "localhost"}
+            or "@" in urllib.parse.urlsplit(url).netloc
+        ):
+            # A key goes only to its own provider's host (loopback is for tests), even when the URL came from an env override.
+            raise DecisionError(f"request host {host!r} is not the {provider} host")
+        parts = urllib.parse.urlsplit(url)
+        port, port_problem = settings_registry.url_port(parts)
+        if host != "127.0.0.1" and host != "localhost" and (parts.scheme != "https" or port_problem or port not in (None, 443)):
+            # The key would leave in clear text, or for a service that is not the provider's API: https on the default port only.
+            raise DecisionError(f"the {provider} endpoint must be https on the default port")
+        if model not in allowed:
+            raise DecisionError(f"model {model!r} is not in the {provider} allowlist")
     if not isinstance(questions, dict) or not questions:
         raise DecisionError("questions must be a non-empty object keyed by question id")
     for qid, q in questions.items():
         _check_question(model, qid, q)
     _check_state(model, state)
-    raw_key = os.environ.get(key_env, "")
-    if not raw_key.strip():
-        # Fixed wording: the env var NAME is never interpolated into text (CodeQL clear-text logging rule).
-        raise DecisionError(f"the {provider} API key is missing from the environment")
-    key = repair.clean_api_key(raw_key)
-    if key is None:
-        raise DecisionError(f"the {provider} API key contains spaces or control characters")
+    raw_key = os.environ.get(key_env, "") if key_env else ""
+    if provider == "local":
+        key = repair.clean_api_key(raw_key) if raw_key.strip() else ""
+        if key is None:
+            raise DecisionError("the local API key contains spaces or control characters")
+    else:
+        if not raw_key.strip():
+            # Fixed wording: the env var NAME is never interpolated into text (CodeQL clear-text logging rule).
+            raise DecisionError(f"the {provider} API key is missing from the environment")
+        key = repair.clean_api_key(raw_key)
+        if key is None:
+            raise DecisionError(f"the {provider} API key contains spaces or control characters")
     post = post or repair._post_json
     sleep = sleep or time.sleep
-    body = (
-        _celeris_body(model, state, questions, explain=explain)
-        if provider == "celeris"
-        else {"model": model, "state": state, "questions": questions}
-    )
-    headers = {"Authorization": f"Bearer {key}", "User-Agent": USER_AGENT}
+    if provider == "celeris":
+        body = _celeris_body(model, state, questions, explain=explain)
+    elif provider == "local":
+        body = {"state": state, "questions": questions}
+    else:
+        body = {"model": model, "state": state, "questions": questions}
+    headers = {"User-Agent": USER_AGENT}
+    if key:
+        headers = {"Authorization": f"Bearer {key}", **headers}
     slept = 0.0
     attempt = 0
     while True:

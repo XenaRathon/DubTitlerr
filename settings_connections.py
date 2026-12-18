@@ -16,13 +16,13 @@ import urllib.parse
 
 import settings_registry as reg
 
-KINDS = ("llamacpp", "ollama", "openai")
+KINDS = ("llamacpp", "ollama", "openai", "local")
 STAGES = ("repair", "restore", "verify", "decision", "acquire")
 STAGE_KINDS = {
     "repair": ("llamacpp", "ollama", "openai"),
     "restore": ("llamacpp", "ollama"),
     "verify": ("llamacpp", "ollama", "openai"),
-    "decision": ("openai",),
+    "decision": ("openai", "local"),
     "acquire": ("llamacpp", "ollama", "openai"),
 }
 KEY_ENV = {"repair": "DT_CONN_KEY_REPAIR", "verify": "DT_CONN_KEY_VERIFY", "decision": "DT_CONN_KEY_DECISION"}
@@ -48,7 +48,7 @@ def allowed_decision_hosts():
     shell loops' exporter (it imports this module before every show) must not load."""
     import decision_client
 
-    return {urllib.parse.urlsplit(u).hostname.lower() for u, _ in decision_client.PROVIDERS.values()} | {
+    return {urllib.parse.urlsplit(u).hostname.lower() for u, _ in decision_client.PROVIDERS.values() if u} | {
         "127.0.0.1",
         "localhost",
         "::1",
@@ -151,18 +151,22 @@ def validate_connection(item):
         errors["name"] = "use letters, digits, . _ - (up to 64 characters)"
     kind = item.get("kind")
     if kind not in KINDS:
-        errors["kind"] = "must be llamacpp, ollama or openai"
+        errors["kind"] = "must be llamacpp, ollama, openai or local"
     url = item.get("url")
     if not isinstance(url, str) or not url.strip():
         errors["url"] = "is required"
     else:
-        parts = urllib.parse.urlsplit(url.strip())
-        if parts.query or parts.fragment:
-            errors["url"] = "must not contain a query or fragment; tokens belong in a secret field"
+        try:
+            parts = urllib.parse.urlsplit(url.strip())
+        except ValueError:
+            errors["url"] = "is not a valid URL"
         else:
-            why = reg.url_problem(url.strip()) or host_problem(url.strip())
-            if why:
-                errors["url"] = why
+            if parts.query or parts.fragment:
+                errors["url"] = "must not contain a query or fragment; tokens belong in a secret field"
+            else:
+                why = reg.url_problem(url.strip()) or host_problem(url.strip())
+                if why:
+                    errors["url"] = why
     model = item.get("model", "")
     if not isinstance(model, str) or (model and not reg.MODEL_RE.fullmatch(model)):
         errors["model"] = "must look like qwen3-4b-instruct"
@@ -200,8 +204,13 @@ def key_problem(conn, key):
     travels over https, or to a loopback host (the rule the pipeline itself applies before sending one)."""
     if not isinstance(key, str) or len(key) < 8 or len(key) > 512 or any(ch.isspace() or ord(ch) < 32 for ch in key):
         return "must be one line of 8 to 512 characters without spaces or control characters"
+    if conn["kind"] == "local":
+        import decision_client
+
+        why = decision_client.local_endpoint_problem(conn["url"])
+        return f"can only be sent over https to any host, or http to loopback/private only ({why})" if why else ""
     if conn["kind"] != "openai":
-        return "is used only by OpenAI-compatible connections"
+        return "is used only by OpenAI-compatible or local decision connections"
     parts = urllib.parse.urlsplit(conn["url"])
     if parts.scheme != "https" and parts.hostname not in ("127.0.0.1", "localhost", "::1"):
         return "can only be sent over https (plain http is for loopback only)"
@@ -225,23 +234,40 @@ def validate_stages(stages, connections):
             errors[stage] = "points at a connection that does not exist"
         elif by_name[name]["kind"] not in STAGE_KINDS[stage]:
             errors[stage] = "needs a " + " or ".join(STAGE_KINDS[stage]) + " connection"
-        elif stage in ("verify", "decision", "acquire") and by_name[name]["kind"] == "openai" and not by_name[name]["model"]:
+        elif (
+            stage in ("verify", "decision", "acquire")
+            and by_name[name]["kind"] in ("openai", "local")
+            and not by_name[name]["model"]
+        ):
             errors[stage] = "needs a connection with a model (the hosted glossary stages have no default)"
         elif stage == "decision":
-            parts = urllib.parse.urlsplit(by_name[name]["url"])
-            d_host = (parts.hostname or "").lower()
-            loopback = d_host in ("127.0.0.1", "localhost", "::1")
-            if d_host not in allowed_decision_hosts():
-                errors[stage] = (
-                    f"points at a host decision_client.py will not call ({d_host}); "
-                    f"allowed hosts are openrouter.ai, api.commandcode.ai, inference.celeris.ai, or loopback"
-                )
-            elif not loopback:
-                port, port_problem = reg.url_port(parts)
-                if parts.scheme != "https" or port_problem or port not in (None, 443):
+            url = by_name[name]["url"]
+            if by_name[name]["kind"] == "local":
+                import decision_client
+
+                why = decision_client.local_endpoint_problem(url)
+                if why:
+                    errors[stage] = f"local decision endpoint refused: {why}"
+            else:
+                try:
+                    parts = urllib.parse.urlsplit(url)
+                except ValueError:
+                    errors[stage] = "is not a valid URL"
+                    continue
+                d_host = (parts.hostname or "").lower()
+                loopback = d_host in ("127.0.0.1", "localhost", "::1")
+                if d_host not in allowed_decision_hosts():
                     errors[stage] = (
-                        "must be https on the decision client's provider host and the default https port (loopback is for tests)"
+                        f"points at a host decision_client.py will not call ({d_host}); "
+                        f"allowed hosts are openrouter.ai, api.commandcode.ai, inference.celeris.ai, or loopback"
                     )
+                elif not loopback:
+                    port, port_problem = reg.url_port(parts)
+                    if parts.scheme != "https" or port_problem or port not in (None, 443):
+                        errors[stage] = (
+                            "must be https on the decision client's provider host and the default https port "
+                            "(loopback is for tests)"
+                        )
     if not errors:
         verify, acquire = stages.get("verify"), stages.get("acquire")
         if acquire and verify and verify != VIA_DECISION and acquire != verify:
@@ -307,7 +333,11 @@ def _stage_env(stage, conn, key, stages):
                 env.append((KEY_ENV["verify"], key))
         return env
     if stage == "decision":
-        env = [("VERIFY_DECISION_URL", conn["url"]), ("VERIFY_DECISION_KEY_ENV", KEY_ENV["decision"] if key else "")]
+        env = [
+            ("VERIFY_DECISION_PROVIDER", "local" if kind == "local" else ""),
+            ("VERIFY_DECISION_URL", conn["url"]),
+            ("VERIFY_DECISION_KEY_ENV", KEY_ENV["decision"] if key else ""),
+        ]
         if conn["model"]:
             env.append(("VERIFY_DECISION_MODEL", conn["model"]))
         return env + ([(KEY_ENV["decision"], key)] if key else [])
