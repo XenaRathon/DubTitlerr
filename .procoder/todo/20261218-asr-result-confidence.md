@@ -6,7 +6,7 @@ Type: code
 Review: single
 Assigned: coder (pi) - core coder seat; cross-module refactor with tests
 Reason: first slice of #112 (endpoint speech backend). Only Whisper emits per-word prob, avg_logprob and no_speech_prob; other backends get neutral defaults that silently switch off confidence-gated repair and low-confidence flagging. Every non-Whisper backend needs this contract first.
-Owns: asr_result.py (new), generate.py, asr_audiocpp.py, reflow.py, hallucination.py, repair.py, tests/test_asr_result.py (new), tests touching those modules, changelog.d/asr-result-confidence.md, docs/wiki/Configuration.md (only if a log/report line is documented there), .procoder/todo/20261218-asr-result-confidence.md (Result only)
+Owns: asr_result.py (new), Dockerfile.builder (COPY line for asr_result.py only, lead 2026-12-18), generate.py, asr_audiocpp.py, reflow.py, hallucination.py, repair.py, tests/test_asr_result.py (new), tests touching those modules, changelog.d/asr-result-confidence.md, docs/wiki/Configuration.md (only if a log/report line is documented there), .procoder/todo/20261218-asr-result-confidence.md (Result only)
 Checkout: worktree /home/xena/work/code/DubTitlerr-asrresult, branch `feat/asr-result-confidence`, from origin/main bb9e7d3
 
 ## Description
