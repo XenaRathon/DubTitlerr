@@ -1,6 +1,6 @@
 # docs(agent-guide): describe multi-heading changelog fragments and the Contract changes section correctly
 
-Status: open
+Status: closed 2026-12-19
 Created: 2026-12-18
 Type: code
 Review: single
@@ -36,12 +36,38 @@ Gate, from the checkout: `PATH="$PWD/.venv/bin:$PATH" procoder check` and any do
 
 ## Acceptance criteria
 
-- [ ] The conventions bullet in `docs/AGENT-GUIDE.md` states that a fragment can hold more than one `###` section and names the Contract changes section and what changes need it.
-- [ ] The bullet says that the fold writes `### Contract changes` first in a release section, matching `scripts/changelog_fold.py`.
-- [ ] Every statement in the edited bullet agrees with `changelog.d/README.md` and the fold script; the Result names any place where they were followed instead of the brief.
-- [ ] `procoder check` passes and the diff touches only `docs/AGENT-GUIDE.md` and the task file.
+- [x] The conventions bullet in `docs/AGENT-GUIDE.md` states that a fragment can hold more than one `###` section and names the Contract changes section and what changes need it.
+- [x] The bullet says that the fold writes `### Contract changes` first in a release section, matching `scripts/changelog_fold.py`.
+- [x] Every statement in the edited bullet agrees with `changelog.d/README.md` and the fold script; the Result names any place where they were followed instead of the brief.
+- [x] `procoder check` passes and the diff touches only `docs/AGENT-GUIDE.md` and the task file.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=82c2384a5cd71a51732f29d54e1f0d1d04c57feb92568a27e43eeefb0e265ce1 -->
+
+Head: 32a41e59915738969ad0b8b4716e79a71df86120
+Criteria sha256: 94c923bd831fabb706be56b28810de290752ef1e45112a84fcf34e615a84fcb8
+
+- reviewer: reviewer @ freebuff Muse Spark 1.3; review_sha 3c7771fc417a08da3c4e65de56fdcbdd2fac8d77; verdict PASS; file /home/xena/work/code/.team/reviews/20261218-agentguide-fragments/reviewer-3c7771f.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420011892/job/155567675408 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420011892/job/155567675046 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420011892/job/155567675340 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/155567983470                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420014905/job/155567680485 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420014905/job/155567680768 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420014905/job/155567680815 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420014905/job/155567680666 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420014905/job/155567680859 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50420014905/job/155567680823 |
+
+<!-- close-gate:end -->
 
 ## Result
 
