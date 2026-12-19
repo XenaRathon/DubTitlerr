@@ -99,3 +99,15 @@ Fixed both review findings with red-then-green tests, merged `origin/main` (PR #
 - `tests/test_asr_result.py`: replaced the exact `json.dumps(cards) == GOLDEN_CARDS_JSON` assertion with `_assert_struct_close`, which compares cards structurally and float fields with `math.isclose(rel_tol=1e-12, abs_tol=0.0)` (the CI runner's libm differs by an ULP in `avg_logprob`). `conf.json` comparisons (`GOLDEN_CONF_JSON`, `EDGE_GOLDEN_CONF_JSON`), repair targets and `low_conf` flags remain exact. Searched the new tests for other hard-coded full-precision floats: only `GOLDEN_CARDS_JSON` had them; the edge fixture uses exact `0.0`/`0.1`/`1.0` values and stays exact.
 - Evidence: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_asr_result.py` -> exit 0 (`18 passed`); full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -o cache_dir=/tmp/pytest-cache-asrresult` -> exit 0, `6182 passed in 344.18s (0:05:44)` (cache dir redirected to `/tmp` because `/home` transiently filled during the earlier plain run, which failed in `pytest_sessionfinish` writing `.pytest_cache` after the tests; no test failures); `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0, `procoder gate: 1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 21 hygiene finding(s) (0 blocking)`.
 - Status and acceptance criteria were left untouched, as instructed.
+
+### Re-review at b454813 (after the CI fix)
+
+close-gate refused the close because the CI fix moved the head past the PASS at 17f38fa. Review the current head; the only change since 17f38fa is commit b454813 (plus the task file), which touches `tests/test_asr_result.py` only.
+
+- REVIEW_SHA=b4548138749c8ef80f7c0e31e04be7f79ca2f2f1
+- CRITERIA_SHA256=a0280bb5bfe9e8069b68d71d3e58e6d88a313757b565bc25439b1c2ebd5de39f
+- VERDICT_FILE=/home/xena/work/code/.team/reviews/20261218-asr-result-confidence/reviewer-b454813.json
+- Checkout: /home/xena/work/code/DubTitlerr-asrresult (branch feat/asr-result-confidence at REVIEW_SHA; `.venv` is linked there). Review the diff with `git diff 17f38fa b454813 -- . ':(exclude).procoder'`.
+- What to check: the relaxed comparison (`_assert_struct_close`, `math.isclose(rel_tol=1e-12, abs_tol=0.0)`) still catches a real change in the Whisper golden cards (a changed name, timing beyond float error, a changed flag or missing key), and nothing else in the test file was weakened. Run `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_asr_result.py` and the repo gate on that file.
+- Write the verdict JSON to VERDICT_FILE with `criteria_sha256` equal to the value above, typed or computed exactly (64 hex characters; run `~/work/.team/bin/close-gate --criteria-hash --task /home/xena/work/code/DubTitlerr-asrresult/.procoder/todo/20261218-asr-result-confidence.md` and use its output rather than copying by hand).
+- Read-only everywhere else: no edits to the checkout, no commit, no push. In this task file add only one line under `### Review verdicts` above, in the same form as the two lines there (the sha7, `reviewer @ <your harness and model>`, PASS or REJECT, and the verdict file name).
