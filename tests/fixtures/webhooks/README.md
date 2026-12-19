@@ -49,3 +49,11 @@ Scryer instance. They use synthetic library paths, fake ids and no tokens.
 - `scryer_rename.json` - `rename` event with title and file fields; ignored with 200.
 - `scryer_import_complete_outside_library.json` - import whose path is outside `ANIME_ROOT`; ignored
   with 200 and no queue entry.
+
+## Golden base outputs
+
+`sonarr_radarr_base_b925a96.json` is the compatibility oracle for the 10 existing
+Sonarr/Radarr fixtures plus the differential mutation corpus. It was generated once from
+`git show b925a96:review_webhooks.py` by calling `build_request` on each case and storing the
+return value, or a `base_raised: true` marker where base raised. Do not regenerate it from
+head; the differential test compares head against this checked-in snapshot.
