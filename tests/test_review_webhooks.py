@@ -9,6 +9,8 @@ import json
 import os
 import re
 import secrets
+import subprocess
+import types
 
 import pytest
 
@@ -16,6 +18,7 @@ import review_requests as rr
 import review_webhooks as wh
 
 TOKEN = "hook-token-fixture"
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FIX = os.path.join(os.path.dirname(__file__), "fixtures", "webhooks")
 
 
@@ -1342,25 +1345,6 @@ def test_scryer_long_digit_numbers_are_ignored_not_crashing(tmp_path, monkeypatc
     status, out = rs.route("POST", SCRYER + "?token=" + TOKEN, payloads[0], None)
     assert status == 200 and out == {"ok": True, "ignored": True, "reason": "missing episode numbers"}
 
-    sonarr = load("sonarr_download.json")
-    long_path = "/tv/One Pace/S" + "1" * 5000 + "E1.mkv"
-    sonarr["episodeFiles"][0]["relativePath"] = "S" + "1" * 5000 + "E1.mkv"
-    sonarr["episodeFiles"][0]["path"] = long_path
-    sonarr["episodes"] = []
-    q2 = Queue()
-    status, out = wh.handle(
-        "POST",
-        "/api/webhook/sonarr",
-        sonarr,
-        headers(),
-        e,
-        create=q2.create,
-        list_requests=q2.list_requests,
-        anime_root=root,
-    )
-    assert status == 200 and out == {"ok": True, "ignored": True, "reason": "missing episode numbers"}
-    assert q2.created == []
-
 
 def test_malformed_path_and_episode_fields_do_not_escape(tmp_path):
     root, e = _mapped(tmp_path, "One Pace")
@@ -1475,73 +1459,316 @@ def test_unusable_payload_guard_returns_ignored_and_logs_class_only(tmp_path, mo
     assert TOKEN not in route_log and "episodeFiles" not in route_log
 
 
-def test_sonarr_overlong_episode_path_is_ignored_and_legacy_forms_preserved(tmp_path):
+def _set_scryer_path(payload, path):
+    payload["file"]["primary_path"] = path
+    payload["import"]["dest_path"] = path
+    payload["file"]["media_updates"] = [{"path": path, "update_type": "created"}]
+    payload["media_files"] = [{"path": path}]
+    if isinstance(payload.get("episode"), dict):
+        payload["episode"]["media_file_path"] = path
+
+
+def test_scryer_valid_paths_with_long_ids_and_dates_enqueue(tmp_path):
     root, e = _mapped(tmp_path, "One Pace")
-    q = Queue()
-    sonarr = load("sonarr_download.json")
-    long_path = "/tv/One Pace/S" + "1" * 5000 + "E1.mkv"
-    sonarr["episodeFiles"][0]["relativePath"] = "S" + "1" * 5000 + "E1.mkv"
-    sonarr["episodeFiles"][0]["path"] = long_path
-    sonarr["episodes"] = []
-    action, reason = wh.build_request("sonarr", sonarr, e, root)
-    assert (action, reason) == ("ignored", "missing episode numbers")
-    status, out = wh.handle(
-        "POST",
-        "/api/webhook/sonarr",
-        sonarr,
-        headers(),
-        e,
-        create=q.create,
-        list_requests=q.list_requests,
-        anime_root=root,
-    )
-    assert (status, out) == (200, {"ok": True, "ignored": True, "reason": "missing episode numbers"})
-    assert q.created == []
+    date_case = load("scryer_import_complete.json")
+    date_path = "/tv/One Pace/Season 1/One Pace - S01E01 - 20240101.mkv"
+    _set_scryer_path(date_case, date_path)
+    action, body = wh.build_request("scryer", date_case, e, root)
+    assert action == "enqueue" and body["show"] == "One Pace"
+    assert body["season"] == 1 and body["episode_re"] == r"(?:[Ee]0*(?:1))(?!\d)"
+    assert body["webhook"]["remote_path"] == date_path
 
-    legacy = load("sonarr_download.json")
-    legacy["episodeFiles"] = [{"relativePath": "Season 1/no-number.mkv", "path": "/tv/One Pace/Season 1/no-number.mkv"}]
-    legacy["episodes"] = [
-        {"seasonNumber": 1, "episodeNumber": 1000000},
-        {"seasonNumber": 1, "episodeNumber": -1},
-        {"seasonNumber": 1, "episodeNumber": 1},
-        {"seasonNumber": 1, "episodeNumber": 1},
-    ]
-    action, body = wh.build_request("sonarr", legacy, e, root)
-    assert action == "enqueue" and body["season"] == 1
-    assert body["episode_re"] == r"(?:[Ee]0*(?:1000000|-1|1|1))(?!\d)"
-
-    padded = load("sonarr_download.json")
-    padded["episodeFiles"] = [{"relativePath": "S0000001E01.mkv", "path": "/tv/One Pace/S0000001E01.mkv"}]
-    padded["episodes"] = []
-    action, body = wh.build_request("sonarr", padded, e, root)
+    display_case = load("scryer_import_complete.json")
+    display_path = "/tv/One Pace/Season 1/20240101.mkv"
+    _set_scryer_path(display_case, display_path)
+    display_case["episodes"] = []
+    display_case["episode"]["display"] = "S01E01 - 20240101"
+    action, body = wh.build_request("scryer", display_case, e, root)
     assert action == "enqueue" and body["season"] == 1
     assert body["episode_re"] == r"(?:[Ee]0*(?:1))(?!\d)"
 
+    id_case = load("scryer_import_complete.json")
+    id_path = "/tv/One Pace/Season 1/One Pace - S01E01 - 1234567.mkv"
+    _set_scryer_path(id_case, id_path)
+    action, body = wh.build_request("scryer", id_case, e, root)
+    assert action == "enqueue" and body["season"] == 1
+    assert body["episode_re"] == r"(?:[Ee]0*(?:1))(?!\d)"
 
-def test_radarr_overlong_episode_path_is_ignored(tmp_path):
-    root, e = _mapped(tmp_path, "Akira (1988)")
+    movie_case = load("scryer_movie_import.json")
+    movie_path = "/movies/Moon Harbor (2020)/Moon Harbor (2020) - 20240101.mkv"
+    _set_scryer_path(movie_case, movie_path)
+    action, body = wh.build_request("scryer", movie_case, e, root)
+    assert action == "enqueue" and body["show"] == "Moon Harbor (2020)"
+    assert body["season"] is None and body["episode_re"] is None
+    assert body["webhook"]["remote_path"] == movie_path
+
+    os.makedirs(os.path.join(root, "One Pace 20240101"))
+    folder_case = load("scryer_import_complete.json")
+    folder_case["title"]["path"] = "/tv/One Pace 20240101"
+    folder_path = "/tv/One Pace 20240101/Season 1/One Pace 20240101 - S01E01.mkv"
+    _set_scryer_path(folder_case, folder_path)
+    action, body = wh.build_request("scryer", folder_case, e, root)
+    assert action == "enqueue" and body["show"] == "One Pace 20240101"
+    assert body["season"] == 1 and body["episode_re"] == r"(?:[Ee]0*(?:1))(?!\d)"
+
+
+def test_queue_write_failures_return_500_and_log_class_only(tmp_path, monkeypatch, capsys):
+    import review_requests
+    import review_server as rs
+
+    root = str(tmp_path / "anime")
+    os.makedirs(os.path.join(root, "One Pace"))
+    os.makedirs(os.path.join(root, "Akira (1988)"))
+    queue_file = tmp_path / "queue-is-a-file"
+    queue_file.write_text("not a directory")
+    monkeypatch.setenv("ANIME_ROOT", root)
+    monkeypatch.setenv("REMOTE_PATH_MAPPINGS", f"/tv={root};/movies={root}")
+    monkeypatch.setenv("REQUESTS_DIR", str(queue_file))
+    monkeypatch.setenv("WEBHOOK_TOKEN", TOKEN)
+    monkeypatch.delenv("REVIEW_AUTH", raising=False)
+    monkeypatch.setattr(review_requests, "REQUESTS_DIR", str(queue_file))
+    payloads = (
+        (SCRYER, load("scryer_import_complete.json")),
+        ("/api/webhook/sonarr", load("sonarr_download.json")),
+        ("/api/webhook/radarr", load("radarr_download.json")),
+    )
+    for route, payload in payloads:
+        status, out = rs.route("POST", route + "?token=" + TOKEN, payload, None)
+        assert (status, out) == (500, {"ok": False, "error": "queue unavailable"})
+        assert TOKEN not in dumped(out)
+    log_out = capsys.readouterr().out
+    lines = [line for line in log_out.splitlines() if line.strip()]
+    assert len(lines) == 3
+    for source, line in zip(("scryer", "sonarr", "radarr"), lines, strict=True):
+        assert source in line and "FileExistsError" in line
+        assert TOKEN not in line and str(queue_file) not in line
+
+    for exc_type in (OSError, PermissionError):
+
+        def fail_create(body, anime_root=None, now=None, _exc_type=exc_type):
+            raise _exc_type("secret queue message " + TOKEN + " /private/path")
+
+        monkeypatch.setattr(review_requests, "create", fail_create)
+        monkeypatch.setattr(review_requests, "list_requests", lambda: [])
+        for route, payload in payloads:
+            status, out = rs.route("POST", route + "?token=" + TOKEN, payload, None)
+            assert (status, out) == (500, {"ok": False, "error": "queue unavailable"})
+            assert TOKEN not in dumped(out)
+        log_out = capsys.readouterr().out
+        lines = [line for line in log_out.splitlines() if line.strip()]
+        assert len(lines) == 3
+        for source, line in zip(("scryer", "sonarr", "radarr"), lines, strict=True):
+            assert source in line and exc_type.__name__ in line
+            assert TOKEN not in line and "secret queue message" not in line and "/private/path" not in line
+
+    for exc_type in (KeyboardInterrupt, SystemExit):
+
+        def raise_base(body, anime_root=None, now=None, _exc_type=exc_type):
+            raise _exc_type()
+
+        with pytest.raises(exc_type):
+            wh.handle(
+                "POST",
+                SCRYER,
+                load("scryer_import_complete.json"),
+                headers(),
+                {"WEBHOOK_TOKEN": TOKEN, "ANIME_ROOT": root, "REMOTE_PATH_MAPPINGS": f"/tv={root};/movies={root}"},
+                create=raise_base,
+                list_requests=lambda: [],
+                anime_root=root,
+            )
+
+
+def _base_webhooks_module():
+    src = subprocess.check_output(["git", "show", "b925a96:review_webhooks.py"], cwd=REPO, text=True)
+    mod = types.ModuleType("base_review_webhooks")
+    mod.__file__ = os.path.join(REPO, "review_webhooks.py")
+    exec(compile(src, "b925a96:review_webhooks.py", "exec"), mod.__dict__)
+    return mod
+
+
+def _differential_fixtures():
+    names = (
+        "radarr_download.json",
+        "radarr_test.json",
+        "radarr_v6_download.json",
+        "sonarr_download.json",
+        "sonarr_health.json",
+        "sonarr_rename.json",
+        "sonarr_test.json",
+        "sonarr_upgrade.json",
+        "sonarr_v5_download.json",
+        "sonarr_v5_upgrade.json",
+    )
+    return [(name, "radarr" if name.startswith("radarr") else "sonarr", load(name)) for name in names]
+
+
+def _differential_corpus():
+    cases = []
+    long_run = "1" * 5000
+
+    def add(label, source, base_fixture, mutate):
+        payload = copy.deepcopy(load(base_fixture))
+        mutate(payload)
+        cases.append((label, source, payload))
+
+    add(
+        "sonarr_unicode_digits",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: p["episodeFiles"][0].__setitem__("relativePath", "S\u0660\u0661E\u0660\u0661.mkv"),
+    )
+    add(
+        "sonarr_long_no_sxxeyy_with_episodes",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: p["episodeFiles"][0].__setitem__("relativePath", "Season 1/" + long_run + ".mkv"),
+    )
+    add(
+        "sonarr_trailing_long_run",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: p["episodeFiles"][0].__setitem__("relativePath", "S01E01 - " + long_run),
+    )
+    add(
+        "sonarr_series_path_long_run",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: p["series"].__setitem__("path", "/tv/One Pace/" + long_run),
+    )
+    add(
+        "sonarr_overlong_season_path",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: (p["episodeFiles"][0].__setitem__("relativePath", "S" + long_run + "E1.mkv"), p.update({"episodes": []})),
+    )
+    add(
+        "sonarr_overlong_episode_path",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: (p["episodeFiles"][0].__setitem__("relativePath", "S01E01E" + long_run), p.update({"episodes": []})),
+    )
+    add(
+        "sonarr_legacy_numbers",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: (
+            p.__setitem__("episodeFiles", [{"relativePath": "no-number.mkv", "path": "/tv/One Pace/no-number.mkv"}]),
+            p.__setitem__(
+                "episodes",
+                [
+                    {"seasonNumber": 1, "episodeNumber": 1000000},
+                    {"seasonNumber": 1, "episodeNumber": -1},
+                    {"seasonNumber": 1, "episodeNumber": 1},
+                    {"seasonNumber": 1, "episodeNumber": 1},
+                ],
+            ),
+        ),
+    )
+    add(
+        "sonarr_padded_season_episode",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: (p["episodeFiles"][0].__setitem__("relativePath", "S0000001E01.mkv"), p.update({"episodes": []})),
+    )
+    add(
+        "sonarr_relative_path_int",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: p["episodeFiles"][0].__setitem__("relativePath", 7),
+    )
+    add("sonarr_series_path_int", "sonarr", "sonarr_download.json", lambda p: p["series"].__setitem__("path", 7))
+    add("sonarr_empty", "sonarr", "sonarr_download.json", lambda p: p.clear())
+    add("sonarr_missing_series", "sonarr", "sonarr_download.json", lambda p: p.pop("series"))
+    add("sonarr_empty_series_path", "sonarr", "sonarr_download.json", lambda p: p["series"].__setitem__("path", ""))
+    add(
+        "sonarr_empty_files_episodes",
+        "sonarr",
+        "sonarr_download.json",
+        lambda p: (p.__setitem__("episodeFiles", []), p.__setitem__("episodes", [])),
+    )
+    add("sonarr_event_rename", "sonarr", "sonarr_download.json", lambda p: p.__setitem__("eventType", "Rename"))
+    add("sonarr_event_test", "sonarr", "sonarr_download.json", lambda p: p.__setitem__("eventType", "Test"))
+    add("sonarr_episode_files_true", "sonarr", "sonarr_download.json", lambda p: p.__setitem__("episodeFiles", True))
+
+    add(
+        "radarr_folder_long_run",
+        "radarr",
+        "radarr_download.json",
+        lambda p: p["movie"].__setitem__("folderPath", "/movies/Akira (1988)/" + long_run),
+    )
+    add(
+        "radarr_movie_file_long_run",
+        "radarr",
+        "radarr_download.json",
+        lambda p: p["movieFile"].__setitem__("path", "/movies/Akira (1988)/" + long_run + ".mkv"),
+    )
+    add(
+        "radarr_movie_file_sxxeyy_long_run",
+        "radarr",
+        "radarr_download.json",
+        lambda p: p["movieFile"].__setitem__("path", "/movies/Akira (1988)/S" + long_run + "E1.mkv"),
+    )
+    add("radarr_movie_file_int", "radarr", "radarr_download.json", lambda p: p["movieFile"].__setitem__("path", 7))
+    add("radarr_folder_int", "radarr", "radarr_download.json", lambda p: p["movie"].__setitem__("folderPath", 7))
+    add("radarr_empty", "radarr", "radarr_download.json", lambda p: p.clear())
+    add("radarr_missing_movie", "radarr", "radarr_download.json", lambda p: p.pop("movie"))
+    add("radarr_empty_folder", "radarr", "radarr_download.json", lambda p: p["movie"].__setitem__("folderPath", ""))
+    add("radarr_missing_file", "radarr", "radarr_download.json", lambda p: p.pop("movieFile"))
+    add("radarr_event_rename", "radarr", "radarr_download.json", lambda p: p.__setitem__("eventType", "Rename"))
+    add("radarr_event_test", "radarr", "radarr_download.json", lambda p: p.__setitem__("eventType", "Test"))
+    return cases
+
+
+def test_sonarr_radarr_match_base_b925a96_on_non_raising_inputs(tmp_path):
+    base = _base_webhooks_module()
+    root, e = _mapped(tmp_path, "One Pace")
+    os.makedirs(os.path.join(root, "Akira (1988)"), exist_ok=True)
     q = Queue()
-    long_path = "/movies/Akira (1988)/S" + "1" * 5000 + "E1.mkv"
-    for field in ("movieFile", "movie"):
-        payload = load("radarr_download.json")
-        if field == "movieFile":
-            payload["movieFile"]["path"] = long_path
-        else:
-            payload["movie"]["folderPath"] = long_path
-        action, reason = wh.build_request("radarr", payload, e, root)
-        assert (action, reason) == ("ignored", "missing episode numbers")
-        status, out = wh.handle(
+    fixtures = _differential_fixtures()
+    for label, source, payload in fixtures + _differential_corpus():
+        try:
+            expected = base.build_request(source, copy.deepcopy(payload), e, root)
+        except Exception:
+            status, out = wh.handle(
+                "POST",
+                "/api/webhook/" + source,
+                copy.deepcopy(payload),
+                headers(),
+                e,
+                create=q.create,
+                list_requests=q.list_requests,
+                anime_root=root,
+            )
+            assert status == 200 and isinstance(out, dict), label
+            continue
+        actual = wh.build_request(source, copy.deepcopy(payload), e, root)
+        assert actual == expected, label
+    for name, source, payload in fixtures:
+        bq, hq = Queue(), Queue()
+        base_out = base.handle(
             "POST",
-            "/api/webhook/radarr",
-            payload,
+            "/api/webhook/" + source,
+            copy.deepcopy(payload),
             headers(),
             e,
-            create=q.create,
-            list_requests=q.list_requests,
+            create=bq.create,
+            list_requests=bq.list_requests,
             anime_root=root,
+            now=1700000000.0,
         )
-        assert (status, out) == (200, {"ok": True, "ignored": True, "reason": "missing episode numbers"})
-        assert q.created == []
+        head_out = wh.handle(
+            "POST",
+            "/api/webhook/" + source,
+            copy.deepcopy(payload),
+            headers(),
+            e,
+            create=hq.create,
+            list_requests=hq.list_requests,
+            anime_root=root,
+            now=1700000000.0,
+        )
+        assert head_out == base_out and hq.created == bq.created, name
 
 
 def test_malformed_fields_through_handle_and_route_never_raise(tmp_path, monkeypatch):

@@ -4,8 +4,9 @@
 
 ### Fixed
 
-- **Webhook receiver fail-closed handling.** Deeply nested JSON returns 400, overlong episode digit runs are ignored as missing episode numbers, and unusable payload fields on any webhook route return 200 ignored with one log line naming only the source and exception class.
+- **Webhook receiver fail-closed handling.** Deeply nested JSON returns 400, Scryer overlong season/episode digit groups are ignored as missing episode numbers, unusable payload fields on any webhook route return 200 ignored, and failed queue writes return 500 queue unavailable; guard and queue-failure log lines name only the source and exception class.
 
 ### Contract changes
 
 - Added `POST /api/webhook/scryer` for Scryer's webhook notification plugin, with hand-written fixtures under `tests/fixtures/webhooks/` and a public entry in the route-role table.
+- Webhook payload handling changed on all three routes: unusable payloads return `200 ignored` (`unusable payload`), failed queue writes return `500` (`queue unavailable`), deeply nested JSON returns `400`, and those guard/queue failure log lines name only the source and exception class.
