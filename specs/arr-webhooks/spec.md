@@ -118,7 +118,7 @@ The webhook token is the only credential these routes accept. The admin token re
 
 - The plugin has no custom headers, signing or query templating, so the supported configuration is `https://<host>/api/webhook/scryer?token=<WEBHOOK_TOKEN>`. `X-Webhook-Token` is still accepted for relays and tests.
 - Unset `WEBHOOK_TOKEN` returns 404; a missing token returns 401; a wrong token returns 403; all compare the token with `secrets.compare_digest` as the existing routes do. The token never appears in a log line, an error body or a response.
-- Only `POST` is routed to the receiver; the handler returns 404 for any other method. Through `review_server.route`, an anonymous non-POST request is refused by the auth layer first with 409 before setup or 401 after setup, as for the Sonarr and Radarr routes, and returns 404 once authorized. `text/plain` bodies are not supported and get 400; malformed JSON gets 400; bodies over 256 KiB get 413.
+- Only `POST` is routed to the receiver; the handler returns 404 for any other method. Through `review_server.route`, an anonymous non-POST request is refused by the auth layer first with 409 before setup or 401 after setup, as for the Sonarr and Radarr routes, and returns 404 once authorized. `text/plain` bodies are not supported and get 400; malformed or deeply nested JSON gets 400; bodies over 256 KiB get 413.
 - The route is public only because it carries its own `WEBHOOK_TOKEN` check; `_NO_PRINCIPAL_PREFIXES` already covers `/api/webhook/`, so the auth layer does not look up a principal for it.
 
 ### Event mapping
@@ -131,7 +131,7 @@ The webhook token is the only credential these routes accept. The admin token re
 | `upgrade`                                                                                           | Upgrade        | enqueue                                                                                 |
 | anything else (`download`, `grab`, `rename`, `import_rejected`, health, subtitle, request, unknown) | ignored        | `200 {"ok": true, "ignored": true, "reason": "event <type> ignored"}`; enqueues nothing |
 
-Only Scryer ignored outcomes are logged: one line with `event_type` and the ignore reason, never the token, query string, URL or payload body. Sonarr and Radarr ignored events do not log. A queue refusal (`Refused`) for Scryer also returns 200 ignored and logs that one line. A repeated or pending request reuses the existing queue dedup and 409 handling and returns 200 with the existing id.
+Only Scryer ignored outcomes are logged with `event_type` and the ignore reason: one line with no token, query string, URL or payload body. Sonarr and Radarr ignored events do not log. On every route, an unusable payload that raises during parsing returns `200 {"ok": true, "ignored": true, "reason": "unusable payload"}` and logs one line with only the source and exception class name (token-redacted and printable-safe, never the exception message, payload, path or token). A queue refusal (`Refused`) for Scryer also returns 200 ignored and logs that one line. A repeated or pending request reuses the existing queue dedup and 409 handling and returns 200 with the existing id.
 
 ### Field mapping
 
@@ -153,6 +153,9 @@ Only Scryer ignored outcomes are logged: one line with `event_type` and the igno
 | Non-movie with no parseable season/episode                  | `200 ignored`, reason `missing episode numbers`, nothing enqueued          |
 | Unknown or ignored Scryer event                             | `200 ignored`, reason `event <type> ignored`, one log line                 |
 | Malformed JSON / over 256 KiB / wrong token / missing token | 400 / 413 / 403 / 401; token never logged or returned                      |
+| Deeply nested JSON under the 256 KiB cap                    | `400 invalid JSON`                                                         |
+| Overlong digit run in a path or number (any route)          | `200 ignored`, reason `missing episode numbers`, nothing enqueued          |
+| Malformed payload fields that raise during parsing          | `200 ignored`, reason `unusable payload`, one source/exception-class log   |
 | Missing title and file path, or queue `Refused`             | `200 ignored`, one log line for Scryer only                                |
 
 ### Fixtures and tests

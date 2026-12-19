@@ -4,8 +4,10 @@ Turns Download/Upgrade events into run-request queue files; the loop stays the s
 executor. Pure functions with injected inputs (environ dicts, create/list_requests
 callables) so tests need no server. The boss registers the routes; OPEN_ROUTES is
 untouched and the token never appears in a log line, an error, or a payload. Sonarr
-and Radarr paths log nothing; ignored Scryer events log one line with the event_type
-and ignore reason only (no token, query string, URL or payload body).
+and Radarr log nothing for ordinary outcomes; an unusable payload that raises while
+being parsed logs one fail-closed line with only the source and exception class name.
+Ignored Scryer events log one line with the event_type and ignore reason only (no
+token, query string, URL or payload body).
 """
 
 import datetime
@@ -23,6 +25,7 @@ DEDUP_WINDOW_S = 24 * 3600
 DEFAULT_ANIME_ROOT = "/media/Anime Library"
 MAX_EPISODE_DIGITS = 6
 MAX_EPISODE_VALUE = 10**MAX_EPISODE_DIGITS - 1
+MAX_LEGACY_EPISODE_DIGITS = 4300
 
 WEBHOOK_ROUTES = ("/api/webhook/sonarr", "/api/webhook/radarr", "/api/webhook/scryer")
 TEST_MESSAGE = "webhook works, nothing enqueued"
@@ -51,8 +54,10 @@ def parse_mappings(text):
 
 def map_path(path, mappings):
     """Rewrite an arr-side path through the first (longest) matching remote prefix."""
-    if not isinstance(path, str):
+    if path is None:
         return ""
+    if not isinstance(path, str):
+        raise TypeError("path must be a string")
     path = path.replace("\\", "/")
     for remote, local in mappings or []:
         if path == remote:
@@ -105,41 +110,49 @@ def resolve_show(local_path, anime_root):
     return first
 
 
-def _digits_to_int(text):
+def _digits_to_int(text, max_digits=MAX_EPISODE_DIGITS):
     """Bounded non-negative integer from a digit string; over-long or other text is unusable."""
     if not isinstance(text, str):
         return None
-    if not text or len(text) > MAX_EPISODE_DIGITS or not text.isascii() or not text.isdigit():
+    if not text or len(text) > max_digits or not text.isascii() or not text.isdigit():
         return None
-    return int(text)
-
-
-def _bounded_int(value):
-    """Non-negative int within the episode-number bound, else None (bool is not a number)."""
-    if isinstance(value, bool) or not isinstance(value, int):
+    try:
+        return int(text)
+    except ValueError:
         return None
-    return value if 0 <= value <= MAX_EPISODE_VALUE else None
 
 
-def _path_episodes(text):
+def _overlong_digit_run(text, max_digits):
+    """True when text has a run of more than max_digits decimal digits."""
+    if not isinstance(text, str):
+        return False
+    return any(len(run) > max_digits for run in re.findall(r"\d+", text))
+
+
+def _path_episodes(text, *, max_digits=MAX_LEGACY_EPISODE_DIGITS):
     """(season, [episodes]) parsed from one SxxEyy... path, or (None, []).
 
-    Non-string paths and over-long digit runs are unusable and return (None, []).
+    A path with no SxxEyy returns (None, []) so callers keep their fallback. An
+    over-long digit run or invalid SxxEyy digits is unusable and returns (None, None).
     """
-    if not isinstance(text, str):
+    if text is None:
         return None, []
+    if not isinstance(text, str):
+        raise TypeError("path must be a string")
+    if _overlong_digit_run(text, max_digits):
+        return None, None
     match = re.search(r"[Ss](\d+)[Ee](\d+)", text)
     if not match:
         return None, []
-    season = _digits_to_int(match.group(1))
-    first_episode = _digits_to_int(match.group(2))
+    season = _digits_to_int(match.group(1), max_digits)
+    first_episode = _digits_to_int(match.group(2), max_digits)
     if season is None or first_episode is None:
-        return None, []
+        return None, None
     episodes = [first_episode]
     for chunk in re.findall(r"[Ee](\d+)", text[match.end() :]):
-        number = _digits_to_int(chunk)
+        number = _digits_to_int(chunk, max_digits)
         if number is None:
-            return None, []
+            return None, None
         episodes.append(number)
     return season, episodes
 
@@ -162,6 +175,8 @@ def episodes_from_payload(payload):
             continue
         text = item.get("relativePath") or item.get("path") or ""
         found_season, found = _path_episodes(text)
+        if found is None:
+            return None, None
         if found:
             if season is None:
                 season = found_season
@@ -173,13 +188,8 @@ def episodes_from_payload(payload):
     numbers = payload.get("episodes")
     if isinstance(numbers, list) and numbers:
         first = numbers[0] if isinstance(numbers[0], dict) else {}
-        season = _bounded_int(first.get("seasonNumber"))
-        episodes = []
-        for item in numbers:
-            if isinstance(item, dict):
-                number = _bounded_int(item.get("episodeNumber"))
-                if number is not None and number not in episodes:
-                    episodes.append(number)
+        season = first.get("seasonNumber") if isinstance(first.get("seasonNumber"), int) else None
+        episodes = [e["episodeNumber"] for e in numbers if isinstance(e, dict) and isinstance(e.get("episodeNumber"), int)]
         return season, episodes
     return None, []
 
@@ -209,11 +219,15 @@ def _sonarr_request(payload, env, anime_root):
     remote_series = series.get("path") if isinstance(series, dict) else None
     if not remote_series:
         return "ignored", "missing series path"
+    if _overlong_digit_run(remote_series, MAX_LEGACY_EPISODE_DIGITS):
+        return "ignored", "missing episode numbers"
     mappings = parse_mappings(env.get("REMOTE_PATH_MAPPINGS") or "")
     show = resolve_show(map_path(remote_series, mappings), anime_root)
     if show is None:
         return "ignored", "series path outside anime library"
     season, episodes = episodes_from_payload(payload)
+    if episodes is None:
+        return "ignored", "missing episode numbers"
     if season == 0:
         # Specials: review_requests.validate rejects season 0, so the request
         # carries no season and the episode regex scopes it.
@@ -251,14 +265,19 @@ def _radarr_request(payload, env, anime_root):
     remote_folder = movie.get("folderPath") if isinstance(movie, dict) else None
     if not remote_folder:
         return "ignored", "missing movie path"
-    mappings = parse_mappings(env.get("REMOTE_PATH_MAPPINGS") or "")
-    show = resolve_show(map_path(remote_folder, mappings), anime_root)
-    if show is None:
-        return "ignored", "movie outside anime library"
     item = payload.get("movieFile")
     remote_path = remote_folder
     if isinstance(item, dict) and item.get("path"):
         remote_path = item["path"]
+    for candidate in (remote_folder, remote_path):
+        if not isinstance(candidate, str):
+            raise TypeError("path must be a string")
+        if _path_episodes(candidate, max_digits=MAX_LEGACY_EPISODE_DIGITS)[1] is None:
+            return "ignored", "missing episode numbers"
+    mappings = parse_mappings(env.get("REMOTE_PATH_MAPPINGS") or "")
+    show = resolve_show(map_path(remote_folder, mappings), anime_root)
+    if show is None:
+        return "ignored", "movie outside anime library"
     return "enqueue", {
         "show": show,
         "season": None,
@@ -316,11 +335,15 @@ def _scryer_file_path(payload):
 
 def _scryer_episodes(payload, file_path):
     """(season int, episode list) from the file path or display, else string/int numbers."""
-    season, episodes = _path_episodes(file_path)
+    season, episodes = _path_episodes(file_path, max_digits=MAX_EPISODE_DIGITS)
+    if episodes is None:
+        return None, None
     if episodes and season is not None:
         return season, episodes
     episode = payload.get("episode") if isinstance(payload.get("episode"), dict) else {}
-    season, episodes = _path_episodes(_scryer_str(episode.get("display")))
+    season, episodes = _path_episodes(_scryer_str(episode.get("display")), max_digits=MAX_EPISODE_DIGITS)
+    if episodes is None:
+        return None, None
     if episodes and season is not None:
         return season, episodes
     items = payload.get("episodes")
@@ -367,10 +390,14 @@ def _scryer_request(payload, env, anime_root):
     if show is None:
         return "ignored", "path outside anime library"
     if title.get("facet") == "movie":
+        if _overlong_digit_run(raw_file, MAX_EPISODE_DIGITS) or _overlong_digit_run(raw_folder, MAX_EPISODE_DIGITS):
+            return "ignored", "missing episode numbers"
         season, episode_re = None, None
     else:
+        if _overlong_digit_run(raw_file, MAX_EPISODE_DIGITS) or _overlong_digit_run(raw_folder, MAX_EPISODE_DIGITS):
+            return "ignored", "missing episode numbers"
         season, episodes = _scryer_episodes(payload, raw_file)
-        if season is None or not episodes:
+        if episodes is None or season is None or not episodes:
             return "ignored", "missing episode numbers"
         if season == 0:
             season = None
@@ -521,7 +548,7 @@ def handle(
             return 413, {"error": "body too large"}
         try:
             payload = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return 400, {"error": "invalid JSON"}
         if not isinstance(payload, dict):
             return 400, {"error": "invalid JSON"}
@@ -537,7 +564,14 @@ def handle(
     now_ts = _as_timestamp(now)
     if now_ts is None:
         now_ts = time.time()
-    action, data = build_request(source, payload, env, aroot)
+    try:
+        action, data = build_request(source, payload, env, aroot)
+    except Exception as exc:
+        log(
+            f"review server: webhook unusable payload: source={_safe_log_text(source, env)} "
+            f"exception={_safe_log_text(type(exc).__name__, env)}"
+        )
+        return 200, {"ok": True, "ignored": True, "reason": "unusable payload"}
     if action == "test":
         return 200, {"ok": True, "message": data}
     if action == "ignored":

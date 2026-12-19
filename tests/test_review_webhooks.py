@@ -1358,8 +1358,8 @@ def test_scryer_long_digit_numbers_are_ignored_not_crashing(tmp_path, monkeypatc
         list_requests=q2.list_requests,
         anime_root=root,
     )
-    assert status == 200 and isinstance(out, dict)
-    assert len(q2.created) == 1
+    assert status == 200 and out == {"ok": True, "ignored": True, "reason": "missing episode numbers"}
+    assert q2.created == []
 
 
 def test_malformed_path_and_episode_fields_do_not_escape(tmp_path):
@@ -1405,3 +1405,198 @@ def test_malformed_path_and_episode_fields_do_not_escape(tmp_path):
             mutate(current, value)
             status, out = wh.handle("POST", route, current, headers(), **kw)
             assert status == 200 and out.get("ignored") is True
+
+
+def _webhook_server_env(monkeypatch, tmp_path, root):
+    import review_requests
+
+    requests_dir = str(tmp_path / "requests")
+    monkeypatch.setenv("ANIME_ROOT", root)
+    monkeypatch.setenv("REMOTE_PATH_MAPPINGS", f"/tv={root};/movies={root}")
+    monkeypatch.setenv("REQUESTS_DIR", requests_dir)
+    monkeypatch.setenv("WEBHOOK_TOKEN", TOKEN)
+    monkeypatch.delenv("REVIEW_AUTH", raising=False)
+    monkeypatch.setattr(review_requests, "REQUESTS_DIR", requests_dir)
+    monkeypatch.setattr(review_requests, "create", lambda body, anime_root=None, now=None: (201, {"id": "fake-id"}))
+    monkeypatch.setattr(review_requests, "list_requests", lambda: [])
+
+
+def test_deeply_nested_json_returns_400_on_all_routes(tmp_path, monkeypatch):
+    import review_server as rs
+
+    root, e = _mapped(tmp_path, "One Pace")
+    _webhook_server_env(monkeypatch, tmp_path, root)
+    deep = b'{"event_type":' + b"[" * 10000 + b"0" + b"]" * 10000 + b"}"
+    q = Queue()
+    for route in (SCRYER, "/api/webhook/sonarr", "/api/webhook/radarr"):
+        status, out = wh.handle(
+            "POST", route, deep, headers(), e, create=q.create, list_requests=q.list_requests, anime_root=root
+        )
+        assert (status, out) == (400, {"error": "invalid JSON"})
+        status, out = rs.route("POST", route + "?token=" + TOKEN, deep, None)
+        assert (status, out) == (400, {"error": "invalid JSON"})
+    assert q.created == []
+
+
+def test_unusable_payload_guard_returns_ignored_and_logs_class_only(tmp_path, monkeypatch, capsys):
+    import review_server as rs
+
+    root, e = _mapped(tmp_path, "One Pace")
+    _webhook_server_env(monkeypatch, tmp_path, root)
+    q = Queue()
+    payloads = []
+    for value in (True, 1):
+        payload = copy.deepcopy(load("sonarr_download.json"))
+        payload["episodeFiles"] = value
+        payloads.append(payload)
+        status, out = wh.handle(
+            "POST",
+            "/api/webhook/sonarr",
+            payload,
+            headers(),
+            e,
+            create=q.create,
+            list_requests=q.list_requests,
+            anime_root=root,
+        )
+        assert (status, out) == (200, {"ok": True, "ignored": True, "reason": "unusable payload"})
+        assert q.created == []
+    log_out = capsys.readouterr().out
+    lines = [line for line in log_out.splitlines() if line.strip()]
+    assert len(lines) == 2
+    for line in lines:
+        assert "sonarr" in line and "TypeError" in line
+        assert "not iterable" not in line
+    assert TOKEN not in log_out and "/tv/One Pace" not in log_out
+    status, out = rs.route("POST", "/api/webhook/sonarr?token=" + TOKEN, payloads[0], None)
+    assert (status, out) == (200, {"ok": True, "ignored": True, "reason": "unusable payload"})
+    route_log = capsys.readouterr().out
+    assert "sonarr" in route_log and "TypeError" in route_log
+    assert TOKEN not in route_log and "episodeFiles" not in route_log
+
+
+def test_sonarr_overlong_episode_path_is_ignored_and_legacy_forms_preserved(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    q = Queue()
+    sonarr = load("sonarr_download.json")
+    long_path = "/tv/One Pace/S" + "1" * 5000 + "E1.mkv"
+    sonarr["episodeFiles"][0]["relativePath"] = "S" + "1" * 5000 + "E1.mkv"
+    sonarr["episodeFiles"][0]["path"] = long_path
+    sonarr["episodes"] = []
+    action, reason = wh.build_request("sonarr", sonarr, e, root)
+    assert (action, reason) == ("ignored", "missing episode numbers")
+    status, out = wh.handle(
+        "POST",
+        "/api/webhook/sonarr",
+        sonarr,
+        headers(),
+        e,
+        create=q.create,
+        list_requests=q.list_requests,
+        anime_root=root,
+    )
+    assert (status, out) == (200, {"ok": True, "ignored": True, "reason": "missing episode numbers"})
+    assert q.created == []
+
+    legacy = load("sonarr_download.json")
+    legacy["episodeFiles"] = [{"relativePath": "Season 1/no-number.mkv", "path": "/tv/One Pace/Season 1/no-number.mkv"}]
+    legacy["episodes"] = [
+        {"seasonNumber": 1, "episodeNumber": 1000000},
+        {"seasonNumber": 1, "episodeNumber": -1},
+        {"seasonNumber": 1, "episodeNumber": 1},
+        {"seasonNumber": 1, "episodeNumber": 1},
+    ]
+    action, body = wh.build_request("sonarr", legacy, e, root)
+    assert action == "enqueue" and body["season"] == 1
+    assert body["episode_re"] == r"(?:[Ee]0*(?:1000000|-1|1|1))(?!\d)"
+
+    padded = load("sonarr_download.json")
+    padded["episodeFiles"] = [{"relativePath": "S0000001E01.mkv", "path": "/tv/One Pace/S0000001E01.mkv"}]
+    padded["episodes"] = []
+    action, body = wh.build_request("sonarr", padded, e, root)
+    assert action == "enqueue" and body["season"] == 1
+    assert body["episode_re"] == r"(?:[Ee]0*(?:1))(?!\d)"
+
+
+def test_radarr_overlong_episode_path_is_ignored(tmp_path):
+    root, e = _mapped(tmp_path, "Akira (1988)")
+    q = Queue()
+    long_path = "/movies/Akira (1988)/S" + "1" * 5000 + "E1.mkv"
+    for field in ("movieFile", "movie"):
+        payload = load("radarr_download.json")
+        if field == "movieFile":
+            payload["movieFile"]["path"] = long_path
+        else:
+            payload["movie"]["folderPath"] = long_path
+        action, reason = wh.build_request("radarr", payload, e, root)
+        assert (action, reason) == ("ignored", "missing episode numbers")
+        status, out = wh.handle(
+            "POST",
+            "/api/webhook/radarr",
+            payload,
+            headers(),
+            e,
+            create=q.create,
+            list_requests=q.list_requests,
+            anime_root=root,
+        )
+        assert (status, out) == (200, {"ok": True, "ignored": True, "reason": "missing episode numbers"})
+        assert q.created == []
+
+
+def test_malformed_fields_through_handle_and_route_never_raise(tmp_path, monkeypatch):
+    import review_server as rs
+
+    root, e = _mapped(tmp_path, "One Pace")
+    _webhook_server_env(monkeypatch, tmp_path, root)
+    q = Queue()
+    sources = (
+        ("sonarr", "/api/webhook/sonarr", load("sonarr_download.json"), ("series", "episodes", "episodeFiles", "episodeFile")),
+        ("radarr", "/api/webhook/radarr", load("radarr_download.json"), ("movie", "movieFile")),
+        (
+            "scryer",
+            SCRYER,
+            load("scryer_import_complete.json"),
+            ("title", "file", "import", "episode", "episodes", "media_files"),
+        ),
+    )
+    cases = []
+    for _source, route, base, specific in sources:
+        for field in ("season", "episode", "series", "title", "file", *specific):
+            for value in ([], True, 7, None):
+                payload = copy.deepcopy(base)
+                payload[field] = value
+                cases.append((route, payload))
+        for field, value in (("event_type", "x" * 5000),):
+            payload = copy.deepcopy(base)
+            payload[field] = value
+            cases.append((route, payload))
+        long_path = copy.deepcopy(base)
+        if route == "/api/webhook/sonarr":
+            long_path["episodeFiles"][0]["relativePath"] = "S" + "1" * 5000 + "E1.mkv"
+            long_path["episodeFiles"][0]["path"] = "/tv/One Pace/S" + "1" * 5000 + "E1.mkv"
+        elif route == "/api/webhook/radarr":
+            long_path["movieFile"]["path"] = "/movies/Akira (1988)/S" + "1" * 5000 + "E1.mkv"
+        else:
+            path = "/tv/One Pace/S" + "1" * 5000 + "E1.mkv"
+            long_path["file"]["primary_path"] = path
+            long_path["import"]["dest_path"] = path
+            long_path["file"]["media_updates"] = [{"path": path, "update_type": "created"}]
+            long_path["media_files"] = [{"path": path}]
+            long_path["episode"]["media_file_path"] = path
+        cases.append((route, long_path))
+        big_path = copy.deepcopy(base)
+        if route == "/api/webhook/sonarr":
+            big_path["series"]["path"] = "/" + "a" * 10000
+        elif route == "/api/webhook/radarr":
+            big_path["movie"]["folderPath"] = "/" + "a" * 10000
+        else:
+            big_path["title"]["path"] = "/" + "a" * 10000
+        cases.append((route, big_path))
+    for route, payload in cases:
+        status, out = wh.handle(
+            "POST", route, payload, headers(), e, create=q.create, list_requests=q.list_requests, anime_root=root
+        )
+        assert status == 200 and isinstance(out, dict)
+        status, out = rs.route("POST", route + "?token=" + TOKEN, payload, None)
+        assert status == 200 and isinstance(out, dict)
