@@ -1,6 +1,6 @@
 # fix(tools): offline tools stop treating unknown ASR confidence as clean (#112 follow-up to #180)
 
-Status: open
+Status: closed 2026-12-19
 Created: 2026-12-19
 Type: code
 Review: single
@@ -29,13 +29,39 @@ Gate, from the checkout: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/
 
 ## Acceptance criteria
 
-- [ ] `tools/model_bakeoff.py` no longer turns a segment without `no_speech_prob` or `avg_logprob` into a number, and reports how many segments had unknown values.
-- [ ] `tools/timing_compare.py` puts cards with missing `no_speech_prob` or `avg_logprob` into a separate `unknown` bucket in its markdown and JSON output, and its existing buckets are unchanged for cards that have values.
-- [ ] `tools/glossary_asr_bakeoff.py` writes unknown word confidence as `None`, keeps a real 0.0 as 0.0, and records the run's `confidence_source`.
-- [ ] Output for input that has confidence is byte-identical to before, shown by a test per tool; every new test fails on origin/main without the change.
-- [ ] The full suite and `procoder check` pass, and the diff touches only files listed under Owns.
+- [x] `tools/model_bakeoff.py` no longer turns a segment without `no_speech_prob` or `avg_logprob` into a number, and reports how many segments had unknown values.
+- [x] `tools/timing_compare.py` puts cards with missing `no_speech_prob` or `avg_logprob` into a separate `unknown` bucket in its markdown and JSON output, and its existing buckets are unchanged for cards that have values.
+- [x] `tools/glossary_asr_bakeoff.py` writes unknown word confidence as `None`, keeps a real 0.0 as 0.0, and records the run's `confidence_source`.
+- [x] Output for input that has confidence is byte-identical to before, shown by a test per tool; every new test fails on origin/main without the change.
+- [x] The full suite and `procoder check` pass, and the diff touches only files listed under Owns.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=88d152bfa27fc547e2c23ee2fcdaa284942c1b5e35082a29b92ae1e147daf013 -->
+
+Head: 60893f3bf85cb5c798ff3f2e9cf5a9deb2d10ea9
+Criteria sha256: ac602c10d37f8d57777289538b16007ae4e564170890546468dd793c06799939
+
+- reviewer: reviewer @ freebuff Muse Spark 1.3; review_sha 9b36b5caffc6cf279095421ecfe080079f67f75b; verdict PASS; file /home/xena/work/code/.team/reviews/20261219-offline-tools-confidence/reviewer-9b36b5c.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436100905/job/155621007122 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436100905/job/155621006843 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436100905/job/155621007255 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/155621140256                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436101721/job/155621005236 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436101721/job/155621005203 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436101721/job/155621005100 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436101721/job/155621005179 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436101721/job/155621004922 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50436101721/job/155621005235 |
+
+<!-- close-gate:end -->
 
 ## Result
 
