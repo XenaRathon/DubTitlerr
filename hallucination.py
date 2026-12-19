@@ -7,7 +7,8 @@ into DROP (near-certain garbage) vs FLAG (kept, but suspect) and collapses runaw
 runs. Conservative by design: a single weak signal only flags — it never deletes a line.
 
 Pure stdlib, deterministic, runs in the subgen image. Card dicts are
-{start, end, text, avg_logprob, no_speech_prob}.  Built with help of Claude (Anthropic).
+{start, end, text, avg_logprob, no_speech_prob}; either confidence value may be None
+(unknown). Built with help of Claude (Anthropic).
 """
 
 from __future__ import annotations
@@ -175,8 +176,17 @@ def drop_reason(card: dict, rec=None) -> str | None:
 
 def flag_reason(card: dict, rec=None) -> str | None:
     """A weaker single-signal suspicion for a KEPT card ('low_conf' | None). The
-    nsp-gated 'maybe_silence' was deleted 2026-08-24 -- see ADR 0002."""
-    hit = card.get("avg_logprob", 0.0) < LP_FLAG
+    nsp-gated 'maybe_silence' was deleted 2026-08-24 -- see ADR 0002.
+
+    Unknown confidence (``None`` or missing) is not clean and not low-conf: the rule
+    does not fire, and the unknown is counted separately rather than silently defaulting
+    to 0.0 (which would mark the card clean)."""
+    lp = card.get("avg_logprob")
+    if lp is None:
+        if rec is not None:
+            rec.count("rule_low_conf_unknown")
+        return None
+    hit = lp < LP_FLAG
     _tick(rec, "low_conf", hit)
     if hit:
         return "low_conf"

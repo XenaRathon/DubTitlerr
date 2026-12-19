@@ -46,7 +46,7 @@ class Word:
     word: str
     start: float
     end: float
-    probability: float = 1.0
+    probability: float | None = None
 
 
 @dataclass
@@ -54,8 +54,8 @@ class Segment:
     start: float
     end: float
     text: str
-    no_speech_prob: float = 0.0
-    avg_logprob: float = 0.0
+    no_speech_prob: float | None = None
+    avg_logprob: float | None = None
     words: list[Word] = field(default_factory=list)
 
 
@@ -190,8 +190,11 @@ def parse_audiocpp_words(
         else:
             continue
 
-        conf = item.get("confidence", 0.0)
-        prob = float(conf) if conf and float(conf) > 0.0 else 1.0
+        conf = item.get("confidence")
+        try:
+            prob = float(conf) if conf is not None and float(conf) > 0.0 else None
+        except (TypeError, ValueError):
+            prob = None
         parsed.append(Word(word=raw_word, start=start, end=end, probability=prob))
 
     if not parsed:
@@ -210,8 +213,6 @@ def parse_audiocpp_words(
                         start=cur[0].start,
                         end=cur[-1].end,
                         text=" ".join(x.word for x in cur),
-                        no_speech_prob=0.0,
-                        avg_logprob=0.0,
                         words=cur,
                     )
                 )
@@ -224,8 +225,6 @@ def parse_audiocpp_words(
                 start=cur[0].start,
                 end=cur[-1].end,
                 text=" ".join(x.word for x in cur),
-                no_speech_prob=0.0,
-                avg_logprob=0.0,
                 words=cur,
             )
         )
@@ -492,6 +491,13 @@ class AudioCppModel:
                 info = TranscriptionInfo(language=language or "en", language_probability=1.0, duration=duration)
                 out.append((segments, info))
             return out
+
+
+def to_asr_result(segments: list[Segment]):
+    """Adapt these audio.cpp segments to the shared ASRResult (missing confidence is None)."""
+    import asr_result
+
+    return asr_result.from_audiocpp(segments)
 
 
 WhisperModel = AudioCppModel
