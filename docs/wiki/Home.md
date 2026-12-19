@@ -73,30 +73,30 @@ the show.
   API with a key (see [Repair with a hosted model](How-To-Guides.md#repair-with-a-hosted-model)).
 - A library with English dub audio, laid out as `Show Name (Year)/Season 01/…S01E01…`.
 
-**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.4` rather than
+**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.5` rather than
 `:latest`; [Your first show](Your-First-Show.md) shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.4.4
+## What's new in 0.4.5
 
-0.4.4 adds Celeris and a local llama.cpp server as decision-model providers, with no hosted decision model chosen by default: choose your own model and key. It also adds name-level repair results on [Choosing a model](Choosing-a-Model.md), changelog fragments and a docs drift checker.
+0.4.5 adds a Scryer webhook receiver (`POST /api/webhook/scryer`) next to the Sonarr and Radarr webhooks, and makes unknown ASR confidence explicit: when a speech backend gives no confidence, the log, counters and `conf.json` say unknown instead of assuming full confidence. Existing faster-whisper output and caches are unchanged.
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#044---2026-12-18) has the full list.
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#045---2026-12-19) has the full list.
 
 ---
 
 ## Roadmap
 
-- **Scryer compatibility** - planned beside the Arr API work; today only the Sonarr and Radarr webhooks exist.
+- **Scryer compatibility** - the webhook receiver is in 0.4.5; direct Scryer API and library support is planned beside the Arr API work.
 - **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library.
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
   and finished subtitles instead of building everything yourself. The glossary repository
   below is the first piece, and community glossary sync is tracked in
   [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
-- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; today only the Sonarr and Radarr webhooks exist.
+- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; its webhook receiver shipped in 0.4.5.
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
