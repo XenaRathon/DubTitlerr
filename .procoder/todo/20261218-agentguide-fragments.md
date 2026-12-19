@@ -50,3 +50,17 @@ Gate, from the checkout: `PATH="$PWD/.venv/bin:$PATH" procoder check` and any do
 - Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0, `procoder gate: 1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)` (two info findings in `.github/workflows/release.yml` and `Dockerfile.builder`, pre-existing, non-blocking). `procoder format docs/AGENT-GUIDE.md` -> already formatted.
 - Diff touches only `docs/AGENT-GUIDE.md` and this task file. Commit has no AI trailer; not pushed.
 - Em-dash follow-up: replaced the two em dashes in the changelog-fragment conventions bullet with parentheses, changing nothing else. `PATH="$PWD/.venv/bin:$PATH" procoder check` exit 0 (`procoder gate: 1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 3 hygiene finding(s) (0 blocking)`); `python3 -I scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version 0.4.4` exit 0 (`OK: no drift found.`); `grep -c '—' docs/AGENT-GUIDE.md` printed `0` (exit 1, no matches).
+
+### Review verdicts
+
+### Review request at 3c7771f
+
+Single-pass review (docs-only, no critic). The code head is 3c7771f (the em-dash follow-up on top of e2fda42).
+
+- REVIEW_SHA=3c7771fc417a08da3c4e65de56fdcbdd2fac8d77
+- CRITERIA_SHA256=94c923bd831fabb706be56b28810de290752ef1e45112a84fcf34e615a84fcb8
+- VERDICT_FILE=/home/xena/work/code/.team/reviews/20261218-agentguide-fragments/reviewer-3c7771f.json
+- Checkout: /home/xena/work/code/DubTitlerr-agentguide (branch docs/agent-guide-fragments at REVIEW_SHA, `.venv` linked). Diff: `git diff 8ad856f 3c7771f -- . ':(exclude).procoder'`.
+- What to check: every statement in the edited bullet agrees with `changelog.d/README.md` and `scripts/changelog_fold.py` (fold writes `### Contract changes` first, writes `- None.` itself when no fragment supplies it); the contract-change list matches the PR checklist item a few lines below; nothing outside that bullet changed; no em dashes. Run `PATH="$PWD/.venv/bin:$PATH" procoder check` and `python3 -I scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version 0.4.4`.
+- Write the verdict JSON to VERDICT_FILE with `criteria_sha256` equal to `~/work/.team/bin/close-gate --criteria-hash --task /home/xena/work/code/DubTitlerr-agentguide/.procoder/todo/20261218-agentguide-fragments.md`; look at the #180 verdict at /home/xena/work/code/.team/reviews/20261218-asr-result-confidence/reviewer-b454813.json for the schema.
+- Read-only everywhere else: no edits to the checkout, no commit, no push. Under `### Review verdicts` above add one line: `3c7771f reviewer @ <your harness and model>: PASS or REJECT, verdict file reviews/20261218-agentguide-fragments/reviewer-3c7771f.json`.
