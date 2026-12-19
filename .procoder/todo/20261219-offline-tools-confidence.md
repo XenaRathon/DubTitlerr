@@ -53,3 +53,11 @@ Gate, from the checkout: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/
 - Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -o cache_dir=/tmp/pytest-cache-offlinetools` -> exit 0; `6187 passed in 328.75s (0:05:28)`.
 - Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0; `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 74 hygiene finding(s) (0 blocking)`.
 - `PATH="$PWD/.venv/bin:$PATH" python scripts/changelog_fold.py --version 0.4.5 --date 2026-12-19 --dry-run` -> exit 0; the fragment folded under `### Changed` without a contract line. Diff touches only Owns files; no push, no AI trailer.
+
+### Review verdicts
+
+9b36b5c reviewer @ freebuff Muse Spark 1.3: PASS, verdict file reviews/20261219-offline-tools-confidence/reviewer-9b36b5c.json (one nit: glossary_asr_bakeoff imports the private helper asr_result._adapt_segments; accepted, a public non-coercing adapter can follow with the next asr_result change)
+
+### Review request at 9b36b5c
+
+Single-pass review (developer tools only, no production code, no critic). REVIEW_SHA=9b36b5caffc6cf279095421ecfe080079f67f75b, CRITERIA_SHA256=ac602c10d37f8d57777289538b16007ae4e564170890546468dd793c06799939, VERDICT_FILE=/home/xena/work/code/.team/reviews/20261219-offline-tools-confidence/reviewer-9b36b5c.json, checkout /home/xena/work/code/DubTitlerr-offlinetools. Brief: /home/xena/work/code/.team/briefs/review-offline-tools.md.
