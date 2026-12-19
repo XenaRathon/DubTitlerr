@@ -1,10 +1,13 @@
-"""Sonarr/Radarr webhook receiver helpers (specs/arr-webhooks).
+"""Sonarr/Radarr/Scryer webhook receiver helpers (specs/arr-webhooks).
 
 Turns Download/Upgrade events into run-request queue files; the loop stays the sole
 executor. Pure functions with injected inputs (environ dicts, create/list_requests
 callables) so tests need no server. The boss registers the routes; OPEN_ROUTES is
-untouched and the token never appears in a log line, an error, or a payload --
-this module has no logging at all.
+untouched and the token never appears in a log line, an error, or a payload. Sonarr
+and Radarr log nothing for ordinary outcomes; an unusable payload that raises while
+being parsed and a failed queue write log one fail-closed line with only the source and
+exception class name. Ignored Scryer events log one line with the event_type and ignore
+reason only (no token, query string, URL or payload body).
 """
 
 import datetime
@@ -15,11 +18,15 @@ import secrets
 import time
 import urllib.parse
 
+from common import log
+
 BODY_CAP = 256 * 1024
 DEDUP_WINDOW_S = 24 * 3600
 DEFAULT_ANIME_ROOT = "/media/Anime Library"
+MAX_EPISODE_DIGITS = 6
+MAX_EPISODE_VALUE = 10**MAX_EPISODE_DIGITS - 1
 
-WEBHOOK_ROUTES = ("/api/webhook/sonarr", "/api/webhook/radarr")
+WEBHOOK_ROUTES = ("/api/webhook/sonarr", "/api/webhook/radarr", "/api/webhook/scryer")
 TEST_MESSAGE = "webhook works, nothing enqueued"
 
 
@@ -28,6 +35,8 @@ def parse_mappings(text):
 
     Entries with an extra '=' or empty sides cannot be mapped safely and are skipped.
     """
+    if not isinstance(text, str):
+        return []
     out = []
     for entry in (text or "").split(";"):
         if entry.count("=") != 1:
@@ -44,7 +53,11 @@ def parse_mappings(text):
 
 def map_path(path, mappings):
     """Rewrite an arr-side path through the first (longest) matching remote prefix."""
-    path = (path or "").replace("\\", "/")
+    if path is None:
+        return ""
+    if not isinstance(path, str):
+        raise TypeError("path must be a string")
+    path = path.replace("\\", "/")
     for remote, local in mappings or []:
         if path == remote:
             return local
@@ -78,28 +91,67 @@ def resolve_show(local_path, anime_root):
     """First path component below ANIME_ROOT after realpath confinement, else None.
 
     realpath (not abspath) so symlinks and ".." escaping the root resolve outside it.
+    Unusable caller paths (bad types, NUL, lone surrogates, over-long names) are outside.
     """
-    if not local_path or not anime_root:
+    if not isinstance(local_path, str) or not isinstance(anime_root, str) or not local_path or not anime_root:
         return None
     # Arr may run on Windows; its separators are normalized before confinement.
-    real_root = os.path.realpath(anime_root.replace("\\", "/"))
-    real_path = os.path.realpath(local_path.replace("\\", "/"))
-    if real_path == real_root or not real_path.startswith(real_root + os.sep):
+    try:
+        real_root = os.path.realpath(anime_root.replace("\\", "/"))
+        real_path = os.path.realpath(local_path.replace("\\", "/"))
+        if real_path == real_root or not real_path.startswith(real_root + os.sep):
+            return None
+        first = os.path.relpath(real_path, real_root).split(os.sep)[0]
+    except (OSError, ValueError, UnicodeError):
         return None
-    first = os.path.relpath(real_path, real_root).split(os.sep)[0]
     if first in ("", ".", ".."):
         return None
     return first
 
 
-def _path_episodes(text):
-    """(season, [episodes]) parsed from one SxxEyy... path, or (None, [])."""
-    match = re.search(r"[Ss](\d+)[Ee](\d+)", text or "")
+def _digits_to_int(text, max_digits=MAX_EPISODE_DIGITS):
+    """Bounded non-negative integer from a digit string; over-long or other text is unusable."""
+    if not isinstance(text, str):
+        return None
+    if not text or len(text) > max_digits or not text.isascii() or not text.isdigit():
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        return None
+
+
+def _path_episodes(text, *, max_digits=None):
+    """(season, [episodes]) parsed from one SxxEyy... path, or (None, []).
+
+    With max_digits None this is the original Sonarr parsing (Unicode digits and
+    arbitrary ints included); otherwise only the parsed season/episode digit groups
+    are bounded and an over-long group returns the unusable (None, None) sentinel.
+    """
+    if not text:
+        return None, []
+    if not isinstance(text, str):
+        raise TypeError("path must be a string")
+    match = re.search(r"[Ss](\d+)[Ee](\d+)", text)
     if not match:
         return None, []
-    season = int(match.group(1))
-    episodes = [int(match.group(2))]
-    episodes.extend(int(n) for n in re.findall(r"[Ee](\d+)", text[match.end() :]))
+    if max_digits is None:
+        season = int(match.group(1))
+        first_episode = int(match.group(2))
+        episodes = [first_episode]
+        for chunk in re.findall(r"[Ee](\d+)", text[match.end() :]):
+            episodes.append(int(chunk))
+        return season, episodes
+    season = _digits_to_int(match.group(1), max_digits)
+    first_episode = _digits_to_int(match.group(2), max_digits)
+    if season is None or first_episode is None:
+        return None, None
+    episodes = [first_episode]
+    for chunk in re.findall(r"[Ee](\d+)", text[match.end() :]):
+        number = _digits_to_int(chunk, max_digits)
+        if number is None:
+            return None, None
+        episodes.append(number)
     return season, episodes
 
 
@@ -221,6 +273,128 @@ def _radarr_request(payload, env, anime_root):
     }
 
 
+def _scryer_str(value):
+    return value if isinstance(value, str) and value else None
+
+
+def _scryer_int(value):
+    """Coerce a bounded non-negative integer or digit string to int; anything else is None."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if 0 <= value <= MAX_EPISODE_VALUE else None
+    if isinstance(value, str):
+        return _digits_to_int(value.strip())
+    return None
+
+
+def _scryer_file_path(payload):
+    """Raw remote file path, following the Scryer fallback chain, else None."""
+    file_info = payload.get("file") if isinstance(payload.get("file"), dict) else {}
+    path = _scryer_str(file_info.get("primary_path"))
+    if path:
+        return path
+    import_info = payload.get("import") if isinstance(payload.get("import"), dict) else {}
+    path = _scryer_str(import_info.get("dest_path"))
+    if path:
+        return path
+    updates = file_info.get("media_updates")
+    if isinstance(updates, list):
+        for wanted in ("created", "modified"):
+            for update in updates:
+                if isinstance(update, dict) and update.get("update_type") == wanted:
+                    path = _scryer_str(update.get("path"))
+                    if path:
+                        return path
+    episode = payload.get("episode") if isinstance(payload.get("episode"), dict) else {}
+    path = _scryer_str(episode.get("media_file_path"))
+    if path:
+        return path
+    media_files = payload.get("media_files")
+    if isinstance(media_files, list):
+        for item in media_files:
+            if isinstance(item, dict):
+                path = _scryer_str(item.get("path"))
+                if path:
+                    return path
+    return None
+
+
+def _scryer_episodes(payload, file_path):
+    """(season int, episode list) from the file path or display, else string/int numbers."""
+    season, episodes = _path_episodes(file_path, max_digits=MAX_EPISODE_DIGITS)
+    if episodes is None:
+        return None, None
+    if episodes and season is not None:
+        return season, episodes
+    episode = payload.get("episode") if isinstance(payload.get("episode"), dict) else {}
+    season, episodes = _path_episodes(_scryer_str(episode.get("display")), max_digits=MAX_EPISODE_DIGITS)
+    if episodes is None:
+        return None, None
+    if episodes and season is not None:
+        return season, episodes
+    items = payload.get("episodes")
+    if isinstance(items, list) and items:
+        season = None
+        episodes = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if season is None:
+                season = _scryer_int(item.get("season_number"))
+            number = _scryer_int(item.get("episode_number"))
+            if number is not None and number not in episodes:
+                episodes.append(number)
+        if episodes and season is not None:
+            return season, episodes
+    season = _scryer_int(episode.get("season_number"))
+    number = _scryer_int(episode.get("episode_number"))
+    if season is not None and number is not None:
+        return season, [number]
+    return None, []
+
+
+def _scryer_request(payload, env, anime_root):
+    event_type = payload.get("event_type") if isinstance(payload, dict) else None
+    if event_type == "test" or (isinstance(payload, dict) and payload.get("is_test") is True):
+        return "test", TEST_MESSAGE
+    if event_type == "upgrade":
+        event = "Upgrade"
+    elif event_type == "import_complete":
+        import_info = payload.get("import") if isinstance(payload.get("import"), dict) else {}
+        event = "Upgrade" if import_info.get("upgrade") is True else "Download"
+    else:
+        return "ignored", f"event {event_type} ignored"
+    title = payload.get("title") if isinstance(payload.get("title"), dict) else {}
+    raw_folder = _scryer_str(title.get("path"))
+    raw_file = _scryer_file_path(payload)
+    show_source = raw_folder or raw_file
+    if not show_source:
+        return "ignored", "missing title path and file path"
+    remote_path = raw_file or raw_folder
+    mappings = parse_mappings(env.get("REMOTE_PATH_MAPPINGS") or "")
+    show = resolve_show(map_path(show_source, mappings), anime_root)
+    if show is None:
+        return "ignored", "path outside anime library"
+    if title.get("facet") == "movie":
+        season, episode_re = None, None
+    else:
+        season, episodes = _scryer_episodes(payload, raw_file)
+        if episodes is None or season is None or not episodes:
+            return "ignored", "missing episode numbers"
+        if season == 0:
+            season = None
+        episode_re = _episode_re(episodes, season)
+        if episode_re is not None and len(episode_re) > 200:
+            episode_re = None
+    return "enqueue", {
+        "show": show,
+        "season": season,
+        "episode_re": episode_re,
+        "webhook": {"source": "scryer", "event": event, "remote_path": remote_path},
+    }
+
+
 def is_anime_hint(payload):
     """True when the payload hints at anime: series.type is "anime" or
     malIds/aniListIds is a non-empty list. Informational only -- never a filter;
@@ -243,6 +417,8 @@ def build_request(source, payload, environ, anime_root):
     env = os.environ if environ is None else environ
     if source == "radarr":
         return _radarr_request(payload, env, anime_root)
+    if source == "scryer":
+        return _scryer_request(payload, env, anime_root)
     return _sonarr_request(payload, env, anime_root)
 
 
@@ -288,6 +464,25 @@ def _dedup_hit(items, show, remote_path, now_ts):
     return None
 
 
+def _redact_token(text, env):
+    token = env.get("WEBHOOK_TOKEN") or ""
+    return text.replace(token, "[redacted]") if token else text
+
+
+def _safe_log_text(value, env, limit=200):
+    text = _redact_token(str(value), env)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    return text[:limit]
+
+
+def _log_scryer_ignored(env, payload, reason):
+    event_type = payload.get("event_type") if isinstance(payload, dict) else None
+    log(
+        f"review server: scryer webhook ignored: event_type={_safe_log_text(event_type, env)} "
+        f"reason={_safe_log_text(reason, env)}"
+    )
+
+
 def _present_token(headers, query):
     if headers:
         for name, value in headers.items():
@@ -312,7 +507,7 @@ def handle(
     anime_root=None,
     now=None,
 ):
-    """POST /api/webhook/sonarr and /api/webhook/radarr; 404 otherwise.
+    """POST /api/webhook/sonarr, /api/webhook/radarr and /api/webhook/scryer; 404 otherwise.
 
     body is the parsed JSON (a dict), raw bytes/str (checked against the 256 KiB
     cap, then parsed), or None when the caller could not parse it (400). create
@@ -336,21 +531,36 @@ def handle(
             return 413, {"error": "body too large"}
         try:
             payload = json.loads(raw)
-        except (ValueError, UnicodeDecodeError):
+        except (ValueError, UnicodeDecodeError, RecursionError):
             return 400, {"error": "invalid JSON"}
         if not isinstance(payload, dict):
             return 400, {"error": "invalid JSON"}
     else:
         return 400, {"error": "invalid JSON"}
-    source = "radarr" if route.endswith("/radarr") else "sonarr"
+    if route.endswith("/radarr"):
+        source = "radarr"
+    elif route.endswith("/scryer"):
+        source = "scryer"
+    else:
+        source = "sonarr"
     aroot = anime_root or env.get("ANIME_ROOT") or DEFAULT_ANIME_ROOT
     now_ts = _as_timestamp(now)
     if now_ts is None:
         now_ts = time.time()
-    action, data = build_request(source, payload, env, aroot)
+    try:
+        action, data = build_request(source, payload, env, aroot)
+    except Exception as exc:
+        log(
+            f"review server: webhook unusable payload: source={_safe_log_text(source, env)} "
+            f"exception={_safe_log_text(type(exc).__name__, env)}"
+        )
+        return 200, {"ok": True, "ignored": True, "reason": "unusable payload"}
     if action == "test":
         return 200, {"ok": True, "message": data}
     if action == "ignored":
+        if source == "scryer":
+            data = _redact_token(data, env)
+            _log_scryer_ignored(env, payload, data)
         return 200, {"ok": True, "ignored": True, "reason": data}
     if create is None or list_requests is None:
         import review_requests
@@ -368,9 +578,16 @@ def handle(
     except Exception as e:
         if hasattr(e, "status") and hasattr(e, "error"):
             # A refusal (missing show dir, invalid show, over-long regex) is not
-            # an error to Sonarr: the hook stays green and the file waits.
-            return 200, {"ok": True, "ignored": True, "reason": e.error}
-        raise
+            # an error to Sonarr/Radarr/Scryer: the hook stays green and the file waits.
+            reason = _redact_token(e.error, env) if source == "scryer" else e.error
+            if source == "scryer":
+                _log_scryer_ignored(env, payload, reason)
+            return 200, {"ok": True, "ignored": True, "reason": reason}
+        log(
+            f"review server: webhook queue unavailable: source={_safe_log_text(source, env)} "
+            f"exception={_safe_log_text(type(e).__name__, env)}"
+        )
+        return 500, {"ok": False, "error": "queue unavailable"}
     if status == 409:
         return 200, {"ok": True, "id": result.get("existing_id"), **hint}
     return 200, {"ok": True, "id": result.get("id"), **hint}

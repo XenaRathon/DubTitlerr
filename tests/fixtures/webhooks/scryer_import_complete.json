@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "event_type": "import_complete",
+  "event_id": "evt-import-001",
+  "occurred_at": "2026-12-18T12:00:00Z",
+  "is_test": false,
+  "summary_title": "Import complete",
+  "summary_message": "Imported 1 file",
+  "app": {
+    "name": "Scryer",
+    "version": "0.1.0"
+  },
+  "title": {
+    "id": "title-one-pace",
+    "name": "One Pace",
+    "facet": "series",
+    "year": 2024,
+    "path": "/tv/One Pace",
+    "external_ids": {
+      "mal_ids": [],
+      "anilist_ids": []
+    }
+  },
+  "episode": {
+    "episode_ids": ["episode-001"],
+    "media_file_id": "media-file-001",
+    "media_file_path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+    "display": "S01E01",
+    "season_number": "1",
+    "episode_number": "1"
+  },
+  "episodes": [
+    {
+      "episode_ids": ["episode-001"],
+      "media_file_id": "media-file-001",
+      "media_file_path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+      "display": "S01E01",
+      "season_number": "1",
+      "episode_number": "1"
+    }
+  ],
+  "release": {
+    "title": "One Pace S01E01"
+  },
+  "import": {
+    "source_path": "/downloads/One Pace/One Pace - S01E01.mkv",
+    "dest_path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+    "imported_count": 1,
+    "status": "completed",
+    "upgrade": false
+  },
+  "file": {
+    "primary_path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+    "media_updates": [
+      {
+        "path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+        "update_type": "created"
+      }
+    ]
+  },
+  "media_files": [
+    {
+      "path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+      "size_bytes": 1000000
+    }
+  ]
+}

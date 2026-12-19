@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "event_type": "import_complete",
+  "event_id": "evt-import-002",
+  "occurred_at": "2026-12-18T12:05:00Z",
+  "is_test": false,
+  "summary_title": "Import complete",
+  "summary_message": "Imported 1 upgrade file",
+  "app": {
+    "name": "Scryer",
+    "version": "0.1.0"
+  },
+  "title": {
+    "id": "title-one-pace",
+    "name": "One Pace",
+    "facet": "series",
+    "year": 2024,
+    "path": "/tv/One Pace",
+    "external_ids": {
+      "mal_ids": [],
+      "anilist_ids": []
+    }
+  },
+  "episode": {
+    "episode_ids": ["episode-001"],
+    "media_file_id": "media-file-002",
+    "media_file_path": "/tv/One Pace/Season 1/One Pace - S01E01 - Bluray.mkv",
+    "display": "S01E01",
+    "season_number": "1",
+    "episode_number": "1"
+  },
+  "episodes": [
+    {
+      "episode_ids": ["episode-001"],
+      "media_file_id": "media-file-002",
+      "media_file_path": "/tv/One Pace/Season 1/One Pace - S01E01 - Bluray.mkv",
+      "display": "S01E01",
+      "season_number": "1",
+      "episode_number": "1"
+    }
+  ],
+  "release": {
+    "title": "One Pace S01E01 Bluray"
+  },
+  "import": {
+    "source_path": "/downloads/One Pace/One Pace - S01E01 - Bluray.mkv",
+    "dest_path": "/tv/One Pace/Season 1/One Pace - S01E01 - Bluray.mkv",
+    "imported_count": 1,
+    "status": "completed",
+    "upgrade": true
+  },
+  "file": {
+    "primary_path": "/tv/One Pace/Season 1/One Pace - S01E01 - Bluray.mkv",
+    "media_updates": [
+      {
+        "path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+        "update_type": "deleted"
+      },
+      {
+        "path": "/tv/One Pace/Season 1/One Pace - S01E01 - Bluray.mkv",
+        "update_type": "created"
+      }
+    ]
+  },
+  "media_files": [
+    {
+      "path": "/tv/One Pace/Season 1/One Pace - S01E01 - Bluray.mkv",
+      "size_bytes": 2000000
+    }
+  ]
+}

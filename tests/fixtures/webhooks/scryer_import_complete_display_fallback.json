@@ -1,0 +1,67 @@
+{
+  "schema_version": 1,
+  "event_type": "import_complete",
+  "event_id": "evt-import-005",
+  "occurred_at": "2026-12-18T12:25:00Z",
+  "is_test": false,
+  "summary_title": "Import complete",
+  "summary_message": "Imported 1 file with display fallback",
+  "app": {
+    "name": "Scryer",
+    "version": "0.1.0"
+  },
+  "title": {
+    "id": "title-harbor-lights",
+    "name": "Harbor Lights",
+    "facet": "series",
+    "year": 2021,
+    "path": "/tv/Harbor Lights",
+    "external_ids": {
+      "mal_ids": [],
+      "anilist_ids": []
+    }
+  },
+  "episode": {
+    "episode_ids": ["episode-401"],
+    "media_file_id": "media-file-401",
+    "media_file_path": "/tv/Harbor Lights/Season 2/Season Finale.mkv",
+    "display": "S02E03",
+    "season_number": "2",
+    "episode_number": "3"
+  },
+  "episodes": [
+    {
+      "episode_ids": ["episode-401"],
+      "media_file_id": "media-file-401",
+      "media_file_path": "/tv/Harbor Lights/Season 2/Season Finale.mkv",
+      "display": "S02E03",
+      "season_number": "2",
+      "episode_number": "3"
+    }
+  ],
+  "release": {
+    "title": "Harbor Lights Season Finale"
+  },
+  "import": {
+    "source_path": "/downloads/Harbor Lights/Season Finale.mkv",
+    "dest_path": "/tv/Harbor Lights/Season 2/Season Finale.mkv",
+    "imported_count": 1,
+    "status": "completed",
+    "upgrade": false
+  },
+  "file": {
+    "primary_path": "/tv/Harbor Lights/Season 2/Season Finale.mkv",
+    "media_updates": [
+      {
+        "path": "/tv/Harbor Lights/Season 2/Season Finale.mkv",
+        "update_type": "created"
+      }
+    ]
+  },
+  "media_files": [
+    {
+      "path": "/tv/Harbor Lights/Season 2/Season Finale.mkv",
+      "size_bytes": 6000000
+    }
+  ]
+}
