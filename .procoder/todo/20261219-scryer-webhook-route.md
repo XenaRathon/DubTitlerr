@@ -14,7 +14,6 @@ Checkout: worktree /home/xena/work/code/DubTitlerr-scryer, branch `feat/scryer-w
 The design is the body of GitHub issue XenaRathon/DubTitlerr#182 ("Scryer webhook route"). Read it from `/home/xena/work/code/.team/notes/scryer-issue-draft.md`, lines 3 to 177 only (identical to the filed issue; ignore everything from the line `## For Xena` on, that is internal). Then read `/home/xena/work/code/DubTitlerr-scryer/review_webhooks.py` and `specs/arr-webhooks/spec.md` in full before changing anything. The issue names the payload fields, the mapping table, the failure behaviour, the fixture list and the criteria; build exactly that.
 
 Decisions on the issue's five questions (user, 2026-12-18; they override the issue wherever it says "proposed" or asks):
-
 1. `import_complete` with `import.upgrade: true` maps to Upgrade; with `upgrade` false or absent it maps to Download. `upgrade` events map to Upgrade.
 2. The "ignored event" log line is for Scryer events only. Do not add logging to the Sonarr or Radarr paths. One line with the `event_type` and the ignore reason; never the token, query string, URL or payload body. Look at how the other modules emit diagnostics and follow that.
 3. No anime hint for Scryer: leave `is_anime_hint` untouched.
@@ -69,3 +68,4 @@ Gate, from the checkout: the new tests first (`PATH="$PWD/.venv/bin:$PATH" pytho
 - Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -o cache_dir=/tmp/pytest-cache-scryer` -> exit 0; `6202 passed in 335.89s (0:05:35)`.
 - Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0; `procoder gate: 19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 163 hygiene finding(s) (0 blocking)`.
 - Changelog dry run: `PATH="$PWD/.venv/bin:$PATH" python3 -I scripts/changelog_fold.py --version 0.4.5 --date 2026-12-19 --dry-run` -> exit 0; folds the Added line and Contract changes entry under the release.
+- Follow-up nits: restored every pre-Scryer Sonarr/Radarr line in `specs/arr-webhooks/spec.md` and `tests/fixtures/webhooks/README.md` while keeping the Scryer sections appended, removed the trailing blank line from `tests/test_review_webhooks.py`, and restored the dispatch text before decision 1 in this task file.

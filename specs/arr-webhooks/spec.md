@@ -12,13 +12,13 @@ picks the series up; the loop stays the sole executor (`specs/webui-run-control/
 ## Acceptance criteria (verifiable)
 
 - [ ] `POST /api/webhook/sonarr` and `POST /api/webhook/radarr` exist in `route()`
-      (`review_server.py:960`), each with its own `WEBHOOK_TOKEN` check; `OPEN_ROUTES`
-      (`review_server.py:770`) is untouched.
+  (`review_server.py:960`), each with its own `WEBHOOK_TOKEN` check; `OPEN_ROUTES`
+  (`review_server.py:770`) is untouched.
 - [ ] `WEBHOOK_TOKEN` unset → both routes return `404`; missing token → `401`, wrong token → `403`.
 - [ ] Sonarr Download (including `isUpgrade: true`) and Upgrade for a series under `ANIME_ROOT`
-      (`gen_loop.sh:11`) enqueue one request file and return `200` with its id.
+  (`gen_loop.sh:11`) enqueue one request file and return `200` with its id.
 - [ ] Season/episode parse from `episodeFile.relativePath` (`SxxEyy`); the request carries the
-      queue's `season` int and a derived `episode_re` (`specs/webui-run-control/spec.md:31-32`).
+  queue's `season` int and a derived `episode_re` (`specs/webui-run-control/spec.md:31-32`).
 - [ ] Rename/Test/Health/unknown events return `200` and enqueue nothing; Test says the hook works.
 - [ ] Same series plus file path within 24 h enqueues once; repeats return `200` with the existing id.
 - [ ] Bodies over 256 KiB get `413`; unparseable JSON gets `400`; the token never appears in logs.
@@ -46,7 +46,7 @@ picks the series up; the loop stays the sole executor (`specs/webui-run-control/
 - **Responses:** `200 {"ok": true, "id": "<request id>"}` enqueued (or dedup hit, same shape);
   `200 {"ok": true, "ignored": true, "reason": "..."}` for Rename/Health/unknown events,
   unmapped paths, and movies outside `ANIME_ROOT`; `200 {"ok": true, "message": "webhook works,
-nothing enqueued"}` for Test; `400` bad JSON; `401` missing token; `403` wrong token;
+  nothing enqueued"}` for Test; `400` bad JSON; `401` missing token; `403` wrong token;
   `404` when `WEBHOOK_TOKEN` is unset; `413` over 256 KiB.
 - **External dependencies:** none beyond the `/config` mount shared with the builder
   (`specs/webui-run-control/spec.md:45`).
@@ -63,26 +63,26 @@ nothing enqueued"}` for Test; `400` bad JSON; `401` missing token; `403` wrong t
 
 ## Edge cases and failure modes
 
-| Case                                                       | Expected behavior                                                                                          |
-| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Series path not under `ANIME_ROOT`                         | `200 ignored` with reason; non-anime series must not look like errors in Sonarr.                           |
-| `REMOTE_PATH_MAPPINGS` matches nothing                     | The raw arr path is tried as-is; still outside the root → `200 ignored`.                                   |
-| Traversal, `..`, symlinks escaping the root                | Resolved with `realpath`; outside → `200 ignored`, nothing enqueued.                                       |
-| Multi-episode file (`S01E01E02`)                           | One request; `episode_re` alternates each episode branch.                                                  |
-| Relative path has no `SxxEyy`                              | Fall back to `episodes[0]` numbers; absent → season-only request for the show.                             |
-| Same file re-imported within 24 h                          | Dedup hit: `200` with the existing id; `failed/` entries do not block re-enqueue.                          |
+| Case | Expected behavior |
+| --- | --- |
+| Series path not under `ANIME_ROOT` | `200 ignored` with reason; non-anime series must not look like errors in Sonarr. |
+| `REMOTE_PATH_MAPPINGS` matches nothing | The raw arr path is tried as-is; still outside the root → `200 ignored`. |
+| Traversal, `..`, symlinks escaping the root | Resolved with `realpath`; outside → `200 ignored`, nothing enqueued. |
+| Multi-episode file (`S01E01E02`) | One request; `episode_re` alternates each episode branch. |
+| Relative path has no `SxxEyy` | Fall back to `episodes[0]` numbers; absent → season-only request for the show. |
+| Same file re-imported within 24 h | Dedup hit: `200` with the existing id; `failed/` entries do not block re-enqueue. |
 | Request file already pending (same show/season/episode_re) | Underlying queue answers `409` (`specs/webui-run-control/spec.md:10`); webhook returns `200` with that id. |
-| Builder mid-sweep                                          | Request waits for the show boundary like any manual request (`specs/webui-run-control/spec.md:56`).        |
+| Builder mid-sweep | Request waits for the show boundary like any manual request (`specs/webui-run-control/spec.md:56`). |
 
 ## Decisions taken
 
-| Decision                                                                                         | Rejected alternative                        | Why                                                                                                                                    |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Decision | Rejected alternative | Why |
+| --- | --- | --- |
 | Separate `WEBHOOK_TOKEN` via header or `?token=`, `compare_digest`, routes outside `OPEN_ROUTES` | Reuse review/admin token or open the routes | Arr can send custom headers; a dedicated secret limits blast radius and the open list stays pinned (`tests/test_review_login.py:234`). |
-| `REMOTE_PATH_MAPPINGS="remote=local;..."`, longest prefix wins                                   | Trust arr paths directly                    | Arr reports its own mount view; unmapped client paths risk traversal.                                                                  |
-| 24 h dedup on series plus file path, state in the request files                                  | New database or sidecar index               | The queue files are already the store; no new state to migrate or back up.                                                             |
-| Loop stays sole executor; no requester notification                                              | Webhook triggers a run or callback          | Preserves the single-executor invariant; completion callbacks were decided out (`specs/webui-run-control/spec.md:80`).                 |
-| Radarr accepted only under `ANIME_ROOT`, else `200 ignored`                                      | `404` or auto-adding foreign movies         | The library is anime; arr suites manage other content that must not error or intrude.                                                  |
+| `REMOTE_PATH_MAPPINGS="remote=local;..."`, longest prefix wins | Trust arr paths directly | Arr reports its own mount view; unmapped client paths risk traversal. |
+| 24 h dedup on series plus file path, state in the request files | New database or sidecar index | The queue files are already the store; no new state to migrate or back up. |
+| Loop stays sole executor; no requester notification | Webhook triggers a run or callback | Preserves the single-executor invariant; completion callbacks were decided out (`specs/webui-run-control/spec.md:80`). |
+| Radarr accepted only under `ANIME_ROOT`, else `200 ignored` | `404` or auto-adding foreign movies | The library is anime; arr suites manage other content that must not error or intrude. |
 
 ## Constraints
 

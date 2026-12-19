@@ -1193,4 +1193,3 @@ def test_scryer_request_through_review_server_auth_layer(tmp_path, monkeypatch):
         doc = json.load(f)
     assert doc["show"] == "One Pace" and doc["season"] == 1
     assert doc["webhook"]["source"] == "scryer"
-

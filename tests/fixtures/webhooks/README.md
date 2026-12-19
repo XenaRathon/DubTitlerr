@@ -17,7 +17,7 @@ older singular `episodeFile{}`, `movie{title,folderPath,tmdbId}`,
 - `radarr_download.json` — Movie Download under the anime root.
 - `radarr_test.json` — Test; must answer that the hook works and enqueue nothing.
 - `sonarr_v5_download.json` — Sonarr v5 Download: the v4 Download plus `series{malIds,
-aniListIds,originalCountry}`, `episodes[].finaleType`, and `indexerFlags` on the
+  aniListIds,originalCountry}`, `episodes[].finaleType`, and `indexerFlags` on the
   release and the file. Must enqueue exactly like the v4 one.
 - `sonarr_v5_upgrade.json` — Sonarr v5 Upgrade: the v4 Upgrade plus the same new fields.
 - `radarr_v6_download.json` — Radarr v6 Download: the v5 Download plus `indexerFlags`.
