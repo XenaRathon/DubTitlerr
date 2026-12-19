@@ -1,6 +1,6 @@
 # feat(asr): an ASRResult shape with an explicit confidence source, so a backend without confidence never fails silently
 
-Status: open
+Status: closed 2026-12-19
 Created: 2026-12-18
 Type: code
 Review: single
@@ -29,13 +29,39 @@ Gate: full suite (`PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?
 
 ## Acceptance criteria
 
-- [ ] `asr_result.py` defines the result shape with a required confidence_source; both backends produce it, and unknown confidence is `None`, not a neutral number.
-- [ ] No consumer rejects, drops or marks clean a card because confidence is unknown; unknown is logged once per episode and counted in the episode summary.
-- [ ] Default faster-whisper behaviour is unchanged: golden test shows identical cards, conf.json, repair targets and low_conf flags, and existing Whisper words.json caches stay valid.
-- [ ] `decoder_identity()` names the backend; the Result says whether TRANSCRIBE_VERSION changed and why.
-- [ ] Full suite and procoder check pass; diff --stat lists only Owns files.
+- [x] `asr_result.py` defines the result shape with a required confidence_source; both backends produce it, and unknown confidence is `None`, not a neutral number.
+- [x] No consumer rejects, drops or marks clean a card because confidence is unknown; unknown is logged once per episode and counted in the episode summary.
+- [x] Default faster-whisper behaviour is unchanged: golden test shows identical cards, conf.json, repair targets and low_conf flags, and existing Whisper words.json caches stay valid.
+- [x] `decoder_identity()` names the backend; the Result says whether TRANSCRIBE_VERSION changed and why.
+- [x] Full suite and procoder check pass; diff --stat lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=dfc4265b5fa16da83b754d5c01a25b5dc64c02aff500515c2c43efe342f53e86 -->
+
+Head: 61f2c70842b7db39fb93b1d18d70eddd2c2e82ed
+Criteria sha256: a0280bb5bfe9e8069b68d71d3e58e6d88a313757b565bc25439b1c2ebd5de39f
+
+- reviewer: reviewer @ freebuff Muse Spark 1.3; review_sha b4548138749c8ef80f7c0e31e04be7f79ca2f2f1; verdict PASS; file /home/xena/work/code/.team/reviews/20261218-asr-result-confidence/reviewer-b454813.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419523455/job/155566052206 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419523455/job/155566052232 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419523455/job/155566051873 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/155566259704                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419528542/job/155566062901 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419528542/job/155566063092 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419528542/job/155566063189 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419528542/job/155566062659 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419528542/job/155566063195 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50419528542/job/155566063034 |
+
+<!-- close-gate:end -->
 
 ## Result
 
