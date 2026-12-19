@@ -12,13 +12,13 @@ picks the series up; the loop stays the sole executor (`specs/webui-run-control/
 ## Acceptance criteria (verifiable)
 
 - [ ] `POST /api/webhook/sonarr` and `POST /api/webhook/radarr` exist in `route()`
-  (`review_server.py:960`), each with its own `WEBHOOK_TOKEN` check; `OPEN_ROUTES`
-  (`review_server.py:770`) is untouched.
+      (`review_server.py:960`), each with its own `WEBHOOK_TOKEN` check; `OPEN_ROUTES`
+      (`review_server.py:770`) is untouched.
 - [ ] `WEBHOOK_TOKEN` unset → both routes return `404`; missing token → `401`, wrong token → `403`.
 - [ ] Sonarr Download (including `isUpgrade: true`) and Upgrade for a series under `ANIME_ROOT`
-  (`gen_loop.sh:11`) enqueue one request file and return `200` with its id.
+      (`gen_loop.sh:11`) enqueue one request file and return `200` with its id.
 - [ ] Season/episode parse from `episodeFile.relativePath` (`SxxEyy`); the request carries the
-  queue's `season` int and a derived `episode_re` (`specs/webui-run-control/spec.md:31-32`).
+      queue's `season` int and a derived `episode_re` (`specs/webui-run-control/spec.md:31-32`).
 - [ ] Rename/Test/Health/unknown events return `200` and enqueue nothing; Test says the hook works.
 - [ ] Same series plus file path within 24 h enqueues once; repeats return `200` with the existing id.
 - [ ] Bodies over 256 KiB get `413`; unparseable JSON gets `400`; the token never appears in logs.
@@ -46,7 +46,7 @@ picks the series up; the loop stays the sole executor (`specs/webui-run-control/
 - **Responses:** `200 {"ok": true, "id": "<request id>"}` enqueued (or dedup hit, same shape);
   `200 {"ok": true, "ignored": true, "reason": "..."}` for Rename/Health/unknown events,
   unmapped paths, and movies outside `ANIME_ROOT`; `200 {"ok": true, "message": "webhook works,
-  nothing enqueued"}` for Test; `400` bad JSON; `401` missing token; `403` wrong token;
+nothing enqueued"}` for Test; `400` bad JSON; `401` missing token; `403` wrong token;
   `404` when `WEBHOOK_TOKEN` is unset; `413` over 256 KiB.
 - **External dependencies:** none beyond the `/config` mount shared with the builder
   (`specs/webui-run-control/spec.md:45`).
@@ -63,26 +63,26 @@ picks the series up; the loop stays the sole executor (`specs/webui-run-control/
 
 ## Edge cases and failure modes
 
-| Case | Expected behavior |
-| --- | --- |
-| Series path not under `ANIME_ROOT` | `200 ignored` with reason; non-anime series must not look like errors in Sonarr. |
-| `REMOTE_PATH_MAPPINGS` matches nothing | The raw arr path is tried as-is; still outside the root → `200 ignored`. |
-| Traversal, `..`, symlinks escaping the root | Resolved with `realpath`; outside → `200 ignored`, nothing enqueued. |
-| Multi-episode file (`S01E01E02`) | One request; `episode_re` alternates each episode branch. |
-| Relative path has no `SxxEyy` | Fall back to `episodes[0]` numbers; absent → season-only request for the show. |
-| Same file re-imported within 24 h | Dedup hit: `200` with the existing id; `failed/` entries do not block re-enqueue. |
+| Case                                                       | Expected behavior                                                                                          |
+| ---------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Series path not under `ANIME_ROOT`                         | `200 ignored` with reason; non-anime series must not look like errors in Sonarr.                           |
+| `REMOTE_PATH_MAPPINGS` matches nothing                     | The raw arr path is tried as-is; still outside the root → `200 ignored`.                                   |
+| Traversal, `..`, symlinks escaping the root                | Resolved with `realpath`; outside → `200 ignored`, nothing enqueued.                                       |
+| Multi-episode file (`S01E01E02`)                           | One request; `episode_re` alternates each episode branch.                                                  |
+| Relative path has no `SxxEyy`                              | Fall back to `episodes[0]` numbers; absent → season-only request for the show.                             |
+| Same file re-imported within 24 h                          | Dedup hit: `200` with the existing id; `failed/` entries do not block re-enqueue.                          |
 | Request file already pending (same show/season/episode_re) | Underlying queue answers `409` (`specs/webui-run-control/spec.md:10`); webhook returns `200` with that id. |
-| Builder mid-sweep | Request waits for the show boundary like any manual request (`specs/webui-run-control/spec.md:56`). |
+| Builder mid-sweep                                          | Request waits for the show boundary like any manual request (`specs/webui-run-control/spec.md:56`).        |
 
 ## Decisions taken
 
-| Decision | Rejected alternative | Why |
-| --- | --- | --- |
+| Decision                                                                                         | Rejected alternative                        | Why                                                                                                                                    |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
 | Separate `WEBHOOK_TOKEN` via header or `?token=`, `compare_digest`, routes outside `OPEN_ROUTES` | Reuse review/admin token or open the routes | Arr can send custom headers; a dedicated secret limits blast radius and the open list stays pinned (`tests/test_review_login.py:234`). |
-| `REMOTE_PATH_MAPPINGS="remote=local;..."`, longest prefix wins | Trust arr paths directly | Arr reports its own mount view; unmapped client paths risk traversal. |
-| 24 h dedup on series plus file path, state in the request files | New database or sidecar index | The queue files are already the store; no new state to migrate or back up. |
-| Loop stays sole executor; no requester notification | Webhook triggers a run or callback | Preserves the single-executor invariant; completion callbacks were decided out (`specs/webui-run-control/spec.md:80`). |
-| Radarr accepted only under `ANIME_ROOT`, else `200 ignored` | `404` or auto-adding foreign movies | The library is anime; arr suites manage other content that must not error or intrude. |
+| `REMOTE_PATH_MAPPINGS="remote=local;..."`, longest prefix wins                                   | Trust arr paths directly                    | Arr reports its own mount view; unmapped client paths risk traversal.                                                                  |
+| 24 h dedup on series plus file path, state in the request files                                  | New database or sidecar index               | The queue files are already the store; no new state to migrate or back up.                                                             |
+| Loop stays sole executor; no requester notification                                              | Webhook triggers a run or callback          | Preserves the single-executor invariant; completion callbacks were decided out (`specs/webui-run-control/spec.md:80`).                 |
+| Radarr accepted only under `ANIME_ROOT`, else `200 ignored`                                      | `404` or auto-adding foreign movies         | The library is anime; arr suites manage other content that must not error or intrude.                                                  |
 
 ## Constraints
 
@@ -109,3 +109,52 @@ The webhook token is the only credential these routes accept. The admin token re
 - The enqueue response may carry `"hint": "anime"` when the payload looks like anime (`series.type == "anime"` or non-empty `malIds`/`aniListIds`). It is informational only; the path under `ANIME_ROOT` stays the gate.
 - `episode_re` holds only the episode branches, `(?:[Ee]0*(?:N1|N2))(?!\d)`. The season token comes from the `season` field, which `review_requests.derive_generate_only_re` turns into `[Ss]0*<season>`; repeating it in `episode_re` would duplicate the season match. Specials (season 0) require `S00`.
 - A refusal from the queue (`create`/`validate`) is returned to Sonarr/Radarr as `200 {"ok": true, "ignored": true, "reason": ...}`; an `episode_re` longer than 200 characters falls back to a season-only request.
+
+## Scryer webhook
+
+`POST /api/webhook/scryer` accepts Scryer's first-party webhook notification plugin (`provider_type: "webhook"`, `schema_version: 1`, `application/json`). The route is in `review_webhooks.WEBHOOK_ROUTES`, mapped to `source = "scryer"`, and listed as `"public"` in `review_auth.ROUTE_ROLES` next to Sonarr and Radarr. `OPEN_ROUTES` stays unchanged.
+
+### Transport and authentication
+
+- The plugin has no custom headers, signing or query templating, so the supported configuration is `https://<host>/api/webhook/scryer?token=<WEBHOOK_TOKEN>`. `X-Webhook-Token` is still accepted for relays and tests.
+- Unset `WEBHOOK_TOKEN` returns 404; a missing token returns 401; a wrong token returns 403; all compare the token with `secrets.compare_digest` as the existing routes do. The token never appears in a log line, an error body or a response.
+- `POST` only. `GET` and `PUT` are not served (the receiver returns 404 for them). `text/plain` bodies are not supported and get 400; malformed JSON gets 400; bodies over 256 KiB get 413.
+- The route is public only because it carries its own `WEBHOOK_TOKEN` check; `_NO_PRINCIPAL_PREFIXES` already covers `/api/webhook/`, so the auth layer does not look up a principal for it.
+
+### Event mapping
+
+| Scryer `event_type`                                                                                 | Receiver event | Result                                                                                  |
+| --------------------------------------------------------------------------------------------------- | -------------- | --------------------------------------------------------------------------------------- |
+| `test` (or `is_test: true`)                                                                         | Test           | `200 {"ok": true, "message": "webhook works, nothing enqueued"}`; enqueues nothing      |
+| `import_complete`, `import.upgrade: true`                                                           | Upgrade        | enqueue                                                                                 |
+| `import_complete`, `import.upgrade` false or absent                                                 | Download       | enqueue                                                                                 |
+| `upgrade`                                                                                           | Upgrade        | enqueue                                                                                 |
+| anything else (`download`, `grab`, `rename`, `import_rejected`, health, subtitle, request, unknown) | ignored        | `200 {"ok": true, "ignored": true, "reason": "event <type> ignored"}`; enqueues nothing |
+
+Only Scryer ignored outcomes are logged: one line with `event_type` and the ignore reason, never the token, query string, URL or payload body. Sonarr and Radarr ignored events do not log. A queue refusal (`Refused`) for Scryer also returns 200 ignored and logs that one line. A repeated or pending request reuses the existing queue dedup and 409 handling and returns 200 with the existing id.
+
+### Field mapping
+
+| Receiver need                                 | Scryer source                                                                                                                                                                                                                                                                                                                                                               |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Show folder and confinement                   | `title.path`; if missing, the raw file path. Both go through `parse_mappings`, `map_path` and `resolve_show` under `ANIME_ROOT`. A path outside the root is ignored with 200.                                                                                                                                                                                               |
+| File path for `webhook.remote_path` and dedup | `file.primary_path`, else `import.dest_path`, else a `created` path in `file.media_updates`, else a `modified` path in `file.media_updates`, else `episode.media_file_path`, else `media_files[].path`, else the title folder path. The raw, unmapped remote path is stored.                                                                                                |
+| Season and episodes                           | `SxxEyy` (including multi-episode names such as `S01E01E02`) from the file path, else from `episode.display`; else `episodes[]` `season_number` and `episode_number`; else the singular `episode`. Digit strings are coerced to int. Season 0 becomes `None` (specials); `episode_re` uses the existing `_episode_re` helper and falls back to `None` above 200 characters. |
+| Movie request                                 | `title.facet == "movie"` gets `season: null` and `episode_re: null`.                                                                                                                                                                                                                                                                                                        |
+| Anime hint                                    | No Scryer hint: `is_anime_hint` is unchanged and Scryer responses carry no `hint`.                                                                                                                                                                                                                                                                                          |
+| Queue record                                  | `webhook: {source: "scryer", event: "Download" or "Upgrade", remote_path: raw remote file path or folder}`; same `review_requests` validation, dedup, create and 409 handling as Sonarr/Radarr, no parallel queue.                                                                                                                                                          |
+
+### Failure behaviour
+
+| Case                                                        | Expected behaviour                                                         |
+| ----------------------------------------------------------- | -------------------------------------------------------------------------- |
+| Missing `title.path` and no usable file path                | `200 ignored`, reason `missing title path and file path`, nothing enqueued |
+| Path outside `ANIME_ROOT` after mapping                     | `200 ignored`, reason `path outside anime library`, nothing enqueued       |
+| Non-movie with no parseable season/episode                  | `200 ignored`, reason `missing episode numbers`, nothing enqueued          |
+| Unknown or ignored Scryer event                             | `200 ignored`, reason `event <type> ignored`, one log line                 |
+| Malformed JSON / over 256 KiB / wrong token / missing token | 400 / 413 / 403 / 401; token never logged or returned                      |
+| Missing title and file path, or queue `Refused`             | `200 ignored`, one log line for Scryer only                                |
+
+### Fixtures and tests
+
+Hand-written fixtures live under `tests/fixtures/webhooks/` next to the Sonarr and Radarr files: `scryer_import_complete.json`, `scryer_import_complete_upgrade.json`, `scryer_upgrade.json`, `scryer_import_complete_multi_episode.json`, `scryer_movie_import.json`, `scryer_import_complete_display_fallback.json`, `scryer_test.json`, `scryer_download_failed.json`, `scryer_rename.json`, and `scryer_import_complete_outside_library.json`. They use synthetic library paths, fake ids and no tokens. Tests in `tests/test_review_webhooks.py` cover each fixture, the token/method/body rules, ignored logging, dedup and 409 reuse, and a request-level enqueue through `review_server.route`. `tests/test_review_auth_roles.py` lists the route as public.

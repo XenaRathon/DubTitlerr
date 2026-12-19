@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "event_type": "upgrade",
+  "event_id": "evt-upgrade-001",
+  "occurred_at": "2026-12-18T12:10:00Z",
+  "is_test": false,
+  "summary_title": "Episode upgraded",
+  "summary_message": "Upgraded one episode",
+  "app": {
+    "name": "Scryer",
+    "version": "0.1.0"
+  },
+  "title": {
+    "id": "title-silver-wing",
+    "name": "Silver Wing",
+    "facet": "series",
+    "year": 2023,
+    "path": "/tv/Silver Wing",
+    "external_ids": {
+      "mal_ids": [],
+      "anilist_ids": []
+    }
+  },
+  "episode": {
+    "episode_ids": ["episode-201"],
+    "media_file_id": "media-file-201",
+    "media_file_path": "/tv/Silver Wing/Season 2/Silver Wing - S02E04.mkv",
+    "display": "S02E04",
+    "season_number": "2",
+    "episode_number": "4"
+  },
+  "episodes": [
+    {
+      "episode_ids": ["episode-201"],
+      "media_file_id": "media-file-201",
+      "media_file_path": "/tv/Silver Wing/Season 2/Silver Wing - S02E04.mkv",
+      "display": "S02E04",
+      "season_number": "2",
+      "episode_number": "4"
+    }
+  ],
+  "release": {
+    "title": "Silver Wing S02E04 WEB-DL"
+  },
+  "file": {
+    "primary_path": "/tv/Silver Wing/Season 2/Silver Wing - S02E04.mkv",
+    "media_updates": [
+      {
+        "path": "/tv/Silver Wing/Season 2/Silver Wing - S02E04 - HDTV.mkv",
+        "update_type": "deleted"
+      },
+      {
+        "path": "/tv/Silver Wing/Season 2/Silver Wing - S02E04.mkv",
+        "update_type": "created"
+      }
+    ]
+  },
+  "media_files": [
+    {
+      "path": "/tv/Silver Wing/Season 2/Silver Wing - S02E04.mkv",
+      "size_bytes": 3000000
+    }
+  ]
+}

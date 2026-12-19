@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "event_type": "test",
+  "event_id": "evt-test-001",
+  "occurred_at": "2026-12-18T12:30:00Z",
+  "is_test": true,
+  "summary_title": "Scryer Test Notification",
+  "summary_message": "This is a test notification",
+  "app": {
+    "name": "Scryer",
+    "version": "0.1.0"
+  }
+}

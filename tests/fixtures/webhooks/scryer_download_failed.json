@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "event_type": "download",
+  "event_id": "evt-download-001",
+  "occurred_at": "2026-12-18T12:35:00Z",
+  "is_test": false,
+  "summary_title": "Download failed: Star Quest",
+  "summary_message": "The release failed to download",
+  "app": {
+    "name": "Scryer",
+    "version": "0.1.0"
+  },
+  "title": {
+    "id": "title-star-quest",
+    "name": "Star Quest",
+    "facet": "series",
+    "year": 2022,
+    "path": "/tv/Star Quest",
+    "external_ids": {
+      "mal_ids": [],
+      "anilist_ids": []
+    }
+  },
+  "release": {
+    "title": "Star Quest S01E03"
+  },
+  "download": {
+    "download_id": "download-001",
+    "status": "failed"
+  }
+}

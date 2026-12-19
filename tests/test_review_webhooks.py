@@ -782,3 +782,415 @@ def test_hint_is_informational_only_never_a_filter(tmp_path):
     assert "hint" not in out, "non-anime payloads carry no hint"
     assert len(q.created) == 1, "path confinement stays the only gate"
     clean(out)
+
+
+# ---- Scryer webhook route ------------------------------------------------------------------------------------------------
+
+SCRYER = "/api/webhook/scryer"
+
+
+def test_scryer_route_is_registered_public_and_not_open():
+    import review_auth
+    import review_server as rs
+
+    assert SCRYER in wh.WEBHOOK_ROUTES
+    assert review_auth.ROUTE_ROLES[("POST", SCRYER)] == "public"
+    assert SCRYER not in [path for _method, path in rs.OPEN_ROUTES]
+
+
+def test_scryer_import_complete_fixture_enqueues_download(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    action, body = wh.build_request("scryer", load("scryer_import_complete.json"), e, root)
+    assert action == "enqueue"
+    assert body["show"] == "One Pace"
+    assert body["season"] == 1
+    assert body["episode_re"] == "(?:[Ee]0*(?:1))(?!\\d)"
+    assert body["webhook"] == {
+        "source": "scryer",
+        "event": "Download",
+        "remote_path": "/tv/One Pace/Season 1/One Pace - S01E01.mkv",
+    }
+    rx = re.compile(rr.derive_generate_only_re("One Pace", 1, body["episode_re"]))
+    assert rx.search("One Pace - S01E01.mkv") is not None
+    assert rx.search("One Pace - S01E010.mkv") is None
+    clean(body)
+
+
+def test_scryer_import_complete_upgrade_fixture_enqueues_upgrade(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    action, body = wh.build_request("scryer", load("scryer_import_complete_upgrade.json"), e, root)
+    assert action == "enqueue"
+    assert body["webhook"] == {
+        "source": "scryer",
+        "event": "Upgrade",
+        "remote_path": "/tv/One Pace/Season 1/One Pace - S01E01 - Bluray.mkv",
+    }
+    assert body["season"] == 1 and body["episode_re"] == "(?:[Ee]0*(?:1))(?!\\d)"
+    clean(body)
+
+
+def test_scryer_upgrade_fixture_enqueues_upgrade_without_import(tmp_path):
+    root, e = _mapped(tmp_path, "Silver Wing")
+    payload = load("scryer_upgrade.json")
+    assert "import" not in payload
+    action, body = wh.build_request("scryer", payload, e, root)
+    assert action == "enqueue"
+    assert body["show"] == "Silver Wing" and body["season"] == 2
+    assert body["episode_re"] == "(?:[Ee]0*(?:4))(?!\\d)"
+    assert body["webhook"] == {
+        "source": "scryer",
+        "event": "Upgrade",
+        "remote_path": "/tv/Silver Wing/Season 2/Silver Wing - S02E04.mkv",
+    }
+
+
+def test_scryer_multi_episode_fixture_enqueues_one_request_with_both_episodes(tmp_path):
+    root, e = _mapped(tmp_path, "Star Quest")
+    action, body = wh.build_request("scryer", load("scryer_import_complete_multi_episode.json"), e, root)
+    assert action == "enqueue"
+    assert body["show"] == "Star Quest" and body["season"] == 1
+    assert body["episode_re"] == "(?:[Ee]0*(?:1|2))(?!\\d)"
+    assert body["webhook"]["remote_path"] == "/tv/Star Quest/Season 1/Star Quest - S01E01E02.mkv"
+    rx = re.compile(rr.derive_generate_only_re("Star Quest", 1, body["episode_re"]))
+    assert rx.search("Star Quest - S01E01.mkv") is not None
+    assert rx.search("Star Quest - S01E02.mkv") is not None
+    assert rx.search("Star Quest - S01E10.mkv") is None
+
+
+def test_scryer_movie_import_fixture_has_null_season_and_episode_re(tmp_path):
+    root, e = _mapped(tmp_path, "Moon Harbor (2020)")
+    action, body = wh.build_request("scryer", load("scryer_movie_import.json"), e, root)
+    assert action == "enqueue"
+    assert body["show"] == "Moon Harbor (2020)"
+    assert body["season"] is None and body["episode_re"] is None
+    assert body["webhook"] == {
+        "source": "scryer",
+        "event": "Download",
+        "remote_path": "/movies/Moon Harbor (2020)/Moon Harbor (2020).mkv",
+    }
+
+
+def test_scryer_display_fallback_fixture_parses_display_and_string_numbers(tmp_path):
+    root, e = _mapped(tmp_path, "Harbor Lights")
+    payload = load("scryer_import_complete_display_fallback.json")
+    action, body = wh.build_request("scryer", payload, e, root)
+    assert action == "enqueue"
+    assert body["season"] == 2 and body["episode_re"] == "(?:[Ee]0*(?:3))(?!\\d)"
+    assert body["webhook"]["remote_path"] == "/tv/Harbor Lights/Season 2/Season Finale.mkv"
+
+    fallback = load("scryer_import_complete_display_fallback.json")
+    fallback["episode"].pop("display")
+    for item in fallback["episodes"]:
+        item.pop("display")
+    action, body = wh.build_request("scryer", fallback, e, root)
+    assert action == "enqueue"
+    assert body["season"] == 2 and body["episode_re"] == "(?:[Ee]0*(?:3))(?!\\d)"
+
+
+def test_scryer_test_fixture_returns_test_message_and_enqueues_nothing(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    q = Queue()
+    status, out = wh.handle(
+        "POST",
+        SCRYER + "?token=" + TOKEN,
+        load("scryer_test.json"),
+        {},
+        e,
+        create=q.create,
+        list_requests=q.list_requests,
+        anime_root=root,
+    )
+    assert (status, out) == (200, {"ok": True, "message": wh.TEST_MESSAGE})
+    assert q.created == []
+    is_test = {"schema_version": 1, "event_type": "grab", "is_test": True}
+    assert wh.build_request("scryer", is_test, e, root) == ("test", wh.TEST_MESSAGE)
+    clean(out)
+
+
+def test_scryer_ignored_events_return_200_ignored_and_enqueue_nothing(tmp_path):
+    root, e = _mapped(tmp_path, "Star Quest")
+    q = Queue()
+    fixtures = (("scryer_download_failed.json", "download"), ("scryer_rename.json", "rename"))
+    for name, event in fixtures:
+        status, out = wh.handle(
+            "POST", SCRYER, load(name), headers(), e, create=q.create, list_requests=q.list_requests, anime_root=root
+        )
+        assert status == 200 and out == {"ok": True, "ignored": True, "reason": f"event {event} ignored"}
+        clean(out)
+    for event in ("grab", "import_rejected", "health", "subtitle_downloaded", "media_request_submitted"):
+        payload = {"schema_version": 1, "event_type": event, "is_test": False}
+        action, reason = wh.build_request("scryer", payload, e, root)
+        assert (action, reason) == ("ignored", f"event {event} ignored")
+    action, reason = wh.build_request("scryer", {"event_type": "unknown_thing"}, e, root)
+    assert (action, reason) == ("ignored", "event unknown_thing ignored")
+    assert q.created == []
+
+
+def test_scryer_outside_library_fixture_is_ignored(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    q = Queue()
+    status, out = wh.handle(
+        "POST",
+        SCRYER,
+        load("scryer_import_complete_outside_library.json"),
+        headers(),
+        e,
+        create=q.create,
+        list_requests=q.list_requests,
+        anime_root=root,
+    )
+    assert status == 200 and out["ok"] is True and out["ignored"] is True
+    assert "outside" in out["reason"]
+    assert q.created == []
+    clean(out)
+
+
+def test_scryer_field_mapping_fallbacks_and_specials(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    payload = load("scryer_import_complete.json")
+    del payload["title"]["path"]
+    action, body = wh.build_request("scryer", payload, e, root)
+    assert action == "enqueue" and body["show"] == "One Pace"
+    assert body["webhook"]["remote_path"] == "/tv/One Pace/Season 1/One Pace - S01E01.mkv"
+
+    fallback = load("scryer_import_complete.json")
+    fallback["file"].pop("primary_path")
+    fallback["import"].pop("dest_path")
+    fallback["file"]["media_updates"] = [
+        {"path": "/tv/One Pace/Season 1/old.mkv", "update_type": "deleted"},
+        {"path": "/tv/One Pace/Season 1/created.mkv", "update_type": "created"},
+        {"path": "/tv/One Pace/Season 1/modified.mkv", "update_type": "modified"},
+    ]
+    action, body = wh.build_request("scryer", fallback, e, root)
+    assert action == "enqueue" and body["webhook"]["remote_path"] == "/tv/One Pace/Season 1/created.mkv"
+    fallback["file"]["media_updates"][1]["update_type"] = "deleted"
+    action, body = wh.build_request("scryer", fallback, e, root)
+    assert action == "enqueue" and body["webhook"]["remote_path"] == "/tv/One Pace/Season 1/modified.mkv"
+    fallback["file"]["media_updates"] = []
+    fallback["episode"]["media_file_path"] = "/tv/One Pace/Season 1/episode-fallback.mkv"
+    fallback["episodes"] = []
+    fallback["media_files"] = [{"path": "/tv/One Pace/Season 1/media-file-fallback.mkv"}]
+    action, body = wh.build_request("scryer", fallback, e, root)
+    assert action == "enqueue" and body["webhook"]["remote_path"] == "/tv/One Pace/Season 1/episode-fallback.mkv"
+    fallback["episode"].pop("media_file_path")
+    fallback["file"] = {}
+    fallback["import"] = {}
+    action, body = wh.build_request("scryer", fallback, e, root)
+    assert action == "enqueue" and body["webhook"]["remote_path"] == "/tv/One Pace/Season 1/media-file-fallback.mkv"
+
+    specials = load("scryer_import_complete.json")
+    root2, e2 = _mapped(tmp_path / "specials", "Specials Show")
+    specials["title"]["path"] = "/tv/Specials Show"
+    specials["title"]["name"] = "Specials Show"
+    specials["file"]["primary_path"] = "/tv/Specials Show/Specials/Specials Show - S00E05.mkv"
+    specials["import"]["dest_path"] = specials["file"]["primary_path"]
+    specials["episode"].update(
+        {"display": "S00E05", "season_number": "0", "episode_number": "5", "media_file_path": specials["file"]["primary_path"]}
+    )
+    specials["episodes"] = [dict(specials["episode"])]
+    action, body2 = wh.build_request("scryer", specials, e2, root2)
+    assert action == "enqueue" and body2["show"] == "Specials Show"
+    assert body2["season"] is None and body2["episode_re"] == "(?:[Ss]0*0[Ee]0*(?:5))(?!\\d)"
+    rr.validate(body2, root2)
+
+
+def test_scryer_missing_path_or_episode_is_ignored(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    no_episode = load("scryer_import_complete.json")
+    no_episode["episodes"] = []
+    no_episode.pop("episode")
+    no_episode["file"]["primary_path"] = "/tv/One Pace/Season 1/no-episode-number.mkv"
+    no_episode["import"]["dest_path"] = no_episode["file"]["primary_path"]
+    no_episode["file"]["media_updates"] = []
+    no_episode["media_files"] = []
+    action, reason = wh.build_request("scryer", no_episode, e, root)
+    assert (action, reason) == ("ignored", "missing episode numbers")
+    missing = load("scryer_import_complete.json")
+    missing["title"].pop("path")
+    missing["file"] = {}
+    missing.pop("import")
+    missing["episode"].pop("media_file_path")
+    missing["media_files"] = []
+    action, reason = wh.build_request("scryer", missing, e, root)
+    assert (action, reason) == ("ignored", "missing title path and file path")
+
+
+def test_scryer_has_no_anime_hint(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    payload = load("scryer_import_complete.json")
+    payload["title"]["external_ids"] = {"mal_ids": [123], "anilist_ids": [456]}
+    assert wh.is_anime_hint(payload) is False
+    q = Queue()
+    status, out = wh.handle(
+        "POST", SCRYER, payload, headers(), e, create=q.create, list_requests=q.list_requests, anime_root=root
+    )
+    assert (status, out) == (200, {"ok": True, "id": "new-id-1"})
+    assert "hint" not in out
+
+
+def test_scryer_handle_tokens_methods_body_and_no_token_leak(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    q = Queue()
+    kw = {"create": q.create, "list_requests": q.list_requests, "anime_root": root}
+    test_payload = load("scryer_test.json")
+    assert wh.handle("POST", SCRYER + "?token=" + TOKEN, test_payload, {}, e, **kw)[0] == 200
+    assert wh.handle("POST", SCRYER, test_payload, headers(), e, **kw)[0] == 200
+    missing = wh.handle("POST", SCRYER, test_payload, {}, e, **kw)
+    wrong = wh.handle("POST", SCRYER, test_payload, headers("bad"), e, **kw)
+    assert missing == (401, {"error": "a token is required"})
+    assert wrong == (403, {"error": "wrong token"})
+    unset = wh.handle("POST", SCRYER, test_payload, headers(), {}, **kw)
+    assert unset == (404, {"error": "no such route"})
+    assert wh.handle("GET", SCRYER, test_payload, headers(), e, **kw) == (404, {"error": "no such route"})
+    assert wh.handle("PUT", SCRYER, test_payload, headers(), e, **kw) == (404, {"error": "no such route"})
+    bad = wh.handle("POST", SCRYER, b"{not json", headers(), e, **kw)
+    assert bad == (400, {"error": "invalid JSON"})
+    big = wh.handle("POST", SCRYER, b"x" * (wh.BODY_CAP + 1), headers(), e, **kw)
+    assert big == (413, {"error": "body too large"})
+    for _status, payload in (missing, wrong, unset, bad, big):
+        assert TOKEN not in dumped(payload)
+    assert q.created == []
+
+
+def test_scryer_handle_enqueue_dedup_and_conflict_reuse_the_queue(tmp_path):
+    root, e = _mapped(tmp_path, "One Pace")
+    q = Queue()
+    status, out = wh.handle(
+        "POST",
+        SCRYER,
+        load("scryer_import_complete.json"),
+        headers(),
+        e,
+        create=q.create,
+        list_requests=q.list_requests,
+        anime_root=root,
+        now=1700000000.0,
+    )
+    assert (status, out) == (200, {"ok": True, "id": "new-id-1"})
+    assert len(q.created) == 1 and q.created[0]["webhook"]["source"] == "scryer"
+
+    remote = "/tv/One Pace/Season 1/One Pace - S01E01.mkv"
+    q2 = Queue([entry("old-scryer", "One Pace", remote, iso(1700000000.0, 3600))])
+    status, out = wh.handle(
+        "POST",
+        SCRYER,
+        load("scryer_import_complete.json"),
+        headers(),
+        e,
+        create=q2.create,
+        list_requests=q2.list_requests,
+        anime_root=root,
+        now=1700000000.0,
+    )
+    assert (status, out) == (200, {"ok": True, "id": "old-scryer"})
+    assert q2.created == []
+
+    q3 = Queue()
+    q3.conflict = "pending-scryer"
+    status, out = wh.handle(
+        "POST",
+        SCRYER,
+        load("scryer_import_complete.json"),
+        headers(),
+        e,
+        create=q3.create,
+        list_requests=q3.list_requests,
+        anime_root=root,
+        now=1700000000.0,
+    )
+    assert (status, out) == (200, {"ok": True, "id": "pending-scryer"})
+    assert len(q3.created) == 1
+
+
+def test_scryer_ignored_event_logs_one_safe_line_and_sonarr_does_not_log(tmp_path, capsys):
+    root, e = _mapped(tmp_path, "Star Quest")
+    q = Queue()
+    wh.handle(
+        "POST",
+        "/api/webhook/sonarr",
+        load("sonarr_rename.json"),
+        headers(),
+        env(REMOTE_PATH_MAPPINGS=f"/tv={root}"),
+        create=q.create,
+        list_requests=q.list_requests,
+        anime_root=root,
+    )
+    assert capsys.readouterr().out == "", "Sonarr ignored events do not log"
+    status, out = wh.handle(
+        "POST",
+        SCRYER + "?token=" + TOKEN,
+        load("scryer_rename.json"),
+        {},
+        e,
+        create=q.create,
+        list_requests=q.list_requests,
+        anime_root=root,
+    )
+    assert status == 200 and out["ignored"] is True
+    log_out = capsys.readouterr().out
+    lines = [line for line in log_out.splitlines() if line.strip()]
+    assert len(lines) == 1, log_out
+    assert "event_type=rename" in lines[0]
+    assert "event rename ignored" in lines[0]
+    assert TOKEN not in log_out and "?token=" not in log_out
+    assert "Renamed one episode file" not in log_out
+    clean(out)
+
+
+def test_scryer_queue_refusal_is_logged_ignored(tmp_path, capsys):
+    root, e = _mapped(tmp_path, "One Pace")
+
+    class RefusingQueue(Queue):
+        def create(self, body, anime_root=None, now=None):
+            raise rr.Refused(400, "show directory not found: One Pace")
+
+    q = RefusingQueue()
+    status, out = wh.handle(
+        "POST",
+        SCRYER,
+        load("scryer_import_complete.json"),
+        headers(),
+        e,
+        create=q.create,
+        list_requests=q.list_requests,
+        anime_root=root,
+    )
+    assert status == 200 and out == {"ok": True, "ignored": True, "reason": "show directory not found: One Pace"}
+    log_out = capsys.readouterr().out
+    lines = [line for line in log_out.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert "event_type=import_complete" in lines[0] and "show directory not found: One Pace" in lines[0]
+    assert TOKEN not in log_out
+
+
+def test_scryer_request_through_review_server_auth_layer(tmp_path, monkeypatch):
+    import review_auth
+    import review_requests
+    import review_server as rs
+
+    root = str(tmp_path / "anime")
+    os.makedirs(os.path.join(root, "One Pace"))
+    requests_dir = str(tmp_path / "requests")
+    monkeypatch.setenv("ANIME_ROOT", root)
+    monkeypatch.setenv("REMOTE_PATH_MAPPINGS", f"/tv={root};/movies={root}")
+    monkeypatch.setenv("REQUESTS_DIR", requests_dir)
+    monkeypatch.setenv("WEBHOOK_TOKEN", TOKEN)
+    monkeypatch.delenv("REVIEW_AUTH", raising=False)
+    monkeypatch.setattr(review_requests, "REQUESTS_DIR", requests_dir)
+    assert review_auth.role_for("POST", SCRYER, {}) == ("public", None)
+    status, out = rs.route(
+        "POST",
+        SCRYER + "?token=" + TOKEN,
+        load("scryer_import_complete.json"),
+        None,
+        headers={"X-Api-Key": "wrong"},
+    )
+    assert status == 200 and out["ok"] is True and out.get("id")
+    clean(out)
+    files = [name for name in os.listdir(requests_dir) if name.endswith(".json")]
+    assert len(files) == 1
+    with open(os.path.join(requests_dir, files[0]), encoding="utf-8") as f:
+        doc = json.load(f)
+    assert doc["show"] == "One Pace" and doc["season"] == 1
+    assert doc["webhook"]["source"] == "scryer"
+

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "event_type": "rename",
+  "event_id": "evt-rename-001",
+  "occurred_at": "2026-12-18T12:40:00Z",
+  "is_test": false,
+  "summary_title": "Episode renamed",
+  "summary_message": "Renamed one episode file",
+  "app": {
+    "name": "Scryer",
+    "version": "0.1.0"
+  },
+  "title": {
+    "id": "title-star-quest",
+    "name": "Star Quest",
+    "facet": "series",
+    "year": 2022,
+    "path": "/tv/Star Quest",
+    "external_ids": {
+      "mal_ids": [],
+      "anilist_ids": []
+    }
+  },
+  "episode": {
+    "episode_ids": ["episode-501"],
+    "media_file_id": "media-file-501",
+    "media_file_path": "/tv/Star Quest/Season 1/Star Quest - S01E03.mkv",
+    "display": "S01E03",
+    "season_number": "1",
+    "episode_number": "3"
+  },
+  "file": {
+    "primary_path": "/tv/Star Quest/Season 1/Star Quest - S01E03.mkv",
+    "media_updates": [
+      {
+        "path": "/tv/Star Quest/Season 1/Star Quest - S01E03.mkv",
+        "update_type": "modified"
+      }
+    ]
+  }
+}

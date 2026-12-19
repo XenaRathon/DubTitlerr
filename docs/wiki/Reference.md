@@ -643,6 +643,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | GET    | `/review`, `/review/*`    | `public`  | Single-page application assets and review workspace                                                          |
 | POST   | `/api/webhook/sonarr`     | `public`* | Sonarr webhook receiver (*requires `WEBHOOK_TOKEN` header or query)                                          |
 | POST   | `/api/webhook/radarr`     | `public`* | Radarr webhook receiver (*requires `WEBHOOK_TOKEN` header or query)                                          |
+| POST   | `/api/webhook/scryer`     | `public`* | Scryer webhook receiver (*requires `WEBHOOK_TOKEN` via `?token=`, because its plugin cannot send headers)    |
 | GET    | `/`, `/index.html`        | `user`    | Classic review page; `?stem=<episode>` filters to one episode                                                |
 | GET    | `/shared`                 | `user`    | Lines appearing in two or more episodes                                                                      |
 | GET    | `/api/audio`              | `user`    | Audio dialogue clip playback for cue review                                                                  |

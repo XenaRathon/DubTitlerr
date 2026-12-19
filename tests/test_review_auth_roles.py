@@ -50,6 +50,7 @@ def people(env):
         ("GET", "/review/login"),
         ("POST", "/api/webhook/sonarr"),
         ("POST", "/api/webhook/radarr"),
+        ("POST", "/api/webhook/scryer"),
     ],
 )
 def test_public_routes_need_nothing(people, method, path):
@@ -235,7 +236,13 @@ def test_a_hand_edited_non_integer_session_epoch_is_a_401_not_a_crash(env, peopl
 
 @pytest.mark.parametrize(
     "method,path",
-    [("GET", "/healthz"), ("GET", "/review"), ("GET", "/review/assets/app.js"), ("POST", "/api/webhook/sonarr")],
+    [
+        ("GET", "/healthz"),
+        ("GET", "/review"),
+        ("GET", "/review/assets/app.js"),
+        ("POST", "/api/webhook/sonarr"),
+        ("POST", "/api/webhook/scryer"),
+    ],
 )
 def test_public_routes_that_ignore_the_principal_do_no_lookup(people, monkeypatch, method, path):
     def no_lookup(*a, **k):

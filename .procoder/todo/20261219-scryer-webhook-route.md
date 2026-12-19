@@ -14,6 +14,7 @@ Checkout: worktree /home/xena/work/code/DubTitlerr-scryer, branch `feat/scryer-w
 The design is the body of GitHub issue XenaRathon/DubTitlerr#182 ("Scryer webhook route"). Read it from `/home/xena/work/code/.team/notes/scryer-issue-draft.md`, lines 3 to 177 only (identical to the filed issue; ignore everything from the line `## For Xena` on, that is internal). Then read `/home/xena/work/code/DubTitlerr-scryer/review_webhooks.py` and `specs/arr-webhooks/spec.md` in full before changing anything. The issue names the payload fields, the mapping table, the failure behaviour, the fixture list and the criteria; build exactly that.
 
 Decisions on the issue's five questions (user, 2026-12-18; they override the issue wherever it says "proposed" or asks):
+
 1. `import_complete` with `import.upgrade: true` maps to Upgrade; with `upgrade` false or absent it maps to Download. `upgrade` events map to Upgrade.
 2. The "ignored event" log line is for Scryer events only. Do not add logging to the Sonarr or Radarr paths. One line with the `event_type` and the ignore reason; never the token, query string, URL or payload body. Look at how the other modules emit diagnostics and follow that.
 3. No anime hint for Scryer: leave `is_anime_hint` untouched.
@@ -47,3 +48,24 @@ Gate, from the checkout: the new tests first (`PATH="$PWD/.venv/bin:$PATH" pytho
 ## Evidence
 
 ## Result
+
+- `review_webhooks.py`: added `/api/webhook/scryer` to `WEBHOOK_ROUTES`, mapped the route to `source = "scryer"`, and added `_scryer_request` with the issue's event, path, season/episode, movie and queue mapping; ignored Scryer outcomes log one safe line with `event_type` and reason (token redacted, no query/URL/body); Sonarr/Radarr paths are unchanged and log nothing.
+- `review_auth.py`: added `("POST", "/api/webhook/scryer"): "public"` next to the Sonarr/Radarr entries and updated the comment to "these three"; `_NO_PRINCIPAL_PREFIXES` already covers `/api/webhook/`, so no change there.
+- `tests/test_review_webhooks.py`: added Scryer fixture, mapping, token/method/body, logging, dedup/conflict, queue-refusal and request-level `review_server.route` tests; existing Sonarr/Radarr tests untouched.
+- `tests/test_review_auth_roles.py`: added the Scryer route to the public-route and no-principal-lookup lists.
+- `tests/fixtures/webhooks/scryer_*.json` (10 new): hand-written SDK-shape fixtures for import complete, upgrade, multi-episode, movie, display fallback, test, failed download, rename and outside-library.
+- `tests/fixtures/webhooks/README.md`: documents the Scryer fixtures as hand-written, synthetic and token-free and lists all ten.
+- `specs/arr-webhooks/spec.md`: extended with a Scryer webhook section (route/auth, event mapping, field mapping, failure behaviour, fixtures/tests).
+- `docs/wiki/Reference.md`: added the `POST /api/webhook/scryer` route row, noting `?token=` for Scryer because its plugin cannot send headers.
+- `docs/AGENT-GUIDE.md`: updated the webhooks bullet with the Scryer route, its `?token=` auth, event handling and ignore logging.
+- `changelog.d/scryer-webhook-route.md` (new): one `### Added` line and a `### Contract changes` entry for the new public route and auth entry.
+- `review_server.py`: no change needed. Both `WEBHOOK_ROUTES` reads (route dispatch and raw-body handling) consult the tuple at request time, and `review_auth._NO_PRINCIPAL_PREFIXES` already includes `/api/webhook/`; verified with `test_scryer_request_through_review_server_auth_layer` (valid `?token=` enqueues through `review_server.route` with a wrong `X-Api-Key` present and no account/role refusal).
+- Follow-ups for the release docs pass (outside Owns): `docs/wiki/How-To-Guides.md`, `compose.yaml`, `README.md`.
+
+**Verification**
+
+- Red before implementation, on pre-change origin/main: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_review_webhooks.py tests/test_review_auth_roles.py` -> exit 1, 19 failures (all new tests except the missing-field test, whose expected reason was then pinned and failed separately with `assert ('ignored', 'event None ignored') == ('ignored', 'missing episode numbers')`); representative failures: `AssertionError: assert (None, 401) == ('public', None)` in the auth-role list and request-level test, `KeyError`/failed mapping on Scryer fixtures, and `AttributeError`/old Sonarr fallback results in the route tests.
+- Green: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_review_webhooks.py tests/test_review_auth_roles.py` -> exit 0; `PATH="$PWD/.venv/bin:$PATH" python -m pytest tests/test_review_webhooks.py tests/test_review_auth_roles.py` -> exit 0, `110 passed in 0.19s`.
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -o cache_dir=/tmp/pytest-cache-scryer` -> exit 0; `6202 passed in 335.89s (0:05:35)`.
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0; `procoder gate: 19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 163 hygiene finding(s) (0 blocking)`.
+- Changelog dry run: `PATH="$PWD/.venv/bin:$PATH" python3 -I scripts/changelog_fold.py --version 0.4.5 --date 2026-12-19 --dry-run` -> exit 0; folds the Added line and Contract changes entry under the release.
