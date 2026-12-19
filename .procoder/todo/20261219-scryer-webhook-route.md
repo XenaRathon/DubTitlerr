@@ -1,6 +1,6 @@
 # feat(webhooks): add POST /api/webhook/scryer for Scryer's webhook notification plugin (#182)
 
-Status: open
+Status: closed 2026-12-19
 Created: 2026-12-19
 Type: code
 Review: reviewer then critic, both Freebuff (a different model for the critic); this adds a public, token-gated route, so the critic pass stays
@@ -37,15 +37,42 @@ Gate, from the checkout: the new tests first (`PATH="$PWD/.venv/bin:$PATH" pytho
 
 ## Acceptance criteria
 
-- [ ] `POST /api/webhook/scryer` is accepted by the receiver and the auth table: it is in `WEBHOOK_ROUTES`, listed `public` in `review_auth.py`, and a request-level test through the auth layer shows a valid `?token=` request is enqueued and not refused for lack of a role.
-- [ ] Token and method rules hold: `?token=` and `X-Webhook-Token` work; unset `WEBHOOK_TOKEN` gives 404, missing 401, wrong 403; `PUT` and `GET` give 404; the token never appears in logs, errors or responses.
-- [ ] `import_complete` enqueues Download, or Upgrade when `import.upgrade` is true; `upgrade` enqueues Upgrade; `download`, `grab`, `rename`, `import_rejected`, health, subtitle, request and unknown events return 200 ignored with a reason, and one log line with the event type and reason is written for Scryer ignores only.
-- [ ] The field mapping follows the issue's table with the decisions above: `title.path` with file-path fallback, `REMOTE_PATH_MAPPINGS` and `ANIME_ROOT` confinement, raw remote path stored in `webhook.remote_path`, string season and episode numbers coerced, multi-episode files, season 0 becomes `None`, movies get null season and `episode_re`, no anime hint.
-- [ ] The existing queue, validation, dedup and 409 handling are reused (no parallel queue), and every Sonarr and Radarr test and fixture passes unchanged.
-- [ ] The Scryer fixtures from the issue exist under `tests/fixtures/webhooks/` with their tests, the fixtures README and `specs/arr-webhooks/spec.md` describe them, and the wiki Reference table, the agent guide bullet and the changelog fragment (with a `### Contract changes` entry) are added.
-- [ ] The full suite and `procoder check` pass, and the diff touches only files listed under Owns.
+- [x] `POST /api/webhook/scryer` is accepted by the receiver and the auth table: it is in `WEBHOOK_ROUTES`, listed `public` in `review_auth.py`, and a request-level test through the auth layer shows a valid `?token=` request is enqueued and not refused for lack of a role.
+- [x] Token and method rules hold: `?token=` and `X-Webhook-Token` work; unset `WEBHOOK_TOKEN` gives 404, missing 401, wrong 403; `PUT` and `GET` give 404; the token never appears in logs, errors or responses.
+- [x] `import_complete` enqueues Download, or Upgrade when `import.upgrade` is true; `upgrade` enqueues Upgrade; `download`, `grab`, `rename`, `import_rejected`, health, subtitle, request and unknown events return 200 ignored with a reason, and one log line with the event type and reason is written for Scryer ignores only.
+- [x] The field mapping follows the issue's table with the decisions above: `title.path` with file-path fallback, `REMOTE_PATH_MAPPINGS` and `ANIME_ROOT` confinement, raw remote path stored in `webhook.remote_path`, string season and episode numbers coerced, multi-episode files, season 0 becomes `None`, movies get null season and `episode_re`, no anime hint.
+- [x] The existing queue, validation, dedup and 409 handling are reused (no parallel queue), and every Sonarr and Radarr test and fixture passes unchanged.
+- [x] The Scryer fixtures from the issue exist under `tests/fixtures/webhooks/` with their tests, the fixtures README and `specs/arr-webhooks/spec.md` describe them, and the wiki Reference table, the agent guide bullet and the changelog fragment (with a `### Contract changes` entry) are added.
+- [x] The full suite and `procoder check` pass, and the diff touches only files listed under Owns.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d023c710fcc5938764bcbad13faa5baef8221e38fc5d5fcbc1fb756a61dc189e -->
+
+Head: f30d83a2f141cac6cc6a98577c8fcface13c00a0
+Criteria sha256: 7773bfcf5c0a708e34f6a84f8b613ef12b63e4869dd9e54070324e4fa6265dff
+
+- reviewer: reviewer @ freebuff Muse Spark 1.3; review_sha f30d83a2f141cac6cc6a98577c8fcface13c00a0; verdict PASS; file /home/xena/work/code/.team/reviews/20261219-scryer-webhook-route/reviewer-f30d83a.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: coder2; review_sha f30d83a2f141cac6cc6a98577c8fcface13c00a0; verdict PASS; file /home/xena/work/code/.team/reviews/20261219-scryer-webhook-route/critic-f30d83a.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466298346/job/155717110047 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466298346/job/155717109941 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466298346/job/155717110082 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/155717221640                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466300817/job/155717114204 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466300817/job/155717114473 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466300817/job/155717114494 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466300817/job/155717114488 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466300817/job/155717114432 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50466300817/job/155717114433 |
+
+<!-- close-gate:end -->
 
 ## Result
 
