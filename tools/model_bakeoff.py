@@ -80,40 +80,52 @@ def vram_used_mib() -> int | None:
         return None
 
 
-def summarise(nsps: list[float], lps: list[float], texts: list[str]) -> dict:
+def summarise(nsps: list[float | None], lps: list[float | None], texts: list[str]) -> dict:
     """Collapse one model's per-segment output into the numbers the decision needs.
 
     ``nsp_alive`` is the whole point: the fraction of segments whose no_speech_prob is
     above a floor a collapsed model can never clear. With turbo it is expected to be 0.0,
-    which is what makes two of the gate's five rules dead code."""
+    which is what makes two of the gate's five rules dead code. ``None`` marks unknown
+    confidence: it is skipped for the statistics and counted instead of becoming a number."""
 
     def q(v, p):
         return round(statistics.quantiles(v, n=100)[p - 1], 6) if len(v) > 1 else (round(v[0], 6) if v else None)
 
+    known_nsps = [float(v) for v in nsps if v is not None]
+    known_lps = [float(v) for v in lps if v is not None]
+    unknown = sum(1 for nsp, lp in zip(nsps, lps, strict=False) if nsp is None or lp is None)
     blocklist_hits = sum(1 for t in texts if hallucination.BLOCKLIST.search(t))
     # THE decisive number, and the one a marginal distribution cannot answer: the music
     # rule is a CONJUNCTION (nsp > NSP_DROP AND avg_logprob < LP_DROP). A model can have
     # a perfectly live nsp and still never fire it, if the segments with high nsp are not
     # the same segments with terrible logprob. Counting each condition separately would
     # imply a revival that may not exist.
-    both = sum(1 for nsp, lp in zip(nsps, lps, strict=False) if nsp > HIST_NSP_DROP and lp < HIST_LP_DROP)
-    silence = sum(1 for n in nsps if n > HIST_NSP_FLAG)
-    return {
+    both = sum(
+        1
+        for nsp, lp in zip(nsps, lps, strict=False)
+        if nsp is not None and lp is not None and nsp > HIST_NSP_DROP and lp < HIST_LP_DROP
+    )
+    silence = sum(1 for n in known_nsps if n > HIST_NSP_FLAG)
+    out = {
         "music_rule_would_fire": both,
         "maybe_silence_would_fire": silence,
         "segments": len(nsps),
-        "nsp_min": round(min(nsps), 12) if nsps else None,
-        "nsp_median": q(nsps, 50),
-        "nsp_max": round(max(nsps), 6) if nsps else None,
+        "nsp_min": round(min(known_nsps), 12) if known_nsps else None,
+        "nsp_median": q(known_nsps, 50),
+        "nsp_max": round(max(known_nsps), 6) if known_nsps else None,
         # A collapsed decoder pins every segment at ~1e-10; anything above 1e-6 means the
         # signal is real and the nsp-based rules can actually fire.
-        "nsp_alive_frac": round(sum(1 for n in nsps if n > 1e-6) / len(nsps), 4) if nsps else None,
-        "nsp_over_0_5": sum(1 for n in nsps if n > 0.5),
-        "nsp_over_0_95": sum(1 for n in nsps if n > 0.95),
-        "logprob_median": q(lps, 50),
-        "logprob_p05": q(lps, 5),
+        "nsp_alive_frac": round(sum(1 for n in known_nsps if n > 1e-6) / len(known_nsps), 4) if known_nsps else None,
+        "nsp_over_0_5": sum(1 for n in known_nsps if n > 0.5),
+        "nsp_over_0_95": sum(1 for n in known_nsps if n > 0.95),
+        "logprob_median": q(known_lps, 50),
+        "logprob_p05": q(known_lps, 5),
         "blocklist_hits": blocklist_hits,
     }
+    if unknown:
+        # Only on runs with unknown confidence: confident Whisper reports stay byte-identical.
+        out["unknown_confidence_segments"] = unknown
+    return out
 
 
 def run_model(model_name: str, videos: list[str], compute_type: str, model_dir: str) -> dict:
@@ -134,8 +146,8 @@ def run_model(model_name: str, videos: list[str], compute_type: str, model_dir: 
     result["load_s"] = round(time.monotonic() - t_load, 1)
 
     peak = vram_used_mib() or 0
-    nsps: list[float] = []
-    lps: list[float] = []
+    nsps: list[float | None] = []
+    lps: list[float | None] = []
     texts: list[str] = []
     beam = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
 
@@ -169,8 +181,10 @@ def run_model(model_name: str, videos: list[str], compute_type: str, model_dir: 
                 )
                 n = 0
                 for s in segs:  # the generator is lazy: consume it while the wav lives
-                    nsps.append(float(s.no_speech_prob))
-                    lps.append(float(s.avg_logprob))
+                    nsp = getattr(s, "no_speech_prob", None)
+                    lp = getattr(s, "avg_logprob", None)
+                    nsps.append(None if nsp is None else float(nsp))
+                    lps.append(None if lp is None else float(lp))
                     texts.append(s.text)
                     n += 1
                 ep["segments"] = n
@@ -223,12 +237,15 @@ def main() -> int:
         if e.get("verdict") != "ok":
             print(f"{e['model']:<20} {e['verdict']}: {e.get('error', '')[:60]}")
             continue
-        print(
+        line = (
             f"{e['model']:<20} {e.get('mean_minutes_per_episode', '?'):>6} min/ep   "
             f"peak {e['peak_vram_mib']:>5} MiB   segs {e['segments']:>5}   "
             f"nsp_alive {e['nsp_alive_frac']}   nsp_max {e['nsp_max']}   "
             f"blocklist {e['blocklist_hits']}"
         )
+        if e.get("unknown_confidence_segments"):
+            line += f"   unknown_conf {e['unknown_confidence_segments']}"
+        print(line)
     if args.out:
         with open(args.out, "w") as f:
             json.dump(report, f, indent=2)

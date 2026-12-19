@@ -732,9 +732,11 @@ HIST_NSP_DROP = 0.95
 HIST_LP_DROP = -2.0
 
 
-def bucket_nsp(nsp: float) -> str:
+def bucket_nsp(nsp: float | None) -> str:
     """Bucket a kept card's no_speech_prob against hallucination.py's NSP_FLAG/NSP_DROP,
-    STRICT per spec-v3.md: <=0.5 clean, >0.5 and <=0.95 flag, >0.95 drop."""
+    STRICT per spec-v3.md: <=0.5 clean, >0.5 and <=0.95 flag, >0.95 drop; unknown when None."""
+    if nsp is None:
+        return "unknown"
     # The LABELS are built from the constants too. They used to be literals ("drop_gt_0.95")
     # while the comparisons read hallucination.py -- so when NSP_DROP moved 0.95 -> 0.90
     # (2026-08-21) the logic followed but every label kept claiming 0.95, i.e. the exact
@@ -747,9 +749,11 @@ def bucket_nsp(nsp: float) -> str:
     return f"drop_gt_{d:g}"
 
 
-def bucket_lp(lp: float) -> str:
+def bucket_lp(lp: float | None) -> str:
     """Bucket a kept card's avg_logprob against hallucination.py's LP_FLAG/LP_DROP, STRICT
-    per spec-v3.md: >=-0.6 clean, <-0.6 and >=-2.0 flag, <-2.0 drop."""
+    per spec-v3.md: >=-0.6 clean, <-0.6 and >=-2.0 flag, <-2.0 drop; unknown when None."""
+    if lp is None:
+        return "unknown"
     f, d = hallucination.LP_FLAG, HIST_LP_DROP  # labels derived, see bucket_nsp
     if lp >= f:
         return f"clean_ge_{f:g}"
@@ -807,8 +811,10 @@ def build_episode_report(res: dict) -> dict:
     by_flag = {"maybe_silence": 0, "low_conf": 0, "none": 0}
     in_gap_silent = in_gap_speech = in_gap_vad_error = 0
     for c in in_gap:
-        by_nsp[bucket_nsp(c.get("no_speech_prob", 0.0))] += 1
-        by_lp[bucket_lp(c.get("avg_logprob", 0.0))] += 1
+        nsp_key = bucket_nsp(c.get("no_speech_prob"))
+        lp_key = bucket_lp(c.get("avg_logprob"))
+        by_nsp[nsp_key] = by_nsp.get(nsp_key, 0) + 1
+        by_lp[lp_key] = by_lp.get(lp_key, 0) + 1
         flag_key = c.get("flag") or "none"
         by_flag[flag_key] = by_flag.get(flag_key, 0) + 1
         verdict = c.get("in_gap_vad_verdict")
