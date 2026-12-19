@@ -8,6 +8,30 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.4.5 - 2026-12-19
+
+A patch release on 0.4.4. It adds the Scryer webhook receiver and makes unknown ASR confidence explicit instead of a silent 0.0/1.0 default. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing faster-whisper `words.json` caches and output stay valid.
+
+### Contract changes
+
+- **Speech confidence metadata.** `words.json` now records `backend`, `confidence_source` (`whisper`, `partial` or `none`) and `confidence_missing_fields`, plus `audiocpp_model` and `audiocpp_family` for audio.cpp. Non-Whisper `words.json` and `conf.json` confidence values can be `null` when unknown. A pre-change audio.cpp `words.json` cache (no confidence metadata) is read as unknown confidence: its placeholder `prob`/`no_speech_prob` values become `null` and its transcript is kept without retranscribing. Existing Whisper `words.json` caches stay valid and unchanged.
+- **New public webhook route.** `POST /api/webhook/scryer` accepts Scryer's webhook notification plugin (`?token=`, or `X-Webhook-Token` for relays), listed next to the Sonarr and Radarr routes in the route-role table. Scryer's `import_complete` queues a Download, or an Upgrade when `import.upgrade` is true; `upgrade` queues an Upgrade.
+- **Webhook payload handling changed on all three routes.** Unusable payloads return `200 ignored` with reason `unusable payload`, failed queue writes return `500` with `queue unavailable`, and deeply nested JSON returns `400`. Those guard and queue-failure log lines name only the source and exception class name.
+
+### Added
+
+- **Scryer webhook receiver.** `POST /api/webhook/scryer` accepts Scryer's `import_complete` and `upgrade` notifications and queues Download or Upgrade requests through the same queue, validation, dedup and path confinement as Sonarr and Radarr. Scryer authenticates with `?token=` because its plugin cannot send headers; ignored Scryer events return 200 and log one line with the event type and reason. Hand-written fixtures live under `tests/fixtures/webhooks/`.
+
+### Changed
+
+- **Unknown ASR confidence is explicit instead of a silent 0.0/1.0 default.** `asr_result.py` adds an `ASRResult` with a required `confidence_source` (`whisper`, `partial` or `none`), and the faster-whisper and audio.cpp adapters carry a confidence source. audio.cpp keeps missing confidence as `null` rather than treating it as full confidence; the faster-whisper path keeps its legacy coercion of a 0.0 or missing word probability to 1.0, so Whisper cards, `conf.json`, repair targets and low-confidence flags stay byte-identical. Downstream reflow, the hallucination gate, repair and the SRT/conf summary treat unknown as unknown: a missing `no_speech_prob` no longer excludes a card from repair, a missing average logprob is not treated as low or confident, and unknown cards are logged once per episode with the backend and missing fields and counted as `unknown-conf`/`unknown_conf` in the summary, QC and lastrun. `decoder_identity()` now records the backend (and the audio.cpp model and family).
+- **Release notes: a `### Contract changes` section comes first in every folded release, and fragments can hold more than one section.** `scripts/changelog_fold.py` places `### Contract changes` at the top of the new release section, writing `- None.` when no fragment supplies one; the agent guide, fragment README and CONTRIBUTING describe the multi-heading fragment and Contract changes rules.
+- **Developer tools: unknown confidence is reported, not counted as clean.** `model_bakeoff.py` skips unknown segment confidence in its statistics and prints `unknown_conf` (and writes `unknown_confidence_segments` in JSON); `timing_compare.py` puts cards with a missing or `null` `no_speech_prob`/`avg_logprob` into a separate `unknown` bucket; `glossary_asr_bakeoff.py` keeps a real `0.0` word probability, writes unknown confidence as `null`, and records each run's `confidence_source` in its words file.
+
+### Fixed
+
+- **Webhook receiver fail-closed handling.** Deeply nested JSON returns 400, Scryer overlong season/episode digit groups are ignored as missing episode numbers, unusable payload fields on any webhook route return 200 ignored, and failed queue writes return 500 queue unavailable; guard and queue-failure log lines name only the source and exception class.
+
 ## 0.4.4 - 2026-12-18
 
 A patch release on 0.4.3. It adds optional decision-model providers and measured guidance for choosing models; the default speech model and sidecar output are unchanged. The shipped decision-model default (`inception/mercury-decide:free`) was withdrawn by OpenRouter (HTTP 404) and removed, so `VERIFY_DECISION_MODEL` has no default and verification needs a chosen provider (see the [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model) page).

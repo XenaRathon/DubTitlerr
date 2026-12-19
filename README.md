@@ -51,7 +51,7 @@ flowchart LR
 - Connections: named LLM endpoints (llama.cpp, Ollama, OpenAI-compatible) with write-only keys, tested and assigned per stage.
 - Run requests for a show, a season or a range of seasons, with a schedule window on the Runs page, a "Now running" status for each loop, and library sweep control.
 - A `/healthz` probe for uptime monitors.
-- Sonarr and Radarr webhooks queue new downloads automatically (Scryer is on the roadmap).
+- Sonarr, Radarr and Scryer webhooks queue new downloads automatically.
 - Review queue with audio previews, word diffs, staged batch saves, and shared-line review (classic page still at /).
 - Per-show glossary mined from your files and wiki-verified, with a per-show wiki override.
 - Per-episode Plex refresh as each episode finishes.
@@ -61,7 +61,7 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.4
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.5
 docker compose up -d
 ```
 
@@ -102,23 +102,23 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.4.4
+## What's new in 0.4.5
 
-0.4.4 needs no upgrade steps and keeps the default speech model (faster-whisper `large-v3-turbo` at int8 with beam 7) and sidecar output.
+0.4.5 needs no upgrade steps and keeps the default speech model and sidecar output.
 
-- **Decision models you choose.** Celeris and a local llama.cpp server (`POST /v1/systemone`) are now available for glossary verification and acquisition. No hosted decision model is chosen for you: the old default was withdrawn, so choose a model or a decision Connection and bring your own key. See [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model).
-- **Measured model guidance.** The [Choosing a model](https://github.com/XenaRathon/DubTitlerr/wiki/Choosing-a-Model) page covers speech, repair and decision models, including the first name-level repair results; `tools/bakeoff.py --name-score` rescores repair runs offline by glossary names.
-- **Docs and contributor tools.** A docs drift checker and documentation skill, changelog fragments for pull requests, and a clearer README and CONTRIBUTING guide.
+- **Scryer webhook receiver.** `POST /api/webhook/scryer` queues Scryer imports and upgrades through the same queue as the Sonarr and Radarr webhooks. Scryer puts the token in the URL (`?token=`), because its webhook plugin cannot send headers.
+- **Explicit unknown speech confidence.** When a speech backend supplies no confidence, the log, QC counters and `conf.json` now say unknown instead of falling back to a neutral number. The experimental audio.cpp backend uses this; existing faster-whisper output and caches are unchanged.
+- **Contract changes first in the changelog.** Each release section lists **Contract changes** first, so a downstream fork or packager sees what it must act on before the rest.
 
-The full list is in the [changelog](CHANGELOG.md#044---2026-12-18).
+The full list is in the [changelog](CHANGELOG.md#045---2026-12-19).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.4`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.5`) instead of `:latest`.
 
 ## Roadmap
 
-Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up: Scryer compatibility, a state database after 0.4.0, and a download-first community as 1.0.
+Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up: Scryer compatibility (its webhook receiver shipped in 0.4.5), a state database after 0.4.0, and a download-first community as 1.0.
 
 ## Reporting problems
 

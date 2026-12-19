@@ -607,7 +607,7 @@ If `users.json` is unreadable or corrupt, the tool moves the file aside as `user
 - The generation loop disables root library walks and only processes requests waiting in the run queue.
 - The merge pass only checks show directories with requests that are pending, running, or finished in the last 7 days, leaving the rest of the library untouched.
 
-**3. Queue episodes.** Open the **Runs** page (`#/runs`) to queue a show, a season, a range of seasons, or an episode regex, or trigger runs automatically through Sonarr and Radarr webhooks. Scryer has no webhook yet; see the [roadmap](Home.md#roadmap).
+**3. Queue episodes.** Open the **Runs** page (`#/runs`) to queue a show, a season, a range of seasons, or an episode regex, or trigger runs automatically through the Sonarr, Radarr and Scryer webhooks.
 
 ---
 
@@ -656,9 +656,9 @@ A range holds at most 50 seasons, and the first season may not be above the last
 
 ---
 
-## Connect Sonarr and Radarr
+## Connect Sonarr, Radarr and Scryer
 
-**Problem:** you want newly downloaded episodes queued automatically when Sonarr or Radarr imports them.
+**Problem:** you want newly downloaded episodes queued automatically when Sonarr, Radarr or Scryer imports them.
 
 **1. Set the webhook token.** In `compose.yaml` (or in Settings > Connect > Webhook), set `WEBHOOK_TOKEN`:
 
@@ -668,7 +668,7 @@ WEBHOOK_TOKEN: your-secret-webhook-token
 
 When this variable is unset, webhook routes return 404.
 
-**2. Map remote paths if needed.** If Sonarr or Radarr runs with different mount paths, set `REMOTE_PATH_MAPPINGS`:
+**2. Map remote paths if needed.** If Sonarr, Radarr or Scryer runs with different mount paths, set `REMOTE_PATH_MAPPINGS`:
 
 ```yaml
 REMOTE_PATH_MAPPINGS: "/data/anime=/media/Anime Library;/downloads=/media/downloads"
@@ -683,6 +683,14 @@ Go to **Settings > Connect > Add Notification > Webhook**:
 - **Triggers:** enable **On Download** and **On Upgrade**.
 
 Click **Test** in Sonarr or Radarr to confirm the connection.
+
+**4. Add the webhook notification in Scryer.** Point Scryer's webhook plugin at:
+
+`http://<host>:8842/api/webhook/scryer?token=your-secret-webhook-token`
+
+Put the token in the URL: Scryer's plugin cannot send headers. Scryer's `import_complete` event queues a Download, or an Upgrade when `import.upgrade` is true; its `upgrade` event queues an Upgrade. Other Scryer events return 200 and are ignored, with one log line naming the event type and reason. A Scryer test event returns `webhook works, nothing enqueued`.
+
+Unusable payloads on any of the three routes return `200 ignored` with reason `unusable payload`, and failed queue writes return `500` with `queue unavailable`. Both log one line naming only the source and exception class name.
 
 ---
 
@@ -755,6 +763,7 @@ Community glossaries live in their own repository with a pull-request path for c
 
 - **Long films and memory:** `tools/separate_vocals.py` splits the dub track into overlapping windows, so system RAM follows the window and not the film. `--chunk-min` is the window in minutes (default 10; `0` goes back to one pass) and `--chunk-overlap` the crossfade in seconds (default 5). `--chunk-min` limits system RAM per window; it does not limit GPU memory. If the GPU runs out of memory, lower `--segment` (default 7.8 seconds; `docs/asr-bakeoff/demucs.md` suggests `--segment 4` for a 6 GB card) or use `--device cpu`.
 - **Glossary decision models:** `tools/glossary_bakeoff.py` puts the same verify and acquire questions to several decision models (`run --arm <name>`, then `score`), and since 0.4.3 it has a `celeris` arm (key in `CELERIS_API_KEY`), refreshed OpenRouter arms, and `--explain`, which asks Celeris for a one-sentence reason with each answer (it needs its own results file). Since 0.4.4 it also has a `local-decision` arm, configured with `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` and `GLOSSARY_BAKEOFF_LOCAL_DECISION_MODEL` (optional `LOCAL_DECISION_API_KEY`). `tools/glossary_cc_key.py` builds an answer key for one show from a closed-caption track that you supply by path, and scores each arm against it. The measured comparisons, their caveats and the model choices are on [Choosing a model](Choosing-a-Model.md); one episode is not a general ranking. The plan and arm details are in `docs/glossary-bakeoff/PLAN.md`.
+- **Unknown confidence in the bake-off tools:** `tools/model_bakeoff.py` skips unknown segment confidence in its statistics and prints `unknown_conf <n>` when a run has any; `tools/timing_compare.py` puts cards with a missing or `null` `no_speech_prob`/`avg_logprob` into an `unknown` bucket (`kept_in_gap.by_nsp` and `by_lp`); `tools/glossary_asr_bakeoff.py` keeps a real `0.0` word probability, writes unknown confidence as `null`, and records each run's `confidence_source` in its words file. Existing Whisper reports and numbers are unchanged.
 - **Results:** [Choosing an ASR model](Choosing-an-ASR-Model.md) has the measured evidence behind today's defaults, including a December 2026 round on one show.
 
 ---
