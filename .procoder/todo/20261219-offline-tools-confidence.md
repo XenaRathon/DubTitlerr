@@ -38,3 +38,18 @@ Gate, from the checkout: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/
 ## Evidence
 
 ## Result
+
+- `tools/model_bakeoff.py`: `run_model` reads `no_speech_prob`/`avg_logprob` with `None` for missing fields instead of `float(...)`; `summarise` skips `None` values in every statistic, counts segments with an unknown field as `unknown_confidence_segments` (only when non-zero, so confident Whisper JSON stays byte-identical), and `main` prints `unknown_conf <n>` in the summary for such runs; confident runs keep the exact old summary line and JSON keys.
+- `tools/timing_compare.py`: `bucket_nsp`/`bucket_lp` return `"unknown"` for `None`; `build_episode_report` sends cards whose `no_speech_prob`/`avg_logprob` is missing or `None` to an `unknown` key in `kept_in_gap.by_nsp`/`by_lp` (only present when non-zero), leaving the existing buckets, their numbers and confident JSON byte-identical.
+- `tools/glossary_asr_bakeoff.py`: `_decoded_words` now uses `asr_result`'s shared non-coercing `_adapt_segments` helper (not production's `from_faster_whisper`, which intentionally coerces 0.0/missing probability to 1.0 for #180 byte-identity), so a real 0.0 stays 0.0 and missing confidence becomes `None`; the no-word-timestamp fallback is `None` when `avg_logprob` is `None`; the words file records `confidence_source` next to `model`/`compute_type`/`beam_size`/`punctuation_restore`.
+- `tests/test_offline_tools_confidence.py` (new): five tests with invented data, covering unknown handling in all three tools plus byte-identical confident/Whisper checks (model summary JSON + summary line, timing report JSON golden, glossary words/segments JSON goldens + `confidence_source`).
+- `changelog.d/offline-tools-confidence.md` (new): one `### Changed` bullet starting "Developer tools:"; no `### Contract changes` section because this changes no env var, default, stamp, filename, route or image tag (only developer-tool reports for unknown confidence).
+- Note: `tools/timing_compare.py` in this checkout has no markdown renderer or markdown output (it writes the JSON report via `--out` and prints the headline summary; spec-v3 also specifies JSON + printed summary), so the `unknown` bucket is in the JSON report shape (`kept_in_gap.by_nsp`/`by_lp`) and there was no markdown surface to update.
+
+**Verification**
+
+- Red on origin/main 4041c19: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_offline_tools_confidence.py` -> exit 1; all 5 tests failed: `TypeError: '>' not supported between instances of 'NoneType' and 'float'` in `model_bakeoff.summarise`, `assert 1 == 2` in the `run_model` test, `TypeError: '<=' not supported between instances of 'NoneType' and 'float'` in `timing_compare.bucket_nsp`, `AttributeError: '_NoConfSeg' object has no attribute 'no_speech_prob'` in `glossary_asr_bakeoff._decoded_words`, and `KeyError: 'confidence_source'` in the glossary Whisper test.
+- Targeted tests: `PATH="$PWD/.venv/bin:$PATH" python -m pytest tests/test_offline_tools_confidence.py` -> exit 0; `5 passed in 0.09s`.
+- Full suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -o cache_dir=/tmp/pytest-cache-offlinetools` -> exit 0; `6187 passed in 328.75s (0:05:28)`.
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0; `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 74 hygiene finding(s) (0 blocking)`.
+- `PATH="$PWD/.venv/bin:$PATH" python scripts/changelog_fold.py --version 0.4.5 --date 2026-12-19 --dry-run` -> exit 0; the fragment folded under `### Changed` without a contract line. Diff touches only Owns files; no push, no AI trailer.

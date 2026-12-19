@@ -60,6 +60,7 @@ from collections import Counter
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import asr_result  # noqa: E402
 import common  # noqa: E402
 import glossary  # noqa: E402
 import mine_glossary  # noqa: E402
@@ -385,23 +386,36 @@ def words_path(out_dir: str, row: dict) -> str:
     return os.path.join(out_dir, row["key"] + ".words.json")
 
 
-def _decoded_words(segs) -> tuple[list[dict], list[dict]]:
-    """faster-whisper's lazy segment generator as the plain word and segment dicts reflow expects: generate.process's adaptation
-    (a segment with no word timestamps becomes one whole-segment "word")."""
+def _decoded_result(segs) -> asr_result.ASRResult:
+    """Adapt decoded segments through asr_result without Whisper's production 1.0 coercion.
+
+    The bake-off keeps a real 0.0 probability and writes a missing one as None; production's
+    ``from_faster_whisper`` intentionally coerces those to 1.0 for byte-identity (#180), so use
+    the shared non-coercing adapter behind the public helpers rather than a second copy."""
+    return asr_result._adapt_segments(segs)
+
+
+def _result_words_and_segments(result: asr_result.ASRResult) -> tuple[list[dict], list[dict]]:
+    """ASRResult segments as the plain word and segment dicts reflow expects (a segment with no word
+    timestamps becomes one whole-segment "word")."""
     import math
 
     words, segments = [], []
-    for si, s in enumerate(segs):
+    for si, s in enumerate(result.segments):
         segments.append({"start": s.start, "end": s.end, "no_speech_prob": s.no_speech_prob})
-        sw = s.words or []
-        if sw:
-            for w in sw:
-                words.append(
-                    {"text": w.word, "start": w.start, "end": w.end, "prob": getattr(w, "probability", 1.0) or 1.0, "seg": si}
-                )
+        if s.words:
+            for w in s.words:
+                words.append({"text": w.word, "start": w.start, "end": w.end, "prob": w.prob, "seg": si})
         else:
-            words.append({"text": s.text, "start": s.start, "end": s.end, "prob": min(1.0, math.exp(s.avg_logprob)), "seg": si})
+            prob = None if s.avg_logprob is None else min(1.0, math.exp(s.avg_logprob))
+            words.append({"text": s.text, "start": s.start, "end": s.end, "prob": prob, "seg": si})
     return words, segments
+
+
+def _decoded_words(segs) -> tuple[list[dict], list[dict]]:
+    """faster-whisper's lazy segment generator as the plain word and segment dicts reflow expects: generate.process's adaptation
+    (a segment with no word timestamps becomes one whole-segment "word"). Unknown confidence stays None."""
+    return _result_words_and_segments(_decoded_result(segs))
 
 
 def transcribe_episode(wm, prod, row: dict, arm: str, replicate: int, ident: dict) -> dict:
@@ -437,13 +451,20 @@ def _decode_episode(wm, prod, video: str, doc: dict, ident: dict) -> dict:
             return {**doc, "error": "extract-failed"}
         audio_duration = prod.media_duration(wav)
         segs, _info = wm.transcribe(wav, **decode_kwargs(doc["prompt"], ident["beam_size"]))
-        words, segments = _decoded_words(segs)  # lazy generator: consume while the wav lives
+        result = _decoded_result(segs)  # lazy generator: consume while the wav lives
+        words, segments = _result_words_and_segments(result)
     audio_duration = prod._apply_audio_start_offset(words, segments, audio_duration, prod.audio_start_time(video, idx))
     import punctuation
 
     # stem=None on purpose: with a stem, restore() records unresolved cases beside the media.
     punctuation.restore(words, segments, None, stem=None)
-    return {**doc, "audio_duration": audio_duration, "segments": segments, "words": words}
+    return {
+        **doc,
+        "confidence_source": result.confidence_source,
+        "audio_duration": audio_duration,
+        "segments": segments,
+        "words": words,
+    }
 
 
 def punctuation_state() -> dict:
