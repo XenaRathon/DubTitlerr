@@ -1,0 +1,40 @@
+# fix(tools): offline tools stop treating unknown ASR confidence as clean (#112 follow-up to #180)
+
+Status: open
+Created: 2026-12-19
+Type: code
+Review: single
+Assigned: coder (pi OpenDesign Go DeepSeek V4.1 Flash 1214) - core coder seat, idle; knows asr_result.py from #180 only by its task file, so the brief names every anchor
+Reason: PR #180 (merge 4041c19) added `asr_result.py` with an explicit `confidence_source` (`whisper`, `partial`, `none`) and made production code treat unknown confidence as unknown. Three offline tools still read confidence with the old neutral defaults, so a backend without confidence looks clean in their reports. This is the follow-up #180 listed in its Result.
+Owns: tools/glossary_asr_bakeoff.py, tools/model_bakeoff.py, tools/timing_compare.py, tests/test_offline_tools_confidence.py (new), changelog.d/offline-tools-confidence.md (new), .procoder/todo/20261219-offline-tools-confidence.md (Result only)
+Checkout: worktree /home/xena/work/code/DubTitlerr-offlinetools, branch `chore/offline-tools-confidence`, from origin/main 4041c19 (`.venv` is linked)
+
+## Description
+
+Read `/home/xena/work/code/DubTitlerr-offlinetools/asr_result.py` first (the module #180 added: `ASRWord`, `ASRSegment`, `ASRResult`, `from_faster_whisper`, `from_audiocpp`, `detect_confidence_source`, `missing_confidence_fields`, `confidence_from_dicts`), then the closed task file `/home/xena/work/code/DubTitlerr-asrresult/.procoder/todo/20261218-asr-result-confidence.md` (its Result, "Offline tools outside Owns" line). Unknown confidence is `None`, never a neutral number: a card is not marked clean and not dropped because of it, and the gap is counted and shown.
+
+Three places still use the old defaults. Line numbers are on origin/main 4041c19 and may have moved; find them by the quoted code.
+
+1. `tools/model_bakeoff.py` near line 172: the loop `for s in segs:` does `nsps.append(float(s.no_speech_prob))` and `lps.append(float(s.avg_logprob))`. A segment from a backend without those fields (the audio.cpp adapter reports them unknown) must not become a number. Skip unknown values for the statistics, count the segments with unknown values, and show that count wherever the tool prints or writes those statistics (summary and JSON).
+2. `tools/timing_compare.py` near line 810: `by_nsp[bucket_nsp(c.get("no_speech_prob", 0.0))]` and `by_lp[bucket_lp(c.get("avg_logprob", 0.0))]` put a card with missing values into the cleanest bucket. Add an `unknown` bucket (in the same report shape as the existing buckets, markdown and JSON) and send cards whose value is missing or `None` there; keep the existing buckets and their numbers unchanged for cards that have values.
+3. `tools/glossary_asr_bakeoff.py`: its `_Seg` adapter builds segments and words from a words file (around lines 361 to 403: `"prob": getattr(w, "probability", 1.0) or 1.0` and `"prob": min(1.0, math.exp(s.avg_logprob))`). A missing probability becomes 1.0 and a probability of 0.0 is turned into 1.0 by the `or`. Make it read confidence the way `asr_result.py` does (use its adapter or helpers rather than a second copy; no new dependency), write unknown as `None`, keep a real 0.0 as 0.0, and record the `confidence_source` of the run in the words file or report next to the existing metadata, so a later reader can tell Whisper confidence from none.
+
+Out of scope: production code outside Owns (`generate.py`, `reflow.py`, `repair.py`, `hallucination.py`, `asr_result.py`), any new env var, Docker or image change, and any change to the numbers these tools print for Whisper input. Those numbers must stay byte-identical for input that has confidence; add a test that proves it for each tool.
+
+Tests: new `tests/test_offline_tools_confidence.py`, one red-then-green test per item above with invented data (no real subtitle or dub text), plus the byte-identical Whisper-input checks. Each test must fail on origin/main without your change; run it first and paste the failure.
+
+Changelog: one fragment `changelog.d/offline-tools-confidence.md` with a single `### Changed` line starting "Developer tools:". It is not a contract change (no env var, default, stamp, filename, route or image tag changes), so it gets no `### Contract changes` section; say so in the Result if you think otherwise.
+
+Gate, from the checkout: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_offline_tools_confidence.py`, then the full suite `PATH="$PWD/.venv/bin:$PATH" python -m pytest -o cache_dir=/tmp/pytest-cache-offlinetools` (the cache dir keeps a full /home from failing the run), then `PATH="$PWD/.venv/bin:$PATH" procoder check`. Paste exit codes and the last summary line of each in the Result. Commit as one `fix(tools): ...` commit with no AI trailer. Do not push. Leave the Evidence section, Status and the criteria boxes untouched.
+
+## Acceptance criteria
+
+- [ ] `tools/model_bakeoff.py` no longer turns a segment without `no_speech_prob` or `avg_logprob` into a number, and reports how many segments had unknown values.
+- [ ] `tools/timing_compare.py` puts cards with missing `no_speech_prob` or `avg_logprob` into a separate `unknown` bucket in its markdown and JSON output, and its existing buckets are unchanged for cards that have values.
+- [ ] `tools/glossary_asr_bakeoff.py` writes unknown word confidence as `None`, keeps a real 0.0 as 0.0, and records the run's `confidence_source`.
+- [ ] Output for input that has confidence is byte-identical to before, shown by a test per tool; every new test fails on origin/main without the change.
+- [ ] The full suite and `procoder check` pass, and the diff touches only files listed under Owns.
+
+## Evidence
+
+## Result
