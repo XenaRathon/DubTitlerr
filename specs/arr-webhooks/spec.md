@@ -118,7 +118,7 @@ The webhook token is the only credential these routes accept. The admin token re
 
 - The plugin has no custom headers, signing or query templating, so the supported configuration is `https://<host>/api/webhook/scryer?token=<WEBHOOK_TOKEN>`. `X-Webhook-Token` is still accepted for relays and tests.
 - Unset `WEBHOOK_TOKEN` returns 404; a missing token returns 401; a wrong token returns 403; all compare the token with `secrets.compare_digest` as the existing routes do. The token never appears in a log line, an error body or a response.
-- `POST` only. `GET` and `PUT` are not served (the receiver returns 404 for them). `text/plain` bodies are not supported and get 400; malformed JSON gets 400; bodies over 256 KiB get 413.
+- Only `POST` is routed to the receiver; the handler returns 404 for any other method. Through `review_server.route`, an anonymous non-POST request is refused by the auth layer first with 409 before setup or 401 after setup, as for the Sonarr and Radarr routes, and returns 404 once authorized. `text/plain` bodies are not supported and get 400; malformed JSON gets 400; bodies over 256 KiB get 413.
 - The route is public only because it carries its own `WEBHOOK_TOKEN` check; `_NO_PRINCIPAL_PREFIXES` already covers `/api/webhook/`, so the auth layer does not look up a principal for it.
 
 ### Event mapping

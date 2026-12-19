@@ -21,6 +21,8 @@ from common import log
 BODY_CAP = 256 * 1024
 DEDUP_WINDOW_S = 24 * 3600
 DEFAULT_ANIME_ROOT = "/media/Anime Library"
+MAX_EPISODE_DIGITS = 6
+MAX_EPISODE_VALUE = 10**MAX_EPISODE_DIGITS - 1
 
 WEBHOOK_ROUTES = ("/api/webhook/sonarr", "/api/webhook/radarr", "/api/webhook/scryer")
 TEST_MESSAGE = "webhook works, nothing enqueued"
@@ -31,6 +33,8 @@ def parse_mappings(text):
 
     Entries with an extra '=' or empty sides cannot be mapped safely and are skipped.
     """
+    if not isinstance(text, str):
+        return []
     out = []
     for entry in (text or "").split(";"):
         if entry.count("=") != 1:
@@ -47,7 +51,9 @@ def parse_mappings(text):
 
 def map_path(path, mappings):
     """Rewrite an arr-side path through the first (longest) matching remote prefix."""
-    path = (path or "").replace("\\", "/")
+    if not isinstance(path, str):
+        return ""
+    path = path.replace("\\", "/")
     for remote, local in mappings or []:
         if path == remote:
             return local
@@ -81,28 +87,60 @@ def resolve_show(local_path, anime_root):
     """First path component below ANIME_ROOT after realpath confinement, else None.
 
     realpath (not abspath) so symlinks and ".." escaping the root resolve outside it.
+    Unusable caller paths (bad types, NUL, lone surrogates, over-long names) are outside.
     """
-    if not local_path or not anime_root:
+    if not isinstance(local_path, str) or not isinstance(anime_root, str) or not local_path or not anime_root:
         return None
     # Arr may run on Windows; its separators are normalized before confinement.
-    real_root = os.path.realpath(anime_root.replace("\\", "/"))
-    real_path = os.path.realpath(local_path.replace("\\", "/"))
-    if real_path == real_root or not real_path.startswith(real_root + os.sep):
+    try:
+        real_root = os.path.realpath(anime_root.replace("\\", "/"))
+        real_path = os.path.realpath(local_path.replace("\\", "/"))
+        if real_path == real_root or not real_path.startswith(real_root + os.sep):
+            return None
+        first = os.path.relpath(real_path, real_root).split(os.sep)[0]
+    except (OSError, ValueError, UnicodeError):
         return None
-    first = os.path.relpath(real_path, real_root).split(os.sep)[0]
     if first in ("", ".", ".."):
         return None
     return first
 
 
+def _digits_to_int(text):
+    """Bounded non-negative integer from a digit string; over-long or other text is unusable."""
+    if not isinstance(text, str):
+        return None
+    if not text or len(text) > MAX_EPISODE_DIGITS or not text.isascii() or not text.isdigit():
+        return None
+    return int(text)
+
+
+def _bounded_int(value):
+    """Non-negative int within the episode-number bound, else None (bool is not a number)."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if 0 <= value <= MAX_EPISODE_VALUE else None
+
+
 def _path_episodes(text):
-    """(season, [episodes]) parsed from one SxxEyy... path, or (None, [])."""
-    match = re.search(r"[Ss](\d+)[Ee](\d+)", text or "")
+    """(season, [episodes]) parsed from one SxxEyy... path, or (None, []).
+
+    Non-string paths and over-long digit runs are unusable and return (None, []).
+    """
+    if not isinstance(text, str):
+        return None, []
+    match = re.search(r"[Ss](\d+)[Ee](\d+)", text)
     if not match:
         return None, []
-    season = int(match.group(1))
-    episodes = [int(match.group(2))]
-    episodes.extend(int(n) for n in re.findall(r"[Ee](\d+)", text[match.end() :]))
+    season = _digits_to_int(match.group(1))
+    first_episode = _digits_to_int(match.group(2))
+    if season is None or first_episode is None:
+        return None, []
+    episodes = [first_episode]
+    for chunk in re.findall(r"[Ee](\d+)", text[match.end() :]):
+        number = _digits_to_int(chunk)
+        if number is None:
+            return None, []
+        episodes.append(number)
     return season, episodes
 
 
@@ -135,8 +173,13 @@ def episodes_from_payload(payload):
     numbers = payload.get("episodes")
     if isinstance(numbers, list) and numbers:
         first = numbers[0] if isinstance(numbers[0], dict) else {}
-        season = first.get("seasonNumber") if isinstance(first.get("seasonNumber"), int) else None
-        episodes = [e["episodeNumber"] for e in numbers if isinstance(e, dict) and isinstance(e.get("episodeNumber"), int)]
+        season = _bounded_int(first.get("seasonNumber"))
+        episodes = []
+        for item in numbers:
+            if isinstance(item, dict):
+                number = _bounded_int(item.get("episodeNumber"))
+                if number is not None and number not in episodes:
+                    episodes.append(number)
         return season, episodes
     return None, []
 
@@ -229,15 +272,13 @@ def _scryer_str(value):
 
 
 def _scryer_int(value):
-    """Coerce a non-negative integer or digit string to int; bool and anything else is None."""
+    """Coerce a bounded non-negative integer or digit string to int; anything else is None."""
     if isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value if value >= 0 else None
+        return value if 0 <= value <= MAX_EPISODE_VALUE else None
     if isinstance(value, str):
-        text = value.strip()
-        if text and text.isascii() and text.isdigit():
-            return int(text)
+        return _digits_to_int(value.strip())
     return None
 
 
