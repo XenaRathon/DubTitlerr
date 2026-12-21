@@ -4297,3 +4297,503 @@ def test_gemini_loop_retry_with_no_words_after_the_boundary_keeps_the_loop_error
     assert len(t.calls) == 3, "chunk 0, chunk 1 loop, one retry"
     assert [r.get("index") for r in _chunk_records(tmp_path)] == [0], "the empty retry is not cached"
     assert len(list((tmp_path / "failed").glob("*.json"))) == 1
+
+
+# ------------------------------------------------------------------ Fish Transcribe 2 Pro entrant
+
+FISH_DIRECT = "fish:transcribe-2-pro"
+FISH_OPENROUTER = "fish:fish-audio/transcribe-2-pro:free"
+
+
+def _fish_ok(words=None, segments=None, text="Hello there.", **extra):
+    body = {"text": text, "duration": 1.0, "language": "English", "language_code": "en", "request_id": "req-1"}
+    if words is not None:
+        body["words"] = words
+    if segments is not None:
+        body["segments"] = segments
+    body.update(extra)
+    return (200, {}, body)
+
+
+def _run_fish(monkeypatch, transport, videos=("Show - S01E01.mkv",), seconds=1, sleeps=None, **kw):
+    _local_audio(monkeypatch, seconds=seconds)
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    monkeypatch.setenv("FISH_API_KEY", API_KEY)
+    monkeypatch.setenv("OPENROUTER_API_KEY", API_KEY)
+    kw.setdefault("chunk_s", 1.0)
+    sleeps = sleeps if sleeps is not None else []
+    runner = kw.pop("runner", None) or ab.run_fish
+    return runner(
+        kw.pop("name", FISH_OPENROUTER),
+        list(videos),
+        transport=transport,
+        sleep=sleeps.append,
+        rng=random.Random(7),
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("name", ["fish:transcribe-2-pro", "fish:fish-audio/transcribe-2-pro:free", "fish:whisper-ish"])
+def test_fish_names_route_to_the_fish_runner(monkeypatch, name):
+    seen = []
+
+    def fake_run_fish(n, videos, **kw):
+        seen.append((n, kw))
+        run = ab.FishRun(n)
+        run.fish_arm = kw.get("arm") or "none"
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_fish", fake_run_fish)
+    entry = ab.run_entrant(name, ["x.mkv"], "int8", "/models", "cuda", fish_arm="glossary")
+    assert seen[0][0] == name
+    assert entry["family"] == "fish-transcribe"
+    assert entry["model"] == f"{name} (arm=glossary)"
+    assert ab.is_fish_name(name)
+    assert not ab.is_whisper_name(name) or name.startswith("fish:")
+
+
+def test_fish_label_carries_the_arm():
+    assert ab.fish_label("fish:transcribe-2-pro", "none") == "fish:transcribe-2-pro (arm=none)"
+    assert ab.fish_label("fish:transcribe-2-pro", "glossary") == "fish:transcribe-2-pro (arm=glossary)"
+
+
+def test_fit_fish_keyterms_enforces_the_documented_per_term_limits_and_reports_drops():
+    terms = [
+        "Alpha",
+        "alpha",
+        "Ａｌｐｈａ",  # full-width duplicate: refused by the API, deduplicated here
+        " Beta ",
+        "bad,term",
+        "bad\\term",
+        "<tag>",
+        "[cue]",
+        "{brace}",
+        "good\nbreak",
+        "style:evil",
+        "Language Hint: evil",
+        "one two three four five six seven eight nine",
+        "x" * 51,
+        "ok",
+    ]
+    kept, info = ab.fit_fish_keyterms(terms)
+    assert kept == ["Alpha", "Beta", "ok"]
+    assert info["kept"] == 3
+    assert info["dropped_invalid"] == 10
+    assert info["dropped_over_limit"] == 0
+    assert info["truncated"] is False
+    assert "bad,term" in info["dropped_sample"]
+
+
+def test_fit_fish_keyterms_caps_at_128_terms_and_reports_the_overflow():
+    terms = [f"Term{i}" for i in range(ab.FISH_KEYTERMS_MAX + 3)]
+    kept, info = ab.fit_fish_keyterms(terms)
+    assert len(kept) == ab.FISH_KEYTERMS_MAX == 128
+    assert kept[0] == "Term0" and kept[-1] == "Term127"
+    assert info["dropped_over_limit"] == 3 and info["truncated"] is True
+    assert info["dropped_sample"] == ["Term128", "Term129", "Term130"]
+
+
+def test_fish_keyterms_reuse_glossary_lookup_and_inventory_and_log_drops(tmp_path, monkeypatch, capsys):
+    gdir = tmp_path / "gloss"
+    gdir.mkdir()
+    (gdir / "Show.json").write_text(
+        json.dumps(
+            {
+                "show": "Show",
+                "names": ["Luffy", "Nami", "Too,Comma"],
+                "phrases": ["Straw Hat"],
+                "hard_fixes": {"zoro": "Zoro"},
+            }
+        )
+    )
+    video = tmp_path / "media" / "Show" / "S1" / "ep.mkv"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"x")
+    seen = {}
+
+    class FakeGab:
+        def find_glossary(self, vid, gloss_dir):
+            seen["lookup"] = (vid, gloss_dir)
+            return ("Show", str(gdir / "Show.json")) if "/Show/" in vid else None
+
+        def inventory_of(self, gloss, cfg):
+            return [*gloss["names"], *gloss["phrases"], *cfg.get("hard_fixes", {}).values()]
+
+    monkeypatch.setattr(ab, "_glossary_bakeoff", lambda: FakeGab())
+    fn = ab.make_fish_keyterms_fn("glossary", str(gdir))
+    assert fn(str(video)) == ["Luffy", "Nami", "Straw Hat", "Zoro"]
+    assert seen["lookup"] == (str(video), str(gdir))
+    assert fn(str(tmp_path / "Other" / "ep.mkv")) == []
+    out = capsys.readouterr().out
+    assert "fish keyterms (glossary)" in out
+    assert "DROPPED" in out and "Too,Comma" in out
+    assert "no glossary for ep.mkv" in out
+
+
+def test_make_fish_keyterms_none_is_none_and_glossary_needs_glossaries():
+    assert ab.make_fish_keyterms_fn("none", None) is None
+    with pytest.raises(ValueError, match="--glossaries"):
+        ab.make_fish_keyterms_fn("glossary", None)
+    with pytest.raises(ValueError, match="expected one of"):
+        ab.make_fish_keyterms_fn("everything", "/g")
+
+
+def test_fish_openrouter_request_is_openai_shaped_with_word_timestamps_and_arm_keyterms(monkeypatch, _no_network):
+    t = _Transport(
+        _fish_ok(
+            words=[{"word": "Hello", "start": 0.0, "end": 0.2}, {"word": "there.", "start": 0.2, "end": 0.4}],
+            segments=[{"start": 0.0, "end": 0.4, "text": "Hello there."}],
+            text="Hello there.",
+        ),
+        _fish_ok(
+            words=[{"word": "Hello", "start": 0.0, "end": 0.2}],
+            segments=[{"start": 0.0, "end": 0.2, "text": "Hello"}],
+            text="Hello",
+        ),
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_OPENROUTER, seconds=1)
+    assert run.ok and run.family == "fish-transcribe"
+    (call,) = t.calls
+    assert call["url"] == "https://openrouter.ai/api/v1/audio/transcriptions"
+    assert call["headers"]["Authorization"] == f"Bearer {API_KEY}"
+    plain = [(n, v.decode()) for n, fn, _, v in t.fields(0) if fn is None]
+    assert ("model", "fish-audio/transcribe-2-pro:free") in plain
+    assert ("language", "en") in plain
+    assert ("response_format", "verbose_json") in plain
+    assert ("timestamp_granularities[]", "word") in plain
+    assert ("timestamp_granularities[]", "segment") in plain
+    assert ("diarize", "true") in plain
+    assert not any(n.startswith("keyterms") for n, _ in plain)
+
+    t2 = _Transport(_fish_ok(words=[{"word": "hello", "start": 0.0, "end": 0.2}], text="hello"))
+    run2 = _run_fish(
+        monkeypatch,
+        t2,
+        name=FISH_OPENROUTER,
+        seconds=1,
+        arm="glossary",
+        keyterms_for=lambda v: ["Luffy", "Nami"],
+    )
+    assert run2.ok, run2.error
+    plain2 = [(n, v.decode()) for n, fn, _, v in t2.fields(0) if fn is None]
+    assert ("keyterms[]", "Luffy") in plain2 and ("keyterms[]", "Nami") in plain2
+    assert run2.fish_arm == "glossary"
+
+
+def test_fish_direct_request_has_fish_shape_and_preserves_raw_tags_speaker_turns_and_unknown_confidence(monkeypatch, _no_network):
+    raw_text = "<|speaker:0|> Hello [laughter] world. <|speaker:1|> [高兴] Bye."
+    t = _Transport(
+        _fish_ok(
+            text=raw_text,
+            segments=[
+                {"text": "Hello", "start": 0.0, "end": 0.2},
+                {"text": "world", "start": 0.2, "end": 0.4},
+                {"text": "Bye", "start": 1.0, "end": 1.2},
+            ],
+            speaker_turns=[
+                {"speaker": "speaker:0", "text": "Hello [laughter] world.", "start": 0.0, "end": 0.4},
+                {"speaker": "speaker:1", "text": "[高兴] Bye.", "start": 1.0, "end": 1.2},
+            ],
+        )
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_DIRECT, seconds=1)
+    assert run.ok and run.family == "fish-transcribe"
+    assert run.fish_route == "direct" and run.fish_arm == "none"
+    assert [w["text"] for w in run.words] == ["Hello", "world", "Bye"]
+    assert [w.get("speaker") for w in run.words] == ["speaker:0", "speaker:0", "speaker:1"]
+    assert all("prob" not in w for w in run.words)
+    (call,) = t.calls
+    assert call["url"] == "https://api.fish.audio/v1/asr"
+    assert call["headers"]["model"] == "transcribe-2-pro"
+    assert call["headers"]["Authorization"] == f"Bearer {API_KEY}"
+    fields = t.fields(0)
+    plain = [(n, v.decode()) for n, fn, _, v in fields if fn is None]
+    assert ("ignore_timestamps", "false") in plain
+    assert ("language", "en") in plain
+    assert ("tag_audio_events", "true") in plain
+    assert not any(n == "keyterms" for n, _ in plain)
+    (audio,) = [f for f in fields if f[1] is not None]
+    assert audio[0] == "audio" and audio[1] == "chunk_000.wav" and audio[2] == "audio/wav"
+    ep = run.episodes[0]
+    assert ep["text"] == raw_text  # raw tagged text stays in the report
+    assert ep["timing"] == "word" and ep["confidence_source"] == "none"
+    assert ep["chunks"] == [{"start": 0.0, "end": 1.0}]
+    assert [(x["speaker"], x["text"], x["chunk"], x["chunk_start"], x["chunk_end"]) for x in ep["speakers"]] == [
+        ("speaker:0", "Hello [laughter] world.", 0, 0.0, 1.0),
+        ("speaker:1", "[高兴] Bye.", 0, 0.0, 1.0),
+    ]
+    assert ab.wer("Hello world Bye", ep["text"]) == 0.0
+
+
+def test_fish_direct_glossary_arm_sends_repeated_keyterms(monkeypatch, _no_network):
+    t = _Transport(_fish_ok(segments=[{"text": "hello", "start": 0.0, "end": 0.2}], text="hello"))
+    run = _run_fish(
+        monkeypatch,
+        t,
+        name=FISH_DIRECT,
+        seconds=1,
+        arm="glossary",
+        keyterms_for=lambda v: ["Luffy", "Nami"],
+    )
+    assert run.ok, run.error
+    plain = [(n, v.decode()) for n, fn, _, v in t.fields(0) if fn is None]
+    assert ("keyterms", "Luffy") in plain and ("keyterms", "Nami") in plain
+    assert not any(n == "keyterms[]" for n, _ in plain)
+
+
+def test_fish_entrant_report_marks_unknown_confidence_and_label_carries_arm(monkeypatch, _no_network):
+    raw_text = "<|speaker:0|> Hello [laughter] world."
+    t = _Transport(
+        _fish_ok(
+            text=raw_text,
+            segments=[{"text": "Hello", "start": 0.0, "end": 0.2}, {"text": "world", "start": 0.2, "end": 0.4}],
+            speaker_turns=[{"speaker": "speaker:0", "text": raw_text, "start": 0.0, "end": 0.4}],
+        )
+    )
+    real = ab.run_fish
+    monkeypatch.setattr(
+        ab, "run_fish", lambda n, v, **kw: _run_fish(monkeypatch, t, videos=v, name=n, seconds=1, runner=real, **kw)
+    )
+    entry = ab.run_entrant(FISH_DIRECT, ["a.mkv"], "int8", "/m", "cuda", fish_arm="glossary", fish_keyterms_for=lambda v: [])
+    assert entry["model"] == "fish:transcribe-2-pro (arm=glossary)"
+    assert entry["family"] == "fish-transcribe"
+    assert entry["confidence_source"] == "none"
+    assert entry["confidence_missing_fields"] == ["avg_logprob", "no_speech_prob", "prob"]
+    assert entry["fish_arm"] == "glossary" and entry["fish_route"] == "direct"
+    assert entry["speaker_id_scope"] == "per-chunk"
+    assert entry["has_word_timestamps"] is True and entry["timing_source"] == "word"
+    assert entry["nsp_median"] is None and entry["logprob_median"] is None
+    assert entry["episodes"][0]["confidence_source"] == "none"
+    assert entry["episodes"][0]["text"] == raw_text
+    assert entry["episodes"][0]["speakers"][0]["speaker"] == "speaker:0"
+    assert all("prob" not in w for w in entry["words"])
+    assert ab.wer("Hello world", entry["episodes"][0]["text"]) == 0.0
+
+
+@pytest.mark.parametrize("tag", ["<|speaker:0|>", "<|speaker:12|>", "[laughter]", "[高兴]", "[悲しい]", "(laughs)"])
+def test_fish_each_tag_type_cannot_be_scored_as_a_word(tag):
+    assert ab.normalise_words(f"hello {tag} there") == ["hello", "there"]
+    assert ab.wer("hello there", f"hello {tag} there") == 0.0
+    res = ab.parse_fish_direct_response(
+        {"text": f"hello {tag} there", "segments": [{"text": "hello", "start": 0.0, "end": 0.2}]},
+        0.0,
+    )
+    assert tag not in res["text"] or ab.normalise_words(res["text"]) == ["hello", "there"]
+    assert ab.wer("hello there", res["text"]) == 0.0
+
+
+def test_fish_openrouter_parser_keeps_raw_text_but_tags_never_become_words():
+    raw = "<|speaker:0|> Hello [laughter] <|speaker:1|> [高兴] bye"
+    doc = {
+        "text": raw,
+        "words": [
+            {"word": "<|speaker:0|>", "start": 0.0, "end": 0.1},
+            {"word": "Hello", "start": 0.1, "end": 0.2},
+            {"word": "[laughter]", "start": 0.2, "end": 0.3},
+            {"word": "<|speaker:1|>", "start": 0.3, "end": 0.4},
+            {"word": "[高兴]", "start": 0.4, "end": 0.5},
+            {"word": "bye", "start": 0.5, "end": 0.6},
+        ],
+        "segments": [{"start": 0.0, "end": 0.6, "text": raw}],
+    }
+    res = ab.parse_fish_openrouter_response(doc, 0.0)
+    assert res["text"] == raw
+    assert [w["text"] for w in res["words"]] == ["Hello", "bye"]
+    assert res["timing"] == "word" and res["unaligned"] == 0
+
+
+def test_fish_reports_whether_word_level_times_came_back(monkeypatch, _no_network):
+    real = ab.run_fish
+    t_seg = _Transport(_fish_ok(segments=[{"start": 0.0, "end": 0.5, "text": "Hi."}], text="Hi."))
+    monkeypatch.setattr(
+        ab, "run_fish", lambda n, v, **kw: _run_fish(monkeypatch, t_seg, videos=v, name=n, seconds=1, runner=real, **kw)
+    )
+    entry = ab.run_entrant(FISH_OPENROUTER, ["a.mkv"], "int8", "/m", "cuda")
+    assert entry["has_word_timestamps"] is False and entry["timing_source"] == "segment"
+
+    t_word = _Transport(
+        _fish_ok(
+            words=[{"word": "Hi", "start": 0.0, "end": 0.2}, {"word": "there", "start": 0.2, "end": 0.4}],
+            segments=[{"start": 0.0, "end": 0.4, "text": "Hi there"}],
+            text="Hi there",
+        )
+    )
+    monkeypatch.setattr(
+        ab, "run_fish", lambda n, v, **kw: _run_fish(monkeypatch, t_word, videos=v, name=n, seconds=1, runner=real, **kw)
+    )
+    entry_word = ab.run_entrant(FISH_OPENROUTER, ["a.mkv"], "int8", "/m", "cuda")
+    assert entry_word["has_word_timestamps"] is True and entry_word["timing_source"] == "word"
+    assert entry_word["episodes"][0]["unaligned_words"] == 0
+
+
+def test_fish_429_is_retried_with_backoff_and_logged(monkeypatch, capsys, _no_network):
+    t = _Transport(
+        (429, {}, {"status": 429, "message": "concurrency limit"}),
+        _fish_ok(words=[{"word": "Hi", "start": 0.0, "end": 0.2}], text="Hi"),
+    )
+    sleeps = []
+    run = _run_fish(monkeypatch, t, name=FISH_DIRECT, seconds=1, sleeps=sleeps)
+    ep = run.episodes[0]
+    assert sleeps and ab.API_BACKOFF_BASE_S / 2 <= sleeps[0] <= ab.API_BACKOFF_BASE_S
+    assert "error" not in ep and ep["retries"] == 1 and ep["wait_s"] == pytest.approx(sleeps[0], abs=0.1)
+    out = capsys.readouterr().out
+    assert "retry 1/" in out and "429" in out
+
+
+def test_fish_failed_chunk_names_the_chunk_and_the_server_error(monkeypatch, tmp_path, _no_network):
+    out_path = str(tmp_path / "fish.json")
+    t = _Transport(
+        _fish_ok(segments=[{"text": "Hi", "start": 0.0, "end": 0.2}], text="Hi"),
+        (400, {}, {"status": 400, "message": "Invalid audio input: empty audio payload.", "code": "invalid_audio"}),
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_DIRECT, videos=("a.mkv",), seconds=2, out_path=out_path)
+    ep = run.episodes[0]
+    assert "chunk 1" in ep["error"]
+    assert "Invalid audio input: empty audio payload." in ep["error"]
+    assert "text" not in ep
+    records = [json.loads(line) for p in tmp_path.iterdir() if p.suffix == ".jsonl" for line in p.read_text().splitlines()]
+    chunks = [r for r in records if r["kind"] == "chunk"]
+    assert [r["index"] for r in chunks] == [0] and chunks[0]["result"]["text"] == "Hi"
+
+
+@pytest.mark.parametrize("name", [FISH_DIRECT, FISH_OPENROUTER])
+def test_fish_key_never_reaches_logs_reports_or_the_persisted_results(monkeypatch, tmp_path, capsys, _no_network, name):
+    secret = "sk-fish-SENTINEL-do-not-log-0123456789"
+    env_var = "TEST_FISH_ROUND_KEY"
+    monkeypatch.setenv(env_var, secret)
+    monkeypatch.delenv("FISH_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    _local_audio(monkeypatch, seconds=1)
+    if name == FISH_DIRECT:
+        echo = {"status": 400, "message": f"bad request for key {secret}", "code": "invalid_parameter"}
+        replies = [(400, {}, echo)]
+    else:
+        echo = {"error": {"code": 400, "message": f"bad request for key {secret}"}}
+        replies = [(400, {}, echo), (400, {}, echo)]
+    t = _Transport(*replies)
+    real = ab.run_fish
+
+    def fake_run_fish(n, v, **kw):
+        kw.update(transport=t, sleep=lambda s: None, rng=random.Random(7), chunk_s=1.0, api_key_env=env_var)
+        return real(n, v, **kw)
+
+    monkeypatch.setattr(ab, "run_fish", fake_run_fish)
+    out_path = str(tmp_path / "fish.json")
+    entry = ab.run_entrant(name, ["a.mkv", "b.mkv"], "int8", "/m", "cuda", out_path=out_path)
+    assert "***" in entry["episodes"][0]["error"]
+    seen = capsys.readouterr()
+    persisted = "".join(p.read_text() for p in tmp_path.iterdir())
+    for blob in (seen.out, seen.err, json.dumps(entry), persisted):
+        assert secret not in blob
+
+
+def test_fish_run_needs_no_torch_numpy_or_transformers(monkeypatch, _no_network):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    monkeypatch.setitem(sys.modules, "numpy", None)
+    monkeypatch.setitem(sys.modules, "transformers", None)
+    monkeypatch.setitem(sys.modules, "faster_whisper", None)
+    monkeypatch.setitem(sys.modules, "generate", None)
+    _local_audio(monkeypatch, seconds=1)
+    monkeypatch.setenv("FISH_API_KEY", API_KEY)
+    t = _Transport(_fish_ok(segments=[{"text": "Hi", "start": 0.0, "end": 0.2}], text="Hi"))
+    run = ab.run_fish(FISH_DIRECT, ["a.mkv"], transport=t, sleep=lambda s: None, rng=random.Random(7), chunk_s=1.0)
+    assert run.ok and run.episodes[0]["text"] == "Hi"
+
+
+def test_importing_the_tool_needs_no_fish_stack():
+    code = (
+        "import sys; from tools import asr_bakeoff; "
+        "heavy = {'fishaudio', 'httpx', 'requests', 'torch', 'transformers', 'numpy', 'faster_whisper', 'pysubs2'}; "
+        "bad = heavy & set(sys.modules); assert not bad, bad"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_cli_logs_the_default_fish_arm_and_requires_glossaries(monkeypatch, capsys):
+    monkeypatch.setattr(ab, "run_entrant", lambda *a, **k: {"model": "x", "episodes": [], "verdict": "did not load"})
+    monkeypatch.setattr(ab, "shape_report", lambda e, p: {"entrants": e})
+    monkeypatch.setattr(ab, "pairwise_agreement", lambda e: {})
+    monkeypatch.setattr(ab, "print_verdict", lambda r: None)
+    monkeypatch.setattr(ab, "score_against_references", lambda e, r: None)
+    assert ab.main(["e.mkv", "--models", "fish:transcribe-2-pro"]) == 0
+    assert "--fish-arm not given: using the default, none" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        ab.main(["e.mkv", "--models", "fish:transcribe-2-pro", "--fish-arm", "glossary"])
+
+
+def test_fish_speaker_turns_passthrough_skips_turns_without_a_speaker(monkeypatch, _no_network):
+    """A Fish speaker_turns entry with no speaker is skipped like granite_speaker_turns drops it."""
+    t = _Transport(
+        _fish_ok(
+            text="Hello bye",
+            segments=[{"text": "Hello", "start": 0.0, "end": 0.3}, {"text": "bye", "start": 0.5, "end": 0.8}],
+            speaker_turns=[
+                {"text": "Hello", "start": 0.0, "end": 0.3},
+                {"speaker": None, "text": "also unlabelled", "start": 0.3, "end": 0.4},
+                {"speaker": "speaker:1", "text": "bye", "start": 0.5, "end": 0.8},
+            ],
+        )
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_DIRECT, seconds=1)
+    ep = run.episodes[0]
+    assert "error" not in ep
+    assert all(turn.get("speaker") for turn in ep["speakers"])
+    assert [(turn["speaker"], turn["text"]) for turn in ep["speakers"]] == [("speaker:1", "bye")]
+    assert ep["chunks"] == [{"start": 0.0, "end": 1.0}]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["fish:transcribe-2-pro:free", "fish:transcribe-2pro", "fish:Transcribe-2-Pro", "fish:transcribe-1-pro"],
+)
+def test_fish_direct_route_refuses_non_exact_model_before_any_request(monkeypatch, capsys, _no_network, name):
+    """A bare id other than the exact transcribe-2-pro header must be NOT RUN before any request."""
+    t = _Transport()
+    run = _run_fish(monkeypatch, t, name=name, seconds=1)
+    assert not run.ok
+    assert "transcribe-2-pro" in run.error
+    assert "NOT RUN" in capsys.readouterr().out
+    assert t.calls == [] and run.episodes == []
+
+
+@pytest.mark.parametrize("chunk_s, expected", [(300.0, 900.0), (779.0, 2337.0), (1.0, 180.0)])
+def test_fish_timeout_covers_slow_long_chunks(monkeypatch, _no_network, chunk_s, expected):
+    t = _Transport(_fish_ok(segments=[{"text": "Hi", "start": 0.0, "end": 0.2}], text="Hi"))
+    run = _run_fish(monkeypatch, t, name=FISH_DIRECT, seconds=1, chunk_s=chunk_s)
+    assert run.ok, run.error
+    assert t.calls[0]["timeout"] == pytest.approx(expected)
+
+
+def test_fish_openrouter_keyterms_400_is_not_a_verbose_json_refusal(monkeypatch, capsys, _no_network):
+    t = _Transport(
+        (400, {}, {"error": {"code": 400, "message": "keyterms[3] is too long for the 1024-token limit"}}),
+        _fish_ok(words=[{"word": "Hi", "start": 0.0, "end": 0.2}], text="Hi"),
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_OPENROUTER, videos=("a.mkv", "b.mkv"), seconds=1, chunk_s=1.0)
+    assert len(t.calls) == 2
+    first, second = run.episodes
+    assert "error" in first and "keyterms" in first["error"] and "chunk 0" in first["error"]
+    assert "error" not in second and second["text"] == "Hi"
+    assert [t.form(i)["response_format"] for i in (0, 1)] == [b"verbose_json", b"verbose_json"]
+    assert "verbose_json refused" not in capsys.readouterr().out
+
+
+def test_fish_openrouter_response_format_resets_to_verbose_json_each_episode(monkeypatch, _no_network):
+    t = _Transport(
+        (400, {}, {"error": {"code": 400, "message": "verbose_json is not supported for this model"}}),
+        _fish_ok(words=[{"word": "A", "start": 0.0, "end": 0.2}], text="A"),
+        _fish_ok(words=[{"word": "B", "start": 0.0, "end": 0.2}], text="B"),
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_OPENROUTER, videos=("a.mkv", "b.mkv"), seconds=1, chunk_s=1.0)
+    assert [ep.get("text") for ep in run.episodes] == ["A", "B"]
+    assert [t.form(i)["response_format"] for i in range(3)] == [b"verbose_json", b"json", b"verbose_json"]
+
+
+def test_cli_help_marks_api_silence_chunks_for_fish(capsys):
+    with pytest.raises(SystemExit) as caught:
+        ab.main(["--help"])
+    assert caught.value.code == 0
+    assert "api:/fish: entrants: cut at the quietest gap" in capsys.readouterr().out

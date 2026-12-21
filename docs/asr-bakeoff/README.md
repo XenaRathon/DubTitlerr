@@ -166,6 +166,61 @@ a 24-minute episode is 5 requests and a 142-minute film 29. OpenRouter's `:free`
 through OpenRouter to whichever upstream provider serves the model. Free tiers may log or keep the inputs. Run it only on
 audio you are willing to send to that provider, and check the provider's data policy first.
 
+## Running a Fish Transcribe 2 Pro entrant (`fish:<model>`)
+
+`--models fish:<model>` adds Fish Transcribe 2 Pro (`transcribe-2-pro`) through the shared API transport. A namespaced
+id such as `fish:fish-audio/transcribe-2-pro:free` uses OpenRouter's OpenAI-compatible
+`POST https://openrouter.ai/api/v1/audio/transcriptions`; a bare id (`fish:transcribe-2-pro`) uses Fish's own multipart
+`POST https://api.fish.audio/v1/asr` with the exact `model: transcribe-2-pro` header
+([Fish speech-to-text guide](https://docs.fish.audio/features/speech-to-text),
+[API reference](https://docs.fish.audio/api-reference/endpoint/openapi-v1/speech-to-text),
+[OpenRouter model guide](https://openrouter.ai/fish-audio/transcribe-2-pro:free/llms.txt)). The entrant takes the base
+URL and the **name** of the key environment variable from the existing `--api-base` and `--api-key-env` flags (defaults:
+OpenRouter base and `OPENROUTER_API_KEY`, or Fish's base and `FISH_API_KEY` for a bare model id); the key is read from
+the environment and never printed, logged, cached or written to the report. Chunking, 429/5xx backoff, auth stop and
+per-chunk/per-episode JSONL resume are shared with `api:`; a failed chunk names the chunk and the server's error.
+
+```sh
+export OPENROUTER_API_KEY=...
+python3 tools/asr_bakeoff.py "$EP1" "$EP2" \
+  --models fish:fish-audio/transcribe-2-pro:free --fish-arm none \
+  --ref "$(basename "$EP2")=$EP2_SDH_SRT" --out /scratch/fish-none.json
+python3 tools/asr_bakeoff.py "$EP1" "$EP2" \
+  --models fish:fish-audio/transcribe-2-pro:free --fish-arm glossary --glossaries glossaries \
+  --ref "$(basename "$EP2")=$EP2_SDH_SRT" --out /scratch/fish-glossary.json
+# Fish's own endpoint, same arms:
+export FISH_API_KEY=...
+python3 tools/asr_bakeoff.py "$EP1" "$EP2" --models fish:transcribe-2-pro --fish-arm none --out /scratch/fish-direct.json
+```
+
+- **Two arms.** `--fish-arm none` (default, logged) sends no keyterms. `--fish-arm glossary` takes the show's glossary
+  through the same lookup and inventory as the Granite biasing path (`names`, `phrases` and canonical `hard_fixes`
+  values) and fits it to Fish's documented keyterm limits: at most 128 terms, each at most 50 characters and 8 words,
+  without an ASCII comma, backslash, `< > [ ] { }`, control/invisible characters, or a reserved
+  `style:`/`format:`/`verbatim:`/`tags:`/`language hint:`/`glossary:` prefix; case/width duplicates are collapsed. Every
+  dropped term is counted and sampled in the log. Fish also limits all terms together to 1024 tokens, which the server
+  enforces (a 400 error names `keyterms[position]`). The report label carries the arm (`(arm=none)` or
+  `(arm=glossary)`), so both runs merge into one report.
+- **Word timestamps on.** Both routes request word-level timings (`timestamp_granularities[]=word` on OpenRouter,
+  `ignore_timestamps=false` on Fish's own API). The report records `has_word_timestamps` and `timing_source` (`word`,
+  `segment` or `text`), so a run that did not get word times says so.
+- **Tags and speaker turns.** Speaker markers (`<|speaker:N|>`) and bracketed audio-event/cue text (`[laughter]`,
+  `[高兴]`, any language) stay in the raw reported transcript but are stripped before WER scoring the same way as the
+  #136 tag stripping, and never count as words. Speaker turns are kept in the Granite/Gemini report shape
+  (`episode.speakers` turns, `episode.chunks`, speaker ids on words/segments) for later speaker scoring; no speaker
+  metric is built here. The shared chunker splits every episode (300 s default), so conversations are split across
+  requests and speaker ids reset per chunk (`speaker_id_scope: per-chunk` on the report entry); Fish's guide recommends
+  sending the whole recording, up to 60 minutes, in one request because speaker labels are consistent only within one
+  response.
+- **Confidence unknown.** Fish documents no per-word or per-segment confidence, so the report and every episode record
+  carry `confidence_source: none` (unknown, never clean).
+- **Free tier and terms.** Fish's Terms of Use (https://fish.audio/terms/) license the free services for internal,
+  personal, non-commercial use; commercial use requires Paid Services. OpenRouter's free-variant limits (re-read
+  2026-12-21, https://openrouter.ai/docs/api_reference/limits) are 20 requests per minute and 50 per day with fewer than
+  10 credits purchased, rising to 1,000 per day with at least 10 credits purchased. Both routes upload the episode's dub
+  audio, a commercial recording, to Fish and/or OpenRouter, and free tiers may log or retain inputs; run only on audio
+  you are willing to send.
+
 ## Running a MOSS-Transcribe-Diarize entrant (`moss:<model>`)
 
 `--models moss:<model>` sends the episode audio to an operator-run
