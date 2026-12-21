@@ -1,6 +1,6 @@
 # feat(tools): Fish Transcribe 2 Pro entrant for the ASR bake-off (scorecard 2026-12-21)
 
-Status: open
+Status: closed 2026-12-21
 Created: 2026-12-21
 Type: code
 Review: full
@@ -37,11 +37,38 @@ Run the full suite with `.venv/bin` first on PATH and `procoder check`; paste th
 
 ## Acceptance criteria
 
-- [ ] A Fish entrant runs through the existing API transport (OpenRouter route) with a no-key-terms arm and a glossary key-terms arm, word timestamps on, and every doc claim cited in the Result.
-- [ ] Speaker and audio-event tags cannot reach WER text (a test per tag type); confidence is reported as unknown; the key never appears in any output (a test).
-- [ ] Tests need no network or key; the CI-only import loads no heavy module; the full-suite outcome and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
+- [x] A Fish entrant runs through the existing API transport (OpenRouter route) with a no-key-terms arm and a glossary key-terms arm, word timestamps on, and every doc claim cited in the Result.
+- [x] Speaker and audio-event tags cannot reach WER text (a test per tag type); confidence is reported as unknown; the key never appears in any output (a test).
+- [x] Tests need no network or key; the CI-only import loads no heavy module; the full-suite outcome and gate are pasted exactly; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=a6057c824ed1dee8e4952b2fca7f97fff4a21e4f15b46ff0090948e4fcf071f5 -->
+
+Head: 45da7679eac41c9ccb68c6b926547e90b24048fa
+Criteria sha256: ecf3bc9f68c750486e0d78d835db2a3103145c7624b9f7fa7c1a0bddbd900c2a
+
+- reviewer: code-reviewer2; review_sha 6230345618abf1a138383dd97c65fd656c89b6a4; verdict PASS; file /home/xena/work/code/.team/reviews/20261221-asr-bakeoff-fish/reviewer-6230345.json; findings: 0 blocker, 0 should-fix, 3 nit, 0 info
+- critic: critic (Freebuff); review_sha 6230345618abf1a138383dd97c65fd656c89b6a4; verdict PASS; file /home/xena/work/code/.team/reviews/20261221-asr-bakeoff-fish/critic-6230345.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921430350/job/157190881156 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921430350/job/157190881345 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921430350/job/157190881213 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/157191255555                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921435913/job/157190891305 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921435913/job/157190891205 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921435913/job/157190890697 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921435913/job/157190891162 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921435913/job/157190891082 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50921435913/job/157190891350 |
+
+<!-- close-gate:end -->
 
 ## Result
 
