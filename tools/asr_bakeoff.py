@@ -71,6 +71,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 from urllib.error import URLError
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -278,6 +279,18 @@ def _reraise_if_fatal_cuda(exc: BaseException, run: object) -> None:
 # ------------------------------------------------------------------- shared shaping
 
 
+def strip_scoring_tags(text: str) -> str:
+    """Remove the balanced ``<|...|>``, ``[...]`` and ``(...)`` tag spans from ``text``.
+
+    Shared by WER normalisation and the Fish entrant's word parsing so a speaker marker
+    or audio-event cue is never scored as a word; only balanced spans are stripped, so
+    an unbalanced opener keeps the words after it."""
+    text = re.sub(r"<\|[^|]*\|>", " ", text)
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+    text = re.sub(r"\([^)]*\)", " ", text)
+    return text
+
+
 def normalise_words(text: str) -> list[str]:
     """Lowercase, strip punctuation, keep numeral-containing tokens ("2.5").
 
@@ -286,9 +299,7 @@ def normalise_words(text: str) -> list[str]:
     balanced spans are stripped, so an unbalanced opener keeps the words after it.
     The same normalisation every published WER number applies (leaderboards strip
     punctuation and case), so this tool's WERs are comparable to the leaderboard's."""
-    text = re.sub(r"<\|[^|]*\|>", " ", text)
-    text = re.sub(r"\[[^\]]*\]", " ", text)
-    text = re.sub(r"\([^)]*\)", " ", text)
+    text = strip_scoring_tags(text)
     return re.findall(r"[a-z0-9']+", text.lower(), flags=re.ASCII)
 
 
@@ -2012,8 +2023,8 @@ def retry_after_s(value: str | None, now: float | None = None) -> float | None:
     return max(0.0, when.timestamp() - (time.time() if now is None else now))
 
 
-def _multipart(fields: list[tuple[str, str]], filename: str, data: bytes) -> tuple[bytes, str]:
-    """A multipart/form-data body: the text fields in order, then the audio as ``file``."""
+def _multipart(fields: list[tuple[str, str]], filename: str, data: bytes, file_field: str = "file") -> tuple[bytes, str]:
+    """A multipart/form-data body: the text fields in order, then the audio under ``file_field``."""
     import uuid
 
     boundary = "dubtitlerr-" + uuid.uuid4().hex
@@ -2021,7 +2032,8 @@ def _multipart(fields: list[tuple[str, str]], filename: str, data: bytes) -> tup
     for name, value in fields:
         out += f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
     out += (
-        f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\nContent-Type: audio/wav\r\n\r\n'
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{file_field}"; '
+        f'filename="{filename}"\r\nContent-Type: audio/wav\r\n\r\n'
     ).encode()
     out += data + f"\r\n--{boundary}--\r\n".encode()
     return bytes(out), f"multipart/form-data; boundary={boundary}"
@@ -2051,12 +2063,25 @@ def _redact(text: str, key: str) -> str:
 
 
 def _error_text(body: bytes, key: str) -> str:
-    """The provider's error message (OpenRouter: {"error": {"message"}}) or the raw body, cut short and key-free."""
+    """The provider's error message or the raw body, cut short and key-free.
+
+    Handles OpenRouter's ``{"error": {"message"}}`` and Fish's ``{"message", "code"}`` shape."""
     try:
         doc = json.loads(body)
-        msg = (doc.get("error") or {}).get("message") if isinstance(doc, dict) else None
     except ValueError:
-        msg = None
+        doc = None
+    msg = None
+    if isinstance(doc, dict):
+        err = doc.get("error")
+        if isinstance(err, dict):
+            msg = err.get("message")
+        elif isinstance(err, str):
+            msg = err
+        if not isinstance(msg, str) or not msg:
+            raw_msg = doc.get("message")
+            if isinstance(raw_msg, str) and raw_msg:
+                code = doc.get("code")
+                msg = f"{raw_msg} ({code})" if isinstance(code, str) and code else raw_msg
     text = msg if isinstance(msg, str) else body.decode("utf-8", "replace")
     return _redact(text.strip(), key)[:200]
 
@@ -2318,17 +2343,21 @@ def _run_chunked_api(
     fallback_note: str,
     speaker_turns: bool = False,
     timeout_s: float | None = None,
+    endpoint_path: str = "/audio/transcriptions",
+    episode_kwargs_fn=None,
+    episode_key_fn=None,
     transport=None,
     sleep=None,
     rng=None,
 ):
-    """One chunk loop for every /v1/audio/transcriptions-shaped entrant (api:, moss:).
+    """One chunk loop for every OpenAI-shaped or Fish entrant (api:, moss:, fish:).
 
     The retry/backoff/auth-stop/resume machinery lives here once: each entrant only supplies its defaults, its request
     builder and its response parser. ``parse_fn`` takes (doc, offset, log); ``request_fn`` takes (url, model, key_env,
     wav_path, response_format, *, transport, sleep, rng, log, timeout, **request_kwargs) -- the env var NAME, never the
     value: the builder reads the secret where the Authorization header is built, so no variable holding it reaches a
-    print, an error row or the report."""
+    print, an error row or the report. ``episode_kwargs_fn(video)`` supplies per-episode request kwargs (Fish keyterms)
+    and ``episode_key_fn(video, kwargs)`` appends a cache-key salt when those kwargs change the output."""
     import hashlib
     import random
 
@@ -2358,7 +2387,7 @@ def _run_chunked_api(
     if run.error:
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
-    url = f"{base}/audio/transcriptions"
+    url = f"{base}{endpoint_path}"
     silence_min_s = chunk_s * 0.8
     # Fixed mode keeps the exact pre-chunking-mode base, so caches written before the silence
     # flag existed still match and resume; only a silence-cut run (or a parser suffix) changes it.
@@ -2385,7 +2414,14 @@ def _run_chunked_api(
 
     for v in videos:
         ep: dict = {"episode": os.path.basename(v)}
+        episode_kwargs = dict(request_kwargs)
+        if episode_kwargs_fn is not None:
+            episode_kwargs.update(episode_kwargs_fn(v) or {})
         input_key = hashlib.sha256(os.path.abspath(v).encode("utf-8")).hexdigest()
+        if episode_key_fn is not None:
+            salt = episode_key_fn(v, episode_kwargs)
+            if salt:
+                input_key = f"{input_key}:{salt}"
         done = cache.episodes.get(input_key) if cache else None
         if done and "error" not in done["ep"]:
             ep = {**done["ep"], "resumed": True}
@@ -2430,7 +2466,7 @@ def _run_chunked_api(
                                 rng=rng,
                                 log=log,
                                 timeout=timeout_s,
-                                **request_kwargs,
+                                **episode_kwargs,
                             )
                             break
                         except ApiVerboseRejected as e:
@@ -2469,20 +2505,40 @@ def _run_chunked_api(
             ep_speakers: list[dict] = []
             ep_chunks: list[dict] = []
             for index, ((start, end), r) in enumerate(zip(bounds, results, strict=False)):
-                timed = [
-                    s
-                    for s in r["segments"]
-                    if isinstance(s.get("start"), (int, float)) and isinstance(s.get("end"), (int, float)) and s.get("text")
-                ]
-                ep_speakers.extend(
-                    granite_speaker_turns(
-                        [{"text": s["text"], "start": s["start"], "end": s["end"]} for s in timed],
-                        [s.get("speaker") for s in timed],
-                        chunk=index,
-                        chunk_start=start,
-                        chunk_end=end,
+                raw_turns = r.get("speaker_turns") or []
+                if raw_turns:
+                    for turn in raw_turns:
+                        if not isinstance(turn, dict):
+                            continue
+                        t_start, t_end, t_text = turn.get("start"), turn.get("end"), turn.get("text")
+                        if not (isinstance(t_start, (int, float)) and isinstance(t_end, (int, float)) and t_text):
+                            continue
+                        ep_speakers.append(
+                            {
+                                "speaker": turn.get("speaker"),
+                                "start": t_start,
+                                "end": t_end,
+                                "text": t_text,
+                                "chunk": index,
+                                "chunk_start": round(start, 3),
+                                "chunk_end": round(end, 3),
+                            }
+                        )
+                else:
+                    timed = [
+                        s
+                        for s in r["segments"]
+                        if isinstance(s.get("start"), (int, float)) and isinstance(s.get("end"), (int, float)) and s.get("text")
+                    ]
+                    ep_speakers.extend(
+                        granite_speaker_turns(
+                            [{"text": s["text"], "start": s["start"], "end": s["end"]} for s in timed],
+                            [s.get("speaker") for s in timed],
+                            chunk=index,
+                            chunk_start=start,
+                            chunk_end=end,
+                        )
                     )
-                )
                 ep_chunks.append({"start": round(start, 3), "end": round(end, 3)})
             ep["speakers"] = ep_speakers
             ep["chunks"] = ep_chunks
@@ -2853,6 +2909,551 @@ def run_moss(
     )
     run.moss_chunk_s = MOSS_CHUNK_S_DEFAULT if chunk_s is None else eff_chunk
     run.moss_max_new_tokens = max_new_tokens
+    return run
+
+
+# ---------------------------------------------------------- Fish Transcribe 2 Pro entrant
+#
+# Docs read 2026-12-21:
+#   Speech-to-text guide  https://docs.fish.audio/features/speech-to-text
+#     POST https://api.fish.audio/v1/asr, multipart, model header "model: transcribe-2-pro"
+#     (exact lowercase; a model body field is ignored), audio field "audio", language hint,
+#     ignore_timestamps=false for word-level segments and speaker_turns, tag_audio_events
+#     default true (bracketed emotion/vocal-event cues, any language), diarize auto/true/false,
+#     keyterms repeated once per term (up to 128 terms; each at most 50 characters and 8 words;
+#     1024 tokens across all terms; ASCII comma, \ < > [ ] { } and control/invisible characters
+#     disallowed; style:/format:/verbatim:/tags:/language hint:/glossary: prefixes disallowed),
+#     recordings up to 60 minutes, 429 and 5xx retried with exponential backoff (429 has no
+#     Retry-After), Pro errors JSON {status, message, code, request_id}.
+#     Response: {text (inline <|speaker:N|> markers and [cue] tags), duration, segments
+#     [{text,start,end}] (word-level), speaker_turns [{speaker,text,start,end}], language,
+#     language_code, request_id}; no per-word or per-segment confidence field.
+#   API reference  https://docs.fish.audio/api-reference/endpoint/openapi-v1/speech-to-text
+#     confirms the same request/response fields, the 1024-token total keyterms limit, strict
+#     multipart validation (repeated keyterms, other fields once), and the 60-minute limit.
+#   OpenRouter route  https://openrouter.ai/fish-audio/transcribe-2-pro:free/llms.txt
+#     model fish-audio/transcribe-2-pro:free on POST https://openrouter.ai/api/v1/audio/transcriptions,
+#     OpenAI-compatible multipart; fields response_format (verbose_json), timestamp_granularities
+#     (word/segment), diarize (speaker labels on words), keyterms (repeated keyterms[] form
+#     fields), prompt; response JSON text/usage and verbose_json language/duration/segments/
+#     words/speaker labels. Free-variant limits 20 requests/minute and 1,000/day with at least
+#     10 credits purchased (was 9 before the page was re-read), 50/day below that.
+#   Terms  https://fish.audio/terms/  non-commercial use on the free tier.
+FISH_PREFIX = "fish:"
+FISH_DIRECT_BASE_DEFAULT = "https://api.fish.audio/v1"
+FISH_DIRECT_KEY_ENV_DEFAULT = "FISH_API_KEY"
+FISH_ARMS = ("none", "glossary")
+FISH_ARM_DEFAULT = "none"
+FISH_KEYTERMS_MAX = 128
+FISH_KEYTERM_MAX_CHARS = 50
+FISH_KEYTERM_MAX_WORDS = 8
+FISH_KEYTERM_FORBIDDEN = frozenset(",\\<>[]{}")
+FISH_KEYTERM_PREFIXES = ("style:", "format:", "verbatim:", "tags:", "language hint:", "glossary:")
+
+
+class FishRun(ApiRun):
+    """Result record for one Fish Transcribe 2 Pro entrant: the ApiRun shape plus the arm, route and unknown confidence.
+
+    Fish documents no per-word or per-segment confidence, so ``confidence_source`` is ``none`` on
+    the run and on every episode record (the 0.4.5 contract: unknown, never clean)."""
+
+    family = "fish-transcribe"
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.fish_arm = FISH_ARM_DEFAULT
+        self.fish_route = ""
+        self.confidence_source = "none"
+
+
+def is_fish_name(name: str) -> bool:
+    """Route a ``fish:<model>`` entry to the Fish Transcribe 2 Pro runner (checked before whisper/Nemo)."""
+    return name.startswith(FISH_PREFIX)
+
+
+def fish_model(name: str) -> str:
+    """The provider model id: the entry without its ``fish:`` prefix."""
+    return name[len(FISH_PREFIX) :]
+
+
+def fish_is_direct(model: str) -> bool:
+    """Fish's own API serves bare model ids (``transcribe-2-pro``); OpenRouter ids carry an org prefix."""
+    return "/" not in model
+
+
+def fish_label(name: str, arm: str) -> str:
+    """The report label with the keyterms arm, so the two arms stay distinct in a merged report."""
+    suffix = f"arm={arm}"
+    return f"{name[:-1]}, {suffix})" if name.endswith(")") else f"{name} ({suffix})"
+
+
+def _fish_keyterm_valid(term: str, max_chars: int = FISH_KEYTERM_MAX_CHARS, max_words: int = FISH_KEYTERM_MAX_WORDS) -> bool:
+    if not term or len(term) > max_chars or len(term.split()) > max_words:
+        return False
+    lower = term.casefold()
+    if any(lower.startswith(prefix) for prefix in FISH_KEYTERM_PREFIXES):
+        return False
+    for ch in term:
+        if ch in FISH_KEYTERM_FORBIDDEN:
+            return False
+        if ch in "\u200c\u200d":  # zero-width non-joiner/joiner are the documented exceptions
+            continue
+        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp"):
+            return False
+    return True
+
+
+def fit_fish_keyterms(
+    terms,
+    max_terms: int = FISH_KEYTERMS_MAX,
+    max_chars: int = FISH_KEYTERM_MAX_CHARS,
+    max_words: int = FISH_KEYTERM_MAX_WORDS,
+) -> tuple[list[str], dict]:
+    """Deduplicate and fit glossary terms to Fish's documented keyterms limits; return (kept, info).
+
+    Whitespace is collapsed, case/width duplicates (NFKC + casefold) are listed once, terms that
+    break a per-term rule are dropped, and the remaining list is capped at ``max_terms``. The
+    1024-token total is enforced by the server (no Fish tokenizer here); a 400 names the offending
+    keyterms[position]. Everything dropped is counted and sampled in ``info`` for the caller to log."""
+    unique: list[str] = []
+    seen: set[str] = set()
+    invalid: list[str] = []
+    for term in terms or ():
+        if not isinstance(term, str):
+            continue
+        raw = term
+        cleaned = " ".join(raw.split())
+        if not cleaned:
+            continue
+        key = unicodedata.normalize("NFKC", cleaned).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if "\n" in raw or "\r" in raw or not _fish_keyterm_valid(cleaned, max_chars, max_words):
+            invalid.append(cleaned)
+            continue
+        unique.append(cleaned)
+    kept = unique[:max_terms]
+    over = unique[max_terms:]
+    dropped = invalid + over
+    info = {
+        "terms": len(invalid) + len(unique),
+        "kept": len(kept),
+        "dropped": len(dropped),
+        "dropped_invalid": len(invalid),
+        "dropped_over_limit": len(over),
+        "dropped_sample": dropped[:5],
+        "truncated": bool(over),
+    }
+    return kept, info
+
+
+def make_fish_keyterms_fn(arm: str, gloss_dir: str | None):
+    """Per-episode keyterms list for ``--fish-arm glossary``, reusing the Granite glossary lookup and inventory."""
+    if arm == "none":
+        return None
+    if arm not in FISH_ARMS:
+        raise ValueError(f"--fish-arm {arm!r}: expected one of {FISH_ARMS}")
+    if not gloss_dir:
+        raise ValueError(f"--fish-arm {arm} needs --glossaries DIR (a directory of <show>.json glossaries)")
+    gab = _glossary_bakeoff()
+
+    def keyterms_for(video: str) -> list[str]:
+        import glossary
+
+        found = gab.find_glossary(video, gloss_dir)
+        if found is None:
+            print(f"  fish keyterms: no glossary for {os.path.basename(video)} in {gloss_dir}, no keyterms", flush=True)
+            return []
+        show, path = found
+        with open(path, encoding="utf-8") as f:
+            cfg = json.load(f)
+        terms = gab.inventory_of(glossary.load_dict(cfg), cfg)
+        kept, info = fit_fish_keyterms(terms)
+        note = ""
+        if info["dropped"]:
+            sample = ", ".join(info["dropped_sample"])
+            note = (
+                f" DROPPED {info['dropped']} (invalid {info['dropped_invalid']}, "
+                f"over limit {info['dropped_over_limit']}; first: {sample})"
+            )
+        print(
+            f"  fish keyterms (glossary): {os.path.basename(video)}: show={show!r} keyterms {info['kept']}/{info['terms']}{note}",
+            flush=True,
+        )
+        return kept
+
+    return keyterms_for
+
+
+def fish_openrouter_request_chunk(
+    url: str,
+    model: str,
+    key_env: str,
+    wav_path: str,
+    response_format: str,
+    *,
+    keyterms=(),
+    transport,
+    sleep,
+    rng,
+    log,
+    timeout: float = API_TIMEOUT_S,
+) -> tuple[dict, int, float]:
+    """One multipart chunk to the OpenAI-shaped OpenRouter route, with Fish diarization and keyterms."""
+    key = os.environ.get(key_env, "")
+    fields = [("model", model), ("language", API_LANGUAGE), ("response_format", response_format)]
+    if response_format == "verbose_json":
+        fields += [
+            ("timestamp_granularities[]", "word"),
+            ("timestamp_granularities[]", "segment"),
+            ("diarize", "true"),
+        ]
+    for term in keyterms or ():
+        fields.append(("keyterms[]", term))
+    with open(wav_path, "rb") as f:
+        body, ctype = _multipart(fields, os.path.basename(wav_path), f.read())
+    if len(body) > API_MULTIPART_MAX_BYTES:
+        raise ApiError(f"request of {len(body)} bytes exceeds the 25 MB multipart cap")
+    headers = {"Authorization": f"Bearer {key}", "Content-Type": ctype, "Accept": "application/json"}
+    return _request_json(
+        url,
+        headers,
+        body,
+        key=key,
+        transport=transport,
+        sleep=sleep,
+        rng=rng,
+        log=log,
+        verbose_json_on_400=response_format == "verbose_json",
+        timeout=timeout,
+    )
+
+
+def fish_direct_request_chunk(
+    url: str,
+    model: str,
+    key_env: str,
+    wav_path: str,
+    response_format: str,
+    *,
+    keyterms=(),
+    transport,
+    sleep,
+    rng,
+    log,
+    timeout: float = API_TIMEOUT_S,
+) -> tuple[dict, int, float]:
+    """One multipart chunk to Fish's own ``POST /v1/asr``: model in the header, audio under ``audio``."""
+    key = os.environ.get(key_env, "")
+    fields = [
+        ("ignore_timestamps", "false"),
+        ("language", API_LANGUAGE),
+        ("tag_audio_events", "true"),
+        ("diarize", "auto"),
+    ]
+    for term in keyterms or ():
+        fields.append(("keyterms", term))
+    with open(wav_path, "rb") as f:
+        body, ctype = _multipart(fields, os.path.basename(wav_path), f.read(), file_field="audio")
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "model": model,
+        "Content-Type": ctype,
+        "Accept": "application/json",
+    }
+    return _request_json(
+        url,
+        headers,
+        body,
+        key=key,
+        transport=transport,
+        sleep=sleep,
+        rng=rng,
+        log=log,
+        verbose_json_on_400=False,
+        timeout=timeout,
+    )
+
+
+def _fish_clean_word(text: object) -> str:
+    return strip_scoring_tags(str(text or "")).strip()
+
+
+def _fish_parse_turns(raw_turns: object, offset: float) -> list[dict]:
+    turns: list[dict] = []
+    if not isinstance(raw_turns, list):
+        return turns
+    for turn in raw_turns:
+        if not isinstance(turn, dict):
+            continue
+        st, en = turn.get("start"), turn.get("end")
+        if not isinstance(st, (int, float)) or not isinstance(en, (int, float)):
+            continue
+        speaker = turn.get("speaker")
+        turns.append(
+            {
+                "speaker": speaker if isinstance(speaker, str) and speaker else None,
+                "text": str(turn.get("text") or "").strip(),
+                "start": float(st) + offset,
+                "end": float(en) + offset,
+            }
+        )
+    return turns
+
+
+def _fish_turns_from_words(words: list[dict]) -> list[dict]:
+    """Group consecutive same-speaker timed words into turns when a route supplies only word speaker labels."""
+    turns: list[dict] = []
+    for word in words:
+        speaker = word.get("speaker")
+        if not speaker:
+            continue
+        if turns and turns[-1]["speaker"] == speaker:
+            turns[-1]["end"] = word["end"]
+            turns[-1]["text"] = f"{turns[-1]['text']} {word['text']}".strip()
+        else:
+            turns.append({"speaker": speaker, "text": word["text"], "start": word["start"], "end": word["end"]})
+    return turns
+
+
+def _fish_assign_word_speakers(words: list[dict], turns: list[dict]) -> None:
+    """Copy a turn's speaker onto each word inside its span (open interval tolerance for boundary words)."""
+    for word in words:
+        for turn in turns:
+            if turn["speaker"] and turn["start"] - 1e-6 <= word["start"] <= turn["end"] + 1e-6:
+                word["speaker"] = turn["speaker"]
+                break
+
+
+def parse_fish_direct_response(doc: dict, offset: float, log=None) -> dict:
+    """One Fish ``/v1/asr`` response -> the shared parse_api_response shape plus raw speaker turns.
+
+    ``segments`` are word-level ``{text, start, end}``; ``speaker_turns`` carries the timed turns.
+    Raw tagged ``text`` is kept untouched for the report, while words are stripped of ``<|speaker:N|>``,
+    ``[...]`` and ``(...)`` tags so a tag never counts as a word."""
+    raw_text = str(doc.get("text") or "").strip()
+    turns = _fish_parse_turns(doc.get("speaker_turns"), offset)
+    words: list[dict] = []
+    unaligned = 0
+    for entry in doc.get("segments") or []:
+        if not isinstance(entry, dict):
+            continue
+        st, en = entry.get("start"), entry.get("end")
+        wtxt = _fish_clean_word(entry.get("text"))
+        if not isinstance(st, (int, float)) or not isinstance(en, (int, float)):
+            if wtxt:
+                unaligned += len(normalise_words(wtxt))
+            continue
+        if not wtxt:
+            continue
+        words.append({"text": wtxt, "start": float(st) + offset, "end": float(en) + offset})
+    _fish_assign_word_speakers(words, turns)
+    if turns:
+        segments = []
+        for turn in turns:
+            seg = {"text": turn["text"], "start": turn["start"], "end": turn["end"]}
+            if turn.get("speaker"):
+                seg["speaker"] = turn["speaker"]
+            segments.append(seg)
+    elif words:
+        segments = segment_from_words(words)
+    elif raw_text:
+        segments = [{"text": raw_text}]
+    else:
+        segments = []
+    if words:
+        timing = "word"
+    elif turns:
+        timing = "segment"
+    else:
+        timing = "text"
+        unaligned = len(normalise_words(raw_text))
+    return {
+        "text": raw_text,
+        "words": words,
+        "segments": segments,
+        "timing": timing,
+        "unaligned": unaligned,
+        "speaker_turns": turns,
+    }
+
+
+def parse_fish_openrouter_response(doc: dict, offset: float, log=None) -> dict:
+    """One OpenRouter verbose_json response for Fish -> the shared parse_api_response shape plus raw speaker turns.
+
+    Keeps the raw tagged ``text``, strips tags from word entries (never scored as words), and preserves
+    speaker labels on words/segments and any ``speaker_turns`` the provider returns."""
+    raw_text = str(doc.get("text") or "").strip()
+    words: list[dict] = []
+    unaligned = 0
+    for entry in doc.get("words") or []:
+        if not isinstance(entry, dict):
+            continue
+        st, en = entry.get("start"), entry.get("end")
+        wtxt = _fish_clean_word(entry.get("word", entry.get("text", "")))
+        if not isinstance(st, (int, float)) or not isinstance(en, (int, float)):
+            if wtxt:
+                unaligned += 1
+            continue
+        if not wtxt:
+            continue
+        word = {"text": wtxt, "start": float(st) + offset, "end": float(en) + offset}
+        speaker = entry.get("speaker") or entry.get("speakerLabel") or entry.get("speaker_label")
+        if isinstance(speaker, str) and speaker:
+            word["speaker"] = speaker
+        words.append(word)
+    segments: list[dict] = []
+    for entry in doc.get("segments") or []:
+        if not isinstance(entry, dict):
+            continue
+        st, en = entry.get("start"), entry.get("end")
+        seg_text = str(entry.get("text") or "").strip()
+        if not isinstance(st, (int, float)) or not isinstance(en, (int, float)):
+            if seg_text:
+                unaligned += len(normalise_words(seg_text))
+            continue
+        if not seg_text:
+            continue
+        segment = {"text": seg_text, "start": float(st) + offset, "end": float(en) + offset}
+        speaker = entry.get("speaker") or entry.get("speakerLabel") or entry.get("speaker_label")
+        if isinstance(speaker, str) and speaker:
+            segment["speaker"] = speaker
+        segments.append(segment)
+    if words and segments:
+        for segment in segments:
+            if segment.get("speaker"):
+                continue
+            speakers = {
+                word["speaker"]
+                for word in words
+                if word.get("speaker") and segment["start"] - 1e-6 <= word["start"] <= segment["end"] + 1e-6
+            }
+            if len(speakers) == 1:
+                segment["speaker"] = next(iter(speakers))
+    turns = _fish_parse_turns(doc.get("speaker_turns"), offset)
+    if not turns and any(word.get("speaker") for word in words):
+        turns = _fish_turns_from_words(words)
+    if words:
+        timing = "word"
+    elif segments:
+        timing = "segment"
+    else:
+        timing = "text"
+        unaligned = len(normalise_words(raw_text))
+    if not segments and raw_text:
+        segments = [{"text": raw_text}]
+    return {
+        "text": raw_text,
+        "words": words,
+        "segments": segments,
+        "timing": timing,
+        "unaligned": unaligned,
+        "speaker_turns": turns,
+    }
+
+
+def run_fish(
+    name: str,
+    videos: list[str],
+    api_base: str | None = None,
+    api_key_env: str | None = None,
+    chunk_s: float | None = None,
+    out_path: str = "",
+    silence_chunks: bool = False,
+    arm: str | None = None,
+    keyterms_for=None,
+    transport=None,
+    sleep=None,
+    rng=None,
+) -> FishRun:
+    """Transcribe every episode with Fish Transcribe 2 Pro, chunk by chunk.
+
+    A namespaced model (``fish:fish-audio/transcribe-2-pro:free``) uses the OpenAI-shaped OpenRouter
+    route through the shared api transport; a bare model (``fish:transcribe-2-pro``) uses Fish's own
+    ``POST /v1/asr`` shape. The base URL and key environment variable NAME come from the existing
+    ``--api-base`` / ``--api-key-env`` flags; the key is read only where the Authorization header is
+    built. Fish reports no confidence, so the run and every episode record carry confidence_source=none."""
+    import hashlib
+
+    model = fish_model(name)
+    direct = fish_is_direct(model)
+    route = "direct" if direct else "openrouter"
+    eff_arm = _api_default(arm, FISH_ARM_DEFAULT, "--fish-arm")
+    run = FishRun(name)
+    run.fish_arm = eff_arm
+    run.fish_route = route
+    if eff_arm not in FISH_ARMS:
+        run.error = f"--fish-arm {eff_arm!r}: expected one of {FISH_ARMS}"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    if eff_arm == "glossary" and keyterms_for is None:
+        run.error = "--fish-arm glossary needs --glossaries DIR (a directory of <show>.json glossaries)"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    print(f"  {name}: fish route={route} arm={eff_arm} word_timestamps=on", flush=True)
+
+    def episode_kwargs(video: str) -> dict:
+        terms = keyterms_for(video) if (eff_arm == "glossary" and keyterms_for is not None) else []
+        return {"keyterms": terms}
+
+    def episode_key(video: str, kwargs: dict) -> str:
+        terms = kwargs.get("keyterms") or []
+        if not terms:
+            return ""
+        return hashlib.sha256(json.dumps(terms, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+
+    if direct:
+        base_default, key_env_default, endpoint_path = (
+            FISH_DIRECT_BASE_DEFAULT,
+            FISH_DIRECT_KEY_ENV_DEFAULT,
+            "/asr",
+        )
+        request_fn, parse_fn = fish_direct_request_chunk, parse_fish_direct_response
+        fallback_note = "Fish /v1/asr always returns timings and speaker turns"
+    else:
+        base_default, key_env_default, endpoint_path = (
+            API_BASE_DEFAULT,
+            API_KEY_ENV_DEFAULT,
+            "/audio/transcriptions",
+        )
+        request_fn, parse_fn = fish_openrouter_request_chunk, parse_fish_openrouter_response
+        fallback_note = "asking for plain json (text, no timings)"
+    run = _run_chunked_api(
+        name,
+        videos,
+        run_class=FishRun,
+        model=model,
+        base=api_base,
+        base_default=base_default,
+        base_flag="--api-base",
+        key_env=api_key_env,
+        key_env_default=key_env_default,
+        key_flag="--api-key-env",
+        key_optional=False,
+        chunk_s=chunk_s,
+        chunk_default=API_CHUNK_S_DEFAULT,
+        chunk_flag="--api-chunk-s",
+        chunk_max=API_MAX_CHUNK_S,
+        out_path=out_path,
+        silence_chunks=silence_chunks,
+        cache_suffix=f"parser=fish|route={route}|arm={eff_arm}",
+        request_fn=request_fn,
+        parse_fn=parse_fn,
+        fallback_note=fallback_note,
+        speaker_turns=True,
+        endpoint_path=endpoint_path,
+        episode_kwargs_fn=episode_kwargs,
+        episode_key_fn=episode_key,
+        transport=transport,
+        sleep=sleep,
+        rng=rng,
+    )
+    run.fish_arm = eff_arm
+    run.fish_route = route
+    run.confidence_source = "none"
+    for ep in run.episodes:
+        ep["confidence_source"] = "none"
     return run
 
 
@@ -3748,6 +4349,8 @@ def _entrant_label(name: str, run, *, device: str, compute_type: str, qwen_conte
         return gemini_label(name, getattr(run, "gemini_arm", "") or GEMINI_ARM_DEFAULT, getattr(run, "codec", ""))
     if is_api_name(name):
         return name
+    if is_fish_name(name):
+        return fish_label(name, getattr(run, "fish_arm", "") or FISH_ARM_DEFAULT)
     if is_whisper_name(name):
         return f"{name} ({compute_type})"
     if is_qwen_name(name):
@@ -3787,6 +4390,8 @@ def run_entrant(
     out_path: str = "",
     granite_biasing: str = GRANITE_BIAS_DEFAULT,
     granite_keywords_for=None,
+    fish_arm: str = FISH_ARM_DEFAULT,
+    fish_keyterms_for=None,
 ) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
 
@@ -3795,7 +4400,7 @@ def run_entrant(
     on cuda (neither has an int8 inference path -- see the module docstring), so two
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
-    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun
+    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun | FishRun
     try:
         if is_moss_name(name):  # first: a moss: model id can look like any other family
             run = run_moss(
@@ -3829,6 +4434,18 @@ def run_entrant(
                 chunk_s=api_chunk_s,
                 out_path=out_path,
                 silence_chunks=api_silence_chunks,
+            )
+        elif is_fish_name(name):
+            run = run_fish(
+                name,
+                videos,
+                api_base=api_base,
+                api_key_env=api_key_env,
+                chunk_s=api_chunk_s,
+                out_path=out_path,
+                silence_chunks=api_silence_chunks,
+                arm=fish_arm,
+                keyterms_for=fish_keyterms_for,
             )
         elif is_whisper_name(name):
             run = run_whisper(name, videos, compute_type, model_dir)
@@ -3884,6 +4501,12 @@ def run_entrant(
         entry["moss_chunk_s"] = run.moss_chunk_s
         entry["moss_max_new_tokens"] = run.moss_max_new_tokens
         entry["speaker_id_scope"] = "per-chunk"
+    if isinstance(run, FishRun):
+        entry["fish_arm"] = run.fish_arm
+        entry["fish_route"] = run.fish_route
+        entry["confidence_source"] = "none"
+        entry["confidence_missing_fields"] = ["avg_logprob", "no_speech_prob", "prob"]
+        entry["segment_rows"] = run.segments
     if not run.ok:
         entry["error"] = run.error
         entry["verdict"] = "did not load"
@@ -4036,12 +4659,18 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
             "provider; its speaker ids are per chunk (S01 in chunk 0 is not S01 in chunk 1); 'text only' "
             "means no timings came back and every word counts as unaligned."
         )
+    if any(e.get("family") == "fish-transcribe" for e in report["entrants"]):
+        print(
+            "\nCAVEAT: fish: entrants report confidence_source=none (Fish documents no per-word or per-segment "
+            "confidence); speaker ids are per chunk/response and the raw tagged text and speaker turns stay in "
+            "the report for later speaker scoring."
+        )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
     print("agreement numbers cannot see wrong-but-plausible words.")
 
 
 def _is_non_gpu_entrant(name: str) -> bool:
-    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:")
+    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:") or is_fish_name(name)
 
 
 def _entrant_family(name: str) -> str:
@@ -4051,6 +4680,8 @@ def _entrant_family(name: str) -> str:
         return ApiRun.family
     if name.startswith("gemini:"):
         return "gemini"
+    if is_fish_name(name):
+        return FishRun.family
     if is_whisper_name(name):
         return WhisperRun.family
     if is_qwen_name(name):
@@ -4146,7 +4777,8 @@ def main(argv: list[str] | None = None) -> int:
         "coherelabs/... -> transformers (Cohere Transcribe 2), ibm-granite/... -> transformers (Granite Speech), "
         "api:<model> -> an OpenAI-compatible transcription API, "
         "moss:<model> -> an operator-run MOSS-Transcribe-Diarize server, "
-        "gemini:<model> -> Gemini batch transcription, everything else -> NeMo",
+        "gemini:<model> -> Gemini batch transcription, "
+        "fish:<model> -> Fish Transcribe 2 Pro (OpenRouter or Fish /v1/asr), everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
     ap.add_argument("--model-dir", default=os.environ.get("MODEL_DIR", "/models"))
@@ -4183,7 +4815,7 @@ def main(argv: list[str] | None = None) -> int:
         "--glossaries",
         default=None,
         metavar="DIR",
-        help="glossary directory for --qwen-context, --gemini-arm vocab and --granite-biasing",
+        help="glossary directory for --qwen-context, --gemini-arm vocab, --granite-biasing and --fish-arm glossary",
     )
     ap.add_argument(
         "--granite-biasing",
@@ -4193,21 +4825,29 @@ def main(argv: list[str] | None = None) -> int:
         f"as prompt Keywords; default {GRANITE_BIAS_DEFAULT}, logged. glossary needs --glossaries",
     )
     ap.add_argument(
+        "--fish-arm",
+        choices=FISH_ARMS,
+        default=None,
+        help="fish: entrants: keyterms arm: none = no keyterms, glossary = the show's glossary vocabulary as keyterms; "
+        f"default {FISH_ARM_DEFAULT}, logged. glossary needs --glossaries",
+    )
+    ap.add_argument(
         "--api-base",
         default=None,
-        help=f"api: entrants: OpenAI-compatible base URL (default {API_BASE_DEFAULT}, logged when used)",
+        help=f"api: and fish: entrants: base URL (api: default {API_BASE_DEFAULT}; fish: OpenRouter {API_BASE_DEFAULT} or "
+        f"Fish {FISH_DIRECT_BASE_DEFAULT}, logged when used)",
     )
     ap.add_argument(
         "--api-key-env",
         default=None,
-        help=f"api: entrants: NAME of the environment variable holding the key (default {API_KEY_ENV_DEFAULT}); "
-        "the key itself is never a flag",
+        help=f"api:/fish: entrants: NAME of the environment variable holding the key (api: default {API_KEY_ENV_DEFAULT}; "
+        f"fish: OpenRouter {API_KEY_ENV_DEFAULT} or Fish {FISH_DIRECT_KEY_ENV_DEFAULT}); the key itself is never a flag",
     )
     ap.add_argument(
         "--api-chunk-s",
         type=float,
         default=None,
-        help=f"api: entrants: seconds of audio per request, at most {API_MAX_CHUNK_S:g} "
+        help=f"api:/fish: entrants: seconds of audio per request, at most {API_MAX_CHUNK_S:g} "
         f"(default {API_CHUNK_S_DEFAULT:g}, logged when used)",
     )
     ap.add_argument(
@@ -4336,9 +4976,21 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as e:
         ap.error(str(e))
+    fish_arm = args.fish_arm
+    if fish_arm is None:
+        fish_arm = FISH_ARM_DEFAULT
+        if any(is_fish_name(n) for n in names):
+            print(f"--fish-arm not given: using the default, {FISH_ARM_DEFAULT}", flush=True)
+    try:
+        fish_keyterms_for = make_fish_keyterms_fn(fish_arm, args.glossaries) if any(is_fish_name(n) for n in names) else None
+    except ValueError as e:
+        ap.error(str(e))
     if args.moss_base is None and any(is_moss_name(n) for n in names):
         print(f"--moss-base not given: using the default, {MOSS_BASE_DEFAULT} (a local server takes no key)", flush=True)
-    if any(is_whisper_name(n) and not is_api_name(n) and not is_moss_name(n) and not is_gemini_name(n) for n in names):
+    if any(
+        is_whisper_name(n) and not is_api_name(n) and not is_moss_name(n) and not is_gemini_name(n) and not is_fish_name(n)
+        for n in names
+    ):
         # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
         # which a non-whisper venv (the Cohere one) does not install. The glossary sets
         # generate.INITIAL_PROMPT, which run_whisper passes as initial_prompt.
@@ -4387,6 +5039,8 @@ def main(argv: list[str] | None = None) -> int:
                 out_path=out_path,
                 granite_biasing=granite_biasing,
                 granite_keywords_for=granite_keywords_for,
+                fish_arm=fish_arm,
+                fish_keyterms_for=fish_keyterms_for,
             )
         except Exception as e:
             if not is_fatal_cuda_error(e):
