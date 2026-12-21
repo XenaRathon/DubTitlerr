@@ -104,3 +104,14 @@ Outcome: both reviewer findings fixed on `feat/asr-bakeoff-fish`; F1 formatted t
 - [NIT] tools/asr_bakeoff.py:2516 — the Fish `speaker_turns` passthrough appends a turn whose `speaker` is null, while the Granite path (`granite_speaker_turns`) drops a speakerless word and never emits such a row. A Fish response whose `speaker_turns` entry has no speaker therefore produces an `episode.speakers` row the Granite entrant never produces, for the #134 consumer. Fix: skip a turn with no speaker, as the Granite path does.
 
 Unverified: the Fish and OpenRouter doc claims (field names, the 128/50/8 and 1024-token limits, the 20 req/min and 50/1000 per day free limits, the non-commercial terms) are taken from the Result's citations; I did not re-fetch the pages. The live routes were not exercised (no key, by design).
+
+b7cd507 reviewer @ code-reviewer2: PASS, verdict file reviews/20261221-asr-bakeoff-fish/reviewer-b7cd507.json
+
+Round 2 re-review. Both round 1 findings are fixed and the round 1 focus areas still hold; no new findings.
+
+- F1 (gate): `procoder check` over the five changed files now reports `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 296 hygiene finding(s) (0 blocking)` and exits 0; the coder's `git diff --name-only origin/main | procoder check --paths-from -` reproduces it. The task file is formatted and the round 1 section is kept.
+- F2 (speakerless turns): the passthrough now skips a turn whose speaker is missing, null or empty, and `test_fish_speaker_turns_passthrough_skips_turns_without_a_speaker` fails without the fix (verified by reverting the fix in a scratch copy: `assert all(turn.get("speaker") ...)` fails) and passes with it.
+
+Re-run of the round 1 focus, unchanged code apart from the F2 fix: key never in output/cache/log (sentinel-key test, both routes), tag stripping per tag type (`<|speaker:0|>`, `<|speaker:12|>`, `[laughter]`, `[高兴]`, `[悲しい]`, `(laughs)`), unknown confidence (`confidence_source: none` + `confidence_missing_fields`), 429 backoff, key-term limits (128/50/8, forbidden chars/prefixes, dedup, drops), scope exactly the five Owns files. Full suite 6245 passed; ruff and procoder lint clean.
+
+Unverified: the Fish and OpenRouter doc claims are taken from the Result's citations; I did not re-fetch the pages. The live routes were not exercised (no key, by design).
