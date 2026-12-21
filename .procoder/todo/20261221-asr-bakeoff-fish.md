@@ -3,6 +3,8 @@
 Status: open
 Created: 2026-12-21
 Type: code
+Review: full
+Route: none
 Assigned: coder@pi OpenDesign 1214 (code-coder), reviewer: (code-reviewer2); critic: Freebuff after a reviewer pass
 Reason: The office owns the bake-off; the 2026-12-21 scorecard lists Fish Transcribe 2 Pro as unrun, and its free windows end 2026-12-31 (Vercel AI Gateway) so it goes first. Homelab runs it after merge.
 Owns: tools/asr_bakeoff.py, tests/test_asr_bakeoff.py, docs/asr-bakeoff/README.md (a new Fish section only), changelog.d/ (one new fragment), .procoder/todo/20261221-asr-bakeoff-fish.md
