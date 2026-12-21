@@ -140,5 +140,8 @@ Unverified: the Fish and OpenRouter doc claims are taken from the Result's citat
 
 6230345 reviewer @ code-reviewer2: PASS, verdict file reviews/20261221-asr-bakeoff-fish/reviewer-6230345.json
 criteria 3/3 met
+
 1. [F1] `tools/asr_bakeoff.py:2418` — nit: The per-episode response_format reset also applies to the api: and moss: entrants that share _run_chunked_api. A provider that always refuses verbose_json now makes one extra failed request per episode (and logs 'verbose_json refused' per episode), where before the fallback was sticky for the whole run. Verified: with the reset, an api: run whose first verbose_json request 400s sends [verbose_json, json, verbose_json] across two episodes; without it, [verbose_json, json, json]. Fix: scope the reset to the Fish route (or reset only when the refusal was not a keyterms error), or accept the extra request and note it.
 2. [F2] `tests/test_asr_bakeoff.py:4763` — nit: test_fish_timeout_covers_slow_long_chunks pins 300/779/1 s chunks but not the cases the brief names: chunk_s=None, an invalid chunk_s, and --api-silence-chunks. I verified those directly (None and silence give 900 s; an invalid chunk_s raises ValueError before any request), so the code is correct but the cases are unpinned. Fix: add a None case (expect 900 s) and a silence-chunks case to the parametrisation.
+
+6230345 critic @ Freebuff: PASS, note reviews/20261221-asr-bakeoff-fish/critic-r3.md. Findings 1-3 and nits 4-6 fixed; one nit left open (unanchored "keyterms" substring in the verbose_json guard, tools/asr_bakeoff.py:2143).
