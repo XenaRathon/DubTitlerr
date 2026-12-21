@@ -208,7 +208,10 @@ python3 tools/asr_bakeoff.py "$EP1" "$EP2" --models fish:transcribe-2-pro --fish
   `[高兴]`, any language) stay in the raw reported transcript but are stripped before WER scoring the same way as the
   #136 tag stripping, and never count as words. Speaker turns are kept in the Granite/Gemini report shape
   (`episode.speakers` turns, `episode.chunks`, speaker ids on words/segments) for later speaker scoring; no speaker
-  metric is built here.
+  metric is built here. The shared chunker splits every episode (300 s default), so conversations are split across
+  requests and speaker ids reset per chunk (`speaker_id_scope: per-chunk` on the report entry); Fish's guide recommends
+  sending the whole recording, up to 60 minutes, in one request because speaker labels are consistent only within one
+  response.
 - **Confidence unknown.** Fish documents no per-word or per-segment confidence, so the report and every episode record
   carry `confidence_source: none` (unknown, never clean).
 - **Free tier and terms.** Fish's Terms of Use (https://fish.audio/terms/) license the free services for internal,

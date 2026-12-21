@@ -4562,6 +4562,7 @@ def test_fish_entrant_report_marks_unknown_confidence_and_label_carries_arm(monk
     assert entry["confidence_source"] == "none"
     assert entry["confidence_missing_fields"] == ["avg_logprob", "no_speech_prob", "prob"]
     assert entry["fish_arm"] == "glossary" and entry["fish_route"] == "direct"
+    assert entry["speaker_id_scope"] == "per-chunk"
     assert entry["has_word_timestamps"] is True and entry["timing_source"] == "word"
     assert entry["nsp_median"] is None and entry["logprob_median"] is None
     assert entry["episodes"][0]["confidence_source"] == "none"
@@ -4742,3 +4743,57 @@ def test_fish_speaker_turns_passthrough_skips_turns_without_a_speaker(monkeypatc
     assert all(turn.get("speaker") for turn in ep["speakers"])
     assert [(turn["speaker"], turn["text"]) for turn in ep["speakers"]] == [("speaker:1", "bye")]
     assert ep["chunks"] == [{"start": 0.0, "end": 1.0}]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["fish:transcribe-2-pro:free", "fish:transcribe-2pro", "fish:Transcribe-2-Pro", "fish:transcribe-1-pro"],
+)
+def test_fish_direct_route_refuses_non_exact_model_before_any_request(monkeypatch, capsys, _no_network, name):
+    """A bare id other than the exact transcribe-2-pro header must be NOT RUN before any request."""
+    t = _Transport()
+    run = _run_fish(monkeypatch, t, name=name, seconds=1)
+    assert not run.ok
+    assert "transcribe-2-pro" in run.error
+    assert "NOT RUN" in capsys.readouterr().out
+    assert t.calls == [] and run.episodes == []
+
+
+@pytest.mark.parametrize("chunk_s, expected", [(300.0, 900.0), (779.0, 2337.0), (1.0, 180.0)])
+def test_fish_timeout_covers_slow_long_chunks(monkeypatch, _no_network, chunk_s, expected):
+    t = _Transport(_fish_ok(segments=[{"text": "Hi", "start": 0.0, "end": 0.2}], text="Hi"))
+    run = _run_fish(monkeypatch, t, name=FISH_DIRECT, seconds=1, chunk_s=chunk_s)
+    assert run.ok, run.error
+    assert t.calls[0]["timeout"] == pytest.approx(expected)
+
+
+def test_fish_openrouter_keyterms_400_is_not_a_verbose_json_refusal(monkeypatch, capsys, _no_network):
+    t = _Transport(
+        (400, {}, {"error": {"code": 400, "message": "keyterms[3] is too long for the 1024-token limit"}}),
+        _fish_ok(words=[{"word": "Hi", "start": 0.0, "end": 0.2}], text="Hi"),
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_OPENROUTER, videos=("a.mkv", "b.mkv"), seconds=1, chunk_s=1.0)
+    assert len(t.calls) == 2
+    first, second = run.episodes
+    assert "error" in first and "keyterms" in first["error"] and "chunk 0" in first["error"]
+    assert "error" not in second and second["text"] == "Hi"
+    assert [t.form(i)["response_format"] for i in (0, 1)] == [b"verbose_json", b"verbose_json"]
+    assert "verbose_json refused" not in capsys.readouterr().out
+
+
+def test_fish_openrouter_response_format_resets_to_verbose_json_each_episode(monkeypatch, _no_network):
+    t = _Transport(
+        (400, {}, {"error": {"code": 400, "message": "verbose_json is not supported for this model"}}),
+        _fish_ok(words=[{"word": "A", "start": 0.0, "end": 0.2}], text="A"),
+        _fish_ok(words=[{"word": "B", "start": 0.0, "end": 0.2}], text="B"),
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_OPENROUTER, videos=("a.mkv", "b.mkv"), seconds=1, chunk_s=1.0)
+    assert [ep.get("text") for ep in run.episodes] == ["A", "B"]
+    assert [t.form(i)["response_format"] for i in range(3)] == [b"verbose_json", b"json", b"verbose_json"]
+
+
+def test_cli_help_marks_api_silence_chunks_for_fish(capsys):
+    with pytest.raises(SystemExit) as caught:
+        ab.main(["--help"])
+    assert caught.value.code == 0
+    assert "api:/fish: entrants: cut at the quietest gap" in capsys.readouterr().out

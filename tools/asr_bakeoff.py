@@ -2140,7 +2140,9 @@ def _request_json(
             if 300 <= status < 400:
                 raise ApiError(f"HTTP {status}: redirect refused", status, retries, waited)
             reason = f"HTTP {status}: {_error_text(data, key)}"
-            if status == 400 and verbose_json_on_400:
+            if status == 400 and verbose_json_on_400 and "keyterms" not in reason.casefold():
+                # Fish strict validation returns 400 naming keyterms on a parameter error; that is not a
+                # refusal of verbose_json, so fail the chunk rather than downgrading later requests to json.
                 raise ApiVerboseRejected(reason, status, retries, waited)
             if status in (401, 402, 403):
                 raise ApiAuthError(reason, status, retries, waited)
@@ -2413,6 +2415,7 @@ def _run_chunked_api(
         print(f"  {name}: {msg}", flush=True)
 
     for v in videos:
+        response_format = "verbose_json"  # a verbose_json fallback never leaks into the next episode
         ep: dict = {"episode": os.path.basename(v)}
         episode_kwargs = dict(request_kwargs)
         if episode_kwargs_fn is not None:
@@ -2945,6 +2948,7 @@ def run_moss(
 FISH_PREFIX = "fish:"
 FISH_DIRECT_BASE_DEFAULT = "https://api.fish.audio/v1"
 FISH_DIRECT_KEY_ENV_DEFAULT = "FISH_API_KEY"
+FISH_DIRECT_MODELS = ("transcribe-2-pro",)  # exact model header; a near match is silently served as transcribe-1
 FISH_ARMS = ("none", "glossary")
 FISH_ARM_DEFAULT = "none"
 FISH_KEYTERMS_MAX = 128
@@ -3386,6 +3390,13 @@ def run_fish(
     run = FishRun(name)
     run.fish_arm = eff_arm
     run.fish_route = route
+    if direct and model not in FISH_DIRECT_MODELS:
+        run.error = (
+            f"Fish direct route requires the exact model header {FISH_DIRECT_MODELS[0]!r}; "
+            f"got {model!r} (use fish:fish-audio/... for the OpenRouter route)"
+        )
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
     if eff_arm not in FISH_ARMS:
         run.error = f"--fish-arm {eff_arm!r}: expected one of {FISH_ARMS}"
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
@@ -3422,6 +3433,10 @@ def run_fish(
         )
         request_fn, parse_fn = fish_openrouter_request_chunk, parse_fish_openrouter_response
         fallback_note = "asking for plain json (text, no timings)"
+    try:
+        eff_chunk = API_CHUNK_S_DEFAULT if chunk_s is None else float(chunk_s)
+    except (TypeError, ValueError):
+        eff_chunk = API_CHUNK_S_DEFAULT
     run = _run_chunked_api(
         name,
         videos,
@@ -3445,6 +3460,7 @@ def run_fish(
         parse_fn=parse_fn,
         fallback_note=fallback_note,
         speaker_turns=True,
+        timeout_s=max(API_TIMEOUT_S, 3.0 * eff_chunk),
         endpoint_path=endpoint_path,
         episode_kwargs_fn=episode_kwargs,
         episode_key_fn=episode_key,
@@ -4507,6 +4523,7 @@ def run_entrant(
     if isinstance(run, FishRun):
         entry["fish_arm"] = run.fish_arm
         entry["fish_route"] = run.fish_route
+        entry["speaker_id_scope"] = "per-chunk"
         entry["confidence_source"] = "none"
         entry["confidence_missing_fields"] = ["avg_logprob", "no_speech_prob", "prob"]
         entry["segment_rows"] = run.segments
@@ -4856,7 +4873,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--api-silence-chunks",
         action="store_true",
-        help="api: entrants: cut at the quietest gap in each [0.8*chunk, chunk] window instead of fixed lengths",
+        help="api:/fish: entrants: cut at the quietest gap in each [0.8*chunk, chunk] window instead of fixed lengths",
     )
     ap.add_argument(
         "--moss-base",

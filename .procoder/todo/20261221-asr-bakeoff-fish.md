@@ -49,7 +49,7 @@ Outcome: a Fish Transcribe 2 Pro entrant (`fish:<model>`) is implemented, tested
 
 1. What changed:
 
-- `tools/asr_bakeoff.py`: added the `fish:` router/runner (`FishRun`, `run_fish`, `is_fish_name`, `fish_model`, `fish_is_direct`, `fish_label`), OpenRouter and Fish request builders, Fish/OpenRouter response parsers; `--fish-arm none|glossary` reusing the Granite glossary lookup/inventory with `fit_fish_keyterms` (128 terms, 50 chars, 8 words, forbidden chars/prefixes, case/width dedup, dropped terms counted and logged; the server-side 1024-token total is named in the log/summary note); word timestamps on both routes and `has_word_timestamps`/`timing_source` reporting; raw tagged text kept in the report while `strip_scoring_tags`/`normalise_words` strip `<|...|>`, `[...]`, `(...)` before WER and word parsing drops tag-only words; raw speaker turns plus Granite-shaped `episode.speakers`/`episode.chunks` and Gemini-style speaker ids on words/segments; `confidence_source: none` and `confidence_missing_fields` on Fish report/episode records; shared `_run_chunked_api` gained `endpoint_path`, per-episode kwargs/cache-salt and raw `speaker_turns` passthrough; `_error_text` also reads Fish `{message, code}` errors; `_multipart` accepts the Fish `audio` field name; Fish family added to the router, non-GPU/fatal-CUDA checks, verdict caveat and CLI help.
+- `tools/asr_bakeoff.py`: added the `fish:` router/runner (`FishRun`, `run_fish`, `is_fish_name`, `fish_model`, `fish_is_direct`, `fish_label`), OpenRouter and Fish request builders, Fish/OpenRouter response parsers; `--fish-arm none|glossary` reusing the Granite glossary lookup/inventory with `fit_fish_keyterms` (128 terms, 50 chars, 8 words, forbidden chars/prefixes, case/width dedup, dropped terms counted and logged; the 1024-token total is documented in the README/code comment and reported by the server 400); word timestamps on both routes and `has_word_timestamps`/`timing_source` reporting; raw tagged text kept in the report while `strip_scoring_tags`/`normalise_words` strip `<|...|>`, `[...]`, `(...)` before WER and word parsing drops tag-only words; raw speaker turns plus Granite-shaped `episode.speakers`/`episode.chunks` and Gemini-style speaker ids on words/segments; `confidence_source: none` on the Fish report entry and every episode record, with `confidence_missing_fields` on the report entry; shared `_run_chunked_api` gained `endpoint_path`, per-episode kwargs/cache-salt and raw `speaker_turns` passthrough; `_error_text` also reads Fish `{message, code}` errors; `_multipart` accepts the Fish `audio` field name; Fish family added to the router, non-GPU/fatal-CUDA checks, verdict caveat and CLI help.
 - `tests/test_asr_bakeoff.py`: 27 Fish tests plus helpers (route dispatch, arm labels, keyterm fitting/limits/drops, OpenRouter and Fish request shapes, word-timestamp reporting, raw-tag/speaker-turn preserving, per-tag WER tests for `<|speaker:N|>`, `[laughter]`, `[高兴]`, `[悲しい]`, `(laughs)`, unknown-confidence report/episode fields, 429 backoff logging, failed-chunk server error, key never in logs/report/cache for both routes, no torch/numpy/transformers on the run path, CI-only fresh-import check, CLI default/glossary validation).
 - `docs/asr-bakeoff/README.md`: one new Fish section only (both routes, flags, two arms and limits, word timestamps, tags/speaker turns, unknown confidence, non-commercial free-tier terms, OpenRouter limits and upload/privacy note).
 - `changelog.d/asr-bakeoff-fish.md`: one new fragment under `### Added`.
@@ -92,6 +92,28 @@ Outcome: both reviewer findings fixed on `feat/asr-bakeoff-fish`; F1 formatted t
 - Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/asr_bakeoff.py tests/test_asr_bakeoff.py` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted`.
 - Full suite (exact): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6245 passed in 348.19s (0:05:48)`.
 - Gate (exact, all five changed files, exit 0): `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 295 hygiene finding(s) (0 blocking)`.
+- Commit: no trailer, not pushed.
+
+3. Escalations: none.
+
+### Round 3
+
+Outcome: all six critic findings fixed on `feat/asr-bakeoff-fish`, each code fix with a test that failed before it; criteria unchanged; no push.
+
+1. What changed:
+
+- `tools/asr_bakeoff.py`: the direct Fish route now requires the exact `transcribe-2-pro` model header (`FISH_DIRECT_MODELS`) and returns NOT RUN before any request for any other bare id; `run_fish` passes `timeout_s=max(API_TIMEOUT_S, 3.0 * eff_chunk)` (900 s at the 300 s default); a 400 naming `keyterms` is no longer classified as a verbose_json refusal, and `response_format` resets to `verbose_json` at every episode start; `FishRun` report entries now carry `speaker_id_scope: per-chunk`; `--api-silence-chunks` help now says `api:/fish: entrants`.
+- `tests/test_asr_bakeoff.py`: added tests for the exact direct-model header (4 refused names, no request sent), the transport timeout at 300/779/1 s chunks (900/2337/180 s), a keyterms 400 leaving the next episode on verbose_json, a verbose_json fallback resetting on the next episode, and the `--help` silence-chunks wording; extended the Fish report test with `speaker_id_scope: per-chunk`.
+- `docs/asr-bakeoff/README.md`: added the sentence that shared chunking splits conversations, Fish speaker ids reset per chunk, and Fish recommends whole recordings up to 60 minutes.
+- `.procoder/todo/20261221-asr-bakeoff-fish.md`: reworded the original Result lines on the 1024-token total and `confidence_missing_fields` to match the code; formatted the task file; criteria untouched.
+
+2. Evidence:
+
+- RED before fixes (combined selection): `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k "non_exact_model or keyterms_400 or response_format_resets or silence_chunks_for_fish or marks_unknown_confidence"` -> `8 failed, 312 deselected in 0.98s`. Timeout test reverted separately: `2 failed, 1 passed, 317 deselected in 0.20s` (300 s and 779 s cases failed without `timeout_s`).
+- Targeted Fish tests after fixes: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k fish` -> `38 passed, 282 deselected in 0.15s`.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/asr_bakeoff.py tests/test_asr_bakeoff.py` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted`.
+- Full suite (exact): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6255 passed in 317.37s (0:05:17)`.
+- Gate (exact, all five changed files, exit 0): `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 300 hygiene finding(s) (0 blocking)`.
 - Commit: no trailer, not pushed.
 
 3. Escalations: none.
