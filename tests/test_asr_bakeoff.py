@@ -4721,3 +4721,24 @@ def test_cli_logs_the_default_fish_arm_and_requires_glossaries(monkeypatch, caps
     assert "--fish-arm not given: using the default, none" in capsys.readouterr().out
     with pytest.raises(SystemExit):
         ab.main(["e.mkv", "--models", "fish:transcribe-2-pro", "--fish-arm", "glossary"])
+
+
+def test_fish_speaker_turns_passthrough_skips_turns_without_a_speaker(monkeypatch, _no_network):
+    """A Fish speaker_turns entry with no speaker is skipped like granite_speaker_turns drops it."""
+    t = _Transport(
+        _fish_ok(
+            text="Hello bye",
+            segments=[{"text": "Hello", "start": 0.0, "end": 0.3}, {"text": "bye", "start": 0.5, "end": 0.8}],
+            speaker_turns=[
+                {"text": "Hello", "start": 0.0, "end": 0.3},
+                {"speaker": None, "text": "also unlabelled", "start": 0.3, "end": 0.4},
+                {"speaker": "speaker:1", "text": "bye", "start": 0.5, "end": 0.8},
+            ],
+        )
+    )
+    run = _run_fish(monkeypatch, t, name=FISH_DIRECT, seconds=1)
+    ep = run.episodes[0]
+    assert "error" not in ep
+    assert all(turn.get("speaker") for turn in ep["speakers"])
+    assert [(turn["speaker"], turn["text"]) for turn in ep["speakers"]] == [("speaker:1", "bye")]
+    assert ep["chunks"] == [{"start": 0.0, "end": 1.0}]

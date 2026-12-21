@@ -2510,12 +2510,15 @@ def _run_chunked_api(
                     for turn in raw_turns:
                         if not isinstance(turn, dict):
                             continue
+                        speaker = turn.get("speaker")
+                        if not isinstance(speaker, str) or not speaker:
+                            continue  # match granite_speaker_turns: a speakerless turn is never emitted
                         t_start, t_end, t_text = turn.get("start"), turn.get("end"), turn.get("text")
                         if not (isinstance(t_start, (int, float)) and isinstance(t_end, (int, float)) and t_text):
                             continue
                         ep_speakers.append(
                             {
-                                "speaker": turn.get("speaker"),
+                                "speaker": speaker,
                                 "start": t_start,
                                 "end": t_end,
                                 "text": t_text,

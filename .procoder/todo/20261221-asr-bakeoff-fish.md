@@ -46,12 +46,14 @@ Run the full suite with `.venv/bin` first on PATH and `procoder check`; paste th
 Outcome: a Fish Transcribe 2 Pro entrant (`fish:<model>`) is implemented, tested and committed on `feat/asr-bakeoff-fish` at HEAD `409de2f` (no trailer; not pushed). It uses the shared API transport on both routes: namespaced `fish:fish-audio/transcribe-2-pro:free` runs through the OpenAI-shaped OpenRouter route (`_run_chunked_api` with `run_api` flags, chunking, caching, retries), and bare `fish:transcribe-2-pro` runs through the smallest separate Fish `/v1/asr` request path (header model, `audio` multipart field, repeated `keyterms`). No network or real key was used.
 
 1. What changed:
+
 - `tools/asr_bakeoff.py`: added the `fish:` router/runner (`FishRun`, `run_fish`, `is_fish_name`, `fish_model`, `fish_is_direct`, `fish_label`), OpenRouter and Fish request builders, Fish/OpenRouter response parsers; `--fish-arm none|glossary` reusing the Granite glossary lookup/inventory with `fit_fish_keyterms` (128 terms, 50 chars, 8 words, forbidden chars/prefixes, case/width dedup, dropped terms counted and logged; the server-side 1024-token total is named in the log/summary note); word timestamps on both routes and `has_word_timestamps`/`timing_source` reporting; raw tagged text kept in the report while `strip_scoring_tags`/`normalise_words` strip `<|...|>`, `[...]`, `(...)` before WER and word parsing drops tag-only words; raw speaker turns plus Granite-shaped `episode.speakers`/`episode.chunks` and Gemini-style speaker ids on words/segments; `confidence_source: none` and `confidence_missing_fields` on Fish report/episode records; shared `_run_chunked_api` gained `endpoint_path`, per-episode kwargs/cache-salt and raw `speaker_turns` passthrough; `_error_text` also reads Fish `{message, code}` errors; `_multipart` accepts the Fish `audio` field name; Fish family added to the router, non-GPU/fatal-CUDA checks, verdict caveat and CLI help.
 - `tests/test_asr_bakeoff.py`: 27 Fish tests plus helpers (route dispatch, arm labels, keyterm fitting/limits/drops, OpenRouter and Fish request shapes, word-timestamp reporting, raw-tag/speaker-turn preserving, per-tag WER tests for `<|speaker:N|>`, `[laughter]`, `[高兴]`, `[悲しい]`, `(laughs)`, unknown-confidence report/episode fields, 429 backoff logging, failed-chunk server error, key never in logs/report/cache for both routes, no torch/numpy/transformers on the run path, CI-only fresh-import check, CLI default/glossary validation).
 - `docs/asr-bakeoff/README.md`: one new Fish section only (both routes, flags, two arms and limits, word timestamps, tags/speaker turns, unknown confidence, non-commercial free-tier terms, OpenRouter limits and upload/privacy note).
 - `changelog.d/asr-bakeoff-fish.md`: one new fragment under `### Added`.
 
 2. Evidence (all commands run from the checkout with `.venv/bin` first on PATH where noted):
+
 - Targeted Fish tests: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k fish` -> `27 passed, 282 deselected in 0.42s`.
 - All bake-off tests: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py` -> `309 passed in 3.48s`.
 - Full suite (exact outcome): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6244 passed in 339.95s (0:05:39)`.
@@ -70,3 +72,33 @@ Outcome: a Fish Transcribe 2 Pro entrant (`fish:<model>`) is implemented, tested
 3. Escalations: none.
 
 Verification: full suite and gate ran in the foreground over the committed change; no push made.
+
+### Round 2
+
+Outcome: both reviewer findings fixed on `feat/asr-bakeoff-fish`; F1 formatted this task file so the gate is clean on all five changed files while keeping the reviewer's `## Review` section; F2 skips Fish `speaker_turns` entries with no speaker to match `granite_speaker_turns`. No push.
+
+1. What changed:
+
+- `tools/asr_bakeoff.py`: the `speaker_turns` passthrough now drops a turn whose `speaker` is missing, null or empty, matching `granite_speaker_turns` (which never emits a speakerless row); chunk spans still land on the episode.
+- `tests/test_asr_bakeoff.py`: added `test_fish_speaker_turns_passthrough_skips_turns_without_a_speaker` (failed before the fix: `episode.speakers` contained a null-speaker row); Fish subset now 28 tests.
+- `.procoder/todo/20261221-asr-bakeoff-fish.md`: formatted with `procoder format` through a temp file; reviewer's `## Review` section kept; this Round 2 added under `## Result`.
+
+2. Evidence:
+
+- RED before F2 fix: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k speaker_turns_passthrough_skips` -> `1 failed, 309 deselected in 0.79s` (null-speaker row reached `episode.speakers`).
+- Targeted Fish tests after fix: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k fish` -> `28 passed, 282 deselected in 0.18s`.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/asr_bakeoff.py tests/test_asr_bakeoff.py` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted`.
+- Full suite (exact): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6245 passed in 348.19s (0:05:48)`.
+- Gate (exact, all five changed files, exit 0): `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 295 hygiene finding(s) (0 blocking)`.
+- Commit: no trailer, not pushed.
+
+3. Escalations: none.
+
+## Review
+
+2df6e33 reviewer @ code-reviewer2: REJECT, verdict file reviews/20261221-asr-bakeoff-fish/reviewer-2df6e33.json
+
+- [SPEC] .procoder/todo/20261221-asr-bakeoff-fish.md:48 — the commit gate is not clean at HEAD. `procoder check` over the five changed files reports `4 clean, 1 unformatted, 0 unchecked, 0 out of scope` and exits 1, naming this task file: the Result commit 2df6e33 wrote the Result without `procoder format`, and prettier wants a blank line after "1. What changed:" (line 48) and after the bullet list (line 54). The Result's pasted gate (`4 clean, 0 unformatted ... rc 0`) is from the code commit 409de2f, before the Result existed, so it does not describe the final state. Fix: `procoder format .procoder/todo/20261221-asr-bakeoff-fish.md` and re-run the gate; the code itself needs no change.
+- [NIT] tools/asr_bakeoff.py:2516 — the Fish `speaker_turns` passthrough appends a turn whose `speaker` is null, while the Granite path (`granite_speaker_turns`) drops a speakerless word and never emits such a row. A Fish response whose `speaker_turns` entry has no speaker therefore produces an `episode.speakers` row the Granite entrant never produces, for the #134 consumer. Fix: skip a turn with no speaker, as the Granite path does.
+
+Unverified: the Fish and OpenRouter doc claims (field names, the 128/50/8 and 1024-token limits, the 20 req/min and 50/1000 per day free limits, the non-commercial terms) are taken from the Result's citations; I did not re-fetch the pages. The live routes were not exercised (no key, by design).
