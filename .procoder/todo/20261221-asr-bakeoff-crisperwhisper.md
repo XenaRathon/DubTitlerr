@@ -104,7 +104,7 @@ Outcome: lead correction applied. CrisperWhisper is a local GPU entrant and is n
 - Targeted tests after the fix: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k "crisper or distil or routing" -q` -> exit 0; same selector without the extra `-q` -> `34 passed, 320 deselected in 0.24s`, exit 0.
 - Full suite (exact): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6289 passed in 318.82s (0:05:18)`, exit 0.
 - Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/asr_bakeoff.py tests/test_asr_bakeoff.py` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted`.
-- Gate on all five changed files: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 320 hygiene finding(s) (0 blocking)`, exit 0.
+- Gate on all five changed files: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 321 hygiene finding(s) (0 blocking)`, exit 0.
 - Commit: no trailer, not pushed.
 
 3. Escalations: none.
