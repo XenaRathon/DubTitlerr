@@ -225,41 +225,47 @@ id such as `fish:fish-audio/transcribe-2-pro:free` uses OpenRouter's OpenAI-comp
 [OpenRouter model guide](https://openrouter.ai/fish-audio/transcribe-2-pro:free/llms.txt)). The entrant takes the base
 URL and the **name** of the key environment variable from the existing `--api-base` and `--api-key-env` flags (defaults:
 OpenRouter base and `OPENROUTER_API_KEY`, or Fish's base and `FISH_API_KEY` for a bare model id); the key is read from
-the environment and never printed, logged, cached or written to the report. Chunking, 429/5xx backoff, auth stop and
-per-chunk/per-episode JSONL resume are shared with `api:`; a failed chunk names the chunk and the server's error.
+the environment and never printed, logged, cached or written to the report. The OpenRouter route supports word and
+segment timestamps but rejects `diarize` and `keyterms`; it sends neither field, and speaker markers arrive inline in
+the text as `<|speaker:N|>` tags. Fish's own endpoint supports word timestamps and the `keyterms` arm. Chunking,
+429/5xx backoff, auth stop and per-chunk/per-episode JSONL resume are shared with `api:`; a failed chunk names the chunk
+and the server's error.
 
 ```sh
 export OPENROUTER_API_KEY=...
 python3 tools/asr_bakeoff.py "$EP1" "$EP2" \
   --models fish:fish-audio/transcribe-2-pro:free --fish-arm none \
   --ref "$(basename "$EP2")=$EP2_SDH_SRT" --out /scratch/fish-none.json
-python3 tools/asr_bakeoff.py "$EP1" "$EP2" \
-  --models fish:fish-audio/transcribe-2-pro:free --fish-arm glossary --glossaries glossaries \
-  --ref "$(basename "$EP2")=$EP2_SDH_SRT" --out /scratch/fish-glossary.json
-# Fish's own endpoint, same arms:
+# Fish's own endpoint supports both arms:
 export FISH_API_KEY=...
 python3 tools/asr_bakeoff.py "$EP1" "$EP2" --models fish:transcribe-2-pro --fish-arm none --out /scratch/fish-direct.json
+python3 tools/asr_bakeoff.py "$EP1" "$EP2" \
+  --models fish:transcribe-2-pro --fish-arm glossary --glossaries glossaries \
+  --ref "$(basename "$EP2")=$EP2_SDH_SRT" --out /scratch/fish-glossary.json
 ```
 
-- **Two arms.** `--fish-arm none` (default, logged) sends no keyterms. `--fish-arm glossary` takes the show's glossary
+- **Two arms.** `--fish-arm none` (default, logged) sends no keyterms on either route. `--fish-arm glossary` takes the show's glossary
   through the same lookup and inventory as the Granite biasing path (`names`, `phrases` and canonical `hard_fixes`
   values) and fits it to Fish's documented keyterm limits: at most 128 terms, each at most 50 characters and 8 words,
   without an ASCII comma, backslash, `< > [ ] { }`, control/invisible characters, or a reserved
   `style:`/`format:`/`verbatim:`/`tags:`/`language hint:`/`glossary:` prefix; case/width duplicates are collapsed. Every
   dropped term is counted and sampled in the log. Fish also limits all terms together to 1024 tokens, which the server
   enforces (a 400 error names `keyterms[position]`). The report label carries the arm (`(arm=none)` or
-  `(arm=glossary)`), so both runs merge into one report.
+  `(arm=glossary)`), so both runs merge into one report. `keyterms` is available only on Fish's own endpoint; a
+  namespaced OpenRouter id with `--fish-arm glossary` is `NOT RUN` before any request and points to the bare direct id
+  `fish:transcribe-2-pro`, because the OpenRouter route refuses keyterms.
 - **Word timestamps on.** Both routes request word-level timings (`timestamp_granularities[]=word` on OpenRouter,
   `ignore_timestamps=false` on Fish's own API). The report records `has_word_timestamps` and `timing_source` (`word`,
   `segment` or `text`), so a run that did not get word times says so.
 - **Tags and speaker turns.** Speaker markers (`<|speaker:N|>`) and bracketed audio-event/cue text (`[laughter]`,
   `[高兴]`, any language) stay in the raw reported transcript but are stripped before WER scoring the same way as the
-  #136 tag stripping, and never count as words. Speaker turns are kept in the Granite/Gemini report shape
-  (`episode.speakers` turns, `episode.chunks`, speaker ids on words/segments) for later speaker scoring; no speaker
-  metric is built here. The shared chunker splits every episode (300 s default), so conversations are split across
-  requests and speaker ids reset per chunk (`speaker_id_scope: per-chunk` on the report entry); Fish's guide recommends
-  sending the whole recording, up to 60 minutes, in one request because speaker labels are consistent only within one
-  response.
+  #136 tag stripping, and never count as words. On Fish's own endpoint, timed `speaker_turns` are kept in the
+  Granite/Gemini report shape (`episode.speakers` turns, `episode.chunks`, speaker ids on words/segments) for later
+  speaker scoring; the OpenRouter route returns no speaker labels on `words`, and text speaker tags are not turned into
+  timed turns. No speaker metric is built here. The shared chunker splits every episode (300 s default), so
+  conversations are split across requests and speaker ids reset per chunk (`speaker_id_scope: per-chunk` on the report
+  entry); Fish's guide recommends sending the whole recording, up to 60 minutes, in one request because speaker labels
+  are consistent only within one response.
 - **Confidence unknown.** Fish documents no per-word or per-segment confidence, so the report and every episode record
   carry `confidence_source: none` (unknown, never clean).
 - **Free tier and terms.** Fish's Terms of Use (https://fish.audio/terms/) license the free services for internal,

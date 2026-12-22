@@ -4441,18 +4441,13 @@ def test_make_fish_keyterms_none_is_none_and_glossary_needs_glossaries():
         ab.make_fish_keyterms_fn("everything", "/g")
 
 
-def test_fish_openrouter_request_is_openai_shaped_with_word_timestamps_and_arm_keyterms(monkeypatch, _no_network):
+def test_fish_openrouter_request_omits_diarize_and_keyterms_and_reports_word_times(monkeypatch, _no_network):
     t = _Transport(
         _fish_ok(
             words=[{"word": "Hello", "start": 0.0, "end": 0.2}, {"word": "there.", "start": 0.2, "end": 0.4}],
             segments=[{"start": 0.0, "end": 0.4, "text": "Hello there."}],
             text="Hello there.",
-        ),
-        _fish_ok(
-            words=[{"word": "Hello", "start": 0.0, "end": 0.2}],
-            segments=[{"start": 0.0, "end": 0.2, "text": "Hello"}],
-            text="Hello",
-        ),
+        )
     )
     run = _run_fish(monkeypatch, t, name=FISH_OPENROUTER, seconds=1)
     assert run.ok and run.family == "fish-transcribe"
@@ -4465,22 +4460,88 @@ def test_fish_openrouter_request_is_openai_shaped_with_word_timestamps_and_arm_k
     assert ("response_format", "verbose_json") in plain
     assert ("timestamp_granularities[]", "word") in plain
     assert ("timestamp_granularities[]", "segment") in plain
-    assert ("diarize", "true") in plain
+    assert not any(n == "diarize" for n, _ in plain)
     assert not any(n.startswith("keyterms") for n, _ in plain)
+    assert [w["text"] for w in run.words] == ["Hello", "there."]
+    assert run.has_timestamps is True
+    assert run.episodes[0]["timing"] == "word"
 
-    t2 = _Transport(_fish_ok(words=[{"word": "hello", "start": 0.0, "end": 0.2}], text="hello"))
-    run2 = _run_fish(
+
+@pytest.mark.parametrize("keyterms_for", [None, lambda v: ["Luffy", "Nami"]])
+def test_fish_openrouter_glossary_arm_is_not_run_before_any_request(monkeypatch, capsys, _no_network, keyterms_for):
+    t = _Transport()
+    run = _run_fish(
         monkeypatch,
-        t2,
+        t,
         name=FISH_OPENROUTER,
         seconds=1,
         arm="glossary",
-        keyterms_for=lambda v: ["Luffy", "Nami"],
+        keyterms_for=keyterms_for,
     )
-    assert run2.ok, run2.error
-    plain2 = [(n, v.decode()) for n, fn, _, v in t2.fields(0) if fn is None]
-    assert ("keyterms[]", "Luffy") in plain2 and ("keyterms[]", "Nami") in plain2
-    assert run2.fish_arm == "glossary"
+    assert not run.ok
+    assert t.calls == []
+    assert "NOT RUN" in capsys.readouterr().out
+    assert "keyterms" in run.error.lower()
+    assert "refuses" in run.error.lower()
+    assert "route" in run.error.lower()
+    assert FISH_DIRECT in run.error
+
+
+def test_fish_openrouter_old_shape_cache_is_not_reused_and_other_entrant_cache_stays_valid(monkeypatch, tmp_path, _no_network):
+    import hashlib
+    import re
+
+    video = "Show - S01E01.mkv"
+    out_path = str(tmp_path / "fish.json")
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "_", FISH_OPENROUTER)
+    cache_path = tmp_path / f"fish.json.{slug}.jsonl"
+    input_key = hashlib.sha256(os.path.abspath(video).encode("utf-8")).hexdigest()
+    old_base = f"{ab.API_BASE_DEFAULT}|parser=fish|route=openrouter|arm=none"
+    old_chunk = {
+        "base": old_base,
+        "chunk_s": 1.0,
+        "kind": "chunk",
+        "input": input_key,
+        "index": 0,
+        "start": 0.0,
+        "end": 1.0,
+        "result": {
+            "text": "old",
+            "words": [],
+            "segments": [{"text": "old"}],
+            "timing": "text",
+            "unaligned": 1,
+        },
+    }
+    old_episode = {
+        "base": old_base,
+        "chunk_s": 1.0,
+        "kind": "episode",
+        "input": input_key,
+        "ep": {"episode": video, "wall_s": 0.0, "text": "old"},
+        "words": [],
+        "segments": [],
+    }
+    cache_path.write_text(json.dumps(old_chunk) + "\n" + json.dumps(old_episode) + "\n")
+    t = _Transport(_fish_ok(words=[{"word": "new", "start": 0.0, "end": 0.2}], text="new"))
+    run = _run_fish(
+        monkeypatch,
+        t,
+        videos=(video,),
+        name=FISH_OPENROUTER,
+        seconds=1,
+        chunk_s=1.0,
+        out_path=out_path,
+    )
+    assert len(t.calls) == 1
+    assert "resumed" not in run.episodes[0]
+    assert [w["text"] for w in run.words] == ["new"]
+
+    out_api = _offsetless_chunk_cache(tmp_path, video, ab.API_BASE_DEFAULT, out_name="api.json", word="cached")
+    t_api = _Transport()
+    run_api = _run_api(monkeypatch, t_api, videos=(video,), seconds=1, chunk_s=1.0, out_path=out_api)
+    assert t_api.calls == []
+    assert [w["text"] for w in run_api.words] == ["cached"]
 
 
 def test_fish_direct_request_has_fish_shape_and_preserves_raw_tags_speaker_turns_and_unknown_confidence(monkeypatch, _no_network):
