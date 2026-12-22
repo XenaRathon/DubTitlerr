@@ -120,6 +120,52 @@ its WER.
 suffix. The docs state no numeric keyword cap; the harness keeps the first 60 unique terms and logs truncation. The two
 arms stay distinct in a merged report through the `bias=` label.
 
+## CrisperWhisper 2.0
+
+`--models nyralabs/CrisperWhisper2.0_large` (also `_turbo`, `_medium`, `_small`) runs CrisperWhisper 2.0 through the
+`crisperwhisper` package's `transformers` backend in its own venv. The `[ct2]` extra needs
+`ctranslate2-crisperwhisper`, a fork that conflicts with `faster-whisper`, so this entrant stays on the transformers
+route ([package documentation](https://github.com/nyrahealth/CrisperWhisper/blob/main/DOCS.md)). `--crisper-mode
+verbatim|intended` selects the decoder prompt prefix: `verbatim` keeps fillers and disfluencies, `intended` is the
+default (logged) and carries `mode=` in the report label so the two runs never merge as one entrant. The package is
+imported lazily inside the runner; in a venv without it the entrant is `NOT RUN` with a clear line and every other
+entrant still imports and runs.
+
+```sh
+python3.11 -m venv .venv-crisper
+.venv-crisper/bin/pip install "crisperwhisper[transformers]"
+.venv-crisper/bin/python tools/asr_bakeoff.py "$EP1" "$EP2" \
+  --models nyralabs/CrisperWhisper2.0_large --crisper-mode intended --out /scratch/crisper.json
+```
+
+Do not install `faster-whisper` or upstream `ctranslate2` in this venv beside the `[ct2]` extra: upstream overwrites the
+fork's files in site-packages (the package docs warn about this). Prefer a dedicated venv with only
+`crisperwhisper[transformers]`.
+
+- **Report fields.** The entry carries `crisper_mode`, `has_word_timestamps`, `timing_source` (`word` when word times
+  came back, otherwise `text`), `confidence_source`, `confidence_missing_fields` and `words` rows of
+  `{text, start, end, prob}`. Word timestamps come from the package's cross-attention Viterbi alignment. Per-word
+  probabilities are carried as returned (a real 0.0 stays 0.0); because the package gives no segment `avg_logprob` or
+  `no_speech_prob`, probabilities present makes `confidence_source: partial` with
+  `confidence_missing_fields: ["avg_logprob", "no_speech_prob"]`. With no probability at all the report says
+  `confidence_source: none`, `prob: null` and missing fields `["avg_logprob", "no_speech_prob", "prob"]`; unknown is
+  never reported as clean. `hotwords` is never passed: it is a Pro feature and passing it to the free models warns and
+  degrades them.
+- **Long audio and mode.** Each episode is passed whole to the package's `continuation` longform path: audio longer
+  than 30 s is sliced into overlapping 30 s windows at a 26 s stride, each next chunk is conditioned on the last
+  confirmed words, and timestamps are mapped back to the original audio, so a 24 minute episode needs one model load
+  and one transcription call. `verbatim` and `intended` differ only by the decoder prompt prefix.
+- **Tags and fillers.** Verbatim output can contain bracket fillers and vocal events (`[UM]`, `[UH]`, `[laughter]`, ...)
+  and prompt markers (`[verbatim_N]`, `[intended_N]`, `<htx>`, `<ehtx>`, `<vtx>`, `<evtx>`, `<ctx>`, `<ectx>`, `<sot>`,
+  `<eot>`). Scoring strips all of these before WER, so no tag or marker counts as a word; the raw transcript stays in
+  the report.
+- **Licence.** The inference code is MIT, but the model weights and every output are under the nyra health
+  Non-Commercial Research License (https://huggingface.co/nyralabs/CrisperWhisper2.0_large/blob/main/LICENSE.md):
+  benchmarking and other non-commercial research only, nothing bundled and nothing shipped. Pro weights are commercial
+  only.
+
+Distil-Whisper large-v3.5: `--models distil-large-v3.5` loads on the faster-whisper runner; faster-whisper 1.2.1 maps that built-in name to `distil-whisper/distil-large-v3.5-ct2` in its `_MODELS` table (`faster_whisper/utils.py:28`), while the plain transformers checkpoint `distil-whisper/distil-large-v3.5` does not load there.
+
 ## Running an API entrant (OpenAI-compatible transcription)
 
 `--models api:<model>` sends the episode audio to an OpenAI-compatible `POST <base>/audio/transcriptions` endpoint,

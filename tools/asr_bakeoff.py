@@ -282,10 +282,13 @@ def _reraise_if_fatal_cuda(exc: BaseException, run: object) -> None:
 def strip_scoring_tags(text: str) -> str:
     """Remove the balanced ``<|...|>``, ``[...]`` and ``(...)`` tag spans from ``text``.
 
-    Shared by WER normalisation and the Fish entrant's word parsing so a speaker marker
-    or audio-event cue is never scored as a word; only balanced spans are stripped, so
-    an unbalanced opener keeps the words after it."""
+    Also removes CrisperWhisper's prompt markers (``<htx>``, ``<ehtx>``, ``<vtx>``,
+    ``<evtx>``, ``<ctx>``, ``<ectx>``, ``<sot>``, ``<eot>``) so those never score as
+    words. Shared by WER normalisation and the Fish entrant's word parsing so a speaker
+    marker or audio-event cue is never scored as a word; only balanced spans are
+    stripped, so an unbalanced opener keeps the words after it."""
     text = re.sub(r"<\|[^|]*\|>", " ", text)
+    text = re.sub(r"</?(?:htx|ehtx|vtx|evtx|ctx|ectx|sot|eot)>", " ", text)
     text = re.sub(r"\[[^\]]*\]", " ", text)
     text = re.sub(r"\([^)]*\)", " ", text)
     return text
@@ -1901,6 +1904,207 @@ def run_granite(
 
     run.peak_vram_mib = peak
     del model, processor
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    time.sleep(3)
+    return run
+
+
+# ---------------------------------------------------------- CrisperWhisper 2.0 entrant
+#
+# Docs read 2026-12-21:
+#   https://github.com/nyrahealth/CrisperWhisper/blob/main/DOCS.md
+#     nyralabs/CrisperWhisper2.0_{large,turbo,medium,small} (Pro weights commercial only);
+#     `CrisperWhisperModel(model, backend="transformers", compute_type=..., device=...)`;
+#     `model.transcribe(audio, language="en", mode="verbatim"|"intended", hotwords=..., sr=...,
+#     longform_strategy="continuation", word_timestamps=True, word_confidence=True)`;
+#     `mode` is only the decoder prompt prefix (verbatim keeps fillers [UM]/[UH], intended is clean);
+#     hotwords are Pro-only and warn or degrade on standard models; word_confidence attaches
+#     WordTimestamp.probability (mean token probability) and implies timestamps; the package
+#     longform path slices >30 s audio into overlapping 30 s windows (26 s stride) and continues
+#     each chunk with context words, mapping timestamps to original audio; WordTimestamp fields
+#     are word/start/end plus probability/tokens with word_confidence and timing_confidence/kind/
+#     phones with forced_aligner only; result.words is None/empty without timestamps.
+#   https://huggingface.co/nyralabs/CrisperWhisper2.0_large/raw/main/LICENSE.md
+#     inference code MIT; model weights and every output under the nyra health Non-Commercial
+#     Research License, commercial use requires a separate licence.
+#   https://raw.githubusercontent.com/nyrahealth/CrisperWhisper/main/crisperwhisper/prompt.py
+#     prompt markers [verbatim_N], [intended_N], <htx>..<ehtx>, <vtx>..<evtx>, <ctx>..<ectx>,
+#     <sot>..<eot>; strip_prompt_artifacts removes them from decoded output, and WER normalisation
+#     strips them too so no marker can score as a word.
+CRISPER_ORG_PREFIX = "nyralabs/"
+CRISPER_MODES = ("verbatim", "intended")
+CRISPER_MODE_DEFAULT = "intended"
+CRISPER_LANGUAGE = "en"
+CRISPER_SAMPLE_RATE = 16000
+
+
+class CrisperRun(NemoRun):
+    """Result record for one CrisperWhisper 2.0 entrant (mode plus confidence source/missing fields)."""
+
+    family = "crisperwhisper"
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.crisper_mode = CRISPER_MODE_DEFAULT
+        self.confidence_source = "none"
+        self.confidence_missing_fields = ["avg_logprob", "no_speech_prob", "prob"]
+
+
+def is_crisper_name(name: str) -> bool:
+    """Route a ``nyralabs/...`` CrisperWhisper id to the transformers runner (checked before is_whisper_name)."""
+    return name.lower().startswith(CRISPER_ORG_PREFIX)
+
+
+def crisper_label(label: str, mode: str) -> str:
+    """The report label with the decoder mode, so verbatim and intended runs never merge as one entrant."""
+    suffix = f"mode={mode}"
+    return f"{label[:-1]}, {suffix})" if label.endswith(")") else f"{label} ({suffix})"
+
+
+def crisper_mode(value: str | None) -> str:
+    """--crisper-mode, or the default -- saying so when it falls back."""
+    if value is None:
+        print(f"  --crisper-mode unset: using the default {CRISPER_MODE_DEFAULT!r}", flush=True)
+        return CRISPER_MODE_DEFAULT
+    return value
+
+
+def crisper_confidence(words: list[dict]) -> tuple[str, list[str]]:
+    """0.4.5 confidence source and missing fields for CrisperWhisper's per-word probabilities.
+
+    The package has no segment avg_logprob or no_speech_prob, so complete per-word probabilities
+    are ``partial`` and anything missing is ``none``/partial with the missing field named."""
+    any_prob = any(word.get("prob") is not None for word in words)
+    all_prob = bool(words) and all(word.get("prob") is not None for word in words)
+    source = "partial" if any_prob else "none"
+    missing = ["avg_logprob", "no_speech_prob"]
+    if not all_prob:
+        missing.append("prob")
+    return source, missing
+
+
+def crisper_words_from_result(result: object) -> tuple[list[dict], int]:
+    """One CrisperWhisper result -> (harness words, unaligned count).
+
+    Carries a real per-word probability as ``prob`` (never coerces a missing one to 0.0/1.0), drops
+    tag-only words so fillers and prompt markers never count as words, and counts words without
+    usable timings as unaligned."""
+    words: list[dict] = []
+    unaligned = 0
+    for entry in getattr(result, "words", None) or []:
+        raw = getattr(entry, "word", None)
+        if not isinstance(raw, str):
+            raw = getattr(entry, "text", "")
+        cleaned = strip_scoring_tags(str(raw or "")).strip()
+        if not cleaned:
+            continue
+        start, end = getattr(entry, "start", None), getattr(entry, "end", None)
+        if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+            unaligned += 1
+            continue
+        prob = getattr(entry, "probability", None)
+        prob_value = float(prob) if isinstance(prob, (int, float)) and not isinstance(prob, bool) else None
+        words.append({"text": cleaned, "start": float(start), "end": float(end), "prob": prob_value})
+    return words, unaligned
+
+
+def run_crisper(model_name: str, videos: list[str], device: str, mode: str | None = None) -> CrisperRun:
+    """Transcribe every episode with one CrisperWhisper 2.0 model on the transformers backend, then unload it.
+
+    The package is imported lazily here (its own venv; the [ct2] extra conflicts with faster-whisper).
+    Audio longer than 30 s is passed whole to the package's longform continuation path; hotwords are
+    never passed (Pro-only, they warn or degrade the standard models)."""
+    run = CrisperRun(model_name)
+    eff_mode = crisper_mode(mode)
+    run.crisper_mode = eff_mode
+    run.label = crisper_label(f"{model_name} (fp16)" if device == "cuda" else model_name, eff_mode)
+    if eff_mode not in CRISPER_MODES:
+        run.error = f"--crisper-mode {eff_mode!r}: expected one of {CRISPER_MODES}"
+        print(f"  {model_name}: NOT RUN: {run.error}", flush=True)
+        return run
+    try:
+        from crisperwhisper import CrisperWhisperModel  # lazy: own venv, transformers extra
+    except ImportError as e:
+        run.error = (
+            f"crisperwhisper is not installed ({type(e).__name__}: {e}); install crisperwhisper[transformers] in its own venv"
+        )
+        print(f"  {model_name}: NOT RUN: {run.error}", flush=True)
+        return run
+    try:
+        import torch  # lazy: GPU stack
+    except ImportError as e:
+        run.error = (
+            f"crisperwhisper transformers backend needs torch ({type(e).__name__}: {e}); "
+            "install crisperwhisper[transformers] in its own venv"
+        )
+        print(f"  {model_name}: NOT RUN: {run.error}", flush=True)
+        return run
+    t_load = time.monotonic()
+    try:
+        model = CrisperWhisperModel(
+            model_name,
+            backend="transformers",
+            compute_type="float16" if device == "cuda" else "float32",
+            device=device,
+        )
+    except Exception as e:
+        _reraise_if_fatal_cuda(e, run)
+        run.error = f"{type(e).__name__}: {e}"
+        print(f"  {model_name}: LOAD FAILED: {run.error[:150]}", flush=True)
+        return run
+    run.load_s = round(time.monotonic() - t_load, 1)
+    print(f"  {model_name}: mode={eff_mode} backend=transformers longform=continuation", flush=True)
+    peak = vram_used_mib() or 0
+    for v in videos:
+        ep: dict = {"episode": os.path.basename(v), "confidence_source": "none"}
+        t0 = time.monotonic()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                wav = _extract_dub_wav(v, td)
+                if wav is None:
+                    ep["error"] = "no-eng-dub-or-extract-failed"
+                else:
+                    result = model.transcribe(
+                        wav_to_float32(wav),
+                        sr=CRISPER_SAMPLE_RATE,
+                        language=CRISPER_LANGUAGE,
+                        mode=eff_mode,
+                        longform_strategy="continuation",
+                        word_timestamps=True,
+                        word_confidence=True,
+                    )
+                    text = str(getattr(result, "text", "") or "").strip()
+                    ep_words, unaligned = crisper_words_from_result(result)
+                    if not text and ep_words:
+                        text = " ".join(word["text"] for word in ep_words)
+                    ep_conf, _ep_missing = crisper_confidence(ep_words)
+                    ep["confidence_source"] = ep_conf
+                    ep["timing"] = "word" if ep_words else "text"
+                    ep["segments"] = 1 if text else 0
+                    ep["text"] = text
+                    ep["unaligned_words"] = unaligned
+                    run.has_timestamps = run.has_timestamps or bool(ep_words)
+                    run.words.extend(ep_words)
+                    if text:
+                        run.segments.append({"text": text})
+                    else:
+                        ep["error"] = "empty-transcript"
+        except Exception as e:
+            _reraise_if_fatal_cuda(e, run)
+            ep["error"] = f"{type(e).__name__}: {e}"
+        ep["wall_s"] = round(time.monotonic() - t0, 1)
+        if device == "cuda":
+            torch.cuda.empty_cache()
+        peak = max(peak, vram_used_mib() or 0)
+        run.episodes.append(ep)
+        status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep.get('timing', 'text')} timings"
+        print(f"  {model_name}: {ep['episode'][:50]} {ep['wall_s']}s [{status}]", flush=True)
+    run.peak_vram_mib = peak
+    run.confidence_source, run.confidence_missing_fields = crisper_confidence(run.words)
+    # Full offload, then prove it: the next entrant must get the whole card.
+    del model
     gc.collect()
     if device == "cuda":
         torch.cuda.empty_cache()
@@ -4370,6 +4574,11 @@ def _entrant_label(name: str, run, *, device: str, compute_type: str, qwen_conte
         return name
     if is_fish_name(name):
         return fish_label(name, getattr(run, "fish_arm", "") or FISH_ARM_DEFAULT)
+    if is_crisper_name(name):
+        return crisper_label(
+            f"{name} (fp16)" if device == "cuda" else name,
+            getattr(run, "crisper_mode", "") or CRISPER_MODE_DEFAULT,
+        )
     if is_whisper_name(name):
         return f"{name} ({compute_type})"
     if is_qwen_name(name):
@@ -4411,6 +4620,7 @@ def run_entrant(
     granite_keywords_for=None,
     fish_arm: str = FISH_ARM_DEFAULT,
     fish_keyterms_for=None,
+    crisper_mode: str | None = None,
 ) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
 
@@ -4419,7 +4629,7 @@ def run_entrant(
     on cuda (neither has an int8 inference path -- see the module docstring), so two
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
-    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun | FishRun
+    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun | FishRun | CrisperRun
     try:
         if is_moss_name(name):  # first: a moss: model id can look like any other family
             run = run_moss(
@@ -4466,6 +4676,8 @@ def run_entrant(
                 arm=fish_arm,
                 keyterms_for=fish_keyterms_for,
             )
+        elif is_crisper_name(name):
+            run = run_crisper(name, videos, device, mode=crisper_mode)
         elif is_whisper_name(name):
             run = run_whisper(name, videos, compute_type, model_dir)
         elif is_qwen_name(name):
@@ -4527,6 +4739,14 @@ def run_entrant(
         entry["confidence_source"] = "none"
         entry["confidence_missing_fields"] = ["avg_logprob", "no_speech_prob", "prob"]
         entry["segment_rows"] = run.segments
+    if isinstance(run, CrisperRun):
+        entry["crisper_mode"] = run.crisper_mode
+        entry["confidence_source"] = getattr(run, "confidence_source", "none")
+        entry["confidence_missing_fields"] = list(
+            getattr(run, "confidence_missing_fields", ["avg_logprob", "no_speech_prob", "prob"])
+        )
+        timings = [ep["timing"] for ep in run.episodes if "timing" in ep and "error" not in ep]
+        entry["timing_source"] = max(timings, key=_TIMING_RANK.__getitem__) if timings else ("word" if run.words else "text")
     if not run.ok:
         entry["error"] = run.error
         entry["verdict"] = "did not load"
@@ -4685,12 +4905,18 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
             "confidence); speaker ids are per chunk/response and the raw tagged text and speaker turns stay in "
             "the report for later speaker scoring."
         )
+    if any(e.get("family") == "crisperwhisper" for e in report["entrants"]):
+        print(
+            "\nCAVEAT: CrisperWhisper 2.0 runs verbatim or intended mode and never receives hotwords; its "
+            "per-word probabilities are reported as confidence_source=partial when present (segment logprob and "
+            "no_speech fields are absent); long audio uses the package longform continuation path."
+        )
     print("\nNext: hand-read the transcripts on your noisiest episode. Blocklist and")
     print("agreement numbers cannot see wrong-but-plausible words.")
 
 
 def _is_non_gpu_entrant(name: str) -> bool:
-    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:") or is_fish_name(name)
+    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:") or is_fish_name(name) or is_crisper_name(name)
 
 
 def _entrant_family(name: str) -> str:
@@ -4702,6 +4928,8 @@ def _entrant_family(name: str) -> str:
         return "gemini"
     if is_fish_name(name):
         return FishRun.family
+    if is_crisper_name(name):
+        return CrisperRun.family
     if is_whisper_name(name):
         return WhisperRun.family
     if is_qwen_name(name):
@@ -4798,7 +5026,8 @@ def main(argv: list[str] | None = None) -> int:
         "api:<model> -> an OpenAI-compatible transcription API, "
         "moss:<model> -> an operator-run MOSS-Transcribe-Diarize server, "
         "gemini:<model> -> Gemini batch transcription, "
-        "fish:<model> -> Fish Transcribe 2 Pro (OpenRouter or Fish /v1/asr), everything else -> NeMo",
+        "fish:<model> -> Fish Transcribe 2 Pro (OpenRouter or Fish /v1/asr), "
+        "nyralabs/... -> CrisperWhisper 2.0 (transformers backend), everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
     ap.add_argument("--model-dir", default=os.environ.get("MODEL_DIR", "/models"))
@@ -4822,6 +5051,13 @@ def main(argv: list[str] | None = None) -> int:
         choices=COHERE_TRANSCRIPT_MODES,
         default=None,
         help=f"Cohere entrants: drop fillers (clean) or keep them (verbatim); default {COHERE_TRANSCRIPT_MODE_DEFAULT}, logged",
+    )
+    ap.add_argument(
+        "--crisper-mode",
+        choices=CRISPER_MODES,
+        default=None,
+        help="CrisperWhisper entrants: decoder prompt mode, verbatim (fillers and disfluencies) or intended (clean); "
+        f"default {CRISPER_MODE_DEFAULT!r}, logged when used",
     )
     ap.add_argument(
         "--qwen-context",
@@ -5008,7 +5244,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.moss_base is None and any(is_moss_name(n) for n in names):
         print(f"--moss-base not given: using the default, {MOSS_BASE_DEFAULT} (a local server takes no key)", flush=True)
     if any(
-        is_whisper_name(n) and not is_api_name(n) and not is_moss_name(n) and not is_gemini_name(n) and not is_fish_name(n)
+        is_whisper_name(n)
+        and not is_api_name(n)
+        and not is_moss_name(n)
+        and not is_gemini_name(n)
+        and not is_fish_name(n)
+        and not is_crisper_name(n)
         for n in names
     ):
         # Only whisper entrants need generate: it pulls in faster_whisper at module scope,
@@ -5061,6 +5302,7 @@ def main(argv: list[str] | None = None) -> int:
                 granite_keywords_for=granite_keywords_for,
                 fish_arm=fish_arm,
                 fish_keyterms_for=fish_keyterms_for,
+                crisper_mode=args.crisper_mode,
             )
         except Exception as e:
             if not is_fatal_cuda_error(e):
