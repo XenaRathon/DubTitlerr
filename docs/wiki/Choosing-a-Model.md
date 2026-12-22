@@ -93,7 +93,7 @@ song rules differ by source. The earlier Kaguya full-reference table is in
 
 Cloud speech backends are your choice with your own key; in these tests they did not beat the
 default. `ASR_BACKEND=audiocpp` selects the experimental Cohere Transcribe 2 backend through
-audio.cpp (you supply the binary and model); Gemini is a bake-off entrant in `tools/asr_bakeoff.py`.
+audio.cpp (you supply the binary and model); Gemini, Fish Transcribe 2 Pro and CrisperWhisper 2.0 are bake-off entrants in `tools/asr_bakeoff.py`.
 
 ---
 

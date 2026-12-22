@@ -73,18 +73,18 @@ the show.
   API with a key (see [Repair with a hosted model](How-To-Guides.md#repair-with-a-hosted-model)).
 - A library with English dub audio, laid out as `Show Name (Year)/Season 01/…S01E01…`.
 
-**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.5` rather than
+**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.6` rather than
 `:latest`; [Your first show](Your-First-Show.md) shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.4.5
+## What's new in 0.4.6
 
-0.4.5 adds a Scryer webhook receiver (`POST /api/webhook/scryer`) next to the Sonarr and Radarr webhooks, and makes unknown ASR confidence explicit: when a speech backend gives no confidence, the log, counters and `conf.json` say unknown instead of assuming full confidence. Existing faster-whisper output and caches are unchanged.
+0.4.6 sends fewer lines to the repair stage because English contractions and possessives of English words or glossary names no longer look like unknown names (measured as line selection only; no repair model was run), and adds Fish Transcribe 2 Pro and CrisperWhisper 2.0 to the developer-only speech-model bake-off tools. No upgrade steps are needed: output and stamps are unchanged.
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#045---2026-12-19) has the full list.
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#046---2026-12-22) has the full list.
 
 ---
 

@@ -61,7 +61,7 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.5
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.6
 docker compose up -d
 ```
 
@@ -102,19 +102,19 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.4.5
+## What's new in 0.4.6
 
-0.4.5 needs no upgrade steps and keeps the default speech model and sidecar output.
+0.4.6 needs no upgrade steps and keeps the default speech model and sidecar output.
 
-- **Scryer webhook receiver.** `POST /api/webhook/scryer` queues Scryer imports and upgrades through the same queue as the Sonarr and Radarr webhooks. Scryer puts the token in the URL (`?token=`), because its webhook plugin cannot send headers.
-- **Explicit unknown speech confidence.** When a speech backend supplies no confidence, the log, QC counters and `conf.json` now say unknown instead of falling back to a neutral number. The experimental audio.cpp backend uses this; existing faster-whisper output and caches are unchanged.
-- **Contract changes first in the changelog.** Each release section lists **Contract changes** first, so a downstream fork or packager sees what it must act on before the rest.
+- **Fewer lines sent to repair.** English contractions such as `It's`, `That's`, `You're` and `Let's`, and possessives of English words or exact glossary names such as `Gyro's`, no longer count as unknown names, so the repair stage is sent fewer lines. This was measured only as line selection, with no repair model run.
+- **More speech-model bake-off entrants (developer tools).** `tools/asr_bakeoff.py` now supports Fish Transcribe 2 Pro (`fish:<model>`, with keyterm arms) and CrisperWhisper 2.0 (`nyralabs/CrisperWhisper2.0_*`, own venv, verbatim and intended modes), and documents `distil-large-v3.5` for the faster-whisper runner. A normal install never runs them; see the bake-off notes and wiki how-to guides.
+- **No output changes.** `TRANSCRIBE_VERSION` stays 4 and `TEXT_VERSION` stays 12, so existing subtitles and stamps stay valid.
 
-The full list is in the [changelog](CHANGELOG.md#045---2026-12-19).
+The full list is in the [changelog](CHANGELOG.md#046---2026-12-22).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.5`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.6`) instead of `:latest`.
 
 ## Roadmap
 

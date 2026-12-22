@@ -103,7 +103,7 @@ Save this as `docker-compose.yml`:
 ```yaml
 services:
   dubtitlerr:
-    image: ghcr.io/xenarathon/dubtitlerr:v0.4.5
+    image: ghcr.io/xenarathon/dubtitlerr:v0.4.6
     restart: unless-stopped
     ports:
       - "8842:8842"
