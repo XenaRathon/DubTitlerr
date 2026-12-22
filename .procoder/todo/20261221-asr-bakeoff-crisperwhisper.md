@@ -114,6 +114,28 @@ Outcome: lead correction applied. CrisperWhisper is a local GPU entrant and is n
 
 3. Escalations: none.
 
+### Round 3
+
+Outcome: the critic's three nits are fixed. Pro weights ids are refused before any package import, `crisperwhisper` is recorded in the environment block, and CrisperWhisper verbatim cut-off tokens (`th-`) are removed only from that entrant's verbatim hypothesis before WER while references and every other entrant stay byte-identical. No push was made.
+
+1. What changed:
+
+- `tools/asr_bakeoff.py`: `run_crisper` refuses any `nyralabs/..._pro` id (any case) with NOT RUN and the commercial licence named before importing `crisperwhisper` or loading anything; `ENV_PACKAGES` now includes `crisperwhisper`; added `crisper_scoring_text`, which drops trailing-hyphen cut-off tokens only when the entry's family is `crisperwhisper` and its `crisper_mode` is `verbatim`, and applied it in `score_against_references` and `_agreement_texts`; the shared `strip_scoring_tags`, `normalise_words`, references and all other entrants are unchanged, and the raw report text is untouched.
+- `tests/test_asr_bakeoff.py`: updated the environment exact-set assertion with `crisperwhisper`; added Pro refusal tests for three `_pro` spellings plus the did-not-load entry, the `crisperwhisper` version and env-mismatch test, the CrisperWhisper verbatim cut-off WER/raw-text test, the reference/other-entrant/intended unchanged test, and the pairwise-agreement cut-off test.
+- `docs/asr-bakeoff/README.md`: added `crisperwhisper` to the environment package list and noted in the CrisperWhisper section that `_pro` ids are refused with the licence named before import and that only the CrisperWhisper verbatim hypothesis drops trailing-hyphen cut-offs from WER while the raw report text keeps them.
+- `.procoder/todo/20261221-asr-bakeoff-crisperwhisper.md`: this Round 3 added under Result; status, Evidence, criteria and the lead addition/correction notes were left untouched.
+
+2. Evidence:
+
+- RED before the fixes: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k "pro_weights or pro_weight_entry or crisperwhisper_version or verbatim_cutoff or cutoff_scoring or environment_record_reports_python_platform"` -> `9 failed, 353 deselected in 1.14s`.
+- Targeted tests after the fixes: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k "crisper or distil or routing" -q` -> exit 0; same selector without the extra `-q` -> `41 passed, 321 deselected in 0.25s`, exit 0.
+- Full suite (exact): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6297 passed in 324.18s (0:05:24)`, exit 0.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/asr_bakeoff.py tests/test_asr_bakeoff.py` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted`.
+- Gate on all five changed files: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 327 hygiene finding(s) (0 blocking)`, exit 0.
+- Commit: no trailer, not pushed.
+
+3. Escalations: none.
+
 ## Review
 
 1c33e5f reviewer @ code-reviewer2: PASS, verdict file reviews/20261221-asr-bakeoff-crisperwhisper/reviewer-1c33e5f.json

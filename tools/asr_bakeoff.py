@@ -120,6 +120,7 @@ ENV_PACKAGES = (
     "torch",
     "torchaudio",
     "transformers",
+    "crisperwhisper",
     "nemo_toolkit",
     "qwen-asr",
     "faster-whisper",
@@ -386,9 +387,15 @@ def _agreement_texts(a: dict, b: dict) -> tuple[list[str], list[str]] | None:
     if all("text" in ep for ep in a_eps + b_eps) and len(set(a_names)) == len(a_names) and len(set(b_names)) == len(b_names):
         a_by, b_by = {ep["episode"]: ep["text"] for ep in a_eps}, {ep["episode"]: ep["text"] for ep in b_eps}
         names = sorted(a_by)
-        return [a_by[n] for n in names], [b_by[n] for n in names]
+        return (
+            [crisper_scoring_text(a, a_by[n]) for n in names],
+            [crisper_scoring_text(b, b_by[n]) for n in names],
+        )
     if a_names == b_names:
-        return a["texts"], b["texts"]
+        return (
+            [crisper_scoring_text(a, t) for t in a["texts"]],
+            [crisper_scoring_text(b, t) for t in b["texts"]],
+        )
     return None
 
 
@@ -1938,6 +1945,21 @@ CRISPER_MODES = ("verbatim", "intended")
 CRISPER_MODE_DEFAULT = "intended"
 CRISPER_LANGUAGE = "en"
 CRISPER_SAMPLE_RATE = 16000
+_CRISPER_CUTOFF_TOKEN = re.compile(r"(?<!\S)[^\s-]\S*-+(?=\s|$)")
+
+
+def crisper_scoring_text(entry: dict, text: str) -> str:
+    """Scoring-only hypothesis text for one entry: drop CrisperWhisper verbatim cut-off tokens.
+
+    The shared ``strip_scoring_tags``/``normalise_words`` stay unchanged for references and every
+    other entrant (a trailing hyphen there marks interrupted speech). Only a CrisperWhisper
+    verbatim hypothesis loses a trailing-hyphen token such as ``th-`` before WER; the report keeps
+    its raw text untouched."""
+    if entry.get("family") != CrisperRun.family:
+        return text
+    if str(entry.get("crisper_mode", "")).lower() != "verbatim":
+        return text
+    return _CRISPER_CUTOFF_TOKEN.sub(" ", text)
 
 
 class CrisperRun(NemoRun):
@@ -2022,6 +2044,13 @@ def run_crisper(model_name: str, videos: list[str], device: str, mode: str | Non
     run.label = crisper_label(f"{model_name} (fp16)" if device == "cuda" else model_name, eff_mode)
     if eff_mode not in CRISPER_MODES:
         run.error = f"--crisper-mode {eff_mode!r}: expected one of {CRISPER_MODES}"
+        print(f"  {model_name}: NOT RUN: {run.error}", flush=True)
+        return run
+    if model_name.rstrip("/").lower().endswith("_pro"):
+        run.error = (
+            f"{model_name} is a Pro weights id (commercial licence only); the nyra health "
+            "Non-Commercial Research License does not cover Pro weights, refusing to load"
+        )
         print(f"  {model_name}: NOT RUN: {run.error}", flush=True)
         return run
     try:
@@ -4790,7 +4819,7 @@ def score_against_references(entries: list[dict], refs: dict[str, str]) -> None:
         for ep in e.get("episodes", []):
             ref = refs.get(ep["episode"])
             if ref and "text" in ep:
-                ep["wer_vs_ref"] = wer(ref, ep["text"])
+                ep["wer_vs_ref"] = wer(ref, crisper_scoring_text(e, ep["text"]))
 
 
 def shape_report(entries: list[dict], agreement: dict) -> dict:

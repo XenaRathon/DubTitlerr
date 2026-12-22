@@ -19,8 +19,8 @@ Scoring strips `<|...|>`, `[...]` and `(...)` spans from the hypothesis text bef
 ## Environment record
 
 Every report carries an `env` block: the Python version, the OS string, one version per
-package in the venv (`torch`, `torchaudio`, `transformers`, `nemo_toolkit`, `qwen-asr`,
-`faster-whisper`, `ctranslate2`, `demucs`, `pysubs2`, `jellyfish`, `numpy`, or
+package in the venv (`torch`, `torchaudio`, `transformers`, `crisperwhisper`, `nemo_toolkit`,
+`qwen-asr`, `faster-whisper`, `ctranslate2`, `demucs`, `pysubs2`, `jellyfish`, `numpy`, or
 `"not installed"`), the CUDA runtime and driver when `torch` is already imported, and the GPU name and VRAM from `nvidia-smi` (null where there is none). Only the first
 `nvidia-smi` GPU is recorded, so on a multi-GPU host set `CUDA_VISIBLE_DEVICES` knowingly.
 It records no environment variables, hostnames, usernames or paths. A merged `--report-only`
@@ -158,11 +158,13 @@ fork's files in site-packages (the package docs warn about this). Prefer a dedic
 - **Tags and fillers.** Verbatim output can contain bracket fillers and vocal events (`[UM]`, `[UH]`, `[laughter]`, ...)
   and prompt markers (`[verbatim_N]`, `[intended_N]`, `<htx>`, `<ehtx>`, `<vtx>`, `<evtx>`, `<ctx>`, `<ectx>`, `<sot>`,
   `<eot>`). Scoring strips all of these before WER, so no tag or marker counts as a word; the raw transcript stays in
-  the report.
+  the report. A verbatim cut-off token such as `th-` is also removed before WER, but only from the CrisperWhisper
+  verbatim hypothesis: the shared normalisation, reference scoring and every other entrant keep trailing-hyphen words,
+  and the raw report text still has the cut-off.
 - **Licence.** The inference code is MIT, but the model weights and every output are under the nyra health
   Non-Commercial Research License (https://huggingface.co/nyralabs/CrisperWhisper2.0_large/blob/main/LICENSE.md):
   benchmarking and other non-commercial research only, nothing bundled and nothing shipped. Pro weights are commercial
-  only.
+  only: any `_pro` id (any case) is refused with `NOT RUN` and the licence named before the package is imported.
 
 Distil-Whisper large-v3.5: `--models distil-large-v3.5` loads on the faster-whisper runner; faster-whisper 1.2.1 maps that built-in name to `distil-whisper/distil-large-v3.5-ct2` in its `_MODELS` table (`faster_whisper/utils.py:28`), while the plain transformers checkpoint `distil-whisper/distil-large-v3.5` does not load there.
 

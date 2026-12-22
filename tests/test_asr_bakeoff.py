@@ -1991,6 +1991,7 @@ def test_environment_record_reports_python_platform_and_package_versions(monkeyp
         "torch",
         "torchaudio",
         "transformers",
+        "crisperwhisper",
         "nemo_toolkit",
         "qwen-asr",
         "faster-whisper",
@@ -5134,3 +5135,115 @@ def test_distil_large_v3_5_routes_to_faster_whisper_not_nemo(monkeypatch):
     entry = ab.run_entrant("distil-large-v3.5", ["e.mkv"], "int8", "/models", "cuda")
     assert calls == [("whisper", "distil-large-v3.5")]
     assert entry["family"] == "faster-whisper"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "nyralabs/CrisperWhisper2.0_large_pro",
+        "nyralabs/CrisperWhisper2.0_turbo_PRO",
+        "nyralabs/CrisperWhisper2.0_small_Pro",
+    ],
+)
+def test_crisper_pro_weights_are_not_run_without_importing_the_package(monkeypatch, capsys, name):
+    monkeypatch.setitem(sys.modules, "crisperwhisper", None)
+    run = ab.run_crisper(name, ["e.mkv"], "cuda")
+    assert not run.ok
+    error = run.error.casefold()
+    assert "pro" in error and "licen" in error and "commercial" in error
+    assert "not installed" not in error
+    assert "NOT RUN" in capsys.readouterr().out
+
+
+def test_crisper_pro_weight_entry_is_did_not_load_with_the_licence(monkeypatch):
+    monkeypatch.setitem(sys.modules, "crisperwhisper", None)
+    entry = ab.run_entrant("nyralabs/CrisperWhisper2.0_large_pro", ["e.mkv"], "int8", "/models", "cuda")
+    assert entry["verdict"] == "did not load"
+    assert "licen" in entry["error"].casefold() and "pro" in entry["error"].casefold()
+
+
+def test_environment_record_reports_crisperwhisper_version_and_env_mismatch(monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {"crisperwhisper": "2.2.0"})
+    _stub_smi(monkeypatch)
+    env = ab.environment_record()
+    assert env["packages"]["crisperwhisper"] == "2.2.0"
+    other = {**env, "packages": {**env["packages"], "crisperwhisper": "2.1.0"}}
+    line = ab.env_mismatch_line([env, other])
+    assert line and "crisperwhisper (2.1.0 vs 2.2.0)" in line
+
+
+def test_crisper_verbatim_cutoff_does_not_count_in_wer_and_raw_text_stays(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    raw = "[um] the th- thursday [laughter]"
+    _fake_crisper_stack(monkeypatch, [_crisper_result(raw, [_crisper_word("the", 0.1, 0.2, 0.9)])])
+    entry = ab.run_entrant(CRISPER, ["e.mkv"], "int8", "/models", "cuda", crisper_mode="verbatim")
+    ep = entry["episodes"][0]
+    assert ep["text"] == raw
+    ab.score_against_references([entry], {"e.mkv": "the thursday"})
+    assert ep["wer_vs_ref"] == 0.0
+    assert ep["text"] == raw
+
+
+def test_cutoff_scoring_leaves_references_and_other_entrants_unchanged():
+    assert ab.normalise_words("th- thursday") == ["th", "thursday"]
+    assert ab.wer("th- thursday", "thursday") == pytest.approx(0.5)
+    entries = [
+        {
+            "model": "crisper verbatim",
+            "family": "crisperwhisper",
+            "crisper_mode": "verbatim",
+            "verdict": "ok",
+            "episodes": [{"episode": "e.mkv", "text": "th- thursday"}],
+            "texts": ["th- thursday"],
+        },
+        {
+            "model": "whisper",
+            "family": "faster-whisper",
+            "verdict": "ok",
+            "episodes": [{"episode": "e.mkv", "text": "th- thursday"}],
+            "texts": ["th- thursday"],
+        },
+        {
+            "model": "crisper intended",
+            "family": "crisperwhisper",
+            "crisper_mode": "intended",
+            "verdict": "ok",
+            "episodes": [{"episode": "e.mkv", "text": "th- thursday"}],
+            "texts": ["th- thursday"],
+        },
+    ]
+    ab.score_against_references(entries, {"e.mkv": "thursday"})
+    assert entries[0]["episodes"][0]["wer_vs_ref"] == 0.0
+    assert entries[1]["episodes"][0]["wer_vs_ref"] == 1.0
+    assert entries[2]["episodes"][0]["wer_vs_ref"] == 1.0
+    assert entries[0]["episodes"][0]["text"] == "th- thursday"
+    ref_entries = [
+        {
+            "family": "crisperwhisper",
+            "crisper_mode": "verbatim",
+            "episodes": [{"episode": "e.mkv", "text": "thursday"}],
+        }
+    ]
+    ab.score_against_references(ref_entries, {"e.mkv": "th- thursday"})
+    assert ref_entries[0]["episodes"][0]["wer_vs_ref"] == pytest.approx(0.5)
+
+
+def test_crisper_verbatim_cutoff_does_not_penalise_pairwise_agreement():
+    crisper = {
+        "model": "crisper verbatim",
+        "family": "crisperwhisper",
+        "crisper_mode": "verbatim",
+        "verdict": "ok",
+        "episodes": [{"episode": "e.mkv", "text": "the th- thursday"}],
+        "texts": ["the th- thursday"],
+    }
+    whisper = {
+        "model": "whisper",
+        "family": "faster-whisper",
+        "verdict": "ok",
+        "episodes": [{"episode": "e.mkv", "text": "the thursday"}],
+        "texts": ["the thursday"],
+    }
+    assert ab.pairwise_agreement([crisper, whisper]) == {"crisper verbatim|whisper": 0.0}
+    assert crisper["episodes"][0]["text"] == "the th- thursday"
