@@ -68,3 +68,8 @@ Outcome: the OpenRouter Fish route now sends neither `diarize` nor `keyterms[]`,
 - Commit: no AI trailer, not pushed.
 
 3. Escalations: none.
+
+## Review
+
+a87973d reviewer @ code-reviewer2: PASS, verdict file reviews/20261222-fish-openrouter-fields/reviewer-a87973d.json
+criteria 5/5 met
