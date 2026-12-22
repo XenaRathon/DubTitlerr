@@ -87,3 +87,24 @@ Outcome: CrisperWhisper 2.0 is a new lazy-loading transformers entrant (`nyralab
 - No em dashes were added in code, docs, tests or the changelog fragment.
 
 3. Escalations: none.
+
+### Round 2
+
+Outcome: lead correction applied. CrisperWhisper is a local GPU entrant and is no longer counted as non-GPU; after a fatal CUDA error it is now recorded `not-run: cuda-fatal earlier` like the other GPU entrants. No push was made.
+
+1. What changed:
+
+- `tools/asr_bakeoff.py`: removed `is_crisper_name` from `_is_non_gpu_entrant`; the Crisper id still routes before `is_whisper_name` at dispatch, label and family, and is excluded from the `generate` import in `main` only because it is a local transformers runner that does not use the faster-whisper path. No other site treats it as remote or non-GPU.
+- `tests/test_asr_bakeoff.py`: replaced the non-GPU assertion with `test_crisper_is_recorded_not_run_after_a_fatal_cuda_error`, which asserts `_is_non_gpu_entrant(CRISPER) is False`, runs a fatal CUDA entrant before Crisper, and asserts only the first entrant ran and the Crisper entry is `verdict: not-run`, `family: crisperwhisper`, `error: not-run: cuda-fatal earlier`; the routing site test was renamed to `test_crisper_routing_sites_cover_label_family_gpu_status_and_generate`.
+- `.procoder/todo/20261221-asr-bakeoff-crisperwhisper.md`: this Round 2 added under Result; the original Result text above is corrected by this section; status, Evidence, criteria and the lead correction note were left untouched.
+
+2. Evidence:
+
+- RED before the fix: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k crisper_is_recorded_not_run` -> `AssertionError: assert True is False` on `ab._is_non_gpu_entrant(CRISPER)`, `1 failed, 353 deselected in 0.73s`.
+- Targeted tests after the fix: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k "crisper or distil or routing" -q` -> exit 0; same selector without the extra `-q` -> `34 passed, 320 deselected in 0.24s`, exit 0.
+- Full suite (exact): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6289 passed in 318.82s (0:05:18)`, exit 0.
+- Ruff: `PATH="$PWD/.venv/bin:$PATH" ruff check tools/asr_bakeoff.py tests/test_asr_bakeoff.py` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted`.
+- Gate on all five changed files: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 320 hygiene finding(s) (0 blocking)`, exit 0.
+- Commit: no trailer, not pushed.
+
+3. Escalations: none.

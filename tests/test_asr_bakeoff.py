@@ -4876,15 +4876,39 @@ def test_crisper_id_routes_to_crisper_runner_before_whisper(monkeypatch):
     assert entry["model"] == f"{CRISPER} (fp16, mode=intended)"
 
 
-def test_crisper_routing_sites_cover_label_family_non_gpu_and_generate(monkeypatch):
+def test_crisper_routing_sites_cover_label_family_gpu_status_and_generate(monkeypatch):
     run = types.SimpleNamespace(crisper_mode="verbatim")
     label = ab._entrant_label(CRISPER, run, device="cuda", compute_type="int8", qwen_context="none", granite_biasing="none")
     assert label == f"{CRISPER} (fp16, mode=verbatim)"
     assert ab._entrant_family(CRISPER) == "crisperwhisper"
-    assert ab._is_non_gpu_entrant(CRISPER) is True
     monkeypatch.setitem(sys.modules, "generate", None)
     monkeypatch.setattr(ab, "run_entrant", lambda name, *a, **k: _ok_main_entry(name))
     assert ab.main(["e.mkv", "--models", CRISPER]) == 0
+
+
+def test_crisper_is_recorded_not_run_after_a_fatal_cuda_error(tmp_path, monkeypatch):
+    assert ab._is_non_gpu_entrant(CRISPER) is False
+    calls = []
+    fatal_model = "nvidia/parakeet-tdt-0.6b-v3"
+
+    def fake_run_entrant(name, *a, **k):
+        calls.append(name)
+        if name == fatal_model:
+            exc = RuntimeError("CUDA error: an illegal memory access was encountered")
+            exc.episodes = []
+            raise exc
+        return _ok_main_entry(name)
+
+    monkeypatch.setattr(ab, "run_entrant", fake_run_entrant)
+    out = tmp_path / "r.json"
+    rc = ab.main(["e1.mkv", "--models", f"{fatal_model},{CRISPER}", "--out", str(out)])
+    assert rc == 1
+    assert calls == [fatal_model]
+    by_model = {entry["model"]: entry for entry in json.loads(out.read_text())["entrants"]}
+    later = by_model[CRISPER]
+    assert later["verdict"] == "not-run"
+    assert later["family"] == "crisperwhisper"
+    assert later["error"] == "not-run: cuda-fatal earlier"
 
 
 def test_crisper_label_carries_mode_and_modes_stay_distinct():

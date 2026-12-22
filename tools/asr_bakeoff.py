@@ -4916,7 +4916,7 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
 
 
 def _is_non_gpu_entrant(name: str) -> bool:
-    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:") or is_fish_name(name) or is_crisper_name(name)
+    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:") or is_fish_name(name)
 
 
 def _entrant_family(name: str) -> str:
