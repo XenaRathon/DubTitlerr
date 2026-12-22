@@ -47,4 +47,24 @@ Gate: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -q`, then th
 
 ## Result
 
-(worker fills)
+Outcome: the OpenRouter Fish route now sends neither `diarize` nor `keyterms[]`, so verbose_json word timestamps come back; `--fish-arm glossary` with a namespaced OpenRouter id is `NOT RUN` before any request and points to the bare direct id `fish:transcribe-2-pro`. The direct Fish route is unchanged, and the OpenRouter cache key is versioned so old text-only records are not reused. Not pushed.
+
+1. What changed:
+
+- `tools/asr_bakeoff.py`: removed the `diarize` field and the `keyterms[]` loop from `fish_openrouter_request_chunk` (and its `keyterms` parameter); `run_fish` refuses `--fish-arm glossary` on the namespaced OpenRouter route before any request with `the OpenRouter route refuses keyterms` and `fish:transcribe-2-pro`; only the direct route passes per-episode keyterms; the OpenRouter cache suffix is versioned with `|shape=no-diarize-v1` while the direct suffix and other entrants' cache keys stay unchanged; `main` builds glossary keyterms only when a direct Fish id is present; Fish source comments/README describe the probed route support. The 400-naming-`keyterms` guard at `tools/asr_bakeoff.py:2376` is kept unchanged.
+- `tests/test_asr_bakeoff.py`: updated the OpenRouter request test to assert no `diarize`, no `keyterms[]`, and reported word timestamps; added tests that a namespaced glossary arm is `NOT RUN` with no request (with and without a keyterms provider) and that an old OpenRouter cache shape (chunk and episode) is not reused while a generic API cache record is; direct-route request and glossary tests are unchanged.
+- `docs/asr-bakeoff/README.md`: Fish section only: route support summary (timestamps on both, keyterms/diarize rejected on OpenRouter, speaker markers inline in text), glossary example moved to the bare direct route, two-arms note and speaker-turn wording corrected so OpenRouter `words` are not claimed to carry speaker labels.
+- `changelog.d/fish-openrouter-fields.md`: one new fragment under `### Fixed`.
+- `.procoder/todo/20261222-fish-openrouter-fields.md`: this Result only; Evidence and criteria were left untouched.
+
+2. Evidence:
+
+- RED on origin/main before the fix (four new/updated tests): `FAILED tests/test_asr_bakeoff.py::test_fish_openrouter_request_omits_diarize_and_keyterms_and_reports_word_times`, `FAILED ...::test_fish_openrouter_glossary_arm_is_not_run_before_any_request[None]` and `[<lambda>]`, `FAILED ...::test_fish_openrouter_old_shape_cache_is_not_reused_and_other_entrant_cache_stays_valid`; examples: glossary arm `assert not run.ok` -> `assert not True`, and old cache `assert len(t.calls) == 1` -> `assert 0 == 1` after `resumed from ...jsonl`.
+- Targeted tests (exact command): `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -q` -> exit 0; same file without the extra `-q` -> `365 passed in 3.51s`.
+- Full suite (exact): `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6316 passed in 323.74s (0:05:23)`, exit 0.
+- Gate on the five changed files: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 328 hygiene finding(s) (0 blocking)`, exit 0.
+- Keyterms-400 guard: the check at `tools/asr_bakeoff.py:2376` (`verbose_json_on_400 and "keyterms" not in reason.casefold()`) stays. After this change no Fish route reaches it (OpenRouter sends no keyterms; the direct route passes `verbose_json_on_400=False`), so it has no live call path on Fish today; it remains as the shared request-layer guard for any future OpenAI-shaped request that sends keyterms, and was not removed.
+- Diff touches only Owns files: `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `docs/asr-bakeoff/README.md`, `changelog.d/fish-openrouter-fields.md`, `.procoder/todo/20261222-fish-openrouter-fields.md`.
+- Commit: no AI trailer, not pushed.
+
+3. Escalations: none.

@@ -3173,10 +3173,12 @@ def run_moss(
 #   OpenRouter route  https://openrouter.ai/fish-audio/transcribe-2-pro:free/llms.txt
 #     model fish-audio/transcribe-2-pro:free on POST https://openrouter.ai/api/v1/audio/transcriptions,
 #     OpenAI-compatible multipart; fields response_format (verbose_json), timestamp_granularities
-#     (word/segment), diarize (speaker labels on words), keyterms (repeated keyterms[] form
-#     fields), prompt; response JSON text/usage and verbose_json language/duration/segments/
-#     words/speaker labels. Free-variant limits 20 requests/minute and 1,000/day with at least
-#     10 credits purchased (was 9 before the page was re-read), 50/day below that.
+#     (word/segment), prompt. Probes on 2026-12-22: json returns text/usage; verbose_json with
+#     timestamp_granularities[]=word and segment returns word start/end times; adding diarize=true
+#     returns 400 "model does not support diarize"; keyterms[] returns 400 "The selected model does
+#     not support keyterms." The request therefore sends neither diarize nor keyterms; speaker
+#     markers arrive inline in text as <|speaker:N|>. Free-variant limits 20 requests/minute and
+#     1,000/day with at least 10 credits purchased (was 9 before the page was re-read), 50/day below.
 #   Terms  https://fish.audio/terms/  non-commercial use on the free tier.
 FISH_PREFIX = "fish:"
 FISH_DIRECT_BASE_DEFAULT = "https://api.fish.audio/v1"
@@ -3333,24 +3335,20 @@ def fish_openrouter_request_chunk(
     wav_path: str,
     response_format: str,
     *,
-    keyterms=(),
     transport,
     sleep,
     rng,
     log,
     timeout: float = API_TIMEOUT_S,
 ) -> tuple[dict, int, float]:
-    """One multipart chunk to the OpenAI-shaped OpenRouter route, with Fish diarization and keyterms."""
+    """One multipart chunk to the OpenAI-shaped OpenRouter route: no diarize or keyterms, both rejected there."""
     key = os.environ.get(key_env, "")
     fields = [("model", model), ("language", API_LANGUAGE), ("response_format", response_format)]
     if response_format == "verbose_json":
         fields += [
             ("timestamp_granularities[]", "word"),
             ("timestamp_granularities[]", "segment"),
-            ("diarize", "true"),
         ]
-    for term in keyterms or ():
-        fields.append(("keyterms[]", term))
     with open(wav_path, "rb") as f:
         body, ctype = _multipart(fields, os.path.basename(wav_path), f.read())
     if len(body) > API_MULTIPART_MAX_BYTES:
@@ -3634,6 +3632,13 @@ def run_fish(
         run.error = f"--fish-arm {eff_arm!r}: expected one of {FISH_ARMS}"
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
+    if not direct and eff_arm == "glossary":
+        run.error = (
+            "--fish-arm glossary: the OpenRouter route refuses keyterms; "
+            f"use the bare direct id {FISH_PREFIX}{FISH_DIRECT_MODELS[0]}"
+        )
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
     if eff_arm == "glossary" and keyterms_for is None:
         run.error = "--fish-arm glossary needs --glossaries DIR (a directory of <show>.json glossaries)"
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
@@ -3641,6 +3646,8 @@ def run_fish(
     print(f"  {name}: fish route={route} arm={eff_arm} word_timestamps=on", flush=True)
 
     def episode_kwargs(video: str) -> dict:
+        if not direct:
+            return {}
         terms = keyterms_for(video) if (eff_arm == "glossary" and keyterms_for is not None) else []
         return {"keyterms": terms}
 
@@ -3688,7 +3695,7 @@ def run_fish(
         chunk_max=API_MAX_CHUNK_S,
         out_path=out_path,
         silence_chunks=silence_chunks,
-        cache_suffix=f"parser=fish|route={route}|arm={eff_arm}",
+        cache_suffix=(f"parser=fish|route={route}|arm={eff_arm}" + ("" if direct else "|shape=no-diarize-v1")),
         request_fn=request_fn,
         parse_fn=parse_fn,
         fallback_note=fallback_note,
@@ -5267,7 +5274,11 @@ def main(argv: list[str] | None = None) -> int:
         if any(is_fish_name(n) for n in names):
             print(f"--fish-arm not given: using the default, {FISH_ARM_DEFAULT}", flush=True)
     try:
-        fish_keyterms_for = make_fish_keyterms_fn(fish_arm, args.glossaries) if any(is_fish_name(n) for n in names) else None
+        fish_keyterms_for = (
+            make_fish_keyterms_fn(fish_arm, args.glossaries)
+            if any(is_fish_name(n) and fish_is_direct(fish_model(n)) for n in names)
+            else None
+        )
     except ValueError as e:
         ap.error(str(e))
     if args.moss_base is None and any(is_moss_name(n) for n in names):
