@@ -45,4 +45,28 @@ Gate, from the checkout: the new tests first and show at least one failing on or
 
 ## Result
 
-(coder fills)
+**What changed**
+
+- `glossary.py`: added `_is_english_contraction_or_possessive` and skipped such tokens in `name_suspect` before the capitalized-token and near-match checks. The helper strips only the straight-apostrophe suffixes `'s`, `'re`, `'ve`, `'ll`, `'d`, `'m`, and `n't`, accepts English bases, exact glossary-name stems for `'s`, and `won't`/`can't`; apostrophe names and unknown-name possessives continue through the old checks.
+- `tests/test_glossary.py`: added controlled-wordlist tests for all listed contractions, glossary-name and English-word possessives, `O'Brien` with `o` in the word list, `Zorblax's`, and unchanged non-apostrophe behavior.
+- `changelog.d/name-suspect-contractions.md`: added the `### Fixed` fragment in user terms.
+- `.procoder/todo/20261221-name-suspect-contractions.md`: filled this Result only; Status, criteria boxes and Evidence were left untouched.
+
+**Evidence**
+
+- Criterion 1, tests fail before the fix on origin/main code: with the new tests added to the `origin/main` `glossary.py`, `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_glossary.py -q` exited 1 with 13 failed: `test_name_suspect_ignores_glossary_name_possessive`, the 11 parameterized `test_name_suspect_ignores_english_contractions[...]` cases, and `test_name_suspect_ignores_english_word_possessive`. Last lines: `FAILED tests/test_glossary.py::test_name_suspect_ignores_english_contractions[It's]` through `[Can't]`, plus the glossary and English-word possessive tests.
+- Criterion 1 after the fix: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_glossary.py -q` exited 0 with all tests passing (100%).
+- Criterion 2, `O'Brien` and unknown possessive: `test_name_suspect_flags_apostrophe_name_not_in_glossary` sets the loaded words to `{"o"}` and asserts `O'Brien` is flagged, so a stem-is-English implementation would fail it; `test_name_suspect_flags_unknown_name_possessive` asserts `Zorblax's` is flagged. Both pass, exit 0 as part of the file run above.
+- Criterion 3, unchanged non-apostrophe behavior: existing `tests/test_glossary.py` tests were not edited; the new `test_name_suspect_non_apostrophe_behaviour_unchanged` also passes for an unknown capitalized token and a near-match token without an apostrophe.
+- Criterion 4, changelog and scope: `changelog.d/name-suspect-contractions.md` is under `### Fixed`; `git status --short` shows only `glossary.py`, `tests/test_glossary.py`, `changelog.d/name-suspect-contractions.md` and this task file. `git diff --name-only origin/main` lists those same four Owns paths.
+- Criterion 5, full suite: `PATH="$PWD/.venv/bin:$PATH" pytest` exited 0; final line: `6271 passed in 318.29s (0:05:18)`.
+- Criterion 5, gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` exited 0; first line `gate scope: adopted (.procoder/ is here)`; final line `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 49 hygiene finding(s) (0 blocking)`. The 49 findings are non-blocking docstring hygiene info lines, mostly existing public tests.
+- Formatting: `procoder format .procoder/todo/20261221-name-suspect-contractions.md` was applied before the final check; `PATH="$PWD/.venv/bin:$PATH" ruff format --check glossary.py tests/test_glossary.py` exited 0 with `2 files already formatted`; `ruff check glossary.py tests/test_glossary.py` exited 0 with `All checks passed!`.
+
+**Study replay (report only, not a gate)**
+
+Ran the study harness's card loading and base low-probability rules with the new `glossary.name_suspect` from this checkout, read-only, without writing or changing any study output. Out of 3645 cards the full trigger now selects **664** cards (447 already selected by the low-probability rules, 289 by the new name check). The study's rougher possessive-only variant selected 677 and the previous code selected 1150. Existing study outputs were not modified.
+
+**Escalations**
+
+None.
