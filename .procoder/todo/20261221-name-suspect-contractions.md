@@ -70,3 +70,10 @@ Ran the study harness's card loading and base low-probability rules with the new
 **Escalations**
 
 None.
+
+## Review
+
+76a64b1 reviewer @ code-reviewer2: PASS, verdict file reviews/20261221-name-suspect-contractions/reviewer-76a64b1.json
+criteria 5/5 met
+
+1. [F1] `glossary.py:48` — nit: With only the bundled list (common_words.txt, 228 words) the short-stem contractions are still flagged: the bundled list has no 'i', 'let' or 'are', so I'll, I'm, I'd, Let's and Aren't reach the capitalised-token branch and name_suspect returns True. Verified directly: with glossary._WORDS = _read_words(_BUNDLED), I'll/Let's/Aren't are flagged while It's/That's/You're/He's/We've/Don't/Won't/Can't are not. The tests set glossary._WORDS (including i/let/are) so they do not cover this, and the production image installs wamerican (Dockerfile.builder:30) so production is unaffected; this is the same degraded mode the guard already warns about (ordinary_words prints the unreadable-list line). Fix: if the bundled-only host matters, add the short bases (i, let, are) to common_words.txt, or note the limitation in the README.
