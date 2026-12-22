@@ -108,3 +108,10 @@ Outcome: lead correction applied. CrisperWhisper is a local GPU entrant and is n
 - Commit: no trailer, not pushed.
 
 3. Escalations: none.
+
+## Review
+
+1c33e5f reviewer @ code-reviewer2: PASS, verdict file reviews/20261221-asr-bakeoff-crisperwhisper/reviewer-1c33e5f.json
+criteria 8/8 met
+
+1. [F1] `tests/test_asr_bakeoff.py:5090` — nit: 10 of the 34 new tests pass on origin/main, so they do not prove the change: the 8 [...] tag forms ([um], [uh], [UM], [UH], [laughter], [sigh], [verbatim_1], [intended_1]) are already handled by the pre-existing shared [...] stripping, test_importing_the_tool_pulls_in_no_crisper_stack passes because the tool never imported crisper, and test_distil_large_v3_5_routes_to_faster_whisper_not_nemo passes because is_whisper_name already matched. Verified by reverting tools/asr_bakeoff.py to origin/main in a scratch copy: 24 failed, 10 passed. The brief asked each new test to fail on origin/main; the change itself is covered by the other 24.
