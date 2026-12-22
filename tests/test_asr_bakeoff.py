@@ -1991,6 +1991,7 @@ def test_environment_record_reports_python_platform_and_package_versions(monkeyp
         "torch",
         "torchaudio",
         "transformers",
+        "crisperwhisper",
         "nemo_toolkit",
         "qwen-asr",
         "faster-whisper",
@@ -4797,3 +4798,452 @@ def test_cli_help_marks_api_silence_chunks_for_fish(capsys):
         ab.main(["--help"])
     assert caught.value.code == 0
     assert "api:/fish: entrants: cut at the quietest gap" in capsys.readouterr().out
+
+
+# ------------------------------------------------------------------ CrisperWhisper 2.0 entrant
+
+CRISPER = "nyralabs/CrisperWhisper2.0_large"
+CRISPER_ALL = "nyralabs/CrisperWhisper2.0_large,nyralabs/CrisperWhisper2.0_turbo"
+
+
+def _crisper_word(word, start, end, prob="missing", **extra):
+    ns = types.SimpleNamespace(word=word, start=start, end=end, **extra)
+    if prob != "missing":
+        ns.probability = prob
+    return ns
+
+
+def _crisper_result(text, words=None, has_words=True):
+    return types.SimpleNamespace(text=text, words=list(words or []) if has_words else None)
+
+
+def _fake_crisper_stack(monkeypatch, results, *, init_raises=None, transcribe_raises=None):
+    queue = list(results)
+    calls = {"init": [], "transcribe": [], "empty_cache": 0, "sleep": [], "vram": 0}
+
+    class _Model:
+        def __init__(self, *a, **kw):
+            calls["init"].append((a, kw))
+            if init_raises is not None:
+                raise init_raises
+
+        def transcribe(self, audio, **kw):
+            calls["transcribe"].append({"audio": audio, **kw})
+            if transcribe_raises is not None:
+                raise transcribe_raises
+            return queue.pop(0)
+
+    crisper = types.ModuleType("crisperwhisper")
+    crisper.CrisperWhisperModel = _Model
+    torch = types.ModuleType("torch")
+    torch.cuda = types.SimpleNamespace(empty_cache=lambda: calls.__setitem__("empty_cache", calls["empty_cache"] + 1))
+    monkeypatch.setitem(sys.modules, "crisperwhisper", crisper)
+    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setattr(ab.time, "sleep", calls["sleep"].append)
+    monkeypatch.setattr(ab, "vram_used_mib", lambda: calls.__setitem__("vram", calls["vram"] + 1) or 42)
+    return calls
+
+
+def test_is_crisper_name_is_the_nyralabs_prefix_case_insensitive():
+    assert ab.is_crisper_name("nyralabs/CrisperWhisper2.0_large")
+    assert ab.is_crisper_name("NYRALABS/CrisperWhisper2.0_small")
+    assert not ab.is_crisper_name("CohereLabs/cohere-transcribe-2.0")
+    assert not ab.is_crisper_name("nvidia/parakeet-tdt-0.6b-v3")
+
+
+def test_crisper_id_routes_to_crisper_runner_before_whisper(monkeypatch):
+    calls = []
+
+    def fake_crisper(name, videos, device, mode=None):
+        calls.append(("crisper", mode))
+        run = getattr(ab, "CrisperRun", ab.NemoRun)(name)
+        run.error = "stub"
+        if hasattr(run, "crisper_mode"):
+            run.crisper_mode = mode or "intended"
+        return run
+
+    def fake_whisper(name, videos, compute_type, model_dir):
+        calls.append(("whisper", None))
+        run = ab.WhisperRun(name)
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_crisper", fake_crisper, raising=False)
+    monkeypatch.setattr(ab, "run_whisper", fake_whisper)
+    entry = ab.run_entrant(CRISPER, ["e.mkv"], "int8", "/models", "cuda")
+    assert calls[0][0] == "crisper"
+    assert [c for c in calls if c[0] == "whisper"] == []
+    assert entry["family"] == "crisperwhisper"
+    assert entry["model"] == f"{CRISPER} (fp16, mode=intended)"
+
+
+def test_crisper_routing_sites_cover_label_family_gpu_status_and_generate(monkeypatch):
+    run = types.SimpleNamespace(crisper_mode="verbatim")
+    label = ab._entrant_label(CRISPER, run, device="cuda", compute_type="int8", qwen_context="none", granite_biasing="none")
+    assert label == f"{CRISPER} (fp16, mode=verbatim)"
+    assert ab._entrant_family(CRISPER) == "crisperwhisper"
+    monkeypatch.setitem(sys.modules, "generate", None)
+    monkeypatch.setattr(ab, "run_entrant", lambda name, *a, **k: _ok_main_entry(name))
+    assert ab.main(["e.mkv", "--models", CRISPER]) == 0
+
+
+def test_crisper_is_recorded_not_run_after_a_fatal_cuda_error(tmp_path, monkeypatch):
+    assert ab._is_non_gpu_entrant(CRISPER) is False
+    calls = []
+    fatal_model = "nvidia/parakeet-tdt-0.6b-v3"
+
+    def fake_run_entrant(name, *a, **k):
+        calls.append(name)
+        if name == fatal_model:
+            exc = RuntimeError("CUDA error: an illegal memory access was encountered")
+            exc.episodes = []
+            raise exc
+        return _ok_main_entry(name)
+
+    monkeypatch.setattr(ab, "run_entrant", fake_run_entrant)
+    out = tmp_path / "r.json"
+    rc = ab.main(["e1.mkv", "--models", f"{fatal_model},{CRISPER}", "--out", str(out)])
+    assert rc == 1
+    assert calls == [fatal_model]
+    by_model = {entry["model"]: entry for entry in json.loads(out.read_text())["entrants"]}
+    later = by_model[CRISPER]
+    assert later["verdict"] == "not-run"
+    assert later["family"] == "crisperwhisper"
+    assert later["error"] == "not-run: cuda-fatal earlier"
+
+
+def test_crisper_label_carries_mode_and_modes_stay_distinct():
+    assert ab.crisper_label(f"{CRISPER} (fp16)", "intended") == f"{CRISPER} (fp16, mode=intended)"
+    assert ab.crisper_label(CRISPER, "verbatim") == f"{CRISPER} (mode=verbatim)"
+    assert ab.crisper_label(CRISPER, "intended") != ab.crisper_label(CRISPER, "verbatim")
+
+
+def test_crisper_mode_defaults_to_intended_logged_and_verbatim_is_valid(capsys):
+    assert ab.crisper_mode(None) == "intended"
+    assert "--crisper-mode unset: using the default 'intended'" in capsys.readouterr().out
+    assert ab.crisper_mode("verbatim") == "verbatim"
+
+
+def test_cli_crisper_mode_flag_reaches_runner_and_rejects_unknown(monkeypatch):
+    seen = []
+
+    def fake_run_entrant(name, *a, **kw):
+        seen.append(kw.get("crisper_mode"))
+        return _ok_main_entry(name)
+
+    monkeypatch.setattr(ab, "run_entrant", fake_run_entrant)
+    assert ab.main(["e.mkv", "--models", CRISPER, "--crisper-mode", "verbatim"]) == 0
+    assert seen == ["verbatim"]
+    with pytest.raises(SystemExit):
+        ab.main(["e.mkv", "--models", CRISPER, "--crisper-mode", "fast"])
+
+
+def test_run_crisper_uses_transformers_backend_documented_call_and_no_hotwords(monkeypatch):
+    _local_audio(monkeypatch, seconds=2)
+    calls = _fake_crisper_stack(
+        monkeypatch,
+        [
+            _crisper_result(
+                "Hello [UM] world [laughter]",
+                [
+                    _crisper_word("Hello", 0.1, 0.2, 0.9),
+                    _crisper_word("[UM]", 0.2, 0.3, 0.5),
+                    _crisper_word("world", 0.3, 0.5, 0.0),
+                ],
+            )
+        ],
+    )
+    run = ab.run_crisper(CRISPER, ["Show/ep.mkv"], "cuda", mode="verbatim")
+    assert run.ok and run.family == "crisperwhisper" and run.crisper_mode == "verbatim"
+    assert run.label == f"{CRISPER} (fp16, mode=verbatim)"
+    assert calls["init"][0] == (
+        (CRISPER,),
+        {"backend": "transformers", "compute_type": "float16", "device": "cuda"},
+    )
+    kw = calls["transcribe"][0]
+    assert kw["language"] == "en" and kw["mode"] == "verbatim"
+    assert kw["word_timestamps"] is True and kw["word_confidence"] is True
+    assert kw["longform_strategy"] == "continuation" and kw["sr"] == 16000
+    assert "hotwords" not in kw
+    assert "audio" in kw
+    ep = run.episodes[0]
+    assert ep["text"] == "Hello [UM] world [laughter]"
+    assert ep["timing"] == "word" and ep["confidence_source"] == "partial"
+    assert [w["text"] for w in run.words] == ["Hello", "world"]
+    assert [w["prob"] for w in run.words] == [0.9, 0.0]
+    assert run.words[0]["start"] == pytest.approx(0.1)
+    assert calls["empty_cache"] >= 1 and 3 in calls["sleep"]
+    assert run.peak_vram_mib == 42
+
+
+def test_run_crisper_defaults_to_intended_and_loads_float32_on_cpu(monkeypatch, capsys):
+    _local_audio(monkeypatch, seconds=1)
+    calls = _fake_crisper_stack(monkeypatch, [_crisper_result("hello", [_crisper_word("hello", 0.1, 0.2, 0.8)])])
+    run = ab.run_crisper(CRISPER, ["e.mkv"], "cpu")
+    assert calls["transcribe"][0]["mode"] == "intended"
+    assert calls["init"][0][1]["compute_type"] == "float32"
+    assert run.label == f"{CRISPER} (mode=intended)"
+    assert "--crisper-mode unset: using the default 'intended'" in capsys.readouterr().out
+
+
+def test_run_crisper_requires_the_nyralabs_package_and_is_not_run_without_it(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "crisperwhisper", None)
+    run = ab.run_crisper(CRISPER, ["e.mkv"], "cuda")
+    assert not run.ok
+    assert "crisperwhisper" in run.error and "venv" in run.error
+    assert "NOT RUN" in capsys.readouterr().out
+
+
+def test_run_crisper_reports_unknown_confidence_when_no_word_probability(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    _fake_crisper_stack(monkeypatch, [_crisper_result("hello", [_crisper_word("hello", 0.1, 0.2)])])
+    run = ab.run_crisper(CRISPER, ["e.mkv"], "cuda")
+    assert run.words[0]["prob"] is None
+    assert run.confidence_source == "none"
+    assert run.confidence_missing_fields == ["avg_logprob", "no_speech_prob", "prob"]
+    assert run.episodes[0]["confidence_source"] == "none"
+
+
+def test_run_crisper_reports_missing_word_timestamps(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    _fake_crisper_stack(monkeypatch, [_crisper_result("hello there", has_words=False)])
+    run = ab.run_crisper(CRISPER, ["e.mkv"], "cuda")
+    assert run.words == [] and run.has_timestamps is False
+    assert run.episodes[0]["timing"] == "text"
+    assert run.episodes[0]["confidence_source"] == "none"
+
+
+def test_run_entrant_reports_crisper_fields_mode_and_partial_confidence(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    _fake_crisper_stack(
+        monkeypatch,
+        [
+            _crisper_result(
+                "[um] hello [laughter] there",
+                [
+                    _crisper_word("[um]", 0.0, 0.1, 0.5),
+                    _crisper_word("hello", 0.1, 0.2, 0.8),
+                    _crisper_word("there", 0.2, 0.4, 0.7),
+                ],
+            )
+        ],
+    )
+    entry = ab.run_entrant(CRISPER, ["e.mkv"], "int8", "/models", "cuda", crisper_mode="intended")
+    assert entry["model"] == f"{CRISPER} (fp16, mode=intended)"
+    assert entry["family"] == "crisperwhisper"
+    assert entry["crisper_mode"] == "intended"
+    assert entry["has_word_timestamps"] is True and entry["timing_source"] == "word"
+    assert entry["confidence_source"] == "partial"
+    assert entry["confidence_missing_fields"] == ["avg_logprob", "no_speech_prob"]
+    assert [w["text"] for w in entry["words"]] == ["hello", "there"]
+    assert entry["words"][0]["prob"] == pytest.approx(0.8)
+    assert entry["episodes"][0]["confidence_source"] == "partial"
+    assert ab.wer("hello there", entry["episodes"][0]["text"]) == 0.0
+
+
+def test_a_load_time_fatal_cuda_error_in_crisper_re_raises_as_fatal(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    _fake_crisper_stack(
+        monkeypatch,
+        [],
+        init_raises=RuntimeError("CUDA error: device-side assert triggered"),
+    )
+    with pytest.raises(ab.FatalCudaError) as caught:
+        ab.run_crisper(CRISPER, ["e.mkv"], "cuda", mode="verbatim")
+    assert ab.is_fatal_cuda_error(caught.value.cause)
+    assert caught.value.run.label == f"{CRISPER} (fp16, mode=verbatim)"
+
+
+def test_a_transcribe_fatal_cuda_error_in_crisper_re_raises_as_fatal(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    _fake_crisper_stack(
+        monkeypatch,
+        [],
+        transcribe_raises=RuntimeError("CUDA error: an illegal memory access was encountered"),
+    )
+    with pytest.raises(ab.FatalCudaError) as caught:
+        ab.run_crisper(CRISPER, ["e.mkv"], "cuda", mode="intended")
+    assert ab.is_fatal_cuda_error(caught.value.cause)
+    assert caught.value.run.label == f"{CRISPER} (fp16, mode=intended)"
+
+
+@pytest.mark.parametrize(
+    "tag",
+    [
+        "[um]",
+        "[uh]",
+        "[UM]",
+        "[UH]",
+        "[laughter]",
+        "[sigh]",
+        "[verbatim_1]",
+        "[intended_1]",
+        "<htx>",
+        "<ehtx>",
+        "<vtx>",
+        "<evtx>",
+        "<ctx>",
+        "<ectx>",
+        "<sot>",
+        "<eot>",
+    ],
+)
+def test_crisper_tag_forms_never_count_as_words(tag):
+    assert ab.normalise_words(f"hello {tag} there") == ["hello", "there"]
+    assert ab.wer("hello there", f"hello {tag} there") == 0.0
+
+
+def test_crisper_verbatim_fillers_and_sounds_do_not_reach_wer(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    _fake_crisper_stack(
+        monkeypatch,
+        [_crisper_result("[um] hello [laughter] there", [_crisper_word("hello", 0.1, 0.2, 0.9)])],
+    )
+    run = ab.run_crisper(CRISPER, ["e.mkv"], "cuda", mode="verbatim")
+    assert ab.wer("hello there", run.episodes[0]["text"]) == 0.0
+
+
+def test_importing_the_tool_pulls_in_no_crisper_stack():
+    code = (
+        "import sys; from tools import asr_bakeoff; "
+        "heavy = {'crisperwhisper', 'torch', 'transformers', 'faster_whisper', 'generate', 'numpy', 'soundfile'}; "
+        "bad = heavy & set(sys.modules); assert not bad, bad"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_distil_large_v3_5_routes_to_faster_whisper_not_nemo(monkeypatch):
+    assert ab.is_whisper_name("distil-large-v3.5")
+    assert ab.is_whisper_name("distil-whisper/distil-large-v3.5-ct2")
+    calls = []
+
+    def fake_whisper(name, videos, compute_type, model_dir):
+        calls.append(("whisper", name))
+        run = ab.WhisperRun(name)
+        run.error = "stub"
+        return run
+
+    def fake_nemo(model_name, videos, device):
+        calls.append(("nemo", model_name))
+        run = ab.NemoRun(model_name)
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_whisper", fake_whisper)
+    monkeypatch.setattr(ab, "run_nemo", fake_nemo)
+    entry = ab.run_entrant("distil-large-v3.5", ["e.mkv"], "int8", "/models", "cuda")
+    assert calls == [("whisper", "distil-large-v3.5")]
+    assert entry["family"] == "faster-whisper"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "nyralabs/CrisperWhisper2.0_large_pro",
+        "nyralabs/CrisperWhisper2.0_turbo_PRO",
+        "nyralabs/CrisperWhisper2.0_small_Pro",
+    ],
+)
+def test_crisper_pro_weights_are_not_run_without_importing_the_package(monkeypatch, capsys, name):
+    monkeypatch.setitem(sys.modules, "crisperwhisper", None)
+    run = ab.run_crisper(name, ["e.mkv"], "cuda")
+    assert not run.ok
+    error = run.error.casefold()
+    assert "pro" in error and "licen" in error and "commercial" in error
+    assert "not installed" not in error
+    assert "NOT RUN" in capsys.readouterr().out
+
+
+def test_crisper_pro_weight_entry_is_did_not_load_with_the_licence(monkeypatch):
+    monkeypatch.setitem(sys.modules, "crisperwhisper", None)
+    entry = ab.run_entrant("nyralabs/CrisperWhisper2.0_large_pro", ["e.mkv"], "int8", "/models", "cuda")
+    assert entry["verdict"] == "did not load"
+    assert "licen" in entry["error"].casefold() and "pro" in entry["error"].casefold()
+
+
+def test_environment_record_reports_crisperwhisper_version_and_env_mismatch(monkeypatch):
+    _no_torch(monkeypatch)
+    _stub_metadata(monkeypatch, {"crisperwhisper": "2.2.0"})
+    _stub_smi(monkeypatch)
+    env = ab.environment_record()
+    assert env["packages"]["crisperwhisper"] == "2.2.0"
+    other = {**env, "packages": {**env["packages"], "crisperwhisper": "2.1.0"}}
+    line = ab.env_mismatch_line([env, other])
+    assert line and "crisperwhisper (2.1.0 vs 2.2.0)" in line
+
+
+def test_crisper_verbatim_cutoff_does_not_count_in_wer_and_raw_text_stays(monkeypatch):
+    _local_audio(monkeypatch, seconds=1)
+    raw = "[um] the th- thursday [laughter]"
+    _fake_crisper_stack(monkeypatch, [_crisper_result(raw, [_crisper_word("the", 0.1, 0.2, 0.9)])])
+    entry = ab.run_entrant(CRISPER, ["e.mkv"], "int8", "/models", "cuda", crisper_mode="verbatim")
+    ep = entry["episodes"][0]
+    assert ep["text"] == raw
+    ab.score_against_references([entry], {"e.mkv": "the thursday"})
+    assert ep["wer_vs_ref"] == 0.0
+    assert ep["text"] == raw
+
+
+def test_cutoff_scoring_leaves_references_and_other_entrants_unchanged():
+    assert ab.normalise_words("th- thursday") == ["th", "thursday"]
+    assert ab.wer("th- thursday", "thursday") == pytest.approx(0.5)
+    entries = [
+        {
+            "model": "crisper verbatim",
+            "family": "crisperwhisper",
+            "crisper_mode": "verbatim",
+            "verdict": "ok",
+            "episodes": [{"episode": "e.mkv", "text": "th- thursday"}],
+            "texts": ["th- thursday"],
+        },
+        {
+            "model": "whisper",
+            "family": "faster-whisper",
+            "verdict": "ok",
+            "episodes": [{"episode": "e.mkv", "text": "th- thursday"}],
+            "texts": ["th- thursday"],
+        },
+        {
+            "model": "crisper intended",
+            "family": "crisperwhisper",
+            "crisper_mode": "intended",
+            "verdict": "ok",
+            "episodes": [{"episode": "e.mkv", "text": "th- thursday"}],
+            "texts": ["th- thursday"],
+        },
+    ]
+    ab.score_against_references(entries, {"e.mkv": "thursday"})
+    assert entries[0]["episodes"][0]["wer_vs_ref"] == 0.0
+    assert entries[1]["episodes"][0]["wer_vs_ref"] == 1.0
+    assert entries[2]["episodes"][0]["wer_vs_ref"] == 1.0
+    assert entries[0]["episodes"][0]["text"] == "th- thursday"
+    ref_entries = [
+        {
+            "family": "crisperwhisper",
+            "crisper_mode": "verbatim",
+            "episodes": [{"episode": "e.mkv", "text": "thursday"}],
+        }
+    ]
+    ab.score_against_references(ref_entries, {"e.mkv": "th- thursday"})
+    assert ref_entries[0]["episodes"][0]["wer_vs_ref"] == pytest.approx(0.5)
+
+
+def test_crisper_verbatim_cutoff_does_not_penalise_pairwise_agreement():
+    crisper = {
+        "model": "crisper verbatim",
+        "family": "crisperwhisper",
+        "crisper_mode": "verbatim",
+        "verdict": "ok",
+        "episodes": [{"episode": "e.mkv", "text": "the th- thursday"}],
+        "texts": ["the th- thursday"],
+    }
+    whisper = {
+        "model": "whisper",
+        "family": "faster-whisper",
+        "verdict": "ok",
+        "episodes": [{"episode": "e.mkv", "text": "the thursday"}],
+        "texts": ["the thursday"],
+    }
+    assert ab.pairwise_agreement([crisper, whisper]) == {"crisper verbatim|whisper": 0.0}
+    assert crisper["episodes"][0]["text"] == "the th- thursday"
