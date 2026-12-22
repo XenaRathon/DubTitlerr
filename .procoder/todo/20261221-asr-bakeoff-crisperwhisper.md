@@ -39,9 +39,11 @@ Out of scope: any Pro model, hot words, speculative decoding, the `[ct2]` backen
 
 Gate, from the checkout: the new tests first (`PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -k "crisper or distil or routing" -q`), then the full suite (`PATH="$PWD/.venv/bin:$PATH" pytest`), then `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -`. Paste exit codes and the last summary line of each. Each new test must fail on origin/main without your change; paste one such failure for the routing test. No em dashes in code, docs or fragments. One `feat(tools): ...` commit with no AI trailer; do not push. Format this task file with `procoder format` before you commit. Leave the Evidence section, Status and the criteria boxes untouched; write only under `## Result`.
 
+Lead correction (2026-12-21, after the first Result): the routing list above named `_is_non_gpu_entrant` "if it applies". It does not apply. CrisperWhisper is a local GPU runner, so remove `is_crisper_name` from `_is_non_gpu_entrant` and replace any test that asserts it is non-GPU with one that shows it is skipped after a fatal CUDA error.
+
 ## Acceptance criteria
 
-- [ ] A `nyralabs/CrisperWhisper2.0_*` id routes to the new runner at every routing site (dispatch, label, family, non-GPU check, the `generate` import check) and never to `run_whisper` or NeMo, each shown by a test that fails on origin/main.
+- [ ] A `nyralabs/CrisperWhisper2.0_*` id routes to the new runner at every routing site (dispatch, label, family, the `generate` import check) and never to `run_whisper` or NeMo, each shown by a test that fails on origin/main; it counts as a GPU entrant (`_is_non_gpu_entrant` is false for it, so after a fatal CUDA error it is recorded NOT RUN like the other GPU entrants), shown by a test.
 - [ ] `--crisper-mode verbatim|intended` selects the decoder mode, the mode is in the report label, and the default is `intended`.
 - [ ] The runner never passes `hotwords`, imports the package lazily (a venv without it still runs every other entrant and gets a clear NOT RUN line), and frees the GPU and proves it afterwards.
 - [ ] Word timestamps are reported when the package returns them; confidence is carried if the package returns it and otherwise reported as `confidence_source: none` with the missing fields named; no unknown value is reported as clean.
