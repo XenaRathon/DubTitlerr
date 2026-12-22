@@ -1,6 +1,6 @@
 # fix(repair): name_suspect treats contractions such as "It's" as unknown names
 
-Status: open
+Status: closed 2026-12-22
 Created: 2026-12-21
 Type: code
 Review: single
@@ -32,16 +32,35 @@ Gate, from the checkout: the new tests first and show at least one failing on or
 
 ## Acceptance criteria
 
-- [ ] The listed contractions and a glossary name's possessive are not flagged by `name_suspect`, each shown by a test that fails on origin/main.
-- [ ] `O'Brien` and an unknown name's possessive are still flagged, shown by tests, including one that would fail for a stem-is-English rule.
-- [ ] Behaviour for tokens without an apostrophe is unchanged: existing tests pass unmodified.
-- [ ] One changelog fragment is added and the diff touches only files listed under Owns.
-- [ ] The full suite and `procoder check` on the changed files pass.
+- [x] The listed contractions and a glossary name's possessive are not flagged by `name_suspect`, each shown by a test that fails on origin/main.
+- [x] `O'Brien` and an unknown name's possessive are still flagged, shown by tests, including one that would fail for a stem-is-English rule.
+- [x] Behaviour for tokens without an apostrophe is unchanged: existing tests pass unmodified.
+- [x] One changelog fragment is added and the diff touches only files listed under Owns.
+- [x] The full suite and `procoder check` on the changed files pass.
 
 ## Evidence
 
-<!-- Filled at close time: the commands run and what their output proved,
-     one line per criterion. Empty evidence keeps the task open. -->
+<!-- close-gate:begin sha256=cffab869bd2e1bd7ed5d4f803e382acb02f634bf7a2df36f9da97048274e2ad1 -->
+
+Head: ea1b68097f18b47a8f6b614fbf9dc1d8ced02128
+Criteria sha256: 7fbb1c951929cfd85e60a21de98db3efcb501b40552f53366524f8f54c3765c2
+
+- reviewer: code-reviewer2; review_sha 76a64b117f10b6d5879ca0af50a1e33d54418704; verdict PASS; file /home/xena/work/code/.team/reviews/20261221-name-suspect-contractions/reviewer-76a64b1.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50966182626/job/157340262130 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50966182626/job/157340262543 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50966182626/job/157340262595 |
+| test (3.10) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50966182626/job/157340262538 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50966182626/job/157340262575 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50966182626/job/157340262607 |
+
+<!-- close-gate:end -->
 
 ## Result
 
