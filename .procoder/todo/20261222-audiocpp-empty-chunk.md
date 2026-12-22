@@ -38,4 +38,33 @@ Gate: the module's tests, then `PATH="$PWD/.venv/bin:$PATH" pytest`, then `git d
 
 ## Result
 
-(worker fills)
+1. What changed
+
+- `asr_audiocpp.py`: `_run_cli` now returns missing words paths confirmed as silent and parses CLI status output (`_single_request_silent`, `_batch_request_blocks`, `_batch_silent_paths`); an exit-0 missing words file is accepted only when the matching request shows an empty `text_output=` line and no `words_out=` line; exit-0 missing-output failures raise `ValueError` and are never classified as GPU errors; `_transcribe_chunked`, `transcribe` and `transcribe_batch` treat silent requests as zero segments and log `audiocpp: silent chunks=<n> of <total>`.
+- `tests/test_asr_audiocpp.py`: added fake-CLI tests for a silent middle chunk with later offsets unchanged, a silent end chunk, an entirely silent single file, one silent input in a multi-file batch, missing words with non-empty text or no evidence, exit-0 missing output with CUDA start-up lines still `ValueError`, and non-zero CUDA failure still `RuntimeError`.
+- `changelog.d/audiocpp-silent-chunks.md`: `### Fixed` fragment.
+
+Source reading for request identification: at upstream commit `f0f0d10f`, `app/workflow/file_sink.cpp:564-575` writes words JSON and prints `words_out=` only when `word_timestamps` is non-empty, while `:577-579` prints `text_output=<text>` (empty value for silence); `:667-670` (`emit_batch_item_result`) prints `request_index=<index>` and `request_id=safe_output_name(item.id)` before each request result, and `app/cli/batch.cpp:205-243` (`:242`) sets the batch item id to `path.stem().string()` (so our `0000.wav` is `request_id=0000`). At tag `v0.9.9` (`488cdc6`), the same guards are `app/workflow/file_sink.cpp:427-438,440-442` and the same request markers are `:514-521`; `app/cli/batch.cpp:205-243` sets the same stem id. In single mode there is one request per invocation, so the `text_output=` line identifies its transcript; in batch mode each request is identified by its `request_id=`/`request_index=` block. Empty and failed requests are distinguishable when the words file is missing: exit 0 plus a matching block with an empty `text_output=` and no `words_out=` is zero segments; non-empty text, a `words_out=` claim, a missing block or no `text_output=` evidence still fails (fail closed).
+
+2. Evidence
+
+- TDD failure before the fix, `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_audiocpp.py -q` on origin/main with the new tests: 41 passed, 5 failed. One failure:
+
+```
+test_transcribe_entirely_silent_file_returns_zero_segments_and_logs_count
+> segs, info = m.transcribe("/tmp/a.wav", language="en")
+E RuntimeError: audiocpp_cli failed (exit 0): CUDA device 0 ready
+E family=asr
+E task=asr
+E mode=offline
+E text_output=
+```
+
+- After the fix, `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_audiocpp.py`: `52 passed in 0.59s`.
+- Full suite, `PATH="$PWD/.venv/bin:$PATH" pytest`: `6327 passed in 325.32s (0:05:25)`.
+- `/usr/bin/ruff format asr_audiocpp.py tests/test_asr_audiocpp.py` -> 1 file reformatted, 1 unchanged; `/usr/bin/ruff check asr_audiocpp.py tests/test_asr_audiocpp.py` -> `All checks passed!`.
+- `PATH="$PWD/.venv/bin:$PATH" procoder format .procoder/todo/20261222-audiocpp-empty-chunk.md` -> task file formatted.
+- Gate on the four Owns files (origin/main moved from the b41adcc checkout base to 2767cc1 with six unrelated upstream commits, so the four task paths were passed to the same gate): `procoder check --paths-from -` -> `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 42 hygiene finding(s) (0 blocking)`, exit 0.
+
+3. Escalations
+   None.

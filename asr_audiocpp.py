@@ -249,6 +249,44 @@ def load_audiocpp_words(
     )
 
 
+def _single_request_silent(output: str) -> bool:
+    """True when a single-request run's status output shows an empty transcript and no words-out line."""
+    lines = [line.rstrip("\r") for line in output.splitlines()]
+    texts = [line[len("text_output=") :] for line in lines if line.startswith("text_output=")]
+    if not texts or any(text.strip() for text in texts):
+        return False
+    return not any(line.startswith("words_out=") for line in lines)
+
+
+def _batch_request_blocks(output: str) -> list[dict]:
+    """Split batch status output into per-request blocks keyed by request_id/request_index."""
+    blocks: list[dict] = []
+    current: dict | None = None
+    for raw_line in output.splitlines():
+        line = raw_line.rstrip("\r")
+        if line.startswith("request_index="):
+            if current is not None:
+                blocks.append(current)
+            current = {"index": line[len("request_index=") :].strip(), "id": None, "text_outputs": [], "words_out": 0}
+            continue
+        if line.startswith("request_id="):
+            if current is None or current["id"] is not None:
+                if current is not None:
+                    blocks.append(current)
+                current = {"index": None, "id": None, "text_outputs": [], "words_out": 0}
+            current["id"] = line[len("request_id=") :].strip()
+            continue
+        if current is None:
+            continue
+        if line.startswith("text_output="):
+            current["text_outputs"].append(line[len("text_output=") :])
+        elif line.startswith("words_out="):
+            current["words_out"] += 1
+    if current is not None:
+        blocks.append(current)
+    return blocks
+
+
 def _env_int(name: str, default: int, *, lo: int, hi: int) -> int:
     """Read one integer environment setting once, validating it against the registry's range."""
     raw = os.environ.get(name, "").strip()
@@ -370,7 +408,14 @@ class AudioCppModel:
         if not self.model_path or not os.path.isfile(self.model_path):
             raise FileNotFoundError(f"audio.cpp GGUF model not found at {self.model_path!r} (set AUDIOCPP_MODEL)")
 
-    def _run_cli(self, cmd: list[str], expected_files: list[str]) -> None:
+    def _run_cli(
+        self,
+        cmd: list[str],
+        expected_files: list[str],
+        *,
+        request_ids: list[str] | None = None,
+    ) -> set[str]:
+        """Run the CLI and return missing words paths confirmed as silently empty requests."""
         proc = subprocess.run(
             cmd,
             capture_output=True,
@@ -379,12 +424,51 @@ class AudioCppModel:
             stdin=subprocess.DEVNULL,
         )
         missing = [p for p in expected_files if not os.path.isfile(p)]
-        if proc.returncode != 0 or missing:
+        if proc.returncode != 0:
             stderr_tail = (proc.stderr or proc.stdout or "").strip()[-1000:]
             msg = f"audiocpp_cli failed (exit {proc.returncode}): {stderr_tail}"
             if _GPU_ERROR_RE.search(stderr_tail) or proc.returncode < 0:
                 raise RuntimeError(msg)
             raise ValueError(msg)
+        if not missing:
+            return set()
+
+        output = proc.stdout or ""
+        if request_ids is None:
+            silent = set(missing) if _single_request_silent(output) else set()
+        else:
+            silent = self._batch_silent_paths(output, missing, expected_files, request_ids)
+        failed = [p for p in missing if p not in silent]
+        if failed:
+            stderr_tail = (proc.stderr or proc.stdout or "").strip()[-1000:]
+            raise ValueError(
+                f"audiocpp_cli failed (exit 0): missing {failed[0]} without an empty transcript for that request: {stderr_tail}"
+            )
+        return silent
+
+    @staticmethod
+    def _batch_silent_paths(
+        output: str,
+        missing: list[str],
+        expected_files: list[str],
+        request_ids: list[str],
+    ) -> set[str]:
+        blocks = _batch_request_blocks(output)
+        silent: set[str] = set()
+        for ordinal, path in enumerate(expected_files):
+            if path not in missing or ordinal >= len(request_ids):
+                continue
+            request_id = request_ids[ordinal]
+            candidates = [b for b in blocks if b["id"] == request_id]
+            if not candidates:
+                candidates = [b for b in blocks if b["id"] is None and b["index"] == str(ordinal)]
+            if len(candidates) != 1:
+                continue
+            block = candidates[0]
+            texts = block["text_outputs"]
+            if texts and all(not text.strip() for text in texts) and block["words_out"] == 0:
+                silent.add(path)
+        return silent
 
     def _transcribe_chunked(
         self,
@@ -396,6 +480,7 @@ class AudioCppModel:
         chunk_batch: int = 8,
     ) -> tuple[list[Segment], TranscriptionInfo]:
         all_segments: list[Segment] = []
+        silent_chunks = 0
         for group_start in range(0, len(chunks), chunk_batch):
             group = chunks[group_start : group_start + chunk_batch]
             with tempfile.TemporaryDirectory(prefix="audiocpp_chunks_") as td:
@@ -403,8 +488,10 @@ class AudioCppModel:
                 os.makedirs(audio_dir, exist_ok=True)
                 words_base = os.path.join(td, "words.json")
                 expected_words: list[tuple[str, int]] = []
+                request_ids: list[str] = []
                 for idx, (s_idx, e_idx) in enumerate(group):
                     stem = f"{idx:04d}"
+                    request_ids.append(stem)
                     wav_path = os.path.join(audio_dir, f"{stem}.wav")
                     _write_wav_pcm16_mono(wav_path, sr, samples[s_idx:e_idx])
                     expected_words.append((os.path.join(td, f"words_{stem}.json"), s_idx))
@@ -415,11 +502,18 @@ class AudioCppModel:
                     language=language,
                     chunk_mode="none",
                 )
-                self._run_cli(cmd, [p for p, _ in expected_words])
+                silent_paths = self._run_cli(cmd, [p for p, _ in expected_words], request_ids=request_ids)
 
                 for words_path, offset in expected_words:
-                    all_segments.extend(load_audiocpp_words(words_path, sample_rate=sr, sample_offset=offset))
+                    if words_path in silent_paths:
+                        silent_chunks += 1
+                        continue
+                    chunk_segments = load_audiocpp_words(words_path, sample_rate=sr, sample_offset=offset)
+                    if not chunk_segments:
+                        silent_chunks += 1
+                    all_segments.extend(chunk_segments)
 
+        print(f"audiocpp: silent chunks={silent_chunks} of {len(chunks)}", flush=True)
         duration = all_segments[-1].end if all_segments else 0.0
         info = TranscriptionInfo(language=language or "en", language_probability=1.0, duration=duration)
         return all_segments, info
@@ -447,9 +541,13 @@ class AudioCppModel:
             text_out = os.path.join(td, "out.txt")
             words_out = os.path.join(td, "out.words.json")
             cmd = self.build_command(audio, text_out, words_out, language=language)
-            self._run_cli(cmd, [words_out])
-            segments = load_audiocpp_words(words_out, sample_rate=self.sample_rate)
+            silent_paths = self._run_cli(cmd, [words_out])
+            if words_out in silent_paths:
+                segments = []
+            else:
+                segments = load_audiocpp_words(words_out, sample_rate=self.sample_rate)
 
+        print(f"audiocpp: silent chunks={1 if not segments else 0} of 1", flush=True)
         duration = segments[-1].end if segments else 0.0
         info = TranscriptionInfo(language=language or "en", language_probability=1.0, duration=duration)
         return segments, info
@@ -474,22 +572,31 @@ class AudioCppModel:
             os.makedirs(audio_dir, exist_ok=True)
             words_base = os.path.join(td, "words.json")
             expected_words: list[str] = []
+            request_ids: list[str] = []
 
             for idx, src in enumerate(audio_paths):
                 stem = f"{idx:04d}"
+                request_ids.append(stem)
                 dst = os.path.join(audio_dir, f"{stem}.wav")
                 os.symlink(os.path.abspath(src), dst)
                 expected_words.append(os.path.join(td, f"words_{stem}.json"))
 
             cmd = self.build_batch_command(audio_dir, words_base, language=language)
-            self._run_cli(cmd, expected_words)
+            silent_paths = self._run_cli(cmd, expected_words, request_ids=request_ids)
 
             out: list[tuple[list[Segment], TranscriptionInfo]] = []
+            silent_requests = 0
             for words_path in expected_words:
-                segments = load_audiocpp_words(words_path, sample_rate=self.sample_rate)
+                if words_path in silent_paths:
+                    segments = []
+                else:
+                    segments = load_audiocpp_words(words_path, sample_rate=self.sample_rate)
+                if not segments:
+                    silent_requests += 1
                 duration = segments[-1].end if segments else 0.0
                 info = TranscriptionInfo(language=language or "en", language_probability=1.0, duration=duration)
                 out.append((segments, info))
+            print(f"audiocpp: silent chunks={silent_requests} of {len(audio_paths)}", flush=True)
             return out
 
 
