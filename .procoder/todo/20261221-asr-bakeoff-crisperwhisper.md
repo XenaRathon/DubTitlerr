@@ -41,6 +41,8 @@ Gate, from the checkout: the new tests first (`PATH="$PWD/.venv/bin:$PATH" pytes
 
 Lead correction (2026-12-21, after the first Result): the routing list above named `_is_non_gpu_entrant` "if it applies". It does not apply. CrisperWhisper is a local GPU runner, so remove `is_crisper_name` from `_is_non_gpu_entrant` and replace any test that asserts it is non-GPU with one that shows it is skipped after a fatal CUDA error.
 
+Lead addition (2026-12-21, user asked for the critic's three nits to be fixed before the PR; see `reviews/20261221-asr-bakeoff-crisperwhisper/critic-1c33e5f.json`): criteria 9 to 11 below. For the cut-off words: `strip_scoring_tags` and `normalise_words` are shared by every entrant and by the closed-caption reference, where a trailing hyphen marks interrupted speech, so do not drop hyphen words there. Apply the cut-off removal only to the CrisperWhisper verbatim hypothesis, keep the raw text in the report, and leave all other scoring byte-identical. Add a `### Round 3` under Result.
+
 ## Acceptance criteria
 
 - [ ] A `nyralabs/CrisperWhisper2.0_*` id routes to the new runner at every routing site (dispatch, label, family, the `generate` import check) and never to `run_whisper` or NeMo, each shown by a test that fails on origin/main; it counts as a GPU entrant (`_is_non_gpu_entrant` is false for it, so after a fatal CUDA error it is recorded NOT RUN like the other GPU entrants), shown by a test.
@@ -51,6 +53,9 @@ Lead correction (2026-12-21, after the first Result): the routing list above nam
 - [ ] The Distil-Whisper large-v3.5 id that loads on the faster-whisper runner is named in the README with its source, and a test shows it routes to `run_whisper`.
 - [ ] The README section carries the non-commercial licence warning, the own-venv note and what the entrant reports; one changelog fragment is added; the diff touches only files listed under Owns.
 - [ ] The full suite and `procoder check` on the changed files pass.
+- [ ] A Pro weights id (`nyralabs/...` ending in `_pro`, any case) is recorded NOT RUN with the licence named, before the package is imported or anything is loaded, shown by a test, and the README says so.
+- [ ] `crisperwhisper` is in `ENV_PACKAGES`, the README package list and the exact-set test, so reports made with different versions do not merge as matched.
+- [ ] A verbatim cut-off token such as `th-` in CrisperWhisper verbatim output does not count in WER, the raw text is still in the report, and scoring of references and of every other entrant is unchanged, each shown by a test.
 
 ## Evidence
 
