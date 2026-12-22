@@ -38,4 +38,23 @@ Gate, from the checkout: the new tests, then `PATH="$PWD/.venv/bin:$PATH" pytest
 
 ## Result
 
-(worker fills)
+### What changed
+
+- `community_glossary.py` (new): pure, network-free standard-library module. `validate_shared(raw)` enforces the shareable whitelist, 64 KiB body, 2000-entry caps, the editor's term limits through `review_glossary._text`/`_wiki`, control/invisible and backslash rules, `hard_fixes` duplicate/identity checks, `wiki_scope` rung/type validation and the existing `glossary_verify` URL guards, returning `(shared, rejected)` with field/reason records. `merge_into(local, shared)` deep-copies local, adds only missing entries and empty scalars, preserves local order and unknown keys, and reports `added`/`skipped`/`conflicts`. `share_copy(local)` whitelists shareable keys, drops ordinary single-word names unless `_curated` or in `verified`, returns `(shared, dropped_count)`, and self-validates its output.
+- `tests/test_community_glossary.py` (new): 56 tests covering every rejection class, malformed/oversized input, wiki URL/fetch guards without network access, merge order/no-mutation/conflicts, the curated-glossary regression fixture, share-copy filtering/output validation, and the Dockerfile copy.
+- `Dockerfile.builder`: added `community_glossary.py` to the `COPY` module list for the image. This checkout has no top-level `Dockerfile`.
+- `changelog.d/community-glossary-merge.md` (new): `### Added` fragment.
+- `.procoder/todo/20261222-community-glossary-merge.md`: this Result only; Evidence remains empty and boxes unticked.
+
+### Evidence
+
+- TDD RED: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_community_glossary.py -q` before implementation -> `ModuleNotFoundError: No module named 'community_glossary'`, exit 2.
+- Acceptance criterion 1: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_community_glossary.py` -> `56 passed in 0.11s`, exit 0. Covers shareable keys, limits, character rules, hard-fix dedup/identity, both wiki guards (including no-network assertion and AST import check).
+- Acceptance criterion 2: same run; `test_merge_only_adds_keeps_local_order_unknown_keys_and_reports_conflicts`, `test_merge_fills_empty_or_absent_scalars_and_containers`, and `test_merge_curated_local_glossary_survives_a_disagreeing_download_exactly` (uses the curated `glossaries/JUJUTSU KAISEN (2020) {tvdb-377543}.json` fixture) passed.
+- Acceptance criterion 3: same run; share-copy tests passed, including `test_share_copy_drops_ordinary_single_words_and_review_state` and `validate_shared` round-trip with no rejections.
+- Acceptance criterion 4: module imports only stdlib + local project modules (`test_module_imports_only_stdlib_and_local_project_modules`); `test_new_module_is_copied_into_the_builder_image` passed; one changelog fragment added; `git diff --stat origin/main...HEAD` lists only the Owns files listed above.
+- Acceptance criterion 5: full suite `PATH="$PWD/.venv/bin:$PATH" pytest` -> `6372 passed in 333.82s (0:05:33)`, exit 0. Gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0; last line: `procoder gate: 4 clean, 0 unformatted, 0 unchecked, 1 out of scope, 41 hygiene finding(s) (0 blocking)`.
+
+### Escalations
+
+None. No files outside `Owns:` were modified; `Dockerfile` does not exist in this checkout, so only `Dockerfile.builder` was updated. The unpushed branch was rebased onto current `origin/main` (2767cc1, dependabot merges) so the required `origin/main` gate covers only this task's files.
