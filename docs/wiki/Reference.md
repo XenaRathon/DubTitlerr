@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.4.5`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.4.6`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -258,6 +258,8 @@ Each speech backend hands the pipeline a transcription result with an explicit `
 | `REPAIR_AUTO_DISMISS_WORDS`          | `6`                                                | A repair a guard refused that changes more than this many words is still written to the queue file, marked `dismissed`, but the primary review view skips it. `off` turns it off. Words added plus words dropped are counted, so re-spacing a known phrase counts as no change                                      |
 | `REPAIR_ACCEPT_PUNCT_CASE_ONLY`      | _(off)_                                            | `1` lets a proposal that only **adds** a `.` or `,` (and makes a safe case change) skip the "one more visible character" layout check. It never accepts removed or changed punctuation. Added commas can still change meaning, so audit a sample before you rely on it                                              |
 | `REPAIR_GUARD_TERMINAL_PUNCT`        | _(off)_                                            | `1` refuses a proposal that adds or removes a terminal `?`, swaps `!` and `?`, or turns a trailing ellipsis into `.` or `!`. On 451 real pairs it refused 21, and most of those were corrections, so it is off                                                                                                      |
+
+**Repair targets.** A card is sent to repair when it passes the speech gate (`no_speech_prob` at or below `NSP_MAX`, default 0.5) and at least one of: `avg_logprob` is below `LOGPROB_MIN` (default -0.4); a per-word probability is below `LOW_WORD_PROB` (0.25); or `glossary.name_suspect` finds a near glossary name or an unknown capitalised token. Unknown confidence is neither non-speech nor low confidence, but the name check still applies. Straight-apostrophe English contractions (`It's`, `That's`, `You're`, `I'll`, `Let's`, `He's`, `We've`, `Don't`, `Aren't`, `Won't`, `Can't`) and possessives of English words or exact glossary names (`King's`, `Gyro's`) are not name suspects, while apostrophe names (`O'Brien`) and unknown-name possessives (`Zorblax's`) still flag. The check uses the word list at `WORDLIST_PATH` (`wamerican` in the image).
 
 **When repair refuses an episode.** Repair leaves the `.srt` as it was, records
 `backend-unreachable`, and retries the episode on a later pass when:

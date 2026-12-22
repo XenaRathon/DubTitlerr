@@ -190,11 +190,11 @@ On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API
 
 ### Not done yet
 
-Scoring who said what. The speaker data that the Granite, MOSS and Gemini entrants return is recorded in reports, but no speaker-attribution score exists ([#134](https://github.com/XenaRathon/DubTitlerr/issues/134)).
+Scoring who said what. The speaker data that the Granite, MOSS, Gemini and Fish entrants return is recorded in reports, but no speaker-attribution score exists ([#134](https://github.com/XenaRathon/DubTitlerr/issues/134)).
 
 ### Rerunning it
 
-To rerun this on your own show, see [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md).
+To rerun this on your own show, see [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md). The harness also supports Fish Transcribe 2 Pro (`fish:<model>`) and CrisperWhisper 2.0 (`nyralabs/CrisperWhisper2.0_*`) entrants added in 0.4.6; no results for them are on this page.
 
 ---
 

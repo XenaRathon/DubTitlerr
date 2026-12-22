@@ -45,6 +45,14 @@ is not in any dictionary the model has.
 So a repair stage takes the low-confidence and name-suspect lines and asks a small language
 model to fix them. That model needs to know what it is allowed to write.
 
+A line is selected when it passes the speech gate and is low-confidence, has a very low
+per-word probability, or looks like a name mismatch. English contractions such as `It's` and
+`That's`, and possessives of English words or exact glossary names such as `Gyro's`, are not
+name suspects, so they no longer send a line to repair; apostrophe names such as `O'Brien` and
+unknown-name possessives such as `Zorblax's` still do. On the offline study's 3,645 cards the
+full trigger selected 664 after the change, against 1,150 before. That is line selection only:
+no repair model was run, so it says nothing about subtitle quality.
+
 **Anchored repair** happens when your copy of the episode carries an English subtitle track
 for the Japanese audio. The repair model gets the overlapping reference line as context. It
 can see that the scene involves a character called Doflamingo, and correct the name without

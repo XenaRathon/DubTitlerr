@@ -8,6 +8,23 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.4.6 - 2026-12-22
+
+A patch release on 0.4.5. It sends fewer lines to the repair stage, because English contractions and possessives no longer look like unknown names, and adds two speech-model entrants to the developer-only bake-off tool. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing output and stamps stay valid.
+
+### Contract changes
+
+- None.
+
+### Added
+
+- **Developer tool: Fish Transcribe 2 Pro entrant for the ASR bake-off.** `--models fish:<model>` runs Fish's hosted speech-to-text model through the shared API transport (OpenRouter for namespaced ids, Fish's own `/v1/asr` for bare ids), with `--fish-arm none|glossary` keyterm arms fitted to Fish's documented limits, word timestamps, tag-stripped scoring with raw tagged text and speaker turns kept for later speaker scoring, and explicit `confidence_source: none`.
+- **Developer tool: CrisperWhisper 2.0 entrant and Distil-Whisper large-v3.5 routing in the ASR bake-off.** `nyralabs/CrisperWhisper2.0_*` runs on the `crisperwhisper` transformers backend in its own venv with `--crisper-mode verbatim|intended` (default `intended`), no hotwords, the package longform path, word timestamps, carried word confidence or explicit `confidence_source: none`, and tag-stripped scoring; its weights and outputs are non-commercial only, and `distil-large-v3.5` is documented as the faster-whisper id.
+
+### Fixed
+
+- **Repair sends fewer lines: English contractions and possessives are not unknown names.** `glossary.name_suspect` no longer treats common contractions such as `It's`, `That's`, `You're`, `I'll`, `Let's`, `He's`, `We've`, `Don't`, `Aren't`, `Won't` and `Can't`, or possessives of English words and exact glossary names such as `Gyro's`, as unknown proper names; apostrophe names such as `O'Brien` and possessives of unknown names such as `Zorblax's` are still flagged, so the repair stage is sent fewer lines. This was measured as line selection only, with no repair model run (664 of 3,645 cards selected in the study, against 1,150 before). Output and stamps are unchanged.
+
 ## 0.4.5 - 2026-12-19
 
 A patch release on 0.4.4. It adds the Scryer webhook receiver and makes unknown ASR confidence explicit instead of a silent 0.0/1.0 default. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing faster-whisper `words.json` caches and output stay valid.
