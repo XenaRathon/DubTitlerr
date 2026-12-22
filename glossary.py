@@ -422,6 +422,21 @@ def correct(text: str, gloss: dict) -> tuple[str, int]:
     return " ".join(out), n
 
 
+def _is_english_contraction_or_possessive(core: str, names_lower: set[str]) -> bool:
+    """True for an English contraction or a possessive of an English word or glossary name."""
+    low = core.lower()
+    if low.endswith("'s"):
+        stem = low[:-2]
+        return stem in names_lower or is_english(stem)
+    for suffix in ("'re", "'ve", "'ll", "'d", "'m"):
+        if low.endswith(suffix):
+            return is_english(low[: -len(suffix)])
+    if low.endswith("n't"):
+        stem = low[:-3]
+        return is_english(stem) or low in {"won't", "can't"}
+    return False
+
+
 def name_suspect(text: str, gloss: dict) -> bool:
     """True if the line likely contains a mis-spelled name (near a glossary name but not
     exact) or an unknown capitalized proper-noun-like token — a candidate for LLM repair."""
@@ -434,6 +449,8 @@ def name_suspect(text: str, gloss: dict) -> bool:
         core = m.group(2)
         low = core.lower()
         if len(core) < MIN_FUZZY_LEN or low in names_lower or is_english(low):
+            continue
+        if "'" in core and _is_english_contraction_or_possessive(core, names_lower):
             continue
         if core[0].isupper():  # unknown proper noun
             return True

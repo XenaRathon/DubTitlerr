@@ -3,6 +3,8 @@
 import json
 import os
 
+import pytest
+
 import glossary
 
 
@@ -132,6 +134,58 @@ def test_name_suspect_ignores_clean_line_of_english_and_known_names():
 def test_name_suspect_ignores_sentence_initial_english_word():
     # a capitalized word that IS a known English word must not be flagged as a name
     assert not glossary.name_suspect("Maybe the people come", gloss(names=["Luffy"]))
+
+
+def test_name_suspect_ignores_glossary_name_possessive(monkeypatch):
+    monkeypatch.setattr(glossary, "_WORDS", {"o"})
+    assert not glossary.name_suspect("Gyro's", gloss(names=["Gyro"]))
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "It's",
+        "That's",
+        "You're",
+        "I'll",
+        "Let's",
+        "He's",
+        "We've",
+        "Don't",
+        "Aren't",
+        "Won't",
+        "Can't",
+    ],
+)
+def test_name_suspect_ignores_english_contractions(monkeypatch, text):
+    monkeypatch.setattr(
+        glossary,
+        "_WORDS",
+        {"it", "that", "you", "i", "let", "he", "we", "do", "are", "o"},
+    )
+    assert not glossary.name_suspect(text, gloss(names=["Luffy"]))
+
+
+def test_name_suspect_ignores_english_word_possessive(monkeypatch):
+    monkeypatch.setattr(glossary, "_WORDS", {"king"})
+    assert not glossary.name_suspect("King's", gloss(names=["Luffy"]))
+
+
+def test_name_suspect_flags_apostrophe_name_not_in_glossary(monkeypatch):
+    # The word list contains o, so a stem-is-English rule would wrongly skip O'Brien.
+    monkeypatch.setattr(glossary, "_WORDS", {"o"})
+    assert glossary.name_suspect("O'Brien", gloss(names=["Luffy"]))
+
+
+def test_name_suspect_flags_unknown_name_possessive(monkeypatch):
+    monkeypatch.setattr(glossary, "_WORDS", {"o", "it", "that"})
+    assert glossary.name_suspect("Zorblax's", gloss(names=["Luffy"]))
+
+
+def test_name_suspect_non_apostrophe_behaviour_unchanged(monkeypatch):
+    monkeypatch.setattr(glossary, "_WORDS", {"we", "beat", "today", "the", "saw"})
+    assert glossary.name_suspect("we beat zorro today", gloss(names=["Zoro"]))
+    assert glossary.name_suspect("I saw Krieg coming", gloss(names=["Luffy"]))
 
 
 # --- T5: tier-4 phonetic match (V2 A4) ---------------------------------------
