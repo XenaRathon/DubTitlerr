@@ -1,6 +1,6 @@
 # fix(tools): the Fish OpenRouter route sends a field the service rejects, and offers an arm it cannot run
 
-Status: open
+Status: closed 2026-12-22
 Created: 2026-12-22
 Type: code
 Review: single
@@ -37,13 +37,39 @@ Gate: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -q`, then th
 
 ## Acceptance criteria
 
-- [ ] The OpenRouter Fish request sends neither `diarize` nor `keyterms[]`, and word timestamps from a verbose_json reply appear in the report.
-- [ ] The glossary arm on a namespaced id sends no request and is recorded NOT RUN with the reason and the direct id.
-- [ ] A rerun does not reuse text-only records from the old request shape; other entrants' caches are unaffected.
-- [ ] The direct Fish route is unchanged; the README says what each route supports; one changelog fragment; the diff touches only Owns files.
-- [ ] The full suite and `procoder check` on the changed files pass.
+- [x] The OpenRouter Fish request sends neither `diarize` nor `keyterms[]`, and word timestamps from a verbose_json reply appear in the report.
+- [x] The glossary arm on a namespaced id sends no request and is recorded NOT RUN with the reason and the direct id.
+- [x] A rerun does not reuse text-only records from the old request shape; other entrants' caches are unaffected.
+- [x] The direct Fish route is unchanged; the README says what each route supports; one changelog fragment; the diff touches only Owns files.
+- [x] The full suite and `procoder check` on the changed files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=04c692c74c275f6338c44e5c1aa1fc6fabe8d2fcaa02ccdb86c79820caee227f -->
+
+Head: 2144aa0071b787bdecfa68cdc440846cd273939b
+Criteria sha256: b0d370c76ecbfb47475464925d165d83b95982b64ebe6265869c4ce86e8965eb
+
+- reviewer: code-reviewer2; review_sha a87973d12f5f682c1042fddaae3e24e09092ede1; verdict PASS; file /home/xena/work/code/.team/reviews/20261222-fish-openrouter-fields/reviewer-a87973d.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183381273/job/158083412006 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183381273/job/158083411571 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183381273/job/158083411051 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/158083731191                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183385244/job/158083414860 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183385244/job/158083414756 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183385244/job/158083414448 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183385244/job/158083414714 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183385244/job/158083414961 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51183385244/job/158083414859 |
+
+<!-- close-gate:end -->
 
 ## Result
 
