@@ -1,6 +1,6 @@
 # feat(tools): CrisperWhisper 2.0 entrant for the ASR bake-off, and the Distil-Whisper large-v3.5 route (scorecard 2026-12-21)
 
-Status: open
+Status: closed 2026-12-22
 Created: 2026-12-21
 Type: code
 Review: full
@@ -45,22 +45,42 @@ Lead addition (2026-12-21, user asked for the critic's three nits to be fixed be
 
 ## Acceptance criteria
 
-- [ ] A `nyralabs/CrisperWhisper2.0_*` id routes to the new runner at every routing site (dispatch, label, family, the `generate` import check) and never to `run_whisper` or NeMo, each shown by a test that fails on origin/main; it counts as a GPU entrant (`_is_non_gpu_entrant` is false for it, so after a fatal CUDA error it is recorded NOT RUN like the other GPU entrants), shown by a test.
-- [ ] `--crisper-mode verbatim|intended` selects the decoder mode, the mode is in the report label, and the default is `intended`.
-- [ ] The runner never passes `hotwords`, imports the package lazily (a venv without it still runs every other entrant and gets a clear NOT RUN line), and frees the GPU and proves it afterwards.
-- [ ] Word timestamps are reported when the package returns them; confidence is carried if the package returns it and otherwise reported as `confidence_source: none` with the missing fields named; no unknown value is reported as clean.
-- [ ] Tags, fillers or markers the package can emit never count as words in WER, with a test per tag form.
-- [ ] The Distil-Whisper large-v3.5 id that loads on the faster-whisper runner is named in the README with its source, and a test shows it routes to `run_whisper`.
-- [ ] The README section carries the non-commercial licence warning, the own-venv note and what the entrant reports; one changelog fragment is added; the diff touches only files listed under Owns.
-- [ ] The full suite and `procoder check` on the changed files pass.
-- [ ] A Pro weights id (`nyralabs/...` ending in `_pro`, any case) is recorded NOT RUN with the licence named, before the package is imported or anything is loaded, shown by a test, and the README says so.
-- [ ] `crisperwhisper` is in `ENV_PACKAGES`, the README package list and the exact-set test, so reports made with different versions do not merge as matched.
-- [ ] A verbatim cut-off token such as `th-` in CrisperWhisper verbatim output does not count in WER, the raw text is still in the report, and scoring of references and of every other entrant is unchanged, each shown by a test.
+- [x] A `nyralabs/CrisperWhisper2.0_*` id routes to the new runner at every routing site (dispatch, label, family, the `generate` import check) and never to `run_whisper` or NeMo, each shown by a test that fails on origin/main; it counts as a GPU entrant (`_is_non_gpu_entrant` is false for it, so after a fatal CUDA error it is recorded NOT RUN like the other GPU entrants), shown by a test.
+- [x] `--crisper-mode verbatim|intended` selects the decoder mode, the mode is in the report label, and the default is `intended`.
+- [x] The runner never passes `hotwords`, imports the package lazily (a venv without it still runs every other entrant and gets a clear NOT RUN line), and frees the GPU and proves it afterwards.
+- [x] Word timestamps are reported when the package returns them; confidence is carried if the package returns it and otherwise reported as `confidence_source: none` with the missing fields named; no unknown value is reported as clean.
+- [x] Tags, fillers or markers the package can emit never count as words in WER, with a test per tag form.
+- [x] The Distil-Whisper large-v3.5 id that loads on the faster-whisper runner is named in the README with its source, and a test shows it routes to `run_whisper`.
+- [x] The README section carries the non-commercial licence warning, the own-venv note and what the entrant reports; one changelog fragment is added; the diff touches only files listed under Owns.
+- [x] The full suite and `procoder check` on the changed files pass.
+- [x] A Pro weights id (`nyralabs/...` ending in `_pro`, any case) is recorded NOT RUN with the licence named, before the package is imported or anything is loaded, shown by a test, and the README says so.
+- [x] `crisperwhisper` is in `ENV_PACKAGES`, the README package list and the exact-set test, so reports made with different versions do not merge as matched.
+- [x] A verbatim cut-off token such as `th-` in CrisperWhisper verbatim output does not count in WER, the raw text is still in the report, and scoring of references and of every other entrant is unchanged, each shown by a test.
 
 ## Evidence
 
-<!-- Filled at close time: the commands run and what their output proved,
-     one line per criterion. Empty evidence keeps the task open. -->
+<!-- close-gate:begin sha256=34838c535daa4dd4ecf9947a855055d4a1df68271258438fa9ee9dcc3edc0d3f -->
+
+Head: b4fee0c411096d35dd04d371912b6b3a41a456c8
+Criteria sha256: cecc0fcbcde7413fceaa0578d768e1bbdeadcd3ff4d399a85269fcc863432e19
+
+- reviewer: code-reviewer2; review_sha 442b1c1ad699b0c9cf5f044a97631b49317f9fcd; verdict PASS; file /home/xena/work/code/.team/reviews/20261221-asr-bakeoff-crisperwhisper/reviewer-442b1c1.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+- critic: critic (Freebuff); review_sha 442b1c1ad699b0c9cf5f044a97631b49317f9fcd; verdict PASS; file /home/xena/work/code/.team/reviews/20261221-asr-bakeoff-crisperwhisper/critic-442b1c1.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check       | Conclusion | URL                                                                                |
+| ----------- | ---------- | ---------------------------------------------------------------------------------- |
+| lint        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50963218162/job/157330471065 |
+| osv-scan    | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50963218162/job/157330470678 |
+| review-ui   | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50963218162/job/157330471064 |
+| test (3.10) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50963218162/job/157330471125 |
+| test (3.11) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50963218162/job/157330471251 |
+| test (3.13) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/50963218162/job/157330471228 |
+
+<!-- close-gate:end -->
 
 ## Result
 
