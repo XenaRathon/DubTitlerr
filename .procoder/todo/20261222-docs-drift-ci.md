@@ -35,4 +35,28 @@ Gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder c
 
 ## Result
 
-(worker fills)
+### What changed
+
+- `.github/workflows/docs-drift.yml` (new) — pull-request-only docs-drift workflow path-filtered for docs, issue templates, checker rules and itself; skips `release/*` in a job condition with a comment explaining why; read-only permissions, SHA-pinned checkout/setup-python actions matching `ci.yml`, `persist-credentials: false`, timeout and ci-style concurrency; shallow-clones the site and subtitles repos beside the app, reads the version from `pyproject.toml`, and runs `scripts/check_docs_drift.py` with `--app`, `--site`, `--version`, `--subtitles` (no `--strict`).
+- `changelog.d/docs-drift-ci.md` (new) — one `### Added` changelog fragment.
+- `.procoder/todo/20261222-docs-drift-ci.md` — Result section only.
+
+### Evidence
+
+- `actionlint .github/workflows/docs-drift.yml` → exit 0.
+- Local run of the job command with shallow clones in a temporary directory; app `2767cc1`, site `501cb6d`, subtitles `4f2395f`, version `0.4.6`:
+
+  ```
+  python3 scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version "$version" --subtitles ../DubTitlerr-subtitles
+  OK: no drift found.
+  EXIT=0
+  ```
+
+- Full test suite: `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q; echo EXIT=$?` → `EXIT=0`.
+- Gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` → exit 0: `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 2 hygiene finding(s) (0 blocking)` (the 2 info findings are pre-existing in `release.yml` and `Dockerfile.builder`).
+- The Evidence section stays empty and the acceptance boxes stay unticked.
+
+### Escalations
+
+None.
+
