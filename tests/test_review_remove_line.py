@@ -8,7 +8,10 @@ the verdict with another one restores the line. Older stores and verdicts must k
 import json
 import os
 
+import common
 import decisions
+import glossary
+import repair
 import review_apply
 import review_server
 import unresolved
@@ -232,3 +235,222 @@ def test_the_shared_list_does_not_offer_remove_because_it_is_show_wide(tmp_path,
     assert "remove" not in pairs[0]["offered"]
     res = review_server.handle_shared_decide([{"id": pairs[0]["id"], "verdict": "remove", "reason": "lyrics"}])
     assert res["saved"] == 0 and "not offered" in res["errors"][0]["error"]
+
+
+def _conf_episode(base, name, rows):
+    base.mkdir(parents=True, exist_ok=True)
+    return _muxed(base, name, rows)
+
+
+def test_apply_then_repair_keeps_the_removed_line_out_of_the_rendered_srt(tmp_path, monkeypatch):
+    """The real pipeline runs review_apply to re-open the episode, then merge_pass runs
+    repair.py against conf.json before signs and mux. A removal must survive that repair
+    render instead of being put back from conf.json."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+        {"start": 2.0, "end": 4.0, "text": "keep this line"},
+    ]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record(
+        {},
+        "garbled line here",
+        "Garbled line here.",
+        "remove",
+        episode=stem,
+        line_start=0.0,
+        line_end=2.0,
+        reason="lyrics",
+    )
+    applied = review_apply.apply_episode(stem, store, apply=True)
+    assert applied["removed"] == 1
+    assert _cues(stem + SRT) == [("00:00:02,000 --> 00:00:04,000", "keep this line")]
+    assert not os.path.exists(stem + STAMP)
+
+    calls = []
+
+    def fake_llm(prompt, model=None):
+        calls.append(prompt)
+        return "garbled line here"
+
+    monkeypatch.setattr(repair, "find_video", lambda s: stem + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: glossary.load_dict({"names": [], "hard_fixes": {}, "show": "Show"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 2.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", fake_llm)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    result = repair.process(stem + repair.CONF_SUFFIX)
+
+    assert result == "repaired"
+    assert calls == [], "a removed card must not be sent to the repair model"
+    assert _cues(stem + SRT) == [("00:00:02,000 --> 00:00:04,000", "keep this line")]
+
+
+def test_a_removal_in_one_season_does_not_apply_to_the_same_episode_name_in_another_season(tmp_path):
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "sing along"},
+        {"start": 2.0, "end": 4.0, "text": "keep this line"},
+    ]
+    season1 = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    season2 = _conf_episode(tmp_path / "Show" / "Season 2", "Episode 01", rows)
+    store = decisions.record(
+        {},
+        "sing along",
+        "Sing along.",
+        "remove",
+        episode=season1,
+        line_start=0.0,
+        line_end=2.0,
+        reason="lyrics",
+    )
+
+    assert decisions.removals_for(store, season2) == []
+    res2 = review_apply.apply_episode(season2, store, apply=True)
+    assert res2["changed"] == 0
+    assert not os.path.exists(season2 + SRT)
+    assert os.path.exists(season2 + STAMP)
+
+    res1 = review_apply.apply_episode(season1, store, apply=True)
+    assert res1["removed"] == 1
+    assert _cues(season1 + SRT) == [("00:00:02,000 --> 00:00:04,000", "keep this line")]
+
+
+def test_an_episode_less_verdict_does_not_wipe_an_episodes_removal():
+    season1 = "/media/Show/Season 1/Episode 01"
+    store = decisions.record(
+        {},
+        "sing along",
+        "Sing along.",
+        "remove",
+        episode=season1,
+        line_start=4.0,
+        line_end=6.0,
+        reason="lyrics",
+    )
+
+    store = decisions.record(store, "sing along", "Sing along.", "reject")
+    assert len(decisions.removals_for(store, season1)) == 1, "a show-wide verdict must not undo an episode removal"
+
+    store = decisions.record(store, "sing along", "Sing along.", "correct", text="Sing along now.")
+    assert len(decisions.removals_for(store, season1)) == 1
+
+
+def test_the_review_queue_refuses_an_unknown_removal_reason(tmp_path, monkeypatch):
+    ep1, decisions_dir = _server_episode(tmp_path, monkeypatch, name="ep1")
+    monkeypatch.setattr(review_server, "known_stems", lambda: [ep1])
+    entry = review_server.handle_episode(ep1)["entries"][0]
+
+    res = review_server.handle_decide_batch(
+        ep1,
+        [
+            {
+                "index": entry["index"],
+                "id": entry["id"],
+                "verdict": "remove",
+                "reason": "because i said so",
+                "line_start": entry["starts"][0],
+            }
+        ],
+    )
+
+    assert res["saved"] == 0 and res["errors"]
+    assert "reason" in res["errors"][0]["error"].lower()
+    store = decisions.load("Show", str(decisions_dir))
+    assert decisions.removals_for(store, ep1) == []
+    assert unresolved.items(ep1)[0]["resolved"] is False
+
+
+def test_a_removal_without_a_line_time_is_refused_when_the_queue_has_no_starts(tmp_path, monkeypatch):
+    ep1, decisions_dir = _server_episode(tmp_path, monkeypatch, name="ep1")
+    monkeypatch.setattr(review_server, "known_stems", lambda: [ep1])
+    monkeypatch.setattr(unresolved, "card_starts", lambda stem: {})
+    entry = review_server.handle_episode(ep1)["entries"][0]
+
+    res = review_server.handle_decide_batch(
+        ep1,
+        [{"index": entry["index"], "id": entry["id"], "verdict": "remove", "reason": "lyrics"}],
+    )
+
+    assert res["saved"] == 0 and res["errors"]
+    store = decisions.load("Show", str(decisions_dir))
+    assert decisions.removals_for(store, ep1) == []
+    assert unresolved.items(ep1)[0]["resolved"] is False
+
+
+def test_a_stored_removal_without_timing_does_not_count_as_a_saved_timed_removal(tmp_path, monkeypatch):
+    ep1, decisions_dir = _server_episode(tmp_path, monkeypatch, name="ep1")
+    monkeypatch.setattr(review_server, "known_stems", lambda: [ep1])
+    store = decisions.record({}, "sing along", "Sing along.", "remove", episode=ep1, reason="lyrics")
+    assert decisions.save(store, "Show", dir=str(decisions_dir))
+    entry = review_server.handle_episode(ep1)["entries"][0]
+
+    def no_new_removal(current, *args, **kwargs):
+        return current
+
+    monkeypatch.setattr(decisions, "record", no_new_removal)
+    res = review_server.handle_decide_batch(
+        ep1,
+        [
+            {
+                "index": entry["index"],
+                "id": entry["id"],
+                "verdict": "remove",
+                "reason": "lyrics",
+                "line_start": entry["starts"][0],
+            }
+        ],
+    )
+
+    assert res["saved"] == 0 and res["errors"]
+
+
+def test_removing_every_card_is_refused_instead_of_writing_an_empty_srt(tmp_path):
+    stem = _muxed(tmp_path, "all_removed", [{"start": 0.0, "end": 2.0, "text": "only line"}])
+    store = decisions.record(
+        {},
+        "only line",
+        "Only line.",
+        "remove",
+        episode=stem,
+        line_start=0.0,
+        line_end=2.0,
+        reason="lyrics",
+    )
+
+    res = review_apply.apply_episode(stem, store, apply=True)
+
+    assert res.get("error"), "an episode with every card removed must be refused, not written empty"
+    assert not os.path.exists(stem + SRT)
+    assert os.path.exists(stem + STAMP)
+
+
+def test_repair_refuses_an_episode_whose_every_card_is_removed(tmp_path, monkeypatch):
+    stem = str(tmp_path / "Show" / "Season 1" / "Episode 01")
+    os.makedirs(os.path.dirname(stem), exist_ok=True)
+    rows = [{"start": 0.0, "end": 2.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1}]
+    with open(stem + CONF, "w", encoding="utf-8") as f:
+        json.dump(rows, f)
+    srt_path = stem + SRT
+    with open(srt_path, "w", encoding="utf-8") as f:
+        f.write("1\n00:00:00,000 --> 00:00:02,000\nshipped old text\n\n")
+    before = open(srt_path, encoding="utf-8").read()
+    store = decisions.record(
+        {},
+        "garbled line here",
+        "Garbled line here.",
+        "remove",
+        episode=stem,
+        line_start=0.0,
+        line_end=2.0,
+        reason="lyrics",
+    )
+    monkeypatch.setattr(repair, "find_video", lambda s: stem + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: glossary.load_dict({"names": [], "hard_fixes": {}, "show": "Show"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 2.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "a repaired line")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    result = repair.process(stem + repair.CONF_SUFFIX)
+
+    assert result == "refused"
+    assert open(srt_path, encoding="utf-8").read() == before, "the previous srt must not be replaced with an empty one"
+    assert common.read_stages(stem)["repair"]["outcome"] == "refused"
