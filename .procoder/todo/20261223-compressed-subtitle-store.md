@@ -30,7 +30,7 @@ User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: e
 
 ## Evidence
 
-## Result
+## Result (before review 49455ba)
 
 Outcome: all four criteria implemented and verified; tests written first (failing commit `ace8758`), implementation in `4faf916`. No public repo was written, cloned-and-committed, or pushed.
 
@@ -85,9 +85,9 @@ criteria 2/4 met; not met: 1 (F1 (tools/export_subtitles.py:322): on an ass_path
 4. [F4] `tools/compress_subtitles.py:240` — nit: check_size_limit() calls os.path.getsize() without skipping symlinks, so a symlink to a large file outside the repo would be counted as a repo size violation.
 5. [F5] `` — info: Checks: git-ro HEAD equals 49455bab0c6a9533f482d9d13458c1e8d9a4eb53; criteria_sha256 matches 9512b4e6...; git-ro status clean; origin/main...49455ba stays inside Owns (6 files); test-first commit ace8758 verified test-only and failing before 4faf916 (EXIT: 1); targeted tests passed (193 passed on initial run + test_render_readme_table.py 18/18 passed with venv python on PATH); mixed-repo publish compatibility verified (_published_files_exist accepts .srt, .ass.xz, and legacy .ass); stdlib lzma XZ/CRC64 preset 6 is deterministic. Full suite and procoder check from Result were not re-run in this sandbox; /tmp copy test used a synthetic repo only (no public repo touched).
 
-## Result — fix round after REJECT 49455ba
+## Result
 
-Outcome: both should-fix findings and both nits are fixed; all four acceptance criteria still hold. Failing tests were committed alone first (`c064dea`), implementation is `8997c81`; nothing was pushed and no public repo was touched.
+Outcome (fix round after REJECT 49455ba): both should-fix findings and both nits are fixed; all four acceptance criteria still hold. Failing tests were committed alone first (`c064dea`), implementation is `8997c81`; nothing was pushed and no public repo was touched.
 
 ### What changed
 
