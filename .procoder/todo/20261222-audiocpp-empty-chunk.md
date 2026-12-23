@@ -1,6 +1,6 @@
 # fix(asr): a silent chunk makes the audio.cpp backend fail the whole episode, reported as a GPU error
 
-Status: open
+Status: closed 2026-12-23
 Created: 2026-12-22
 Type: code
 Review: single
@@ -28,13 +28,39 @@ Gate: the module's tests, then `PATH="$PWD/.venv/bin:$PATH" pytest`, then `git d
 
 ## Acceptance criteria
 
-- [ ] A silent chunk or file yields zero segments in all three paths, later timestamps are unchanged, and the count is logged.
-- [ ] A missing words file for a request with text, or with no evidence either way, still fails.
-- [ ] A missing-output failure with exit 0 is not reported as a GPU error; real GPU failures still are.
-- [ ] One changelog fragment; the diff touches only Owns files.
-- [ ] The full suite and `procoder check` on the changed files pass.
+- [x] A silent chunk or file yields zero segments in all three paths, later timestamps are unchanged, and the count is logged.
+- [x] A missing words file for a request with text, or with no evidence either way, still fails.
+- [x] A missing-output failure with exit 0 is not reported as a GPU error; real GPU failures still are.
+- [x] One changelog fragment; the diff touches only Owns files.
+- [x] The full suite and `procoder check` on the changed files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=97723b74a8e4cc0f98ed6084959a5efaa3b2508e4c76678c1c2f7e6348a8c27d -->
+
+Head: 75c69dc8d1ae728e8c8f1ed8c29e279fe995084a
+Criteria sha256: 515e051dd9d341d95b187cc22e0f2ac5fb860e050fb1a2037ea2504be3ec9a1f
+
+- reviewer: code-reviewer2; review_sha 59bc49d7aec95879240de157544ec10c6409d2c3; verdict PASS; file /home/xena/work/code/.team/reviews/20261222-audiocpp-empty-chunk/reviewer-59bc49d.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208530094/job/158169069498 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208530094/job/158169069982 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208530094/job/158169070123 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/158169458951                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208535711/job/158169078788 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208535711/job/158169078805 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208535711/job/158169078706 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208535711/job/158169078660 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208535711/job/158169078161 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51208535711/job/158169079099 |
+
+<!-- close-gate:end -->
 
 ## Result
 
