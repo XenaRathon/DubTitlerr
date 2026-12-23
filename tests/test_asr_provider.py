@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import types
+import wave
 
 import pytest
 
@@ -175,6 +176,7 @@ def test_a_fake_provider_result_flows_through_generate_process(monkeypatch, tmp_
     assert duration == 1.0
     assert [r.audio_path for r in provider.requests] == [str(test_clip), provider.requests[1].audio_path]
     assert os.path.basename(provider.requests[1].audio_path) == "a.wav"
+    assert provider.requests[1].duration_seconds == 1.0
 
 
 def test_selecting_a_provider_whose_test_clip_has_no_word_timestamps_fails_before_episode_audio(
@@ -353,6 +355,59 @@ def test_provider_settings_are_registered_and_asr_backend_accepts_a_provider_nam
     with pytest.raises(settings_registry.Invalid):
         settings_registry.validate("ASR_BACKEND", "Bad Provider Name")
     assert settings_registry.validate("ASR_API_KEY_ENV", "FAKE_ASR_KEY") == "FAKE_ASR_KEY"
+
+
+@pytest.mark.parametrize("backend", ["gemini", "gemni", "whisper.cpp", "something-else"])
+def test_unregistered_or_mistyped_asr_backend_fails_clearly_and_never_falls_back(monkeypatch, backend):
+    monkeypatch.setenv("ASR_BACKEND", backend)
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        generate._load_model()
+
+    message = str(raised.value)
+    assert backend in message
+    assert "ASR_BACKEND" in message
+    assert "faster-whisper" in message
+
+
+def test_main_refuses_an_unregistered_asr_backend_with_a_fatal_exit(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ASR_BACKEND", "gemni")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    with pytest.raises(SystemExit) as exited:
+        generate.main()
+
+    assert exited.value.code == 2
+    out = capsys.readouterr().out
+    assert "FATAL" in out and "gemni" in out and "faster-whisper" in out
+
+
+@pytest.mark.parametrize("name", ["faster-whisper", "whisper"])
+def test_builtin_local_backend_names_cannot_be_registered_as_providers(name):
+    try:
+        with pytest.raises(ValueError, match="built-in local ASR backend"):
+            asr_provider.register_provider(name, FakeProvider())
+    finally:
+        asr_provider.unregister_provider(name)
+
+
+def test_check_word_timestamps_passes_the_clip_duration_seconds(tmp_path):
+    clip = tmp_path / "clip.wav"
+    with wave.open(str(clip), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 8000)
+    provider = FakeProvider(clip_path=str(clip))
+
+    provider.check_word_timestamps(str(clip))
+
+    assert provider.requests[0].duration_seconds == pytest.approx(0.5)
 
 
 def _unexpected_whisper(*a, **kw):

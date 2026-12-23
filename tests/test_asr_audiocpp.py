@@ -8,6 +8,7 @@ from unittest.mock import patch
 import pytest
 
 import asr_audiocpp
+import asr_provider
 
 
 def _stub_faster_whisper():
@@ -317,7 +318,7 @@ def test_transcribe_splits_long_wav_and_batches_chunks(monkeypatch, tmp_path):
 # --- ASR_BACKEND selection and the decoder identity (cache key) ------------------------------------------------
 
 
-def test_default_and_unknown_backends_still_build_faster_whisper_with_the_same_arguments(monkeypatch):
+def test_default_and_explicit_local_backends_build_faster_whisper_with_the_same_arguments(monkeypatch):
     calls = []
 
     class FakeWhisper:
@@ -325,7 +326,7 @@ def test_default_and_unknown_backends_still_build_faster_whisper_with_the_same_a
             calls.append((args, kwargs))
 
     monkeypatch.setattr(generate, "WhisperModel", FakeWhisper)
-    for backend in (None, "", "whisper.cpp", "something-else"):
+    for backend in (None, "", "faster-whisper", "whisper"):
         if backend is None:
             monkeypatch.delenv("ASR_BACKEND", raising=False)
         else:
@@ -338,6 +339,21 @@ def test_default_and_unknown_backends_still_build_faster_whisper_with_the_same_a
                 {"device": generate.ASR_DEVICE, "compute_type": generate.COMPUTE, "download_root": generate.MODEL_DIR},
             )
         ]
+
+
+@pytest.mark.parametrize("backend", ["whisper.cpp", "something-else"])
+def test_unknown_backends_fail_instead_of_falling_back_to_faster_whisper(monkeypatch, backend):
+    calls = []
+
+    class FakeWhisper:
+        def __init__(self, *args, **kwargs):
+            calls.append((args, kwargs))
+
+    monkeypatch.setattr(generate, "WhisperModel", FakeWhisper)
+    monkeypatch.setenv("ASR_BACKEND", backend)
+    with pytest.raises(asr_provider.ASRProviderError, match="ASR_BACKEND"):
+        generate._load_model()
+    assert calls == []
 
 
 @pytest.mark.parametrize("backend", ["audiocpp", "audio.cpp", "cohere"])
@@ -418,7 +434,11 @@ def test_backend_switches_the_decoder_identity_and_model_key(tmp_path):
             "version": "audio.cpp",
         }
         assert got["identity_model"] != default["identity_model"]
-    assert _model_identity("something-else") == default
+    assert _model_identity("faster-whisper") == default
+    assert _model_identity("whisper") == default
+    with pytest.raises(subprocess.CalledProcessError) as failed:
+        _model_identity("something-else")
+    assert "something-else" in failed.value.stderr and "ASR_BACKEND" in failed.value.stderr
 
 
 def test_switching_backend_rejects_cached_words_from_the_other_decoder(tmp_path, monkeypatch):
