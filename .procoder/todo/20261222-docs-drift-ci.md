@@ -1,0 +1,38 @@
+# ci: run the docs drift checker on pull requests
+
+Status: open
+Created: 2026-12-22
+Type: code
+Review: single
+Route: none
+Assigned: coder@pi OpenDesign 1214 (code-coder2), reviewer: (code-reviewer2)
+Reason: the checker was merged without a CI step (task 20261217-docs-drift-checker suggested one); the owner asked for it on 2026-12-22.
+Owns: .github/workflows/docs-drift.yml (new), changelog.d/ (one new fragment), .procoder/todo/20261222-docs-drift-ci.md (Result section only)
+Checkout: worktree /home/xena/work/code/DubTitlerr-driftci, branch `ci/docs-drift`, from origin/main
+
+## Description
+
+Read `~/work/code/.team/roles/coder.md` and `AGENTS.md` first. Then the "Suggested workflow step" in `.procoder/todo/20261217-docs-drift-checker.md`, `scripts/check_docs_drift.py` and `.github/workflows/ci.yml`.
+
+Add `.github/workflows/docs-drift.yml`:
+
+- Trigger on `pull_request` only, with the path filter from the suggestion plus the workflow file itself. No schedule: on main the site is updated after the release tag, so a scheduled run would fail every release night.
+- Release pull requests (head branch `release/*`) bump the version before the site is updated and would always fail: skip the job for them, and say so in a comment.
+- Check out the app, shallow-clone the public `XenaRathon/dubtitlerr.com` and `XenaRathon/DubTitlerr-subtitles` beside it, read the version from `pyproject.toml`, and run the checker with `--app`, `--site`, `--version`, `--subtitles`. No `--strict`.
+- `permissions: contents: read`, no secrets, `pull_request` (never `pull_request_target`), actions pinned to the same commit SHAs `ci.yml` uses, `persist-credentials: false`, a timeout, and a concurrency group like `ci.yml`.
+
+Verify locally that the exact command the job runs reports no failure for current main against the current site and subtitles repos, using shallow clones in a temporary directory; paste the output. If it does fail on main, stop and report what drifted; do not edit docs.
+
+Gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -`. Changelog fragment under `### Added`. One commit, no AI trailer, don't push. Format this task file. Leave the Evidence section empty and the boxes unticked.
+
+## Acceptance criteria
+
+- [ ] The workflow runs on pull requests that touch docs or the checker, skips `release/*` branches, needs no secret and has read-only permissions.
+- [ ] The job's command passes locally on current main with the current public site and subtitles repos (output pasted).
+- [ ] Actions are pinned by commit SHA; one changelog fragment; the diff touches only Owns files; `procoder check` on the changed files passes.
+
+## Evidence
+
+## Result
+
+(worker fills)
