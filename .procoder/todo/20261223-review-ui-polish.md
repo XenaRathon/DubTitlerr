@@ -31,3 +31,44 @@ Tests: web unit, bundle and full Playwright suite, the Python review UI tests, a
 ## Evidence
 
 ## Result
+
+### What changed
+
+- `web/src/pages/Dashboard.svelte` — at max-width 650px the status table becomes labelled episode cards (2-column grid, full-width Show/Episode/Updated), with `data-label` labels; desktop keeps the 860px table unchanged.
+- `web/src/App.svelte` — inbox episode pill now renders `{ep.pending} left` instead of `{ep.admitted} left`.
+- `web/src/pages/Runs.svelte` — at max-width 650px, stale badges (`data-status="stale"`) wrap (`white-space: normal`, `overflow-wrap: anywhere`); running badges stay nowrap.
+- `web/src/lib/Sidebar.svelte`, `web/src/app.css` — removed the "Review workspace v0.1" footer and the orphaned `.version-line` and `.brand-ver` styles.
+- `web/src/fonts.css`, `web/src/main.ts`, `web/src/assets/fonts/` — self-hosted Inter 400/500/600/700 Latin woff2 files (copied from pinned `@fontsource/inter@5.3.2`) with `OFL-Inter.txt` beside them; only woff2 `@font-face` sources.
+- `web/package.json`, `web/package-lock.json` — added pinned `@fontsource/inter@5.3.2`; `test:bundle` now runs `tests/fonts.test.mjs` too.
+- Tests: `web/tests/browser/dashboard.spec.ts`, `brand.spec.ts`, `runs.spec.ts`, new `web/tests/fonts.test.mjs`.
+- `changelog.d/review-ui-polish.md` — one changelog fragment.
+- Screenshots: `.team/review/review-ui-polish/{dashboard,inbox,runs}-{390,1440}.png` (fixture/sample data only), captured and inspected.
+
+### Pill count choice (item 2)
+
+- `/api/episodes` (`review_server.handle_index`) returns `pending` = all live undecided primary entries (applied + refused), `admitted`, and `refused`. Dashboard `pending_review_count` (`review_status._pending_count`) uses that same all-live count. The inbox summary line counts admitted repairs as needing a decision and names refused repairs separately; the episode panel lists both applied and refused undecided lines.
+- Chose `{ep.pending} left` so the pill equals the lines still needing a decision in that episode, the episode panel's undecided entries, and Dashboard's Pending review column. No `review_server.py` change was needed because `pending` was already exposed.
+- Fixture S01E01 has 3 applied + 1 refused = `4 left`; after deciding one line the test sees `3 left` (2 applied + 1 refused; 1 decided line gone). This is covered in `brand.spec.ts`.
+
+### Evidence per criterion
+
+- **Phone dashboard and runs (320–650, no sideways page scroll, covered by browser tests):**
+  - `dashboard.spec.ts` new test sets 320, 390 and 650px; asserts document overflow <= 0, `.table-scroll` inner overflow <= 1px, first row inside viewport, episode cell `Neon Harbor - S01E01` wraps to <= 2 lines, and no axe violations. Failed before the change (`table region overflows by 690px` at 320px), passes after.
+  - `runs.spec.ts` new test at 320/390/650 with a long show and stale timestamp asserts stale badge `whiteSpace === 'normal'`, document overflow <= 0 and no axe violations. `brand.spec.ts` still asserts the running badge stays `nowrap` at 390px.
+- **Episode pill true for applied + refused + decided lines:** `brand.spec.ts` new test opens S01E01 (`4 left`), keeps one line original, saves, navigates back to inbox and asserts `3 left`; `brand.spec.ts` fixture pill test expects `4 left` for S01E01 and `2 left` for S01E02.
+- **Inter self-hosted with licence, footer/`.brand-ver` gone, no external requests:**
+  - `fonts.test.mjs` asserts pinned `@fontsource/inter`, `web/src/assets/fonts/OFL-Inter.txt` contains the SIL Open Font License 1.1 text, four Latin woff2 files exist, no woff/ttf/otf files exist in `src/assets/fonts`, and the built bundle has Inter Latin woff2 faces with no Inter `.woff` fallback.
+  - `brand.spec.ts` asserts all HTTP requests share the app origin, at least one `.woff2` request and no `.woff` request occur, `getComputedStyle(document.body).fontFamily` contains `Inter`, `document.fonts.check('400 14px Inter')` is true, and `.brand-ver`, `.version-line` and "Review workspace v0.1" are absent.
+- **Test commands (all foreground):**
+  - `npm --prefix web run check` → `svelte-check found 0 errors and 0 warnings`.
+  - `npm --prefix web run format:check` → all matched files use Prettier code style.
+  - `npm --prefix web test` → `124 passed`.
+  - `npm --prefix web run test:bundle` → `4 passed` (fonts + legacy-header checks).
+  - Full Playwright suite (with the cached headless shell via `PLAYWRIGHT_CHROMIUM_EXECUTABLE` and the DubTitlerr venv on `PATH`) → `264 passed` (2.4m).
+  - Python review UI tests (`tests/test_review_workspace.py tests/test_review_auth_roles.py tests/test_review_setup.py`) → 90 passed.
+  - `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` → `11 clean, 0 unformatted, 0 unchecked, 9 out of scope, 2 hygiene finding(s) (0 blocking)` (hygiene: existing release.yml timeout and Dockerfile CMD warnings).
+- **Commit:** `1dc58aa 20261223-review-ui-polish: polish phone layouts, pill count, Inter`; no push; no AI trailers.
+
+### Escalations
+
+- None for the task. Note: running all 36 `tests/test_review*.py` files in one process hit one pre-existing order-dependent failure in `tests/test_review_server.py::test_an_unset_token_is_generated_persisted_0600_and_required` (passes alone; no Python files were changed by this task).
