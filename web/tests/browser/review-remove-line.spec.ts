@@ -21,7 +21,7 @@ test('a line can be marked Remove line with an optional reason, saved and applie
   await page.getByLabel('Review note').fill('Opening song lyric');
   await page.getByRole('button', { name: /Save 1 choice/ }).click();
   await expect(page.getByRole('status')).toContainText('1 choice saved');
-  await expect(page.getByTestId('evidence')).toContainText('No matching changes');
+  await expect(page.getByRole('heading', { name: 'No matching changes' })).toBeVisible();
 
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Apply saved decisions' }).click();
@@ -41,7 +41,7 @@ test('a refused save explains at the Save button and brings the blocking line in
   await page.getByRole('button', { name: /Write correction/ }).click();
   await page.getByLabel('Corrected subtitle').fill('');
   await page.getByLabel('Search review lines').fill('');
-  await page.getByRole('button', { name: 'Review line 2', exact: true }).click();
+  await page.getByRole('button', { name: /Review line 1/ }).click();
   await page.getByRole('button', { name: /Keep original/ }).click();
   await expect(page.locator('.save-count')).toHaveText('2');
 

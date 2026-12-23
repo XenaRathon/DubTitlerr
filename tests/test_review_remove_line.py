@@ -8,8 +8,6 @@ the verdict with another one restores the line. Older stores and verdicts must k
 import json
 import os
 
-import pytest
-
 import decisions
 import review_apply
 import review_server
@@ -171,7 +169,9 @@ def test_recording_a_verdict_in_another_episode_keeps_this_episodes_removal():
 def test_older_stores_without_removals_keep_working(tmp_path):
     rows = [{"start": 0.0, "end": 2.0, "text": "I saw spondum"}]
     stem = _muxed(tmp_path, "ep_old", rows)
-    old = {"decisions": [{"orig": decisions.key("I saw spondum"), "proposed": decisions.key("I saw Spandam"), "verdict": "reject"}]}
+    old = {
+        "decisions": [{"orig": decisions.key("I saw spondum"), "proposed": decisions.key("I saw Spandam"), "verdict": "reject"}]
+    }
 
     assert decisions.removals_for(old, stem) == []
     assert review_apply.apply_episode(stem, old, apply=True)["changed"] == 1

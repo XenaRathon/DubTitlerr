@@ -10,7 +10,14 @@ export const verdictLabels = {
   reject: 'Keep original',
   correct: 'Write correction',
   force: 'Override guard',
+  remove: 'Remove line',
 };
+export const removeReasons = [
+  { value: '', label: 'No reason' },
+  { value: 'lyrics', label: 'Lyrics' },
+  { value: 'unintelligible', label: 'Unintelligible' },
+  { value: 'not_speech', label: 'Not speech' },
+];
 export function timecode(seconds: number) {
   const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const mm = Math.floor(s / 60) % 60;
@@ -36,4 +43,12 @@ export function changedWordCount(original: string, proposed: string) {
   return diffParts(original, proposed, 'original')
     .filter((p) => p.removed)
     .reduce((n, p) => n + (p.value.match(/[\p{L}\p{N}]+/gu)?.length ?? 0), 0);
+}
+
+/** The first staged correction with no visible text, i.e. the row that blocks a save. */
+export function blockingCorrection<T extends { id: string }>(
+  rows: T[],
+  drafts: Record<string, { verdict: string; text: string }>,
+): T | undefined {
+  return rows.find((row) => drafts[row.id]?.verdict === 'correct' && blank(drafts[row.id].text));
 }

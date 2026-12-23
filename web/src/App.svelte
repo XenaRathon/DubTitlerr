@@ -38,10 +38,11 @@
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
   import type { Draft, Entry, Episode, SaveResult, Shared, Verdict } from './types';
   import {
-    blank,
+    blockingCorrection,
     changedWordCount,
     diffParts,
     nextOpenIndex,
+    removeReasons,
     riskLabels,
     timecode,
     verdictLabels,
@@ -74,6 +75,7 @@
   let saving = $state(false);
   let message = $state('');
   let error = $state('');
+  let saveError = $state('');
   let episodes = $state<Episode[]>([]);
   let selected = $state<Episode | null>(null);
   let entries = $state<Entry[]>([]);
@@ -105,6 +107,7 @@
   let player = $state<HTMLAudioElement>();
   let correction = $state<HTMLTextAreaElement>();
   let reviewPanel = $state<HTMLElement>();
+  let evidenceEl = $state<HTMLElement>();
   let helpDialog = $state<HTMLDialogElement>();
   $effect(() => {
     if (showHelp && helpDialog && !helpDialog.open) helpDialog.showModal();
@@ -349,6 +352,7 @@
     mobileNav = false;
     message = '';
     error = '';
+    saveError = '';
     if (next === 'shared') {
       loading = true;
       try {
@@ -379,6 +383,7 @@
     entries = data.entries;
     selected = ep;
     activeId = entries[0]?.id ?? '';
+    saveError = '';
   }
   // Single-column layout (same breakpoint as app.css): the editor sits below the list, so bring it into view.
   async function revealReviewPanel() {
@@ -394,6 +399,7 @@
     loading = true;
     error = '';
     message = '';
+    saveError = '';
     drafts = {};
     stopAudio();
     try {
@@ -417,33 +423,73 @@
   }
   function choose(verdict: Verdict) {
     if (!current || saving || !current.offered.includes(verdict)) return;
-    drafts[current.id] = {
+    saveError = '';
+    const previous = drafts[current.id];
+    const nextDraft: Draft = {
       verdict,
-      text: drafts[current.id]?.text ?? current.proposed_text ?? '',
-      note: drafts[current.id]?.note ?? '',
+      text: previous?.text ?? current.proposed_text ?? '',
+      note: previous?.note ?? '',
+      ...(verdict === 'remove'
+        ? {
+            reason: previous?.reason ?? '',
+            ...('starts' in current && current.starts.length
+              ? { line_start: current.starts[occurrence] ?? current.starts[0] }
+              : {}),
+          }
+        : {}),
     };
+    drafts[current.id] = nextDraft;
     if (verdict === 'correct') void tick().then(() => correction?.focus());
-    else {
+    else if (verdict === 'remove') {
+      // Stay on the line so the optional reason and note stay next to the choice.
+      void tick().then(() => document.getElementById('remove-reason')?.focus());
+    } else {
       // Triage flow: a staged verdict moves on to the next line with no choice yet. Stays put at the end.
       const ids = visible.map((e) => e.id);
       const next = nextOpenIndex(ids, (id) => !!drafts[id], activeIndex);
       if (next !== activeIndex) activate(ids[next]);
     }
   }
-  function editDraft(field: 'text' | 'note', value: string) {
-    if (current && drafts[current.id]) drafts[current.id][field] = value;
+  function editDraft(field: 'text' | 'note' | 'reason', value: string) {
+    if (current && drafts[current.id]) {
+      drafts[current.id][field] = value;
+      saveError = '';
+    }
   }
   function clearChoice() {
-    if (current && !saving) delete drafts[current.id];
+    if (current && !saving) {
+      delete drafts[current.id];
+      saveError = '';
+    }
+  }
+  async function revealBlockingLine(row: Entry | Shared) {
+    // Clear the filters only when they hide the blocking line, so the reviewer lands on it.
+    if (!visible.some((e) => e.id === row.id)) {
+      lineQuery = '';
+      risk = 'all';
+    }
+    activeId = row.id;
+    await tick();
+    await revealReviewPanel();
+    evidenceEl?.scrollIntoView({
+      block: 'center',
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+    if (drafts[row.id]?.verdict === 'correct') correction?.focus({ preventScroll: true });
   }
   async function save() {
     if (!staged || saving || loading) return;
     const rows = view === 'shared' ? shared : entries;
     const wanted = rows.filter((e) => drafts[e.id]);
-    if (wanted.some((e) => drafts[e.id].verdict === 'correct' && blank(drafts[e.id].text))) {
-      error = 'A correction needs visible text. Fill it in or clear that choice.';
+    const blocked = blockingCorrection(wanted, drafts);
+    if (blocked) {
+      error = '';
+      message = '';
+      saveError = 'A correction needs visible text. Fill it in or clear that choice.';
+      await revealBlockingLine(blocked);
       return;
     }
+    saveError = '';
     if (
       wanted.some((e) => drafts[e.id].verdict === 'force') &&
       !window.confirm(
@@ -589,6 +635,7 @@
     if (key === 'a') choose('accept');
     if (key === 'r') choose('reject');
     if (key === 'c') choose('correct');
+    if (key === 'd') choose('remove');
     if (key === 'escape') clearChoice();
     if (key === ' ') {
       e.preventDefault();
@@ -892,7 +939,7 @@
                       {#if drafts[e.id]}<Check size={13} />{:else}{i + 1}{/if}
                     </button>{/each}
                 </div>
-                <div class="evidence" data-testid="evidence">
+                <div class="evidence" data-testid="evidence" bind:this={evidenceEl}>
                   <div class="card-meta">
                     <div>
                       <span class="badge neutral">{riskLabels[current.risk]}</span>{#if 'stage' in current}
@@ -925,6 +972,14 @@
                             onchange={(e) => {
                               stopAudio();
                               occurrence = Number(e.currentTarget.value);
+                              if (
+                                current &&
+                                drafts[current.id]?.verdict === 'remove' &&
+                                'starts' in current
+                              ) {
+                                const start = current.starts[occurrence] ?? current.starts[0];
+                                if (start !== undefined) drafts[current.id].line_start = start;
+                              }
                             }}
                           >
                             {#each current.starts as start, i}<option value={i}>
@@ -1014,7 +1069,9 @@
                             size={17}
                           />{:else if verdict === 'reject'}<ShieldCheck
                             size={17}
-                          />{:else if verdict === 'force'}<LockKeyhole size={17} />{:else}<ClipboardCheck
+                          />{:else if verdict === 'force'}<LockKeyhole
+                            size={17}
+                          />{:else if verdict === 'remove'}<X size={17} />{:else}<ClipboardCheck
                             size={17}
                           />{/if}{verdictLabels[verdict]}<kbd>
                           {verdict === 'accept'
@@ -1023,7 +1080,9 @@
                               ? 'R'
                               : verdict === 'correct'
                                 ? 'C'
-                                : '!'}
+                                : verdict === 'remove'
+                                  ? 'D'
+                                  : '!'}
                         </kbd>
                       </button>{/each}
                   </div>
@@ -1037,6 +1096,18 @@
                       rows="3"
                       disabled={saving}
                       placeholder="Write what the dub actually says…"></textarea>{/if}
+                  {#if draft?.verdict === 'remove'}<label class="correction-label" for="remove-reason">
+                      Reason for removing
+                    </label><select
+                      id="remove-reason"
+                      value={draft.reason ?? ''}
+                      onchange={(e) => editDraft('reason', e.currentTarget.value)}
+                      disabled={saving}
+                    >
+                      {#each removeReasons as option (option.value)}<option value={option.value}>
+                          {option.label}
+                        </option>{/each}
+                    </select>{/if}
                   {#if draft}<div class="draft-tools">
                       {#if view === 'inbox'}<input
                           aria-label="Review note"
@@ -1079,8 +1150,10 @@
                   </small>
                 </div>
               </div>
-              <div>
-                {#if view === 'inbox' && selected}<button
+              <div class="save-actions">
+                {#if saveError}<p class="save-error" role="alert">
+                    {saveError}
+                  </p>{/if}{#if view === 'inbox' && selected}<button
                     class="secondary apply-button"
                     onclick={apply}
                     disabled={saving || loading}
@@ -1125,7 +1198,7 @@
       </button>
     </div>
     <p>Shortcuts work outside form controls. Choices are staged, never auto-saved.</p>
-    {#each [['J / ↓', 'Next line'], ['K / ↑', 'Previous line'], ['A', 'Keep repair (when offered)'], ['R', 'Keep original'], ['C', 'Write correction'], ['Space', 'Play / pause dub preview'], ['Escape', 'Clear current choice'], ['Ctrl / ⌘ S', 'Save staged choices']] as item (item[0])}<div
+    {#each [['J / ↓', 'Next line'], ['K / ↑', 'Previous line'], ['A', 'Keep repair (when offered)'], ['R', 'Keep original'], ['C', 'Write correction'], ['D', 'Remove line'], ['Space', 'Play / pause dub preview'], ['Escape', 'Clear current choice'], ['Ctrl / ⌘ S', 'Save staged choices']] as item (item[0])}<div
         class="shortcut-row"
       >
         <span>{item[1]}</span><kbd>{item[0]}</kbd>

@@ -30,9 +30,13 @@ import tempfile
 import time
 import unicodedata
 
-# The four outcomes a reviewer can reach. `force` admits a repair accept_repair refused;
-# it overrides the judgement gates but never fits_card, because card timing is immutable.
-VERDICTS = ("accept", "reject", "correct", "force")
+# The four show-wide text-pair outcomes plus `remove`, which is an episode-and-line-scoped
+# removal verdict stored separately so it never applies to the same text elsewhere.
+# `force` admits a repair accept_repair refused; it overrides the judgement gates but never
+# fits_card, because card timing is immutable.
+VERDICTS = ("accept", "reject", "correct", "force", "remove")
+REMOVE_VERDICT = "remove"
+REMOVE_REASONS = ("lyrics", "unintelligible", "not_speech")
 
 DECISIONS_DIR = os.environ.get("DECISIONS_DIR", "/config/decisions")
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
@@ -69,9 +73,133 @@ def is_blank(text) -> bool:
     return not any(unicodedata.category(ch)[0] not in ("C", "Z") for ch in (text or ""))
 
 
-def record(store: dict, orig: str, proposed: str, verdict: str, text: str = "", note: str = "", promoted=None) -> dict:
+def _optional_number(value):
+    """A finite float for an optional line marker, else None. Never raises on client data."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
+def _same_episode(left, right) -> bool:
+    """Whether two episode identities name one episode. The store keeps the server's stem and
+    review_apply receives its path; comparing basenames lets a moved library keep working."""
+    a = str(left or "").replace("\\", "/").rstrip("/")
+    b = str(right or "").replace("\\", "/").rstrip("/")
+    if not a or not b:
+        return False
+    return a == b or os.path.basename(a) == os.path.basename(b)
+
+
+def _same_line(entry: dict, line_start) -> bool:
+    """Whether a stored removal and a new one target the same line occurrence."""
+    old = _optional_number(entry.get("line_start"))
+    new = _optional_number(line_start)
+    if old is None or new is None:
+        return old is None and new is None
+    return abs(old - new) <= 0.001
+
+
+def record_removal(
+    store: dict,
+    orig: str,
+    proposed: str,
+    episode,
+    line_start=None,
+    line_end=None,
+    reason: str = "",
+    note: str = "",
+) -> dict:
+    """Record a Remove line verdict for ONE episode and line occurrence.
+
+    A removal is deliberately not the show-wide (orig, proposed) pair key: the same sung line
+    or repeated sentence in another episode (or another line) must keep its card. It lives in
+    its own ``removals`` audit list in the same show store, so older stores and every reader
+    of ``decisions`` keep working untouched. The optional reason/note and the line markers
+    are the audit trail; replacing the same episode + line + pair updates the entry rather
+    than appending a second verdict."""
+    o, p = key(orig), key(proposed)
+    ep = str(episode or "").strip()
+    if not o or not ep:
+        return store
+    ls, le = _optional_number(line_start), _optional_number(line_end)
+    entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
+    if ls is not None:
+        entry["line_start"] = ls
+    if le is not None:
+        entry["line_end"] = le
+    if reason:
+        entry["reason"] = str(reason)
+    if note:
+        entry["note"] = str(note)
+    entries = store.setdefault("removals", [])
+    for i, e in enumerate(entries):
+        if (
+            isinstance(e, dict)
+            and e.get("orig") == o
+            and e.get("proposed") == p
+            and e.get("verdict") == REMOVE_VERDICT
+            and _same_episode(e.get("episode", ""), ep)
+            and _same_line(e, ls)
+        ):
+            entries[i] = entry
+            return store
+    entries.append(entry)
+    return store
+
+
+def removals_for(store: dict, episode) -> list:
+    """Every Remove line verdict recorded for this episode, oldest first."""
+    return [
+        e
+        for e in store.get("removals", [])
+        if isinstance(e, dict) and e.get("verdict") == REMOVE_VERDICT and _same_episode(e.get("episode", ""), episode)
+    ]
+
+
+def _clear_removals(store: dict, o: str, p: str, episode=None) -> None:
+    """A later verdict for the same pair replaces an earlier removal (undoing it). With an
+    episode, only that episode's removal is touched; without one, all removals for the pair
+    are replaced, matching the old pair-keyed record() contract."""
+    entries = store.get("removals")
+    if not entries:
+        return
+    keep = []
+    for e in entries:
+        same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
+        if same and (not episode or _same_episode(e.get("episode", ""), episode)):
+            continue
+        keep.append(e)
+    if keep:
+        store["removals"] = keep
+    else:
+        store.pop("removals", None)
+
+
+def record(
+    store: dict,
+    orig: str,
+    proposed: str,
+    verdict: str,
+    text: str = "",
+    note: str = "",
+    promoted=None,
+    *,
+    reason: str = "",
+    episode="",
+    line_start=None,
+    line_end=None,
+) -> dict:
     """Append one human verdict. Returns the SAME store, mutated -- callers hold it and
     hand it to save().
+
+    ``verdict == "remove"`` is delegated to :func:`record_removal`, which requires an
+    episode and stores in the separate ``removals`` audit list; it never becomes a show-wide
+    text pair. A normal verdict for the same pair clears matching removals, so replacing a
+    removal restores the line.
 
     Two verdicts are refused or rewritten here rather than downstream, so that lookup has
     exactly one spelling per outcome:
@@ -89,6 +217,8 @@ def record(store: dict, orig: str, proposed: str, verdict: str, text: str = "", 
     * a verdict outside VERDICTS is dropped. Stored verbatim, a typo matches no branch the
       consult tests, so the line falls through to accept_repair as though it were never
       reviewed while the store claims that it was."""
+    if verdict == REMOVE_VERDICT:
+        return record_removal(store, orig, proposed, episode, line_start=line_start, line_end=line_end, reason=reason, note=note)
     o, p = key(orig), key(proposed)
     if not o or not p:
         return store
@@ -139,8 +269,10 @@ def record(store: dict, orig: str, proposed: str, verdict: str, text: str = "", 
     for i, e in enumerate(entries):
         if e.get("orig") == o and e.get("proposed") == p:
             entries[i] = entry
+            _clear_removals(store, o, p, episode)
             return store
     entries.append(entry)
+    _clear_removals(store, o, p, episode)
     return store
 
 

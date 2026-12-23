@@ -114,9 +114,40 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
     # card_split's word-alignment path only; None on any episode with no usable sidecar,
     # which degrades every card to the proportional fallback, same as it always has.
     words_doc = read_words(stem)
-    texts, changed = [], 0
+    removals = decisions.removals_for(store, stem)
+    used_removals: set = set()
+    out_rows, texts, changed, removed = [], [], 0, 0
     for c in rows:
         orig = (c or {}).get("text", "")
+        start, end = float(c.get("start", 0)), float(c.get("end", 0))
+        # A Remove line verdict is scoped to this episode and this line occurrence. It drops
+        # the card entirely; every other card keeps its text and timing. Compare the line's
+        # start (when recorded) so identical text on another line or episode is untouched.
+        removed_here = False
+        for ri, removal in enumerate(removals):
+            if ri in used_removals or removal.get("orig") != decisions.key(orig):
+                continue
+            line_start = removal.get("line_start")
+            line_end = removal.get("line_end")
+            if line_start is not None:
+                try:
+                    if abs(start - float(line_start)) > 0.001:
+                        continue
+                except (TypeError, ValueError):
+                    continue
+                if line_end is not None:
+                    try:
+                        if abs(end - float(line_end)) > 0.001:
+                            continue
+                    except (TypeError, ValueError):
+                        pass
+            used_removals.add(ri)
+            removed_here = True
+            break
+        if removed_here:
+            removed += 1
+            changed += 1
+            continue
         want = orig
         ruled = decisions.for_orig(store, orig) if orig else []
         if ruled:
@@ -128,7 +159,6 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
             # written first, and disagreed with repair.py about which human decision is
             # authoritative -- the drift this module exists to avoid.
             human = decisions.corrected_text(store, orig) or ""
-            start, end = float(c.get("start", 0)), float(c.get("end", 0))
             # C1: card timing is immutable, for a human too. repair.py refuses an
             # unrenderable `correct` and queues the refusal; here the ASR text simply
             # stands, and repair.py re-records the refusal on its next pass -- UNLESS a
@@ -139,14 +169,17 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
                 split = card_split.find_legal_split(human, start, end, card_split.card_words(words_doc, start, end))
                 if split is not None:
                     want = split
+        out_rows.append(c)
         texts.append(want)
 
     res["cards"] = len(rows)
     res["changed"] = changed
+    if removed:
+        res["removed"] = removed
     if not changed or not apply:
         return res
 
-    _write_srt(stem + SRT_SUFFIX, rows, texts)
+    _write_srt(stem + SRT_SUFFIX, out_rows, texts)
     # The stale .ass must go, or mux embeds it and ignores the srt just written -- and
     # merge_pass skips repair.py, so the verdict never reaches the video. Silent, because
     # every other part of the run still reports success.
