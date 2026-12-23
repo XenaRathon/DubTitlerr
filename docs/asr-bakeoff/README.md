@@ -444,11 +444,16 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   variable, project or bucket, or missing packages, makes the entrant `NOT RUN` naming what is missing, without
   printing the key path, project id, bucket name or any key value. `chirp_2` defaults to `us-central1`; `chirp_3`
   defaults to `us`; both use the regional endpoint `<location>-speech.googleapis.com` and a recognizer under that
-  location. Neither model supports the `global` endpoint; `chirp_2` is offered in `us-central1`, `europe-west4` and
-  `asia-southeast1` ([Chirp 2](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-2),
-  [Chirp 3](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3)). The request sets
-  `language_codes=["en-US"]`, automatic punctuation, word time offsets, automatic decoding and inline output for
-  the single uploaded file ([BatchRecognize](https://docs.cloud.google.com/speech-to-text/docs/batch-recognize)).
+  location. Neither model supports the `global` endpoint. `chirp_2` is offered in `us-central1`, `europe-west4` and
+  `asia-southeast1`; `chirp_3` accepts the documented locations `us`, `eu`, `asia-northeast1`, `asia-southeast1`
+  plus the preview regions `asia-south1`, `europe-west2`, `europe-west3` and `northamerica-northeast1`, and any
+  other value (including `global` and `us-central1`) is `NOT RUN` before upload
+  ([Chirp 2](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-2),
+  [Chirp 3](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3),
+  [supported languages and locations](https://docs.cloud.google.com/speech-to-text/docs/speech-to-text-supported-languages)).
+  The request sets `language_codes=["en-US"]`, automatic punctuation, word time offsets, automatic decoding and
+  inline output for the single uploaded file
+  ([BatchRecognize](https://docs.cloud.google.com/speech-to-text/docs/batch-recognize)).
 - **Audio and cleanup.** Audio is extracted through the harness's English-dub path and encoded by `ffmpeg` to
   mono 16 kHz FLAC with `-vn -ac 1 -ar 16000 -c:a flac`, then uploaded under
   `gs://<GCS_BUCKET>/dubtitlerr-stt-tests/`. Only FLAC is uploaded. `chirp_2` sends a full episode (up to 8
@@ -456,10 +461,14 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   gaps through the existing `chunk_wav` helper and every word/segment offset is shifted back onto the original
   timeline. `--cleanup` deletes each uploaded object after its episode finishes or fails definitely, including
   after a per-file recognition error or a definite pre-execution rejection (local temporary files are always
-  removed). It never deletes the object of a still-pending `BatchRecognize` operation: when an ambiguous
-  submission error, an interrupt during the request, or a pending-operation polling failure leaves the operation
+  removed). A `BatchRecognize` operation that finishes with an error status, whether `operation.result()` raises
+  that error or a completed response carries a per-file error, is terminal: its pending record is cleared, the
+  object is deleted under `--cleanup`, and the failure is reported once without retrying the operation within
+  the same run. It never deletes the object of a still-pending operation: when an ambiguous submission error, an
+  interrupt during the request, or a polling failure that only leaves the status unknown leaves the operation
   active, cleanup is deferred and logged, and the object is kept so a resume can poll the operation without
-  resubmitting the audio; it is deleted once the operation completes (or on a rerun that completes it).
+  resubmitting the audio; it is deleted once the operation completes or fails terminally (or on a rerun that
+  finishes it).
 - **Glossary arm.** `--gcp-arm none` (default, logged) sends no hints; `--gcp-arm glossary` takes the show's
   glossary terms through the same `find_glossary` + `inventory_of` lookup as the Fish and Granite arms and sends
   them as an inline `SpeechAdaptation` `PhraseSet` of phrase hints (up to 1,000 phrases, each at most 100
@@ -492,9 +501,10 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   retried after a request may have reached the server; only the idempotent object upload and long-running-operation
   polling are retried. A possibly accepted request is recorded in the cache as a pending operation (with its
   operation name when returned), so a rerun polls that pending operation or reports it instead of resubmitting the
-  audio. The pending marker is cleared only on definite pre-execution rejections (gRPC `INVALID_ARGUMENT` 3,
-  `NOT_FOUND` 5, `PERMISSION_DENIED` 7, `UNAUTHENTICATED` 16 or HTTP 400/401/403/404); `CANCELLED` (1), HTTP 499
-  and unknown errors are treated as ambiguous and keep the marker. With `--out`, the append-only JSONL cache also
+  audio. The pending marker is cleared on definite pre-execution rejections (gRPC `INVALID_ARGUMENT` 3,
+  `NOT_FOUND` 5, `PERMISSION_DENIED` 7, `UNAUTHENTICATED` 16 or HTTP 400/401/403/404) and on a terminal operation
+  error status; `CANCELLED` (1), HTTP 499 and unknown submission errors are treated as ambiguous and keep the
+  marker, as does a polling failure that leaves the operation status unknown. With `--out`, the append-only JSONL cache also
   stores finished chunks and episodes
   keyed by input, model, location, arm and phrase list, so a rerun resumes without uploading or submitting a
   finished file again.

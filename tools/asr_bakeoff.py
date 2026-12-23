@@ -3828,6 +3828,10 @@ def run_fish(
 #     enabled. Supports automatic punctuation, speech adaptation (prompt-based, boost ignored,
 #     up to 1,000 biasing phrases per request) and word timestamps; word-level confidence is
 #     not a true confidence score.
+#   Supported locs https://docs.cloud.google.com/speech-to-text/docs/speech-to-text-supported-languages
+#     chirp_3 locations used below: us, eu, asia-northeast1, asia-southeast1 (GA) plus preview
+#     asia-south1, europe-west2, europe-west3, northamerica-northeast1; unknown locations are
+#     NOT RUN before upload (global and us-central1 are not chirp_3 locations).
 #   BatchRecognize https://docs.cloud.google.com/speech-to-text/docs/batch-recognize
 #     Audio must be in Cloud Storage. Output can be inline for a single-file request
 #     (InlineOutputConfig). Dynamic batching is shown with chirp_3 and is cheaper/longer
@@ -3846,6 +3850,18 @@ GCP_PREFIX = "gcp:"
 GCP_MODELS = ("chirp_2", "chirp_3")
 GCP_DEFAULT_LOCATIONS = {"chirp_2": "us-central1", "chirp_3": "us"}
 GCP_CHIRP2_LOCATIONS = frozenset(("us-central1", "europe-west4", "asia-southeast1"))
+GCP_CHIRP3_LOCATIONS = frozenset(
+    (
+        "us",
+        "eu",
+        "asia-northeast1",
+        "asia-southeast1",
+        "asia-south1",
+        "europe-west2",
+        "europe-west3",
+        "northamerica-northeast1",
+    )
+)
 GCP_ARMS = ("none", "glossary")
 GCP_ARM_DEFAULT = "none"
 GCP_LANGUAGE = "en-US"
@@ -3932,10 +3948,9 @@ def gcp_location_problem(model: str, location: str) -> str:
             return f"GCP_STT_LOCATION {location!r} is not a supported chirp_2 region (us-central1, europe-west4, asia-southeast1)"
         return ""
     if model == "chirp_3":
-        if location == "global":
-            return "GCP_STT_LOCATION 'global' is not supported for chirp_3; use a regional or multi-regional location such as us"
-        if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", location or ""):
-            return f"GCP_STT_LOCATION {location!r} is not a valid regional or multi-regional location for chirp_3"
+        if location not in GCP_CHIRP3_LOCATIONS:
+            supported = ", ".join(sorted(GCP_CHIRP3_LOCATIONS))
+            return f"GCP_STT_LOCATION {location!r} is not a supported chirp_3 location ({supported})"
         return ""
     return f"unknown GCP model {model!r}; expected one of {', '.join(GCP_MODELS)}"
 
@@ -4084,13 +4099,56 @@ def _gcp_definite_rejection(exc) -> bool:
     return _gcp_status_code(exc) in GCP_DEFINITE_REJECTION_CODES
 
 
-def _gcp_retry_call(fn, *, label: str, log, sleep, rng, redact, max_retries: int = API_MAX_RETRIES):
+def _gcp_operation_done(operation) -> bool | None:
+    """True/False when the operation reports its done state, None when the status is unknown."""
+    if operation is None:
+        return None
+    done = getattr(operation, "done", None)
+    if callable(done):
+        try:
+            value = done()
+        except Exception:
+            value = None
+        if isinstance(value, bool):
+            return value
+    elif isinstance(done, bool):
+        return done
+    inner = getattr(operation, "_operation", None)
+    if inner is None:
+        inner = getattr(operation, "operation", None)
+    if inner is not None:
+        has_field = getattr(inner, "HasField", None)
+        if callable(has_field):
+            try:
+                if has_field("error"):
+                    return True
+            except Exception:
+                pass
+        inner_done = getattr(inner, "done", None)
+        if isinstance(inner_done, bool):
+            return inner_done
+    return None
+
+
+def _gcp_operation_terminal(operation, exc=None) -> bool:
+    """An operation that reports done (an error status) is terminal; a status we could not learn is not."""
+    done = _gcp_operation_done(operation)
+    if done is True:
+        return True
+    if done is None and exc is not None and _gcp_definite_rejection(exc):
+        return True
+    return False
+
+
+def _gcp_retry_call(fn, *, label: str, log, sleep, rng, redact, max_retries: int = API_MAX_RETRIES, retry_if=None):
     retries, waited = 0, 0.0
     while True:
         try:
             return fn(), retries, waited
         except Exception as exc:
             code = _gcp_status_code(exc)
+            if retry_if is not None and not retry_if(exc):
+                raise GcpError(redact(str(exc)), code, retries, waited) from None
             if not _gcp_retryable(exc):
                 raise GcpError(redact(str(exc)), code, retries, waited) from None
             if retries >= max_retries:
@@ -4637,6 +4695,8 @@ def run_gcp(
                                 "not resubmitting (inspect Google Cloud operations or clear this cache record)"
                             )
                         log(f"pending operation {safe(op_name)}: resuming polling")
+                        operation = None
+                        completed = False
                         try:
                             operation = _gcp_resume_operation(speech_client, cloud_speech, op_name)
                             response, rp, wp = _gcp_retry_call(
@@ -4646,9 +4706,11 @@ def run_gcp(
                                 sleep=sleep,
                                 rng=rng,
                                 redact=safe,
+                                retry_if=lambda exc, operation=operation: not _gcp_operation_terminal(operation, exc),
                             )
                             ep["retries"] += rp
                             ep["wait_s"] += wp
+                            completed = True
                             if pending_object:
                                 pending_objects.discard(pending_object)
                             transcript = _gcp_file_transcript(response, pending_uri, safe)
@@ -4657,6 +4719,17 @@ def run_gcp(
                                 cache.put_chunk(input_key, index, result, offset, end)
                                 cache.clear_pending(input_key, index)
                         except Exception as exc:
+                            if completed or _gcp_operation_terminal(operation, exc):
+                                if pending_object:
+                                    pending_objects.discard(pending_object)
+                                if cache:
+                                    cache.clear_pending(input_key, index)
+                                raise GcpError(
+                                    f"operation {safe(op_name)} finished with an error: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    getattr(exc, "retries", 0),
+                                    getattr(exc, "waited", 0.0),
+                                ) from None
                             raise GcpError(
                                 f"pending operation {safe(op_name)}: {safe(exc)}",
                                 _gcp_status_code(exc),
@@ -4735,6 +4808,7 @@ def run_gcp(
                                 uri=uri,
                                 object_name=object_name,
                             )
+                        completed = False
                         try:
                             response, ro, wo = _gcp_retry_call(
                                 lambda operation=operation: operation.result(timeout=effective_timeout),
@@ -4743,9 +4817,11 @@ def run_gcp(
                                 sleep=sleep,
                                 rng=rng,
                                 redact=safe,
+                                retry_if=lambda exc, operation=operation: not _gcp_operation_terminal(operation, exc),
                             )
                             ep["retries"] += ro
                             ep["wait_s"] += wo
+                            completed = True
                             pending_objects.discard(object_name)
                             transcript = _gcp_file_transcript(response, uri, safe)
                             result = parse_gcp_transcript(transcript, offset=offset)
@@ -4753,6 +4829,17 @@ def run_gcp(
                                 cache.put_chunk(input_key, index, result, offset, end)
                                 cache.clear_pending(input_key, index)
                         except Exception as exc:
+                            if completed or _gcp_operation_terminal(operation, exc):
+                                pending_objects.discard(object_name)
+                                if cache:
+                                    cache.clear_pending(input_key, index)
+                                label = f"operation {safe(op_name)}" if op_name else "operation"
+                                raise GcpError(
+                                    f"{label} finished with an error: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    getattr(exc, "retries", 0),
+                                    getattr(exc, "waited", 0.0),
+                                ) from None
                             if op_name:
                                 raise GcpError(
                                     f"pending operation {safe(op_name)}: {safe(exc)}",
@@ -6291,7 +6378,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--cleanup",
         action="store_true",
-        help="gcp: entrants: delete the uploaded Cloud Storage object after each episode, also after a failure or interrupt",
+        help="gcp: entrants: delete the uploaded Cloud Storage object after each episode finishes or fails definitely; "
+        "deletion is deferred (and logged) while a BatchRecognize operation is still pending, such as after an "
+        "ambiguous submit error, an interrupt during the call, or a status-unknown polling failure; local temp files "
+        "are always removed",
     )
     ap.add_argument(
         "--api-base",

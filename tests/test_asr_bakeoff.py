@@ -5345,6 +5345,8 @@ def _gcp_cloud_speech():
         BatchRecognizeFileMetadata=_GcpRec,
         RecognitionOutputConfig=_GcpRec,
         InlineOutputConfig=_GcpRec,
+        BatchRecognizeResponse=_GcpRec,
+        OperationMetadata=_GcpRec,
     )
 
 
@@ -5397,8 +5399,12 @@ _GCP_UNSET = object()
 
 
 class _GcpOperation:
-    def __init__(self, client, reply, request=None, name=""):
+    def __init__(self, client, reply, request=None, name="", done_state=None):
         self.client, self.reply, self.request, self.name = client, reply, request, name
+        self.done_state = done_state
+
+    def done(self):
+        return self.done_state
 
     def result(self, timeout=None):
         self.client.timeouts.append(timeout)
@@ -5409,12 +5415,20 @@ class _GcpOperation:
         return self.reply
 
 
+class _GcpRawOperation:
+    def __init__(self, name=""):
+        self.name = name
+        self.done = False
+
+
 class _GcpSpeechClient:
-    def __init__(self, replies=None, reply_fn=None, client_options=None, operation_name=""):
+    def __init__(self, replies=None, reply_fn=None, client_options=None, operation_name="", operation_done=None):
         self.replies = list(replies or [])
         self.reply_fn = reply_fn
         self.client_options = client_options
         self.operation_name = operation_name
+        self.operation_done = operation_done
+        self._transport = types.SimpleNamespace(operations_client=object())
         self.requests = []
         self.retry_args = []
         self.timeouts = []
@@ -5433,7 +5447,7 @@ class _GcpSpeechClient:
             raise AssertionError("no scripted GCP reply")
         if isinstance(reply, BaseException):
             raise reply
-        return _GcpOperation(self, reply, request, name=self.operation_name)
+        return _GcpOperation(self, reply, request, name=self.operation_name, done_state=self.operation_done)
 
 
 def _gcp_sdk(speech_client=None, storage_client=None):
@@ -5610,7 +5624,16 @@ def test_gcp_chirp3_defaults_to_us_and_override_location_changes_endpoint(monkey
     assert speech2.requests[0].recognizer == f"projects/{GCP_PROJECT_SENTINEL}/locations/europe-west4/recognizers/_"
 
 
-@pytest.mark.parametrize("name,location", [("gcp:chirp_3", "global"), ("gcp:chirp_2", "us"), ("gcp:chirp_2", "global")])
+@pytest.mark.parametrize(
+    "name,location",
+    [
+        ("gcp:chirp_3", "global"),
+        ("gcp:chirp_3", "us-central1"),
+        ("gcp:chirp_3", "mars-west1"),
+        ("gcp:chirp_2", "us"),
+        ("gcp:chirp_2", "global"),
+    ],
+)
 def test_gcp_refuses_invalid_locations_before_any_request(monkeypatch, capsys, name, location):
     speech = _GcpSpeechClient()
     sdk = _gcp_sdk(speech)
@@ -5621,6 +5644,23 @@ def test_gcp_refuses_invalid_locations_before_any_request(monkeypatch, capsys, n
     assert not run.ok and "location" in run.error.lower()
     assert speech.requests == []
     assert "NOT RUN" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "us",
+        "eu",
+        "asia-northeast1",
+        "asia-southeast1",
+        "asia-south1",
+        "europe-west2",
+        "europe-west3",
+        "northamerica-northeast1",
+    ],
+)
+def test_gcp_chirp3_accepts_documented_locations(location):
+    assert ab.gcp_location_problem("chirp_3", location) == ""
 
 
 def test_gcp_unknown_model_is_not_run(monkeypatch, capsys):
@@ -6341,6 +6381,125 @@ def test_gcp_cleanup_deletes_pending_object_once_resumed_operation_completes(mon
     assert storage.deletes == [storage.uploads[0][0]]
 
 
+@pytest.mark.parametrize("code", [3, 14])
+def test_gcp_terminal_operation_error_clears_pending_deletes_object_and_is_not_retried(monkeypatch, tmp_path, capsys, code):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-terminal"
+    result_calls = {"n": 0}
+
+    def fail_done(request):
+        result_calls["n"] += 1
+        raise _GcpApiError("bad audio", code=code)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: fail_done, operation_name=op_name, operation_done=True)
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    err = run.episodes[0]["error"]
+    assert "pending" not in err.lower()
+    assert "operation" in err.lower() and "finished with an error" in err.lower()
+    assert result_calls["n"] == 1, "a terminal operation error must not be retried within the same run"
+    assert len(speech.requests) == 1
+    assert len(storage.uploads) == 1 and storage.deletes == [storage.uploads[0][0]]
+    assert "cleanup deferred" not in capsys.readouterr().out.lower()
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and pending[-1].get("cleared")
+
+
+def test_gcp_terminal_resumed_operation_error_clears_pending_and_deletes_object(monkeypatch, tmp_path, capsys):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-resume-terminal"
+
+    def unavailable(request):
+        raise _GcpApiError("down", code=14)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: unavailable, operation_name=op_name)
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    assert "pending operation" in first.episodes[0]["error"]
+    assert len(storage.uploads) == 1 and storage.deletes == []
+    capsys.readouterr()
+
+    def fail_done(request):
+        raise _GcpApiError("bad audio", code=3)
+
+    speech.get_operation = lambda request=None: _GcpOperation(speech, fail_done, name=op_name, done_state=True)
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    err = second.episodes[0]["error"]
+    assert "pending" not in err.lower()
+    assert "operation" in err.lower() and "finished with an error" in err.lower()
+    assert len(speech.requests) == 1
+    assert storage.deletes == [storage.uploads[0][0]]
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and pending[-1].get("cleared")
+    assert "cleanup deferred" not in capsys.readouterr().out.lower()
+
+
+def test_gcp_completed_response_per_file_error_clears_pending_and_deletes_object(monkeypatch, tmp_path):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-file-error"
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_error_response(req, 3, "bad audio"),
+        operation_name=op_name,
+        operation_done=True,
+    )
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    err = run.episodes[0]["error"]
+    assert "pending" not in err.lower()
+    assert "bad audio" in err
+    assert len(storage.uploads) == 1 and storage.deletes == [storage.uploads[0][0]]
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and pending[-1].get("cleared")
+
+
+def test_gcp_resume_wraps_raw_operation_through_from_gapic(monkeypatch, tmp_path):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-raw"
+
+    def unavailable(request):
+        raise _GcpApiError("down", code=14)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: unavailable, operation_name=op_name)
+    sdk = _gcp_sdk(speech)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, out_path=out_path)
+    assert "pending operation" in first.episodes[0]["error"]
+    raw = _GcpRawOperation(name=op_name)
+    assert not callable(getattr(raw, "result", None))
+    speech.get_operation = lambda request=None: raw
+    calls = []
+
+    def from_gapic(raw_op, operations_client, result_type, metadata_type=None):
+        calls.append((raw_op, operations_client, result_type, metadata_type))
+        uri = speech.requests[0].files[0].uri
+        response = _gcp_word_response(_GcpRec(files=[_GcpRec(uri=uri)]), "Resumed raw.", [_gcp_word("Resumed", 0.1, 0.4)])
+        return _GcpOperation(speech, response, name=op_name, done_state=True)
+
+    fake_operation_module = types.ModuleType("google.api_core.operation")
+    fake_operation_module.from_gapic = from_gapic
+    google_module = types.ModuleType("google")
+    api_core_module = types.ModuleType("google.api_core")
+    api_core_module.operation = fake_operation_module
+    monkeypatch.setitem(sys.modules, "google", google_module)
+    monkeypatch.setitem(sys.modules, "google.api_core", api_core_module)
+    monkeypatch.setitem(sys.modules, "google.api_core.operation", fake_operation_module)
+
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, out_path=out_path, sleeps=[])
+    assert second.ok and second.episodes[0]["text"] == "Resumed raw."
+    assert len(speech.requests) == 1
+    assert len(calls) == 1
+    raw_op, operations_client, result_type, metadata_type = calls[0]
+    assert raw_op is raw
+    assert operations_client is speech._transport.operations_client
+    assert result_type is sdk.cloud_speech.BatchRecognizeResponse
+    assert metadata_type is sdk.cloud_speech.OperationMetadata
+
+
 def test_gcp_client_setup_failure_does_not_commit_budget(monkeypatch):
     budget = ab.GcpBudget(10.0)
     speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]))
@@ -6405,6 +6564,13 @@ def test_gcp_cli_flags_reach_the_runner_and_defaults_are_logged(monkeypatch, cap
     assert captured["gcp_srt_dir"] == "out-srt"
     assert captured["cleanup"] is True
     assert callable(captured["gcp_phrases_for"])
+
+
+def test_gcp_cleanup_help_explains_pending_operation_deferral(capsys):
+    with pytest.raises(SystemExit):
+        ab.main(["--help"])
+    out = capsys.readouterr().out
+    assert "pending" in out.lower() and "deferred" in out.lower()
 
 
 def test_gitignore_ignores_google_key_files_without_ignoring_all_json():
