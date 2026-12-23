@@ -506,12 +506,10 @@
   .runs-now td {
     overflow-wrap: anywhere;
   }
-  .runs-now :global(.badge) {
-    white-space: normal;
-  }
   .runs-now th[scope='row'] {
     font-weight: 600;
     text-align: left;
+    white-space: nowrap;
   }
   .runs-quiet {
     color: var(--muted);

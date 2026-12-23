@@ -166,6 +166,9 @@
       });
   });
   const current = $derived(visible.find((e) => e.id === activeId) ?? visible[0]);
+  const removedWords = $derived.by(() =>
+    current && 'starts' in current ? changedWordCount(current.original_text, current.proposed_text) : 0,
+  );
   const activeIndex = $derived(current ? visible.findIndex((e) => e.id === current.id) : -1);
   const draft = $derived(current ? drafts[current.id] : undefined);
   const remaining = $derived(visible.filter((e) => !drafts[e.id]).length);
@@ -684,10 +687,9 @@
           </strong>{:else}<strong>Sign in</strong>{/if}
       </div>
       <div class="topbar-actions">
-        <span class="health">
-          <span class:warning={health !== 'Healthy'} class="status-dot"></span>{authenticated
-            ? health
-            : 'Sign in required'}
+        <span class="health" class:warning={!authenticated || health !== 'Healthy'}>
+          <span class:warning={!authenticated || health !== 'Healthy'} class="status-dot"
+          ></span>{authenticated ? health : 'Sign in required'}
         </span>{#if view === 'inbox' || view === 'shared'}<button
             class="icon-button"
             aria-label="Keyboard shortcuts"
@@ -959,12 +961,7 @@
                             </del>{:else}{part.value}{/if}{/each}
                       </p>
                       {#if 'starts' in current}<div class="diff-hint">
-                          {changedWordCount(current.original_text, current.proposed_text)} word{changedWordCount(
-                            current.original_text,
-                            current.proposed_text,
-                          ) === 1
-                            ? ''
-                            : 's'} flagged as unverified
+                          {removedWords} word{removedWords === 1 ? '' : 's'} removed from original
                         </div>{/if}
                     </div>
                     <div class="diff-box proposed">
