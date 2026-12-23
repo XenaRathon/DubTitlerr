@@ -5718,7 +5718,64 @@ def _gcp_protobuf_operation_class():
     return message_factory.GetMessageClass(pool.FindMessageTypeByName("google.longrunning.Operation"))
 
 
+class _ProtoShapedOperation:
+    """Minimal local fake matching protobuf google.longrunning.Operation semantics: HasField tracks
+    oneof presence and .error always returns an error submessage defaulting to Status(code=0, message="")."""
+
+    def __init__(self, name="", done=False):
+        self.name = name
+        self.done = done
+        self._error = _GcpRec(code=0, message="")
+        self._error_set = False
+        self._response_set = False
+
+    @property
+    def error(self):
+        return self._error
+
+    @property
+    def response(self):
+        return _GcpRec()
+
+    def HasField(self, field):
+        if field == "error":
+            return self._error_set
+        if field == "response":
+            return self._response_set
+        raise ValueError(f"unknown field {field}")
+
+    def set_error(self, code, message):
+        self._error = _GcpRec(code=code, message=message)
+        self._error_set, self._response_set = True, False
+
+    def set_response(self):
+        self._error = _GcpRec(code=0, message="")
+        self._error_set, self._response_set = False, True
+
+
+def test_gcp_protobuf_shaped_operation_error_status_covers_running_succeeded_and_failed():
+    running = _ProtoShapedOperation(name="op-running")
+    assert not running.HasField("error") and not running.HasField("response")
+    assert running.error is not None and running.error.code == 0 and running.error.message == ""
+    assert ab._gcp_operation_error_status(running) is None
+    assert ab._gcp_operation_terminal(running) is False
+
+    succeeded = _ProtoShapedOperation(name="op-succeeded", done=True)
+    succeeded.set_response()
+    assert succeeded.HasField("response") and not succeeded.HasField("error")
+    assert succeeded.error.code == 0 and succeeded.error.message == ""
+    assert ab._gcp_operation_error_status(succeeded) is False
+    assert ab._gcp_operation_terminal(succeeded) is False
+
+    failed = _ProtoShapedOperation(name="op-failed", done=True)
+    failed.set_error(3, "bad audio")
+    assert failed.HasField("error") and not failed.HasField("response")
+    assert ab._gcp_operation_error_status(failed) is True
+    assert ab._gcp_operation_terminal(failed) is True
+
+
 def test_gcp_protobuf_operation_error_status_covers_running_succeeded_and_failed():
+    pytest.importorskip("google.protobuf")
     from google.protobuf.message import Message
 
     operation_cls = _gcp_protobuf_operation_class()
@@ -5744,8 +5801,7 @@ def test_gcp_protobuf_operation_error_status_covers_running_succeeded_and_failed
     assert ab._gcp_operation_terminal(failed) is True
 
 
-def test_gcp_running_protobuf_operation_retries_polling_and_keeps_pending_and_object(monkeypatch, tmp_path, capsys):
-    operation_cls = _gcp_protobuf_operation_class()
+def _gcp_running_protobuf_operation_semantics(monkeypatch, tmp_path, capsys, operation_cls):
     op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-proto-running"
     proto_operation = operation_cls(name=op_name)
     speech = _GcpSpeechClient()
@@ -5784,6 +5840,15 @@ def test_gcp_running_protobuf_operation_retries_polling_and_keeps_pending_and_ob
     records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
     pending = [rec for rec in records if rec.get("kind") == "pending"]
     assert pending and not pending[-1].get("cleared")
+
+
+def test_gcp_running_protobuf_shaped_operation_retries_polling_and_keeps_pending_and_object(monkeypatch, tmp_path, capsys):
+    _gcp_running_protobuf_operation_semantics(monkeypatch, tmp_path, capsys, _ProtoShapedOperation)
+
+
+def test_gcp_running_protobuf_operation_retries_polling_and_keeps_pending_and_object(monkeypatch, tmp_path, capsys):
+    pytest.importorskip("google.protobuf")
+    _gcp_running_protobuf_operation_semantics(monkeypatch, tmp_path, capsys, _gcp_protobuf_operation_class())
 
 
 @pytest.mark.parametrize(
