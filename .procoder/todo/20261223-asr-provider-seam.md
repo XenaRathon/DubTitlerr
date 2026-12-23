@@ -27,6 +27,8 @@ Decisions already made by the user:
 
 Test first: write the failing tests, commit them alone, run them and record the failing output in Result; then implement and commit. Gate: the module's tests and their callers', the full Python suite once, `git diff --name-only origin/main | PATH=<venv>:$PATH procoder check --paths-from -` (venv /home/xena/work/code/DubTitlerr/.venv). No AI trailers, no personal names or local paths, don't push. Then `touch /home/xena/work/code/.team/notes/asr-provider-seam.done`.
 
+User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: extra review rounds are fine): fix rounds after rejections are pre-approved.
+
 ## Acceptance criteria
 
 - [ ] A provider is added by implementing one interface; a test registers a fake provider and runs it through the generate stage with no change to pipeline code.
