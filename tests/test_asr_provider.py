@@ -111,7 +111,8 @@ def register_provider():
 
 @pytest.fixture(autouse=True)
 def _isolated_provider_check_cache(monkeypatch, tmp_path):
-    """The provider test-clip pass cache lives beside GLOSS_DIR; isolate it per test."""
+    """The provider test-clip pass cache lives under CONFIG_DIR; isolate it per test."""
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
     monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "glossaries"))
 
 
@@ -558,6 +559,89 @@ def test_a_clip_with_only_timed_empty_text_words_is_refused(tmp_path):
 
     with pytest.raises(asr_provider.ASRProviderError, match="no word timestamps"):
         EmptyWordProvider().check_word_timestamps(str(clip))
+
+
+def test_a_failed_test_clip_check_is_not_cached(monkeypatch, tmp_path, test_clip, register_provider):
+    provider = FakeProvider(clip_path=str(test_clip), no_words=True)
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="no word timestamps"):
+        generate._load_model()
+
+    assert generate._read_provider_check_cache() == set(), "a failed clip check must not be cached"
+
+    provider.no_words = False
+    model = generate._load_model()
+
+    assert isinstance(model, asr_provider.ProviderModel)
+    assert [r.audio_path for r in provider.requests] == [str(test_clip), str(test_clip)]
+
+
+def test_the_provider_check_cache_is_not_listed_as_a_glossary(monkeypatch, tmp_path, test_clip, register_provider):
+    import review_glossary
+
+    gloss_dir = tmp_path / "glossaries"
+    gloss_dir.mkdir()
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(gloss_dir))
+    monkeypatch.setenv("CONFIG_DIR", str(config_dir))
+    provider = FakeProvider(clip_path=str(test_clip))
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+
+    generate._load_model()
+
+    assert review_glossary.list_shows(str(gloss_dir)) == []
+    assert list(gloss_dir.glob("*.json")) == []
+    assert (config_dir / ".asr_provider_check.json").exists()
+
+
+def test_an_untimed_episode_after_a_cached_clip_pass_invalidates_the_pass_and_stops(
+    monkeypatch, tmp_path, test_clip, register_provider, capsys
+):
+    provider = FakeProvider(clip_path=str(test_clip))
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
+    monkeypatch.setattr(generate, "audio_start_time", lambda video, idx: None)
+
+    def fake_extract(video, idx, wav):
+        with open(wav, "wb") as f:
+            f.write(b"RIFF")
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate._load_model()
+    assert [r.audio_path for r in provider.requests] == [str(test_clip)]
+    provider.no_words = True
+
+    with pytest.raises(SystemExit) as exited:
+        generate.main()
+
+    assert exited.value.code == 2
+    assert len(provider.requests) == 2
+    assert os.path.basename(provider.requests[1].audio_path) == "a.wav"
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    assert generate._read_provider_check_cache() == set(), "the cached pass must be dropped on the first untimed episode"
+    assert "FATAL" in capsys.readouterr().out
+
+    with pytest.raises(SystemExit) as exited_again:
+        generate.main()
+
+    assert exited_again.value.code == 2
+    assert [r.audio_path for r in provider.requests] == [str(test_clip), provider.requests[1].audio_path, str(test_clip)]
+    assert len(provider.requests) == 3, "the next sweep must re-check the clip and stop before any more episode audio"
 
 
 def _unexpected_whisper(*a, **kw):
