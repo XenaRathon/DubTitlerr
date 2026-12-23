@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.4.6`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.4.7`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -212,7 +212,7 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `AUDIOCPP_CLI_TIMEOUT`               | `7200`           | seconds one `audiocpp_cli` invocation may take                                                 |
 | `AUDIOCPP_EXTRA_ARGS`                | _(unset)_        | extra CLI flags, shell-split without running a shell                                           |
 
-`ASR_BACKEND=audiocpp` selects the experimental Cohere Transcribe 2 backend through audio.cpp; it is not the tested default, and the bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars (see [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)); the next sweep re-transcribes it.
+`ASR_BACKEND=audiocpp` selects the experimental Cohere Transcribe 2 backend through audio.cpp; it is not the tested default, and the bake-off keeps faster-whisper. Switching the backend or model applies to episodes that still need transcribing (and to cached-words checks), not to episodes with a valid `.dubtitles.done` stamp (the stamp has no model or backend field, as with `WHISPER_MODEL`). To re-transcribe a stamped episode, delete its `.dubtitles.done` stamp and sidecars (see [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)); the next sweep re-transcribes it. A silent chunk or file (empty transcript, no words) yields no words instead of failing the episode, and the log line `audiocpp: silent chunks=N of M` reports the count; a missing result for a request that did have text still fails.
 
 `FFMPEG_SSH=1` opts into running `ffmpeg` on the media host over SSH for paths matched by `FFMPEG_SSH_MAP`, `FFMPEG_SSH_HOST` + prefixes, or `/proc/mounts` sshfs mounts (longest prefix wins). It is off by default and does not auto-detect sshfs. `ffmpeg` must be installed on the remote host and you must trust that host; host-key checking and keys stay in your own ssh config. This is not part of the Docker image's tested path. SSH use and every fallback to local ffmpeg are logged.
 
