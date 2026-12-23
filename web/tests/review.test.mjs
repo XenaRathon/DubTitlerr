@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blank, diffParts, nextOpenIndex, timecode } from '../src/review.ts';
+import { blank, changedWordCount, diffParts, nextOpenIndex, timecode } from '../src/review.ts';
 
 test('diff preserves the exact original and proposed words including untrusted HTML', () => {
   const original = 'A <script>factory</script> is here.';
@@ -47,4 +47,10 @@ test('nextOpenIndex moves to the next unstaged row and stays put at the end', ()
   assert.equal(nextOpenIndex(ids, staged(new Set(['c', 'd'])), 2), 2, 'nothing open after: stay');
   assert.equal(nextOpenIndex(ids, staged(new Set(['a'])), 3), 3, 'no wrap to an open row before');
   assert.equal(nextOpenIndex([], staged(new Set()), -1), -1);
+});
+
+test('changedWordCount counts only words removed from the original, not inserted ones', () => {
+  assert.equal(changedWordCount('The blue compass is ours.', 'The compass is ours.'), 1);
+  assert.equal(changedWordCount('Wait me', 'Wait for me'), 0, 'a pure insertion removes no original words');
+  assert.equal(changedWordCount('Meet me at the harbor', 'Meet me at the harbor.'), 0);
 });

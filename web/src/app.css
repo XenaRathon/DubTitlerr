@@ -1,6 +1,5 @@
 :root {
   font-family:
-    Roboto,
     Inter,
     ui-sans-serif,
     system-ui,
@@ -14,30 +13,29 @@
   background: var(--bg);
   font-synthesis: none;
   color-scheme: dark;
-  /* Servarr token table (specs/servarr-restyle, Data contracts). Every colour below derives from these. */
-  --bg: #202020;
-  --panel: #2a2a2a;
-  --surface: #333333;
-  --border: #3f3f3f;
-  --text: #e9e8f3;
-  --muted: #b4b4b4;
-  --accent: #2e6ea8;
-  --ok: #7cd48a;
-  --warn: #e8b45c;
-  --bad: #f08a8a;
-  --info: #6cb2f0;
-  --focus: #4cc2ff;
-  --on-accent: #ffffff;
-  /* Derived steps: hover states and 12% status tints on a panel, opaque so contrast stays measurable. */
-  --accent-hover: color-mix(in srgb, var(--accent) 85%, black);
-  --surface-hover: color-mix(in srgb, var(--surface) 85%, var(--text));
-  --accent-tint: color-mix(in srgb, var(--accent) 22%, var(--panel));
-  --ok-tint: color-mix(in srgb, var(--ok) 12%, var(--panel));
-  --warn-tint: color-mix(in srgb, var(--warn) 12%, var(--panel));
-  --bad-tint: color-mix(in srgb, var(--bad) 12%, var(--panel));
-  --info-tint: color-mix(in srgb, var(--info) 12%, var(--panel));
-  --scrim: color-mix(in srgb, black 70%, transparent);
-  --radius: 4px;
+  /* Stitch 2026-12-23 brand rollout: obsidian-indigo surfaces + electric violet / teal accents. */
+  --bg: #131319;
+  --panel: #1c1b22;
+  --surface: #23212c;
+  --border: #353040;
+  --text: #e5e1eb;
+  --muted: #a69bb3;
+  --accent: #9333ff;
+  --ok: #2dd4bf;
+  --warn: #f59e0b;
+  --bad: #fb7185;
+  --info: #2dd4bf;
+  --focus: #a855f7;
+  --on-accent: #fff;
+  --accent-hover: #7e22ce;
+  --surface-hover: #2c2937;
+  --accent-tint: rgba(147, 51, 255, 0.14);
+  --ok-tint: rgba(45, 212, 191, 0.12);
+  --warn-tint: rgba(245, 158, 11, 0.14);
+  --bad-tint: rgba(251, 113, 133, 0.14);
+  --info-tint: rgba(45, 212, 191, 0.12);
+  --scrim: #000000b3;
+  --radius: 8px;
 }
 * {
   box-sizing: border-box;
@@ -122,7 +120,8 @@ span svg {
 }
 kbd {
   font:
-    12px ui-monospace,
+    12px 'Space Mono',
+    ui-monospace,
     SFMono-Regular,
     monospace;
   border: 1px solid var(--border);
@@ -133,7 +132,8 @@ kbd {
 }
 code {
   font:
-    12px ui-monospace,
+    12px 'Space Mono',
+    ui-monospace,
     monospace;
   color: var(--ok);
 }
@@ -187,18 +187,9 @@ textarea:disabled {
   display: flex;
   gap: 10px;
   align-items: center;
-  padding: 0 8px 22px;
+  padding: 0;
   font-size: 18px;
   font-weight: 600;
-}
-.brand-icon {
-  height: 32px;
-  width: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius);
-  background: var(--accent);
-  color: var(--on-accent);
 }
 .sidebar nav {
   display: grid;
@@ -224,7 +215,7 @@ textarea:disabled {
 }
 .sidebar nav .nav-active {
   color: var(--text);
-  background: var(--surface);
+  background: linear-gradient(90deg, rgba(147, 51, 255, 0.16), rgba(45, 212, 191, 0.05));
   border-left-color: var(--accent);
 }
 .nav-count {
@@ -688,6 +679,7 @@ select {
   color: var(--text);
   display: block;
   margin-bottom: 2px;
+  overflow-wrap: anywhere;
 }
 .episode-copy > span {
   font-size: 13px;
@@ -703,9 +695,6 @@ select {
   display: block;
   margin-top: 2px;
   font-variant-numeric: tabular-nums;
-}
-.episode > svg {
-  color: var(--muted);
 }
 .panel-footer {
   border-top: 1px solid var(--border);
@@ -805,42 +794,16 @@ select {
   color: var(--muted);
   margin-bottom: 14px;
 }
-.audio-row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-}
-.listen {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--text);
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  padding: 7px 12px;
-  font-size: 13px;
-  font-weight: 500;
-}
-.listen:hover:not(:disabled) {
-  background: var(--surface-hover);
-}
 .timecode {
   font:
-    12px ui-monospace,
+    12px 'Space Mono',
+    ui-monospace,
     monospace;
   color: var(--text);
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
   padding: 4px 8px;
-}
-.audio-row small {
-  color: var(--muted);
-  font-size: 12px;
-  margin-left: auto;
 }
 audio {
   width: 100%;
@@ -1272,6 +1235,228 @@ textarea {
   background: var(--border);
   border-radius: var(--radius);
 }
+/* Stitch 2026-12-23 brand rollout: typography, lockup, frosted shell, pills and review details. */
+h1,
+h2,
+h3,
+.brand {
+  font-family:
+    'Space Grotesk',
+    Inter,
+    ui-sans-serif,
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    sans-serif;
+  letter-spacing: -0.015em;
+}
+kbd,
+code,
+.timecode {
+  font-family: 'Space Mono', ui-monospace, SFMono-Regular, monospace;
+}
+.brand-lockup-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 8px 18px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 12px;
+}
+.brand-lockup-img {
+  display: block;
+  width: 152px;
+  height: auto;
+  object-fit: contain;
+}
+.brand-pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.brand-ver {
+  font-family: 'Space Mono', monospace;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.brand-beta {
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff7ed;
+  background: #b45309;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(28, 27, 34, 0.85);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.health {
+  color: var(--warn);
+  background: var(--warn-tint);
+  border: 1px solid rgba(245, 158, 11, 0.25);
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+}
+.health:not(.warning) {
+  color: var(--ok);
+  background: var(--ok-tint);
+  border-color: rgba(45, 212, 191, 0.25);
+}
+.status-dot {
+  box-shadow: 0 0 8px rgba(45, 212, 191, 0.6);
+}
+.health.warning .status-dot {
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+}
+.badge {
+  border-radius: 999px;
+}
+.primary {
+  border-radius: 999px;
+  box-shadow: 0 4px 14px rgba(147, 51, 255, 0.25);
+}
+.primary:disabled {
+  box-shadow: none;
+}
+.secondary {
+  border-radius: 999px;
+}
+.page-eyebrow {
+  font-family: 'Space Mono', monospace;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ok);
+  margin-bottom: 4px;
+}
+.episode-pill {
+  font-family: 'Space Mono', monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--warn-tint);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.3);
+  flex-shrink: 0;
+}
+.episode.selected .episode-pill {
+  background: var(--accent-tint);
+  color: #d8b4fe;
+  border-color: rgba(147, 51, 255, 0.4);
+}
+.audio-studio-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 12px;
+  padding: 10px 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  margin-bottom: 14px;
+}
+.play-dub-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.play-dub-btn:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.play-dub-btn:disabled {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--muted);
+}
+.play-dub-btn kbd {
+  background: rgba(0, 0, 0, 0.25);
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #fff;
+}
+.play-dub-btn:disabled kbd {
+  background: transparent;
+  border-color: var(--border);
+  color: var(--muted);
+}
+.audio-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.audio-meta small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.context-line {
+  border-left: 2px solid var(--border);
+  margin-left: 6px;
+  padding: 6px 10px;
+}
+.context-line > span {
+  font-family: 'Space Mono', monospace;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.diff-box.original {
+  border-top: 2px solid rgba(251, 113, 133, 0.55);
+}
+.diff-box.proposed {
+  border-top: 2px solid var(--ok);
+  background: linear-gradient(180deg, rgba(45, 212, 191, 0.04), var(--bg));
+}
+.diff-box .diff-label {
+  justify-content: space-between;
+}
+.diff-label-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.diff-sub-tag {
+  font-family: 'Space Mono', monospace;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.diff-box.proposed .diff-sub-tag {
+  color: var(--ok);
+}
+.diff-hint {
+  margin-top: 10px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.review-title-main {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 @media (min-width: 1500px) {
   main {
     padding: 28px 36px;
@@ -1444,12 +1629,8 @@ textarea {
     min-height: 100px;
     padding: 12px;
   }
-  .audio-row {
-    gap: 8px;
-  }
-  .audio-row small {
+  .audio-meta {
     margin-left: 0;
-    width: 100%;
   }
   .verdict {
     flex: 1;
