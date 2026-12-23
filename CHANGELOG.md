@@ -10,7 +10,7 @@ that shipped since.
 
 ## 0.4.7 - 2026-12-23
 
-A patch release on 0.4.6. With the audio.cpp backend (opt-in), a silent chunk no longer fails the whole episode, and the web UI and tooling dependencies are updated. It also adds, for later use, the code that checks and merges community glossaries; nothing in the app calls it yet, so there is no in-app download. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing output and stamps stay valid.
+A patch release on 0.4.6. The review web UI is restyled to match dubtitlerr.com, with the same controls. With the audio.cpp backend (opt-in), a silent chunk no longer fails the whole episode, and the web UI and tooling dependencies are updated. It also adds, for later use, the code that checks and merges community glossaries; nothing in the app calls it yet, so there is no in-app download. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing output and stamps stay valid.
 
 ### Contract changes
 
@@ -23,6 +23,7 @@ A patch release on 0.4.6. With the audio.cpp backend (opt-in), a silent chunk no
 
 ### Changed
 
+- **Review web UI restyled to the dubtitlerr.com look** (#198). Every page (sign-in, inbox, episode review, shared lines, dashboard, glossary, runs, settings) uses the site's dark indigo palette, Space Grotesk and Space Mono fonts served from the app itself with no outside requests, a frosted top bar and the DubTitlerr logo with a Beta pill. It adds no new controls: the audio player keeps its native controls, and the pending counts and removed-word counts shown are real. The original-transcript label now reads "Raw transcript".
 - **Dependency updates** (#187, #188, #189). The web UI build moves `svelte` to 5.61.1 and `@lucide/svelte` to 1.94.0 (plus dev tooling `vite`, `prettier`, `svelte-check`, `typescript-eslint`, `@playwright/test`); the dev linter `ruff` moves to 0.17.8; CI's OSV scan action moves to v2.8.0. No Python runtime dependency changes.
 
 ### Fixed
