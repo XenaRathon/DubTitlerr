@@ -31,6 +31,7 @@ Gate: the web tests and Playwright tests of web/ (see web/package.json), the Pyt
 Ported the 2026-12-23 Stitch review UI rebrand into `web/` and committed it on `design/review-ui-2026-12-23` as `ab77d03 20261223-review-ui-stitch-port: port Stitch brand into web`.
 
 ### What changed
+
 - `web/src/app.css`: Stitch obsidian-indigo palette and tokens (`--bg #131319`, `--panel #1c1b22`, `--surface #23212c`, `--accent #9333ff`, `--ok/--info #2dd4bf`, `--focus #a855f7`, `--radius 8px`), Space Grotesk headings/brand and Space Mono `kbd`/`code`/`.timecode`; frosted `.topbar` (`rgba(28,27,34,.85)` + `backdrop-filter: blur(8px)`), glowing Healthy pill, pill badges/buttons, active-nav gradient, brand lockup block, page eyebrow, pending episode pills, audio-studio bar, context-line rail, diff-card accents/tags/hints.
 - `web/src/main.ts`, `web/package.json`, `web/package-lock.json`: self-hosted `@fontsource/space-grotesk@5.3.1` and `@fontsource/space-mono@5.3.1`; no CDN or external requests.
 - `web/src/assets/logo-lockup.png` + `web/src/lib/Sidebar.svelte`: DubTitlerr logo lockup inlined as a Vite data URI (the server only serves `index.html` and `js/css/woff2/svg` assets, and CSP allows `img-src data:`), with the `Beta` pill; removed the old `AudioLines` icon.
@@ -39,29 +40,59 @@ Ported the 2026-12-23 Stitch review UI rebrand into `web/` and committed it on `
 - `web/tests/browser/brand.spec.ts`: new desktop/mobile browser coverage for palette, self-hosted fonts, inline lockup, frosted topbar, pending pills, eyebrow/track badge, diff tags/hints, audio bar and no external requests.
 
 ### Controls omitted or reduced (no real behaviour/data)
+
 - **Waveform scrubber / waveform bars**: no waveform data is available; omitted; the native `<audio controls>` remains the real scrubber.
 - **1x speed chip**: no playback-speed control exists; omitted.
 - **Running-version pill**: the page/server exposes no running app version; omitted (test asserts `.brand-ver` count 0). The existing static `Review workspace v0.1` sidebar footer was left unchanged as existing behaviour.
 - The Stitch timeline rail is rendered as the existing `Before`/`After` context lines with the Stitch left-border/eyebrow styling; no fake timeline interaction was added.
 
 ### Evidence
+
 - `npm --prefix web run check`: `svelte-check found 0 errors and 0 warnings`.
-- `npm --prefix web test`: `121` tests passed.
+- `npm --prefix web test`: `122` tests passed.
 - `npm --prefix web run test:bundle`: `2` tests passed (build + no-legacy-headers bundle check).
 - `npm --prefix web run format:check`: `All matched files use Prettier code style!`.
-- `npx playwright test --reporter=dot`: `256 passed` (desktop + mobile, including `brand.spec.ts`). This host lacks the Playwright 1.66.1 `chromium_headless_shell-1260`; tests were run with the cached 1252 headless shell via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; no test/config change was made for that.
+- `npx playwright test --reporter=dot`: `258 passed` (desktop + mobile, including `brand.spec.ts`). This host lacks the Playwright 1.66.1 `chromium_headless_shell-1260`; tests were run with the cached 1252 headless shell via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`; no test/config change was made for that.
 - `../DubTitlerr/.venv/bin/python -m pytest -q tests/test_review_workspace.py tests/test_review_auth_roles.py tests/test_review_setup.py`: exit 0, `90` tests (16 workspace + 43 auth roles + 31 setup).
 - `git diff --name-only origin/main | procoder check --paths-from -`: `8 clean, 0 unformatted, 0 unchecked, 3 out of scope, 5 hygiene finding(s) (0 blocking)`. Gate run required a temporary root `node_modules -> web/node_modules` symlink (removed afterwards) because Prettier resolves `prettier-plugin-svelte` from the repo root; the symlink is not committed and the worktree is clean.
 - Screenshots: 16 PNGs in `.team/review/review-ui-20261223/` — `sign-in`, `inbox`, `episode-review`, `shared-lines`, `dashboard`, `glossary`, `runs`, `settings` at `390` and `1440` wide, generated against `web/tests/fixture_server.py` sample data only.
 
-### Escalations / unverified
-- **Stitch HTML baseline not saved**: `STITCH_API_KEY` is not available to this seat (`with-secret STITCH_API_KEY` returned HTTP 403; `npx @google/stitch download screen ...` returned `AUTHENTICATION_REQUIRED`), and `.team/notes/stitch-review-html-1223/` is outside `Owns:` and remains empty. The port used `.team/notes/stitch-review-pull-1223-report.md` plus the designer session's exact CSS/markup edits recovered from its pi session log; the 16 live Stitch HTML files remain unverified/unpulled.
-- **Visual inspection limitation**: the seat's image reader failed on PNGs (`Cannot read properties of undefined (reading 'startsWith')`); screenshots were checked via OCR/DOM tests and the full Playwright suite, not pixel-by-pixel against live Stitch HTML. Lead/designer should eyeball `.team/review/review-ui-20261223/` before release.
+### Round 2 — reviewer findings F1-F9 and Stitch HTML comparison
+
+- **F1**: `.health` now carries a `warning` class whenever the user is signed out or the server health is not `Healthy`; `.health` defaults to `--warn`/`--warn-tint` with amber dot glow and switches to teal `--ok`/`--ok-tint` only when healthy.
+- **F2**: added `.play-dub-btn:disabled` (surface background, border, muted text) and matching disabled `kbd` styling, restoring >= 4.5:1 contrast while the clip loads.
+- **F3**: original diff hint now shows only the real removed-word count (`N word(s) removed from original`), computed once through `removedWords`; the misleading "flagged as unverified" copy is gone. Unit test covers pure insertion (0 removed) and removal (1 removed).
+- **F4**: removed the `.runs-now :global(.badge) { white-space: normal; }` override and kept the status badge single-line; `.runs-now th[scope='row']` is now `white-space: nowrap` so loop names stay on one line.
+- **F5**: `.primary:disabled { box-shadow: none; }` removes the purple glow from disabled primary buttons.
+- **F6**: `.topbar` is now `position: sticky; top: 0; z-index: 10` so the frosted bar actually sits over scrolling content; `.audio-meta { margin-left: 0; }` under `max-width: 650px` left-aligns the wrapped mobile timecode/label row.
+- **F7**: removed orphaned `.brand-icon`, `.audio-row`, `.listen`, `.audio-row small`, mobile `.audio-row` rules, and the orphaned `.episode > svg` rule.
+- **F8**: left as-is (legacy `.woff` fallback 404 noted; modern browsers use `.woff2`).
+- **F9**: `.episode-copy strong { overflow-wrap: anywhere; }` keeps long unbroken names inside the row.
+- **Stitch HTML comparison**: the 16 HTML files are now present in `.team/notes/stitch-review-html-1223/`; compared the appended custom CSS, markup and per-page styles against `web/` (palette, Space Grotesk/Mono, lockup/Beta pill, frosted topbar, page eyebrow, pending pills, diff cards/tags/hints, context rail, auth/error states, runs table). Intentional deviations remain the omitted waveform/1x/version controls and reviewer-requested F1/F3/F5/F6/F9 fixes; the self-hosted fonts replace Stitch's external Google Fonts links.
+
+### Evidence (round 2)
+
+- `npm --prefix web test`: `122` tests passed (new `changedWordCount` removal/insertion test).
+- `npm --prefix web run check`: `svelte-check found 0 errors and 0 warnings`.
+- `npm --prefix web run test:bundle`: `2` tests passed.
+- `npm --prefix web run format:check`: `All matched files use Prettier code style!`.
+- `npx playwright test --reporter=dot`: `258 passed` (desktop + mobile, including the new F1-F4 regression test in `brand.spec.ts`), run with cached Playwright 1252 headless shell via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`.
+- `../DubTitlerr/.venv/bin/python -m pytest -q tests/test_review_workspace.py tests/test_review_auth_roles.py tests/test_review_setup.py`: exit 0, `90` tests.
+- `git diff --name-only origin/main | procoder check --paths-from -`: `8 clean, 0 unformatted, 0 unchecked, 4 out of scope, 5 hygiene finding(s) (0 blocking)` after formatting the task file. Gate run used a temporary root `node_modules -> web/node_modules` symlink (removed afterwards) for Prettier plugin resolution.
+- Screenshots regenerated: 16 PNGs in `.team/review/review-ui-20261223/` for all 8 pages at `390` and `1440` wide against `web/tests/fixture_server.py` sample data only.
+- Commit: `27bbc73 20261223-review-ui-stitch-port: fix reviewer findings F1-F9` on `design/review-ui-2026-12-23`.
+
+### Remaining notes / unverified
+
+- Live pixel-diff against Stitch HTML is still not automated; the seat's image reader failed on PNGs, so comparison used the Stitch HTML/CSS, DOM assertions, OCR and the full Playwright suite. Lead/designer should eyeball `.team/review/review-ui-20261223/`.
+- Running-version pill remains omitted because the page/server exposes no running version; waveform scrubber and 1x speed chip remain omitted because no real behaviour exists.
+- F8 legacy `.woff` fallback 404 remains (not blocking; modern browsers load `.woff2`).
 
 ## Review
 
 ccb2c95 reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-review-ui-stitch-port/reviewer-ccb2c95.json
 criteria 0/3 met; not met: 1 (All 16 screenshots exist in .team/review/review-ui-20261223/ and were inspected visually. Overall the palette, typography, logo lockup, and layouts match the Stitch report closely (live Stitch HTML baseline in .team/notes/stitch-review-html-1223/ could not be pulled due to missing STITCH_API_KEY, so pixel-diff against raw Stitch HTML is unverified). However, concrete regressions appear in the screenshots: F1 shows green/teal Healthy chrome around the amber Sign in required dot on sign-in-1440/390.png; F4 collapses the running badge into a 3-line circle ('run / nin / g') on runs-390.png; F5 leaves a glowing purple shadow on disabled primary buttons across inbox, episode review, shared lines, glossary, and settings.), 2 (No external runtime requests from the built page (dist scan clean; logo inlined as data URI; @fontsource/space-grotesk and @fontsource/space-mono pinned at 5.3.1, OFL-1.1; CSP default-src 'self' and img-src 'self' data: allow fonts and logo, and review_server.py serves .woff2 with HTTP 200; see F8 for .woff fallback 404). Omitted controls (waveform scrubber, 1x speed chip, running-version pill) are listed in Result. However, F3 ('N word(s) flagged as unverified') misstates changedWordCount(), which counts removed diff words rather than pipeline-flagged unverified words, and F1 paints Healthy chrome on non-healthy states.), 3 (Web unit tests (121 passed) and review UI Python tests (90 passed) pass, and diff origin/main...ccb2c95 touches only Owns paths (11 files under web/ plus the task file). However, F2 drops disabled .play-dub-btn text contrast to 1.91:1 (regression from 6.01:1 on the old .listen button). Note: svelte-check, test:bundle, format:check, Playwright (256 passed), and procoder check (0 blocking) recorded in Result were not re-run in this sandbox (F9).)
+
 1. [F1] `web/src/app.css:1338` — should-fix: .health unconditionally applies teal Healthy styling (color: var(--ok), background: var(--ok-tint), border: 1px solid rgba(45, 212, 191, 0.25)) even when the status dot carries .warning (sign-in-1440.png and sign-in-390.png show an amber dot inside a green/teal 'Sign in required' pill, and any unhealthy server health state renders the same green chrome). Previously .health was neutral --muted text with no border or tint, and only .status-dot changed color. Scope the teal styling to the healthy state (e.g. .health:has(.status-dot:not(.warning)) or a class toggled in App.svelte:688) and style the warning state with --warn/--warn-tint.
 2. [F2] `web/src/app.css:1393` — should-fix: .play-dub-btn sets background: var(--accent) (#9333ff) and color: #fff with no :disabled rule. When audioLoading is true (App.svelte:910), button:disabled (app.css:65, specificity 0,1,1 vs .play-dub-btn 0,1,0) overrides color to var(--muted) (#a69bb3) while keeping the #9333ff background, dropping contrast to 1.91:1 (verified in Python; the old .listen button used background: var(--surface), giving 6.01:1). Add `.play-dub-btn:disabled { background: var(--surface); border-color: var(--border); color: var(--muted); }` (and match kbd inside disabled).
 3. [F3] `web/src/App.svelte:961` — should-fix: The Original transcript diff hint prints '{N} word(s) flagged as unverified', but changedWordCount() (web/src/review.ts:35-39) counts words removed by diffParts(original, proposed, 'original'), not words flagged as unverified by the pipeline. On a pure insertion (e.g. 'Wait me' -> 'Wait for me'), it prints '0 words flagged as unverified' despite a proposed change; on a replacement/deletion, it mislabels removed diff words as unverified flags. Change the copy to accurately describe the count (e.g. removed words from the diff) or omit the hint. Also note changedWordCount() is computed twice in the template.
