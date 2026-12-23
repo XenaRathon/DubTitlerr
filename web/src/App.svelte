@@ -814,7 +814,7 @@
                       <strong>{ep.name}</strong><small>
                         {ep.season}{ep.refused ? ` · ${ep.refused} turned down` : ''}
                       </small>
-                    </span><span class="episode-pill">{ep.admitted} left</span>
+                    </span><span class="episode-pill">{ep.pending} left</span>
                   </button>{:else}<div class="empty-small">
                     <Inbox size={28} />
                     <p>No episodes match.</p>

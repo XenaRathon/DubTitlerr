@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { openSignedIn, reset, signIn } from './helpers';
+import { navTo, openSignedIn, reset, signIn } from './helpers';
 
 test.beforeEach(async ({ request }) => reset(request));
 
@@ -14,6 +14,8 @@ test('brand shell uses the Stitch palette, self-hosted fonts, lockup and no exte
   await openSignedIn(page, '#/inbox');
   const origin = new URL(baseURL!).origin;
   expect(requests.every((url) => new URL(url).origin === origin)).toBe(true);
+  expect(requests.some((url) => /\.woff2(\?|$)/.test(url))).toBe(true);
+  expect(requests.some((url) => /\.woff(\?|$)/.test(url))).toBe(false);
   await page.evaluate(() => document.fonts.ready);
   const tokens = await page.evaluate(() => {
     const root = getComputedStyle(document.documentElement);
@@ -53,12 +55,20 @@ test('brand shell uses the Stitch palette, self-hosted fonts, lockup and no exte
     };
   });
   expect(fonts.h1).toContain('Space Grotesk');
+  const bodyFont = await page.evaluate(() => {
+    const body = getComputedStyle(document.body).fontFamily;
+    return { body, loaded: document.fonts.check('400 14px Inter') };
+  });
+  expect(bodyFont.body).toContain('Inter');
+  expect(bodyFont.loaded).toBe(true);
+  await expect(page.getByText('Review workspace v0.1')).toHaveCount(0);
+  await expect(page.locator('.version-line')).toHaveCount(0);
 });
 
 test('review inbox pills and episode review details come from real app data', async ({ page }) => {
   await openSignedIn(page, '#/inbox');
   const first = page.getByRole('button', { name: /Neon Harbor.*S01E01/ });
-  await expect(first.locator('.episode-pill')).toHaveText('3 left');
+  await expect(first.locator('.episode-pill')).toHaveText('4 left');
   await expect(first.locator('.episode-copy small')).toContainText('Season 01 · 1 turned down');
   const second = page.getByRole('button', { name: /Neon Harbor.*S01E02/ });
   await expect(second.locator('.episode-pill')).toHaveText('2 left');
@@ -84,6 +94,24 @@ test('review inbox pills and episode review details come from real app data', as
     .locator('.audio-studio-bar kbd')
     .evaluate((el) => getComputedStyle(el).fontFamily);
   expect(kbdFont).toContain('Space Mono');
+});
+
+test('episode pill counts every undecided line, including refused, and drops after a decision', async ({
+  page,
+}) => {
+  await openSignedIn(page, '#/inbox');
+  const first = page.getByRole('button', { name: /Neon Harbor.*S01E01/ });
+  // Fixture S01E01 has 3 applied repairs and 1 guard refusal: 4 lines still need a decision.
+  await expect(first.locator('.episode-pill')).toHaveText('4 left');
+  await first.click();
+  await expect(page.getByTestId('evidence')).toBeVisible();
+  await page.getByRole('button', { name: /Keep original/ }).click();
+  await page.getByRole('button', { name: /Save 1 choice/ }).click();
+  await expect(page.getByRole('status')).toContainText('1 choice saved');
+  await navTo(page, /Review inbox/);
+  const after = page.getByRole('button', { name: /Neon Harbor.*S01E01/ });
+  // 2 applied + 1 refused left; the decided line is gone from the episode panel and the pill.
+  await expect(after.locator('.episode-pill')).toHaveText('3 left');
 });
 
 test('health state colours, disabled audio contrast, real diff counts and mobile runs pills hold', async ({

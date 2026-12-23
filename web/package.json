@@ -8,12 +8,13 @@
     "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "build": "vite build",
     "test": "node --test tests/*.test.mjs",
-    "test:bundle": "npm run build && node --test tests/noLegacyHeaders.test.mjs",
+    "test:bundle": "npm run build && node --test tests/noLegacyHeaders.test.mjs tests/fonts.test.mjs",
     "test:browser": "playwright test",
     "format": "prettier --write src tests/browser *.ts *.json *.html",
     "format:check": "prettier --check src tests/browser *.ts *.json *.html"
   },
   "dependencies": {
+    "@fontsource/inter": "5.3.2",
     "@fontsource/space-grotesk": "5.3.1",
     "@fontsource/space-mono": "5.3.1",
     "@lucide/svelte": "1.94.0",

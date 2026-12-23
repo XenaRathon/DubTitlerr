@@ -279,3 +279,29 @@ test('a long show and episode name in Now running wrap instead of scrolling the 
   expect(overflow, `#/runs overflows by ${overflow}px`).toBeLessThanOrEqual(0);
   await expectNoAxeViolations(page);
 });
+
+test('a long stale-since badge wraps on a phone instead of scrolling the page sideways', async ({ page }) => {
+  const when = 1700000000;
+  await answerWith(page, {
+    generate: {
+      state: 'running',
+      show: 'The Unbelievably Long Title of a Show That Never Fits on a Small Screen at All',
+      episode: null,
+      stage: 'verify',
+      updated_at: when,
+      stale: true,
+    },
+    merge: { state: 'idle', updated_at: 1 },
+  });
+  await page.setViewportSize({ width: 320, height: 800 });
+  await openSignedIn(page, '#/runs');
+  for (const width of [320, 390, 650]) {
+    await page.setViewportSize({ width, height: 800 });
+    const badge = nowRunning(page).locator('tbody tr').first().locator('.badge');
+    await expect(badge).toContainText('stale since');
+    expect(await badge.evaluate((el) => getComputedStyle(el).whiteSpace)).toBe('normal');
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `width ${width}: #/runs overflows by ${overflow}px`).toBeLessThanOrEqual(0);
+    await expectNoAxeViolations(page);
+  }
+});
