@@ -243,18 +243,22 @@ def test_published_title_of_a_name_that_is_only_a_tag_block_falls_back_to_the_or
 
 
 def test_export_episode_writes_the_srt_and_returns_the_manifest_entry(tmp_path):
+    import hashlib
+    import lzma
+
     import tools.export_subtitles as es
 
     ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
     _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
     out_root = tmp_path / "out"
+    ass_text = "[Script Info]\nTitle: Test\n"
 
     entry = es.export_episode(
         ep,
         str(out_root),
         probe=lambda video: 700.0,
         stream_finder=lambda video: 3,
-        extractor=lambda video, index, out_path: True,
+        extractor=_ass_writer(ass_text),
     )
 
     assert {k: entry[k] for k in ("show", "season", "episode_title", "duration_seconds", "status")} == {
@@ -265,9 +269,25 @@ def test_export_episode_writes_the_srt_and_returns_the_manifest_entry(tmp_path):
         "status": "unreviewed",
     }
     assert entry["sha256"], "the entry carries the content hash change detection keys on"
-    srt_path = out_root / "One Pace" / "Season 31" / "One Pace - S31E01.srt"
+    season_dir = out_root / "One Pace" / "Season 31"
+    srt_path = season_dir / "One Pace - S31E01.srt"
+    ass_path = season_dir / "One Pace - S31E01.ass.xz"
     assert srt_path.exists()
     assert srt_path.read_text() == "1\n00:00:00,000 --> 00:00:02,000\nhi\n"
+    assert ass_path.exists()
+    assert not (season_dir / "One Pace - S31E01.ass").exists(), "the uncompressed .ass must not be published"
+    assert lzma.decompress(ass_path.read_bytes()) == ass_text.encode("utf-8")
+    assert entry["files"] == {
+        "ass": {
+            "path": "subtitles/One Pace/Season 31/One Pace - S31E01.ass.xz",
+            "sha256": hashlib.sha256(ass_path.read_bytes()).hexdigest(),
+            "uncompressed_sha256": hashlib.sha256(ass_text.encode("utf-8")).hexdigest(),
+        },
+        "srt": {
+            "path": "subtitles/One Pace/Season 31/One Pace - S31E01.srt",
+            "sha256": hashlib.sha256(srt_path.read_bytes()).hexdigest(),
+        },
+    }
 
 
 def test_export_episode_returns_none_when_no_dubtitles_stream_is_found(tmp_path):
@@ -309,6 +329,7 @@ def test_export_episode_returns_none_when_ass_extraction_fails(tmp_path):
 
     assert entry is None
     assert not (out_root / "One Pace" / "Season 31" / "One Pace - S31E01.ass").exists()
+    assert not (out_root / "One Pace" / "Season 31" / "One Pace - S31E01.ass.xz").exists()
     assert not (out_root / "One Pace" / "Season 31" / "One Pace - S31E01.srt").exists()
 
 
@@ -564,6 +585,126 @@ def test_a_missing_or_corrupt_manifest_publishes_everything(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json", encoding="utf-8")
     assert es.read_manifest(str(bad)) == {}
+
+
+def test_republishing_an_unchanged_episode_leaves_every_published_byte_identical(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _stamp(ep, ep + ".mkv")
+    out_root = tmp_path / "out"
+    ass_text = "[Script Info]\nTitle: Test\n"
+    first, stats = es.plan_export(
+        [ep],
+        str(out_root),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer(ass_text),
+    )
+    assert stats["new"] == 1
+    published = {es.entry_key(first[0]["show"], first[0]["season"], first[0]["episode_title"]): first[0]}
+    before = {str(p.relative_to(out_root)): p.read_bytes() for p in out_root.rglob("*") if p.is_file()}
+
+    def explode(*a, **k):
+        raise AssertionError("an unchanged episode must not be extracted or rewritten")
+
+    second, stats2 = es.plan_export([ep], str(out_root), published, stream_finder=explode)
+
+    after = {str(p.relative_to(out_root)): p.read_bytes() for p in out_root.rglob("*") if p.is_file()}
+    assert stats2["unchanged"] == 1
+    assert second == [first[0]]
+    assert after == before, "republishing an unchanged episode must change no published bytes"
+
+
+def test_a_remux_with_identical_content_rewrites_identical_compressed_bytes(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    ass_text = "[Script Info]\nTitle: Test\n"
+    first, _ = _plan(tmp_path, ep, {}, ass_text)
+    out = tmp_path / "out" / "One Pace" / "Season 31"
+    before_xz = (out / "One Pace - S31E01.ass.xz").read_bytes()
+    before_srt = (out / "One Pace - S31E01.srt").read_bytes()
+    key = first[0]["show"] + "/" + first[0]["season"] + "/" + first[0]["episode_title"]
+    stale = dict(first[0], source="0:0")
+
+    second, stats = _plan(tmp_path, ep, {key: stale}, ass_text)
+
+    assert stats["rederived"] == 1
+    assert second[0]["files"] == first[0]["files"]
+    assert (out / "One Pace - S31E01.ass.xz").read_bytes() == before_xz
+    assert (out / "One Pace - S31E01.srt").read_bytes() == before_srt
+
+
+def test_export_episode_refuses_a_compressed_ass_over_the_github_size_limit(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    monkeypatch.setattr(es, "GITHUB_MAX_FILE_BYTES", 16)
+    out_root = tmp_path / "out"
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("not compressible enough " * 100),
+    )
+
+    season_dir = out_root / "One Pace" / "Season 31"
+    assert entry is None
+    assert not (season_dir / "One Pace - S31E01.ass.xz").exists()
+    assert not (season_dir / "One Pace - S31E01.ass").exists()
+    assert not (season_dir / "One Pace - S31E01.srt").exists()
+    assert "limit" in capsys.readouterr().err.lower()
+
+
+def test_export_episode_refuses_an_srt_over_the_github_size_limit(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "x" * 1000}])
+    monkeypatch.setattr(es, "GITHUB_MAX_FILE_BYTES", 200)
+    out_root = tmp_path / "out"
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer(""),
+    )
+
+    season_dir = out_root / "One Pace" / "Season 31"
+    assert entry is None
+    assert not (season_dir / "One Pace - S31E01.ass.xz").exists()
+    assert not (season_dir / "One Pace - S31E01.srt").exists()
+    assert "limit" in capsys.readouterr().err.lower()
+
+
+def test_a_retained_episode_with_only_compressed_ass_keeps_its_manifest_entry(tmp_path):
+    import tools.export_subtitles as es
+
+    out_root = tmp_path / "out"
+    season = out_root / "One Pace" / "Season 31"
+    season.mkdir(parents=True)
+    (season / "One Pace - S31E01 - Title.ass.xz").write_bytes(b"compressed")
+    prior = {
+        "show": "One Pace",
+        "season": "Season 31",
+        "episode_title": "One Pace - S31E01 - Title",
+        "sha256": "abc",
+    }
+    published = {es.entry_key("One Pace", "Season 31", "One Pace - S31E01 - Title"): prior}
+
+    entries, stats = es.plan_export([], str(out_root), published)
+
+    assert entries == [prior]
+    assert stats["retained"] == 1
 
 
 def test_publish_refuses_an_environment_without_git(tmp_path):
