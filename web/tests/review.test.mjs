@@ -72,7 +72,10 @@ test('a blank correction identifies the row that blocks saving', () => {
     c: { verdict: 'accept', text: '' },
   };
   assert.equal(blockingCorrection(rows, drafts), rows[1]);
-  assert.equal(blockingCorrection(rows, { a: { verdict: 'correct', text: 'We need a factory.' } }), undefined);
+  assert.equal(
+    blockingCorrection(rows, { a: { verdict: 'correct', text: 'We need a factory.' } }),
+    undefined,
+  );
   assert.equal(blockingCorrection([], {}), undefined);
 });
 
