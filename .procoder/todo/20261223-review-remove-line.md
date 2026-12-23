@@ -103,7 +103,7 @@ Outcome: fixed all five review findings from `reviewer-73943ae.json`: removals n
 - Full Python suite `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (`/tmp/remline2-full-suite.txt`).
 - Web untouched, rechecked anyway: `cd web && npm run format:check` clean; `npm run check` `svelte-check found 0 errors and 0 warnings`; `npm test` `126 pass, 0 fail`; `npm run build` exit 0.
 - `procoder format` clean on all changed files; `ruff check` on changed Python files → `All checks passed!`.
-- Gate (after formatting): `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` → GATE_EVIDENCE_PLACEHOLDER
+- Gate (after formatting): `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` → `12 clean, 0 unformatted, 0 unchecked, 1 out of scope, 48 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/remline2-gate3.txt`)
 
 ### Acceptance criteria
 
