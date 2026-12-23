@@ -801,6 +801,14 @@ def test_reflow_clamps_word_times_past_audio_end_and_leaves_earlier_source_times
     assert cards[1]["end"] <= 5.0 + reflow.EPS
 
 
+def test_reflow_word_time_at_exact_audio_end_does_not_leave_card_past_audio():
+    words = [mkword("Hello.", 0.0, 4.0, seg=0), mkword("end", 5.0, 5.0, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [c["text"] for c in cards] == ["Hello.", "end"]
+    assert all(c["end"] <= 5.0 + reflow.EPS for c in cards)
+
+
 def test_time_cards_handles_word_starts_past_audio_end():
     groups = [[mkword("Oh.", 0.0, 0.10, seg=0)], [mkword("past.", 6.0, 6.0, seg=1)]]
     times, _records = reflow.time_cards(groups, audio_duration=5.0)
