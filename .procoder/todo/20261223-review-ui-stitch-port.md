@@ -88,6 +88,22 @@ Ported the 2026-12-23 Stitch review UI rebrand into `web/` and committed it on `
 - Running-version pill remains omitted because the page/server exposes no running version; waveform scrubber and 1x speed chip remain omitted because no real behaviour exists.
 - F8 legacy `.woff` fallback 404 remains (not blocking; modern browsers load `.woff2`).
 
+### Round 3 — CI phone-width overflow fix and Raw transcript label
+
+- **CI failure (runs.spec.ts:261, shell.spec.ts:133)**: `#/runs` overflowed sideways by 3px at 320px in CI. The `.runs-now` table's min-content width (loop name `white-space: nowrap` + single-line status badge + `Working on` header + 12px cell padding) exceeded the 292px content box with CI font metrics. Added a `max-width: 650px` rule in `web/src/pages/Runs.svelte` reducing `.runs-now` cell padding to `8px 6px`; the table now fits the content box (292px at 320px viewport) instead of overflowing.
+- **Label rename**: original transcript sub-tag changed from `Raw Whisper` to `Raw transcript` in `web/src/App.svelte`; `web/tests/browser/brand.spec.ts` updated to assert the new label.
+- Commit: `80f0239 20261223-review-ui-stitch-port: fix CI runs overflow and raw label` on `design/review-ui-2026-12-23`.
+
+#### Evidence (round 3)
+
+- `npm --prefix web run check`: `svelte-check found 0 errors and 0 warnings`.
+- `npm --prefix web test`: `122` tests passed.
+- `npm --prefix web run test:bundle`: `2` tests passed.
+- `npm --prefix web run format:check`: `All matched files use Prettier code style!`.
+- `npx playwright test --reporter=dot`: `258 passed` (desktop + mobile; cached 1252 headless shell via `PLAYWRIGHT_CHROMIUM_EXECUTABLE`). Measured at 320px: `.runs-now` table width 292px, `documentElement.scrollWidth` 320px (no overflow).
+- `../DubTitlerr/.venv/bin/python -m pytest -q tests/test_review_workspace.py tests/test_review_auth_roles.py tests/test_review_setup.py`: exit 0, `90` tests.
+- `git diff --name-only origin/main | procoder check --paths-from -`: `9 clean, 0 unformatted, 0 unchecked, 4 out of scope, 5 hygiene finding(s) (0 blocking)` after formatting the task file; temporary root `node_modules -> web/node_modules` symlink removed afterwards.
+
 ## Review
 
 ccb2c95 reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-review-ui-stitch-port/reviewer-ccb2c95.json
@@ -106,12 +122,14 @@ criteria 0/3 met; not met: 1 (All 16 screenshots exist in .team/review/review-ui
 
 544cc3b reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-ui-stitch-port/reviewer-544cc3b.json
 criteria 3/3 met
+
 1. [F1] `review_server.py:897` — nit: Carried from round 1 (F8): Vite emits 15 .woff fallback files alongside 15 .woff2 files in web/dist/assets/, and review_server.workspace_asset allows only .woff2 (returns 404 for .woff). Modern browsers select woff2 first and load cleanly under CSP default-src 'self'.
 2. [F2] `` — info: All round-1 should-fix findings (F1-F4) and nits (F5, F6, F7, F9) verified fixed in ccb2c95..544cc3b and in the regenerated screenshots. Checks run here: git-ro HEAD equals 544cc3b31efba015f6f4a63a86a82bb25d15435d; criteria hash matches d2166cf2...; diff origin/main...544cc3b stays inside Owns; Stitch HTML tokens compared directly; web/dist/ external URL scan clean; web unit tests 122 passed; review UI Python tests 90 passed. Not re-run in this sandbox: svelte-check, test:bundle, format:check, Playwright (258 passed in Result), and procoder check (0 blocking in Result). Raw Whisper sub-tag remains hardcoded from Stitch mockup (note if a non-Whisper ASR backend is used).
 
 17b1f72 critic @ critic (Freebuff, w2:p3): PASS, verdict file reviews/20261223-review-ui-stitch-port/critic-17b1f72.json
 criteria 3/3 met
 prior findings: F1 confirmed, F2 confirmed
+
 1. [F1] `web/src/App.svelte:817` — nit: The episode pill reads '{ep.admitted} left', but admitted counts only stage repair_applied entries (review_server.py:420 and :436); pending refused entries are excluded, while handle_episode (review_server.py:572) serves them and the Dashboard Pending review column shows ep.pending. Probed in the served fixture: Neon Harbor S01E01 shows pill '3 left' while the review panel reports 'Line 1 of 4'; after ticking 'Include episodes where every repair was turned down', Paper Moon S02E04 shows pill '0 left' while its panel shows 'Line 1 of 1' with a turned-down repair and verdict controls. The old copy said '{ep.admitted} to check'. Fix: use ep.pending for 'left' (and update web/tests/browser/brand.spec.ts:61 and :64) or keep the 'to check' wording so the pill never says '0 left' for an episode with open work.
 2. [F2] `web/src/App.svelte:956` — nit: The Original transcript sub-tag hardcodes 'Raw Whisper', but the pipeline supports ASR_BACKEND=audiocpp, audio.cpp and cohere (generate.py:124-151) and the review payload has no backend field (review_server._decorate:524-543), so on those deployments the provenance label is false. Reviewer F2 already notes this. Fix: neutral copy, or show the real backend name when the server exposes it to the page.
 3. [F3] `web/src/app.css:1278` — nit: Orphaned .brand-ver rule added by this port: no element uses it because the running-version pill is deliberately omitted (brand.spec.ts asserts .brand-ver count 0). Same dead-CSS category as round-1 F7; remove the rule.
