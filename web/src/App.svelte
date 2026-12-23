@@ -37,7 +37,15 @@
   import { isSaveShortcut } from './lib/settingsModel.js';
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
   import type { Draft, Entry, Episode, SaveResult, Shared, Verdict } from './types';
-  import { blank, diffParts, nextOpenIndex, riskLabels, timecode, verdictLabels } from './review';
+  import {
+    blank,
+    changedWordCount,
+    diffParts,
+    nextOpenIndex,
+    riskLabels,
+    timecode,
+    verdictLabels,
+  } from './review';
 
   type View = 'inbox' | 'shared' | 'dashboard' | 'glossary' | 'runs' | 'settings';
   const VIEW_TITLES: Record<View, string> = {
@@ -91,6 +99,8 @@
   let audioUrl = $state('');
   let audioLoading = $state(false);
   let audioError = $state('');
+  let audioTime = $state(0);
+  let audioDuration = $state(0);
   let occurrence = $state(0);
   let player = $state<HTMLAudioElement>();
   let correction = $state<HTMLTextAreaElement>();
@@ -227,6 +237,8 @@
     audioUrl = '';
     audioError = '';
     audioLoading = false;
+    audioTime = 0;
+    audioDuration = 0;
     occurrence = 0;
   }
   // The glossary page reports unsaved add-form/edit-row text through bind:dirty.
@@ -726,7 +738,12 @@
         />
       {:else}
         <header class="page-header">
-          <h1 tabindex="-1">{view === 'shared' ? 'Shared lines' : 'Review inbox'}</h1>
+          <div>
+            {#if view === 'inbox' && selected}<div class="page-eyebrow">
+                Human Review · Glossary + LLM
+              </div>{/if}
+            <h1 tabindex="-1">{view === 'shared' ? 'Shared lines' : 'Review inbox'}</h1>
+          </div>
           <button class="secondary" onclick={refresh} disabled={loading || saving}>
             <RefreshCw size={16} class={loading ? 'spin' : ''} />Refresh queue
           </button>
@@ -793,9 +810,9 @@
                   >
                     <span class="episode-copy">
                       <strong>{ep.name}</strong><small>
-                        {ep.season}, {ep.admitted} to check{ep.refused ? `, ${ep.refused} turned down` : ''}
+                        {ep.season}{ep.refused ? ` · ${ep.refused} turned down` : ''}
                       </small>
-                    </span><ChevronRight size={15} />
+                    </span><span class="episode-pill">{ep.admitted} left</span>
                   </button>{:else}<div class="empty-small">
                     <Inbox size={28} />
                     <p>No episodes match.</p>
@@ -809,10 +826,15 @@
           {/if}
           <section class="review-panel" aria-label="Review editor" tabindex="-1" bind:this={reviewPanel}>
             <div class="review-title">
-              <h2>
-                {view === 'shared' ? 'Repeated changes' : (selected?.name ?? 'Choose an episode')}
-              </h2>
-              {#if view === 'inbox' && selected}<span class="badge neutral">{selected.season}</span>{/if}
+              {#if view === 'inbox' && selected}
+                <div class="review-title-main">
+                  <h2>{selected.name}</h2>
+                  <span class="badge neutral">{selected.season}</span>
+                </div>
+                <span class="badge" data-tone="ok">English dub track</span>
+              {:else}
+                <h2>{view === 'shared' ? 'Repeated changes' : 'Choose an episode'}</h2>
+              {/if}
             </div>
             {#if loading}<div class="empty-state">
                 <LoaderCircle size={32} class="spin" />
@@ -884,25 +906,30 @@
                     <span class="muted">Line {activeIndex + 1} of {visible.length}</span>
                   </div>
                   {#if 'show' in current}<div class="shared-show">{current.show}</div>{/if}
-                  {#if 'starts' in current && current.starts.length}<div class="audio-row">
-                      <button class="listen" onclick={playClip} disabled={audioLoading}>
+                  {#if 'starts' in current && current.starts.length}<div class="audio-studio-bar">
+                      <button class="play-dub-btn" onclick={playClip} disabled={audioLoading}>
                         {#if audioLoading}<LoaderCircle size={17} class="spin" />{:else}<Play
                             size={17}
                           />{/if}{audioLoading ? 'Preparing clip…' : 'Listen to dub'}<kbd>Space</kbd>
-                      </button><span class="timecode">
-                        {timecode(current.starts[occurrence] ?? current.starts[0])}
-                      </span>{#if current.starts.length > 1}<select
-                          aria-label="Audio occurrence"
-                          value={occurrence}
-                          onchange={(e) => {
-                            stopAudio();
-                            occurrence = Number(e.currentTarget.value);
-                          }}
-                        >
-                          {#each current.starts as start, i}<option value={i}>
-                              Occurrence {i + 1} · {timecode(start)}
-                            </option>{/each}
-                        </select>{/if}<small>Up to 20s · English track</small>
+                      </button>
+                      <div class="audio-meta">
+                        <span class="timecode">
+                          {audioUrl && audioDuration > 0
+                            ? `${timecode(audioTime)} / ${timecode(audioDuration)}`
+                            : timecode(current.starts[occurrence] ?? current.starts[0])}
+                        </span>{#if current.starts.length > 1}<select
+                            aria-label="Audio occurrence"
+                            value={occurrence}
+                            onchange={(e) => {
+                              stopAudio();
+                              occurrence = Number(e.currentTarget.value);
+                            }}
+                          >
+                            {#each current.starts as start, i}<option value={i}>
+                                Occurrence {i + 1} · {timecode(start)}
+                              </option>{/each}
+                          </select>{/if}<small>Up to 20s · English track</small>
+                      </div>
                     </div>{/if}
                   {#if audioUrl}<audio
                       bind:this={player}
@@ -910,26 +937,49 @@
                       controls
                       preload="none"
                       aria-label="English dub preview"
+                      ontimeupdate={(e) => (audioTime = e.currentTarget.currentTime)}
+                      onloadedmetadata={(e) =>
+                        (audioDuration = Number.isFinite(e.currentTarget.duration)
+                          ? e.currentTarget.duration
+                          : 0)}
+                      onended={() => (audioTime = audioDuration)}
                     ></audio>{/if}{#if audioError}<p class="inline-error" role="alert">{audioError}</p>{/if}
                   {#if 'context' in current && current.context[occurrence]}<div class="context-line">
                       <span>Before</span>{current.context[occurrence].before.join(' ') || 'Start of episode'}
                     </div>{/if}
                   <div class="diff-grid">
                     <div class="diff-box original">
-                      <div class="diff-label"><span class="tiny-dot"></span>Original transcript</div>
+                      <div class="diff-label">
+                        <span class="diff-label-name"><span class="tiny-dot"></span>Original transcript</span>
+                        {#if 'starts' in current}<span class="diff-sub-tag">Raw Whisper</span>{/if}
+                      </div>
                       <p>
                         {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del>
                               {part.value}
                             </del>{:else}{part.value}{/if}{/each}
                       </p>
+                      {#if 'starts' in current}<div class="diff-hint">
+                          {changedWordCount(current.original_text, current.proposed_text)} word{changedWordCount(
+                            current.original_text,
+                            current.proposed_text,
+                          ) === 1
+                            ? ''
+                            : 's'} flagged as unverified
+                        </div>{/if}
                     </div>
                     <div class="diff-box proposed">
-                      <div class="diff-label"><Sparkles size={13} />Proposed repair</div>
+                      <div class="diff-label">
+                        <span class="diff-label-name"><Sparkles size={13} />Proposed repair</span>
+                        {#if 'starts' in current}<span class="diff-sub-tag">DubTitlerr</span>{/if}
+                      </div>
                       <p>
                         {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins>
                               {part.value}
                             </ins>{:else}{part.value}{/if}{/each}
                       </p>
+                      {#if 'starts' in current}<div class="diff-hint">
+                          {current.proposed_text.length} chars
+                        </div>{/if}
                     </div>
                   </div>
                   {#if 'context' in current && current.context[occurrence]}<div class="context-line">

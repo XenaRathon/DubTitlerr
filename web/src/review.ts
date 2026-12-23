@@ -30,3 +30,10 @@ export function diffParts(original: string, proposed: string, side: 'original' |
 export function blank(text: string) {
   return !/[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(text);
 }
+
+/** Count the words the repair removes from the original transcript (real diff data, no estimate). */
+export function changedWordCount(original: string, proposed: string) {
+  return diffParts(original, proposed, 'original')
+    .filter((p) => p.removed)
+    .reduce((n, p) => n + (p.value.match(/[\p{L}\p{N}]+/gu)?.length ?? 0), 0);
+}

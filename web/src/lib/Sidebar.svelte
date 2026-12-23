@@ -1,8 +1,8 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { SETTINGS_CATEGORIES, settingsHash } from './route.js';
+  import logoUrl from '../assets/logo-lockup.png?inline';
   import {
-    AudioLines,
     BookOpen,
     ExternalLink,
     Inbox,
@@ -61,9 +61,14 @@
 </script>
 
 <aside class:mobile-open={open} class="sidebar" inert={narrow && !open}>
-  <a class="brand" href="/review">
-    <span class="brand-icon"><AudioLines size={20} aria-hidden="true" /></span><span>DubTitlerr</span>
-  </a>
+  <div class="brand-lockup-wrap">
+    <a class="brand" href="/review" aria-label="DubTitlerr">
+      <img class="brand-lockup-img" src={logoUrl} alt="DubTitlerr" />
+    </a>
+    <div class="brand-pills">
+      <span class="brand-beta">Beta</span>
+    </div>
+  </div>
   <nav aria-label="Primary navigation" aria-busy={busy} bind:this={navEl}>
     {#each ITEMS as item (item.key)}
       {@const Icon = item.icon}
