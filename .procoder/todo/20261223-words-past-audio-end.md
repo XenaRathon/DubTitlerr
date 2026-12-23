@@ -64,6 +64,15 @@ User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: e
 
 - None.
 
+### Critic fix (round 3)
+
+- **F1 fixed in `reflow.py`:** a clamped out-of-range tail can leave a short last card whose predecessor's forward steal would cross the audio end; `_cascade` used to raise `CascadeInfeasible` before the tail clamp ran. `time_cards` now detects a word starting at/past `audio_duration` (`_tail_starts_at_or_past_audio_end`; `reflow()` passes that flag explicitly because it clamps words before grouping), and if a forward steal still raises with a clamped tail, it truncates the cards before the next start/audio end (`_truncate_tail_cards`) and records short cards as `audio_truncated_tail` / `unfixable`, instead of failing the episode. The fallback is accepted only when every card stays positive, ordered and at least `MIN_GAP` apart inside the audio; otherwise the original `CascadeInfeasible` is re-raised. In-range inputs keep `tail_clamped=False` and the existing path, so their output is unchanged; genuinely in-range dense chains still raise.
+- **Regression tests in `tests/test_reflow.py`:** `test_reflow_short_card_before_out_of_range_tail_does_not_raise_cascade` (critic's exact `[Hi. 4.7-4.8, Tail. 5.5-5.6]` at 5.0s), `test_reflow_clamped_tail_after_short_cards_does_not_raise_cascade` (larger `[Yes., Hi., A longer sentence., More words here. 5.0-5.6]` at 2.0s), and `test_time_cards_direct_short_card_before_out_of_range_tail_does_not_raise` for direct `time_cards()` callers. All assert word order, positive cards, ends inside the audio, and `MIN_GAP` between cards.
+- **Failing run before the fix:** test-only commit `7909d6c 20261223-words-past-audio-end: failing tests for tail cascade`; `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_reflow.py -k 'short_card_before_out_of_range_tail or clamped_tail_after_short_cards or time_cards_direct_short_card'` -> `3 failed` (both reflow repros raised `CascadeInfeasible card 3: 1.089s of a 2.928s forward steal ...` / `card 1: 0.813s of a 0.813s forward steal ...`, and direct `time_cards` raised `CascadeInfeasible card 1: 0.813s ...`).
+- **Fix commit:** `8fe3b8d 20261223-words-past-audio-end: truncate clamped tail cards instead of raising`; changelog updated.
+- **After fix:** `tests/test_reflow.py` + `tests/test_reflow_properties.py` all pass (including the existing in-range byte-identical guard and bounded-audio property tests); targeted callers `tests/test_generate.py`, `tests/test_generate_batch.py`, `tests/test_glossary_asr_bakeoff.py` all pass. Full suite `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> all passed (0 failures, 1 skip as before).
+- **Gate:** `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `5 clean, 0 unformatted, 19 unchecked, 0 out of scope, 75 hygiene finding(s) (0 blocking)` (the 19 UNCHECKED are backlog files present on `origin/main` but absent from this branch's older base; no blocking findings).
+
 ## Review
 
 111b339 reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-words-past-audio-end/reviewer-111b339.json
@@ -83,4 +92,5 @@ criteria 2/3 met; not met: 2 (F1 (reflow.py:445): _spread_tail_suffix() aborts w
 
 6103da6 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-words-past-audio-end/reviewer-6103da6.json
 criteria 3/3 met
+
 1. [F1] `` — info: Checks: git-ro HEAD equals 6103da65c5efef25ecb08dab791f1d885b747e3d; criteria_sha256 matches 65ee362c...; git-ro status clean; origin/main...6103da6 lists only the 4 Owns files; 0140542 verified failing 4/4 before 918a171; round-1 F1 and F2 verified fixed; test_reflow.py + test_reflow_properties.py passed (340 tests); 2000-trial property test clean. Full suite (6499 tests) from Result was not re-run in this sandbox.
