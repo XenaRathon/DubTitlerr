@@ -1454,6 +1454,17 @@ def _process_episode(conf_path):
     # a file read, and the per-card path already pays a network round-trip per LLM call.
     # An absent or unreadable store is {} -- every install that has never reviewed anything.
     store, _ = decisions.decisions_for(video)
+    # Remove line verdicts are episode-and-line-scoped and must survive THIS rebuild: merge_pass
+    # runs repair.py against the full conf.json before signs and mux, so a renderer that
+    # ignored removals would put every removed card straight back into the shipped srt.
+    removals = decisions.removals_for(store, stem)
+    removed_flags = [
+        any(decisions.removal_matches_card(r, c.get("text", ""), c.get("start"), c.get("end")) for r in removals) for c in conf
+    ]
+    if conf and all(removed_flags):
+        log(f"  REFUSED {os.path.basename(stem)}: every card is marked Remove line; refusing to write an empty subtitle.")
+        write_stage(stem, "repair", "refused", "all-cards-removed")
+        return "refused"
     # Pairs this episode's queue ALREADY holds. merge_pass.sh re-runs repair on every sweep
     # while an srt exists, and an episode held by the [S-6] gate never loses its srt (mux
     # stops before removing sidecars, and dub_signs_merge writes no .ass for a dialogue-only
@@ -1469,10 +1480,10 @@ def _process_episode(conf_path):
     _queued = unresolved.items(stem)
     # [F-2, F8] The queue's history is consulted by STATE, not by presence (see queue_proposal): a pair settles a line only when a
     # human resolved it or it is still pending. A pair the queue merely superseded is reopened if the model proposes it again.
-    targets = [(i, c) for i, c in enumerate(conf) if is_target(c, gloss)]
-    if not targets:
+    targets = [(i, c) for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)]
+    if not targets and not any(removed_flags):
         return "clean"  # nothing to repair (e.g. S15E01)
-    ivals = dialogue_intervals(video)
+    ivals = dialogue_intervals(video) if targets else []
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
     rec = qc.Recorder()  # S-6 liveness counters, merged into the summary below
     llm_empty = 0
@@ -1853,7 +1864,9 @@ def _process_episode(conf_path):
 
     def _render_srt(f):
         i = 0
-        for c in conf:
+        for index, c in enumerate(conf):
+            if removed_flags[index]:
+                continue
             # `_split` is set ONLY by the card_split path above and never written back to
             # conf.json -- it is a transient in-memory marker for this run's write, not a
             # durable card shape. Two cues here, one there; conf.json stays one row either
@@ -1875,6 +1888,7 @@ def _process_episode(conf_path):
     lat_values = [r["latency_ms"] for r in repaired_lines]
     summary = {
         "targets": len(targets),
+        "removed": sum(1 for flag in removed_flags if flag),
         "repaired": fixed,
         "skipped_no_ref": skipped_no_ref,
         "llm_empty": llm_empty,

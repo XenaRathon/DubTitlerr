@@ -84,14 +84,55 @@ def _optional_number(value):
     return number if number == number and number not in (float("inf"), float("-inf")) else None
 
 
+def _episode_tail(episode) -> tuple:
+    """The season/episode suffix that identifies an episode inside one show's store.
+
+    Two seasons routinely share an episode filename (`Episode 01`), so a bare basename is
+    NOT an episode identity; the season directory is part of it. A moved library root still
+    matches because only the last two components are compared when present. Single-component
+    test stems compare as themselves."""
+    raw = str(episode or "").replace("\\", "/").rstrip("/")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts:
+        return ()
+    return tuple(parts[-2:]) if len(parts) >= 2 else (parts[0],)
+
+
 def _same_episode(left, right) -> bool:
-    """Whether two episode identities name one episode. The store keeps the server's stem and
-    review_apply receives its path; comparing basenames lets a moved library keep working."""
-    a = str(left or "").replace("\\", "/").rstrip("/")
-    b = str(right or "").replace("\\", "/").rstrip("/")
-    if not a or not b:
+    """Whether two episode identities name one episode in the same season."""
+    a, b = _episode_tail(left), _episode_tail(right)
+    return bool(a) and a == b
+
+
+def removal_line_matches(entry: dict, line_start) -> bool:
+    """Whether a stored removal's line marker matches a requested line start.
+
+    Both sides must carry a finite time: a lineless audit entry must not be accepted as proof
+    that a timed removal was stored, and a removal without stored timing must not be applied
+    to an arbitrary card."""
+    old = _optional_number(entry.get("line_start")) if isinstance(entry, dict) else None
+    new = _optional_number(line_start)
+    return old is not None and new is not None and abs(old - new) <= 0.001
+
+
+def removal_matches_card(removal: dict, text: str, start=None, end=None) -> bool:
+    """Whether a removal audit entry targets this exact card occurrence.
+
+    The original text must match the store key, and the stored start time is REQUIRED: a
+    removal recorded without a time cannot safely pick one of possibly several identical
+    cards. When the removal also stores an end time, it must match too."""
+    if not isinstance(removal, dict) or removal.get("orig") != key(text):
         return False
-    return a == b or os.path.basename(a) == os.path.basename(b)
+    old_start = _optional_number(removal.get("line_start"))
+    new_start = _optional_number(start)
+    if old_start is None or new_start is None or abs(old_start - new_start) > 0.001:
+        return False
+    old_end = _optional_number(removal.get("line_end"))
+    if old_end is not None:
+        new_end = _optional_number(end)
+        if new_end is None or abs(old_end - new_end) > 0.001:
+            return False
+    return True
 
 
 def _same_line(entry: dict, line_start) -> bool:
@@ -123,7 +164,8 @@ def record_removal(
     than appending a second verdict."""
     o, p = key(orig), key(proposed)
     ep = str(episode or "").strip()
-    if not o or not ep:
+    reason = str(reason or "").strip()
+    if not o or not ep or (reason and reason not in REMOVE_REASONS):
         return store
     ls, le = _optional_number(line_start), _optional_number(line_end)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
@@ -160,18 +202,26 @@ def removals_for(store: dict, episode) -> list:
     ]
 
 
-def _clear_removals(store: dict, o: str, p: str, episode=None) -> None:
-    """A later verdict for the same pair replaces an earlier removal (undoing it). With an
-    episode, only that episode's removal is touched; without one, all removals for the pair
-    are replaced, matching the old pair-keyed record() contract."""
+def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
+    """A later verdict for the same pair replaces an earlier removal ONLY when it names an
+    explicit, matching episode (and, when given, the same line occurrence).
+
+    A show-wide or episode-less verdict (Shared lines, legacy record() call) is not an
+    episode decision and must never wipe some episode's removal. An episode verdict without
+    a line marker restores all occurrences of that pair in that episode; a timed verdict
+    restores only the matching line."""
     entries = store.get("removals")
-    if not entries:
+    if not entries or not episode:
+        return
+    line = _optional_number(line_start)
+    if line_start is not None and line is None:
         return
     keep = []
     for e in entries:
         same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
-        if same and (not episode or _same_episode(e.get("episode", ""), episode)):
-            continue
+        if same and _same_episode(e.get("episode", ""), episode):
+            if line_start is None or _same_line(e, line):
+                continue
         keep.append(e)
     if keep:
         store["removals"] = keep
@@ -198,8 +248,9 @@ def record(
 
     ``verdict == "remove"`` is delegated to :func:`record_removal`, which requires an
     episode and stores in the separate ``removals`` audit list; it never becomes a show-wide
-    text pair. A normal verdict for the same pair clears matching removals, so replacing a
-    removal restores the line.
+    text pair. A normal verdict clears matching removals only when it carries an explicit
+    matching episode (and line marker when given), so a show-wide shared verdict leaves
+    episode removals alone; replacing a removal in its episode restores the line.
 
     Two verdicts are refused or rewritten here rather than downstream, so that lookup has
     exactly one spelling per outcome:
@@ -269,10 +320,10 @@ def record(
     for i, e in enumerate(entries):
         if e.get("orig") == o and e.get("proposed") == p:
             entries[i] = entry
-            _clear_removals(store, o, p, episode)
+            _clear_removals(store, o, p, episode, line_start)
             return store
     entries.append(entry)
-    _clear_removals(store, o, p, episode)
+    _clear_removals(store, o, p, episode, line_start)
     return store
 
 

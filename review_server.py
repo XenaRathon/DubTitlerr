@@ -775,7 +775,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 if verdict not in offered:
                     errors.append({"index": index, "error": "verdict not offered for this entry"})
                     continue
-                text, note, reason = str(d.get("text", "")), str(d.get("note", "")), str(d.get("reason", "")).strip()
+                text, note, reason = str(d.get("text", "")), str(d.get("note", "")), str(d.get("reason") or "").strip()
                 if verdict == "correct" and decisions.is_blank(text):
                     # Named and left pending: decisions.record would drop it silently, and a queue entry resolved for a verdict
                     # that does not exist releases an opted-in review hold with no human decision behind it.
@@ -783,6 +783,14 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     continue
                 orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
                 if verdict == "remove":
+                    if reason not in ("", *decisions.REMOVE_REASONS):
+                        errors.append(
+                            {
+                                "index": index,
+                                "error": "reason must be empty, lyrics, unintelligible, or not_speech; the entry stays pending",
+                            }
+                        )
+                        continue
                     # Removal is one episode's one line, never the show-wide pair key. The
                     # client sends the occurrence it picked; a scripted caller may omit it,
                     # in which case the first card with this text is the line addressed.
@@ -797,6 +805,14 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     else:
                         starts = unresolved.card_starts(ep).get(decisions.key(orig), [])
                         line_start = starts[0] if starts else None
+                    if line_start is None:
+                        errors.append(
+                            {
+                                "index": index,
+                                "error": "a removal needs a line_start time and this queue entry has none; the entry stays pending",
+                            }
+                        )
+                        continue
                     store = decisions.record(
                         store,
                         orig,
@@ -813,7 +829,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                             for r in decisions.removals_for(store, ep)
                             if r.get("orig") == decisions.key(orig)
                             and r.get("proposed") == decisions.key(prop)
-                            and (line_start is None or abs(float(r.get("line_start", line_start)) - line_start) <= 0.001)
+                            and decisions.removal_line_matches(r, line_start)
                         ),
                         None,
                     )

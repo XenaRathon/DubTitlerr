@@ -125,25 +125,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
         # start (when recorded) so identical text on another line or episode is untouched.
         removed_here = False
         for ri, removal in enumerate(removals):
-            if ri in used_removals or removal.get("orig") != decisions.key(orig):
+            if ri in used_removals:
                 continue
-            line_start = removal.get("line_start")
-            line_end = removal.get("line_end")
-            if line_start is not None:
-                try:
-                    if abs(start - float(line_start)) > 0.001:
-                        continue
-                except (TypeError, ValueError):
-                    continue
-                if line_end is not None:
-                    try:
-                        if abs(end - float(line_end)) > 0.001:
-                            continue
-                    except (TypeError, ValueError):
-                        pass
-            used_removals.add(ri)
-            removed_here = True
-            break
+            if decisions.removal_matches_card(removal, orig, start, end):
+                used_removals.add(ri)
+                removed_here = True
+                break
         if removed_here:
             removed += 1
             changed += 1
@@ -176,6 +163,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
     res["changed"] = changed
     if removed:
         res["removed"] = removed
+    if rows and not out_rows:
+        # A zero-byte .srt is not a deliverable: signs/mux expect dialogue cues, and an empty
+        # sidecar makes the episode look successfully assembled with nothing in it. Refuse
+        # before touching the sidecar or dropping the stamp so the episode stays as shipped.
+        res["error"] = "removing every card would leave the episode with no subtitle; refused"
+        return res
     if not changed or not apply:
         return res
 
