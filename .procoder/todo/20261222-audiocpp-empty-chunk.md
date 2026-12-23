@@ -68,3 +68,10 @@ E text_output=
 
 3. Escalations
    None.
+
+## Review
+
+59bc49d reviewer @ code-reviewer2: PASS, verdict file reviews/20261222-audiocpp-empty-chunk/reviewer-59bc49d.json
+criteria 5/5 met
+
+1. [F1] `.procoder/todo/20261222-audiocpp-empty-chunk.md:1` — nit: The Result's base-run count is a stale snapshot: it says 'on origin/main with the new tests: 41 passed, 5 failed', but with asr_audiocpp.py reverted to origin/main in a scratch copy the same test file gives 47 passed, 5 failed (52 collected). The five failures are the new behaviour tests, so the claim that they fail without the fix holds; only the pass count is off by six. Fix: re-run the base and paste the current count, or drop the count and keep the pasted failure.
