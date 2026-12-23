@@ -61,3 +61,20 @@ Test first: commit the failing tests alone, record the failing run in Result, th
 ### Escalations
 
 - None.
+
+## Review
+
+111b339 reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-words-past-audio-end/reviewer-111b339.json
+criteria 2/3 met; not met: 2 (F1 (reflow.py:445): _spread_tail_suffix() aborts whenever any earlier zero-duration word sits immediately before an out-of-range tail, leaving the last word pinned at start==end==audio_duration and producing a final card ending 0.83s past audio_duration (reproduced on sorted, non-overlapping input: [mk('Hello.', 0.0, 4.0, 0), mk('mid.', 4.1, 4.1, 1), mk('End.', 6.0, 6.0, 2)] at audio_duration=5.0 -> cards[1].end == 5.83). Otherwise word text, count, order, and monotonic clamping hold across 2000 property trials.)
+
+1. [F1] `reflow.py:445` — should-fix: _spread_tail_suffix() walks idx backward over all trailing zero-duration words regardless of their timestamp, then returns early at line 448 if any word in run has start != hi. Any zero-duration word before an out-of-range tail (e.g. a normal short ASR word or an overlapped word clamped to zero duration) silently disables tail spreading, leaves the tail word pinned at start == end == audio_duration, skips time_cards()'s tail clamp (line 394 requires audio_duration > st[-1] + EPS), and emits a card ending 0.83s past audio_duration. Reproduced on sorted, non-overlapping input: [mk('Hello.', 0.0, 4.0, 0), mk('mid.', 4.1, 4.1, 1), mk('End.', 6.0, 6.0, 2)] with audio_duration=5.0 yields cards[1] = {'source_start': 5.0, 'source_end': 5.0, 'start': 5.0, 'end': 5.83, 'text': 'End.'} (also hit in 4/500 randomized reflow() trials). Fix: add `and abs(out[idx]['start'] - hi) <= EPS` to the first while loop (line 445) so run collects only trailing zero-duration words pinned at hi, and add a regression test with a zero-duration word before the out-of-range tail.
+2. [F2] `reflow.py:495` — nit: When audio_duration <= 0 (e.g. -1.0), `min(max(st, 0.0), hi)` clamps start and end to -1.0 (cards[-1] = [-1.0, -0.17]). Return words unchanged when hi <= 0.0 so non-positive durations never synthesize negative timestamps.
+3. [F3] `` — info: Checks: git-ro HEAD equals 111b339d3771e797085ea82a915a0fb742c7a710; criteria_sha256 matches 65ee362c...; git-ro status clean; origin/main...111b339 lists only the 4 Owns files; dc75383 verified test-only and failing 4/5 before fix; test_reflow.py + test_reflow_properties.py passed (336 tests); 2000-trial property test on _clamp_words_to_audio verified in-range identity and clamped bounds/monotonicity/order (1188 clamped runs). Full suite (6499 tests) and procoder check (0 blocking) from Result were not re-run in this sandbox.
+
+### Review fix (round 2)
+
+- F1 fixed in `reflow.py`: `_spread_tail_suffix()` now collects only trailing zero-duration words pinned at `hi` (`and abs(out[idx]["start"] - hi) <= EPS`), so a zero-duration word before an out-of-range tail no longer disables spreading. Regression test: `test_reflow_zero_duration_word_before_out_of_range_tail_keeps_cards_inside_audio`.
+- F2 fixed in `reflow.py`: `_clamp_words_to_audio()` returns words unchanged when `audio_duration <= 0.0`, so non-positive durations never synthesize negative timestamps. Regression tests: `test_clamp_words_to_audio_non_positive_duration_returns_input_unchanged` and `test_reflow_non_positive_audio_duration_does_not_synthesize_negative_times` (`-1.0`, `0.0`).
+- Failing tests committed first: `0140542 20261223-words-past-audio-end: failing tests for tail review fixes` — targeted run was `4 failed` (F1 cards end `5.83` past audio; F2 both non-positive cases raised `CascadeInfeasible` and helper returned negative-clamped copies).
+- Fix commit: `918a171 20261223-words-past-audio-end: fix tail review findings`.
+- After fix: `pytest -q tests/test_reflow.py tests/test_reflow_properties.py` → exit 0; full suite `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (6499 tests collected).
