@@ -216,3 +216,30 @@ test('a timer refresh does not rewrite the live region', async ({ page }) => {
   await expect(page.getByRole('cell', { name: 'Row2' })).toBeVisible(); // the table did refresh
   expect(await page.evaluate(() => (window as unknown as { liveChanges: number }).liveChanges)).toBe(0);
 });
+
+test('phone rows stack readably at 320-650 with no sideways scroll', async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 900 });
+  await openSignedIn(page, '#/dashboard');
+  for (const width of [320, 390, 650]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(rows(page)).toHaveCount(4);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow, `width ${width}: page overflows by ${overflow}px`).toBeLessThanOrEqual(0);
+    const inner = await page.locator('.table-scroll').evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(inner, `width ${width}: table region overflows by ${inner}px`).toBeLessThanOrEqual(1);
+    const first = rows(page).first();
+    const box = await first.boundingBox();
+    expect(box, `width ${width}: first row has a box`).not.toBeNull();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(width + 0.5);
+    const epCell = first.locator('td').nth(2);
+    await expect(epCell).toContainText('Neon Harbor - S01E01');
+    const lines = await epCell.evaluate((el) => {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      return range.getClientRects().length;
+    });
+    expect(lines, `width ${width}: episode name wrapped to ${lines} lines`).toBeLessThanOrEqual(2);
+    await expectNoAxeViolations(page);
+  }
+});

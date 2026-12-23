@@ -516,6 +516,12 @@
     .runs-now td {
       padding: 8px 6px;
     }
+    /* A stale badge carries "stale since <date and time>": it must wrap on a phone instead of widening the page. */
+    .runs-now :global(.badge[data-status='stale']) {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      max-width: 100%;
+    }
   }
   .runs-quiet {
     color: var(--muted);

@@ -283,11 +283,13 @@
           {#each episodes as ep (ep.stem)}
             {@const reached = STEPS_REACHED[ep.stage]}
             <tr>
-              <td>{ep.show}</td>
-              <td>{ep.season}</td>
-              <td>{ep.episode}</td>
-              <td><StatusBadge status={STAGE_STATUS[ep.stage]} label={stageLabel(ep.stage)} /></td>
-              <td>
+              <td data-label="Show">{ep.show}</td>
+              <td data-label="Season">{ep.season}</td>
+              <td data-label="Episode">{ep.episode}</td>
+              <td data-label="Stage">
+                <StatusBadge status={STAGE_STATUS[ep.stage]} label={stageLabel(ep.stage)} />
+              </td>
+              <td data-label="Progress">
                 {#if reached === undefined}
                   <span class="unset">—</span>
                 {:else}
@@ -297,11 +299,11 @@
                   </span>
                 {/if}
               </td>
-              <td>{ep.last_outcome}</td>
-              <td>{ep.repair_model ?? '—'}</td>
-              <td class="num">{ep.text_version ?? '—'}</td>
-              <td class="num">{ep.pending_review_count}</td>
-              <td title={formatTime(ep.updated_at)}>{formatAgo(ep.updated_at)}</td>
+              <td data-label="Last outcome">{ep.last_outcome}</td>
+              <td data-label="Repair model">{ep.repair_model ?? '—'}</td>
+              <td class="num" data-label="Text version">{ep.text_version ?? '—'}</td>
+              <td class="num" data-label="Pending review">{ep.pending_review_count}</td>
+              <td data-label="Updated" title={formatTime(ep.updated_at)}>{formatAgo(ep.updated_at)}</td>
             </tr>
           {:else}
             <tr><td class="empty-row" colspan="10">No episodes on this page.</td></tr>
@@ -399,5 +401,73 @@
   .dashboard-pages [aria-current='page'] {
     border-color: var(--accent);
     color: var(--text);
+  }
+  /* Phones: ten columns cannot fit without a cramped sideways-scrolling table. Each episode becomes a
+     labelled card; the episode name gets the full card width. Desktop keeps the table above 650px. */
+  @media (max-width: 650px) {
+    .dashboard-table {
+      min-width: 0;
+      width: 100%;
+      border: 0;
+      background: transparent;
+      font-size: 13px;
+    }
+    .dashboard-table thead {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .dashboard-table,
+    .dashboard-table tbody,
+    .dashboard-table tr,
+    .dashboard-table td {
+      display: block;
+    }
+    .dashboard-table tbody tr {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 12px;
+      padding: 12px;
+      margin-bottom: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--panel);
+    }
+    .dashboard-table tbody tr:hover {
+      background: var(--panel);
+    }
+    .dashboard-table td {
+      border: 0;
+      padding: 0;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    .dashboard-table td::before {
+      content: attr(data-label);
+      display: block;
+      color: var(--muted);
+      font-size: 11px;
+      margin-bottom: 2px;
+    }
+    .dashboard-table td:nth-child(1),
+    .dashboard-table td:nth-child(3),
+    .dashboard-table td:nth-child(10) {
+      grid-column: 1 / -1;
+    }
+    .dashboard-table td.num {
+      text-align: left;
+    }
+    .dashboard-table td.empty-row {
+      grid-column: 1 / -1;
+      border: 0;
+      color: var(--muted);
+      padding: 4px 0;
+    }
+    .dashboard-table td.empty-row::before {
+      content: none;
+    }
   }
 </style>
