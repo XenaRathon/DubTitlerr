@@ -1,6 +1,6 @@
 # feat(glossary): validate and merge shared community glossaries (#81, G1)
 
-Status: open
+Status: closed 2026-12-23
 Created: 2026-12-22
 Type: code
 Review: full
@@ -28,13 +28,40 @@ Gate, from the checkout: the new tests, then `PATH="$PWD/.venv/bin:$PATH" pytest
 
 ## Acceptance criteria
 
-- [ ] `validate_shared` enforces the shareable keys, limits, character rules and wiki URL guards, with a test per rejection and no network access.
-- [ ] `merge_into` only adds, keeps unknown local keys and order, mutates nothing, and reports conflicts; a test shows curated local entries survive a disagreeing download unchanged.
-- [ ] `share_copy` drops ordinary single-word names unless verified or curated, never includes review state, reports the count, and its output passes `validate_shared`.
-- [ ] The module is standard library only and reaches the built images; one changelog fragment; the diff touches only Owns files.
-- [ ] The full suite and `procoder check` on the changed files pass.
+- [x] `validate_shared` enforces the shareable keys, limits, character rules and wiki URL guards, with a test per rejection and no network access.
+- [x] `merge_into` only adds, keeps unknown local keys and order, mutates nothing, and reports conflicts; a test shows curated local entries survive a disagreeing download unchanged.
+- [x] `share_copy` drops ordinary single-word names unless verified or curated, never includes review state, reports the count, and its output passes `validate_shared`.
+- [x] The module is standard library only and reaches the built images; one changelog fragment; the diff touches only Owns files.
+- [x] The full suite and `procoder check` on the changed files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=3589564a5a6f7da5d658be1d065013b5de840b3ec1b63547ad199ea0987ada2a -->
+
+Head: 430ca4d5132c6dee0a6faab12fb7d6e5c7236997
+Criteria sha256: a24eaee2940b241ebdee8ef7ccb79916d4a23a751e30ce5cbdf5f22f00af3ba1
+
+- reviewer: code-reviewer; review_sha 0add74e8ec13bc0edd0e8a05d6e53d6d6a7a2880; verdict PASS; file /home/xena/work/code/.team/reviews/20261222-community-glossary-merge/reviewer-0add74e.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+- critic: critic (Freebuff); review_sha 0add74e8ec13bc0edd0e8a05d6e53d6d6a7a2880; verdict PASS; file /home/xena/work/code/.team/reviews/20261222-community-glossary-merge/critic-0add74e.json; findings: 0 blocker, 0 should-fix, 3 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216467415/job/158195590050 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216467415/job/158195589330 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216467415/job/158195590932 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/158195900287                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216470980/job/158195593229 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216470980/job/158195591890 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216470980/job/158195592736 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216470980/job/158195593349 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216470980/job/158195592423 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51216470980/job/158195592418 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -104,6 +131,7 @@ bc66faa reviewer @ code-reviewer: REJECT, verdict file reviews/20261222-communit
 0add74e critic @ critic (Freebuff): PASS, verdict file reviews/20261222-community-glossary-merge/critic-0add74e.json
 criteria 5/5 met
 prior findings: F1 confirmed, F2 confirmed, F3 confirmed
+
 1. [F1] `community_glossary.py:395` — nit: _merge_scalars (community_glossary.py:395-408) deep-copies a shared wiki_scope verbatim when local wiki_scope is absent or empty and does not strip the local-only deny key. Verified: merge_into({"show":"S"}, {"wiki_scope":{"rung":"whole_wiki","wiki":"https://example.fandom.com/api.php","deny":[".*"]}}) returns merged['wiki_scope'] with deny included. Normal flow validates first (validate_shared rejects deny), and validate_shared strips it, but merge_into is public, its tests already pass unvalidated shared dicts containing non-shareable keys, and a caller that skips validate_shared hands a shared regex to glossary_verify.title filtering (deny is documented local-only). Fix: strip deny (and any non-shareable nested wiki_scope key) from a merged shared wiki_scope, or reject unvalidated shared input. Defense in depth only; not a blocker.
 2. [F2] `community_glossary.py:420` — nit: Additive merges can crowd local entries out of the repair prompt reference list. repair._glossary_terms (repair.py:377-398) builds the list as names + phrases + hard_fix values and stops at 1000 characters in order; merge_into appends shared names after local names (community_glossary.py:417-425), and all names precede phrases and hard-fix values. Verified: local names [Luffy, Zoro], phrase [Gear Five], hard_fixes {sanji: Vinsmoke Sanji, nami: Nami}; after merging a validated shared file with 60 names, repair._glossary_terms(glossary.load_dict(merged)) no longer contains 'Gear Five', 'Vinsmoke Sanji' or 'Nami'. Local deterministic hard_fixes still apply through glossary.correct(); what is lost is their reference spelling in the LLM repair prompt. Design expects shared lists of 600+ names, so this occurs with real files, not only hostile ones. G1 cannot fix this within Owns (merge order is its spec); track a follow-up on repair._glossary_terms (prioritise hard-fix values or keep local terms inside the 1000-char budget) before G3/G5 turns downloads on, and document the cap in G6.
 3. [F3] `community_glossary.py:420` — nit: A shared hard_fix addition can change how an existing local hard_fix behaves. glossary.correct (glossary.py:410-419) applies phrase fixes longest-key-first and all phrase fixes before token fixes; merge_into adds any shared key not equal ignoring case (community_glossary.py:420). Verified: local hard_fixes {"monkey d luffy":"Monkey D. Luffy"} plus validated shared {"monkey d luffy is":"WRONG"} gives glossary.correct("monkey d luffy is here") -> "WRONG here"; local {"zoro":"Roronoa Zoro"} plus shared {"zoro is":"BAD"} gives "BAD here". The local stored value survives the merge unchanged (merge rule met) and the design accepts hostile values with preview/PR as the trust boundary; mention this interaction in the preview warning and G6 docs, or harden ordering upstream.
