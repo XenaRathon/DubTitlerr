@@ -474,15 +474,22 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   (`chirp_3` lists it as unsupported; `chirp_2` says the returned value isn't truly a confidence score). Like the
   Fish entrant, the report and every episode carry `confidence_source: none`,
   `confidence_missing_fields: ["avg_logprob", "no_speech_prob", "prob"]`, and no word `prob` is reported.
-- **Cost guard and resume.** Before any upload the harness prints the estimated minutes and price for the episodes
-  not already cached, and refuses the run when the estimate is above `--gcp-max-usd` (default 10, logged). The
-  estimate uses the standard Speech-to-Text V2 rate of $0.016/min for the first 500,000 minutes, billed per second
-  and per channel; only mono FLAC is uploaded so there is one channel. The pricing page and BatchRecognize guide
-  document a cheaper dynamic-batching option ($0.003/min, up to 24 hour turnaround) with the `chirp_3` sample and
-  `chirp` (V2 only) in the dynamic-batch list; `chirp_2` dynamic batching is not documented, so this entrant uses
-  standard batch for both models ([pricing](https://cloud.google.com/speech-to-text/pricing)). With `--out`, the
-  append-only JSONL cache stores finished chunks and episodes keyed by input, model, location, arm and phrase list,
-  so a rerun resumes without uploading or submitting a finished file again.
+- **Cost guard, resume and billing safety.** `--gcp-max-usd` (default 10, logged) is an invocation-wide ceiling
+  covering every `gcp:` entrant and arm in the same invocation: one shared budget is passed to each entrant, and
+  before any upload the harness prints that entrant's estimated minutes and price plus the running invocation total.
+  If adding that estimate would put the invocation total above `--gcp-max-usd`, the entrant is `NOT RUN` before any
+  upload, so two models or arms cannot each spend the full limit. The estimate uses the standard Speech-to-Text V2
+  rate of $0.016/min for the first 500,000 minutes, billed per second and per channel; only mono FLAC is uploaded so
+  there is one channel. The pricing page and BatchRecognize guide document a cheaper dynamic-batching option
+  ($0.003/min, up to 24 hour turnaround) with the `chirp_3` sample and `chirp` (V2 only) in the dynamic-batch list;
+  `chirp_2` dynamic batching is not documented, so this entrant uses standard batch for both models
+  ([pricing](https://cloud.google.com/speech-to-text/pricing)). `BatchRecognize` is submitted at most once per
+  chunk and is never retried after a request may have reached the server; only the idempotent object upload and
+  long-running-operation polling are retried. A possibly accepted request is recorded in the cache as a pending
+  operation (with its operation name when returned), so a rerun polls that pending operation or reports it instead
+  of resubmitting the audio. With `--out`, the append-only JSONL cache also stores finished chunks and episodes
+  keyed by input, model, location, arm and phrase list, so a rerun resumes without uploading or submitting a
+  finished file again.
 - **Live test.** The one live test is marked `gcp_live` and skipped unless `--run-gcp-stt` is passed; it also needs
   `GCP_LIVE_VIDEO` pointing at a short local clip plus the Google environment variables above. The default test
   run is offline and makes no Google call.
