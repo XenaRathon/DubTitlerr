@@ -77,6 +77,7 @@ from urllib.error import URLError
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import hallucination  # noqa: E402
+import reflow  # noqa: E402
 
 # generate is imported LAZILY inside the functions that transcribe: it pulls in
 # faster_whisper at module scope, and the report-shaping half of this tool must stay
@@ -1709,60 +1710,141 @@ def granite_speaker_turns(
     return turns
 
 
-def fit_granite_keywords(terms, max_terms: int = GRANITE_KEYWORDS_MAX) -> tuple[list[str], dict]:
-    """Deduplicate glossary terms and keep the first ``max_terms``; return (kept, info)."""
+def _hosted_arm_label(label: str, field: str, value: str) -> str:
+    """Append a hosted arm field to a report label, keeping any existing parenthesised precision suffix."""
+    suffix = f"{field}={value}"
+    return f"{label[:-1]}, {suffix})" if label.endswith(")") else f"{label} ({suffix})"
+
+
+def _fit_hosted_terms(
+    terms,
+    *,
+    max_terms: int,
+    max_total_chars: int | None = None,
+    unicode_key: bool = True,
+    reject_line_breaks: bool = False,
+    validate=None,
+) -> dict:
+    """Shared dedup/filter/cap core for the hosted entrants' glossary term lists."""
     unique: list[str] = []
     seen: set[str] = set()
+    invalid: list[str] = []
     for term in terms or ():
         if not isinstance(term, str):
             continue
         cleaned = " ".join(term.split())
-        key = cleaned.casefold()
-        if not cleaned or key in seen:
+        if not cleaned:
+            continue
+        key = unicodedata.normalize("NFKC", cleaned).casefold() if unicode_key else cleaned.casefold()
+        if key in seen:
             continue
         seen.add(key)
+        if (reject_line_breaks and ("\n" in term or "\r" in term)) or (validate is not None and not validate(cleaned)):
+            invalid.append(cleaned)
+            continue
         unique.append(cleaned)
-    kept = unique[:max_terms]
-    return kept, {"terms": len(unique), "kept": len(kept), "truncated": len(unique) > len(kept)}
+    kept: list[str] = []
+    total_chars = 0
+    over_chars: list[str] = []
+    over_limit: list[str] = []
+    for term in unique:
+        if len(kept) >= max_terms:
+            over_limit.append(term)
+            continue
+        if max_total_chars is not None and total_chars + len(term) > max_total_chars:
+            over_chars.append(term)
+            continue
+        kept.append(term)
+        total_chars += len(term)
+    return {
+        "unique": unique,
+        "invalid": invalid,
+        "kept": kept,
+        "over_limit": over_limit,
+        "over_chars": over_chars,
+        "dropped": invalid + over_chars + over_limit,
+        "total_chars": total_chars,
+    }
 
 
-def make_granite_keywords_fn(mode: str, gloss_dir: str | None):
-    """Per-episode keyword list for ``--granite-biasing glossary``, reusing the glossary lookup and inventory."""
+def _hosted_dropped_note(info: dict, *, with_over_chars: bool = False) -> str:
+    if not info.get("dropped"):
+        return ""
+    sample = ", ".join(info.get("dropped_sample", []))
+    extra = f", over chars {info.get('dropped_over_chars', 0)}" if with_over_chars else ""
+    return (
+        f" DROPPED {info['dropped']} (invalid {info['dropped_invalid']}, "
+        f"over limit {info['dropped_over_limit']}{extra}; first: {sample})"
+    )
+
+
+def _make_hosted_terms_fn(
+    mode: str | None,
+    gloss_dir: str | None,
+    *,
+    flag: str,
+    arms,
+    fit,
+    log_label: str,
+    noun: str,
+    info_line,
+):
+    """Shared glossary lookup/inventory + logging builder for the Granite, Fish and GCP arm runners."""
     if mode == "none":
         return None
-    if mode not in GRANITE_BIAS_MODES:
-        raise ValueError(f"--granite-biasing {mode!r}: expected one of {GRANITE_BIAS_MODES}")
+    if mode not in arms:
+        raise ValueError(f"{flag} {mode!r}: expected one of {arms}")
     if not gloss_dir:
-        raise ValueError(f"--granite-biasing {mode} needs --glossaries DIR (a directory of <show>.json glossaries)")
+        raise ValueError(f"{flag} {mode} needs --glossaries DIR (a directory of <show>.json glossaries)")
     gab = _glossary_bakeoff()
 
-    def keywords_for(video: str) -> list[str]:
+    def terms_for(video: str) -> list[str]:
         import glossary
 
         found = gab.find_glossary(video, gloss_dir)
         if found is None:
-            print(f"  granite biasing: no glossary for {os.path.basename(video)} in {gloss_dir}, no keywords", flush=True)
+            print(f"  {log_label}: no glossary for {os.path.basename(video)} in {gloss_dir}, no {noun}", flush=True)
             return []
         show, path = found
         with open(path, encoding="utf-8") as f:
             cfg = json.load(f)
         terms = gab.inventory_of(glossary.load_dict(cfg), cfg)
-        kept, info = fit_granite_keywords(terms, max_terms=GRANITE_KEYWORDS_MAX)
-        note = f" TRUNCATED to {GRANITE_KEYWORDS_MAX}" if info["truncated"] else ""
+        kept, info = fit(terms)
         print(
-            f"  granite biasing (glossary): {os.path.basename(video)}: show={show!r} "
-            f"keywords {info['kept']}/{info['terms']}{note}",
+            f"  {log_label} (glossary): {os.path.basename(video)}: show={show!r} {info_line(info)}",
             flush=True,
         )
         return kept
 
-    return keywords_for
+    return terms_for
+
+
+def fit_granite_keywords(terms, max_terms: int = GRANITE_KEYWORDS_MAX) -> tuple[list[str], dict]:
+    """Deduplicate glossary terms and keep the first ``max_terms``; return (kept, info)."""
+    result = _fit_hosted_terms(terms, max_terms=max_terms, unicode_key=False)
+    kept = result["kept"]
+    return kept, {"terms": len(result["unique"]), "kept": len(kept), "truncated": len(result["unique"]) > len(kept)}
+
+
+def make_granite_keywords_fn(mode: str, gloss_dir: str | None):
+    """Per-episode keyword list for ``--granite-biasing glossary``, reusing the glossary lookup and inventory."""
+    return _make_hosted_terms_fn(
+        mode,
+        gloss_dir,
+        flag="--granite-biasing",
+        arms=GRANITE_BIAS_MODES,
+        fit=lambda terms: fit_granite_keywords(terms, max_terms=GRANITE_KEYWORDS_MAX),
+        log_label="granite biasing",
+        noun="keywords",
+        info_line=lambda info: (
+            f"keywords {info['kept']}/{info['terms']}" + (f" TRUNCATED to {GRANITE_KEYWORDS_MAX}" if info["truncated"] else "")
+        ),
+    )
 
 
 def granite_label(label: str, bias: str) -> str:
     """The report label with the Granite biasing arm, so the arms stay distinct in a merged report."""
-    suffix = f"bias={bias}"
-    return f"{label[:-1]}, {suffix})" if label.endswith(")") else f"{label} ({suffix})"
+    return _hosted_arm_label(label, "bias", bias)
 
 
 def _granite_generate(processor, model, tokenizer, audio, instruction, keywords, tokens_per_second, device, torch):
@@ -2319,6 +2401,14 @@ def _error_text(body: bytes, key: str) -> str:
     return _redact(text.strip(), key)[:200]
 
 
+def _hosted_retry_delay_s(attempt: int, rng, retry_after: float | None = None) -> float:
+    """Shared hosted-entrant retry delay: Retry-After when given, else exponential backoff with full jitter [step/2, step]."""
+    if retry_after is not None:
+        return retry_after
+    step = min(API_BACKOFF_CAP_S, API_BACKOFF_BASE_S * 2**attempt)
+    return step * (0.5 + rng.random() / 2)
+
+
 def _request_json(
     url: str,
     headers: dict,
@@ -2390,8 +2480,7 @@ def _request_json(
         if retries >= API_MAX_RETRIES:
             kind = ApiRateLimited if status == 429 else ApiError
             raise kind(f"{reason} (gave up after {retries} retries)", status, retries, waited)
-        step = min(API_BACKOFF_CAP_S, API_BACKOFF_BASE_S * 2**retries)
-        delay = hint if hint is not None else step * (0.5 + rng.random() / 2)
+        delay = _hosted_retry_delay_s(retries, rng, hint)
         retries += 1
         log(f"retry {retries}/{API_MAX_RETRIES} in {delay:.1f}s ({reason})")
         sleep(delay)
@@ -2486,6 +2575,7 @@ class _ApiCache:
         self.allow_legacy_offsets = allow_legacy_offsets
         self.chunks: dict[tuple[str, int], dict] = {}
         self.episodes: dict[str, dict] = {}
+        self.pending: dict[tuple[str, int], dict] = {}
         try:
             with open(self.path, encoding="utf-8") as f:
                 for line in f:
@@ -2503,6 +2593,12 @@ class _ApiCache:
                             self.chunks[(input_key, rec["index"])] = rec
                     elif rec.get("kind") == "episode":
                         self.episodes[input_key] = rec
+                    elif rec.get("kind") == "pending":
+                        if "index" in rec:
+                            if rec.get("cleared"):
+                                self.pending.pop((input_key, rec["index"]), None)
+                            else:
+                                self.pending[(input_key, rec["index"])] = rec
         except OSError:
             pass
 
@@ -2527,6 +2623,45 @@ class _ApiCache:
         rec = {"kind": "chunk", "input": input_key, "index": index, "start": start, "end": end, "result": result}
         self.chunks[(input_key, index)] = rec
         self._append(rec)
+
+    def get_pending(self, input_key: str, index: int, start: float, end: float) -> dict | None:
+        rec = self.pending.get((input_key, index))
+        if rec is None:
+            return None
+        rec_start, rec_end = rec.get("start"), rec.get("end")
+        if not isinstance(rec_start, (int, float)) or not isinstance(rec_end, (int, float)):
+            return None
+        if abs(float(rec_start) - start) > 1e-6 or abs(float(rec_end) - end) > 1e-6:
+            return None
+        return rec
+
+    def put_pending(
+        self,
+        input_key: str,
+        index: int,
+        start: float,
+        end: float,
+        *,
+        operation: str,
+        uri: str,
+        object_name: str,
+    ) -> None:
+        rec = {
+            "kind": "pending",
+            "input": input_key,
+            "index": index,
+            "start": start,
+            "end": end,
+            "operation": operation or "",
+            "uri": uri,
+            "object_name": object_name,
+        }
+        self.pending[(input_key, index)] = rec
+        self._append(rec)
+
+    def clear_pending(self, input_key: str, index: int) -> None:
+        self.pending.pop((input_key, index), None)
+        self._append({"kind": "pending", "input": input_key, "index": index, "cleared": True})
 
     def put_episode(self, input_key: str, ep: dict, words: list, segments: list) -> None:
         self._append({"kind": "episode", "input": input_key, "ep": ep, "words": words, "segments": segments})
@@ -3225,8 +3360,7 @@ def fish_is_direct(model: str) -> bool:
 
 def fish_label(name: str, arm: str) -> str:
     """The report label with the keyterms arm, so the two arms stay distinct in a merged report."""
-    suffix = f"arm={arm}"
-    return f"{name[:-1]}, {suffix})" if name.endswith(")") else f"{name} ({suffix})"
+    return _hosted_arm_label(name, "arm", arm)
 
 
 def _fish_keyterm_valid(term: str, max_chars: int = FISH_KEYTERM_MAX_CHARS, max_words: int = FISH_KEYTERM_MAX_WORDS) -> bool:
@@ -3257,26 +3391,14 @@ def fit_fish_keyterms(
     break a per-term rule are dropped, and the remaining list is capped at ``max_terms``. The
     1024-token total is enforced by the server (no Fish tokenizer here); a 400 names the offending
     keyterms[position]. Everything dropped is counted and sampled in ``info`` for the caller to log."""
-    unique: list[str] = []
-    seen: set[str] = set()
-    invalid: list[str] = []
-    for term in terms or ():
-        if not isinstance(term, str):
-            continue
-        raw = term
-        cleaned = " ".join(raw.split())
-        if not cleaned:
-            continue
-        key = unicodedata.normalize("NFKC", cleaned).casefold()
-        if key in seen:
-            continue
-        seen.add(key)
-        if "\n" in raw or "\r" in raw or not _fish_keyterm_valid(cleaned, max_chars, max_words):
-            invalid.append(cleaned)
-            continue
-        unique.append(cleaned)
-    kept = unique[:max_terms]
-    over = unique[max_terms:]
+    result = _fit_hosted_terms(
+        terms,
+        max_terms=max_terms,
+        unicode_key=True,
+        reject_line_breaks=True,
+        validate=lambda term: _fish_keyterm_valid(term, max_chars, max_words),
+    )
+    unique, invalid, kept, over = result["unique"], result["invalid"], result["kept"], result["over_limit"]
     dropped = invalid + over
     info = {
         "terms": len(invalid) + len(unique),
@@ -3292,40 +3414,16 @@ def fit_fish_keyterms(
 
 def make_fish_keyterms_fn(arm: str, gloss_dir: str | None):
     """Per-episode keyterms list for ``--fish-arm glossary``, reusing the Granite glossary lookup and inventory."""
-    if arm == "none":
-        return None
-    if arm not in FISH_ARMS:
-        raise ValueError(f"--fish-arm {arm!r}: expected one of {FISH_ARMS}")
-    if not gloss_dir:
-        raise ValueError(f"--fish-arm {arm} needs --glossaries DIR (a directory of <show>.json glossaries)")
-    gab = _glossary_bakeoff()
-
-    def keyterms_for(video: str) -> list[str]:
-        import glossary
-
-        found = gab.find_glossary(video, gloss_dir)
-        if found is None:
-            print(f"  fish keyterms: no glossary for {os.path.basename(video)} in {gloss_dir}, no keyterms", flush=True)
-            return []
-        show, path = found
-        with open(path, encoding="utf-8") as f:
-            cfg = json.load(f)
-        terms = gab.inventory_of(glossary.load_dict(cfg), cfg)
-        kept, info = fit_fish_keyterms(terms)
-        note = ""
-        if info["dropped"]:
-            sample = ", ".join(info["dropped_sample"])
-            note = (
-                f" DROPPED {info['dropped']} (invalid {info['dropped_invalid']}, "
-                f"over limit {info['dropped_over_limit']}; first: {sample})"
-            )
-        print(
-            f"  fish keyterms (glossary): {os.path.basename(video)}: show={show!r} keyterms {info['kept']}/{info['terms']}{note}",
-            flush=True,
-        )
-        return kept
-
-    return keyterms_for
+    return _make_hosted_terms_fn(
+        arm,
+        gloss_dir,
+        flag="--fish-arm",
+        arms=FISH_ARMS,
+        fit=fit_fish_keyterms,
+        log_label="fish keyterms",
+        noun="keyterms",
+        info_line=lambda info: f"keyterms {info['kept']}/{info['terms']}{_hosted_dropped_note(info)}",
+    )
 
 
 def fish_openrouter_request_chunk(
@@ -3713,6 +3811,1145 @@ def run_fish(
     run.confidence_source = "none"
     for ep in run.episodes:
         ep["confidence_source"] = "none"
+    return run
+
+
+# ---------------------------------------------------------- Google Cloud Speech-to-Text V2 entrant
+#
+# Docs read 2026-12-22:
+#   Chirp 2        https://docs.cloud.google.com/speech-to-text/docs/models/chirp-2
+#     BatchRecognize handles long audio (1 min to 8 hrs); regional endpoints only (not global):
+#     us-central1, europe-west4, asia-southeast1. Supports automatic punctuation, speech
+#     adaptation and word timestamps; word-level confidence is returned but "isn't truly a
+#     confidence score" (diarization and language detection unsupported).
+#   Chirp 3        https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3
+#     Regional or multi-regional endpoint only, e.g. us-speech.googleapis.com; not available
+#     on global. BatchRecognize: 1 hour in general, up to 20 minutes with word-level timestamp
+#     enabled. Supports automatic punctuation, speech adaptation (prompt-based, boost ignored,
+#     up to 1,000 biasing phrases per request) and word timestamps; word-level confidence is
+#     not a true confidence score.
+#   Supported locs https://docs.cloud.google.com/speech-to-text/docs/speech-to-text-supported-languages
+#     The current Chirp 3 model page lists only the us and eu multi-regions; other overrides
+#     (including global, us-central1 and retired preview regions) are NOT RUN before upload.
+#     Users can query the Locations API for the live availability.
+#   BatchRecognize https://docs.cloud.google.com/speech-to-text/docs/batch-recognize
+#     Audio must be in Cloud Storage. Output can be inline for a single-file request
+#     (InlineOutputConfig). Dynamic batching is shown with chirp_3 and is cheaper/longer
+#     turnaround; this entrant uses standard batch.
+#   Quotas         https://docs.cloud.google.com/speech-to-text/docs/quotas
+#     Batch files up to 8 hrs (chirp_3: 1 hr, 20 min with word offsets); Speech adaptation:
+#     1,200 phrases per PhraseSet, 5,000 per request, 100 chars per phrase, 100,000 chars per
+#     request; chirp_3 max 1,000 phrases per request.
+#   Adaptation     https://docs.cloud.google.com/speech-to-text/docs/model-adaptation
+#     Inline PhraseSet in SpeechAdaptation; chirp_3 supports up to 1,000 phrases per request.
+#   Pricing        https://cloud.google.com/speech-to-text/pricing
+#     Standard Speech-to-Text V2 recognition $0.016/min (first 500k min; per audio channel,
+#     per-second increments); dynamic batch $0.003/min. Mono 16 kHz FLAC is uploaded, so
+#     channels = 1.
+GCP_PREFIX = "gcp:"
+GCP_MODELS = ("chirp_2", "chirp_3")
+GCP_DEFAULT_LOCATIONS = {"chirp_2": "us-central1", "chirp_3": "us"}
+GCP_CHIRP2_LOCATIONS = frozenset(("us-central1", "europe-west4", "asia-southeast1"))
+GCP_CHIRP3_LOCATIONS = frozenset(("us", "eu"))
+GCP_ARMS = ("none", "glossary")
+GCP_ARM_DEFAULT = "none"
+GCP_LANGUAGE = "en-US"
+GCP_MAX_PHRASES = 1000  # chirp_3 documented limit; also inside chirp_2's 1,200 PhraseSet limit
+GCP_PHRASE_MAX_CHARS = 100
+GCP_MAX_PHRASE_CHARS_TOTAL = 100_000
+GCP_CHIRP3_LIMIT_S = 20 * 60.0  # word-level timestamps cap document for chirp_3; quiet-gap split above
+GCP_PRICE_PER_MIN = 0.016  # standard Speech-to-Text V2 recognition, first tier
+GCP_MAX_USD_DEFAULT = 10.0
+GCP_OPERATION_TIMEOUT_S = 3600.0
+GCP_OBJECT_PREFIX = "dubtitlerr-stt-tests/"
+# Tool-only environment inputs, not pipeline settings (the scan sees literal names in os.environ.get;
+# the harness reads fixed variable names through constants like the hosted API key env names).
+GCP_CREDENTIALS_ENV = "GOOGLE_APPLICATION_CREDENTIALS"
+GCP_PROJECT_ENV = "GCP_PROJECT_ID"
+GCP_LOCATION_ENV = "GCP_STT_LOCATION"
+GCP_BUCKET_ENV = "GCS_BUCKET"
+GCP_PACKAGES_HINT = (
+    "install google-cloud-speech and google-cloud-storage in a separate venv "
+    "(see docs/asr-bakeoff/README.md); the pipeline does not depend on them"
+)
+
+
+class GcpRun(ApiRun):
+    """Result record for one Google Cloud Speech-to-Text V2 entrant."""
+
+    family = "google-cloud-speech"
+
+    def __init__(self, name: str):
+        super().__init__(name)
+        self.gcp_arm = GCP_ARM_DEFAULT
+        self.gcp_model = ""
+        self.gcp_location = ""
+        self.confidence_source = "none"
+        self.estimated_usd: float | None = None
+        self.estimated_minutes: float | None = None
+        self.cue_count = 0
+
+
+class GcpBudget:
+    """Invocation-wide --gcp-max-usd budget shared by every gcp: entrant and arm in the run."""
+
+    def __init__(self, max_usd: float | None = None):
+        self.max_usd = GCP_MAX_USD_DEFAULT if max_usd is None else float(max_usd)
+        self.spent_usd = 0.0
+        self.spent_minutes = 0.0
+
+    def check(self, minutes: float, usd: float) -> tuple[bool, float]:
+        total = self.spent_usd + usd
+        return total <= self.max_usd + 1e-9, total
+
+    def commit(self, minutes: float, usd: float) -> None:
+        self.spent_minutes += minutes
+        self.spent_usd += usd
+
+
+class GcpError(ApiError):
+    """A Google Cloud Speech-to-Text request or result error."""
+
+
+class GcpFileError(GcpError):
+    """A per-file error reported inside a completed BatchRecognize response."""
+
+
+def is_gcp_name(name: str) -> bool:
+    return name.startswith(GCP_PREFIX)
+
+
+def gcp_model(name: str) -> str:
+    return name[len(GCP_PREFIX) :]
+
+
+def gcp_default_location(model: str) -> str:
+    return GCP_DEFAULT_LOCATIONS.get(model, "")
+
+
+def gcp_endpoint(location: str) -> str:
+    return f"{location}-speech.googleapis.com"
+
+
+def gcp_label(name: str, arm: str) -> str:
+    return _hosted_arm_label(name, "arm", arm)
+
+
+def gcp_location_problem(model: str, location: str) -> str:
+    if model == "chirp_2":
+        if location not in GCP_CHIRP2_LOCATIONS:
+            return f"GCP_STT_LOCATION {location!r} is not a supported chirp_2 region (us-central1, europe-west4, asia-southeast1)"
+        return ""
+    if model == "chirp_3":
+        if location not in GCP_CHIRP3_LOCATIONS:
+            supported = ", ".join(sorted(GCP_CHIRP3_LOCATIONS))
+            return f"GCP_STT_LOCATION {location!r} is not a supported chirp_3 location ({supported})"
+        return ""
+    return f"unknown GCP model {model!r}; expected one of {', '.join(GCP_MODELS)}"
+
+
+def _gcp_phrase_valid(term: str) -> bool:
+    return len(term) <= GCP_PHRASE_MAX_CHARS and not any(unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp") for ch in term)
+
+
+def fit_gcp_phrases(terms, max_terms: int = GCP_MAX_PHRASES) -> tuple[list[str], dict]:
+    """Normalize and fit glossary terms to the documented Speech adaptation phrase limits."""
+    result = _fit_hosted_terms(
+        terms,
+        max_terms=max_terms,
+        max_total_chars=GCP_MAX_PHRASE_CHARS_TOTAL,
+        unicode_key=True,
+        reject_line_breaks=True,
+        validate=_gcp_phrase_valid,
+    )
+    invalid, unique, kept = result["invalid"], result["unique"], result["kept"]
+    over_limit, over_chars = result["over_limit"], result["over_chars"]
+    info = {
+        "terms": len(invalid) + len(unique),
+        "kept": len(kept),
+        "dropped": len(result["dropped"]),
+        "dropped_invalid": len(invalid),
+        "dropped_over_limit": len(over_limit),
+        "dropped_over_chars": len(over_chars),
+        "dropped_sample": result["dropped"][:5],
+        "truncated": bool(over_chars or over_limit),
+    }
+    return kept, info
+
+
+def make_gcp_phrases_fn(arm: str, gloss_dir: str | None):
+    """Per-episode phrase hints for ``--gcp-arm glossary``, reusing the Granite/Fish glossary lookup and inventory."""
+    return _make_hosted_terms_fn(
+        arm,
+        gloss_dir,
+        flag="--gcp-arm",
+        arms=GCP_ARMS,
+        fit=fit_gcp_phrases,
+        log_label="gcp phrases",
+        noun="phrases",
+        info_line=lambda info: f"phrases {info['kept']}/{info['terms']}{_hosted_dropped_note(info, with_over_chars=True)}",
+    )
+
+
+def _gcp_load_sdk():
+    """Import the two optional Google packages only when a gcp: entrant actually runs."""
+    from google.api_core.client_options import ClientOptions
+    from google.cloud import storage
+    from google.cloud.speech_v2 import SpeechClient
+    from google.cloud.speech_v2.types import cloud_speech
+
+    return {
+        "SpeechClient": SpeechClient,
+        "ClientOptions": ClientOptions,
+        "storage": storage,
+        "cloud_speech": cloud_speech,
+    }
+
+
+def _sdk_get(sdk, key):
+    return sdk[key] if isinstance(sdk, dict) else getattr(sdk, key)
+
+
+def _gcp_redact(text, secrets) -> str:
+    out = str(text)
+    for secret in secrets:
+        if secret:
+            out = out.replace(str(secret), "***")
+    return out
+
+
+def _gcp_get(obj, name, default=None):
+    if isinstance(obj, dict):
+        return obj.get(name, default)
+    return getattr(obj, name, default)
+
+
+def _gcp_code(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, tuple) and value and isinstance(value[0], int):
+        return value[0]
+    inner = getattr(value, "value", None)
+    if isinstance(inner, tuple) and inner and isinstance(inner[0], int):
+        return inner[0]
+    if isinstance(inner, int) and not isinstance(inner, bool):
+        return inner
+    name = getattr(value, "name", None)
+    if isinstance(name, str):
+        return {
+            "OK": 0,
+            "CANCELLED": 1,
+            "INVALID_ARGUMENT": 3,
+            "DEADLINE_EXCEEDED": 4,
+            "NOT_FOUND": 5,
+            "PERMISSION_DENIED": 7,
+            "RESOURCE_EXHAUSTED": 8,
+            "ABORTED": 10,
+            "INTERNAL": 13,
+            "UNAVAILABLE": 14,
+            "UNAUTHENTICATED": 16,
+        }.get(name.upper())
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _gcp_status_code(exc):
+    code = getattr(exc, "code", None)
+    if callable(code):
+        try:
+            code = code()
+        except Exception:
+            code = None
+    if code is None:
+        code = getattr(exc, "status_code", None)
+    if code is None:
+        response = getattr(exc, "response", None)
+        code = getattr(response, "status_code", None)
+    return _gcp_code(code)
+
+
+def _gcp_retryable(exc) -> bool:
+    if isinstance(exc, (KeyboardInterrupt, SystemExit)):
+        return False
+    code = _gcp_status_code(exc)
+    if code is not None:
+        return code in (4, 8, 10, 13, 14, 408, 429, 500, 502, 503, 504)
+    return isinstance(exc, (TimeoutError, ConnectionError, OSError))
+
+
+# Only rejections that prove the request was refused before execution may clear a pending marker.
+# Anything else (including gRPC CANCELLED 1 and HTTP 499) is ambiguous and must not resubmit the audio.
+GCP_DEFINITE_REJECTION_CODES = frozenset({3, 5, 7, 16, 400, 401, 403, 404})
+
+
+def _gcp_definite_rejection(exc) -> bool:
+    return _gcp_status_code(exc) in GCP_DEFINITE_REJECTION_CODES
+
+
+def _gcp_status_error(err) -> bool:
+    """True when an error field carries an actual status (non-zero code or non-empty message)."""
+    code = _gcp_code(_gcp_get(err, "code", None))
+    message = str(_gcp_get(err, "message", "") or "").strip()
+    return code not in (None, 0) or bool(message)
+
+
+def _gcp_operation_error_status(operation) -> bool | None:
+    """True for done-with-error, False for done-with-response, None when not done or unknown."""
+    if operation is None:
+        return None
+    for obj in (getattr(operation, "_operation", None), getattr(operation, "operation", None), operation):
+        if obj is None:
+            continue
+        presence_checked = False
+        has_field = getattr(obj, "HasField", None)
+        if callable(has_field):
+            try:
+                if has_field("error"):
+                    return True
+                if has_field("response"):
+                    return False
+                presence_checked = True
+            except Exception:
+                pass
+        if not presence_checked:
+            err = getattr(obj, "error", None)
+            if err is not None and not callable(err) and _gcp_status_error(err):
+                return True
+        has_error = getattr(obj, "has_error", None)
+        if isinstance(has_error, bool):
+            return has_error
+        if presence_checked:
+            return None
+    return None
+
+
+def _gcp_operation_terminal(operation, exc=None) -> bool:
+    """Only an operation reported done with an error status is terminal; done-without-error or unknown is not."""
+    return _gcp_operation_error_status(operation) is True
+
+
+def _gcp_retry_call(fn, *, label: str, log, sleep, rng, redact, max_retries: int = API_MAX_RETRIES, retry_if=None):
+    retries, waited = 0, 0.0
+    while True:
+        try:
+            return fn(), retries, waited
+        except Exception as exc:
+            code = _gcp_status_code(exc)
+            if retry_if is not None and not retry_if(exc):
+                raise GcpError(redact(str(exc)), code, retries, waited) from None
+            if not _gcp_retryable(exc):
+                raise GcpError(redact(str(exc)), code, retries, waited) from None
+            if retries >= max_retries:
+                raise GcpError(f"{redact(str(exc))} (gave up after {retries} retries)", code, retries, waited) from None
+            delay = _hosted_retry_delay_s(retries, rng)
+            retries += 1
+            log(f"retry {retries}/{max_retries} in {delay:.1f}s ({label}: {redact(str(exc))})")
+            sleep(delay)
+            waited += delay
+
+
+def _gcp_duration_s(value):
+    if value is None:
+        return None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    total = getattr(value, "total_seconds", None)
+    if callable(total):
+        try:
+            return float(total())
+        except Exception:
+            pass
+    seconds = getattr(value, "seconds", None)
+    nanos = getattr(value, "nanos", 0)
+    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+        return float(seconds) + float(nanos or 0) / 1e9
+    if isinstance(value, dict):
+        if isinstance(value.get("seconds"), (int, float)):
+            return float(value["seconds"]) + float(value.get("nanos", 0) or 0) / 1e9
+    return None
+
+
+def parse_gcp_transcript(transcript: object, offset: float = 0.0) -> dict:
+    """One inline BatchRecognizeResults -> the shared {text, words, segments, timing, unaligned} shape on the
+    episode timeline. Word confidence is ignored: the docs say it is not a true confidence score."""
+    results = _gcp_get(transcript, "results", []) or []
+    words: list[dict] = []
+    segments: list[dict] = []
+    text_parts: list[str] = []
+    unaligned = 0
+    last_end = offset
+    for result in results:
+        alternatives = _gcp_get(result, "alternatives", []) or []
+        top = alternatives[0] if alternatives else None
+        raw_text = str(_gcp_get(top, "transcript", "") or "").strip()
+        raw_words = _gcp_get(top, "words", []) or []
+        seg_idx = len(segments)
+        seg_words: list[dict] = []
+        for raw_word in raw_words:
+            wtxt = str(_gcp_get(raw_word, "word", "") or "").strip()
+            st = _gcp_duration_s(_gcp_get(raw_word, "start_offset", None))
+            en = _gcp_duration_s(_gcp_get(raw_word, "end_offset", None))
+            if st is None or en is None:
+                unaligned += 1
+                continue
+            if not wtxt:
+                continue
+            seg_words.append({"text": wtxt, "start": st + offset, "end": en + offset, "seg": seg_idx})
+        result_text = raw_text or " ".join(w["text"] for w in seg_words).strip()
+        if result_text:
+            text_parts.append(result_text)
+        if not raw_words and raw_text:
+            unaligned += len(normalise_words(raw_text))
+        if result_text or seg_words:
+            if seg_words:
+                seg_start = seg_words[0]["start"]
+                seg_end = seg_words[-1]["end"]
+            else:
+                result_end = _gcp_duration_s(_gcp_get(result, "result_end_offset", None))
+                seg_start = last_end
+                seg_end = (result_end + offset) if result_end is not None else last_end
+            segments.append({"text": result_text, "start": seg_start, "end": seg_end})
+            words.extend(seg_words)
+            if seg_end is not None:
+                last_end = max(last_end, seg_end)
+    text = " ".join(text_parts).strip()
+    if not text and words:
+        text = " ".join(w["text"] for w in words).strip()
+    if words:
+        timing = "word"
+    elif segments:
+        timing = "segment"
+    else:
+        timing = "text"
+        if not unaligned:
+            unaligned = len(normalise_words(text))
+    return {"text": text, "words": words, "segments": segments, "timing": timing, "unaligned": unaligned}
+
+
+def _gcp_error_text(status, redact) -> str:
+    if status is None:
+        return "recognition failed"
+    message = _gcp_get(status, "message", "") or str(status)
+    code = _gcp_code(_gcp_get(status, "code", None))
+    text = redact(str(message))
+    if code is not None and str(code) not in text:
+        text = f"{text} (code {code})"
+    return text
+
+
+def _gcp_file_transcript(response, uri: str, redact) -> object:
+    results = _gcp_get(response, "results", {}) or {}
+    file_result = None
+    if hasattr(results, "get"):
+        file_result = results.get(uri)
+        if file_result is None:
+            try:
+                if len(results) == 1:
+                    file_result = next(iter(results.values()))
+            except TypeError:
+                file_result = None
+    if file_result is None:
+        raise GcpError("no result returned for the uploaded file")
+    err = _gcp_get(file_result, "error", None)
+    if err is not None:
+        code = _gcp_code(_gcp_get(err, "code", None))
+        message = _gcp_get(err, "message", None)
+        if code not in (None, 0) or message:
+            raise GcpFileError(_gcp_error_text(err, redact), code)
+    inline = _gcp_get(file_result, "inline_result", None)
+    inline_transcript = _gcp_get(inline, "transcript", None) if inline is not None else None
+    deprecated_transcript = _gcp_get(file_result, "transcript", None)
+    # New responses populate inline_result.transcript; older/tutorial responses read the deprecated
+    # transcript field. Prefer whichever actually carries results (proto default messages exist as empty).
+    for transcript in (inline_transcript, deprecated_transcript):
+        if transcript is not None and (_gcp_get(transcript, "results", None) or []):
+            return transcript
+    if inline_transcript is not None:
+        return inline_transcript
+    if deprecated_transcript is not None:
+        return deprecated_transcript
+    raise GcpError("no inline transcript returned")
+
+
+def _gcp_operation_name(operation) -> str:
+    name = getattr(operation, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    inner = getattr(operation, "operation", None)
+    name = getattr(inner, "name", None)
+    return name if isinstance(name, str) else ""
+
+
+def _gcp_resume_operation(speech_client, cloud_speech, op_name: str):
+    """Fetch and wrap a pending long-running operation so operation.result() polls it without resubmitting audio."""
+    getter = getattr(speech_client, "get_operation", None)
+    if not callable(getter):
+        raise GcpError("speech client cannot fetch a pending operation (get_operation unavailable)")
+    try:
+        raw = getter(request={"name": op_name})
+    except Exception as exc:
+        raise GcpError(f"could not fetch pending operation: {exc}") from None
+    if callable(getattr(raw, "result", None)):
+        return raw
+    try:
+        from google.api_core import operation as gapic_operation
+
+        operations_client = speech_client._transport.operations_client
+        result_type = cloud_speech.BatchRecognizeResponse
+        metadata_type = getattr(cloud_speech, "OperationMetadata", None)
+        if metadata_type is not None:
+            return gapic_operation.from_gapic(raw, operations_client, result_type, metadata_type=metadata_type)
+        return gapic_operation.from_gapic(raw, operations_client, result_type)
+    except Exception as exc:
+        raise GcpError(f"could not rebuild pending operation: {exc}") from None
+
+
+def gcp_build_request(cloud_speech, *, project: str, location: str, model: str, uri: str, phrases=None, dynamic: bool = False):
+    """Build one BatchRecognizeRequest with inline output, word offsets, punctuation and auto decoding."""
+    config_kwargs = {
+        "auto_decoding_config": cloud_speech.AutoDetectDecodingConfig(),
+        "language_codes": [GCP_LANGUAGE],
+        "model": model,
+        "features": cloud_speech.RecognitionFeatures(
+            enable_word_time_offsets=True,
+            enable_automatic_punctuation=True,
+        ),
+    }
+    if phrases:
+        config_kwargs["adaptation"] = cloud_speech.SpeechAdaptation(
+            phrase_sets=[
+                cloud_speech.SpeechAdaptation.AdaptationPhraseSet(
+                    inline_phrase_set=cloud_speech.PhraseSet(
+                        phrases=[cloud_speech.PhraseSet.Phrase(value=term) for term in phrases]
+                    )
+                )
+            ]
+        )
+    config = cloud_speech.RecognitionConfig(**config_kwargs)
+    kwargs = {
+        "recognizer": f"projects/{project}/locations/{location}/recognizers/_",
+        "config": config,
+        "files": [cloud_speech.BatchRecognizeFileMetadata(uri=uri)],
+        "recognition_output_config": cloud_speech.RecognitionOutputConfig(
+            inline_response_config=cloud_speech.InlineOutputConfig()
+        ),
+    }
+    if dynamic:
+        kwargs["processing_strategy"] = cloud_speech.BatchRecognizeRequest.ProcessingStrategy.DYNAMIC_BATCHING
+    return cloud_speech.BatchRecognizeRequest(**kwargs)
+
+
+def gcp_encode_flac(wav_path: str, flac_path: str) -> bool:
+    """Encode a local wav as mono 16 kHz FLAC with the exact flags required for upload."""
+    cmd = [
+        "ffmpeg",
+        "-nostdin",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        wav_path,
+        "-vn",
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "flac",
+        flac_path,
+    ]
+    r = subprocess.run(cmd, capture_output=True, timeout=FFMPEG_TIMEOUT, stdin=subprocess.DEVNULL)
+    if r.returncode != 0:
+        try:
+            os.remove(flac_path)
+        except OSError:
+            pass
+        return False
+    return os.path.exists(flac_path) and os.path.getsize(flac_path) > 0
+
+
+def _gcp_wav_duration_s(path: str) -> float:
+    import wave
+
+    with wave.open(path, "rb") as src:
+        return src.getnframes() / src.getframerate()
+
+
+def gcp_media_duration_s(video: str) -> float | None:
+    """The media duration in seconds via ffprobe; None when unavailable."""
+    try:
+        r = subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=nw=1:nk=1",
+                video,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=FFPROBE_TIMEOUT,
+            stdin=subprocess.DEVNULL,
+        )
+        value = float(r.stdout.strip().splitlines()[0])
+        return value if value >= 0 else None
+    except Exception:
+        return None
+
+
+def gcp_audio_chunks(wav_path: str, model: str, out_dir: str, *, limit_s: float | None = None):
+    """(offset_s, path, end_s) pieces to upload: chirp_2 takes the whole file; chirp_3 is quiet-gap split at its limit."""
+    duration = _gcp_wav_duration_s(wav_path)
+    if model != "chirp_3":
+        return [(0.0, wav_path, duration)]
+    limit = GCP_CHIRP3_LIMIT_S if limit_s is None else float(limit_s)
+    if duration <= limit + 1e-6:
+        return [(0.0, wav_path, duration)]
+    chunk_dir = os.path.join(out_dir, "gcp_chunks")
+    os.makedirs(chunk_dir, exist_ok=True)
+    pieces = chunk_wav(wav_path, limit, chunk_dir, min_s=limit * 0.8)
+    out = []
+    for offset, path in pieces:
+        out.append((offset, path, offset + _gcp_wav_duration_s(path)))
+    return out
+
+
+def _gcp_safename(video: str) -> str:
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", os.path.basename(video)).strip("._") or "episode"
+    return name[:80]
+
+
+def _gcp_srt_timestamp(seconds: float) -> str:
+    if seconds < 0:
+        seconds = 0
+    h = int(seconds // 3600)
+    m = int((seconds % 3600) // 60)
+    s = seconds % 60
+    return f"{h:02d}:{m:02d}:{s:06.3f}".replace(".", ",")
+
+
+def _gcp_cards(words: list[dict], segments: list[dict], audio_duration: float | None):
+    """Run the repository's reflow once and report any profile rule it could not satisfy."""
+    try:
+        cards = reflow.reflow(words, segments, audio_duration=audio_duration)
+    except reflow.CascadeInfeasible as exc:
+        raise GcpError(f"reflow could not meet the 0.83 s minimum-duration/non-overlap rules: {exc}") from None
+    faults: set[str] = set()
+    for card in cards:
+        duration = card["end"] - card["start"]
+        faults.update(reflow.layout_faults(card["text"], duration))
+        if duration > reflow.MAX_DUR + reflow.EPS:
+            faults.add("over_max_duration")
+        if reflow.is_short(duration):
+            faults.add("under_min_duration")
+    return cards, sorted(faults)
+
+
+def _gcp_write_srt(srt_dir: str | None, video: str, model: str, cards: list[dict]) -> None:
+    if not srt_dir:
+        return
+    os.makedirs(srt_dir, exist_ok=True)
+    stem = os.path.splitext(os.path.basename(video))[0]
+    path = os.path.join(srt_dir, f"{stem}.gcp-{model}.srt")
+    fd, tmp = tempfile.mkstemp(prefix="." + os.path.basename(path) + ".", suffix=".tmp", dir=srt_dir)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for index, card in enumerate(cards, 1):
+                f.write(f"{index}\n{_gcp_srt_timestamp(card['start'])} --> {_gcp_srt_timestamp(card['end'])}\n{card['text']}\n\n")
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def run_gcp(
+    name: str,
+    videos: list[str],
+    *,
+    arm: str | None = None,
+    phrases_for=None,
+    max_usd: float | None = None,
+    budget: GcpBudget | None = None,
+    out_path: str = "",
+    srt_dir: str | None = None,
+    cleanup: bool = False,
+    sdk=None,
+    sleep=None,
+    rng=None,
+    duration_fn=None,
+    timeout_s: float | None = None,
+) -> GcpRun:
+    """Transcribe episodes through Google Cloud Speech-to-Text V2 BatchRecognize from Cloud Storage."""
+    import hashlib
+    import random
+
+    sleep = sleep or time.sleep
+    rng = rng or random.Random()
+    model = gcp_model(name)
+    run = GcpRun(name)
+    run.gcp_model = model
+    eff_arm = _api_default(arm, GCP_ARM_DEFAULT, "--gcp-arm")
+    run.gcp_arm = eff_arm
+    if model not in GCP_MODELS:
+        run.error = f"unknown GCP model {model!r}; expected one of {', '.join(GCP_MODELS)}"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    if eff_arm not in GCP_ARMS:
+        run.error = f"--gcp-arm {eff_arm!r}: expected one of {GCP_ARMS}"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    if eff_arm == "glossary" and phrases_for is None:
+        run.error = "--gcp-arm glossary needs --glossaries DIR (a directory of <show>.json glossaries)"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    budget = budget if budget is not None else GcpBudget(max_usd)
+    requested_max = budget.max_usd
+
+    cred = os.environ.get(GCP_CREDENTIALS_ENV, "")
+    project = os.environ.get(GCP_PROJECT_ENV, "")
+    bucket_raw = os.environ.get(GCP_BUCKET_ENV, "")
+    missing = []
+    if not cred:
+        missing.append(GCP_CREDENTIALS_ENV)
+    if not project:
+        missing.append(GCP_PROJECT_ENV)
+    if not bucket_raw:
+        missing.append(GCP_BUCKET_ENV)
+    if missing:
+        run.error = "missing required environment variable(s): " + ", ".join(missing)
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    bucket = bucket_raw.removeprefix("gs://").rstrip("/")
+    if not bucket or "/" in bucket:
+        run.error = "GCS_BUCKET is not a valid bucket name"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    location = os.environ.get(GCP_LOCATION_ENV, "").strip() or gcp_default_location(model)
+    problem = gcp_location_problem(model, location)
+    if problem:
+        run.error = problem
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    run.gcp_location = location
+    run.api_base = f"https://{gcp_endpoint(location)}"
+
+    if sdk is None:
+        try:
+            sdk = _gcp_load_sdk()
+        except ImportError:
+            run.error = f"missing Google Cloud packages: {GCP_PACKAGES_HINT}"
+            print(f"  {name}: NOT RUN: {run.error}", flush=True)
+            return run
+    cloud_speech = _sdk_get(sdk, "cloud_speech")
+    secrets = [project, bucket, cred]
+    location_env = os.environ.get(GCP_LOCATION_ENV, "")
+    if location_env:
+        secrets.append(location_env)
+
+    def safe(text) -> str:
+        return _gcp_redact(text, secrets)
+
+    def log(msg: str) -> None:
+        print(f"  {name}: {msg}", flush=True)
+
+    cache_base = f"parser=gcp|model={model}|location={location}|arm={eff_arm}"
+    cache_chunk_s = GCP_CHIRP3_LIMIT_S if model == "chirp_3" else 0.0
+    cache = _ApiCache(out_path, name, cache_base, cache_chunk_s) if out_path else None
+
+    plans = []
+    total_seconds = 0.0
+    for video in videos:
+        phrases = phrases_for(video) if (eff_arm == "glossary" and phrases_for is not None) else []
+        input_key = hashlib.sha256(os.path.abspath(video).encode("utf-8")).hexdigest()
+        if phrases:
+            input_key += ":phrases=" + hashlib.sha256(json.dumps(phrases, ensure_ascii=False).encode()).hexdigest()[:12]
+        done = cache.episodes.get(input_key) if cache else None
+        if done and "error" not in done["ep"]:
+            plans.append({"video": video, "phrases": phrases, "input_key": input_key, "cached": done})
+            continue
+        duration = duration_fn(video) if duration_fn is not None else gcp_media_duration_s(video)
+        if duration is not None and duration >= 0:
+            total_seconds += float(duration)
+        plans.append({"video": video, "phrases": phrases, "input_key": input_key, "duration_s": duration})
+
+    loc_note = "" if os.environ.get(GCP_LOCATION_ENV) else " (default)"
+    print(
+        f"  {name}: gcp model={model} location={location}{loc_note} endpoint={gcp_endpoint(location)} arm={eff_arm}",
+        flush=True,
+    )
+    total_minutes = total_seconds / 60.0
+    estimate_usd = total_minutes * GCP_PRICE_PER_MIN
+    run.estimated_minutes = round(total_minutes, 2)
+    run.estimated_usd = round(estimate_usd, 4)
+    allowed, invocation_usd = budget.check(total_minutes, estimate_usd)
+    print(
+        f"  {name}: estimated {total_minutes:.2f} min, ${estimate_usd:.2f} at ${GCP_PRICE_PER_MIN:.3f}/min "
+        f"standard batch; invocation total ${invocation_usd:.2f} / max ${requested_max:g}",
+        flush=True,
+    )
+    if not allowed:
+        run.error = (
+            f"invocation estimate ${invocation_usd:.2f} (this entrant ${estimate_usd:.2f}) "
+            f"exceeds --gcp-max-usd ${requested_max:g}"
+        )
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    try:
+        ClientOptions = _sdk_get(sdk, "ClientOptions")
+        SpeechClient = _sdk_get(sdk, "SpeechClient")
+        speech_client = SpeechClient(client_options=ClientOptions(api_endpoint=gcp_endpoint(location)))
+        storage_mod = _sdk_get(sdk, "storage")
+        storage_client = storage_mod.Client()
+    except Exception as exc:
+        run.error = f"Google Cloud client setup failed: {safe(exc)}"
+        print(f"  {name}: NOT RUN: {run.error}", flush=True)
+        return run
+    budget.commit(total_minutes, estimate_usd)
+
+    effective_timeout = GCP_OPERATION_TIMEOUT_S if timeout_s is None else float(timeout_s)
+    for plan in plans:
+        video, phrases, input_key = plan["video"], plan["phrases"], plan["input_key"]
+        ep = {"episode": os.path.basename(video)}
+        done = plan.get("cached")
+        if done:
+            ep = {**done["ep"], "resumed": True}
+            ep_words = done["words"]
+            ep_segments = done["segments"]
+            try:
+                cards, faults = _gcp_cards(ep_words, ep_segments, ep.get("duration_s"))
+                ep["cue_count"] = len(cards)
+                if faults:
+                    ep["cue_profile_faults"] = faults
+                else:
+                    ep.pop("cue_profile_faults", None)
+                _gcp_write_srt(srt_dir, video, model, cards)
+            except Exception as exc:
+                ep["error"] = safe(exc)
+            if "error" not in ep:
+                run.words.extend({k: v for k, v in w.items() if k != "seg"} for w in ep_words)
+                run.segments.extend(ep_segments)
+                run.has_timestamps = run.has_timestamps or bool(ep_words)
+                run.cue_count += ep.get("cue_count", 0)
+            run.episodes.append(ep)
+            log(f"{ep['episode'][:50]} resumed from {cache.path}")
+            continue
+
+        t0 = time.monotonic()
+        ep.update(retries=0, wait_s=0.0, confidence_source="none")
+        at_chunk: int | None = None
+        uploaded: list[str] = []
+        pending_objects: set[str] = set()
+        chunk_texts: list[str] = []
+        chunk_timings: list[str] = []
+        chunk_unaligned = 0
+        ep_words: list[dict] = []
+        ep_segments: list[dict] = []
+        cards: list[dict] = []
+        try:
+            if plan.get("duration_s") is None:
+                raise GcpError("could not determine audio duration")
+            with tempfile.TemporaryDirectory() as td:
+                wav = _extract_dub_wav(video, td)
+                if wav is None:
+                    raise GcpError("no-eng-dub-or-extract-failed")
+                duration = _gcp_wav_duration_s(wav)
+                ep["duration_s"] = round(duration, 3)
+                chunks = gcp_audio_chunks(wav, model, td)
+                segment_base = 0
+                for index, (offset, chunk_path, end) in enumerate(chunks):
+                    at_chunk = index
+                    cached_chunk = cache.get_chunk(input_key, index, offset, end) if cache else None
+                    pending = None
+                    if cached_chunk is None and cache:
+                        pending = cache.get_pending(input_key, index, offset, end)
+                    if cached_chunk is not None:
+                        result = cached_chunk
+                    elif pending is not None:
+                        op_name = pending.get("operation") or ""
+                        pending_uri = pending.get("uri") or ""
+                        pending_object = pending.get("object_name") or ""
+                        if pending_object:
+                            uploaded.append(pending_object)
+                            pending_objects.add(pending_object)
+                        if not op_name:
+                            raise GcpError(
+                                "a previous BatchRecognize request for this audio is pending with an unknown operation; "
+                                "not resubmitting (inspect Google Cloud operations or clear this cache record)"
+                            )
+                        log(f"pending operation {safe(op_name)}: resuming polling")
+                        operation = None
+                        try:
+                            operation = _gcp_resume_operation(speech_client, cloud_speech, op_name)
+                            response, rp, wp = _gcp_retry_call(
+                                lambda operation=operation: operation.result(timeout=effective_timeout),
+                                label="operation.result",
+                                log=log,
+                                sleep=sleep,
+                                rng=rng,
+                                redact=safe,
+                                retry_if=lambda exc, operation=operation: not _gcp_operation_terminal(operation, exc),
+                            )
+                        except Exception as exc:
+                            if _gcp_operation_terminal(operation, exc):
+                                if pending_object:
+                                    pending_objects.discard(pending_object)
+                                if cache:
+                                    cache.clear_pending(input_key, index)
+                                raise GcpError(
+                                    f"operation {safe(op_name)} finished with an error: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    getattr(exc, "retries", 0),
+                                    getattr(exc, "waited", 0.0),
+                                ) from None
+                            raise GcpError(
+                                f"pending operation {safe(op_name)}: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                getattr(exc, "retries", 0),
+                                getattr(exc, "waited", 0.0),
+                            ) from None
+                        ep["retries"] += rp
+                        ep["wait_s"] += wp
+                        try:
+                            transcript = _gcp_file_transcript(response, pending_uri, safe)
+                        except GcpFileError as exc:
+                            if pending_object:
+                                pending_objects.discard(pending_object)
+                            if cache:
+                                cache.clear_pending(input_key, index)
+                            raise GcpError(
+                                f"operation {safe(op_name)} finished with an error: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        except Exception as exc:
+                            raise GcpError(
+                                f"pending operation {safe(op_name)}: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        try:
+                            result = parse_gcp_transcript(transcript, offset=offset)
+                            if cache:
+                                cache.put_chunk(input_key, index, result, offset, end)
+                                cache.clear_pending(input_key, index)
+                        except Exception as exc:
+                            raise GcpError(
+                                f"pending operation {safe(op_name)}: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        if pending_object:
+                            pending_objects.discard(pending_object)
+                    else:
+                        flac_path = os.path.join(td, f"gcp_{index:03d}.flac")
+                        if not gcp_encode_flac(chunk_path, flac_path):
+                            raise GcpError("ffmpeg could not encode mono 16 kHz FLAC")
+                        salt = hashlib.sha256(f"{os.path.abspath(video)}|{name}|{eff_arm}".encode()).hexdigest()[:16]
+                        object_name = f"{GCP_OBJECT_PREFIX}{salt}-{_gcp_safename(video)}-chunk{index:03d}.flac"
+                        uri = f"gs://{bucket}/{object_name}"
+                        uploaded.append(object_name)
+                        bucket_handle = storage_client.bucket(bucket)
+                        _, r0, w0 = _gcp_retry_call(
+                            lambda bucket_handle=bucket_handle, object_name=object_name, flac_path=flac_path: bucket_handle.blob(
+                                object_name
+                            ).upload_from_filename(flac_path),
+                            label="upload",
+                            log=log,
+                            sleep=sleep,
+                            rng=rng,
+                            redact=safe,
+                        )
+                        ep["retries"] += r0
+                        ep["wait_s"] += w0
+                        request = gcp_build_request(
+                            cloud_speech,
+                            project=project,
+                            location=location,
+                            model=model,
+                            uri=uri,
+                            phrases=phrases,
+                        )
+                        if cache:
+                            # Record the attempt BEFORE sending: an interrupt or ambiguous failure during the
+                            # call must leave a pending marker, never a cache that looks safe to submit again.
+                            cache.put_pending(
+                                input_key,
+                                index,
+                                offset,
+                                end,
+                                operation="",
+                                uri=uri,
+                                object_name=object_name,
+                            )
+                        pending_objects.add(object_name)
+                        try:
+                            operation = speech_client.batch_recognize(request=request, retry=None)
+                        except KeyboardInterrupt:
+                            raise
+                        except Exception as exc:
+                            code = _gcp_status_code(exc)
+                            message = safe(exc)
+                            ambiguous = not _gcp_definite_rejection(exc)
+                            if not ambiguous:
+                                pending_objects.discard(object_name)
+                                if cache:
+                                    cache.clear_pending(input_key, index)
+                                raise GcpError(message, code, 0, 0.0) from None
+                            raise GcpError(
+                                f"BatchRecognize outcome unknown after a possible billable request; not resubmitting: {message}",
+                                code,
+                                0,
+                                0.0,
+                            ) from None
+                        op_name = _gcp_operation_name(operation)
+                        if cache:
+                            cache.put_pending(
+                                input_key,
+                                index,
+                                offset,
+                                end,
+                                operation=op_name,
+                                uri=uri,
+                                object_name=object_name,
+                            )
+                        label = f"operation {safe(op_name)}" if op_name else "operation"
+                        try:
+                            response, ro, wo = _gcp_retry_call(
+                                lambda operation=operation: operation.result(timeout=effective_timeout),
+                                label="operation.result",
+                                log=log,
+                                sleep=sleep,
+                                rng=rng,
+                                redact=safe,
+                                retry_if=lambda exc, operation=operation: not _gcp_operation_terminal(operation, exc),
+                            )
+                        except Exception as exc:
+                            if _gcp_operation_terminal(operation, exc):
+                                pending_objects.discard(object_name)
+                                if cache:
+                                    cache.clear_pending(input_key, index)
+                                raise GcpError(
+                                    f"{label} finished with an error: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    getattr(exc, "retries", 0),
+                                    getattr(exc, "waited", 0.0),
+                                ) from None
+                            if op_name:
+                                raise GcpError(
+                                    f"pending operation {safe(op_name)}: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    getattr(exc, "retries", 0),
+                                    getattr(exc, "waited", 0.0),
+                                ) from None
+                            raise
+                        ep["retries"] += ro
+                        ep["wait_s"] += wo
+                        try:
+                            transcript = _gcp_file_transcript(response, uri, safe)
+                        except GcpFileError as exc:
+                            pending_objects.discard(object_name)
+                            if cache:
+                                cache.clear_pending(input_key, index)
+                            raise GcpError(
+                                f"{label} finished with an error: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        except Exception as exc:
+                            if op_name:
+                                raise GcpError(
+                                    f"pending operation {safe(op_name)}: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    0,
+                                    0.0,
+                                ) from None
+                            raise
+                        try:
+                            result = parse_gcp_transcript(transcript, offset=offset)
+                            if cache:
+                                cache.put_chunk(input_key, index, result, offset, end)
+                                cache.clear_pending(input_key, index)
+                        except Exception as exc:
+                            if op_name:
+                                raise GcpError(
+                                    f"pending operation {safe(op_name)}: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    0,
+                                    0.0,
+                                ) from None
+                            raise
+                        pending_objects.discard(object_name)
+                    result_words = [{**word, "seg": word.get("seg", 0) + segment_base} for word in result.get("words", [])]
+                    ep_words.extend(result_words)
+                    ep_segments.extend(result.get("segments", []))
+                    segment_base += len(result.get("segments", []))
+                    chunk_texts.append(result.get("text", ""))
+                    chunk_timings.append(result.get("timing", "text"))
+                    chunk_unaligned += result.get("unaligned", 0)
+                text = " ".join(t for t in chunk_texts if t).strip()
+                ep["text"] = text
+                ep["segments"] = len(ep_segments)
+                ep["unaligned_words"] = chunk_unaligned
+                ep["timing"] = max(chunk_timings, key=_TIMING_RANK.__getitem__, default="text")
+                if not text:
+                    ep["error"] = "empty-transcript"
+                else:
+                    cards, faults = _gcp_cards(ep_words, ep_segments, duration)
+                    ep["cue_count"] = len(cards)
+                    if faults:
+                        ep["cue_profile_faults"] = faults
+                    _gcp_write_srt(srt_dir, video, model, cards)
+        except KeyboardInterrupt:
+            raise
+        except GcpError as exc:
+            ep["retries"] += getattr(exc, "retries", 0)
+            ep["wait_s"] += getattr(exc, "waited", 0.0)
+            message = safe(exc)
+            ep["error"] = message if at_chunk is None else f"chunk {at_chunk}: {message}"
+        except Exception as exc:
+            message = safe(f"{type(exc).__name__}: {exc}")
+            ep["error"] = message if at_chunk is None else f"chunk {at_chunk}: {message}"
+        finally:
+            if cleanup:
+                for object_name in uploaded:
+                    if object_name in pending_objects:
+                        log("cleanup deferred: uploaded object belongs to a pending BatchRecognize operation; keeping it")
+                        continue
+                    try:
+                        storage_client.bucket(bucket).blob(object_name).delete()
+                    except Exception as exc:
+                        log(f"cleanup failed for an uploaded object: {safe(exc)}")
+        ep["wall_s"] = round(time.monotonic() - t0, 1)
+        ep["wait_s"] = round(ep["wait_s"], 1)
+        if "error" not in ep:
+            run.words.extend({k: v for k, v in w.items() if k != "seg"} for w in ep_words)
+            run.segments.extend(ep_segments)
+            run.has_timestamps = run.has_timestamps or bool(ep_words)
+            run.cue_count += ep.get("cue_count", 0)
+        if cache:
+            if "error" in ep:
+                cache.put_episode(input_key, ep, [], [])
+            else:
+                cache.put_episode(input_key, ep, ep_words, ep_segments)
+        run.episodes.append(ep)
+        status = f"ERROR: {ep['error'][:80]}" if "error" in ep else f"ok, {ep.get('timing', 'text')} timings"
+        log(f"{ep['episode'][:50]} {ep['wall_s']}s ({ep['retries']} retries, {ep['wait_s']}s waiting) [{status}]")
     return run
 
 
@@ -4610,6 +5847,8 @@ def _entrant_label(name: str, run, *, device: str, compute_type: str, qwen_conte
         return name
     if is_fish_name(name):
         return fish_label(name, getattr(run, "fish_arm", "") or FISH_ARM_DEFAULT)
+    if is_gcp_name(name):
+        return gcp_label(name, getattr(run, "gcp_arm", "") or GCP_ARM_DEFAULT)
     if is_crisper_name(name):
         return crisper_label(
             f"{name} (fp16)" if device == "cuda" else name,
@@ -4656,6 +5895,12 @@ def run_entrant(
     granite_keywords_for=None,
     fish_arm: str = FISH_ARM_DEFAULT,
     fish_keyterms_for=None,
+    gcp_arm: str = GCP_ARM_DEFAULT,
+    gcp_phrases_for=None,
+    gcp_max_usd: float | None = None,
+    gcp_budget: GcpBudget | None = None,
+    gcp_srt_dir: str | None = None,
+    cleanup: bool = False,
     crisper_mode: str | None = None,
 ) -> dict:
     """Dispatch one --models entry to its runner, then shape its report entry.
@@ -4665,7 +5910,7 @@ def run_entrant(
     on cuda (neither has an int8 inference path -- see the module docstring), so two
     runs of the "same" model at different precision need distinct labels or they
     collide as one entrant in the pairwise-agreement table."""
-    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun | FishRun | CrisperRun
+    run: WhisperRun | NemoRun | QwenRun | CohereRun | ApiRun | GeminiRun | GraniteRun | MossRun | FishRun | GcpRun | CrisperRun
     try:
         if is_moss_name(name):  # first: a moss: model id can look like any other family
             run = run_moss(
@@ -4711,6 +5956,18 @@ def run_entrant(
                 silence_chunks=api_silence_chunks,
                 arm=fish_arm,
                 keyterms_for=fish_keyterms_for,
+            )
+        elif is_gcp_name(name):
+            run = run_gcp(
+                name,
+                videos,
+                arm=gcp_arm,
+                phrases_for=gcp_phrases_for,
+                max_usd=gcp_max_usd,
+                budget=gcp_budget,
+                out_path=out_path,
+                srt_dir=gcp_srt_dir,
+                cleanup=cleanup,
             )
         elif is_crisper_name(name):
             run = run_crisper(name, videos, device, mode=crisper_mode)
@@ -4775,6 +6032,19 @@ def run_entrant(
         entry["confidence_source"] = "none"
         entry["confidence_missing_fields"] = ["avg_logprob", "no_speech_prob", "prob"]
         entry["segment_rows"] = run.segments
+    if isinstance(run, GcpRun):
+        entry["gcp_model"] = run.gcp_model or gcp_model(name)
+        entry["gcp_location"] = run.gcp_location
+        entry["gcp_arm"] = run.gcp_arm
+        entry["confidence_source"] = "none"
+        entry["confidence_missing_fields"] = ["avg_logprob", "no_speech_prob", "prob"]
+        entry["segment_rows"] = run.segments
+        entry["cue_count"] = sum(ep.get("cue_count", 0) for ep in run.episodes)
+        entry["runtime_s"] = round(sum(ep.get("wall_s", 0.0) for ep in run.episodes), 1)
+        if run.estimated_usd is not None:
+            entry["gcp_estimated_usd"] = run.estimated_usd
+        if run.estimated_minutes is not None:
+            entry["gcp_estimated_minutes"] = run.estimated_minutes
     if isinstance(run, CrisperRun):
         entry["crisper_mode"] = run.crisper_mode
         entry["confidence_source"] = getattr(run, "confidence_source", "none")
@@ -4941,6 +6211,12 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
             "confidence); speaker ids are per chunk/response and the raw tagged text and speaker turns stay in "
             "the report for later speaker scoring."
         )
+    if any(e.get("family") == "google-cloud-speech" for e in report["entrants"]):
+        print(
+            "\nCAVEAT: gcp: entrants send the episode audio to Google Cloud Speech-to-Text and report "
+            "confidence_source=none (the Chirp docs say word confidence is not a true confidence score); "
+            "cues come from reflow.py, and wall time includes upload, batch wait and backoff."
+        )
     if any(e.get("family") == "crisperwhisper" for e in report["entrants"]):
         print(
             "\nCAVEAT: CrisperWhisper 2.0 runs verbatim or intended mode and never receives hotwords; its "
@@ -4952,7 +6228,7 @@ def print_verdict(report: dict, env_names: list[str] | None = None) -> None:
 
 
 def _is_non_gpu_entrant(name: str) -> bool:
-    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:") or is_fish_name(name)
+    return is_api_name(name) or is_moss_name(name) or name.startswith("gemini:") or is_fish_name(name) or is_gcp_name(name)
 
 
 def _entrant_family(name: str) -> str:
@@ -4964,6 +6240,8 @@ def _entrant_family(name: str) -> str:
         return "gemini"
     if is_fish_name(name):
         return FishRun.family
+    if is_gcp_name(name):
+        return GcpRun.family
     if is_crisper_name(name):
         return CrisperRun.family
     if is_whisper_name(name):
@@ -5063,6 +6341,7 @@ def main(argv: list[str] | None = None) -> int:
         "moss:<model> -> an operator-run MOSS-Transcribe-Diarize server, "
         "gemini:<model> -> Gemini batch transcription, "
         "fish:<model> -> Fish Transcribe 2 Pro (OpenRouter or Fish /v1/asr), "
+        "gcp:<model> -> Google Cloud Speech-to-Text V2 BatchRecognize, "
         "nyralabs/... -> CrisperWhisper 2.0 (transformers backend), everything else -> NeMo",
     )
     ap.add_argument("--compute-type", default=os.environ.get("COMPUTE_TYPE", "int8"))
@@ -5122,6 +6401,34 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="fish: entrants: keyterms arm: none = no keyterms, glossary = the show's glossary vocabulary as keyterms; "
         f"default {FISH_ARM_DEFAULT}, logged. glossary needs --glossaries",
+    )
+    ap.add_argument(
+        "--gcp-arm",
+        choices=GCP_ARMS,
+        default=None,
+        help="gcp: entrants: speech-adaptation arm: none = no phrase hints, glossary = the show's glossary terms "
+        f"as an inline PhraseSet; default {GCP_ARM_DEFAULT}, logged. glossary needs --glossaries",
+    )
+    ap.add_argument(
+        "--gcp-max-usd",
+        type=float,
+        default=None,
+        help=f"gcp: entrants: invocation-wide ceiling (all gcp: entrants and arms together) on the estimated "
+        f"standard batch cost in USD (default {GCP_MAX_USD_DEFAULT:g}, logged)",
+    )
+    ap.add_argument(
+        "--gcp-srt-dir",
+        default=None,
+        metavar="DIR",
+        help="gcp: entrants: write each episode's reflow cues as <stem>.gcp-<model>.srt in this directory",
+    )
+    ap.add_argument(
+        "--cleanup",
+        action="store_true",
+        help="gcp: entrants: delete the uploaded Cloud Storage object after each episode finishes or fails definitely; "
+        "deletion is deferred (and logged) while a BatchRecognize operation is still pending, such as after an "
+        "ambiguous submit error, an interrupt during the call, or a status-unknown polling failure; local temp files "
+        "are always removed",
     )
     ap.add_argument(
         "--api-base",
@@ -5281,6 +6588,21 @@ def main(argv: list[str] | None = None) -> int:
         )
     except ValueError as e:
         ap.error(str(e))
+    gcp_arm = args.gcp_arm
+    if gcp_arm is None:
+        gcp_arm = GCP_ARM_DEFAULT
+        if any(is_gcp_name(n) for n in names):
+            print(f"--gcp-arm not given: using the default, {GCP_ARM_DEFAULT}", flush=True)
+    try:
+        gcp_phrases_for = make_gcp_phrases_fn(gcp_arm, args.glossaries) if any(is_gcp_name(n) for n in names) else None
+    except ValueError as e:
+        ap.error(str(e))
+    gcp_max_usd = args.gcp_max_usd
+    if gcp_max_usd is None:
+        gcp_max_usd = GCP_MAX_USD_DEFAULT
+        if any(is_gcp_name(n) for n in names):
+            print(f"--gcp-max-usd not given: using the default {GCP_MAX_USD_DEFAULT:g}", flush=True)
+    gcp_budget = GcpBudget(gcp_max_usd) if any(is_gcp_name(n) for n in names) else None
     if args.moss_base is None and any(is_moss_name(n) for n in names):
         print(f"--moss-base not given: using the default, {MOSS_BASE_DEFAULT} (a local server takes no key)", flush=True)
     if any(
@@ -5342,6 +6664,12 @@ def main(argv: list[str] | None = None) -> int:
                 granite_keywords_for=granite_keywords_for,
                 fish_arm=fish_arm,
                 fish_keyterms_for=fish_keyterms_for,
+                gcp_arm=gcp_arm,
+                gcp_phrases_for=gcp_phrases_for,
+                gcp_max_usd=gcp_max_usd,
+                gcp_budget=gcp_budget,
+                gcp_srt_dir=args.gcp_srt_dir,
+                cleanup=args.cleanup,
                 crisper_mode=args.crisper_mode,
             )
         except Exception as e:
