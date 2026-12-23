@@ -44,6 +44,14 @@ class ASRProviderError(Exception):
     """
 
 
+class ASRWordTimestampsError(ASRProviderError):
+    """A provider returned transcript text without timed words.
+
+    This is a setup failure: the pipeline stops the show and drops any cached
+    test-clip pass instead of re-billing episode audio on every sweep.
+    """
+
+
 # A friendly alias for callers that just want the interface's error type.
 ProviderError = ASRProviderError
 
@@ -157,7 +165,7 @@ class ASRProvider(ABC):
             duration_seconds = _wav_duration_seconds(path)
         result = self.run(ASRRequest(audio_path=path, duration_seconds=duration_seconds))
         if not asr_result.has_word_timestamps(result):
-            raise ASRProviderError(
+            raise ASRWordTimestampsError(
                 f"ASR provider {self.label()!r} returned no word timestamps for the test clip; it is refused "
                 "before any episode audio is sent or billed (word timestamps are required; a local alignment "
                 "model is not implemented yet)"
@@ -189,7 +197,7 @@ class ProviderModel:
         )
         result = self.provider.run(request)
         if not asr_result.has_word_timestamps(result) and _result_has_text(result):
-            raise ASRProviderError(
+            raise ASRWordTimestampsError(
                 f"ASR provider {self.provider.label()!r} returned no word timestamps for {audio_path!r}; refusing "
                 "the result (word timestamps are required; a local alignment model is not implemented yet)"
             )

@@ -308,8 +308,12 @@ PROVIDER_CHECK_CACHE_FILE = ".asr_provider_check.json"
 
 
 def _provider_check_cache_path() -> str:
-    """The provider test-clip pass cache lives beside the other config-volume state."""
-    return os.path.join(GLOSS_DIR, PROVIDER_CHECK_CACHE_FILE)
+    """The provider test-clip pass cache lives under CONFIG_DIR, not GLOSSARY_DIR.
+
+    GLOSSARY_DIR's *.json files are listed as glossaries by the review server; a cache
+    file there would appear as a fake show. CONFIG_DIR is the shared config volume."""
+    config_dir = os.environ.get("CONFIG_DIR", "/config").strip() or "/config"
+    return os.path.join(config_dir, PROVIDER_CHECK_CACHE_FILE)
 
 
 def _provider_check_key(provider_name: str, clip_path: str) -> str | None:
@@ -351,6 +355,26 @@ def _write_provider_check_cache(passed: set) -> None:
         common.write_json_atomic(path, {"passed": sorted(passed)}, indent=2, trailing_newline=True)
     except OSError as e:
         log("provider check cache write failed:", e)
+
+
+def _invalidate_provider_check_cache(provider_name: str | None = None, clip_path: str | None = None) -> None:
+    """Drop the cached test-clip pass for the current provider/clip/identity."""
+    if provider_name is None:
+        try:
+            provider_name = _provider_name()
+        except asr_provider.ASRProviderError:
+            provider_name = None
+    if not provider_name:
+        return
+    if clip_path is None:
+        clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
+    cache_key = _provider_check_key(provider_name, clip_path)
+    if not cache_key:
+        return
+    passed = _read_provider_check_cache()
+    if cache_key in passed:
+        passed.discard(cache_key)
+        _write_provider_check_cache(passed)
 
 
 def _load_model():
@@ -1406,35 +1430,39 @@ def _segs_to_words(segs):
 def _transcribe_wav(wav, duration_seconds=None):
     """Run the configured ASR model over one extracted WAV and return real segments."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
-    if duration_seconds is None or not isinstance(WMODEL, asr_provider.ProviderModel):
-        raw = WMODEL.transcribe(
-            wav,
-            language="en",
-            task="transcribe",
-            beam_size=beam_size,
-            best_of=beam_size,
-            word_timestamps=True,
-            vad_filter=False,
-            condition_on_previous_text=False,
-            no_speech_threshold=0.9,
-            log_prob_threshold=-2.0,  # max coverage: VAD was removing
-            initial_prompt=INITIAL_PROMPT,
-        )
-    else:
-        raw = WMODEL.transcribe(
-            wav,
-            language="en",
-            task="transcribe",
-            beam_size=beam_size,
-            best_of=beam_size,
-            word_timestamps=True,
-            vad_filter=False,
-            condition_on_previous_text=False,
-            no_speech_threshold=0.9,
-            log_prob_threshold=-2.0,  # max coverage: VAD was removing
-            initial_prompt=INITIAL_PROMPT,
-            duration_seconds=duration_seconds,
-        )
+    try:
+        if duration_seconds is None or not isinstance(WMODEL, asr_provider.ProviderModel):
+            raw = WMODEL.transcribe(
+                wav,
+                language="en",
+                task="transcribe",
+                beam_size=beam_size,
+                best_of=beam_size,
+                word_timestamps=True,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.9,
+                log_prob_threshold=-2.0,  # max coverage: VAD was removing
+                initial_prompt=INITIAL_PROMPT,
+            )
+        else:
+            raw = WMODEL.transcribe(
+                wav,
+                language="en",
+                task="transcribe",
+                beam_size=beam_size,
+                best_of=beam_size,
+                word_timestamps=True,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.9,
+                log_prob_threshold=-2.0,  # max coverage: VAD was removing
+                initial_prompt=INITIAL_PROMPT,
+                duration_seconds=duration_seconds,
+            )
+    except asr_provider.ASRWordTimestampsError:
+        _invalidate_provider_check_cache()
+        raise
     # music-masked dialogue (the 18-20min
     # Buster Call scene) before whisper saw it -> big gaps. VAD off + loose thresholds keep it;
     # B1 + the LLM repair clean the resulting silence/music hallucinations (tuning deferred).
@@ -1996,6 +2024,16 @@ def main():
                     for k in totals:
                         totals[k] += _LAST_STATS.get(k, 0)
             except Exception as e:
+                if isinstance(e, asr_provider.ASRWordTimestampsError):
+                    # A cached clip pass hid a provider that stopped returning timed words:
+                    # drop the pass and stop the show instead of re-billing episodes.
+                    _invalidate_provider_check_cache()
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
+                    log(f"FATAL: {e}")
+                    sys.exit(2)
                 log("  ERROR", type(e).__name__, e)
                 # V2 C15: gate on the exception TYPE, not a substring match on "cuda" in the
                 # message/stacktrace. faster-whisper/ctranslate2 raise RuntimeError for real
