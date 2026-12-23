@@ -854,6 +854,49 @@ def test_reflow_non_positive_audio_duration_does_not_synthesize_negative_times(a
     assert all(c["start"] >= 0.0 and c["start"] < c["end"] for c in cards)
 
 
+def test_reflow_short_card_before_out_of_range_tail_does_not_raise_cascade():
+    """Critic F1 repro: the clamped tail word leaves a short last card and the earlier
+    short card's forward steal would cross the audio end; it must truncate instead of
+    raising CascadeInfeasible, keeping both cards inside the media and in order."""
+    words = [mkword("Hi.", 4.7, 4.8, seg=0), mkword("Tail.", 5.5, 5.6, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [c["text"] for c in cards] == ["Hi.", "Tail."]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+    assert cards[1]["start"] - cards[0]["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_reflow_clamped_tail_after_short_cards_does_not_raise_cascade():
+    """Larger critic F1 repro: several short cards before a clamped out-of-range tail
+    must all stay inside the audio rather than raising from the forward steal."""
+    words = [
+        mkword("Yes.", 0.05, 0.25, seg=0),
+        mkword("Hi.", 0.3, 0.5, seg=1),
+        mkword("A longer sentence.", 0.7, 1.7, seg=2),
+        mkword("More words here.", 5.0, 5.6, seg=3),
+    ]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=2.0)
+    assert [t for c in cards for t in c["text"].split()] == ["Yes.", "Hi.", "A", "longer", "sentence.", "More", "words", "here."]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 2.0 + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_time_cards_direct_short_card_before_out_of_range_tail_does_not_raise():
+    groups = [[mkword("Hi.", 4.7, 4.8, seg=0)], [mkword("Tail.", 5.5, 5.6, seg=1)]]
+    times, _records = reflow.time_cards(groups, audio_duration=5.0)
+    assert len(times) == 2
+    for start, end in times:
+        assert start < end
+        assert end <= 5.0 + reflow.EPS
+    assert times[1][0] - times[0][1] >= reflow.MIN_GAP - reflow.EPS
+
+
 def test_reflow_in_range_words_with_audio_duration_are_byte_identical():
     words = [mkword("Oh.", 0.0, 0.10, seg=0), mkword("A much longer line here.", 0.15, 3.0, seg=0)]
     segments = [{"start": 0.0, "end": 3.0, "no_speech_prob": 0.1}]
