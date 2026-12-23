@@ -60,3 +60,10 @@ Gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder c
 
 None.
 
+## Review
+
+a444a3a reviewer @ code-reviewer2: PASS, verdict file reviews/20261222-docs-drift-ci/reviewer-a444a3a.json
+criteria 3/3 met
+
+1. [F1] `.github/workflows/docs-drift.yml:5` — nit: The path filter omits pyproject.toml, which the checker reads for the version (rule_version_pinned collects pyproject.toml and requires `version = "<v>"`). A pull request that changes only pyproject.toml would not run the workflow. This matches the suggestion in .procoder/todo/20261217-docs-drift-checker.md, so it is a suggestion-level gap; a version bump PR also changes README/CHANGELOG/docs, so the workflow still triggers in practice. Fix: add "pyproject.toml" to the paths list.
+2. [F2] `.github/workflows/docs-drift.yml:1` — nit: A contributor's docs pull request that changes the README Quickstart (or the version) fails the checker until the public site is updated, and the contributor cannot fix that in the app PR: quickstart-parity compares the app README block with the site's install block, and the site is a separate repository updated after the release tag. Typical docs edits (typos, new sections) do not trip the rules, so this is narrow, but such a PR is blocked for a reason outside the contributor's control. Fix: document the limitation in the workflow comment or the contributing docs, or scope the site-dependent rules to release PRs.
