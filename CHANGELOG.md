@@ -8,6 +8,28 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.4.7 - 2026-12-23
+
+A patch release on 0.4.6. With the audio.cpp backend (opt-in), a silent chunk no longer fails the whole episode, and the web UI and tooling dependencies are updated. It also adds, for later use, the code that checks and merges community glossaries; nothing in the app calls it yet, so there is no in-app download. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing output and stamps stay valid.
+
+### Contract changes
+
+- None.
+
+### Added
+
+- **Community glossary validation and additive merge, not yet used by the app** (#197). `community_glossary.py` validates untrusted shared glossary files with the editor's term rules and the wiki URL guards, merges only missing names, phrases, fixes and settings without overwriting local values or review state, and prepares a share copy that drops ordinary single-word names unless they are verified or curated. No route, setting or screen calls it yet, so glossaries still reach a library only by being copied into the glossary folder.
+- **Docs drift checks run on pull requests** (#196). The new `docs-drift` workflow runs `scripts/check_docs_drift.py` against shallow clones of the public site and subtitles repositories whenever docs, the checker, or the per-editor rule copies change; release PRs are skipped until the site is updated. No secrets are used and the job is read-only.
+
+### Changed
+
+- **Dependency updates** (#187, #188, #189). The web UI build moves `svelte` to 5.61.1 and `@lucide/svelte` to 1.94.0 (plus dev tooling `vite`, `prettier`, `svelte-check`, `typescript-eslint`, `@playwright/test`); the dev linter `ruff` moves to 0.17.8; CI's OSV scan action moves to v2.8.0. No Python runtime dependency changes.
+
+### Fixed
+
+- **audio.cpp backend no longer fails an episode on a silent chunk** (#195). A silent chunk or file (empty transcript, no words JSON) yields zero segments instead of failing the run, later chunk timestamps stay unchanged, and the log reports how many chunks were silent. Missing output for a request that produced text or had no empty-transcript evidence still fails, and exit-0 missing-output failures are no longer misreported as GPU errors.
+- **Developer tool: the Fish OpenRouter route no longer sends fields the service rejects** (#194). The OpenRouter request now omits `diarize` and `keyterms[]`, so verbose_json word timestamps come back instead of falling back to plain text. `--fish-arm glossary` with a namespaced OpenRouter id is now `NOT RUN` before any request and points to the bare direct id `fish:transcribe-2-pro`, which still sends keyterms. The Fish OpenRouter cache key is versioned so text-only chunks and episodes from the old request shape are not reused; other entrants' caches stay valid.
+
 ## 0.4.6 - 2026-12-22
 
 A patch release on 0.4.5. It sends fewer lines to the repair stage, because English contractions and possessives no longer look like unknown names, and adds two speech-model entrants to the developer-only bake-off tool. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing output and stamps stay valid.

@@ -61,11 +61,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.6
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.7
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
+
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.4.7` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -102,23 +104,24 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.4.6
+## What's new in 0.4.7
 
-0.4.6 needs no upgrade steps and keeps the default speech model and sidecar output.
+0.4.7 needs no upgrade steps and keeps the default speech model and sidecar output.
 
-- **Fewer lines sent to repair.** English contractions such as `It's`, `That's`, `You're` and `Let's`, and possessives of English words or exact glossary names such as `Gyro's`, no longer count as unknown names, so the repair stage is sent fewer lines. This was measured only as line selection, with no repair model run.
-- **More speech-model bake-off entrants (developer tools).** `tools/asr_bakeoff.py` now supports Fish Transcribe 2 Pro (`fish:<model>`, with keyterm arms) and CrisperWhisper 2.0 (`nyralabs/CrisperWhisper2.0_*`, own venv, verbatim and intended modes), and documents `distil-large-v3.5` for the faster-whisper runner. A normal install never runs them; see the bake-off notes and wiki how-to guides.
+- **The audio.cpp backend survives silent chunks.** With the opt-in `ASR_BACKEND=audiocpp`, a silent chunk or file no longer fails the whole episode: it yields no words, later chunks keep their timestamps, and the log reports how many chunks were silent. A missing result for a chunk that did have speech still fails.
+- **Groundwork for community glossaries.** The app can now check a shared glossary and merge only the entries you lack, without overwriting your own. Nothing in the app calls it yet, so there is no in-app download; see the [roadmap](#roadmap) for what works today.
+- **Dependency and tooling updates.** The web UI's `svelte` and `@lucide/svelte` move up a patch or minor release, plus dev tooling; the Fish bake-off route no longer sends fields the service rejects (developer tool). No Python runtime dependency changes.
 - **No output changes.** `TRANSCRIBE_VERSION` stays 4 and `TEXT_VERSION` stays 12, so existing subtitles and stamps stay valid.
 
-The full list is in the [changelog](CHANGELOG.md#046---2026-12-22).
+The full list is in the [changelog](CHANGELOG.md#047---2026-12-23).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.6`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.7`) instead of `:latest`.
 
 ## Roadmap
 
-Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up: Scryer compatibility (its webhook receiver shipped in 0.4.5), a state database after 0.4.0, and a download-first community as 1.0.
+Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up is sharing, so nobody has to build every glossary and subtitle alone. Today, [DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries) holds shared glossaries for 20 shows (CC0); you add them by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it) or by copying a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy). Downloading and uploading from inside the app is planned, with a download-first community as the 1.0 goal; it is not available now: 0.4.7 adds the check-and-merge code it will use, which the app does not call yet. After that: Scryer compatibility (its webhook receiver shipped in 0.4.5) and a state database.
 
 ## Reporting problems
 

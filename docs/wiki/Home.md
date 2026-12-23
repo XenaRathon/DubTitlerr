@@ -73,29 +73,45 @@ the show.
   API with a key (see [Repair with a hosted model](How-To-Guides.md#repair-with-a-hosted-model)).
 - A library with English dub audio, laid out as `Show Name (Year)/Season 01/…S01E01…`.
 
-**Image:** `ghcr.io/xenarathon/dubtitlerr`. Pin a release tag such as `v0.4.6` rather than
-`:latest`; [Your first show](Your-First-Show.md) shows where. Upgrading from 0.3.0? Read the
+**Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
+releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
+release tag such as `v0.4.7` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.4.6
+## What's new in 0.4.7
 
-0.4.6 sends fewer lines to the repair stage because English contractions and possessives of English words or glossary names no longer look like unknown names (measured as line selection only; no repair model was run), and adds Fish Transcribe 2 Pro and CrisperWhisper 2.0 to the developer-only speech-model bake-off tools. No upgrade steps are needed: output and stamps are unchanged.
+0.4.7 stops the opt-in audio.cpp backend from failing a whole episode on a silent chunk (the log now reports how many chunks were silent), and updates the web UI's dependencies. It also adds the code that checks a shared glossary and merges only the entries you lack, which the app does not call yet, so there is no in-app download. No upgrade steps are needed: output and stamps are unchanged.
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#046---2026-12-22) has the full list.
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#047---2026-12-23) has the full list.
+
+---2026-12-22) has the full list.
 
 ---
 
 ## Roadmap
 
+- **Community sharing, first** - [XenaRathon/DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries)
+  is the shared repository of per-show glossaries (CC0): 20 shows today. You add them by hand, either
+  by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it, as `decisions.py` documents) or by copying
+  a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy).
+  Planned: downloading glossaries from it and uploading yours back, from inside the app, never
+  overwriting your own fixes or a wiki you set; subtitle sharing follows. 0.4.7 adds the check-and-merge
+  code that download will use, but the app does not call it yet, so in-app download is not available.
+  Community glossary sync is tracked in [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
+
+  **This repository's `glossaries/` directory is a snapshot**, used by the tests and by the
+  examples in these docs. The pipeline reads whatever is mounted at `GLOSSARY_DIR` and never
+  the copy in its own source tree, so the shared repository is the one to install.
+
 - **Scryer compatibility** - the webhook receiver is in 0.4.5; direct Scryer API and library support is planned beside the Arr API work.
 - **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library.
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
   and finished subtitles instead of building everything yourself. The glossary repository
-  below is the first piece, and community glossary sync is tracked in
-  [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
+  above is the first piece.
 - **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; its webhook receiver shipped in 0.4.5.
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
@@ -116,16 +132,6 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
   model yourself in Settings, and the image ships none (#112).
 - **Porting from the SaxxyToo fork** - bring over more of the fork's changes (#117). Sidecar output
   and its safety fixes are in 0.4.0; the publish gate and possessive name fixes are in 0.4.1. The glossary audit (`glossary_audit.py`) is in 0.4.2.
-- **Community glossary repo** - [XenaRathon/DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries)
-  is the shared repository of per-show glossaries. Planned for v1.0.0 or a later 1.x release:
-  downloading glossaries from it and uploading yours back, from inside the app. Downloads will
-  never overwrite your own fixes or a wiki you set. Today it is a `git clone` into your
-  `GLOSSARY_DIR` and a `git pull` to update, which `decisions.py` already documents as the
-  intended flow.
-
-  **This repository's `glossaries/` directory is a snapshot**, used by the tests and by the
-  examples in these docs. The pipeline reads whatever is mounted at `GLOSSARY_DIR` and never
-  the copy in its own source tree, so the shared repository is the one to install.
 
 ---
 
