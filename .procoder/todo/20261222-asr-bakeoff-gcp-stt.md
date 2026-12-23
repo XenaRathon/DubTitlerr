@@ -1,6 +1,6 @@
 # feat(tools): Google Cloud Speech-to-Text V2 entrant for the ASR bake-off
 
-Status: open
+Status: closed 2026-12-23
 Created: 2026-12-22
 Type: code
 Review: full
@@ -38,15 +38,43 @@ Gate: the new tests, then `PATH="$PWD/.venv/bin:$PATH" pytest` with no Google va
 
 ## Acceptance criteria
 
-- [ ] `gcp:chirp_2` and `gcp:chirp_3` build requests for a valid location and endpoint; a long file for `chirp_3` is split and its word times are on the original timeline, shown by tests.
-- [ ] Only mono 16 kHz FLAC is uploaded, and `--cleanup` removes the local file and the object even when recognition fails.
-- [ ] Missing credentials, project, bucket or packages give `NOT RUN` with no secret or path printed; the default test run is offline and green.
-- [ ] Cues come from `reflow.py`; cue count, word times and runtime are in the report; unknown confidence is reported as unknown.
-- [ ] The estimate is printed and `--gcp-max-usd` stops a run above it; finished files are not resubmitted on rerun.
-- [ ] `.gitignore` covers key files without ignoring `*.json`; README section and one changelog fragment; the diff touches only Owns files.
-- [ ] The full suite and `procoder check` on the changed files pass.
+- [x] `gcp:chirp_2` and `gcp:chirp_3` build requests for a valid location and endpoint; a long file for `chirp_3` is split and its word times are on the original timeline, shown by tests.
+- [x] Only mono 16 kHz FLAC is uploaded, and `--cleanup` removes the local file and the object even when recognition fails.
+- [x] Missing credentials, project, bucket or packages give `NOT RUN` with no secret or path printed; the default test run is offline and green.
+- [x] Cues come from `reflow.py`; cue count, word times and runtime are in the report; unknown confidence is reported as unknown.
+- [x] The estimate is printed and `--gcp-max-usd` stops a run above it; finished files are not resubmitted on rerun.
+- [x] `.gitignore` covers key files without ignoring `*.json`; README section and one changelog fragment; the diff touches only Owns files.
+- [x] The full suite and `procoder check` on the changed files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=742a733b54af00d7385b4078f8237b1e4292be9ae490bd09889286d0339e0bba -->
+
+Head: 437c58b177cef47d8e0e766439d5021bc6836da9
+Criteria sha256: eb1104dbbc59b772e04ec1932c208b2ed2e19617cff40df17e8cbd73961746c2
+
+- reviewer: code-reviewer; review_sha 22dc9089e64631e6326acb32ea3ac1420970d959; verdict PASS; file /home/xena/work/code/.team/reviews/20261222-asr-bakeoff-gcp-stt/reviewer-22dc908.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic (Freebuff, w2:p3); review_sha aea6256e4d0a0911210647b6d497f72b45d9c3c5; verdict PASS; file /home/xena/work/code/.team/reviews/20261222-asr-bakeoff-gcp-stt/critic-aea6256.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417267954/job/158876449718 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417267954/job/158876449793 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417267954/job/158876449305 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/158876845804                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417279753/job/158876482473 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417279558/job/158876481692 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417279558/job/158876482089 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417279558/job/158876482171 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417279558/job/158876482047 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417279558/job/158876482079 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51417279558/job/158876482109 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -232,10 +260,12 @@ prior findings: F1 confirmed, F2 confirmed
 
 22dc908 reviewer @ code-reviewer: PASS, verdict file reviews/20261222-asr-bakeoff-gcp-stt/reviewer-22dc908.json
 criteria 7/7 met
+
 1. [F1] `tests/test_asr_bakeoff.py:5721` — info: Checks: git-ro HEAD equals 22dc9089e64631e6326acb32ea3ac1420970d959; criteria_sha256 matches eb1104db...; git-ro status clean; d248b86..22dc908 is test-only (tests/test_asr_bakeoff.py plus task file); origin/main...22dc908 stays inside Owns. Verified _ProtoShapedOperation semantics match protobuf Operation (oneof HasField, ValueError on unknown field, non-None empty default Status error). Module tests passed normally (459 passed, 1 skipped) and with google/google.* blocked (457 passed, 3 skipped, exit 0); ruff check passed. Full suite (6410 passed, 1 skipped) and procoder check (0 blocking) from Result were not re-run in this sandbox.
 
 aea6256 critic @ critic (Freebuff, w2:p3): PASS, verdict file reviews/20261222-asr-bakeoff-gcp-stt/critic-aea6256.json
 criteria 7/7 met
 prior findings: F1 confirmed
+
 1. [F1] `tests/test_asr_bakeoff.py:5721` — info: Checks: git-ro HEAD equals REVIEW_SHA aea6256e4d0a0911210647b6d497f72b45d9c3c5; criteria_sha256 matches eb1104db...; worktree clean; d248b86..aea6256 is test-only (tests/test_asr_bakeoff.py 69 lines plus task file), and 22dc908..aea6256 touches only 4 task-file lines. Helper extraction verified assertion-equivalent: the old test body and _gcp_running_protobuf_operation_semantics differ only by the removed 'operation_cls = _gcp_protobuf_operation_class()' line. Fake-vs-descriptor comparison in .venv (.venv python protobuf 7.36.2) gave identical HasField/error/done/status results for running, succeeded and failed operations, and both raise ValueError on an unknown HasField field. Injecting the round-5 fall-through status logic via a pytest plugin made both shaped tests fail (exit 1) with and without google blocked, so the CI-safe tests really guard the double-billing path. Note: the fake's .response returns a fresh empty record rather than a stored value, but the production code only reads HasField('response'). Full suite (6410 passed, 1 skipped) and procoder check (0 blocking) from the Result were not re-run here. The round-7 reviewer verdict names 22dc908 (one commit behind REVIEW_SHA; the difference is the task-file lines only).
 2. [F2] `` — info: Prior critic findings rechecked at this SHA: critic-d248b86 F1 (nit, tools/asr_bakeoff.py:4886, orphan window when clear_pending fails and a rerun takes the cached-chunk branch) and F2 (nit, tools/asr_bakeoff.py:4258/4277, completed response without a result/transcript reports as pending and keeps the marker) are unchanged because tools/asr_bakeoff.py has no edits since d248b86; both stand as carried nits, no new blocker or should-fix. Prior reviewer finding F1 of reviewer-22dc908 is confirmed.
