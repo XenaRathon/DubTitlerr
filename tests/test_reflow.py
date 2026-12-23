@@ -759,6 +759,95 @@ def test_a_stream_that_needs_nothing_records_no_cascades():
     assert times == [(0.0, 1.2), (2.0, 3.4)]
 
 
+# --- T10b: word times past the audio end --------------------------------------
+
+
+def _past_audio_end_words():
+    """The Fish shape: a last word ending past the media, then zero-duration
+    trailing words timed beyond the end of the audio."""
+    return [
+        mkword("First.", 0.0, 4.0, seg=0),
+        mkword("Knights.", 4.5, 5.2, seg=1),
+        mkword("of God!", 6.0, 6.0, seg=2),
+        mkword("I'm gonna be King.", 6.0, 6.0, seg=3),
+    ]
+
+
+def _segments_from_words(words):
+    return [{"start": w["start"], "end": w["end"], "no_speech_prob": 0.1} for w in words]
+
+
+def test_reflow_word_times_past_audio_end_do_not_crash_episode():
+    words = _past_audio_end_words()
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert cards
+    assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_reflow_clamps_word_times_past_audio_end_and_leaves_earlier_source_times():
+    words = [mkword("Hello.", 0.0, 4.0, seg=0), mkword("past", 5.2, 5.3, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [c["text"] for c in cards] == ["Hello.", "past"]
+    assert (cards[0]["source_start"], cards[0]["source_end"]) == (0.0, 4.0)
+    assert cards[0]["start"] == 0.0
+    assert cards[1]["start"] < cards[1]["end"]
+    assert cards[1]["end"] <= 5.0 + reflow.EPS
+
+
+def test_time_cards_handles_word_starts_past_audio_end():
+    groups = [[mkword("Oh.", 0.0, 0.10, seg=0)], [mkword("past.", 6.0, 6.0, seg=1)]]
+    times, _records = reflow.time_cards(groups, audio_duration=5.0)
+    assert len(times) == 2
+    for start, end in times:
+        assert start < end
+        assert end <= 5.0 + reflow.EPS
+    assert times[1][0] - times[0][1] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_reflow_out_of_range_tail_keeps_word_order_and_cards_inside_audio():
+    words = [mkword("keep", 4.95, 5.0, seg=0)] + [mkword(f"w{i}", 6.0, 6.0, seg=i + 1) for i in range(4)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [t for c in cards for t in c["text"].split()] == ["keep", "w0", "w1", "w2", "w3"]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+
+
+def test_reflow_in_range_words_with_audio_duration_are_byte_identical():
+    words = [mkword("Oh.", 0.0, 0.10, seg=0), mkword("A much longer line here.", 0.15, 3.0, seg=0)]
+    segments = [{"start": 0.0, "end": 3.0, "no_speech_prob": 0.1}]
+    assert reflow.reflow(words, segments, audio_duration=5.0) == [
+        {
+            "source_start": 0.0,
+            "source_end": 0.1,
+            "start": 0.0,
+            "end": 0.83,
+            "text": "Oh.",
+            "avg_logprob": -0.10536051565782628,
+            "no_speech_prob": 0.1,
+            "orphan": False,
+        },
+        {
+            "source_start": 0.15,
+            "source_end": 3.0,
+            "start": 0.9129999999999999,
+            "end": 3.0,
+            "text": "A much longer line here.",
+            "avg_logprob": -0.10536051565782628,
+            "no_speech_prob": 0.1,
+            "orphan": False,
+        },
+    ]
+
+
 # --- T11: source timing vs display timing (C6) -------------------------------
 
 
