@@ -133,14 +133,17 @@ entrant still imports and runs.
 
 ```sh
 python3.11 -m venv .venv-crisper
-.venv-crisper/bin/pip install "crisperwhisper[transformers]"
+.venv-crisper/bin/pip install "crisperwhisper[transformers]" pysubs2
 .venv-crisper/bin/python tools/asr_bakeoff.py "$EP1" "$EP2" \
   --models nyralabs/CrisperWhisper2.0_large --crisper-mode intended --out /scratch/crisper.json
 ```
 
 Do not install `faster-whisper` or upstream `ctranslate2` in this venv beside the `[ct2]` extra: upstream overwrites the
 fork's files in site-packages (the package docs warn about this). Prefer a dedicated venv with only
-`crisperwhisper[transformers]`.
+`crisperwhisper[transformers]` and `pysubs2`; the harness imports `pysubs2`, so the entrant needs it too.
+
+Hardware, as observed on 2026-12-22: the entrant needs about the whole of an 8 GB card, and it ran out of memory on
+a 6 GB card. A Pascal card (GTX 10xx) needs torch 2.7.1+cu126, because torch 2.16+cu132 ships no sm_61.
 
 - **Report fields.** The entry carries `crisper_mode`, `has_word_timestamps`, `timing_source` (`word` when word times
   came back, otherwise `text`), `confidence_source`, `confidence_missing_fields` and `words` rows of
