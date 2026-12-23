@@ -17,6 +17,8 @@ Read `~/work/code/.team/roles/coder.md`, `AGENTS.md` and `/home/xena/.agents/ski
 
 Test first: commit the failing tests alone, record the failing run in Result, then fix and commit. Gate: the module's tests and callers', the full suite once, `git diff --name-only origin/main | PATH=<venv>:$PATH procoder check --paths-from -` (venv /home/xena/work/code/DubTitlerr/.venv). No AI trailers, don't push. Then `touch /home/xena/work/code/.team/notes/words-past-end.done`.
 
+User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: extra review rounds are fine): fix rounds after rejections are pre-approved.
+
 ## Acceptance criteria
 
 - [ ] A failing test reproduces the crash before the fix.
