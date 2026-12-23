@@ -538,3 +538,260 @@ def test_plan_quiet_energy_chunks_includes_the_last_analysis_window(monkeypatch,
     chunks = asr_audiocpp.plan_quiet_energy_chunks(samples, sample_rate=sr, chunk_seconds=chunk_seconds)
 
     assert chunks == [(0, quiet_start), (quiet_start, 40 * sr)]
+
+
+# --- silent audio.cpp requests: missing words-out with an empty transcript -----------------------------------------
+
+
+def _write_silent_wav(path, seconds, sr=16000):
+    import array
+    import wave
+
+    samples = array.array("h", [0] * int(seconds * sr))
+    with wave.open(str(path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        wf.writeframes(samples.tobytes())
+
+
+def _fake_cli_env(monkeypatch, tmp_path):
+    cli = tmp_path / "audiocpp_cli"
+    cli.write_text("#!/bin/sh\n")
+    model = tmp_path / "cohere.gguf"
+    model.write_text("stub")
+    monkeypatch.setenv("AUDIOCPP_CLI_BIN", str(cli))
+    monkeypatch.setenv("AUDIOCPP_MODEL", str(model))
+
+
+def _batch_stdout(entries):
+    lines = ["family=asr\ntask=asr\nmode=offline\n"]
+    for index, (stem, text, words_path) in enumerate(entries):
+        lines.append(f"request_index={index}\n")
+        lines.append(f"request_id={stem}\n")
+        lines.append(f"[TIMING] request.{stem}.wall_ms 1\n")
+        if words_path is not None:
+            lines.append(f"words_out={words_path}\n")
+        lines.append(f"text_output={text}\n")
+    return "".join(lines)
+
+
+def _write_words(path, word):
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump([{"start_sample": 0, "end_sample": 16000, "word": word, "confidence": 0}], f)
+
+
+def test_chunked_silent_chunk_in_middle_leaves_later_offsets_and_logs_count(monkeypatch, tmp_path, capsys):
+    _fake_cli_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("AUDIOCPP_CHUNK_BATCH", "8")
+    wav_path = tmp_path / "long.wav"
+    _write_silent_wav(wav_path, 70)
+
+    def fake_run(cmd, **kwargs):
+        assert "--batch-audio-dir" in cmd
+        audio_dir = cmd[cmd.index("--batch-audio-dir") + 1]
+        assert sorted(os.listdir(audio_dir)) == ["0000.wav", "0001.wav", "0002.wav"]
+        words_base = cmd[cmd.index("--words-out") + 1]
+        base_dir = os.path.dirname(words_base)
+        words = {}
+        for stem, word in [("0000", "First."), ("0002", "Last.")]:
+            path = os.path.join(base_dir, f"words_{stem}.json")
+            _write_words(path, word)
+            words[stem] = path
+        stdout = _batch_stdout(
+            [
+                ("0000", "First.", words["0000"]),
+                ("0001", "", None),
+                ("0002", "Last.", words["0002"]),
+            ]
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        segs, info = m.transcribe(str(wav_path), language="en")
+
+    assert [s.text for s in segs] == ["First.", "Last."]
+    assert segs[0].start == pytest.approx(0.0)
+    assert segs[0].end == pytest.approx(1.0)
+    assert segs[1].start == pytest.approx(60.0)
+    assert segs[1].end == pytest.approx(61.0)
+    assert info.duration == pytest.approx(61.0)
+    assert "audiocpp: silent chunks=1 of 3" in capsys.readouterr().out
+
+
+def test_chunked_silent_chunk_at_the_end_returns_earlier_words_and_logs_count(monkeypatch, tmp_path, capsys):
+    _fake_cli_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("AUDIOCPP_CHUNK_BATCH", "8")
+    wav_path = tmp_path / "long.wav"
+    _write_silent_wav(wav_path, 40)
+
+    def fake_run(cmd, **kwargs):
+        assert "--batch-audio-dir" in cmd
+        audio_dir = cmd[cmd.index("--batch-audio-dir") + 1]
+        assert sorted(os.listdir(audio_dir)) == ["0000.wav", "0001.wav"]
+        words_base = cmd[cmd.index("--words-out") + 1]
+        base_dir = os.path.dirname(words_base)
+        words_path = os.path.join(base_dir, "words_0000.json")
+        _write_words(words_path, "Start.")
+        stdout = _batch_stdout(
+            [
+                ("0000", "Start.", words_path),
+                ("0001", "", None),
+            ]
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        segs, info = m.transcribe(str(wav_path), language="en")
+
+    assert [s.text for s in segs] == ["Start."]
+    assert segs[0].start == pytest.approx(0.0)
+    assert segs[0].end == pytest.approx(1.0)
+    assert info.duration == pytest.approx(1.0)
+    assert "audiocpp: silent chunks=1 of 2" in capsys.readouterr().out
+
+
+def test_transcribe_entirely_silent_file_returns_zero_segments_and_logs_count(monkeypatch, tmp_path, capsys):
+    _fake_cli_env(monkeypatch, tmp_path)
+    monkeypatch.setenv("AUDIOCPP_CHUNK_BATCH", "8")
+
+    def fake_run(cmd, **kwargs):
+        assert "--audio" in cmd
+        stdout = "CUDA device 0 ready\nfamily=asr\ntask=asr\nmode=offline\ntext_output=\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        segs, info = m.transcribe("/tmp/a.wav", language="en")
+
+    assert segs == []
+    assert info.duration == 0.0
+    assert info.language == "en"
+    assert "audiocpp: silent chunks=1 of 1" in capsys.readouterr().out
+
+
+def test_transcribe_batch_with_one_silent_input_keeps_the_other_inputs(monkeypatch, tmp_path, capsys):
+    _fake_cli_env(monkeypatch, tmp_path)
+    wavs = [tmp_path / f"ep{i}.wav" for i in range(3)]
+    for wav in wavs:
+        wav.write_text("w")
+
+    def fake_run(cmd, **kwargs):
+        assert "--batch-audio-dir" in cmd
+        audio_dir = cmd[cmd.index("--batch-audio-dir") + 1]
+        assert sorted(os.listdir(audio_dir)) == ["0000.wav", "0001.wav", "0002.wav"]
+        words_base = cmd[cmd.index("--words-out") + 1]
+        base_dir = os.path.dirname(words_base)
+        words = {}
+        for stem, word in [("0000", "First."), ("0002", "Third.")]:
+            path = os.path.join(base_dir, f"words_{stem}.json")
+            _write_words(path, word)
+            words[stem] = path
+        stdout = _batch_stdout(
+            [
+                ("0000", "First.", words["0000"]),
+                ("0001", "", None),
+                ("0002", "Third.", words["0002"]),
+            ]
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        res = m.transcribe_batch([str(w) for w in wavs], language="en")
+
+    assert len(res) == 3
+    assert [seg.text for seg in res[0][0]] == ["First."]
+    assert res[0][1].duration == pytest.approx(1.0)
+    assert res[1][0] == []
+    assert res[1][1].duration == 0.0
+    assert res[1][1].language == "en"
+    assert [seg.text for seg in res[2][0]] == ["Third."]
+    assert res[2][1].duration == pytest.approx(1.0)
+    assert "audiocpp: silent chunks=1 of 3" in capsys.readouterr().out
+
+
+def test_missing_words_with_non_empty_text_still_fails(monkeypatch, tmp_path):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, "family=asr\ntext_output=Hello there\n", "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+def test_batch_missing_words_for_request_with_text_still_fails(monkeypatch, tmp_path):
+    _fake_cli_env(monkeypatch, tmp_path)
+    wav1 = tmp_path / "ep1.wav"
+    wav2 = tmp_path / "ep2.wav"
+    wav1.write_text("w1")
+    wav2.write_text("w2")
+
+    def fake_run(cmd, **kwargs):
+        words_base = cmd[cmd.index("--words-out") + 1]
+        base_dir = os.path.dirname(words_base)
+        words_path = os.path.join(base_dir, "words_0000.json")
+        _write_words(words_path, "First.")
+        stdout = _batch_stdout(
+            [
+                ("0000", "First.", words_path),
+                ("0001", "Second.", None),
+            ]
+        )
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe_batch([str(wav1), str(wav2)], language="en")
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    [
+        "",
+        "family=asr\ntask=asr\nmode=offline\n",
+        "family=asr\ntext_output=\nwords_out=/tmp/out.words.json\n",
+    ],
+    ids=["empty", "no-transcript-line", "words-out-claimed"],
+)
+def test_missing_words_without_empty_transcript_evidence_still_fails(monkeypatch, tmp_path, stdout):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+def test_exit_zero_missing_output_with_cuda_startup_lines_is_not_a_gpu_error(monkeypatch, tmp_path):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        stdout = "CUDA device 0 ready\nvulkan backend unavailable\nfamily=asr\ntext_output=Hello\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+def test_nonzero_exit_with_cuda_error_is_still_a_gpu_error(monkeypatch, tmp_path):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "family=asr\n", "CUDA out of memory\n")
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(RuntimeError, match="CUDA out of memory"):
+            m.transcribe("/tmp/a.wav")
