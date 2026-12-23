@@ -69,7 +69,7 @@ test('review inbox pills and episode review details come from real app data', as
   await page.getByLabel('Search review lines').fill('blue');
   const original = page.locator('.diff-box.original');
   const proposed = page.locator('.diff-box.proposed');
-  await expect(original.locator('.diff-sub-tag')).toHaveText('Raw Whisper');
+  await expect(original.locator('.diff-sub-tag')).toHaveText('Raw transcript');
   await expect(original.locator('.diff-hint')).toContainText('1 word');
   await expect(proposed.locator('.diff-sub-tag')).toHaveText('DubTitlerr');
   await expect(proposed.locator('.diff-hint')).toContainText('20 chars');

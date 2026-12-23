@@ -953,7 +953,7 @@
                     <div class="diff-box original">
                       <div class="diff-label">
                         <span class="diff-label-name"><span class="tiny-dot"></span>Original transcript</span>
-                        {#if 'starts' in current}<span class="diff-sub-tag">Raw Whisper</span>{/if}
+                        {#if 'starts' in current}<span class="diff-sub-tag">Raw transcript</span>{/if}
                       </div>
                       <p>
                         {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del>
