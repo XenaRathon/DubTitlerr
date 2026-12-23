@@ -49,7 +49,6 @@ Built with help of Claude (Anthropic).
 
 import concurrent.futures
 import hashlib
-import inspect
 import json
 import math
 import os
@@ -305,13 +304,70 @@ def _model_version() -> str:
     return getattr(fw, "__version__", "unknown") if fw is not None else "unknown"
 
 
+PROVIDER_CHECK_CACHE_FILE = ".asr_provider_check.json"
+
+
+def _provider_check_cache_path() -> str:
+    """The provider test-clip pass cache lives beside the other config-volume state."""
+    return os.path.join(GLOSS_DIR, PROVIDER_CHECK_CACHE_FILE)
+
+
+def _provider_check_key(provider_name: str, clip_path: str) -> str | None:
+    """Cache key: provider, test-clip content hash, and the decoder identity.
+
+    The per-show initial prompt is deliberately excluded: the clip check runs with the
+    provider's default request, so including a show's glossary prompt would miss the cache
+    for every show in every sweep."""
+    try:
+        digest = hashlib.sha256()
+        with open(clip_path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    identity = {k: v for k, v in decoder_identity().items() if k != "initial_prompt"}
+    return json.dumps(
+        {"provider": provider_name, "clip_sha256": digest.hexdigest(), "identity": identity},
+        sort_keys=True,
+    )
+
+
+def _read_provider_check_cache() -> set:
+    try:
+        with open(_provider_check_cache_path(), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    passed = doc.get("passed") if isinstance(doc, dict) else None
+    if not isinstance(passed, list):
+        return set()
+    return {key for key in passed if isinstance(key, str)}
+
+
+def _write_provider_check_cache(passed: set) -> None:
+    path = _provider_check_cache_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        common.write_json_atomic(path, {"passed": sorted(passed)}, indent=2, trailing_newline=True)
+    except OSError as e:
+        log("provider check cache write failed:", e)
+
+
 def _load_model():
     """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected,
     or a registered hosted provider's adapter after its test clip proves it returns word timestamps."""
     provider_name = _provider_name()
     if provider_name:
         provider = asr_provider.create_provider(provider_name)
-        provider.check_word_timestamps(os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip())
+        clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
+        cache_key = _provider_check_key(provider_name, clip_path)
+        passed = _read_provider_check_cache() if cache_key else set()
+        if cache_key and cache_key in passed:
+            return asr_provider.ProviderModel(provider)
+        provider.check_word_timestamps(clip_path)
+        if cache_key:
+            passed.add(cache_key)
+            _write_provider_check_cache(passed)
         return asr_provider.ProviderModel(provider)
     if _asr_backend() in AUDIOCPP_BACKENDS:
         import asr_audiocpp
@@ -1347,19 +1403,10 @@ def _segs_to_words(segs):
     return words, segments
 
 
-def _accepts_duration_seconds(model) -> bool:
-    """Whether ``model.transcribe`` accepts a duration_seconds keyword (provider adapter, not faster-whisper)."""
-    try:
-        params = inspect.signature(model.transcribe).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    return any(p.name == "duration_seconds" or p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
-
-
 def _transcribe_wav(wav, duration_seconds=None):
     """Run the configured ASR model over one extracted WAV and return real segments."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
-    if duration_seconds is None or not _accepts_duration_seconds(WMODEL):
+    if duration_seconds is None or not isinstance(WMODEL, asr_provider.ProviderModel):
         raw = WMODEL.transcribe(
             wav,
             language="en",

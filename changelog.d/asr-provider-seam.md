@@ -1,6 +1,6 @@
 ### Added
 
-- **Hosted speech-provider seam.** `ASR_BACKEND` can select a registered hosted speech provider; providers implement one interface, verify word timestamps on a short test clip before episode audio is sent, expose a per-request cost and pre-request hook, and surface failures as one typed error without falling back to another model.
+- **Hosted speech-provider seam.** `ASR_BACKEND` can select a registered hosted speech provider; providers implement one interface, verify word timestamps on a short test clip before episode audio is sent, expose a per-request cost and pre-request hook, and surface failures as one typed error without falling back to another model. A passing clip check is cached by provider, clip content hash and decoder identity so later sweeps do not resend it, and a legitimately empty episode transcript is committed once like the local backends rather than retried every sweep.
 
 ### Contract changes
 

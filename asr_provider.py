@@ -164,6 +164,13 @@ class ASRProvider(ABC):
             )
 
 
+def _result_has_text(result: asr_result.ASRResult) -> bool:
+    """True when a result carries any non-empty transcript text (segment or word)."""
+    return any(
+        (segment.text or "").strip() or any((word.word or "").strip() for word in segment.words) for segment in result.segments
+    )
+
+
 class ProviderModel:
     """WhisperModel-shaped adapter that hands a hosted provider to ``generate.py``."""
 
@@ -181,7 +188,7 @@ class ProviderModel:
             duration_seconds=kwargs.get("duration_seconds"),
         )
         result = self.provider.run(request)
-        if not asr_result.has_word_timestamps(result):
+        if not asr_result.has_word_timestamps(result) and _result_has_text(result):
             raise ASRProviderError(
                 f"ASR provider {self.provider.label()!r} returned no word timestamps for {audio_path!r}; refusing "
                 "the result (word timestamps are required; a local alignment model is not implemented yet)"

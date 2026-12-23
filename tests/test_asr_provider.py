@@ -514,7 +514,7 @@ def test_an_empty_transcript_is_accepted_and_not_resent_or_rebilled_on_the_next_
 
     monkeypatch.setenv("SKIP_IF_SRT", "1")
     assert generate.process(str(video)) == "already-srt"
-    assert generate.partition_todo([str(video)]) == ([], [str(video)])
+    assert generate._preflight_video(str(video)) == "already-srt"
     assert len(provider.requests) == 2, "a committed empty transcript must not be resent on the next sweep"
 
 
