@@ -1,6 +1,6 @@
 # ci: run the docs drift checker on pull requests
 
-Status: open
+Status: closed 2026-12-23
 Created: 2026-12-22
 Type: code
 Review: single
@@ -27,11 +27,38 @@ Gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder c
 
 ## Acceptance criteria
 
-- [ ] The workflow runs on pull requests that touch docs or the checker, skips `release/*` branches, needs no secret and has read-only permissions.
-- [ ] The job's command passes locally on current main with the current public site and subtitles repos (output pasted).
-- [ ] Actions are pinned by commit SHA; one changelog fragment; the diff touches only Owns files; `procoder check` on the changed files passes.
+- [x] The workflow runs on pull requests that touch docs or the checker, skips `release/*` branches, needs no secret and has read-only permissions.
+- [x] The job's command passes locally on current main with the current public site and subtitles repos (output pasted).
+- [x] Actions are pinned by commit SHA; one changelog fragment; the diff touches only Owns files; `procoder check` on the changed files passes.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=0d4a3d5ab2ca92f9edf2808c8217e0d9283d2e137650ddf2dfccad4a3c66915c -->
+
+Head: 53d65f0af353ab2e0169dd5acd768d979043baa3
+Criteria sha256: 667b56bfd5d3fa25efb09828755359d74bfc9ca53d2a22c72297cb4631f76eb0
+
+- reviewer: code-reviewer2; review_sha a444a3a44aa96c48f54527374b168137464ae648; verdict PASS; file /home/xena/work/code/.team/reviews/20261222-docs-drift-ci/reviewer-a444a3a.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213807041/job/158186772383 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213807041/job/158186772476 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213807041/job/158186772096 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/158187027959                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213810407/job/158186776649 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213810260/job/158186776696 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213810260/job/158186776705 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213810260/job/158186776689 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213810260/job/158186776600 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213810260/job/158186776916 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51213810260/job/158186776254 |
+
+<!-- close-gate:end -->
 
 ## Result
 
