@@ -61,6 +61,7 @@ import time
 
 from faster_whisper import WhisperModel
 
+import asr_provider
 import asr_result
 import common
 import glossary
@@ -146,9 +147,26 @@ def _asr_backend() -> str:
     return os.environ.get("ASR_BACKEND", "").strip().lower()
 
 
+def _provider_name() -> str | None:
+    """The selected hosted ASR provider name, or None for the built-in local backends."""
+    backend = _asr_backend()
+    if backend and backend not in AUDIOCPP_BACKENDS and asr_provider.is_registered(backend):
+        return asr_provider.normalize_provider_name(backend)
+    return None
+
+
 def _backend_name() -> str:
     """Canonical backend name for logs and decoder identity."""
-    return "audiocpp" if _asr_backend() in AUDIOCPP_BACKENDS else "faster-whisper"
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        return "audiocpp"
+    provider = _provider_name()
+    return provider if provider else "faster-whisper"
+
+
+def _model_identity_value() -> str:
+    """The model label stored in decoder identity, words.json and lastrun.json."""
+    provider = _provider_name()
+    return f"provider:{provider}" if provider else MODEL
 
 
 def _audiocpp_model_path() -> tuple[str, str]:
@@ -216,7 +234,7 @@ def decoder_identity() -> dict:
     decoder's transcript. Old faster-whisper words.json files lack ``backend`` and are
     treated by common.read_words as unknown-field, not as a mismatch, so they stay valid."""
     ident = {
-        "model": MODEL,
+        "model": _model_identity_value(),
         "initial_prompt": INITIAL_PROMPT,
         "compute_type": COMPUTE,
         "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
@@ -266,6 +284,8 @@ def _note_words_stats(rec):
 def _model_version() -> str:
     """The selected ASR backend's version, for the lastrun.json audit trail. faster-whisper's is read from the
     already-imported module (real or the tests' stub); audio.cpp's module is imported lazily only when selected."""
+    if _provider_name():
+        return "provider"
     if _asr_backend() in AUDIOCPP_BACKENDS:
         import asr_audiocpp
 
@@ -275,7 +295,13 @@ def _model_version() -> str:
 
 
 def _load_model():
-    """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected."""
+    """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected,
+    or a registered hosted provider's adapter after its test clip proves it returns word timestamps."""
+    provider_name = _provider_name()
+    if provider_name:
+        provider = asr_provider.create_provider(provider_name)
+        provider.check_word_timestamps(os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip())
+        return asr_provider.ProviderModel(provider)
     if _asr_backend() in AUDIOCPP_BACKENDS:
         import asr_audiocpp
 
@@ -636,7 +662,7 @@ def write_words(
     doc = {
         "schema_version": WORDS_SCHEMA_VERSION,
         "transcribe_version": TRANSCRIBE_VERSION,
-        "model": MODEL,
+        "model": identity.get("model", MODEL),
         "initial_prompt": initial_prompt,
         "compute_type": COMPUTE,
         "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
@@ -1313,7 +1339,7 @@ def _segs_to_words(segs):
 def _transcribe_wav(wav):
     """Run the configured ASR model over one extracted WAV and return real segments."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
-    segs, _info = WMODEL.transcribe(
+    raw = WMODEL.transcribe(
         wav,
         language="en",
         task="transcribe",
@@ -1346,7 +1372,11 @@ def _transcribe_wav(wav):
     # initial_prompt still biases names; C1 correction + the LLM repair restore cross-line context.
     # (hallucination_silence_threshold also removed — it skipped real speech.)
     # Consume the (lazy) generator while the wav still exists, then adapt it to the
-    # shared ASRResult shape (unknown confidence stays None).
+    # shared ASRResult shape (unknown confidence stays None). A hosted provider adapter
+    # already returns an ASRResult directly.
+    if isinstance(raw, asr_result.ASRResult):
+        return raw
+    segs, _info = raw
     return _coerce_asr_result(list(segs))
 
 
@@ -1579,7 +1609,7 @@ def build_lastrun(show, elapsed_s, episodes_total, transcribed, totals, census, 
         "words_missing": words_totals.get("words_missing", 0),
         "words_version_mismatch": words_totals.get("words_version_mismatch", 0),
         "words_reused": words_totals.get("words_reused", 0),
-        "model": MODEL,
+        "model": _model_identity_value(),
         "model_version": _model_version(),
         "glossary_version": _glossary_version(),
     }
@@ -1819,8 +1849,10 @@ def main():
             sys.exit(2)
         batch_source = "env AUDIOCPP_BATCH_SIZE" if os.environ.get("AUDIOCPP_BATCH_SIZE", "").strip() else "default"
         log(f"asr batch size={batch_size} source={batch_source}")
+    elif _provider_name():
+        log(f"asr backend={_provider_name()} model={_model_identity_value()} source=registered provider")
     log(
-        f"model={MODEL} compute={COMPUTE} require_eng={os.environ.get('REQUIRE_ENG', '1')} "
+        f"model={_model_identity_value()} compute={COMPUTE} require_eng={os.environ.get('REQUIRE_ENG', '1')} "
         f"files={len(files)} todo={len(todo)} "
         f"transcribe={len(transcribe_todo)} text={len(text_todo)} "
         f"transcribe_stale={census['transcribe_stale']} text_stale={census['text_stale']}"
@@ -1835,7 +1867,11 @@ def main():
         # the loops below break on their first check; do not pay the load for nothing
         log("stop requested: not loading the model")
     elif transcribe_todo:
-        globals()["WMODEL"] = _load_model()
+        try:
+            globals()["WMODEL"] = _load_model()
+        except asr_provider.ASRProviderError as e:
+            log(f"FATAL: {e}")
+            sys.exit(2)
     else:
         log("text-tier work only — skipping the model load")
     t0 = time.monotonic()  # V2 C1: per-show run summary

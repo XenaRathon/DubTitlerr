@@ -1,0 +1,8 @@
+### Added
+
+- **Hosted speech-provider seam.** `ASR_BACKEND` can select a registered hosted speech provider; providers implement one interface, verify word timestamps on a short test clip before episode audio is sent, expose a per-request cost and pre-request hook, and surface failures as one typed error without falling back to another model.
+
+### Contract changes
+
+- Added env vars `ASR_PROVIDER_TEST_CLIP` (default empty) and `ASR_API_KEY_ENV` (default empty).
+- `ASR_BACKEND` now accepts a registered hosted provider name as well as the built-in faster-whisper and audio.cpp aliases.

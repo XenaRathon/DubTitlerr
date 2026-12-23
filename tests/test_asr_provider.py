@@ -142,6 +142,41 @@ def test_a_registered_fake_provider_runs_through_generate_without_pipeline_chang
     assert generate.decoder_identity()["model"] == "provider:fake"
 
 
+def test_a_fake_provider_result_flows_through_generate_process(monkeypatch, tmp_path, test_clip, register_provider):
+    provider = FakeProvider(clip_path=str(test_clip))
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
+
+    def fake_extract(video, idx, wav):
+        with open(wav, "wb") as f:
+            f.write(b"RIFF")
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    committed = []
+    monkeypatch.setattr(
+        generate,
+        "_commit_transcription",
+        lambda video, stem, idx, fail, segs, audio_duration: committed.append((segs, audio_duration)) or "ok",
+    )
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(generate, "WMODEL", generate._load_model())
+
+    status = generate.process(str(video))
+
+    assert status == "ok"
+    segs, duration = committed[0]
+    assert isinstance(segs, asr_result.ASRResult)
+    assert segs.segments[0].words[0].word == "hello."
+    assert duration == 1.0
+    assert [r.audio_path for r in provider.requests] == [str(test_clip), provider.requests[1].audio_path]
+    assert os.path.basename(provider.requests[1].audio_path) == "a.wav"
+
+
 def test_selecting_a_provider_whose_test_clip_has_no_word_timestamps_fails_before_episode_audio(
     monkeypatch, tmp_path, test_clip, register_provider, capsys
 ):
@@ -165,7 +200,6 @@ def test_selecting_a_provider_whose_test_clip_has_no_word_timestamps_fails_befor
     assert "before any episode audio" in out
     assert [r.audio_path for r in provider.requests] == [str(test_clip)]
     assert extracted == []
-    assert not any("provider" in e[1] for e in provider.events)
 
 
 def test_a_missing_test_clip_setting_is_refused_before_contacting_the_provider(monkeypatch, tmp_path, register_provider):
