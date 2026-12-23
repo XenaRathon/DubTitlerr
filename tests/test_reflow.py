@@ -829,6 +829,31 @@ def test_reflow_out_of_range_tail_keeps_word_order_and_cards_inside_audio():
         assert c["end"] <= 5.0 + reflow.EPS
 
 
+def test_reflow_zero_duration_word_before_out_of_range_tail_keeps_cards_inside_audio():
+    words = [mkword("Hello.", 0.0, 4.0, seg=0), mkword("mid.", 4.1, 4.1, seg=1), mkword("End.", 6.0, 6.0, seg=2)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [t for c in cards for t in c["text"].split()] == ["Hello.", "mid.", "End."]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+
+
+def test_clamp_words_to_audio_non_positive_duration_returns_input_unchanged():
+    words = [mkword("Hello.", 0.0, 1.0, seg=0), mkword("past", 1.2, 1.5, seg=1)]
+    for audio_duration in (-1.0, 0.0):
+        assert reflow._clamp_words_to_audio(words, audio_duration) is words
+
+
+@pytest.mark.parametrize("audio_duration", [-1.0, 0.0])
+def test_reflow_non_positive_audio_duration_does_not_synthesize_negative_times(audio_duration):
+    words = [mkword("Hello.", 0.0, 1.0, seg=0), mkword("past", 1.2, 1.5, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=audio_duration)
+    assert cards == reflow.reflow(words, segments)
+    assert all(c["start"] >= 0.0 and c["start"] < c["end"] for c in cards)
+
+
 def test_reflow_in_range_words_with_audio_duration_are_byte_identical():
     words = [mkword("Oh.", 0.0, 0.10, seg=0), mkword("A much longer line here.", 0.15, 3.0, seg=0)]
     segments = [{"start": 0.0, "end": 3.0, "no_speech_prob": 0.1}]
