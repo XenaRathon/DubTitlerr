@@ -1,0 +1,61 @@
+name: Docs drift
+
+on:
+  pull_request:
+    paths:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "AGENTS.md"
+      - "docs/**"
+      - "skills/**"
+      - ".env.example"
+      - ".github/ISSUE_TEMPLATE/**"
+      - "scripts/check_docs_drift.py"
+      - ".agents/**/*.md"
+      - ".clinerules/**/*.md"
+      - ".cursor/rules/*.mdc"
+      - ".github/copilot-instructions.md"
+      - ".kilo/**/*.md"
+      - ".kilocode/**/*.md"
+      - ".kiro/**/*.md"
+      - ".qoder/**/*.md"
+      - ".roo/**/*.md"
+      - ".windsurf/**/*.md"
+      - ".github/workflows/docs-drift.yml"
+
+# Stacked pushes to the same ref waste runners on commits nobody will ship.
+concurrency:
+  group: docs-drift-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  docs-drift:
+    # Release pull requests bump the version before the public site is updated, so the
+    # checker would always fail on them; skip the job for release/* branches.
+    if: ${{ !startsWith(github.head_ref, 'release/') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # Actions are pinned to commit SHAs: a tag can be silently repointed at new code, and
+      # these run with access to the checkout.
+      - name: Check out the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Shallow-clone the public site and subtitles repos
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/XenaRathon/dubtitlerr.com.git ../dubtitlerr.com
+          git clone --depth 1 https://github.com/XenaRathon/DubTitlerr-subtitles.git ../DubTitlerr-subtitles
+      - name: Run the docs drift checker
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"])')
+          python3 scripts/check_docs_drift.py --app . --site ../dubtitlerr.com --version "$version" --subtitles ../DubTitlerr-subtitles
