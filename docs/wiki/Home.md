@@ -88,8 +88,6 @@ the default output changed from muxing to a sidecar file.
 
 The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#047---2026-12-23) has the full list.
 
----2026-12-22) has the full list.
-
 ---
 
 ## Roadmap
@@ -112,7 +110,7 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
   and finished subtitles instead of building everything yourself. The glossary repository
   above is the first piece.
-- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer compatibility is planned beside it; its webhook receiver shipped in 0.4.5.
+- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer support is planned beside it (see above).
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
