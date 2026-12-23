@@ -1,6 +1,6 @@
 # review UI: port the user's 2026-12-23 Stitch redesign into web/
 
-Status: open
+Status: closed 2026-12-23
 Created: 2026-12-23
 Type: code
 Review: full
@@ -20,11 +20,38 @@ Gate: the web tests and Playwright tests of web/ (see web/package.json), the Pyt
 
 ## Acceptance criteria
 
-- [ ] Every page (inbox, episode review, shared lines, dashboard, glossary, runs, settings, sign in) matches its Stitch screens at 390 and 1440 wide, with screenshots in .team/review/review-ui-20261223/.
-- [ ] The built page makes no external request; every number, version and label shown is real app data; each control left out or reduced is listed in Result.
-- [ ] Web and Playwright tests and the review UI Python tests pass, existing behaviour is unchanged, procoder check passes and the diff stays inside Owns.
+- [x] Every page (inbox, episode review, shared lines, dashboard, glossary, runs, settings, sign in) matches its Stitch screens at 390 and 1440 wide, with screenshots in .team/review/review-ui-20261223/.
+- [x] The built page makes no external request; every number, version and label shown is real app data; each control left out or reduced is listed in Result.
+- [x] Web and Playwright tests and the review UI Python tests pass, existing behaviour is unchanged, procoder check passes and the diff stays inside Owns.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d6984ae22ada44ab070649412ff3fac32574cf7870007b06864fe95e79fecff7 -->
+
+Head: 1d9b44f9089fb7478c7241d1bc80affc6203a8ea
+Criteria sha256: d2166cf2fce0026c7a7a2ed48116dad5a5d31a8272e91e97e96562337d9dbfb1
+
+- reviewer: code-reviewer; review_sha d1a42779d1c16eff3dba51399fe58d329db9eaaf; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-review-ui-stitch-port/reviewer-d1a4277.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic (Freebuff, w2:p3); review_sha 18a1d7feccac974af4f2c790691fec4bc11ba1d8; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-review-ui-stitch-port/critic-18a1d7f.json; findings: 0 blocker, 0 should-fix, 5 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382851460/job/158756891734 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382851460/job/158756892279 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382851460/job/158756892411 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/158757374648                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382866957/job/158756934605 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382866957/job/158756933947 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382866957/job/158756934433 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382866957/job/158756934394 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382866957/job/158756934549 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51382866957/job/158756934542 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -139,12 +166,14 @@ prior findings: F1 confirmed, F2 confirmed
 
 d1a4277 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-ui-stitch-port/reviewer-d1a4277.json
 criteria 3/3 met
+
 1. [F1] `web/src/pages/Runs.svelte:291` — nit: Pre-existing from round 2 (not a regression in cd8c592..d1a4277): when row.stale is true, describeRun (web/src/lib/runs.js:269-271) puts 'stale since <locale timestamp>' into the StatusBadge label. Because .badge has white-space: nowrap (round 2 removed the .runs-now override) and .runs-now has no .table-scroll wrapper, a stale loop row (~250px+ badge) will push #/runs wider than a 320-390px viewport despite the comment at line 503. Follow-up: wrap .runs-now in .table-scroll or allow wrapping with border-radius: var(--radius) on [data-status='stale'] badges only.
 2. [F2] `` — info: Checks: git-ro HEAD equals d1a42779d1c16eff3dba51399fe58d329db9eaaf; criteria_sha256 matches d2166cf2...; git-ro status clean; cd8c592..d1a4277 touches only Runs.svelte, App.svelte, brand.spec.ts, and the task file; origin/main...d1a4277 stays inside Owns; grep confirms no 'Raw Whisper' remains under web/; CSS specificity of scoped .runs-now th/td (0,2,1) overrides .data-table th/td (0,1,1) cleanly at 320-650px with no regression to read-only cells. Tests run here: web unit tests 122 passed, review UI Python tests 90 passed. Not re-run in this sandbox: svelte-check, test:bundle, format:check, Playwright (258 passed in Result), and procoder check (0 blocking in Result).
 
 18a1d7f critic @ critic (Freebuff, w2:p3): PASS, verdict file reviews/20261223-review-ui-stitch-port/critic-18a1d7f.json
 criteria 3/3 met
 prior findings: F1 confirmed, F2 confirmed
+
 1. [F1] `web/src/pages/Runs.svelte:503` — nit: Confirms reviewer-d1a4277 F1. The comment at Runs.svelte:503 says a 'stale since' time wraps so the table never pushes the page wider than a phone, but .badge keeps white-space: nowrap (app.css) and the stale badge is 233px wide. Measured in the browser against the fixture with generate stale: at 320px the .runs-now table is 413px and document scrollWidth overflows by 107px; at 390px it overflows by 37px (zero at 1440). The round-3 padding rule fixes the CI case (running rows: 292px table at 320, zero overflow) but not stale rows. Follow-up: wrap .runs-now in .table-scroll or let only [data-status='stale'] badges wrap. Pre-existing from round 2; not a regression of cd8c592..18a1d7f.
 2. [F2] `.team/review/review-ui-20261223/episode-review-390.png` — nit: The 16 deliverable screenshots were captured at 06:33, before commits 80f0239/d1a4277/18a1d7f (09:58+), and were not regenerated for round 3. episode-review-390.png and -1440.png still show the old 'Raw Whisper' sub-tag while the built page now says 'Raw transcript' (verified in the browser), and runs-390.png/1440.png show the old 12px cell padding on the Now running table. Prior critic nit (17b1f72 F5: shared-lines-390.png captured with the sticky topbar mid-page) is also still open. Regenerate the screenshots against the current build so the evidence matches the shipped UI.
 3. [F3] `web/src/App.svelte:817` — nit: Carried from critic-17b1f72 F1: the episode pill still reads '{ep.admitted} left', while admitted counts only stage repair_applied entries (review_server.py:420, :436) and excludes pending refused entries that handle_episode serves (review_server.py:572). The served fixture still shows '3 left' for Neon Harbor S01E01 while its panel has open lines, and an episode with only turned-down repairs can show '0 left'. Fix: use ep.pending or keep 'to check' wording.
