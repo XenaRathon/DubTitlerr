@@ -5,4 +5,4 @@
 ### Contract changes
 
 - Added env vars `ASR_PROVIDER_TEST_CLIP` (default empty) and `ASR_API_KEY_ENV` (default empty).
-- `ASR_BACKEND` now accepts a registered hosted provider name as well as the built-in faster-whisper and audio.cpp aliases.
+- `ASR_BACKEND` now accepts a registered hosted provider name as well as the built-in faster-whisper (`faster-whisper`, `whisper`) and audio.cpp aliases; an unknown or unregistered value is refused with a clear error instead of falling back to faster-whisper.

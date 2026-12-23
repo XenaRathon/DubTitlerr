@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import re
+import wave
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ from dataclasses import dataclass
 import asr_result
 
 PROVIDER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
-_RESERVED_NAMES = frozenset(("audiocpp", "audio.cpp", "cohere"))
+_RESERVED_NAMES = frozenset(("audiocpp", "audio.cpp", "cohere", "faster-whisper", "whisper"))
 
 
 class ASRProviderError(Exception):
@@ -45,6 +46,17 @@ class ASRProviderError(Exception):
 
 # A friendly alias for callers that just want the interface's error type.
 ProviderError = ASRProviderError
+
+
+def _wav_duration_seconds(path: str) -> float | None:
+    """Duration of a WAV test clip in seconds, or None when the file is not a readable WAV."""
+    try:
+        with wave.open(path, "rb") as wav:
+            rate = wav.getframerate()
+            frames = wav.getnframes()
+    except (OSError, EOFError, wave.Error):
+        return None
+    return frames / rate if rate > 0 else None
 
 
 @dataclass(frozen=True)
@@ -128,7 +140,7 @@ class ASRProvider(ABC):
             raise ASRProviderError(f"ASR provider {self.label()!r} returned an invalid result (expected ASRResult)")
         return result
 
-    def check_word_timestamps(self, clip_path: str) -> None:
+    def check_word_timestamps(self, clip_path: str, duration_seconds: float | None = None) -> None:
         """Verify the provider returns word timestamps using a short clip, at setup."""
         path = (clip_path or "").strip()
         if not path:
@@ -141,7 +153,9 @@ class ASRProvider(ABC):
                 f"ASR provider {self.label()!r} test clip does not exist: {path!r}; set ASR_PROVIDER_TEST_CLIP "
                 "to a short speech clip"
             )
-        result = self.run(ASRRequest(audio_path=path))
+        if duration_seconds is None:
+            duration_seconds = _wav_duration_seconds(path)
+        result = self.run(ASRRequest(audio_path=path, duration_seconds=duration_seconds))
         if not asr_result.has_word_timestamps(result):
             raise ASRProviderError(
                 f"ASR provider {self.label()!r} returned no word timestamps for the test clip; it is refused "

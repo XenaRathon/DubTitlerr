@@ -49,6 +49,7 @@ Built with help of Claude (Anthropic).
 
 import concurrent.futures
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -123,6 +124,7 @@ COMPUTE = os.environ.get("COMPUTE_TYPE", "int8")
 ASR_DEVICE = os.environ.get("ASR_DEVICE", "cuda")
 MODEL_DIR = os.environ.get("MODEL_DIR", "/subgen/models")
 AUDIOCPP_BACKENDS = ("audiocpp", "audio.cpp", "cohere")
+LOCAL_FASTER_WHISPER_BACKENDS = ("faster-whisper", "whisper")
 AUDIOCPP_DEFAULT_MODEL = "cohere-transcribe-2.gguf"
 AUDIOCPP_BATCH_DEFAULT = 4
 AUDIOCPP_BATCH_MAX = 64
@@ -148,11 +150,20 @@ def _asr_backend() -> str:
 
 
 def _provider_name() -> str | None:
-    """The selected hosted ASR provider name, or None for the built-in local backends."""
+    """The selected hosted ASR provider name, or None for the built-in local backends.
+
+    An unregistered or mistyped non-empty value raises ASRProviderError instead of
+    silently falling back to local faster-whisper."""
     backend = _asr_backend()
-    if backend and backend not in AUDIOCPP_BACKENDS and asr_provider.is_registered(backend):
+    if not backend or backend in AUDIOCPP_BACKENDS or backend in LOCAL_FASTER_WHISPER_BACKENDS:
+        return None
+    if asr_provider.is_registered(backend):
         return asr_provider.normalize_provider_name(backend)
-    return None
+    raise asr_provider.ASRProviderError(
+        f"unknown ASR_BACKEND {backend!r}: unregistered or mistyped backend; it is not a built-in local "
+        "backend (faster-whisper, whisper, audiocpp, audio.cpp, cohere) and no hosted ASR provider is "
+        "registered under that name; refusing to fall back to faster-whisper"
+    )
 
 
 def _backend_name() -> str:
@@ -1336,22 +1347,48 @@ def _segs_to_words(segs):
     return words, segments
 
 
-def _transcribe_wav(wav):
+def _accepts_duration_seconds(model) -> bool:
+    """Whether ``model.transcribe`` accepts a duration_seconds keyword (provider adapter, not faster-whisper)."""
+    try:
+        params = inspect.signature(model.transcribe).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == "duration_seconds" or p.kind == inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _transcribe_wav(wav, duration_seconds=None):
     """Run the configured ASR model over one extracted WAV and return real segments."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
-    raw = WMODEL.transcribe(
-        wav,
-        language="en",
-        task="transcribe",
-        beam_size=beam_size,
-        best_of=beam_size,
-        word_timestamps=True,
-        vad_filter=False,
-        condition_on_previous_text=False,
-        no_speech_threshold=0.9,
-        log_prob_threshold=-2.0,  # max coverage: VAD was removing
-        initial_prompt=INITIAL_PROMPT,
-    )  # music-masked dialogue (the 18-20min
+    if duration_seconds is None or not _accepts_duration_seconds(WMODEL):
+        raw = WMODEL.transcribe(
+            wav,
+            language="en",
+            task="transcribe",
+            beam_size=beam_size,
+            best_of=beam_size,
+            word_timestamps=True,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.9,
+            log_prob_threshold=-2.0,  # max coverage: VAD was removing
+            initial_prompt=INITIAL_PROMPT,
+        )
+    else:
+        raw = WMODEL.transcribe(
+            wav,
+            language="en",
+            task="transcribe",
+            beam_size=beam_size,
+            best_of=beam_size,
+            word_timestamps=True,
+            vad_filter=False,
+            condition_on_previous_text=False,
+            no_speech_threshold=0.9,
+            log_prob_threshold=-2.0,  # max coverage: VAD was removing
+            initial_prompt=INITIAL_PROMPT,
+            duration_seconds=duration_seconds,
+        )
+    # music-masked dialogue (the 18-20min
     # Buster Call scene) before whisper saw it -> big gaps. VAD off + loose thresholds keep it;
     # B1 + the LLM repair clean the resulting silence/music hallucinations (tuning deferred).
     # condition_on_previous_text=False is now also FORCED BY VRAM, not only by the
@@ -1469,7 +1506,7 @@ def process(video):
             open(fail, "w").close()  # mark in-flight (a segfault here leaves the
         except OSError:
             pass  # marker, so a resume skips this poison file)
-        segs = _transcribe_wav(wav)
+        segs = _transcribe_wav(wav, duration_seconds=audio_duration)
     return _commit_transcription(video, stem, idx, fail, segs, audio_duration)
 
 
@@ -1523,9 +1560,9 @@ def _commit_batch_item(item, segs, results):
 
 
 def _transcribe_one_batch_item(item, results):
-    video, _stem, _idx, _fail, wav, _audio_duration = item
+    video, _stem, _idx, _fail, wav, audio_duration = item
     try:
-        segs = _transcribe_wav(wav)
+        segs = _transcribe_wav(wav, duration_seconds=audio_duration)
     except RuntimeError:
         raise
     except Exception as e:
@@ -1808,6 +1845,11 @@ def main():
         files = ordering.order_files(files, ordering.read_start(os.environ.get("SHOW_NAME", "")))
     else:
         files = args
+    try:
+        provider_name = _provider_name()
+    except asr_provider.ASRProviderError as e:
+        log(f"FATAL: {e}")
+        sys.exit(2)
     load_glossary()
 
     # Cheap pre-filter (stat only, no ffprobe/model): drop files already done so a perpetual
@@ -1849,8 +1891,8 @@ def main():
             sys.exit(2)
         batch_source = "env AUDIOCPP_BATCH_SIZE" if os.environ.get("AUDIOCPP_BATCH_SIZE", "").strip() else "default"
         log(f"asr batch size={batch_size} source={batch_source}")
-    elif _provider_name():
-        log(f"asr backend={_provider_name()} model={_model_identity_value()} source=registered provider")
+    elif provider_name:
+        log(f"asr backend={provider_name} model={_model_identity_value()} source=registered provider")
     log(
         f"model={_model_identity_value()} compute={COMPUTE} require_eng={os.environ.get('REQUIRE_ENG', '1')} "
         f"files={len(files)} todo={len(todo)} "
