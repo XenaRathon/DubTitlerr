@@ -5399,9 +5399,10 @@ _GCP_UNSET = object()
 
 
 class _GcpOperation:
-    def __init__(self, client, reply, request=None, name="", done_state=None):
+    def __init__(self, client, reply, request=None, name="", done_state=None, has_error=None):
         self.client, self.reply, self.request, self.name = client, reply, request, name
         self.done_state = done_state
+        self.has_error = has_error
 
     def done(self):
         return self.done_state
@@ -5422,12 +5423,15 @@ class _GcpRawOperation:
 
 
 class _GcpSpeechClient:
-    def __init__(self, replies=None, reply_fn=None, client_options=None, operation_name="", operation_done=None):
+    def __init__(
+        self, replies=None, reply_fn=None, client_options=None, operation_name="", operation_done=None, operation_error=None
+    ):
         self.replies = list(replies or [])
         self.reply_fn = reply_fn
         self.client_options = client_options
         self.operation_name = operation_name
         self.operation_done = operation_done
+        self.operation_error = operation_error
         self._transport = types.SimpleNamespace(operations_client=object())
         self.requests = []
         self.retry_args = []
@@ -5447,7 +5451,9 @@ class _GcpSpeechClient:
             raise AssertionError("no scripted GCP reply")
         if isinstance(reply, BaseException):
             raise reply
-        return _GcpOperation(self, reply, request, name=self.operation_name, done_state=self.operation_done)
+        return _GcpOperation(
+            self, reply, request, name=self.operation_name, done_state=self.operation_done, has_error=self.operation_error
+        )
 
 
 def _gcp_sdk(speech_client=None, storage_client=None):
@@ -5629,6 +5635,12 @@ def test_gcp_chirp3_defaults_to_us_and_override_location_changes_endpoint(monkey
     [
         ("gcp:chirp_3", "global"),
         ("gcp:chirp_3", "us-central1"),
+        ("gcp:chirp_3", "asia-northeast1"),
+        ("gcp:chirp_3", "asia-southeast1"),
+        ("gcp:chirp_3", "asia-south1"),
+        ("gcp:chirp_3", "europe-west2"),
+        ("gcp:chirp_3", "europe-west3"),
+        ("gcp:chirp_3", "northamerica-northeast1"),
         ("gcp:chirp_3", "mars-west1"),
         ("gcp:chirp_2", "us"),
         ("gcp:chirp_2", "global"),
@@ -5646,21 +5658,23 @@ def test_gcp_refuses_invalid_locations_before_any_request(monkeypatch, capsys, n
     assert "NOT RUN" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(
-    "location",
-    [
-        "us",
-        "eu",
-        "asia-northeast1",
-        "asia-southeast1",
-        "asia-south1",
-        "europe-west2",
-        "europe-west3",
-        "northamerica-northeast1",
-    ],
-)
+@pytest.mark.parametrize("location", ["us", "eu"])
 def test_gcp_chirp3_accepts_documented_locations(location):
     assert ab.gcp_location_problem("chirp_3", location) == ""
+
+
+@pytest.mark.parametrize(
+    "done_state,has_error,expected",
+    [
+        (None, None, False),
+        (False, None, False),
+        (True, False, False),
+        (True, True, True),
+    ],
+)
+def test_gcp_operation_terminal_requires_a_reported_error_status(done_state, has_error, expected):
+    op = _GcpOperation(_GcpSpeechClient(), None, done_state=done_state, has_error=has_error)
+    assert ab._gcp_operation_terminal(op, _GcpApiError("denied", code=16)) is expected
 
 
 def test_gcp_unknown_model_is_not_run(monkeypatch, capsys):
@@ -6390,7 +6404,9 @@ def test_gcp_terminal_operation_error_clears_pending_deletes_object_and_is_not_r
         result_calls["n"] += 1
         raise _GcpApiError("bad audio", code=code)
 
-    speech = _GcpSpeechClient(reply_fn=lambda req, i: fail_done, operation_name=op_name, operation_done=True)
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: fail_done, operation_name=op_name, operation_done=True, operation_error=True
+    )
     storage = _GcpStorageClient()
     sdk = _gcp_sdk(speech, storage)
     out_path = str(tmp_path / "gcp.json")
@@ -6425,7 +6441,7 @@ def test_gcp_terminal_resumed_operation_error_clears_pending_and_deletes_object(
     def fail_done(request):
         raise _GcpApiError("bad audio", code=3)
 
-    speech.get_operation = lambda request=None: _GcpOperation(speech, fail_done, name=op_name, done_state=True)
+    speech.get_operation = lambda request=None: _GcpOperation(speech, fail_done, name=op_name, done_state=True, has_error=True)
     second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
     err = second.episodes[0]["error"]
     assert "pending" not in err.lower()
@@ -6444,6 +6460,7 @@ def test_gcp_completed_response_per_file_error_clears_pending_and_deletes_object
         reply_fn=lambda req, i: _gcp_error_response(req, 3, "bad audio"),
         operation_name=op_name,
         operation_done=True,
+        operation_error=False,
     )
     storage = _GcpStorageClient()
     sdk = _gcp_sdk(speech, storage)
@@ -6456,6 +6473,311 @@ def test_gcp_completed_response_per_file_error_clears_pending_and_deletes_object
     records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
     pending = [rec for rec in records if rec.get("kind") == "pending"]
     assert pending and pending[-1].get("cleared")
+
+
+def test_gcp_done_operation_without_error_keeps_pending_and_resumes_without_resubmitting(monkeypatch, tmp_path, capsys):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-done-ok"
+
+    def backend_down(request):
+        raise _GcpApiError("backend down", code=14)
+
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: backend_down,
+        operation_name=op_name,
+        operation_done=True,
+        operation_error=False,
+    )
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    err = first.episodes[0]["error"]
+    assert "finished with an error" not in err.lower()
+    assert "pending" in err.lower()
+    assert len(speech.requests) == 1 and len(storage.uploads) == 1
+    assert storage.deletes == []
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+    capsys.readouterr()
+
+    uri = speech.requests[0].files[0].uri
+    response = _gcp_word_response(_GcpRec(files=[_GcpRec(uri=uri)]), "Finished.", [_gcp_word("Finished.", 0.1, 0.4)])
+    speech.get_operation = lambda request=None: _GcpOperation(speech, response, name=op_name, done_state=True, has_error=False)
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    assert second.ok and second.episodes[0]["text"] == "Finished."
+    assert len(speech.requests) == 1, "a done operation without an error must be re-polled, never resubmitted"
+    assert len(storage.uploads) == 1
+    assert storage.deletes == [storage.uploads[0][0]]
+
+
+def test_gcp_local_parse_failure_keeps_pending_and_resumes_without_resubmitting(monkeypatch, tmp_path):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-local-parse"
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]),
+        operation_name=op_name,
+        operation_done=True,
+        operation_error=False,
+    )
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    original_parse = ab.parse_gcp_transcript
+    parse_calls = {"n": 0}
+
+    def flaky_parse(transcript, offset=0.0):
+        parse_calls["n"] += 1
+        if parse_calls["n"] == 1:
+            raise RuntimeError("local parse bug")
+        return original_parse(transcript, offset=offset)
+
+    monkeypatch.setattr(ab, "parse_gcp_transcript", flaky_parse)
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    err = first.episodes[0]["error"]
+    assert "finished with an error" not in err.lower()
+    assert "pending" in err.lower()
+    assert len(speech.requests) == 1 and storage.deletes == []
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+
+    uri = speech.requests[0].files[0].uri
+    response = _gcp_word_response(_GcpRec(files=[_GcpRec(uri=uri)]), "Hello.", [_gcp_word("Hello.", 0.1, 0.4)])
+    speech.get_operation = lambda request=None: _GcpOperation(speech, response, name=op_name, done_state=True, has_error=False)
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    assert second.ok and second.episodes[0]["text"] == "Hello."
+    assert len(speech.requests) == 1 and len(storage.uploads) == 1
+    assert storage.deletes == [storage.uploads[0][0]]
+
+
+def test_gcp_local_cache_failure_keeps_pending_and_resumes_without_resubmitting(monkeypatch, tmp_path):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-local-cache"
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]),
+        operation_name=op_name,
+        operation_done=True,
+        operation_error=False,
+    )
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    original_put_chunk = ab._ApiCache.put_chunk
+    calls = {"n": 0}
+
+    def flaky_put_chunk(self, *args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise OSError("disk full")
+        return original_put_chunk(self, *args, **kwargs)
+
+    monkeypatch.setattr(ab._ApiCache, "put_chunk", flaky_put_chunk)
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    err = first.episodes[0]["error"]
+    assert "finished with an error" not in err.lower()
+    assert "pending" in err.lower()
+    assert len(speech.requests) == 1 and storage.deletes == []
+    uri = speech.requests[0].files[0].uri
+    response = _gcp_word_response(_GcpRec(files=[_GcpRec(uri=uri)]), "Hello.", [_gcp_word("Hello.", 0.1, 0.4)])
+    speech.get_operation = lambda request=None: _GcpOperation(speech, response, name=op_name, done_state=True, has_error=False)
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    assert second.ok and second.episodes[0]["text"] == "Hello."
+    assert len(speech.requests) == 1 and len(storage.uploads) == 1
+    assert storage.deletes == [storage.uploads[0][0]]
+
+
+def test_gcp_interrupt_during_parse_keeps_pending_and_defers_cleanup(monkeypatch, tmp_path, capsys):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-interrupt-parse"
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]),
+        operation_name=op_name,
+        operation_done=True,
+        operation_error=False,
+    )
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    monkeypatch.setattr(
+        ab,
+        "parse_gcp_transcript",
+        lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt()),
+    )
+    with pytest.raises(KeyboardInterrupt):
+        _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    assert len(storage.uploads) == 1 and storage.deletes == []
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+    assert "cleanup deferred" in capsys.readouterr().out.lower()
+
+
+def test_gcp_resumed_local_parse_failure_keeps_pending_and_object(monkeypatch, tmp_path):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-resume-local"
+
+    def unavailable(request):
+        raise _GcpApiError("down", code=14)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: unavailable, operation_name=op_name)
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    assert "pending operation" in first.episodes[0]["error"]
+    assert len(storage.uploads) == 1 and storage.deletes == []
+    uri = speech.requests[0].files[0].uri
+    response = _gcp_word_response(_GcpRec(files=[_GcpRec(uri=uri)]), "Resumed.", [_gcp_word("Resumed.", 0.1, 0.4)])
+    speech.get_operation = lambda request=None: _GcpOperation(speech, response, name=op_name, done_state=True, has_error=False)
+    original_parse = ab.parse_gcp_transcript
+    parse_calls = {"n": 0}
+
+    def flaky_parse(transcript, offset=0.0):
+        parse_calls["n"] += 1
+        if parse_calls["n"] == 1:
+            raise RuntimeError("local parse bug")
+        return original_parse(transcript, offset=offset)
+
+    monkeypatch.setattr(ab, "parse_gcp_transcript", flaky_parse)
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    err = second.episodes[0]["error"]
+    assert "finished with an error" not in err.lower()
+    assert "pending" in err.lower()
+    assert len(speech.requests) == 1 and storage.deletes == []
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+    third = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    assert third.ok and third.episodes[0]["text"] == "Resumed."
+    assert len(speech.requests) == 1 and storage.deletes == [storage.uploads[0][0]]
+
+
+def test_gcp_resumed_completed_response_per_file_error_clears_pending_and_deletes_object(monkeypatch, tmp_path):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-resume-file-error"
+
+    def unavailable(request):
+        raise _GcpApiError("down", code=14)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: unavailable, operation_name=op_name)
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    assert "pending operation" in first.episodes[0]["error"]
+    assert len(storage.uploads) == 1 and storage.deletes == []
+    error_response = _gcp_error_response(speech.requests[0], 3, "bad audio")
+    speech.get_operation = lambda request=None: _GcpOperation(
+        speech, error_response, name=op_name, done_state=True, has_error=False
+    )
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    err = second.episodes[0]["error"]
+    assert "finished with an error" in err.lower() and "pending" not in err.lower()
+    assert len(speech.requests) == 1
+    assert storage.deletes == [storage.uploads[0][0]]
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and pending[-1].get("cleared")
+
+
+@pytest.mark.parametrize(
+    "done_state,has_error",
+    [
+        (True, False),
+        (None, None),
+    ],
+)
+def test_gcp_resume_result_failure_keeps_pending_and_object(monkeypatch, tmp_path, done_state, has_error):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-resume-result-fail"
+
+    def unavailable(request):
+        raise _GcpApiError("down", code=14)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: unavailable, operation_name=op_name)
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    assert "pending operation" in first.episodes[0]["error"]
+    assert len(storage.uploads) == 1 and storage.deletes == []
+    speech.get_operation = lambda request=None: _GcpOperation(
+        speech, unavailable, name=op_name, done_state=done_state, has_error=has_error
+    )
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    err = second.episodes[0]["error"]
+    assert "pending" in err.lower() and "finished with an error" not in err.lower()
+    assert len(speech.requests) == 1 and storage.deletes == []
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+    uri = speech.requests[0].files[0].uri
+    response = _gcp_word_response(_GcpRec(files=[_GcpRec(uri=uri)]), "Later.", [_gcp_word("Later.", 0.1, 0.4)])
+    speech.get_operation = lambda request=None: _GcpOperation(speech, response, name=op_name, done_state=True, has_error=False)
+    third = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    assert third.ok and third.episodes[0]["text"] == "Later."
+    assert len(speech.requests) == 1 and storage.deletes == [storage.uploads[0][0]]
+
+
+def test_gcp_from_gapic_rebuild_failure_keeps_pending_and_object(monkeypatch, tmp_path):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-raw-fail"
+
+    def unavailable(request):
+        raise _GcpApiError("down", code=14)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: unavailable, operation_name=op_name)
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    assert "pending operation" in first.episodes[0]["error"]
+    assert len(storage.uploads) == 1 and storage.deletes == []
+    raw = _GcpRawOperation(name=op_name)
+    speech.get_operation = lambda request=None: raw
+
+    def broken_from_gapic(*args, **kwargs):
+        raise RuntimeError("cannot wrap")
+
+    fake_operation_module = types.ModuleType("google.api_core.operation")
+    fake_operation_module.from_gapic = broken_from_gapic
+    google_module = types.ModuleType("google")
+    api_core_module = types.ModuleType("google.api_core")
+    api_core_module.operation = fake_operation_module
+    monkeypatch.setitem(sys.modules, "google", google_module)
+    monkeypatch.setitem(sys.modules, "google.api_core", api_core_module)
+    monkeypatch.setitem(sys.modules, "google.api_core.operation", fake_operation_module)
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    err = second.episodes[0]["error"]
+    assert "pending" in err.lower() and "could not rebuild" in err.lower()
+    assert len(speech.requests) == 1 and storage.deletes == []
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+
+
+def test_gcp_resumed_interrupt_during_parse_keeps_pending_and_object(monkeypatch, tmp_path, capsys):
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-resume-interrupt"
+
+    def unavailable(request):
+        raise _GcpApiError("down", code=14)
+
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: unavailable, operation_name=op_name)
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    assert "pending operation" in first.episodes[0]["error"]
+    uri = speech.requests[0].files[0].uri
+    response = _gcp_word_response(_GcpRec(files=[_GcpRec(uri=uri)]), "Resumed.", [_gcp_word("Resumed.", 0.1, 0.4)])
+    speech.get_operation = lambda request=None: _GcpOperation(speech, response, name=op_name, done_state=True, has_error=False)
+    monkeypatch.setattr(
+        ab,
+        "parse_gcp_transcript",
+        lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt()),
+    )
+    capsys.readouterr()
+    with pytest.raises(KeyboardInterrupt):
+        _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path, sleeps=[])
+    assert len(storage.uploads) == 1 and storage.deletes == []
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+    assert "cleanup deferred" in capsys.readouterr().out.lower()
 
 
 def test_gcp_resume_wraps_raw_operation_through_from_gapic(monkeypatch, tmp_path):

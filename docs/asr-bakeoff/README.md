@@ -445,12 +445,13 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   printing the key path, project id, bucket name or any key value. `chirp_2` defaults to `us-central1`; `chirp_3`
   defaults to `us`; both use the regional endpoint `<location>-speech.googleapis.com` and a recognizer under that
   location. Neither model supports the `global` endpoint. `chirp_2` is offered in `us-central1`, `europe-west4` and
-  `asia-southeast1`; `chirp_3` accepts the documented locations `us`, `eu`, `asia-northeast1`, `asia-southeast1`
-  plus the preview regions `asia-south1`, `europe-west2`, `europe-west3` and `northamerica-northeast1`, and any
-  other value (including `global` and `us-central1`) is `NOT RUN` before upload
+  `asia-southeast1`; the current Chirp 3 model page lists only the `us` and `eu` multi-regions, so `chirp_3`
+  accepts only those two and any other override (including `global`, `us-central1`, or retired preview regions) is
+  `NOT RUN` before upload. Query the Locations API for live availability
   ([Chirp 2](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-2),
   [Chirp 3](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3),
-  [supported languages and locations](https://docs.cloud.google.com/speech-to-text/docs/speech-to-text-supported-languages)).
+  [supported languages](https://docs.cloud.google.com/speech-to-text/docs/speech-to-text-supported-languages),
+  [Locations API](https://docs.cloud.google.com/speech-to-text/docs/locations)).
   The request sets `language_codes=["en-US"]`, automatic punctuation, word time offsets, automatic decoding and
   inline output for the single uploaded file
   ([BatchRecognize](https://docs.cloud.google.com/speech-to-text/docs/batch-recognize)).
@@ -461,14 +462,16 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   gaps through the existing `chunk_wav` helper and every word/segment offset is shifted back onto the original
   timeline. `--cleanup` deletes each uploaded object after its episode finishes or fails definitely, including
   after a per-file recognition error or a definite pre-execution rejection (local temporary files are always
-  removed). A `BatchRecognize` operation that finishes with an error status, whether `operation.result()` raises
-  that error or a completed response carries a per-file error, is terminal: its pending record is cleared, the
-  object is deleted under `--cleanup`, and the failure is reported once without retrying the operation within
-  the same run. It never deletes the object of a still-pending operation: when an ambiguous submission error, an
-  interrupt during the request, or a polling failure that only leaves the status unknown leaves the operation
-  active, cleanup is deferred and logged, and the object is kept so a resume can poll the operation without
-  resubmitting the audio; it is deleted once the operation completes or fails terminally (or on a rerun that
-  finishes it).
+  removed). A `BatchRecognize` operation that finishes with an error status (the operation reports done with an
+  error, whether `operation.result()` raises that error or a completed response carries a per-file error) is
+  terminal: its pending record is cleared, the object is deleted under `--cleanup`, and the failure is reported
+  once without retrying the operation within the same run. A done operation without an error whose result polling
+  fails, and a local parse/cache failure or interrupt after `result()` returned, keep the pending record and the
+  object: cleanup is deferred and logged, so a rerun re-polls the completed operation instead of resubmitting the
+  audio. It never deletes the object of a still-pending operation: an ambiguous submission error, an interrupt
+  during the request, or a fetch/polling failure that leaves the status unknown keeps the pending record, defers
+  cleanup and logs it, so a resume can poll the operation without resubmitting the audio; the object is deleted
+  once the operation completes successfully or fails terminally (or on a rerun that finishes it).
 - **Glossary arm.** `--gcp-arm none` (default, logged) sends no hints; `--gcp-arm glossary` takes the show's
   glossary terms through the same `find_glossary` + `inventory_of` lookup as the Fish and Granite arms and sends
   them as an inline `SpeechAdaptation` `PhraseSet` of phrase hints (up to 1,000 phrases, each at most 100
@@ -504,7 +507,8 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   audio. The pending marker is cleared on definite pre-execution rejections (gRPC `INVALID_ARGUMENT` 3,
   `NOT_FOUND` 5, `PERMISSION_DENIED` 7, `UNAUTHENTICATED` 16 or HTTP 400/401/403/404) and on a terminal operation
   error status; `CANCELLED` (1), HTTP 499 and unknown submission errors are treated as ambiguous and keep the
-  marker, as does a polling failure that leaves the operation status unknown. With `--out`, the append-only JSONL cache also
+  marker, as do a done-without-error result polling failure and local parse/cache failures. With `--out`, the
+  append-only JSONL cache also
   stores finished chunks and episodes
   keyed by input, model, location, arm and phrase list, so a rerun resumes without uploading or submitting a
   finished file again.

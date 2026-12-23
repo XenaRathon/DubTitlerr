@@ -3829,9 +3829,9 @@ def run_fish(
 #     up to 1,000 biasing phrases per request) and word timestamps; word-level confidence is
 #     not a true confidence score.
 #   Supported locs https://docs.cloud.google.com/speech-to-text/docs/speech-to-text-supported-languages
-#     chirp_3 locations used below: us, eu, asia-northeast1, asia-southeast1 (GA) plus preview
-#     asia-south1, europe-west2, europe-west3, northamerica-northeast1; unknown locations are
-#     NOT RUN before upload (global and us-central1 are not chirp_3 locations).
+#     The current Chirp 3 model page lists only the us and eu multi-regions; other overrides
+#     (including global, us-central1 and retired preview regions) are NOT RUN before upload.
+#     Users can query the Locations API for the live availability.
 #   BatchRecognize https://docs.cloud.google.com/speech-to-text/docs/batch-recognize
 #     Audio must be in Cloud Storage. Output can be inline for a single-file request
 #     (InlineOutputConfig). Dynamic batching is shown with chirp_3 and is cheaper/longer
@@ -3850,18 +3850,7 @@ GCP_PREFIX = "gcp:"
 GCP_MODELS = ("chirp_2", "chirp_3")
 GCP_DEFAULT_LOCATIONS = {"chirp_2": "us-central1", "chirp_3": "us"}
 GCP_CHIRP2_LOCATIONS = frozenset(("us-central1", "europe-west4", "asia-southeast1"))
-GCP_CHIRP3_LOCATIONS = frozenset(
-    (
-        "us",
-        "eu",
-        "asia-northeast1",
-        "asia-southeast1",
-        "asia-south1",
-        "europe-west2",
-        "europe-west3",
-        "northamerica-northeast1",
-    )
-)
+GCP_CHIRP3_LOCATIONS = frozenset(("us", "eu"))
 GCP_ARMS = ("none", "glossary")
 GCP_ARM_DEFAULT = "none"
 GCP_LANGUAGE = "en-US"
@@ -3920,6 +3909,10 @@ class GcpBudget:
 
 class GcpError(ApiError):
     """A Google Cloud Speech-to-Text request or result error."""
+
+
+class GcpFileError(GcpError):
+    """A per-file error reported inside a completed BatchRecognize response."""
 
 
 def is_gcp_name(name: str) -> bool:
@@ -4099,45 +4092,34 @@ def _gcp_definite_rejection(exc) -> bool:
     return _gcp_status_code(exc) in GCP_DEFINITE_REJECTION_CODES
 
 
-def _gcp_operation_done(operation) -> bool | None:
-    """True/False when the operation reports its done state, None when the status is unknown."""
+def _gcp_operation_error_status(operation) -> bool | None:
+    """True for done-with-error, False for done-with-response, None when not done or unknown."""
     if operation is None:
         return None
-    done = getattr(operation, "done", None)
-    if callable(done):
-        try:
-            value = done()
-        except Exception:
-            value = None
-        if isinstance(value, bool):
-            return value
-    elif isinstance(done, bool):
-        return done
-    inner = getattr(operation, "_operation", None)
-    if inner is None:
-        inner = getattr(operation, "operation", None)
-    if inner is not None:
-        has_field = getattr(inner, "HasField", None)
+    for obj in (getattr(operation, "_operation", None), getattr(operation, "operation", None), operation):
+        if obj is None:
+            continue
+        has_field = getattr(obj, "HasField", None)
         if callable(has_field):
             try:
                 if has_field("error"):
                     return True
+                if has_field("response"):
+                    return False
             except Exception:
                 pass
-        inner_done = getattr(inner, "done", None)
-        if isinstance(inner_done, bool):
-            return inner_done
+        err = getattr(obj, "error", None)
+        if err is not None and not callable(err):
+            return True
+        has_error = getattr(obj, "has_error", None)
+        if isinstance(has_error, bool):
+            return has_error
     return None
 
 
 def _gcp_operation_terminal(operation, exc=None) -> bool:
-    """An operation that reports done (an error status) is terminal; a status we could not learn is not."""
-    done = _gcp_operation_done(operation)
-    if done is True:
-        return True
-    if done is None and exc is not None and _gcp_definite_rejection(exc):
-        return True
-    return False
+    """Only an operation reported done with an error status is terminal; done-without-error or unknown is not."""
+    return _gcp_operation_error_status(operation) is True
 
 
 def _gcp_retry_call(fn, *, label: str, log, sleep, rng, redact, max_retries: int = API_MAX_RETRIES, retry_if=None):
@@ -4267,7 +4249,7 @@ def _gcp_file_transcript(response, uri: str, redact) -> object:
         code = _gcp_code(_gcp_get(err, "code", None))
         message = _gcp_get(err, "message", None)
         if code not in (None, 0) or message:
-            raise GcpError(_gcp_error_text(err, redact), code)
+            raise GcpFileError(_gcp_error_text(err, redact), code)
     inline = _gcp_get(file_result, "inline_result", None)
     inline_transcript = _gcp_get(inline, "transcript", None) if inline is not None else None
     deprecated_transcript = _gcp_get(file_result, "transcript", None)
@@ -4696,7 +4678,6 @@ def run_gcp(
                             )
                         log(f"pending operation {safe(op_name)}: resuming polling")
                         operation = None
-                        completed = False
                         try:
                             operation = _gcp_resume_operation(speech_client, cloud_speech, op_name)
                             response, rp, wp = _gcp_retry_call(
@@ -4708,18 +4689,8 @@ def run_gcp(
                                 redact=safe,
                                 retry_if=lambda exc, operation=operation: not _gcp_operation_terminal(operation, exc),
                             )
-                            ep["retries"] += rp
-                            ep["wait_s"] += wp
-                            completed = True
-                            if pending_object:
-                                pending_objects.discard(pending_object)
-                            transcript = _gcp_file_transcript(response, pending_uri, safe)
-                            result = parse_gcp_transcript(transcript, offset=offset)
-                            if cache:
-                                cache.put_chunk(input_key, index, result, offset, end)
-                                cache.clear_pending(input_key, index)
                         except Exception as exc:
-                            if completed or _gcp_operation_terminal(operation, exc):
+                            if _gcp_operation_terminal(operation, exc):
                                 if pending_object:
                                     pending_objects.discard(pending_object)
                                 if cache:
@@ -4736,6 +4707,42 @@ def run_gcp(
                                 getattr(exc, "retries", 0),
                                 getattr(exc, "waited", 0.0),
                             ) from None
+                        ep["retries"] += rp
+                        ep["wait_s"] += wp
+                        try:
+                            transcript = _gcp_file_transcript(response, pending_uri, safe)
+                        except GcpFileError as exc:
+                            if pending_object:
+                                pending_objects.discard(pending_object)
+                            if cache:
+                                cache.clear_pending(input_key, index)
+                            raise GcpError(
+                                f"operation {safe(op_name)} finished with an error: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        except Exception as exc:
+                            raise GcpError(
+                                f"pending operation {safe(op_name)}: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        try:
+                            result = parse_gcp_transcript(transcript, offset=offset)
+                            if cache:
+                                cache.put_chunk(input_key, index, result, offset, end)
+                                cache.clear_pending(input_key, index)
+                        except Exception as exc:
+                            raise GcpError(
+                                f"pending operation {safe(op_name)}: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        if pending_object:
+                            pending_objects.discard(pending_object)
                     else:
                         flac_path = os.path.join(td, f"gcp_{index:03d}.flac")
                         if not gcp_encode_flac(chunk_path, flac_path):
@@ -4808,7 +4815,7 @@ def run_gcp(
                                 uri=uri,
                                 object_name=object_name,
                             )
-                        completed = False
+                        label = f"operation {safe(op_name)}" if op_name else "operation"
                         try:
                             response, ro, wo = _gcp_retry_call(
                                 lambda operation=operation: operation.result(timeout=effective_timeout),
@@ -4819,21 +4826,11 @@ def run_gcp(
                                 redact=safe,
                                 retry_if=lambda exc, operation=operation: not _gcp_operation_terminal(operation, exc),
                             )
-                            ep["retries"] += ro
-                            ep["wait_s"] += wo
-                            completed = True
-                            pending_objects.discard(object_name)
-                            transcript = _gcp_file_transcript(response, uri, safe)
-                            result = parse_gcp_transcript(transcript, offset=offset)
-                            if cache:
-                                cache.put_chunk(input_key, index, result, offset, end)
-                                cache.clear_pending(input_key, index)
                         except Exception as exc:
-                            if completed or _gcp_operation_terminal(operation, exc):
+                            if _gcp_operation_terminal(operation, exc):
                                 pending_objects.discard(object_name)
                                 if cache:
                                     cache.clear_pending(input_key, index)
-                                label = f"operation {safe(op_name)}" if op_name else "operation"
                                 raise GcpError(
                                     f"{label} finished with an error: {safe(exc)}",
                                     _gcp_status_code(exc),
@@ -4848,6 +4845,44 @@ def run_gcp(
                                     getattr(exc, "waited", 0.0),
                                 ) from None
                             raise
+                        ep["retries"] += ro
+                        ep["wait_s"] += wo
+                        try:
+                            transcript = _gcp_file_transcript(response, uri, safe)
+                        except GcpFileError as exc:
+                            pending_objects.discard(object_name)
+                            if cache:
+                                cache.clear_pending(input_key, index)
+                            raise GcpError(
+                                f"{label} finished with an error: {safe(exc)}",
+                                _gcp_status_code(exc),
+                                0,
+                                0.0,
+                            ) from None
+                        except Exception as exc:
+                            if op_name:
+                                raise GcpError(
+                                    f"pending operation {safe(op_name)}: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    0,
+                                    0.0,
+                                ) from None
+                            raise
+                        try:
+                            result = parse_gcp_transcript(transcript, offset=offset)
+                            if cache:
+                                cache.put_chunk(input_key, index, result, offset, end)
+                                cache.clear_pending(input_key, index)
+                        except Exception as exc:
+                            if op_name:
+                                raise GcpError(
+                                    f"pending operation {safe(op_name)}: {safe(exc)}",
+                                    _gcp_status_code(exc),
+                                    0,
+                                    0.0,
+                                ) from None
+                            raise
+                        pending_objects.discard(object_name)
                     result_words = [{**word, "seg": word.get("seg", 0) + segment_base} for word in result.get("words", [])]
                     ep_words.extend(result_words)
                     ep_segments.extend(result.get("segments", []))
