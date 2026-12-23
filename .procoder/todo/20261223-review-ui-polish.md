@@ -72,3 +72,11 @@ Tests: web unit, bundle and full Playwright suite, the Python review UI tests, a
 ### Escalations
 
 - None for the task. Note: running all 36 `tests/test_review*.py` files in one process hit one pre-existing order-dependent failure in `tests/test_review_server.py::test_an_unset_token_is_generated_persisted_0600_and_required` (passes alone; no Python files were changed by this task).
+
+## Review
+
+c25b3df reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-ui-polish/reviewer-c25b3df.json
+criteria 3/3 met
+1. [F1] `web/src/app.css:1544` — nit: All three 390px screenshots in .team/review/review-ui-polish/ (dashboard-390.png, inbox-390.png, runs-390.png) show the left ~25-30px covered by the mobile sidebar drawer mid-transition. That matches .sidebar's 0.2s translateX(-100%) transition when the capture script resizes from 1440px to 390px without waiting (or opening a fresh 390px viewport), not a layout bug. Re-capture after the transition completes (or at 390px directly) if using these PNGs as visual sign-off.
+2. [F2] `web/src/pages/Dashboard.svelte:455` — nit: On phone cards (dashboard-390.png), nth-child(1) Show, nth-child(3) Episode, and nth-child(10) Updated span both columns, leaving nth-child(2) Season alone in the left half with empty space on the right. Span Season full width or pair Season with Stage/Status for tighter vertical rhythm.
+3. [F3] `` — info: Checks: git-ro HEAD equals c25b3df77ad0c38e6406d340ffe39512763bc319; criteria_sha256 matches 3dadf1c8...; git-ro status clean; diff origin/main...c25b3df stays inside Owns (20 files: web/, changelog.d/review-ui-polish.md, task file); review_server.workspace_asset returns 200 for all 4 Inter woff2 files; dist external URL scan clean; fonts.test.mjs + noLegacyHeaders.test.mjs passed (4/4); web unit tests passed (124/124); review UI Python tests passed (90/90). Not re-run in this sandbox: svelte-check, format:check, Playwright (264 passed in Result), and procoder check (0 blocking in Result).
