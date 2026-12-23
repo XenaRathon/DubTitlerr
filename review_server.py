@@ -809,7 +809,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                         errors.append(
                             {
                                 "index": index,
-                                "error": "a removal needs a line_start time and this queue entry has none; the entry stays pending",
+                                "error": "a removal needs a line_start time and this entry has none; the entry stays pending",
                             }
                         )
                         continue
