@@ -18,6 +18,7 @@ Read `~/work/code/.team/roles/coder.md`, `AGENTS.md` and `/home/xena/.agents/ski
 Hosted speech services must plug into the pipeline through one interface, so each provider (Gemini next, then Fish, Google, any OpenAI-compatible endpoint) is added without touching pipeline code. Today `ASR_BACKEND` picks faster-whisper or `asr_audiocpp.AudioCppModel` in `generate.py`; `tools/asr_bakeoff.py` already has request and parsing code for Gemini, Fish and Google that later stories will reuse.
 
 Decisions already made by the user:
+
 - A service that returns no word timestamps is refused with a message saying why, before anything is billed, checked with a short test clip when it is set up. (A local alignment model for such services is a later story; do not build it.)
 - No real provider is added in this story. Use a fake provider in tests.
 - Story #205 will add a monthly spending limit and cost estimate: give the interface a place for per-request cost and a pre-request check, without implementing the limit.
@@ -37,3 +38,34 @@ Test first: write the failing tests, commit them alone, run them and record the 
 ## Evidence
 
 ## Result
+
+Done. Hosted speech providers plug into the generate stage through one interface; a fake provider is registered and runs through `generate._load_model` / `generate.process` with no change to pipeline code. No real provider, no network and no live billing calls were added. Tests were committed first (red commit `f1cbfd5`), then the implementation (commit `2b4480c`). The branch was rebased onto current `origin/main` (`a2620f8`) and is not pushed.
+
+### What changed
+
+- `asr_provider.py` (new): `ASRProvider` ABC with abstract `transcribe(request)`, shared `run(request)` error boundary, `pre_request(request)` spending-limit hook (no limit implemented), `estimate_cost(request)` cost hook, `api_key_env_name()` / `api_key()` reading the key from an environment-variable name, `check_word_timestamps(clip_path)`, and `_redact` for key-safe messages. Adds `ASRRequest`, `ASRProviderError` (`ProviderError` alias), `ProviderModel` (WhisperModel-shaped adapter returning `ASRResult` directly), and the provider registry (`register_provider`, `unregister_provider`, `is_registered`, `create_provider` / `get_provider`, `normalize_provider_name`).
+- `asr_result.py`: added optional `ASRResult.cost_usd: float | None = None` for per-request cost and `has_word_timestamps(result)`.
+- `generate.py`: `ASR_BACKEND` now selects a registered hosted provider after checking word timestamps; `_backend_name`, `decoder_identity`, `write_words`, `_model_version` and `build_lastrun` record a provider-safe identity (`provider:<name>`, no key); `_transcribe_wav` accepts `ASRResult` directly from `ProviderModel`; setup `ASRProviderError` logs `FATAL` and exits 2 before episode extraction; provider failures propagate as `ASRProviderError` and never rebuild another model.
+- `settings_registry.py`: widened `ASR_BACKEND` validation/help for registered provider names; added `ASR_PROVIDER_TEST_CLIP` and `ASR_API_KEY_ENV` (both transcription, gen, next_show, advanced).
+- `tests/test_asr_provider.py` (new): fake provider, setup/timestamp refusal, missing clip, typed failure/no fallback, key handling and redaction, hook ordering, cost field, settings registration.
+- `changelog.d/asr-provider-seam.md`: Added and Contract changes entries for the new env vars and provider selection.
+- `Dockerfile.builder`: added `asr_provider.py` to the runtime COPY line so the image test stays true.
+
+### Test-first evidence
+
+RED commit `f1cbfd5` (`20261223-asr-provider-seam: failing tests for hosted provider seam`) alone on top of dispatch; before implementation, `PATH=../DubTitlerr/.venv/bin:$PATH pytest -q tests/test_asr_provider.py` failed collection with `ModuleNotFoundError: No module named 'asr_provider'` (exit 2). Final targeted run: `PATH=../DubTitlerr/.venv/bin:$PATH python -m pytest tests/test_asr_provider.py` -> `10 passed in 0.33s`.
+
+### Acceptance evidence
+
+- **One interface, fake provider through generate:** `test_a_registered_fake_provider_runs_through_generate_without_pipeline_changes`, `test_a_fake_provider_result_flows_through_generate_process`, `test_the_pre_request_hook_runs_before_every_provider_transcribe_call` pass; the fake is registered with `register_provider("fake", provider)`, selected with `ASR_BACKEND=fake`, loaded via `generate._load_model()` / `ProviderModel`, and `generate.process()` commits its result; `WhisperModel` is patched to raise if constructed.
+- **No word timestamps refused before episode audio:** `test_selecting_a_provider_whose_test_clip_has_no_word_timestamps_fails_before_episode_audio` asserts the clip is the only request, `extract_wav` is never called, `SystemExit(2)` and the message says `word timestamps` / `before any episode audio`; `test_a_missing_test_clip_setting_is_refused_before_contacting_the_provider` asserts `ASR_PROVIDER_TEST_CLIP` is required before any provider request.
+- **API keys by env name, never logged or persisted:** `test_api_key_is_read_by_environment_variable_name` sets `ASR_API_KEY_ENV=FAKE_ASR_KEY` and checks the provider reads the key value from `FAKE_ASR_KEY`; `test_provider_api_key_is_never_logged_or_written_to_cache_stamp_or_crash_files` leaks the key in an underlying exception text and asserts it is absent from stdout/stderr, every file under the run directory (crash/lastrun), `decoder_identity()`, and the words cache. `ASRProvider.run` redacts `ASRProviderError` messages and discards underlying exception text, replacing it with the exception type only.
+- **One typed error, no fallback:** `test_provider_failure_raises_one_typed_error_and_never_falls_back_to_another_model` runs `generate.process()` with a provider whose clip check passes and episode request fails; `ASRProviderError` is raised and `WhisperModel` is never instantiated. `main()` catches setup `ASRProviderError` as `FATAL` exit 2 and episode failures as `ERROR ASRProviderError` without reloading another backend.
+- **Local turbo and audio.cpp unchanged:** existing `tests/test_asr_result.py`, `tests/test_asr_audiocpp.py`, `tests/test_generate.py` and `tests/test_generate_batch.py` pass unchanged; targeted command `PATH=../DubTitlerr/.venv/bin:$PATH python -m pytest tests/test_asr_provider.py tests/test_asr_result.py tests/test_asr_audiocpp.py tests/test_generate.py tests/test_generate_batch.py` -> `218 passed in 2.34s`. Full suite: `PATH=../DubTitlerr/.venv/bin:$PATH python -m pytest` -> `6502 passed, 1 skipped in 326.66s`, exit 0.
+- **Gate:** `git diff --name-only origin/main | PATH=../DubTitlerr/.venv/bin:$PATH procoder check --paths-from -` -> exit 0, 0 blocking findings (only non-blocking hygiene/info findings listed).
+
+### Escalations / notes
+
+- **Outside listed Owns:** `Dockerfile.builder` was edited (one token in the existing `COPY` line: `asr_provider.py`) because `tests/test_dockerfile_copy.py` failed with `not COPY'd into the image but imported at runtime: {'asr_provider.py': ['generate.py']}`; without it the runtime image would ImportError on startup. Revert/relocate if the merge owner prefers a different packaging fix.
+- **Test clip:** no license-clean speech clip was available, so the check takes a clip path (`ASR_PROVIDER_TEST_CLIP`); tests use a temporary dummy file because the fake provider only needs the path. Deployment needs a short license-clean English speech clip (the provider sends it for the word-timestamp check) and must set `ASR_PROVIDER_TEST_CLIP` to its path.
+- **Key configuration:** a provider may set a fixed `api_key_env` class attribute (the environment variable name) or rely on the generic `ASR_API_KEY_ENV` setting; the value is never logged or written.
