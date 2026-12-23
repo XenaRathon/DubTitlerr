@@ -420,6 +420,77 @@ a write failure is logged without masking the original error.
 pricing page marks "Used to improve our products: Yes"; the logs policy says unpaid-services data may be reviewed by
 humans. Only run it on audio you may send to Google, and use a paid project if that is not acceptable.
 
+## Running a Google Cloud Speech-to-Text entrant (`gcp:<model>`)
+
+`--models gcp:chirp_2` and `--models gcp:chirp_3` add Google Cloud Speech-to-Text V2 entrants using the
+regional `BatchRecognize` API from Cloud Storage. They are optional tools with two extra packages, imported
+lazily only when a `gcp:` entrant actually runs; the pipeline has no dependency on them. Install both in a
+separate venv:
+
+```sh
+python3.11 -m venv .venv-gcp
+.venv-gcp/bin/pip install google-cloud-speech google-cloud-storage
+export GOOGLE_APPLICATION_CREDENTIALS=...   # path to a service-account key; the harness never prints it
+export GCP_PROJECT_ID=...
+export GCS_BUCKET=...                       # bucket name; objects go under dubtitlerr-stt-tests/
+# optional: override the model default location with GCP_STT_LOCATION
+.venv-gcp/bin/python tools/asr_bakeoff.py "$EP1" "$EP2" \
+  --models gcp:chirp_2,gcp:chirp_3 --gcp-arm none \
+  --ref "$(basename "$EP2")=$EP2_SDH_SRT" --out /scratch/gcp.json
+```
+
+- **Credentials and missing settings.** Authentication uses only `GOOGLE_APPLICATION_CREDENTIALS`; the project
+  comes from `GCP_PROJECT_ID`, the bucket from `GCS_BUCKET` and the location from `GCP_STT_LOCATION`. A missing
+  variable, project or bucket, or missing packages, makes the entrant `NOT RUN` naming what is missing, without
+  printing the key path, project id, bucket name or any key value. `chirp_2` defaults to `us-central1`; `chirp_3`
+  defaults to `us`; both use the regional endpoint `<location>-speech.googleapis.com` and a recognizer under that
+  location. Neither model supports the `global` endpoint; `chirp_2` is offered in `us-central1`, `europe-west4` and
+  `asia-southeast1` ([Chirp 2](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-2),
+  [Chirp 3](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3)). The request sets
+  `language_codes=["en-US"]`, automatic punctuation, word time offsets, automatic decoding and inline output for
+  the single uploaded file ([BatchRecognize](https://docs.cloud.google.com/speech-to-text/docs/batch-recognize)).
+- **Audio and cleanup.** Audio is extracted through the harness's English-dub path and encoded by `ffmpeg` to
+  mono 16 kHz FLAC with `-vn -ac 1 -ar 16000 -c:a flac`, then uploaded under
+  `gs://<GCS_BUCKET>/dubtitlerr-stt-tests/`. Only FLAC is uploaded. `chirp_2` sends a full episode (up to 8
+  hours); `chirp_3` accepts at most 20 minutes per file with word timestamps, so longer audio is split at quiet
+  gaps through the existing `chunk_wav` helper and every word/segment offset is shifted back onto the original
+  timeline. `--cleanup` deletes each uploaded object after its episode, including after a failure or interrupt
+  (local temporary files are always removed).
+- **Glossary arm.** `--gcp-arm none` (default, logged) sends no hints; `--gcp-arm glossary` takes the show's
+  glossary terms through the same `find_glossary` + `inventory_of` lookup as the Fish and Granite arms and sends
+  them as an inline `SpeechAdaptation` `PhraseSet` of phrase hints (up to 1,000 phrases, each at most 100
+  characters, at most 100,000 characters per request; the 1,000 cap is the documented `chirp_3` limit and fits
+  inside `chirp_2`'s 1,200-per-PhraseSet limit — see
+  [model adaptation](https://docs.cloud.google.com/speech-to-text/docs/model-adaptation) and
+  [quotas](https://docs.cloud.google.com/speech-to-text/docs/quotas)). The arm is in the report label
+  (`(arm=none)` / `(arm=glossary)`) and the cache key.
+- **Cues from `reflow.py`.** Every episode's words go through the repository's `reflow.reflow` (42 characters per
+  line, 2 lines, 17 characters/second, 0.83–7.0 seconds, sentence and pause splits); there is no second grouping.
+  The report carries each episode's `cue_count` and the entry total, titled word times and `wall_s`/`runtime_s`.
+  `--gcp-srt-dir DIR` writes `<stem>.gcp-<model>.srt`. If `reflow` cannot satisfy a profile rule, the episode
+  reports the named fault (`over_line_len`, `over_lines`, `over_chars`, `over_cps`, `over_max_duration`,
+  `under_min_duration`) in `cue_profile_faults`, or errors naming the 0.83 s minimum-duration/non-overlap cascade.
+- **Unknown confidence.** The Chirp docs say word-level confidence is returned but is not a true confidence score
+  (`chirp_3` lists it as unsupported; `chirp_2` says the returned value isn't truly a confidence score). Like the
+  Fish entrant, the report and every episode carry `confidence_source: none`,
+  `confidence_missing_fields: ["avg_logprob", "no_speech_prob", "prob"]`, and no word `prob` is reported.
+- **Cost guard and resume.** Before any upload the harness prints the estimated minutes and price for the episodes
+  not already cached, and refuses the run when the estimate is above `--gcp-max-usd` (default 10, logged). The
+  estimate uses the standard Speech-to-Text V2 rate of $0.016/min for the first 500,000 minutes, billed per second
+  and per channel; only mono FLAC is uploaded so there is one channel. The pricing page and BatchRecognize guide
+  document a cheaper dynamic-batching option ($0.003/min, up to 24 hour turnaround) with the `chirp_3` sample and
+  `chirp` (V2 only) in the dynamic-batch list; `chirp_2` dynamic batching is not documented, so this entrant uses
+  standard batch for both models ([pricing](https://cloud.google.com/speech-to-text/pricing)). With `--out`, the
+  append-only JSONL cache stores finished chunks and episodes keyed by input, model, location, arm and phrase list,
+  so a rerun resumes without uploading or submitting a finished file again.
+- **Live test.** The one live test is marked `gcp_live` and skipped unless `--run-gcp-stt` is passed; it also needs
+  `GCP_LIVE_VIDEO` pointing at a short local clip plus the Google environment variables above. The default test
+  run is offline and makes no Google call.
+
+**Privacy.** A `gcp:` entrant uploads the episode's dub audio, a commercial recording, to Google Cloud Storage and
+sends it to Google Cloud Speech-to-Text. Check your Google Cloud data-retention and billing terms before running it,
+and only send audio you are allowed to upload.
+
 ## Vocal separation for the bake-off
 
 `tools/separate_vocals.py` caches 16 kHz mono vocals stems for the bake-off (setup and outputs in

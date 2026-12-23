@@ -5308,3 +5308,862 @@ def test_crisper_verbatim_cutoff_does_not_penalise_pairwise_agreement():
     }
     assert ab.pairwise_agreement([crisper, whisper]) == {"crisper verbatim|whisper": 0.0}
     assert crisper["episodes"][0]["text"] == "the th- thursday"
+
+
+# ------------------------------------------------------------------ Google Cloud Speech-to-Text entrant
+
+GCP_PROJECT_SENTINEL = "project-SENTINEL-do-not-print"
+GCP_BUCKET_SENTINEL = "bucket-SENTINEL-do-not-print"
+GCP_CRED_SENTINEL = "credential-SENTINEL-do-not-print"
+
+
+class _GcpRec:
+    def __init__(self, **kwargs):
+        self.__dict__.update(kwargs)
+
+
+class _GcpApiError(Exception):
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code
+
+
+def _gcp_cloud_speech():
+    phrase = type("Phrase", (_GcpRec,), {})
+    phrase_set = type("PhraseSet", (_GcpRec,), {"Phrase": phrase})
+    adaptation_phrase_set = type("AdaptationPhraseSet", (_GcpRec,), {})
+    speech_adaptation = type("SpeechAdaptation", (_GcpRec,), {"AdaptationPhraseSet": adaptation_phrase_set})
+    strategy = types.SimpleNamespace(DYNAMIC_BATCHING=1, PROCESSING_STRATEGY_UNSPECIFIED=0)
+    batch_request = type("BatchRecognizeRequest", (_GcpRec,), {"ProcessingStrategy": strategy})
+    return types.SimpleNamespace(
+        AutoDetectDecodingConfig=_GcpRec,
+        RecognitionFeatures=_GcpRec,
+        RecognitionConfig=_GcpRec,
+        SpeechAdaptation=speech_adaptation,
+        PhraseSet=phrase_set,
+        BatchRecognizeRequest=batch_request,
+        BatchRecognizeFileMetadata=_GcpRec,
+        RecognitionOutputConfig=_GcpRec,
+        InlineOutputConfig=_GcpRec,
+    )
+
+
+class _GcpBlob:
+    def __init__(self, bucket, name):
+        self.bucket, self.name = bucket, name
+
+    def upload_from_filename(self, filename, **kwargs):
+        if self.bucket.fail_upload:
+            raise RuntimeError("upload failed " + self.bucket.storage.bucket_name)
+        self.bucket.storage.uploads.append((self.name, filename))
+        try:
+            with open(filename, "rb") as f:
+                self.bucket.storage.contents[self.name] = f.read()
+        except OSError:
+            self.bucket.storage.contents[self.name] = b""
+
+    def delete(self):
+        self.bucket.storage.deletes.append(self.name)
+        if self.bucket.fail_delete:
+            raise RuntimeError("delete failed " + self.bucket.storage.bucket_name)
+
+
+class _GcpBucket:
+    def __init__(self, storage):
+        self.storage = storage
+        self.fail_upload = False
+        self.fail_delete = False
+
+    def blob(self, name):
+        return _GcpBlob(self, name)
+
+
+class _GcpStorageClient:
+    def __init__(self):
+        self.bucket_name = ""
+        self.bucket_obj = _GcpBucket(self)
+        self.requested_buckets = []
+        self.uploads = []
+        self.deletes = []
+        self.contents = {}
+
+    def bucket(self, name):
+        self.bucket_name = name
+        self.requested_buckets.append(name)
+        return self.bucket_obj
+
+
+class _GcpOperation:
+    def __init__(self, client, reply, request=None):
+        self.client, self.reply, self.request = client, reply, request
+
+    def result(self, timeout=None):
+        self.client.timeouts.append(timeout)
+        if isinstance(self.reply, BaseException):
+            raise self.reply
+        if callable(self.reply):
+            return self.reply(self.request)
+        return self.reply
+
+
+class _GcpSpeechClient:
+    def __init__(self, replies=None, reply_fn=None, client_options=None):
+        self.replies = list(replies or [])
+        self.reply_fn = reply_fn
+        self.client_options = client_options
+        self.requests = []
+        self.timeouts = []
+        self.calls = 0
+
+    def batch_recognize(self, request=None):
+        self.requests.append(request)
+        index = self.calls
+        self.calls += 1
+        if self.reply_fn is not None:
+            reply = self.reply_fn(request, index)
+        elif self.replies:
+            reply = self.replies.pop(0)
+        else:
+            raise AssertionError("no scripted GCP reply")
+        if isinstance(reply, BaseException):
+            raise reply
+        return _GcpOperation(self, reply, request)
+
+
+def _gcp_sdk(speech_client=None, storage_client=None):
+    speech_client = speech_client or _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)])
+    )
+    storage_client = storage_client or _GcpStorageClient()
+    sdk = types.SimpleNamespace()
+    sdk.cloud_speech = _gcp_cloud_speech()
+    sdk.speech_client = speech_client
+    sdk.storage_client = storage_client
+    sdk.client_options = []
+    sdk.ClientOptions = lambda **kw: _GcpRec(**kw)
+
+    def speech_client_factory(client_options=None):
+        sdk.client_options.append(client_options)
+        return speech_client
+
+    class StorageModule:
+        @staticmethod
+        def Client():
+            return storage_client
+
+    sdk.SpeechClient = speech_client_factory
+    sdk.storage = StorageModule()
+    return sdk
+
+
+def _gcp_word(word, start, end, confidence=0.99):
+    return _GcpRec(word=word, start_offset=start, end_offset=end, confidence=confidence)
+
+
+def _gcp_word_response(request, text, words, end=None):
+    uri = request.files[0].uri
+    alt = _GcpRec(transcript=text, words=list(words), confidence=0.99)
+    result = _GcpRec(alternatives=[alt])
+    if end is not None:
+        result.result_end_offset = end
+    transcript = _GcpRec(results=[result])
+    return _GcpRec(results={uri: _GcpRec(error=None, inline_result=_GcpRec(transcript=transcript))})
+
+
+def _gcp_error_response(request, code, message):
+    uri = request.files[0].uri
+    return _GcpRec(results={uri: _GcpRec(error=_GcpRec(code=code, message=message), inline_result=None)})
+
+
+def _gcp_env(monkeypatch):
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", GCP_CRED_SENTINEL)
+    monkeypatch.setenv("GCP_PROJECT_ID", GCP_PROJECT_SENTINEL)
+    monkeypatch.setenv("GCS_BUCKET", GCP_BUCKET_SENTINEL)
+    monkeypatch.delenv("GCP_STT_LOCATION", raising=False)
+
+
+def _gcp_audio(monkeypatch, seconds=2, duration_s=None):
+    _local_audio(monkeypatch, seconds=seconds)
+    duration = float(seconds if duration_s is None else duration_s)
+    monkeypatch.setattr(ab, "gcp_media_duration_s", lambda video: duration)
+    monkeypatch.setattr(ab, "gcp_encode_flac", lambda wav, flac: _gcp_make_dummy_flac(flac))
+
+
+def _gcp_make_dummy_flac(path):
+    with open(path, "wb") as f:
+        f.write(b"fLaC\x00dummy-flac")
+    return True
+
+
+def _run_gcp(monkeypatch, sdk=None, videos=("Show - S01E01.mkv",), seconds=2, duration_s=None, sleeps=None, **kw):
+    _gcp_audio(monkeypatch, seconds=seconds, duration_s=duration_s)
+    _gcp_env(monkeypatch)
+    sdk = sdk or _gcp_sdk()
+    runner = kw.pop("runner", None) or ab.run_gcp
+    sleeps = sleeps if sleeps is not None else []
+    return runner(
+        kw.pop("name", "gcp:chirp_2"),
+        list(videos),
+        sdk=sdk,
+        sleep=sleeps.append,
+        rng=random.Random(7),
+        **kw,
+    )
+
+
+@pytest.mark.parametrize("name", ["gcp:chirp_2", "gcp:chirp_3"])
+def test_gcp_names_route_to_the_gcp_runner(monkeypatch, name):
+    seen = []
+
+    def fake_run_gcp(n, videos, **kw):
+        seen.append((n, kw))
+        run = ab.GcpRun(n)
+        run.gcp_arm = kw.get("arm") or "none"
+        run.error = "stub"
+        return run
+
+    monkeypatch.setattr(ab, "run_gcp", fake_run_gcp)
+    entry = ab.run_entrant(name, ["x.mkv"], "int8", "/models", "cuda", gcp_arm="glossary")
+    assert seen[0][0] == name
+    assert entry["family"] == "google-cloud-speech"
+    assert entry["model"] == f"{name} (arm=glossary)"
+    assert ab.is_gcp_name(name)
+    assert ab._is_non_gpu_entrant(name)
+    assert ab._entrant_family(name) == "google-cloud-speech"
+
+
+def test_gcp_label_carries_the_arm_and_defaults_are_model_specific():
+    assert ab.gcp_label("gcp:chirp_2", "none") == "gcp:chirp_2 (arm=none)"
+    assert ab.gcp_label("gcp:chirp_3", "glossary") == "gcp:chirp_3 (arm=glossary)"
+    assert ab.gcp_default_location("chirp_2") == "us-central1"
+    assert ab.gcp_default_location("chirp_3") == "us"
+    assert ab.gcp_endpoint("us-central1") == "us-central1-speech.googleapis.com"
+    assert ab.gcp_endpoint("us") == "us-speech.googleapis.com"
+
+
+def test_gcp_request_shape_and_report_fields(monkeypatch, capsys):
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_word_response(
+            req,
+            "Hello there.",
+            [_gcp_word("Hello", 0.0, 0.3), _gcp_word("there.", 0.3, 0.6)],
+        )
+    )
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1)
+    assert run.ok and run.family == "google-cloud-speech"
+    assert sdk.client_options[0].api_endpoint == "us-central1-speech.googleapis.com"
+    assert len(speech.requests) == 1
+    req = speech.requests[0]
+    assert req.recognizer == f"projects/{GCP_PROJECT_SENTINEL}/locations/us-central1/recognizers/_"
+    assert req.config.model == "chirp_2"
+    assert req.config.language_codes == ["en-US"]
+    assert req.config.features.enable_word_time_offsets is True
+    assert req.config.features.enable_automatic_punctuation is True
+    assert req.config.auto_decoding_config is not None
+    assert getattr(req.config, "adaptation", None) is None
+    assert isinstance(req.recognition_output_config.inline_response_config, _GcpRec)
+    uri = req.files[0].uri
+    assert uri.startswith(f"gs://{GCP_BUCKET_SENTINEL}/dubtitlerr-stt-tests/")
+    assert uri.endswith(".flac")
+    assert len(storage.uploads) == 1
+    upload_name, local_file = storage.uploads[0]
+    assert uri.endswith(upload_name)
+    assert local_file.endswith(".flac")
+    assert storage.contents[upload_name].startswith(b"fLaC")
+    assert not os.path.exists(local_file), "--cleanup=false still removes the local temp file"
+    ep = run.episodes[0]
+    assert ep["text"] == "Hello there."
+    assert ep["cue_count"] >= 1
+    assert ep["wall_s"] >= 0
+    assert ep["confidence_source"] == "none"
+    assert [w["text"] for w in run.words] == ["Hello", "there."]
+    assert all("prob" not in w for w in run.words)
+    out = capsys.readouterr().out
+    assert GCP_PROJECT_SENTINEL not in out and GCP_BUCKET_SENTINEL not in out and GCP_CRED_SENTINEL not in out
+    assert "NOT RUN" not in out
+
+
+def test_gcp_chirp3_defaults_to_us_and_override_location_changes_endpoint(monkeypatch):
+    speech = _GcpSpeechClient()
+    sdk = _gcp_sdk(speech)
+    _run_gcp(monkeypatch, sdk=sdk, name="gcp:chirp_3", seconds=1)
+    assert sdk.client_options[0].api_endpoint == "us-speech.googleapis.com"
+    assert speech.requests[0].recognizer == f"projects/{GCP_PROJECT_SENTINEL}/locations/us/recognizers/_"
+    assert speech.requests[0].config.model == "chirp_3"
+
+    speech2 = _GcpSpeechClient()
+    sdk2 = _gcp_sdk(speech2)
+    _gcp_audio(monkeypatch, seconds=1)
+    _gcp_env(monkeypatch)
+    monkeypatch.setenv("GCP_STT_LOCATION", "europe-west4")
+    run = ab.run_gcp("gcp:chirp_2", ["e.mkv"], sdk=sdk2, sleep=lambda s: None, rng=random.Random(7))
+    assert run.ok
+    assert sdk2.client_options[0].api_endpoint == "europe-west4-speech.googleapis.com"
+    assert speech2.requests[0].recognizer == f"projects/{GCP_PROJECT_SENTINEL}/locations/europe-west4/recognizers/_"
+
+
+@pytest.mark.parametrize("name,location", [("gcp:chirp_3", "global"), ("gcp:chirp_2", "us"), ("gcp:chirp_2", "global")])
+def test_gcp_refuses_invalid_locations_before_any_request(monkeypatch, capsys, name, location):
+    speech = _GcpSpeechClient()
+    sdk = _gcp_sdk(speech)
+    _gcp_audio(monkeypatch, seconds=1)
+    _gcp_env(monkeypatch)
+    monkeypatch.setenv("GCP_STT_LOCATION", location)
+    run = ab.run_gcp(name, ["e.mkv"], sdk=sdk, sleep=lambda s: None, rng=random.Random(7))
+    assert not run.ok and "location" in run.error.lower()
+    assert speech.requests == []
+    assert "NOT RUN" in capsys.readouterr().out
+
+
+def test_gcp_unknown_model_is_not_run(monkeypatch, capsys):
+    speech = _GcpSpeechClient()
+    sdk = _gcp_sdk(speech)
+    _gcp_audio(monkeypatch, seconds=1)
+    _gcp_env(monkeypatch)
+    run = ab.run_gcp("gcp:chirp_9", ["e.mkv"], sdk=sdk, sleep=lambda s: None, rng=random.Random(7))
+    assert not run.ok and "chirp_2" in run.error and "chirp_3" in run.error
+    assert speech.requests == []
+    assert "NOT RUN" in capsys.readouterr().out
+
+
+def test_gcp_encode_flac_uses_only_mono_16k_flac_ffmpeg_args(monkeypatch, tmp_path):
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        out = cmd[-1]
+        with open(out, "wb") as f:
+            f.write(b"fLaC")
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(ab.subprocess, "run", fake_run)
+    wav = tmp_path / "in.wav"
+    wav.write_bytes(b"RIFF")
+    flac = tmp_path / "out.flac"
+    assert ab.gcp_encode_flac(str(wav), str(flac)) is True
+    (cmd,) = calls
+    joined = " ".join(cmd)
+    assert cmd[0] == "ffmpeg"
+    for flag in ("-vn", "-ac", "1", "-ar", "16000", "-c:a", "flac"):
+        assert flag in cmd
+    assert cmd[cmd.index("-ac") + 1] == "1"
+    assert cmd[cmd.index("-ar") + 1] == "16000"
+    assert cmd[cmd.index("-c:a") + 1] == "flac"
+    assert cmd[-1] == str(flac) and str(wav) in cmd
+    assert "pcm_s16le" not in joined and ".wav" not in flac.suffix
+
+
+def test_gcp_audio_chunks_splits_chirp3_but_not_chirp2(tmp_path):
+    wav = tmp_path / "episode.wav"
+    _write_silence_wav(wav, seconds=5)
+    chunks = ab.gcp_audio_chunks(str(wav), "chirp_3", str(tmp_path), limit_s=2.0)
+    assert len(chunks) >= 2
+    assert chunks[0][0] == 0.0
+    offsets = [off for off, *_ in chunks]
+    assert offsets == sorted(offsets)
+    for off, path, end in chunks:
+        assert os.path.exists(path) and end - off <= 2.0 + 1e-6
+    whole = ab.gcp_audio_chunks(str(wav), "chirp_2", str(tmp_path), limit_s=2.0)
+    assert len(whole) == 1 and whole[0][0] == 0.0
+
+
+def test_gcp_chirp3_long_audio_splits_at_quiet_gaps_and_shifts_word_offsets(monkeypatch):
+    monkeypatch.setattr(ab, "GCP_CHIRP3_LIMIT_S", 2.0)
+    offsets = []
+    real_chunk = ab.chunk_wav
+
+    def spy_chunk(wav_path, chunk_s, out_dir, **kwargs):
+        chunks = real_chunk(wav_path, chunk_s, out_dir, **kwargs)
+        offsets.extend(off for off, _ in chunks)
+        return chunks
+
+    monkeypatch.setattr(ab, "chunk_wav", spy_chunk)
+    calls = []
+
+    def reply_fn(req, idx):
+        calls.append(idx)
+        t = 0.1 + idx * 0.05
+        return _gcp_word_response(req, f"word{idx}", [_gcp_word(f"word{idx}", t, t + 0.2)])
+
+    speech = _GcpSpeechClient(reply_fn=reply_fn)
+    sdk = _gcp_sdk(speech)
+    run = _run_gcp(monkeypatch, sdk=sdk, name="gcp:chirp_3", seconds=4, duration_s=4)
+    assert run.ok and len(offsets) >= 2 and len(calls) == len(offsets)
+    assert len(run.words) == len(offsets)
+    for idx, word in enumerate(run.words):
+        t = 0.1 + idx * 0.05
+        assert word["start"] == pytest.approx(offsets[idx] + t)
+        assert word["end"] == pytest.approx(offsets[idx] + t + 0.2)
+
+
+def test_gcp_cues_come_from_reflow_and_srt_writes_cards(monkeypatch, tmp_path, capsys):
+    import reflow
+
+    words = [
+        _gcp_word("This", 0.0, 0.2),
+        _gcp_word("is", 0.2, 0.35),
+        _gcp_word("a", 0.35, 0.45),
+        _gcp_word("fairly", 0.45, 0.7),
+        _gcp_word("long", 0.7, 0.9),
+        _gcp_word("sentence", 0.9, 1.4),
+        _gcp_word("that", 1.4, 1.55),
+        _gcp_word("reflow", 1.55, 1.9),
+        _gcp_word("should", 1.9, 2.2),
+        _gcp_word("split.", 2.2, 2.6),
+    ]
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_word_response(req, "This is a fairly long sentence that reflow should split.", words)
+    )
+    calls = []
+    real_reflow = reflow.reflow
+
+    def spy_reflow(*a, **kw):
+        calls.append((a, kw))
+        return real_reflow(*a, **kw)
+
+    monkeypatch.setattr(reflow, "reflow", spy_reflow)
+    srt_dir = tmp_path / "srt"
+    sdk = _gcp_sdk(speech)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=3, duration_s=3, srt_dir=str(srt_dir))
+    assert run.ok and len(calls) == 1
+    ep = run.episodes[0]
+    assert ep["cue_count"] >= 1
+    files = list(srt_dir.glob("*.srt"))
+    assert len(files) == 1
+    text = files[0].read_text()
+    assert text.strip() and "This is a fairly long sentence" in text
+    blocks = [b for b in text.strip().split("\n\n") if b.strip()]
+    assert len(blocks) == ep["cue_count"]
+    for block in blocks:
+        lines = block.splitlines()
+        body = lines[2:]
+        assert 1 <= len(body) <= reflow.MAX_LINES
+        assert all(len(line) <= reflow.MAX_LINE for line in body)
+    assert "reflow" not in capsys.readouterr().err
+
+
+def test_gcp_reports_reflow_profile_faults_by_name(monkeypatch):
+    long_word = "x" * 60
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_word_response(req, long_word, [_gcp_word(long_word, 0.0, 1.0)]))
+    run = _run_gcp(monkeypatch, sdk=_gcp_sdk(speech), seconds=2, duration_s=2)
+    assert run.ok
+    faults = run.episodes[0]["cue_profile_faults"]
+    assert "over_line_len" in faults
+
+
+def test_gcp_reads_deprecated_transcript_when_inline_result_is_empty(monkeypatch):
+    def reply_fn(req, idx):
+        uri = req.files[0].uri
+        tr = _GcpRec(
+            results=[
+                _GcpRec(
+                    alternatives=[
+                        _GcpRec(transcript="Old shape.", words=[_gcp_word("Old", 0.1, 0.3), _gcp_word("shape.", 0.3, 0.6)])
+                    ]
+                )
+            ]
+        )
+        empty_inline = _GcpRec(transcript=_GcpRec(results=[]))
+        return _GcpRec(results={uri: _GcpRec(error=_GcpRec(code=0, message=""), inline_result=empty_inline, transcript=tr)})
+
+    speech = _GcpSpeechClient(reply_fn=reply_fn)
+    run = _run_gcp(monkeypatch, sdk=_gcp_sdk(speech), seconds=1)
+    assert run.ok and run.episodes[0]["text"] == "Old shape."
+    assert [w["text"] for w in run.words] == ["Old", "shape."]
+
+
+def test_gcp_duration_fields_accept_seconds_and_nanos():
+    assert ab._gcp_duration_s(_GcpRec(seconds=1, nanos=500_000_000)) == pytest.approx(1.5)
+    assert ab._gcp_duration_s(2.25) == pytest.approx(2.25)
+    assert ab._gcp_duration_s(None) is None
+
+
+def test_gcp_confidence_is_reported_unknown(monkeypatch, capsys):
+    speech = _GcpSpeechClient(
+        reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.5, confidence=0.99)])
+    )
+    sdk = _gcp_sdk(speech)
+    real = ab.run_gcp
+
+    def fake_run_gcp(name, videos, **kw):
+        return _run_gcp(monkeypatch, sdk=sdk, videos=videos, name=name, runner=real, **kw)
+
+    monkeypatch.setattr(ab, "run_gcp", fake_run_gcp)
+    _gcp_audio(monkeypatch, seconds=1)
+    _gcp_env(monkeypatch)
+    entry = ab.run_entrant("gcp:chirp_2", ["e.mkv"], "int8", "/m", "cuda", gcp_arm="none", gcp_max_usd=10)
+    assert entry["verdict"] == "ok"
+    assert entry["confidence_source"] == "none"
+    assert entry["confidence_missing_fields"] == ["avg_logprob", "no_speech_prob", "prob"]
+    assert entry["episodes"][0]["confidence_source"] == "none"
+    assert all("prob" not in w for w in entry["words"])
+    assert entry["nsp_median"] is None and entry["logprob_median"] is None
+    assert entry["cue_count"] >= 1
+    assert "runtime_s" in entry and entry["runtime_s"] >= 0
+    assert entry["timing_source"] == "word"
+    assert entry["gcp_arm"] == "none"
+    assert entry["gcp_location"] == "us-central1"
+    assert entry["model"] == "gcp:chirp_2 (arm=none)"
+    ab.print_verdict(ab.shape_report([entry], {}))
+    out = capsys.readouterr().out
+    assert "Google Cloud Speech-to-Text" in out and "confidence_source=none" in out
+
+
+@pytest.mark.parametrize("missing", ["GOOGLE_APPLICATION_CREDENTIALS", "GCP_PROJECT_ID", "GCS_BUCKET"])
+def test_gcp_missing_variable_is_not_run_and_prints_no_secret_or_path(monkeypatch, capsys, missing):
+    speech = _GcpSpeechClient()
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    _gcp_audio(monkeypatch, seconds=1)
+    _gcp_env(monkeypatch)
+    monkeypatch.delenv(missing, raising=False)
+    run = ab.run_gcp("gcp:chirp_2", ["e.mkv"], sdk=sdk, sleep=lambda s: None, rng=random.Random(7))
+    assert not run.ok
+    assert missing in run.error
+    assert speech.requests == [] and storage.uploads == []
+    out = capsys.readouterr().out
+    assert "NOT RUN" in out
+    for sentinel in (GCP_PROJECT_SENTINEL, GCP_BUCKET_SENTINEL, GCP_CRED_SENTINEL):
+        assert sentinel not in out and sentinel not in run.error
+
+
+def test_gcp_missing_packages_is_not_run_naming_packages(monkeypatch, capsys):
+    _gcp_env(monkeypatch)
+
+    def missing_sdk():
+        raise ImportError("No module named 'google.cloud.speech_v2'")
+
+    monkeypatch.setattr(ab, "_gcp_load_sdk", missing_sdk)
+    run = ab.run_gcp("gcp:chirp_2", ["e.mkv"], sleep=lambda s: None, rng=random.Random(7))
+    assert not run.ok
+    assert "google-cloud-speech" in run.error and "google-cloud-storage" in run.error
+    assert "venv" in run.error
+    out = capsys.readouterr().out
+    assert "NOT RUN" in out
+    assert GCP_PROJECT_SENTINEL not in out and GCP_BUCKET_SENTINEL not in out and GCP_CRED_SENTINEL not in out
+
+
+def test_gcp_missing_env_does_not_import_google_packages(monkeypatch):
+    monkeypatch.setattr(ab, "_gcp_load_sdk", lambda: (_ for _ in ()).throw(AssertionError("should not import sdk")))
+    _gcp_env(monkeypatch)
+    monkeypatch.delenv("GCS_BUCKET", raising=False)
+    run = ab.run_gcp("gcp:chirp_2", ["e.mkv"], sleep=lambda s: None, rng=random.Random(7))
+    assert not run.ok and "GCS_BUCKET" in run.error
+
+
+def test_importing_the_tool_needs_no_gcp_stack():
+    code = (
+        "import sys; from tools import asr_bakeoff; "
+        "bad = {'google.cloud.speech_v2', 'google.cloud.storage', 'google.api_core.client_options'} & set(sys.modules); "
+        "assert not bad, bad"
+    )
+    r = subprocess.run([sys.executable, "-c", code], cwd=REPO, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+def test_gcp_pre_flight_error_text_redacts_project_bucket_and_credential(monkeypatch, capsys):
+    speech = _GcpSpeechClient()
+    speech.reply_fn = None
+    speech.replies = [
+        _GcpApiError(
+            f"permission denied for {GCP_PROJECT_SENTINEL} {GCP_BUCKET_SENTINEL} {GCP_CRED_SENTINEL}",
+            code=403,
+        )
+    ]
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1)
+    ep = run.episodes[0]
+    assert "error" in ep
+    out = capsys.readouterr().out
+    for sentinel in (GCP_PROJECT_SENTINEL, GCP_BUCKET_SENTINEL, GCP_CRED_SENTINEL):
+        assert sentinel not in ep["error"] and sentinel not in out
+    assert "403" in ep["error"] or "permission denied" in ep["error"].lower()
+
+
+def test_gcp_cost_guard_prints_estimate_and_refuses_above_max(monkeypatch, capsys):
+    speech = _GcpSpeechClient()
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, duration_s=600, max_usd=0.10)
+    assert not run.ok
+    assert "exceeds" in run.error and "--gcp-max-usd" in run.error
+    assert speech.requests == [] and storage.uploads == []
+    out = capsys.readouterr().out
+    assert "10.00 min" in out and "$0.16" in out
+    assert "NOT RUN" in out
+
+
+def test_gcp_default_max_usd_is_10(monkeypatch, capsys):
+    speech = _GcpSpeechClient()
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, duration_s=60 * 700)
+    assert not run.ok and "--gcp-max-usd" in run.error
+    out = capsys.readouterr().out
+    assert "700.00 min" in out and "$11.20" in out
+
+
+def test_gcp_finished_file_is_not_resubmitted_or_billed_on_rerun(monkeypatch, tmp_path):
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]))
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    first = _run_gcp(monkeypatch, sdk=sdk, seconds=1, out_path=out_path)
+    assert first.ok and len(speech.requests) == 1 and len(storage.uploads) == 1
+    assert first.episodes[0]["text"] == "Hello."
+    monkeypatch.setattr(
+        ab, "_extract_dub_wav", lambda *a, **k: (_ for _ in ()).throw(AssertionError("resumed run extracted audio"))
+    )
+    second = _run_gcp(monkeypatch, sdk=sdk, seconds=1, out_path=out_path)
+    assert second.ok
+    assert second.episodes[0]["resumed"] is True and second.episodes[0]["text"] == "Hello."
+    assert len(speech.requests) == 1 and len(storage.uploads) == 1
+
+
+def test_gcp_cache_key_includes_arm(monkeypatch, tmp_path):
+    out_path = str(tmp_path / "gcp.json")
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]))
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    _run_gcp(monkeypatch, sdk=sdk, seconds=1, out_path=out_path, arm="none")
+    _run_gcp(
+        monkeypatch,
+        sdk=sdk,
+        seconds=1,
+        out_path=out_path,
+        arm="glossary",
+        phrases_for=lambda video: ["Luffy", "Nami"],
+    )
+    assert len(speech.requests) == 2
+    records = []
+    for p in tmp_path.glob("gcp.json.*.jsonl"):
+        for line in p.read_text().splitlines():
+            records.append(json.loads(line))
+    bases = {rec["base"] for rec in records}
+    assert any("arm=none" in b for b in bases) and any("arm=glossary" in b for b in bases)
+
+
+def test_gcp_glossary_arm_sends_phrase_set_and_arm_is_in_label(monkeypatch):
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]))
+    sdk = _gcp_sdk(speech)
+    run = _run_gcp(
+        monkeypatch,
+        sdk=sdk,
+        seconds=1,
+        arm="glossary",
+        phrases_for=lambda video: ["Luffy", "Nami"],
+    )
+    assert run.ok and run.gcp_arm == "glossary"
+    req = speech.requests[0]
+    adaptation = req.config.adaptation
+    phrases = adaptation.phrase_sets[0].inline_phrase_set.phrases
+    assert [p.value for p in phrases] == ["Luffy", "Nami"]
+
+
+def test_gcp_glossary_arm_needs_glossaries_and_valid_arm(monkeypatch, capsys):
+    speech = _GcpSpeechClient()
+    sdk = _gcp_sdk(speech)
+    _gcp_audio(monkeypatch, seconds=1)
+    _gcp_env(monkeypatch)
+    run = ab.run_gcp("gcp:chirp_2", ["e.mkv"], sdk=sdk, arm="glossary", sleep=lambda s: None, rng=random.Random(7))
+    assert not run.ok and "--glossaries" in run.error
+    assert speech.requests == []
+    run2 = ab.run_gcp("gcp:chirp_2", ["e.mkv"], sdk=sdk, arm="everything", sleep=lambda s: None, rng=random.Random(7))
+    assert not run2.ok and "expected one of" in run2.error
+    assert "NOT RUN" in capsys.readouterr().out
+
+
+def test_gcp_fit_phrases_enforces_documented_limits():
+    terms = [
+        "Luffy",
+        "luffy",
+        "Ｌｕｆｆｙ",
+        " Nami ",
+        "x" * 101,
+        "bad\nphrase",
+        "ok",
+    ]
+    kept, info = ab.fit_gcp_phrases(terms)
+    assert kept == ["Luffy", "Nami", "ok"]
+    assert info["kept"] == 3 and info["dropped_invalid"] == 2
+    many = [f"Term{i}" for i in range(ab.GCP_MAX_PHRASES + 4)]
+    kept, info = ab.fit_gcp_phrases(many)
+    assert len(kept) == ab.GCP_MAX_PHRASES == 1000
+    assert info["dropped_over_limit"] == 4 and info["truncated"] is True
+
+
+def test_gcp_phrases_reuse_glossary_lookup_and_inventory(tmp_path, monkeypatch, capsys):
+    gdir = tmp_path / "gloss"
+    gdir.mkdir()
+    (gdir / "Show.json").write_text(
+        json.dumps(
+            {
+                "show": "Show",
+                "names": ["Luffy", "Nami"],
+                "phrases": ["Straw Hat"],
+                "hard_fixes": {"zoro": "Zoro"},
+            }
+        )
+    )
+    video = tmp_path / "media" / "Show" / "S1" / "ep.mkv"
+    video.parent.mkdir(parents=True)
+    video.write_bytes(b"x")
+    seen = {}
+
+    class FakeGab:
+        def find_glossary(self, vid, gloss_dir):
+            seen["lookup"] = (vid, gloss_dir)
+            return ("Show", str(gdir / "Show.json")) if "/Show/" in vid else None
+
+        def inventory_of(self, gloss, cfg):
+            return [*gloss["names"], *gloss["phrases"], *cfg.get("hard_fixes", {}).values()]
+
+    monkeypatch.setattr(ab, "_glossary_bakeoff", lambda: FakeGab())
+    fn = ab.make_gcp_phrases_fn("glossary", str(gdir))
+    assert fn(str(video)) == ["Luffy", "Nami", "Straw Hat", "Zoro"]
+    assert seen["lookup"] == (str(video), str(gdir))
+    assert fn(str(tmp_path / "Other" / "ep.mkv")) == []
+    out = capsys.readouterr().out
+    assert "gcp phrases (glossary)" in out
+    assert "no glossary for ep.mkv" in out
+    assert ab.make_gcp_phrases_fn("none", None) is None
+    with pytest.raises(ValueError, match="--glossaries"):
+        ab.make_gcp_phrases_fn("glossary", None)
+    with pytest.raises(ValueError, match="expected one of"):
+        ab.make_gcp_phrases_fn("everything", "/g")
+
+
+def test_gcp_retries_a_transient_error_and_logs_it(monkeypatch, capsys):
+    speech = _GcpSpeechClient(
+        replies=[
+            _GcpApiError("try again", code=503),
+            lambda req: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]),
+        ]
+    )
+    sdk = _gcp_sdk(speech)
+    sleeps = []
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, sleeps=sleeps)
+    assert run.ok and len(speech.requests) == 2
+    assert len(sleeps) == 1 and sleeps[0] > 0
+    assert run.episodes[0]["retries"] == 1 and run.episodes[0]["wait_s"] > 0
+    out = capsys.readouterr().out
+    assert "retry 1/" in out
+
+
+def test_gcp_cleanup_deletes_uploaded_object_after_success(monkeypatch):
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]))
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True)
+    assert run.ok
+    assert len(storage.uploads) == 1 and storage.deletes == [storage.uploads[0][0]]
+    assert not os.path.exists(storage.uploads[0][1])
+
+
+def test_gcp_cleanup_deletes_uploaded_object_after_recognition_failure(monkeypatch):
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_error_response(req, 3, "bad audio"))
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True)
+    assert run.ok and "error" in run.episodes[0]
+    assert len(storage.uploads) == 1 and storage.deletes == [storage.uploads[0][0]]
+    assert not os.path.exists(storage.uploads[0][1])
+
+
+def test_gcp_cleanup_keeps_object_without_flag(monkeypatch):
+    speech = _GcpSpeechClient(reply_fn=lambda req, i: _gcp_word_response(req, "Hello.", [_gcp_word("Hello.", 0.1, 0.4)]))
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1)
+    assert run.ok and len(storage.uploads) == 1 and storage.deletes == []
+
+
+def test_gcp_cleanup_runs_on_interrupt_and_the_interrupt_is_not_swallowed(monkeypatch):
+    speech = _GcpSpeechClient()
+    speech.reply_fn = None
+    speech.replies = [KeyboardInterrupt()]
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    with pytest.raises(KeyboardInterrupt):
+        _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True)
+    assert len(storage.uploads) == 1 and storage.deletes == [storage.uploads[0][0]]
+    assert not os.path.exists(storage.uploads[0][1])
+
+
+def test_gcp_cli_flags_reach_the_runner_and_defaults_are_logged(monkeypatch, capsys):
+    captured = {}
+
+    def fake_run_entrant(name, videos, *a, **kw):
+        captured.update(kw)
+        return _ok_main_entry(name)
+
+    monkeypatch.setattr(ab, "run_entrant", fake_run_entrant)
+    assert ab.main(["e.mkv", "--models", "gcp:chirp_2"]) == 0
+    out = capsys.readouterr().out
+    assert captured["gcp_arm"] == "none"
+    assert captured["gcp_max_usd"] == ab.GCP_MAX_USD_DEFAULT
+    assert captured["cleanup"] is False
+    assert "--gcp-arm not given: using the default, none" in out
+    assert "--gcp-max-usd not given: using the default 10" in out
+
+    captured.clear()
+    assert (
+        ab.main(
+            [
+                "e.mkv",
+                "--models",
+                "gcp:chirp_3",
+                "--gcp-arm",
+                "glossary",
+                "--glossaries",
+                "glossaries",
+                "--gcp-max-usd",
+                "2.5",
+                "--gcp-srt-dir",
+                "out-srt",
+                "--cleanup",
+            ]
+        )
+        == 0
+    )
+    assert captured["gcp_arm"] == "glossary"
+    assert captured["gcp_max_usd"] == 2.5
+    assert captured["gcp_srt_dir"] == "out-srt"
+    assert captured["cleanup"] is True
+    assert callable(captured["gcp_phrases_for"])
+
+
+def test_gitignore_ignores_google_key_files_without_ignoring_all_json():
+    import fnmatch
+
+    with open(os.path.join(REPO, ".gitignore"), encoding="utf-8") as f:
+        lines = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+    assert "*.json" not in lines and "json" not in lines
+    for name in (
+        "service-account.json",
+        "my-service-account-prod.json",
+        "gcp-key.json",
+        "gcp-key-123.json",
+        "gen-lang-client-123.json",
+    ):
+        assert any(fnmatch.fnmatch(name, pattern) for pattern in lines), name
+    for tracked in ("Show.json", "One Pace.json"):
+        assert not any(fnmatch.fnmatch(tracked, pattern) for pattern in lines)
+
+
+@pytest.mark.gcp_live
+def test_gcp_live_transcribes_a_short_clip(tmp_path):
+    video = os.environ.get("GCP_LIVE_VIDEO")
+    if not video:
+        pytest.skip("set GCP_LIVE_VIDEO to a short local clip for the paid GCP live test")
+    needed = ("GOOGLE_APPLICATION_CREDENTIALS", "GCP_PROJECT_ID", "GCS_BUCKET")
+    missing = [name for name in needed if not os.environ.get(name)]
+    if missing:
+        pytest.skip("missing live GCP environment: " + ", ".join(missing))
+    out = tmp_path / "live.json"
+    run = ab.run_gcp("gcp:chirp_3", [video], out_path=str(out), arm="none", max_usd=10, srt_dir=str(tmp_path / "srt"))
+    assert run.ok and run.episodes and "error" not in run.episodes[0]
+    assert run.episodes[0]["cue_count"] >= 0

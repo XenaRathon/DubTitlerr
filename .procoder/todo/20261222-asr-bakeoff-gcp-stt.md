@@ -49,4 +49,32 @@ Gate: the new tests, then `PATH="$PWD/.venv/bin:$PATH" pytest` with no Google va
 
 ## Result
 
-(worker fills)
+### What changed
+
+- `tools/asr_bakeoff.py`: adds the `gcp:<model>` entrants (`chirp_2`, `chirp_3`) with regional `SpeechClient`/`BatchRecognize` requests (word offsets, automatic punctuation, auto decoding, inline output), mono 16 kHz FLAC encoding/upload under `GCS_BUCKET/dubtitlerr-stt-tests/`, `--cleanup`, quiet-gap splitting and offset shifting for long `chirp_3` audio, `--gcp-arm` speech-adaptation phrase hints from the shared glossary lookup, reflow cues and `--gcp-srt-dir` writing, cue-profile fault reporting, unknown confidence fields, cost estimate/`--gcp-max-usd` guard, JSONL cache/resume keyed with the arm, retries/redaction, and `NOT RUN` handling for missing variables/packages. Adds routing, report fields, verdict caveat and CLI help.
+- `tests/test_asr_bakeoff.py`: 35 new test functions (404 tests in the file including parametrised cases), all offline with fake Speech and Storage clients; one `gcp_live` test is skipped by default.
+- `conftest.py`: adds the opt-in `--run-gcp-stt` flag and skips `gcp_live` tests unless it is passed.
+- `pyproject.toml`: registers the `gcp_live` marker.
+- `.gitignore`: ignores `*service-account*.json`, `gcp-key*.json` and `gen-lang-client-*.json` without ignoring `*.json`.
+- `docs/asr-bakeoff/README.md`: adds only the new Google Cloud Speech-to-Text section (setup, env names, model/location facts, limits, reflow, cost guard, privacy, live test).
+- `changelog.d/gcp-stt-entrant.md` (new): one `### Added` fragment plus the tool-only `### Contract changes` env names.
+- `.procoder/todo/20261222-asr-bakeoff-gcp-stt.md`: this Result only; Evidence left empty and boxes unticked.
+
+### Evidence
+
+- Docs re-read 2026-12-22 and cited in the code/README:
+  - [Chirp 2](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-2): `BatchRecognize` 1 min–8 hrs; regional only in `us-central1`, `europe-west4`, `asia-southeast1` (not `global`); word timestamps, adaptation and automatic punctuation supported; returned word confidence is said not to be a true confidence score.
+  - [Chirp 3](https://docs.cloud.google.com/speech-to-text/docs/models/chirp-3): `BatchRecognize` 1 hr in general, up to 20 min with word-level timestamps; regional or multi-regional endpoint such as `us-speech.googleapis.com`, not `global`; speech adaptation prompt-based (boost ignored) with up to 1,000 phrases; word-level confidence unsupported/not true.
+  - [BatchRecognize](https://docs.cloud.google.com/speech-to-text/docs/batch-recognize): audio must be in Cloud Storage; inline output is allowed for one file; dynamic-batching example uses `chirp_3` with a longer turnaround.
+  - [Quotas](https://docs.cloud.google.com/speech-to-text/docs/quotas) and [model adaptation](https://docs.cloud.google.com/speech-to-text/docs/model-adaptation): adaptation limits 1,200 phrases/PhraseSet, 5,000/request, 100 chars/phrase, 100,000 chars/request, 1,000 phrases for `chirp_3`.
+  - [Pricing](https://cloud.google.com/speech-to-text/pricing): Speech-to-Text V2 standard recognition `$0.016/min` (first tier), dynamic batch `$0.003/min`, billed per second and per audio channel; dynamic-batch list names `chirp` (V2 only), no `chirp_2` claim. The entrant therefore uses standard batch for both models and estimates at `$0.016/min`; mono FLAC is one channel.
+- TDD RED: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py -q` before implementation failed the new GCP tests (`AttributeError`/missing `GcpRun`, CLI flags, `.gitignore`), exit 1.
+- Targeting tests: `PATH="$PWD/.venv/bin:$PATH" pytest tests/test_asr_bakeoff.py` -> `404 passed, 1 skipped in 3.84s`, exit 0. Covers request/endpoint/location shape, ffmpeg FLAC arguments, mono-FLAC-only uploads, quiet-gap split + offset shift, reflow cue/SRT output and named profile faults, unknown confidence, each unset variable, missing packages/lazy imports, redaction, cost guard/default, resume/no double-bill, arm/cache/label, retries, cleanup on success/failure/interrupt, and live-test skip.
+- Full suite with no Google variables set: `env -u GOOGLE_APPLICATION_CREDENTIALS -u GCP_PROJECT_ID -u GCP_STT_LOCATION -u GCS_BUCKET PATH="$PWD/.venv/bin:$PATH" pytest` -> `6355 passed, 1 skipped in 342.75s (0:05:42)`, exit 0.
+- Acceptance mapping: (1) `gcp:chirp_2`/`gcp:chirp_3` request/location/default endpoint tests and split/offset tests pass; (2) FLAC argv and upload/cleanup success/failure/interrupt tests pass; (3) per-variable unset, missing-package, lazy-import and secret/path-redaction tests pass; (4) reflow spy/SRT/faults and unknown-confidence report tests pass; (5) cost estimate/exit-before-upload and cached-rerun/no-resubmit tests pass; (6) `.gitignore`/README/changelog/diff tests and files pass.
+- Diff scope: `git diff --stat origin/main...HEAD` lists only `tools/asr_bakeoff.py`, `tests/test_asr_bakeoff.py`, `conftest.py`, `pyproject.toml`, `.gitignore`, `docs/asr-bakeoff/README.md`, `changelog.d/gcp-stt-entrant.md`, and this task file (all `Owns:` paths).
+- Gate: `git diff --name-only origin/main | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0; last line: `procoder gate: 6 clean, 0 unformatted, 0 unchecked, 2 out of scope, 376 hygiene finding(s) (0 blocking)`.
+
+### Escalations
+
+None. No live Google call was made. The GCP environment names are tool-only inputs (read through constants, like the existing hosted key env names) so the pipeline settings-registry scan stays green without adding app settings. Dynamic batching is documented with `chirp_3` (and `chirp` V2-only in pricing) but not with `chirp_2`; it is left off and the estimate uses the standard batch rate.

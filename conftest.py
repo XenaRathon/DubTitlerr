@@ -59,3 +59,21 @@ def _ample_free_space_for_mux(monkeypatch):
     ample = 4_000_000_000_000  # ~4 TB, 100% of the faked filesystem
     monkeypatch.setattr(mux, "_fs_space", lambda path: (ample, ample))
     monkeypatch.setattr(mux, "_free_bytes", lambda path: ample)
+
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--run-gcp-stt",
+        action="store_true",
+        default=False,
+        help="run the paid live Google Cloud Speech-to-Text test (marker gcp_live)",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if config.getoption("--run-gcp-stt"):
+        return
+    skip = pytest.mark.skip(reason="needs --run-gcp-stt (paid live Google Cloud Speech-to-Text call)")
+    for item in items:
+        if "gcp_live" in item.keywords:
+            item.add_marker(skip)
