@@ -333,7 +333,77 @@ def _cascade(
     return displaced, shortened, durs
 
 
-def time_cards(groups: list[list[dict]], audio_duration: float | None = None) -> tuple[list[tuple[float, float]], list[dict]]:
+def _tail_starts_at_or_past_audio_end(words: list[dict], audio_duration: float | None) -> bool:
+    """True when any word starts at or after the end of the audio (a clamped tail)."""
+    if audio_duration is None:
+        return False
+    hi = float(audio_duration)
+    if hi <= 0.0:
+        return False
+    for w in words:
+        try:
+            start = float(w.get("start"))
+        except (TypeError, ValueError):
+            continue
+        if start >= hi - EPS:
+            return True
+    return False
+
+
+def _fallback_times_valid(times: list[tuple[float, float]], audio_duration: float) -> bool:
+    """A truncated-tail fallback must still emit positive, ordered, non-overlapping cards inside the audio."""
+    for start, end in times:
+        if not (start < end and end <= audio_duration + EPS):
+            return False
+    for (_s0, end0), (start1, _e1) in zip(times, times[1:], strict=False):
+        if start1 - end0 < MIN_GAP - EPS:
+            return False
+    return True
+
+
+def _truncate_tail_cards(st: list[float], en: list[float], audio_duration: float) -> tuple[list[tuple[float, float]], list[dict]]:
+    """Last-resort timing when a clamped tail makes the forward steal run past the audio.
+
+    Cards keep their (clamped) starts and are truncated before the next card / audio end
+    instead of raising CascadeInfeasible, so the out-of-range words are still emitted in
+    order inside the media. Short cards are recorded as unfixable like the normal tail
+    clamp."""
+    times: list[tuple[float, float]] = []
+    records: list[dict] = []
+    n = len(st)
+    for j in range(n):
+        start = st[j]
+        limit = audio_duration
+        if j + 1 < n:
+            with_gap = st[j + 1] - MIN_GAP
+            limit = min(limit, with_gap if with_gap > start + EPS else st[j + 1])
+        end = min(max(en[j], start + MIN_GAP), limit)
+        if end <= start + EPS:
+            end = min(audio_duration, start + MIN_GAP)
+        times.append((start, end))
+        if is_short(end - start):
+            short_by = MIN_DUR - (end - start)
+            records.append(
+                {
+                    "reason": "audio_truncated_tail",
+                    "index": j,
+                    "requested_shift": short_by,
+                    "applied_shift": 0.0,
+                    "residual_shift": short_by,
+                    "hops": 0,
+                    "displaced": [],
+                    "shortened": [],
+                    "dur_before": {},
+                    "preexisting_gap_deficit": 0.0,
+                    "unfixable": True,
+                }
+            )
+    return times, records
+
+
+def time_cards(
+    groups: list[list[dict]], audio_duration: float | None = None, *, tail_clamped: bool | None = None
+) -> tuple[list[tuple[float, float]], list[dict]]:
     """Assign (start, end) to each group in global order. start = first word onset
     (pinned); end extended into trailing silence to satisfy MIN_DUR/MAX_CPS, capped at
     MAX_DUR and at MIN_GAP before the next group's start.
@@ -350,7 +420,11 @@ def time_cards(groups: list[list[dict]], audio_duration: float | None = None) ->
     Starts only ever move LATER: a caption revealed early spoils its own line.
 
     Returns the timings plus one record per cascade. Raises :class:`CascadeInfeasible`
-    when a shift would push a start to or past ``audio_duration`` (None == unbounded)."""
+    when a shift would push a start to or past ``audio_duration`` (None == unbounded),
+    except when the input carries a word starting at/past the audio end: then the tail
+    cards are truncated inside the media instead of crashing the episode."""
+    if tail_clamped is None:
+        tail_clamped = _tail_starts_at_or_past_audio_end([w for g in groups for w in g], audio_duration)
     groups = _clamp_groups_to_audio(groups, audio_duration)
     n = len(groups)
     st = [g[0]["start"] for g in groups]
@@ -365,32 +439,41 @@ def time_cards(groups: list[list[dict]], audio_duration: float | None = None) ->
         en.append(end)
 
     records: list[dict] = []
-    for j in range(n):
-        need = max(en[j], st[j] + MIN_DUR)  # ends only ever move later, too
-        if j + 1 < n:
-            shift = need + MIN_GAP - st[j + 1]  # covers deficit AND extension in one measure
-            if shift > EPS:
-                deficit = max(en[j] + MIN_GAP - st[j + 1], 0.0)
-                displaced, shortened, durs = _cascade(st, en, j + 1, shift, audio_duration)
-                # no applied_shift/residual_shift here: a success applies the whole
-                # request, so they were requested and 0.0 on every record ever written --
-                # a reporter reading them would conclude "steals always fully fit", which
-                # is not something a constant can say. They live on CascadeInfeasible and
-                # on the tail clamp below, where the two really do differ.
-                records.append(
-                    {
-                        "reason": "forward_steal",
-                        "index": j,
-                        "requested_shift": shift,
-                        "hops": len(displaced),
-                        "displaced": displaced,
-                        "shortened": shortened,
-                        "dur_before": durs,
-                        "preexisting_gap_deficit": deficit,
-                        "unfixable": False,
-                    }
-                )
-        en[j] = need
+    base_st, base_en = list(st), list(en)
+    try:
+        for j in range(n):
+            need = max(en[j], st[j] + MIN_DUR)  # ends only ever move later, too
+            if j + 1 < n:
+                shift = need + MIN_GAP - st[j + 1]  # covers deficit AND extension in one measure
+                if shift > EPS:
+                    deficit = max(en[j] + MIN_GAP - st[j + 1], 0.0)
+                    displaced, shortened, durs = _cascade(st, en, j + 1, shift, audio_duration)
+                    # no applied_shift/residual_shift here: a success applies the whole
+                    # request, so they were requested and 0.0 on every record ever written --
+                    # a reporter reading them would conclude "steals always fully fit", which
+                    # is not something a constant can say. They live on CascadeInfeasible and
+                    # on the tail clamp below, where the two really do differ.
+                    records.append(
+                        {
+                            "reason": "forward_steal",
+                            "index": j,
+                            "requested_shift": shift,
+                            "hops": len(displaced),
+                            "displaced": displaced,
+                            "shortened": shortened,
+                            "dur_before": durs,
+                            "preexisting_gap_deficit": deficit,
+                            "unfixable": False,
+                        }
+                    )
+            en[j] = need
+    except CascadeInfeasible:
+        if not tail_clamped or audio_duration is None or audio_duration <= 0.0:
+            raise
+        times, fallback_records = _truncate_tail_cards(base_st, base_en, float(audio_duration))
+        if not _fallback_times_valid(times, float(audio_duration)):
+            raise
+        return times, fallback_records
     # the tail has no successor to steal from -- only the media itself bounds it
     if n and audio_duration is not None and en[-1] > audio_duration + EPS and audio_duration > st[-1] + EPS:
         en[-1] = audio_duration
@@ -699,6 +782,7 @@ def reflow(
     would run past the end of the media."""
     groups: list[list[dict]] = []
     prepped = _clamp_to_segments(_normalize(words), segments)
+    tail_clamped = _tail_starts_at_or_past_audio_end(prepped, audio_duration)
     if audio_duration is not None:
         prepped = _clamp_words_to_audio(prepped, audio_duration)
     for span in split_spans(_dejitter(prepped)):
@@ -713,7 +797,7 @@ def reflow(
     cards = []
     nxts = groups[1:] + [None]
     prevs = [None] + groups[:-1]
-    times, cascades = time_cards(groups, audio_duration)
+    times, cascades = time_cards(groups, audio_duration, tail_clamped=tail_clamped)
     if cascade_log is not None:
         cascade_log.extend(cascades)
     for (start, end), g, nxt, prv in zip(times, groups, nxts, prevs, strict=False):
