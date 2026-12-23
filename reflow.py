@@ -442,7 +442,7 @@ def card_confidence(words: list[dict], segments: list[dict]) -> tuple[float | No
 def _spread_tail_suffix(out: list[dict], hi: float) -> None:
     """Spread a trailing zero-duration run at ``hi`` back over available time in place."""
     idx = len(out) - 1
-    while idx >= 0 and out[idx]["end"] - out[idx]["start"] <= EPS:
+    while idx >= 0 and out[idx]["end"] - out[idx]["start"] <= EPS and abs(out[idx]["start"] - hi) <= EPS:
         idx -= 1
     run = out[idx + 1 :]
     if not run or not all(abs(w["start"] - hi) <= EPS for w in run):
@@ -474,6 +474,8 @@ def _clamp_words_to_audio(words: list[dict], audio_duration: float | None) -> li
     if audio_duration is None or not words:
         return words
     hi = float(audio_duration)
+    if hi <= 0.0:
+        return words
     if all(
         w.get("start") is not None
         and w.get("end") is not None
