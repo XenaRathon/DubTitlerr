@@ -119,21 +119,13 @@ def test_second_run_changes_nothing_and_reports_zero_converted(tmp_path):
 
     repo, _stem, _ass, _srt = _repo(tmp_path)
     cs.convert_repo(str(repo))
-    snapshot = {
-        str(p.relative_to(repo)): (p.read_bytes(), p.stat().st_mtime_ns)
-        for p in repo.rglob("*")
-        if p.is_file()
-    }
+    snapshot = {str(p.relative_to(repo)): (p.read_bytes(), p.stat().st_mtime_ns) for p in repo.rglob("*") if p.is_file()}
 
     stats = cs.convert_repo(str(repo))
 
     assert stats["converted"] == 0
     assert stats["errors"] == []
-    after = {
-        str(p.relative_to(repo)): (p.read_bytes(), p.stat().st_mtime_ns)
-        for p in repo.rglob("*")
-        if p.is_file()
-    }
+    after = {str(p.relative_to(repo)): (p.read_bytes(), p.stat().st_mtime_ns) for p in repo.rglob("*") if p.is_file()}
     assert after == snapshot
 
 

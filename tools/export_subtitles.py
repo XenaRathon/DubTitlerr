@@ -17,7 +17,10 @@ manifest remains the tool for a future reviewed release.
 Per episode: the dialogue-only `.srt` (regenerated from `.dubtitles.conf.json`, since
 mux.py deletes the loose srt/ass sidecars on a successful mux) and the merged `.ass`
 (extracted from the muxed video's own "Dubtitles"-titled subtitle stream -- the sidecar
-mux.py wrote INTO the file, not a copy that can drift from it).
+mux.py wrote INTO the file, not a copy that can drift from it). The `.ass` is stored
+compressed as `.ass.xz` (stdlib lzma, deterministic) so the repository stays under
+GitHub's size limits; the `.srt` stays readable plain text. The manifest records both
+files and a hash of the uncompressed `.ass`.
 """
 
 from __future__ import annotations
@@ -25,6 +28,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import lzma
 import os
 import re
 import subprocess
@@ -38,6 +42,33 @@ from common import STAMP_SUFFIX, TRACK_NAME, out_path, read_stamp, stamp_valid, 
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
+ASS_SUFFIX = ".ass.xz"
+LEGACY_ASS_SUFFIX = ".ass"
+SRT_SUFFIX = ".srt"
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
+XZ_PRESET = 6
+
+
+def compress_ass(data: bytes) -> bytes:
+    """Deterministic XZ compression for a published .ass file (same bytes on every run)."""
+    return lzma.compress(data, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=XZ_PRESET)
+
+
+def decompress_ass(data: bytes) -> bytes:
+    """Inverse of `compress_ass`, used to verify a compressed file before publishing or
+    removing its original."""
+    return lzma.decompress(data, format=lzma.FORMAT_XZ)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
 
 
 def find_video(stem: str) -> str | None:
@@ -238,6 +269,7 @@ def manifest_entry(
     status: str = "unreviewed",
     sha256: str = "",
     source: str | None = None,
+    files: dict | None = None,
 ) -> dict:
     return {
         "show": show,
@@ -247,6 +279,7 @@ def manifest_entry(
         "status": status,
         "sha256": sha256,
         "source": source,
+        "files": files if files is not None else {"ass": None, "srt": None},
     }
 
 
@@ -263,9 +296,9 @@ def export_episode(
     video has no TRACK_NAME stream to extract -- despite a valid completion stamp, that
     means there is nothing here actually worth shipping.
 
-    Writes the `.ass` and `.srt` and returns the manifest entry carrying their content hash.
-    Deciding whether that hash is NEW is the caller's job (`plan_export`), because only the
-    caller has the previous manifest."""
+    Writes the compressed `.ass.xz` and readable `.srt`, and returns the manifest entry
+    carrying their content hash and file records. Deciding whether that hash is NEW is the
+    caller's job (`plan_export`), because only the caller has the previous manifest."""
     video = find_video(stem)
     if video is None:
         return None
@@ -279,28 +312,74 @@ def export_episode(
 
     out_dir = os.path.join(out_root, show, season)
     os.makedirs(out_dir, exist_ok=True)
-    ass_path = os.path.join(out_dir, episode_title + ".ass")
+    ass_path = os.path.join(out_dir, episode_title + LEGACY_ASS_SUFFIX)
+    ass_xz_path = os.path.join(out_dir, episode_title + ASS_SUFFIX)
+    srt_path = os.path.join(out_dir, episode_title + SRT_SUFFIX)
     if not extractor(video, index, ass_path):
-        try:
-            os.remove(ass_path)
-        except OSError:
-            pass
+        _remove_quietly(ass_path)
         return None
     try:
-        with open(ass_path, encoding="utf-8", errors="replace") as f:
-            ass_text = f.read()
+        with open(ass_path, "rb") as f:
+            ass_bytes = f.read()
+        ass_text = ass_bytes.decode("utf-8", errors="replace")
     except OSError:
         # The extractor reported success, so the episode still exports -- the pre-existing
         # contract trusts it, and refusing here would newly drop episodes for a read error.
         # The hash then covers the srt alone, which is conservative in the right direction:
         # it can only ever say "changed" when it should not, never the reverse.
+        ass_bytes = b""
         ass_text = None
 
-    srt = dialogue_srt(stem)
-    if srt is not None:
-        with open(os.path.join(out_dir, episode_title + ".srt"), "w", encoding="utf-8") as f:
-            f.write(srt)
+    compressed = compress_ass(ass_bytes)
+    if len(compressed) > GITHUB_MAX_FILE_BYTES:
+        print(
+            f"export: {episode_title}: compressed .ass ({len(compressed)} bytes) exceeds GitHub's "
+            f"{GITHUB_MAX_FILE_BYTES} byte limit; skipping",
+            file=sys.stderr,
+        )
+        _remove_quietly(ass_path)
+        _remove_quietly(ass_xz_path)
+        return None
 
+    srt = dialogue_srt(stem)
+    srt_bytes = srt.encode("utf-8") if srt is not None else None
+    if srt_bytes is not None and len(srt_bytes) > GITHUB_MAX_FILE_BYTES:
+        print(
+            f"export: {episode_title}: .srt ({len(srt_bytes)} bytes) exceeds GitHub's "
+            f"{GITHUB_MAX_FILE_BYTES} byte limit; skipping",
+            file=sys.stderr,
+        )
+        _remove_quietly(ass_path)
+        _remove_quietly(ass_xz_path)
+        _remove_quietly(srt_path)
+        return None
+
+    try:
+        with open(ass_xz_path, "wb") as f:
+            f.write(compressed)
+    except OSError:
+        _remove_quietly(ass_path)
+        _remove_quietly(ass_xz_path)
+        return None
+    _remove_quietly(ass_path)
+    if srt_bytes is not None:
+        try:
+            with open(srt_path, "wb") as f:
+                f.write(srt_bytes)
+        except OSError:
+            _remove_quietly(ass_xz_path)
+            _remove_quietly(srt_path)
+            return None
+
+    rel_base = f"subtitles/{show}/{season}/{episode_title}"
+    files = {
+        "ass": {
+            "path": rel_base + ASS_SUFFIX,
+            "sha256": _sha256_bytes(compressed),
+            "uncompressed_sha256": _sha256_bytes(ass_bytes),
+        },
+        "srt": ({"path": rel_base + SRT_SUFFIX, "sha256": _sha256_bytes(srt_bytes)} if srt_bytes is not None else None),
+    }
     return manifest_entry(
         stem,
         show,
@@ -310,6 +389,7 @@ def export_episode(
         status=status,
         sha256=content_hash(ass_text, srt),
         source=source_fingerprint(stem),
+        files=files,
     )
 
 
@@ -347,7 +427,7 @@ def is_reviewed(stem: str, store: dict) -> bool:
 def _published_files_exist(out_root: str, entry: dict) -> bool:
     """True while the repository still carries either file for this manifest entry."""
     stem = os.path.join(out_root, entry.get("show", ""), entry.get("season", ""), entry.get("episode_title", ""))
-    return os.path.exists(stem + ".srt") or os.path.exists(stem + ".ass")
+    return os.path.exists(stem + SRT_SUFFIX) or os.path.exists(stem + ASS_SUFFIX) or os.path.exists(stem + LEGACY_ASS_SUFFIX)
 
 
 def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw) -> tuple:

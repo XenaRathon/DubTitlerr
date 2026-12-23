@@ -619,8 +619,6 @@ def test_republishing_an_unchanged_episode_leaves_every_published_byte_identical
 
 
 def test_a_remux_with_identical_content_rewrites_identical_compressed_bytes(tmp_path):
-    import tools.export_subtitles as es
-
     ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
     _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
     ass_text = "[Script Info]\nTitle: Test\n"
