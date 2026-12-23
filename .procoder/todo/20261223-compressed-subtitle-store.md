@@ -29,3 +29,45 @@ Test first: failing tests in their own commit, record the failing run, then impl
 ## Evidence
 
 ## Result
+
+Outcome: all four criteria implemented and verified; tests written first (failing commit `ace8758`), implementation in `4faf916`. No public repo was written, cloned-and-committed, or pushed.
+
+### What changed
+
+- `tools/export_subtitles.py` — writes the merged `.ass` as deterministic `.ass.xz` (`lzma`, XZ/CRC64, preset 6; `compress_ass`/`decompress_ass` L52), keeps `.srt` plain, removes the temporary `.ass`; manifest entries gain `files.ass` (`path`, compressed `sha256`, `uncompressed_sha256`) and `files.srt` (`path`, `sha256`); refuses any output file over `GITHUB_MAX_FILE_BYTES` (L48, L334, L346) and reports why; `_published_files_exist` (L427) accepts `.ass.xz` and legacy `.ass`.
+- `tools/compress_subtitles.py` — new one-off `--repo <checkout>` converter (no default path): converts every `subtitles/**/*.ass` to `.ass.xz`, decompresses the written bytes and compares to the original before removing the original, leaves the original on any mismatch/error, updates all `manifest/*.json` with `files` records, updates/creates `README.md` with how to get a readable `.ass`, checks and reports the largest file against GitHub's 100 MB limit, and is idempotent (writes only changed files).
+- `tests/test_export_subtitles.py` — updated layout expectations plus tests for compressed/manifest records, byte-identical republish, deterministic rederive, oversize `.ass.xz`/`.srt` refusal, and retained `.ass.xz` entries.
+- `tests/test_compress_subtitles.py` — new tests for round-trip conversion, manifest and README updates, missing-README creation, idempotent second run, failed-verification safety, existing matching/mismatched `.ass.xz`, required `--repo`, and size-limit reporting.
+- `changelog.d/compressed-subtitle-store.md` — user-visible change plus `### Contract changes` for the new output filename and manifest `files` shape.
+
+### Evidence per criterion
+
+- [x] **Publishing tool writes compressed .ass, readable .srt, manifest recording both; republishing unchanged changes nothing.**
+      Verified: `tests/test_export_subtitles.py::test_export_episode_writes_the_srt_and_returns_the_manifest_entry` asserts `.ass.xz` decompresses to the extracted text, no `.ass` remains, `.srt` is plain, and `files` has both paths plus compressed/uncompressed `.ass` hashes; `test_republishing_an_unchanged_episode_leaves_every_published_byte_identical` asserts unchanged republish calls no extractor and every published byte is identical; `test_a_remux_with_identical_content_rewrites_identical_compressed_bytes` asserts identical rederived bytes. Targeted run: `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_export_subtitles.py tests/test_compress_subtitles.py tests/test_export_reviewed.py tests/test_mux_sub_source.py tests/test_render_readme_table.py tests/test_publish_gate.py tests/test_deploy_publish_unit.py tests/test_check_docs_drift.py` → all passed (0 failures). Full suite `python -m pytest -q` → passed (100%, 0 failures).
+- [x] **Conversion script verifies every file round-trips before removing it, safe to run twice.**
+      Verified in tests: `test_conversion_replaces_ass_with_verified_xz_and_updates_manifest`, `test_failed_round_trip_leaves_the_original_in_place` (monkeypatched bad compressor leaves original and no `.xz`/temp), `test_existing_matching_xz_is_verified_and_the_original_removed`, `test_existing_mismatched_xz_leaves_the_original_and_reports_an_error`, `test_second_run_changes_nothing_and_reports_zero_converted` (bytes and mtimes unchanged). Also ran on a throwaway `/tmp` copy of `DubTitlerr-subtitles` (copy removed afterwards; public checkout untouched): `converted 1362 .ass file(s), updated 18 manifest(s), updated README, 0 error(s)`. Independent before/after SHA-256 check over the copy: `original_ass: 1362`, `converted_xz: 1362`, `missing_xz: 0`, `roundtrip_mismatch: 0`, `original_ass_left: 0`, `srt_changed: 0`, `unexpected_xz: 0`. Second run on the copy: `converted 0 .ass file(s), updated 0 manifest(s), 0 error(s)`.
+- [x] **No output file exceeds GitHub's 100 MB limit, checked and reported.**
+      Verified: `test_export_episode_refuses_a_compressed_ass_over_the_github_size_limit` and `test_export_episode_refuses_an_srt_over_the_github_size_limit` refuse oversize outputs and report the limit; `test_cli_reports_a_file_over_the_github_size_limit` returns nonzero with the limit/largest-file report. Copy run reported `largest file: subtitles/One Pace/Season 35/One Pace - S35E33 - The Designated Port.ass.xz (5269760 bytes); GitHub limit: 104857600 bytes`; independent check `over_100MB: []` (largest original `.ass` was 48,646,090 bytes, compressed to 5,269,760).
+- [x] **README written by the tool says how to get a readable file.**
+      Verified: `test_conversion_updates_the_readme_with_how_to_get_a_readable_file` and `test_conversion_creates_a_readme_with_reading_instructions_when_missing`. Copy README diff showed the layout changed to `.ass.xz` and added `## Reading a compressed .ass file` with `xz -dk "Episode.ass.xz"` and `xz -dc "Episode.ass.xz" > "Episode.ass"`, plus the manifest `files` description; existing README content and `<!-- shows-table -->` markers were preserved.
+
+### Readers of the old layout (searched)
+
+- `tools/publish_subtitles.sh` — invokes `tools/export_subtitles.py` and `tools/render_readme_table.py`; it does not read `.ass`/`.srt` files itself.
+- `tools/export_subtitles.py` — the only code that read the old `.ass` path (`_published_files_exist`); updated to accept `.ass.xz` and legacy `.ass`. `dialogue_srt` reads `.dubtitles.conf.json`, unchanged.
+- `tools/render_readme_table.py` — reads only `manifest/*.json` (`show`, `status`, entry counts); the new `files` field is ignored, so the table keeps working.
+- `scripts/check_docs_drift.py` — reads the subtitles `README.md` for the show count and unreviewed banner; both are preserved by the converter.
+- `tools/export_reviewed.py` — only builds the qualifying manifest from media/decisions and does not read or write subtitle repository files; unchanged.
+- Search over app/tools/tests/deploy/docs found no app reader of the public `subtitles/<Show>/<Season>/<Episode>.ass` layout.
+
+### Gate and TDD record
+
+- Failing tests committed alone first: `ace8758 20261223-compressed-subtitle-store: failing tests for compressed subtitle layout`. First run `python -m pytest -q tests/test_export_subtitles.py tests/test_compress_subtitles.py` → `14 failed, 35 passed` (the 14 were the new/updated layout expectations and `ModuleNotFoundError: No module named 'tools.compress_subtitles'`).
+- Implementation commit: `4faf916 20261223-compressed-subtitle-store: compress published .ass and add conversion script`.
+- Gate: `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` → `procoder gate: 6 clean, 0 unformatted, 0 unchecked, 0 out of scope, 45 hygiene finding(s) (0 blocking)`.
+- Full suite: `python -m pytest -q` → all passed (0 failures).
+
+### Escalations / notes
+
+- The converter needs the repo dependencies (`pysubs2`) because it imports `tools.export_subtitles`; run it with the repo venv or the container image, not bare system `python3` (bare system `python3` failed with `ModuleNotFoundError: No module named 'pysubs2'`).
+- The actual `XenaRathon/DubTitlerr-subtitles` checkout was not modified; the lead/user should run `python tools/compress_subtitles.py --repo <checkout>` on the real checkout and commit/push that repo when ready.
