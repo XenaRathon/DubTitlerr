@@ -454,8 +454,12 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   `gs://<GCS_BUCKET>/dubtitlerr-stt-tests/`. Only FLAC is uploaded. `chirp_2` sends a full episode (up to 8
   hours); `chirp_3` accepts at most 20 minutes per file with word timestamps, so longer audio is split at quiet
   gaps through the existing `chunk_wav` helper and every word/segment offset is shifted back onto the original
-  timeline. `--cleanup` deletes each uploaded object after its episode, including after a failure or interrupt
-  (local temporary files are always removed).
+  timeline. `--cleanup` deletes each uploaded object after its episode finishes or fails definitely, including
+  after a per-file recognition error or a definite pre-execution rejection (local temporary files are always
+  removed). It never deletes the object of a still-pending `BatchRecognize` operation: when an ambiguous
+  submission error, an interrupt during the request, or a pending-operation polling failure leaves the operation
+  active, cleanup is deferred and logged, and the object is kept so a resume can poll the operation without
+  resubmitting the audio; it is deleted once the operation completes (or on a rerun that completes it).
 - **Glossary arm.** `--gcp-arm none` (default, logged) sends no hints; `--gcp-arm glossary` takes the show's
   glossary terms through the same `find_glossary` + `inventory_of` lookup as the Fish and Granite arms and sends
   them as an inline `SpeechAdaptation` `PhraseSet` of phrase hints (up to 1,000 phrases, each at most 100
@@ -484,10 +488,14 @@ export GCS_BUCKET=...                       # bucket name; objects go under dubt
   ($0.003/min, up to 24 hour turnaround) with the `chirp_3` sample and `chirp` (V2 only) in the dynamic-batch list;
   `chirp_2` dynamic batching is not documented, so this entrant uses standard batch for both models
   ([pricing](https://cloud.google.com/speech-to-text/pricing)). `BatchRecognize` is submitted at most once per
-  chunk and is never retried after a request may have reached the server; only the idempotent object upload and
-  long-running-operation polling are retried. A possibly accepted request is recorded in the cache as a pending
-  operation (with its operation name when returned), so a rerun polls that pending operation or reports it instead
-  of resubmitting the audio. With `--out`, the append-only JSONL cache also stores finished chunks and episodes
+  chunk, is called with `retry=None` so the client library cannot resubmit it underneath the guard, and is never
+  retried after a request may have reached the server; only the idempotent object upload and long-running-operation
+  polling are retried. A possibly accepted request is recorded in the cache as a pending operation (with its
+  operation name when returned), so a rerun polls that pending operation or reports it instead of resubmitting the
+  audio. The pending marker is cleared only on definite pre-execution rejections (gRPC `INVALID_ARGUMENT` 3,
+  `NOT_FOUND` 5, `PERMISSION_DENIED` 7, `UNAUTHENTICATED` 16 or HTTP 400/401/403/404); `CANCELLED` (1), HTTP 499
+  and unknown errors are treated as ambiguous and keep the marker. With `--out`, the append-only JSONL cache also
+  stores finished chunks and episodes
   keyed by input, model, location, arm and phrase list, so a rerun resumes without uploading or submitting a
   finished file again.
 - **Live test.** The one live test is marked `gcp_live` and skipped unless `--run-gcp-stt` is passed; it also needs

@@ -4034,6 +4034,7 @@ def _gcp_code(value):
     if isinstance(name, str):
         return {
             "OK": 0,
+            "CANCELLED": 1,
             "INVALID_ARGUMENT": 3,
             "DEADLINE_EXCEEDED": 4,
             "NOT_FOUND": 5,
@@ -4072,6 +4073,15 @@ def _gcp_retryable(exc) -> bool:
     if code is not None:
         return code in (4, 8, 10, 13, 14, 408, 429, 500, 502, 503, 504)
     return isinstance(exc, (TimeoutError, ConnectionError, OSError))
+
+
+# Only rejections that prove the request was refused before execution may clear a pending marker.
+# Anything else (including gRPC CANCELLED 1 and HTTP 499) is ambiguous and must not resubmit the audio.
+GCP_DEFINITE_REJECTION_CODES = frozenset({3, 5, 7, 16, 400, 401, 403, 404})
+
+
+def _gcp_definite_rejection(exc) -> bool:
+    return _gcp_status_code(exc) in GCP_DEFINITE_REJECTION_CODES
 
 
 def _gcp_retry_call(fn, *, label: str, log, sleep, rng, redact, max_retries: int = API_MAX_RETRIES):
@@ -4544,8 +4554,6 @@ def run_gcp(
         )
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
-    budget.commit(total_minutes, estimate_usd)
-
     try:
         ClientOptions = _sdk_get(sdk, "ClientOptions")
         SpeechClient = _sdk_get(sdk, "SpeechClient")
@@ -4556,6 +4564,7 @@ def run_gcp(
         run.error = f"Google Cloud client setup failed: {safe(exc)}"
         print(f"  {name}: NOT RUN: {run.error}", flush=True)
         return run
+    budget.commit(total_minutes, estimate_usd)
 
     effective_timeout = GCP_OPERATION_TIMEOUT_S if timeout_s is None else float(timeout_s)
     for plan in plans:
@@ -4589,6 +4598,7 @@ def run_gcp(
         ep.update(retries=0, wait_s=0.0, confidence_source="none")
         at_chunk: int | None = None
         uploaded: list[str] = []
+        pending_objects: set[str] = set()
         chunk_texts: list[str] = []
         chunk_timings: list[str] = []
         chunk_unaligned = 0
@@ -4620,6 +4630,7 @@ def run_gcp(
                         pending_object = pending.get("object_name") or ""
                         if pending_object:
                             uploaded.append(pending_object)
+                            pending_objects.add(pending_object)
                         if not op_name:
                             raise GcpError(
                                 "a previous BatchRecognize request for this audio is pending with an unknown operation; "
@@ -4638,6 +4649,8 @@ def run_gcp(
                             )
                             ep["retries"] += rp
                             ep["wait_s"] += wp
+                            if pending_object:
+                                pending_objects.discard(pending_object)
                             transcript = _gcp_file_transcript(response, pending_uri, safe)
                             result = parse_gcp_transcript(transcript, offset=offset)
                             if cache:
@@ -4691,25 +4704,26 @@ def run_gcp(
                                 uri=uri,
                                 object_name=object_name,
                             )
+                        pending_objects.add(object_name)
                         try:
-                            operation = speech_client.batch_recognize(request=request)
+                            operation = speech_client.batch_recognize(request=request, retry=None)
                         except KeyboardInterrupt:
                             raise
                         except Exception as exc:
                             code = _gcp_status_code(exc)
                             message = safe(exc)
-                            ambiguous = code is None or _gcp_retryable(exc)
-                            if cache and not ambiguous:
-                                cache.clear_pending(input_key, index)
-                            if ambiguous:
-                                raise GcpError(
-                                    "BatchRecognize outcome unknown after a possible billable request; "
-                                    f"not resubmitting: {message}",
-                                    code,
-                                    0,
-                                    0.0,
-                                ) from None
-                            raise GcpError(message, code, 0, 0.0) from None
+                            ambiguous = not _gcp_definite_rejection(exc)
+                            if not ambiguous:
+                                pending_objects.discard(object_name)
+                                if cache:
+                                    cache.clear_pending(input_key, index)
+                                raise GcpError(message, code, 0, 0.0) from None
+                            raise GcpError(
+                                f"BatchRecognize outcome unknown after a possible billable request; not resubmitting: {message}",
+                                code,
+                                0,
+                                0.0,
+                            ) from None
                         op_name = _gcp_operation_name(operation)
                         if cache:
                             cache.put_pending(
@@ -4732,6 +4746,7 @@ def run_gcp(
                             )
                             ep["retries"] += ro
                             ep["wait_s"] += wo
+                            pending_objects.discard(object_name)
                             transcript = _gcp_file_transcript(response, uri, safe)
                             result = parse_gcp_transcript(transcript, offset=offset)
                             if cache:
@@ -4779,6 +4794,9 @@ def run_gcp(
         finally:
             if cleanup:
                 for object_name in uploaded:
+                    if object_name in pending_objects:
+                        log("cleanup deferred: uploaded object belongs to a pending BatchRecognize operation; keeping it")
+                        continue
                     try:
                         storage_client.bucket(bucket).blob(object_name).delete()
                     except Exception as exc:
