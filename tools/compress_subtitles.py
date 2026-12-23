@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -71,6 +72,64 @@ def _remove_quietly(path: str) -> None:
         pass
 
 
+def _safe_path_under(root: str, *parts: str) -> str:
+    """Join parts under `root`, refusing traversal, absolute paths and symlinks.
+
+    Path components are validated before anything is opened, and every existing component
+    from `root` down is checked for a symlink; the realpath must also stay inside root."""
+    root_abs = os.path.abspath(root)
+    if os.path.islink(root_abs):
+        raise ConversionError(f"{root_abs}: subtitles root must not be a symlink")
+    root_real = os.path.realpath(root_abs)
+    if not parts:
+        raise ConversionError(f"{root_abs}: no path parts given")
+    for part in parts:
+        if (
+            not isinstance(part, str)
+            or not part
+            or part in (".", "..")
+            or "\x00" in part
+            or os.path.isabs(part)
+            or "/" in part
+            or "\\" in part
+        ):
+            raise ConversionError(f"{root_abs}: unsafe path component {part!r}")
+    candidate = os.path.join(root_abs, *parts)
+    current = root_abs
+    for part in parts:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise ConversionError(f"{candidate}: symlink path component is not allowed")
+    real = os.path.realpath(candidate)
+    try:
+        common = os.path.commonpath([root_real, real])
+    except ValueError as exc:
+        raise ConversionError(f"{candidate}: path escapes {root}") from exc
+    if common != root_real:
+        raise ConversionError(f"{candidate}: path escapes {root}")
+    return candidate
+
+
+def _relative_parts(root: str, path: str) -> list:
+    root_abs = os.path.abspath(root)
+    path_abs = os.path.abspath(path)
+    rel = os.path.relpath(path_abs, root_abs)
+    if rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        raise ConversionError(f"{path}: path is outside subtitles root {root}")
+    return [part for part in rel.split(os.sep) if part not in ("", ".")]
+
+
+def _infer_subtitles_root(path: str) -> str | None:
+    current = os.path.abspath(path)
+    while True:
+        if os.path.basename(current) == "subtitles":
+            return current
+        parent = os.path.dirname(current)
+        if parent == current:
+            return None
+        current = parent
+
+
 def _write_if_changed(path: str, data: bytes) -> bool:
     try:
         with open(path, "rb") as f:
@@ -78,18 +137,32 @@ def _write_if_changed(path: str, data: bytes) -> bool:
                 return False
     except OSError:
         pass
-    with open(path, "wb") as f:
-        f.write(data)
+    directory = os.path.dirname(os.path.abspath(path)) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            _remove_quietly(tmp)
     return True
 
 
-def convert_file(ass_path: str) -> str:
+def convert_file(ass_path: str, subtitles_root: str | None = None) -> str:
     """Convert one `.ass` to `.ass.xz`, verifying the round-trip before removing it.
 
     Returns `"converted"` or `"verified"` (an already-compressed file matched its original
     and the original was removed). Raises `ConversionError` leaving the original in place.
     """
+    root = subtitles_root or _infer_subtitles_root(ass_path)
+    if root is None:
+        raise ConversionError(f"{ass_path}: path is not inside a subtitles directory")
+    _safe_path_under(root, *_relative_parts(root, ass_path))
     xz_path = ass_path + ".xz"
+    _safe_path_under(root, *_relative_parts(root, xz_path))
     try:
         with open(ass_path, "rb") as f:
             original = f.read()
@@ -134,6 +207,10 @@ def convert_file(ass_path: str) -> str:
 
 def _update_manifests(repo: str, errors: list) -> int:
     manifest_dir = os.path.join(repo, "manifest")
+    subtitles_root = os.path.join(repo, "subtitles")
+    if os.path.islink(manifest_dir):
+        errors.append(f"{manifest_dir}: manifest directory must not be a symlink")
+        return 0
     if not os.path.isdir(manifest_dir):
         return 0
     updated = 0
@@ -141,6 +218,9 @@ def _update_manifests(repo: str, errors: list) -> int:
         if not name.endswith(".json"):
             continue
         path = os.path.join(manifest_dir, name)
+        if os.path.islink(path):
+            errors.append(f"{path}: manifest file must not be a symlink")
+            continue
         try:
             with open(path, encoding="utf-8") as f:
                 entries = json.load(f)
@@ -159,9 +239,13 @@ def _update_manifests(repo: str, errors: list) -> int:
             title = entry.get("episode_title")
             if not all(isinstance(v, str) and v for v in (show, season, title)):
                 continue
-            base = os.path.join(repo, "subtitles", show, season, title)
-            xz_path = base + ".ass.xz"
-            srt_path = base + ".srt"
+            try:
+                _safe_path_under(subtitles_root, show, season, title)
+                xz_path = _safe_path_under(subtitles_root, show, season, title + ".ass.xz")
+                srt_path = _safe_path_under(subtitles_root, show, season, title + ".srt")
+            except ConversionError as e:
+                errors.append(f"{name}: {e}")
+                continue
             if not os.path.exists(xz_path):
                 continue
             try:
@@ -192,9 +276,12 @@ def _update_manifests(repo: str, errors: list) -> int:
                 entry["files"] = files
                 changed = True
         if changed:
-            with open(path, "w", encoding="utf-8") as f:
-                json.dump(entries, f, indent=2)
-                f.write("\n")
+            data = (json.dumps(entries, indent=2) + "\n").encode("utf-8")
+            try:
+                _write_if_changed(path, data)
+            except OSError as e:
+                errors.append(f"{name}: cannot write manifest: {e}")
+                continue
             updated += 1
     return updated
 
@@ -233,9 +320,11 @@ def check_size_limit(repo: str, limit: int | None = None) -> dict:
     largest_bytes = -1
     violations = []
     for root, dirs, files in os.walk(repo):
-        dirs[:] = sorted(d for d in dirs if d != ".git")
+        dirs[:] = sorted(d for d in dirs if d != ".git" and not os.path.islink(os.path.join(root, d)))
         for name in sorted(files):
             path = os.path.join(root, name)
+            if os.path.islink(path):
+                continue
             try:
                 size = os.path.getsize(path)
             except OSError:
@@ -259,18 +348,27 @@ def convert_repo(repo: str) -> dict:
     errors = []
     converted = 0
     subtitles_root = os.path.join(repo, "subtitles")
-    if not os.path.isdir(subtitles_root):
+    if os.path.islink(subtitles_root):
+        errors.append(f"{subtitles_root}: subtitles root must not be a symlink")
+    elif not os.path.isdir(subtitles_root):
         errors.append(f"{subtitles_root}: subtitles directory not found")
     else:
         ass_files = []
         for root, dirs, files in os.walk(subtitles_root):
-            dirs.sort()
+            symlink_dirs = [d for d in sorted(dirs) if os.path.islink(os.path.join(root, d))]
+            for d in symlink_dirs:
+                errors.append(f"{os.path.join(root, d)}: symlink directory is not allowed; leaving it untouched")
+            dirs[:] = sorted(d for d in dirs if d not in symlink_dirs)
             for name in sorted(files):
+                path = os.path.join(root, name)
+                if os.path.islink(path):
+                    errors.append(f"{path}: symlink is not allowed; leaving it untouched")
+                    continue
                 if name.endswith(".ass"):
-                    ass_files.append(os.path.join(root, name))
+                    ass_files.append(path)
         for ass_path in ass_files:
             try:
-                convert_file(ass_path)
+                convert_file(ass_path, subtitles_root=subtitles_root)
                 converted += 1
             except Exception as e:
                 errors.append(str(e))

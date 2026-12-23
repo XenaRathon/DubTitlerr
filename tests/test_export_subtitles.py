@@ -495,7 +495,7 @@ def test_two_encodes_of_one_episode_publish_once_and_are_counted(tmp_path):
         {},
         probe=lambda video: 700.0,
         stream_finder=lambda video: 3,
-        extractor=lambda video, index, out_path: True,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
     )
 
     assert [e["episode_title"] for e in entries] == ["Show - S01E01 - Title"]
