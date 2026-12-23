@@ -1,9 +1,7 @@
 """Pure validation, merge and share-copy helpers for community glossaries.
 
-The downloaded file is untrusted data.  This module performs no network I/O: it validates a bounded shared
-JSON object with the same term rules as the editor (``review_glossary``) and the same wiki URL guards as
-the verifier (``glossary_verify``), merges additively so local data always wins, and prepares a cleaned
-copy of a local glossary for sharing without review state or local-only keys.
+No network I/O: validates untrusted shared JSON with the editor's term rules and the verifier's wiki
+URL guards, merges additively with local data winning, and prepares a review-state-free share copy.
 """
 
 from __future__ import annotations
@@ -18,34 +16,10 @@ import glossary_verify
 import review_glossary
 from review_glossary import _BAD_CATEGORIES
 
-SHAREABLE_KEYS = (
-    "show",
-    "names",
-    "phrases",
-    "hard_fixes",
-    "wiki",
-    "wiki_scope",
-    "arc_aliases",
-    "arc_waived",
-    "initial_prompt",
-)
-MAX_BODY = 64 * 1024
-MAX_ENTRIES = 2000
-MAX_PROMPT = 512
-MAX_WIKI = 300
-_WIKI_SCOPE_KEYS = (
-    "rung",
-    "wiki",
-    "index_page",
-    "part",
-    "season_parts",
-    "season_offsets",
-    "arc_column",
-    "episode_column",
-    "uncovered_ok",
-    "season_page",
-    "episode_list_page",
-)
+SHAREABLE_KEYS = ("show", "names", "phrases", "hard_fixes", "wiki", "wiki_scope", "arc_aliases", "arc_waived", "initial_prompt")
+MAX_BODY, MAX_ENTRIES, MAX_PROMPT, MAX_WIKI, MAX_SEASON_OFFSET, MAX_EPISODE = 64 * 1024, 2000, 512, 300, 10000, 100000
+_WIKI_SCOPE_STR_KEYS = ("index_page", "part", "arc_column", "episode_column", "season_page", "episode_list_page")
+_WIKI_SCOPE_KEYS = _WIKI_SCOPE_STR_KEYS + ("rung", "wiki", "season_parts", "season_offsets", "uncovered_ok")
 _RUNGS = ("arc_index", "season_page", "whole_wiki")
 _UNCOVERED_RE = re.compile(r"^\s*(\d+)\s*(?:[-–—]\s*(\d+))?\s*$")
 
@@ -58,16 +32,27 @@ class _DuplicateKey(ValueError):
     """The JSON input contains the same object key twice."""
 
 
+def _safe_key(value) -> str:
+    """A key label that is always UTF-8 encodable, even when the key carried a lone surrogate."""
+    text = str(value)
+    return ascii(text) if any(unicodedata.category(char) in _BAD_CATEGORIES for char in text) else text
+
+
+def _fold(value) -> str:
+    return unicodedata.normalize("NFC", str(value)).casefold()
+
+
+def _reject(rejected, field, reason) -> None:
+    rejected.append({"field": field, "reason": reason})
+
+
+def _reject_constant(token: str):
+    raise ValueError(f"invalid JSON constant {token}")
+
+
 def _text(value, key, what):
     try:
         return review_glossary._text(value, key, what)
-    except review_glossary._Refused as exc:
-        raise _Reject(str(exc)) from None
-
-
-def _wiki(value):
-    try:
-        return review_glossary._wiki(value)
     except review_glossary._Refused as exc:
         raise _Reject(str(exc)) from None
 
@@ -80,7 +65,7 @@ def _clean_text(value, what, *, max_len=None, allow_empty=False):
         raise _Reject(f"{what} must be a non-empty string")
     if max_len is not None and len(value) > max_len:
         raise _Reject(f"{what} must be at most {max_len} characters")
-    if any(unicodedata.category(c) in _BAD_CATEGORIES for c in value):
+    if any(unicodedata.category(char) in _BAD_CATEGORIES for char in value):
         raise _Reject(f"{what} must not contain control or invisible characters")
     return value
 
@@ -91,297 +76,246 @@ def _clean_prompt(value):
     value = unicodedata.normalize("NFC", value.strip())
     if len(value) > MAX_PROMPT:
         raise _Reject(f"initial_prompt must be at most {MAX_PROMPT} characters")
-    if any(c in "\r\n" for c in value) or any(unicodedata.category(c) in _BAD_CATEGORIES for c in value):
+    if any(char in "\r\n" for char in value) or any(unicodedata.category(char) in _BAD_CATEGORIES for char in value):
         raise _Reject("initial_prompt must be one line without control or invisible characters")
     return value
 
 
-def _clean_terms(value, key, rejected):
-    if not isinstance(value, list):
-        raise _Reject(f"{key} must be a list")
-    out = []
-    for index, item in enumerate(value):
+def _wiki(value):
+    clean = _clean_text(value, "wiki", max_len=MAX_WIKI, allow_empty=True)
+    if not clean:
+        return ""
+    api = glossary_verify.normalize_api(clean)
+    if api is None:
+        raise _Reject("wiki must be a public https URL with no credentials, e.g. https://yugioh.fandom.com")
+    problem = glossary_verify._wiki_fetch_problem(api, ("https",))
+    if problem:
+        raise _Reject(f"disallowed wiki url: {problem}")
+    return clean
+
+
+def _bounded_items(value, field, rejected, *, is_map):
+    if is_map:
+        if not isinstance(value, dict):
+            raise _Reject(f"{field} must be an object")
+        items = value.items()
+    else:
+        if not isinstance(value, list):
+            raise _Reject(f"{field} must be a list")
+        items = enumerate(value)
+    for index, item in enumerate(items):
         if index >= MAX_ENTRIES:
-            rejected.append({"field": key, "reason": f"{key} has more than {MAX_ENTRIES} entries; extra entries dropped"})
+            _reject(rejected, field, f"{field} has more than {MAX_ENTRIES} entries; extra entries dropped")
             break
+        yield item
+
+
+def _bounded_list(value, field, rejected, cleaner):
+    out = []
+    for index, item in _bounded_items(value, field, rejected, is_map=False):
         try:
-            out.append(_text(item, key, "term"))
+            out.append(cleaner(item))
         except _Reject as exc:
-            rejected.append({"field": f"{key}[{index}]", "reason": str(exc)})
+            _reject(rejected, f"{field}[{index}]", str(exc))
     return out
 
 
-def _clean_fixes(value, rejected):
-    if not isinstance(value, dict):
-        raise _Reject("hard_fixes must be an object")
+def _bounded_map(value, field, rejected, cleaner):
     out = {}
-    seen = {}
-    for index, (key, raw_value) in enumerate(value.items()):
-        if index >= MAX_ENTRIES:
-            rejected.append(
-                {"field": "hard_fixes", "reason": f"hard_fixes has more than {MAX_ENTRIES} entries; extra entries dropped"}
-            )
-            break
+    for raw_key, raw_value in _bounded_items(value, field, rejected, is_map=True):
+        try:
+            clean_key, clean_value = cleaner(raw_key, raw_value)
+        except _Reject as exc:
+            _reject(rejected, f"{field}[{_safe_key(raw_key)}]", str(exc))
+            continue
+        out[clean_key] = clean_value
+    return out
+
+
+def _clean_terms(value, key, rejected):
+    return _bounded_list(value, key, rejected, lambda item: _text(item, key, "term"))
+
+
+def _clean_fixes(value, rejected):
+    out, seen = {}, {}
+    for key, raw_value in _bounded_items(value, "hard_fixes", rejected, is_map=True):
         try:
             clean_key = _text(key, "hard_fixes", "hard_fixes key")
             clean_value = _text(raw_value, "hard_fixes", "hard_fixes value")
         except _Reject as exc:
-            rejected.append({"field": f"hard_fixes[{key}]", "reason": str(exc)})
+            _reject(rejected, f"hard_fixes[{_safe_key(key)}]", str(exc))
             continue
         if clean_key.casefold() == clean_value.casefold():
-            rejected.append(
-                {
-                    "field": f"hard_fixes[{clean_key}]",
-                    "reason": "hard_fixes value must differ from its key ignoring case",
-                }
-            )
+            _reject(rejected, f"hard_fixes[{clean_key}]", "hard_fixes value must differ from its key ignoring case")
             continue
         folded = clean_key.casefold()
         if folded in seen:
-            rejected.append({"field": f"hard_fixes[{clean_key}]", "reason": "duplicate hard_fixes key ignoring case"})
+            _reject(rejected, f"hard_fixes[{clean_key}]", "duplicate hard_fixes key ignoring case")
             continue
         seen[folded] = clean_key
         out[clean_key] = clean_value
     return out
 
 
-def _clean_wiki_scope(value, rejected):
-    if not isinstance(value, dict):
-        rejected.append({"field": "wiki_scope", "reason": "wiki_scope must be an object"})
-        return None
-    out = {}
-    attempted = set()
-    for key, raw_value in value.items():
-        if key == "deny":
-            rejected.append({"field": "wiki_scope.deny", "reason": "local-only deny regexes are not shared"})
-            continue
-        if key not in _WIKI_SCOPE_KEYS:
-            rejected.append({"field": f"wiki_scope.{key}", "reason": "not a shareable wiki_scope key"})
-            continue
-        attempted.add(key)
-        try:
-            if key == "rung":
-                cleaned = _clean_text(raw_value, "wiki_scope.rung")
-                if cleaned not in _RUNGS:
-                    raise _Reject("wiki_scope.rung must be arc_index, season_page or whole_wiki")
-                out["rung"] = cleaned
-            elif key == "wiki":
-                cleaned = _clean_text(raw_value, "wiki_scope.wiki", max_len=MAX_WIKI)
-                problem = glossary_verify._wiki_fetch_problem(cleaned, ("https",))
-                if problem:
-                    raise _Reject(f"disallowed wiki url: {problem}")
-                out["wiki"] = cleaned
-            elif key in (
-                "index_page",
-                "part",
-                "arc_column",
-                "episode_column",
-                "season_page",
-                "episode_list_page",
-            ):
-                out[key] = _clean_text(raw_value, f"wiki_scope.{key}")
-            elif key == "season_parts":
-                if not isinstance(raw_value, dict):
-                    raise _Reject("wiki_scope.season_parts must be an object")
-                parts = {}
-                for index, (season, part) in enumerate(raw_value.items()):
-                    if index >= MAX_ENTRIES:
-                        rejected.append(
-                            {
-                                "field": "wiki_scope.season_parts",
-                                "reason": f"season_parts has more than {MAX_ENTRIES} entries; extra entries dropped",
-                            }
-                        )
-                        break
-                    try:
-                        clean_season = _clean_text(season, "wiki_scope.season_parts key")
-                        clean_part = _clean_text(part, "wiki_scope.season_parts value")
-                    except _Reject as exc:
-                        rejected.append({"field": f"wiki_scope.season_parts[{season}]", "reason": str(exc)})
-                        continue
-                    parts[clean_season] = clean_part
-                out["season_parts"] = parts
-            elif key == "season_offsets":
-                if not isinstance(raw_value, dict):
-                    raise _Reject("wiki_scope.season_offsets must be an object")
-                offsets = {}
-                for index, (season, offset) in enumerate(raw_value.items()):
-                    if index >= MAX_ENTRIES:
-                        rejected.append(
-                            {
-                                "field": "wiki_scope.season_offsets",
-                                "reason": f"season_offsets has more than {MAX_ENTRIES} entries; extra entries dropped",
-                            }
-                        )
-                        break
-                    try:
-                        clean_season = _clean_text(season, "wiki_scope.season_offsets key")
-                        if isinstance(offset, bool) or not isinstance(offset, int):
-                            raise _Reject("wiki_scope.season_offsets value must be an integer")
-                    except _Reject as exc:
-                        rejected.append({"field": f"wiki_scope.season_offsets[{season}]", "reason": str(exc)})
-                        continue
-                    offsets[clean_season] = offset
-                out["season_offsets"] = offsets
-            elif key == "uncovered_ok":
-                if not isinstance(raw_value, list):
-                    raise _Reject("wiki_scope.uncovered_ok must be a list")
-                uncovered = []
-                for index, item in enumerate(raw_value):
-                    if index >= MAX_ENTRIES:
-                        rejected.append(
-                            {
-                                "field": "wiki_scope.uncovered_ok",
-                                "reason": f"uncovered_ok has more than {MAX_ENTRIES} entries; extra entries dropped",
-                            }
-                        )
-                        break
-                    if isinstance(item, bool):
-                        rejected.append(
-                            {
-                                "field": f"wiki_scope.uncovered_ok[{index}]",
-                                "reason": "uncovered_ok entries must be episode numbers or lo-hi strings",
-                            }
-                        )
-                        continue
-                    if isinstance(item, int):
-                        if item < 0:
-                            rejected.append(
-                                {
-                                    "field": f"wiki_scope.uncovered_ok[{index}]",
-                                    "reason": "uncovered_ok episode numbers cannot be negative",
-                                }
-                            )
-                            continue
-                        uncovered.append(item)
-                    elif isinstance(item, str):
-                        try:
-                            cleaned = _clean_text(item, "wiki_scope.uncovered_ok item")
-                        except _Reject as exc:
-                            rejected.append({"field": f"wiki_scope.uncovered_ok[{index}]", "reason": str(exc)})
-                            continue
-                        if not _UNCOVERED_RE.fullmatch(cleaned):
-                            rejected.append(
-                                {
-                                    "field": f"wiki_scope.uncovered_ok[{index}]",
-                                    "reason": "uncovered_ok entries must be episode numbers or lo-hi strings",
-                                }
-                            )
-                            continue
-                        uncovered.append(cleaned)
-                    else:
-                        rejected.append(
-                            {
-                                "field": f"wiki_scope.uncovered_ok[{index}]",
-                                "reason": "uncovered_ok entries must be episode numbers or lo-hi strings",
-                            }
-                        )
-                out["uncovered_ok"] = uncovered
-        except _Reject as exc:
-            rejected.append({"field": f"wiki_scope.{key}", "reason": str(exc)})
+def _clean_wiki_rung(value):
+    cleaned = _clean_text(value, "wiki_scope.rung")
+    if cleaned not in _RUNGS:
+        raise _Reject("wiki_scope.rung must be arc_index, season_page or whole_wiki")
+    return cleaned
+
+
+def _clean_wiki_url(value):
+    cleaned = _clean_text(value, "wiki_scope.wiki", max_len=MAX_WIKI)
+    problem = glossary_verify._wiki_fetch_problem(cleaned, ("https",))
+    if problem:
+        raise _Reject(f"disallowed wiki url: {problem}")
+    return cleaned
+
+
+def _clean_season_offset(value):
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _Reject("wiki_scope.season_offsets value must be an integer")
+    if abs(value) > MAX_SEASON_OFFSET:
+        raise _Reject(f"wiki_scope.season_offsets value must be between -{MAX_SEASON_OFFSET} and {MAX_SEASON_OFFSET}")
+    return value
+
+
+def _clean_uncovered_item(item):
+    if isinstance(item, str):
+        cleaned = _clean_text(item, "wiki_scope.uncovered_ok item")
+        match = _UNCOVERED_RE.fullmatch(cleaned)
+        if not match:
+            raise _Reject("uncovered_ok entries must be episode numbers or lo-hi strings")
+        low = int(match.group(1))
+        high = int(match.group(2)) if match.group(2) is not None else low
+        if max(low, high) > MAX_EPISODE:
+            raise _Reject(f"uncovered_ok episode numbers must be at most {MAX_EPISODE}")
+        return cleaned
+    if isinstance(item, int) and not isinstance(item, bool):
+        if item < 0:
+            raise _Reject("uncovered_ok episode numbers cannot be negative")
+        if item > MAX_EPISODE:
+            raise _Reject(f"uncovered_ok episode numbers must be at most {MAX_EPISODE}")
+        return item
+    raise _Reject("uncovered_ok entries must be episode numbers or lo-hi strings")
+
+
+def _clean_wiki_scope_value(key, raw_value, rejected):
+    if key in _WIKI_SCOPE_STR_KEYS:
+        return _clean_text(raw_value, f"wiki_scope.{key}")
+    if key == "rung":
+        return _clean_wiki_rung(raw_value)
+    if key == "wiki":
+        return _clean_wiki_url(raw_value)
+    if key == "season_parts":
+        return _bounded_map(
+            raw_value,
+            "wiki_scope.season_parts",
+            rejected,
+            lambda season, part: (
+                _clean_text(season, "wiki_scope.season_parts key"),
+                _clean_text(part, "wiki_scope.season_parts value"),
+            ),
+        )
+    if key == "season_offsets":
+        return _bounded_map(
+            raw_value,
+            "wiki_scope.season_offsets",
+            rejected,
+            lambda season, offset: (_clean_text(season, "wiki_scope.season_offsets key"), _clean_season_offset(offset)),
+        )
+    return _bounded_list(raw_value, "wiki_scope.uncovered_ok", rejected, _clean_uncovered_item)
+
+
+def _missing_scope_required(out, attempted, rejected) -> bool:
     if "rung" not in out:
         if "rung" not in attempted:
-            rejected.append(
-                {"field": "wiki_scope.rung", "reason": "wiki_scope.rung is required (arc_index, season_page or whole_wiki)"}
-            )
-        return None
+            _reject(rejected, "wiki_scope.rung", "wiki_scope.rung is required (arc_index, season_page or whole_wiki)")
+        return True
     if "wiki" not in out:
         if "wiki" not in attempted:
-            rejected.append({"field": "wiki_scope.wiki", "reason": "wiki_scope.wiki is required"})
+            _reject(rejected, "wiki_scope.wiki", "wiki_scope.wiki is required")
+        return True
+    return False
+
+
+def _clean_wiki_scope(value, rejected):
+    if not isinstance(value, dict):
+        _reject(rejected, "wiki_scope", "wiki_scope must be an object")
         return None
-    return out
+    out, attempted = {}, set()
+    for raw_key, raw_value in value.items():
+        if raw_key == "deny":
+            _reject(rejected, "wiki_scope.deny", "local-only deny regexes are not shared")
+            continue
+        if raw_key not in _WIKI_SCOPE_KEYS:
+            _reject(rejected, f"wiki_scope.{_safe_key(raw_key)}", "not a shareable wiki_scope key")
+            continue
+        attempted.add(raw_key)
+        try:
+            out[raw_key] = _clean_wiki_scope_value(raw_key, raw_value, rejected)
+        except _Reject as exc:
+            _reject(rejected, f"wiki_scope.{_safe_key(raw_key)}", str(exc))
+    return None if _missing_scope_required(out, attempted, rejected) else out
+
+
+_SHARED_CLEANERS = {
+    "show": lambda value, _r: _clean_text(value, "show"),
+    "names": lambda value, r: _clean_terms(value, "names", r),
+    "phrases": lambda value, r: _clean_terms(value, "phrases", r),
+    "hard_fixes": lambda value, r: _clean_fixes(value, r),
+    "wiki": lambda value, _r: _wiki(value),
+    "wiki_scope": lambda value, r: _clean_wiki_scope(value, r),
+    "arc_aliases": lambda value, r: _bounded_map(
+        value,
+        "arc_aliases",
+        r,
+        lambda k, v: (_clean_text(k, "arc_aliases key"), _clean_text(v, "arc_aliases value")),
+    ),
+    "arc_waived": lambda value, r: _bounded_list(value, "arc_waived", r, lambda item: _clean_text(item, "arc_waived item")),
+    "initial_prompt": lambda value, _r: _clean_prompt(value),
+}
 
 
 def _validate_obj(data):
-    shared = {}
-    rejected = []
+    shared, rejected = {}, []
     for key, value in data.items():
-        if key not in SHAREABLE_KEYS:
-            rejected.append({"field": key, "reason": "not a shareable key"})
+        safe_key = _safe_key(key)
+        if not isinstance(key, str) or key not in _SHARED_CLEANERS:
+            _reject(rejected, safe_key, "not a shareable key")
             continue
-        if key == "show":
-            try:
-                shared["show"] = _clean_text(value, "show")
-            except _Reject as exc:
-                rejected.append({"field": "show", "reason": str(exc)})
-        elif key in ("names", "phrases"):
-            try:
-                shared[key] = _clean_terms(value, key, rejected)
-            except _Reject as exc:
-                rejected.append({"field": key, "reason": str(exc)})
-        elif key == "hard_fixes":
-            try:
-                shared["hard_fixes"] = _clean_fixes(value, rejected)
-            except _Reject as exc:
-                rejected.append({"field": "hard_fixes", "reason": str(exc)})
-        elif key == "wiki":
-            try:
-                shared["wiki"] = _wiki(value)
-            except _Reject as exc:
-                rejected.append({"field": "wiki", "reason": str(exc)})
-        elif key == "wiki_scope":
-            scope = _clean_wiki_scope(value, rejected)
-            if scope is not None:
-                shared["wiki_scope"] = scope
-        elif key == "arc_aliases":
-            try:
-                if not isinstance(value, dict):
-                    raise _Reject("arc_aliases must be an object")
-                aliases = {}
-                for index, (raw_key, raw_value) in enumerate(value.items()):
-                    if index >= MAX_ENTRIES:
-                        rejected.append(
-                            {
-                                "field": "arc_aliases",
-                                "reason": f"arc_aliases has more than {MAX_ENTRIES} entries; extra entries dropped",
-                            }
-                        )
-                        break
-                    try:
-                        clean_key = _clean_text(raw_key, "arc_aliases key")
-                        clean_value = _clean_text(raw_value, "arc_aliases value")
-                    except _Reject as exc:
-                        rejected.append({"field": f"arc_aliases[{raw_key}]", "reason": str(exc)})
-                        continue
-                    aliases[clean_key] = clean_value
-                shared["arc_aliases"] = aliases
-            except _Reject as exc:
-                rejected.append({"field": "arc_aliases", "reason": str(exc)})
-        elif key == "arc_waived":
-            try:
-                if not isinstance(value, list):
-                    raise _Reject("arc_waived must be a list")
-                waived = []
-                for index, item in enumerate(value):
-                    if index >= MAX_ENTRIES:
-                        rejected.append(
-                            {
-                                "field": "arc_waived",
-                                "reason": f"arc_waived has more than {MAX_ENTRIES} entries; extra entries dropped",
-                            }
-                        )
-                        break
-                    try:
-                        waived.append(_clean_text(item, "arc_waived item"))
-                    except _Reject as exc:
-                        rejected.append({"field": f"arc_waived[{index}]", "reason": str(exc)})
-                shared["arc_waived"] = waived
-            except _Reject as exc:
-                rejected.append({"field": "arc_waived", "reason": str(exc)})
-        elif key == "initial_prompt":
-            try:
-                shared["initial_prompt"] = _clean_prompt(value)
-            except _Reject as exc:
-                rejected.append({"field": "initial_prompt", "reason": str(exc)})
+        try:
+            cleaned = _SHARED_CLEANERS[key](value, rejected)
+        except _Reject as exc:
+            _reject(rejected, safe_key, str(exc))
+            continue
+        if cleaned is not None:
+            shared[key] = cleaned
     return shared, rejected
 
 
-def validate_shared(raw):
-    """Parse untrusted shared-glossary bytes into ``(shareable_dict, rejected_list)``.
+def _pairs_hook(pairs):
+    out = {}
+    for key, value in pairs:
+        if key in out:
+            raise _DuplicateKey(f"duplicate JSON key {key!r}")
+        out[key] = value
+    return out
 
-    ``rejected`` is a list of ``{"field": ..., "reason": ...}`` records for every dropped key, field or entry.
-    Malformed input (not UTF-8, not JSON, not an object, too large) raises ``ValueError`` with a clear message.
-    """
+
+def _load_shared_json(text: str):
+    try:
+        return json.loads(text, object_pairs_hook=_pairs_hook, parse_constant=_reject_constant)
+    except _DuplicateKey:
+        raise
+    except RecursionError:
+        raise ValueError("shared glossary nesting is too deep") from None
+    except ValueError as exc:
+        raise ValueError(f"shared glossary is not valid JSON: {exc}") from exc
+
+
+def validate_shared(raw):
+    """Return ``(shareable_dict, rejected_list)`` for untrusted bytes; malformed input raises ``ValueError``."""
     if not isinstance(raw, (bytes, bytearray)):
         raise ValueError("raw must be bytes")
     if len(raw) > MAX_BODY:
@@ -390,68 +324,50 @@ def validate_shared(raw):
         text = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ValueError("shared glossary is not valid UTF-8") from exc
-
-    def pairs_hook(pairs):
-        out = {}
-        for key, value in pairs:
-            if key in out:
-                raise _DuplicateKey(f"duplicate JSON key {key!r}")
-            out[key] = value
-        return out
-
-    try:
-        data = json.loads(text, object_pairs_hook=pairs_hook)
-    except _DuplicateKey:
-        raise
-    except ValueError as exc:
-        raise ValueError(f"shared glossary is not valid JSON: {exc}") from exc
+    data = _load_shared_json(text)
     if not isinstance(data, dict):
         raise ValueError("shared glossary must be a JSON object")
     return _validate_obj(data)
 
 
-def _fold(value):
-    return unicodedata.normalize("NFC", str(value)).casefold()
+def _merge_target(merged, shared, field, kind, skipped):
+    incoming = shared.get(field)
+    if not isinstance(incoming, kind):
+        return None, None
+    local_value = merged.get(field)
+    if field in merged and local_value is not None and not isinstance(local_value, kind):
+        skipped["fields"].append(field)
+        return None, None
+    return incoming, local_value if isinstance(local_value, kind) else kind()
 
 
-def _merge_term_list(merged, shared, name, added, skipped):
-    items = shared.get(name)
-    if not isinstance(items, list):
+def _merge_unique_list(merged, shared, field, added, skipped, *, skip_empty):
+    items, target = _merge_target(merged, shared, field, list, skipped)
+    if items is None:
         return
-    local_value = merged.get(name)
-    if name in merged and local_value is not None and not isinstance(local_value, list):
-        skipped["fields"].append(name)
-        return
-    target = local_value if isinstance(local_value, list) else []
-    seen = {_fold(term) for term in target}
-    for term in items:
-        if not isinstance(term, str):
+    seen = {_fold(item) for item in target}
+    for raw in items:
+        if not isinstance(raw, str):
             continue
-        clean = unicodedata.normalize("NFC", term.strip())
-        if not clean:
+        clean = unicodedata.normalize("NFC", raw.strip())
+        if skip_empty and not clean:
             continue
         folded = _fold(clean)
         if folded in seen:
-            skipped[name].append(clean)
+            skipped[field].append(clean)
             continue
         target.append(clean)
         seen.add(folded)
-        added[name].append(clean)
-    if name not in merged or merged[name] is None:
-        if target:
-            merged[name] = target
+        added[field].append(clean)
+    if (field not in merged or merged[field] is None) and target:
+        merged[field] = target
 
 
-def _merge_fixes(merged, shared, added, skipped, conflicts):
-    incoming = shared.get("hard_fixes")
-    if not isinstance(incoming, dict):
+def _merge_unique_map(merged, shared, field, added, skipped, conflicts):
+    incoming, target = _merge_target(merged, shared, field, dict, skipped)
+    if incoming is None:
         return
-    local_value = merged.get("hard_fixes")
-    if "hard_fixes" in merged and local_value is not None and not isinstance(local_value, dict):
-        skipped["fields"].append("hard_fixes")
-        return
-    fixes = local_value if isinstance(local_value, dict) else {}
-    by_fold = {_fold(key): key for key in fixes}
+    by_fold = {_fold(key): key for key in target}
     changed = False
     for raw_key, raw_value in incoming.items():
         if not isinstance(raw_key, str) or not isinstance(raw_value, str):
@@ -461,171 +377,81 @@ def _merge_fixes(merged, shared, added, skipped, conflicts):
         folded = _fold(key)
         if folded in by_fold:
             local_key = by_fold[folded]
-            if fixes[local_key] == value:
-                skipped["hard_fixes"].append(key)
+            local_raw = target[local_key]
+            local_norm = unicodedata.normalize("NFC", local_raw) if isinstance(local_raw, str) else local_raw
+            if local_norm == value:
+                skipped[field].append(key)
             else:
-                conflicts.append({"field": "hard_fixes", "key": key, "local": fixes[local_key], "shared": value})
+                conflicts.append({"field": field, "key": key, "local": local_raw, "shared": value})
             continue
-        fixes[key] = value
+        target[key] = value
         by_fold[folded] = key
-        added["hard_fixes"][key] = value
+        added[field][key] = value
         changed = True
-    if ("hard_fixes" not in merged or merged["hard_fixes"] is None) and changed:
-        merged["hard_fixes"] = fixes
+    if (field not in merged or merged[field] is None) and changed:
+        merged[field] = target
 
 
 def _merge_scalars(merged, shared, added, skipped, conflicts):
     for field in ("show", "wiki", "wiki_scope", "initial_prompt"):
-        if field not in shared:
+        if field not in shared or shared.get(field) in (None, "", [], {}):
             continue
         shared_value = shared[field]
-        if shared_value is None or shared_value == "" or shared_value == [] or shared_value == {}:
-            continue
         local_value = merged.get(field)
-        local_empty = field not in merged or local_value is None or local_value == "" or local_value == [] or local_value == {}
-        if local_empty:
+        if field not in merged or local_value in (None, "", [], {}):
             merged[field] = copy.deepcopy(shared_value)
             added["fields"][field] = copy.deepcopy(shared_value)
-        else:
-            skipped["fields"].append(field)
-            if local_value != shared_value:
-                conflicts.append(
-                    {
-                        "field": field,
-                        "local": copy.deepcopy(local_value),
-                        "shared": copy.deepcopy(shared_value),
-                    }
-                )
-
-
-def _merge_arc_aliases(merged, shared, added, skipped, conflicts):
-    incoming = shared.get("arc_aliases")
-    if not isinstance(incoming, dict):
-        return
-    local_value = merged.get("arc_aliases")
-    if "arc_aliases" in merged and local_value is not None and not isinstance(local_value, dict):
-        skipped["fields"].append("arc_aliases")
-        return
-    aliases = local_value if isinstance(local_value, dict) else {}
-    changed = False
-    for raw_key, raw_value in incoming.items():
-        if not isinstance(raw_key, str) or not isinstance(raw_value, str):
             continue
-        key = unicodedata.normalize("NFC", raw_key.strip())
-        value = unicodedata.normalize("NFC", raw_value.strip())
-        if key in aliases:
-            if aliases[key] == value:
-                skipped["arc_aliases"].append(key)
-            else:
-                conflicts.append({"field": "arc_aliases", "key": key, "local": aliases[key], "shared": value})
-            continue
-        aliases[key] = value
-        added["arc_aliases"][key] = value
-        changed = True
-    if ("arc_aliases" not in merged or merged["arc_aliases"] is None) and changed:
-        merged["arc_aliases"] = aliases
-
-
-def _merge_arc_waived(merged, shared, added, skipped):
-    incoming = shared.get("arc_waived")
-    if not isinstance(incoming, list):
-        return
-    local_value = merged.get("arc_waived")
-    if "arc_waived" in merged and local_value is not None and not isinstance(local_value, list):
-        skipped["fields"].append("arc_waived")
-        return
-    waived = local_value if isinstance(local_value, list) else []
-    seen = {item for item in waived if isinstance(item, str)}
-    changed = False
-    for raw_item in incoming:
-        if not isinstance(raw_item, str):
-            continue
-        item = unicodedata.normalize("NFC", raw_item.strip())
-        if item in seen:
-            skipped["arc_waived"].append(item)
-            continue
-        waived.append(item)
-        seen.add(item)
-        added["arc_waived"].append(item)
-        changed = True
-    if ("arc_waived" not in merged or merged["arc_waived"] is None) and changed:
-        merged["arc_waived"] = waived
+        skipped["fields"].append(field)
+        if local_value != shared_value:
+            conflicts.append({"field": field, "local": copy.deepcopy(local_value), "shared": copy.deepcopy(shared_value)})
 
 
 def merge_into(local, shared):
-    """Merge ``shared`` additively into ``local`` and return ``(merged, report)``.
-
-    Neither input is mutated.  Local values, local order and every local key (including unknown keys) survive;
-    shared only fills absent/empty scalars and appends missing terms/fixes.  ``report`` has ``added``,
-    ``skipped`` and ``conflicts``.
-    """
+    """Return ``(merged, report)``; adds only, keeps local values/order/unknown keys, mutates neither input."""
     if not isinstance(local, dict) or not isinstance(shared, dict):
         raise ValueError("local and shared must be JSON objects")
     merged = copy.deepcopy(local)
-    added = {
-        "names": [],
-        "phrases": [],
-        "hard_fixes": {},
-        "arc_aliases": {},
-        "arc_waived": [],
-        "fields": {},
-    }
-    skipped = {
-        "names": [],
-        "phrases": [],
-        "hard_fixes": [],
-        "arc_aliases": [],
-        "arc_waived": [],
-        "fields": [],
-    }
+    added = {"names": [], "phrases": [], "hard_fixes": {}, "arc_aliases": {}, "arc_waived": [], "fields": {}}
+    skipped = {"names": [], "phrases": [], "hard_fixes": [], "arc_aliases": [], "arc_waived": [], "fields": []}
     conflicts = []
-
-    _merge_term_list(merged, shared, "names", added, skipped)
-    _merge_term_list(merged, shared, "phrases", added, skipped)
-    _merge_fixes(merged, shared, added, skipped, conflicts)
+    _merge_unique_list(merged, shared, "names", added, skipped, skip_empty=True)
+    _merge_unique_list(merged, shared, "phrases", added, skipped, skip_empty=True)
+    _merge_unique_map(merged, shared, "hard_fixes", added, skipped, conflicts)
     _merge_scalars(merged, shared, added, skipped, conflicts)
-    _merge_arc_aliases(merged, shared, added, skipped, conflicts)
-    _merge_arc_waived(merged, shared, added, skipped)
+    _merge_unique_map(merged, shared, "arc_aliases", added, skipped, conflicts)
+    _merge_unique_list(merged, shared, "arc_waived", added, skipped, skip_empty=False)
     return merged, {"added": added, "skipped": skipped, "conflicts": conflicts}
 
 
-def share_copy(local):
-    """Return ``(shareable_dict, dropped_names_count)`` for publishing a local glossary.
+def _shareable_names(names, curated, verified):
+    if not isinstance(names, list):
+        return names, 0
+    kept, dropped = [], 0
+    for item in names:
+        if isinstance(item, str) and not curated:
+            clean = unicodedata.normalize("NFC", item.strip())
+            single_word = bool(clean) and not any(char.isspace() for char in clean)
+            if single_word and glossary.is_ordinary_word(clean) and _fold(clean) not in verified:
+                dropped += 1
+                continue
+        kept.append(item)
+    return kept, dropped
 
-    Ordinary single-word names are dropped unless the file is ``_curated`` or the term is in ``verified``;
-    multi-word names stay.  Only shareable keys are emitted, with no review state, caches or ``_`` keys, and
-    the returned dict passes ``validate_shared``.
-    """
+
+def share_copy(local):
+    """Return ``(shareable_dict, dropped_names_count)``; drops ordinary single words unless verified/curated."""
     if not isinstance(local, dict):
         raise ValueError("local must be a JSON object")
     curated = bool(local.get("_curated"))
     raw_verified = local.get("verified")
     verified = (
-        {unicodedata.normalize("NFC", term.strip()) for term in raw_verified if isinstance(term, str)}
-        if isinstance(raw_verified, list)
-        else set()
+        {_fold(term.strip()) for term in raw_verified if isinstance(term, str)} if isinstance(raw_verified, list) else set()
     )
+    candidate = {key: copy.deepcopy(local[key]) for key in SHAREABLE_KEYS if key != "names" and key in local}
     dropped = 0
-    candidate = {}
     if "names" in local:
-        names = local["names"]
-        if isinstance(names, list):
-            kept = []
-            for item in names:
-                if isinstance(item, str) and not curated:
-                    clean = unicodedata.normalize("NFC", item.strip())
-                    single_word = bool(clean) and not any(ch.isspace() for ch in clean)
-                    if single_word and glossary.is_ordinary_word(clean) and clean not in verified:
-                        dropped += 1
-                        continue
-                kept.append(item)
-            candidate["names"] = kept
-        else:
-            candidate["names"] = names
-    for key in SHAREABLE_KEYS:
-        if key == "names" or key not in local:
-            continue
-        candidate[key] = copy.deepcopy(local[key])
+        candidate["names"], dropped = _shareable_names(local["names"], curated, verified)
     clean, _rejected = _validate_obj(candidate)
     encoded = json.dumps(clean, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     if len(encoded) > MAX_BODY:

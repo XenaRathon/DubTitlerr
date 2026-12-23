@@ -655,3 +655,110 @@ def test_new_module_is_copied_into_the_builder_image():
     body = (ROOT / "Dockerfile.builder").read_text(encoding="utf-8").replace("\\\n", " ")
     copy_lines = [line for line in body.splitlines() if line.startswith("COPY ")]
     assert any("community_glossary.py" in line for line in copy_lines)
+
+
+# --- Round 2 review fixes ------------------------------------------------------
+
+
+def test_deeply_nested_json_raises_value_error_not_recursion_error():
+    payload = ('{"x":' + "[" * 10000 + "1" + "]" * 10000 + "}").encode()
+    with pytest.raises(ValueError, match="nest|deep"):
+        cg.validate_shared(payload)
+
+
+@pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+def test_nonstandard_json_constants_raise_value_error(constant):
+    with pytest.raises(ValueError, match="constant|JSON"):
+        cg.validate_shared(('{"show":"A","x":' + constant + "}").encode())
+
+
+@pytest.mark.parametrize(
+    "raw_bytes",
+    [b'{"\\ud800":1}', b'{"hard_fixes":{"\\ud800":"val"}}'],
+    ids=["top-level", "hard-fixes"],
+)
+def test_lone_surrogate_keys_do_not_leak_into_rejected(raw_bytes):
+    _shared, rejected = cg.validate_shared(raw_bytes)
+    assert rejected
+    assert json.dumps(rejected, ensure_ascii=False).encode("utf-8")
+
+
+@pytest.mark.parametrize("url", ["http://example.fandom.com/api.php", "http://example.fandom.com"])
+def test_wiki_always_requires_https_even_with_wiki_allow_http(url, monkeypatch):
+    monkeypatch.setenv("WIKI_ALLOW_HTTP", "1")
+    shared, rejected = cg.validate_shared(raw({"wiki": url}))
+    assert "wiki" not in shared
+    assert reasons_for(rejected, "wiki")
+    copied, _dropped = cg.share_copy({"show": "Show", "wiki": url})
+    assert "wiki" not in copied
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/api.php",
+        "https://metadata.google.internal/api.php",
+        "https://test.local/api.php",
+        "https://foo.home.arpa/api.php",
+    ],
+)
+def test_wiki_applies_the_fetch_guard(url, monkeypatch):
+    monkeypatch.delenv("WIKI_HOST_ALLOW", raising=False)
+    shared, rejected = cg.validate_shared(raw({"wiki": url}))
+    assert "wiki" not in shared
+    assert reasons_for(rejected, "wiki")
+    copied, _dropped = cg.share_copy({"show": "Show", "wiki": url})
+    assert "wiki" not in copied
+
+
+def test_share_copy_verified_is_compared_case_insensitively(monkeypatch):
+    monkeypatch.setattr(glossary, "is_ordinary_word", lambda term: term.lower() == "castle")
+    local = {"show": "Show", "names": ["Castle", "Other"], "verified": ["castle"], "_curated": False}
+    shared, dropped = cg.share_copy(local)
+    assert dropped == 0
+    assert shared["names"] == ["Castle", "Other"]
+
+
+def test_wiki_scope_integer_fields_are_bounded():
+    huge = "9" * 4000
+    raw_bytes = (
+        '{"wiki_scope":{"rung":"whole_wiki","wiki":"https://example.fandom.com/api.php",'
+        '"season_offsets":{"2":' + huge + '},"uncovered_ok":[' + huge + "]}}"
+    ).encode()
+    shared, rejected = cg.validate_shared(raw_bytes)
+    scope = shared.get("wiki_scope", {})
+    assert "2" not in scope.get("season_offsets", {})
+    assert huge not in [str(item) for item in scope.get("uncovered_ok", [])]
+    assert any(r["field"].startswith("wiki_scope.season_offsets") for r in rejected)
+    assert any(r["field"].startswith("wiki_scope.uncovered_ok") for r in rejected)
+
+    bounded, rejected = cg.validate_shared(
+        raw(
+            {
+                "wiki_scope": {
+                    "rung": "whole_wiki",
+                    "wiki": "https://example.fandom.com/api.php",
+                    "season_offsets": {"low": -10000, "high": 10000, "over": 10001, "under": -10001},
+                    "uncovered_ok": [0, 100000, 100001, -1],
+                }
+            }
+        )
+    )
+    assert bounded["wiki_scope"]["season_offsets"] == {"low": -10000, "high": 10000}
+    assert bounded["wiki_scope"]["uncovered_ok"] == [0, 100000]
+    assert rejected
+
+
+def test_merge_normalizes_nfc_nfd_for_fixes_aliases_and_waived():
+    nfd = "Cafe\u0301"
+    nfc = "Caf\u00e9"
+    local = {"hard_fixes": {"key": nfd}, "arc_aliases": {nfd: "Alpha"}, "arc_waived": [nfd]}
+    shared = {"hard_fixes": {"key": nfc}, "arc_aliases": {nfc: "Alpha"}, "arc_waived": [nfc]}
+    merged, report = cg.merge_into(local, shared)
+    assert merged["hard_fixes"] == {"key": nfd}
+    assert merged["arc_aliases"] == {nfd: "Alpha"}
+    assert merged["arc_waived"] == [nfd]
+    assert report["conflicts"] == []
+    assert report["added"]["hard_fixes"] == {}
+    assert report["added"]["arc_aliases"] == {}
+    assert report["added"]["arc_waived"] == []
