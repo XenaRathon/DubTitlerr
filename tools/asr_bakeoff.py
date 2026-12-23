@@ -4092,6 +4092,13 @@ def _gcp_definite_rejection(exc) -> bool:
     return _gcp_status_code(exc) in GCP_DEFINITE_REJECTION_CODES
 
 
+def _gcp_status_error(err) -> bool:
+    """True when an error field carries an actual status (non-zero code or non-empty message)."""
+    code = _gcp_code(_gcp_get(err, "code", None))
+    message = str(_gcp_get(err, "message", "") or "").strip()
+    return code not in (None, 0) or bool(message)
+
+
 def _gcp_operation_error_status(operation) -> bool | None:
     """True for done-with-error, False for done-with-response, None when not done or unknown."""
     if operation is None:
@@ -4099,6 +4106,7 @@ def _gcp_operation_error_status(operation) -> bool | None:
     for obj in (getattr(operation, "_operation", None), getattr(operation, "operation", None), operation):
         if obj is None:
             continue
+        presence_checked = False
         has_field = getattr(obj, "HasField", None)
         if callable(has_field):
             try:
@@ -4106,14 +4114,18 @@ def _gcp_operation_error_status(operation) -> bool | None:
                     return True
                 if has_field("response"):
                     return False
+                presence_checked = True
             except Exception:
                 pass
-        err = getattr(obj, "error", None)
-        if err is not None and not callable(err):
-            return True
+        if not presence_checked:
+            err = getattr(obj, "error", None)
+            if err is not None and not callable(err) and _gcp_status_error(err):
+                return True
         has_error = getattr(obj, "has_error", None)
         if isinstance(has_error, bool):
             return has_error
+        if presence_checked:
+            return None
     return None
 
 

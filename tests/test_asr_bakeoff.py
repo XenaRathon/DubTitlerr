@@ -5663,6 +5663,129 @@ def test_gcp_chirp3_accepts_documented_locations(location):
     assert ab.gcp_location_problem("chirp_3", location) == ""
 
 
+def _gcp_protobuf_operation_class():
+    """The real google.longrunning.Operation protobuf message class, built from its descriptor when the
+    googleapis-common-protos wheel is not installed; protobuf message semantics (empty default submessages,
+    HasField, oneof) are therefore the same as the real type."""
+    try:
+        from google.longrunning.operations_pb2 import Operation
+
+        return Operation
+    except ImportError:
+        pass
+    from google.protobuf import any_pb2, descriptor_pb2, descriptor_pool, message_factory
+
+    pool = descriptor_pool.DescriptorPool()
+    any_fdp = descriptor_pb2.FileDescriptorProto()
+    any_pb2.DESCRIPTOR.CopyToProto(any_fdp)
+    pool.Add(any_fdp)
+    status = descriptor_pb2.FileDescriptorProto()
+    status.name = "google/rpc/status_test.proto"
+    status.package = "google.rpc"
+    status.syntax = "proto3"
+    msg = status.message_type.add()
+    msg.name = "Status"
+    field = msg.field.add()
+    field.name, field.number, field.label, field.type = "code", 1, 1, 5
+    field = msg.field.add()
+    field.name, field.number, field.label, field.type = "message", 2, 1, 9
+    pool.Add(status)
+    op = descriptor_pb2.FileDescriptorProto()
+    op.name = "google/longrunning/operations_test.proto"
+    op.package = "google.longrunning"
+    op.syntax = "proto3"
+    op.dependency.extend(["google/rpc/status_test.proto", "google/protobuf/any.proto"])
+    msg = op.message_type.add()
+    msg.name = "Operation"
+    field = msg.field.add()
+    field.name, field.number, field.label, field.type = "name", 1, 1, 9
+    field = msg.field.add()
+    field.name, field.number, field.label, field.type = "metadata", 2, 1, 11
+    field.type_name = ".google.protobuf.Any"
+    field = msg.field.add()
+    field.name, field.number, field.label, field.type = "done", 3, 1, 8
+    field = msg.field.add()
+    field.name, field.number, field.label, field.type = "error", 4, 1, 11
+    field.type_name = ".google.rpc.Status"
+    field.oneof_index = 0
+    field = msg.field.add()
+    field.name, field.number, field.label, field.type = "response", 5, 1, 11
+    field.type_name = ".google.protobuf.Any"
+    field.oneof_index = 0
+    oneof = msg.oneof_decl.add()
+    oneof.name = "result"
+    pool.Add(op)
+    return message_factory.GetMessageClass(pool.FindMessageTypeByName("google.longrunning.Operation"))
+
+
+def test_gcp_protobuf_operation_error_status_covers_running_succeeded_and_failed():
+    from google.protobuf.message import Message
+
+    operation_cls = _gcp_protobuf_operation_class()
+    running = operation_cls(name="op-running")
+    assert isinstance(running, Message)
+    assert running.done is False
+    assert not running.HasField("error") and not running.HasField("response")
+    assert running.error.code == 0 and running.error.message == ""
+    assert ab._gcp_operation_error_status(running) is None
+    assert ab._gcp_operation_terminal(running) is False
+
+    succeeded = operation_cls(name="op-succeeded", done=True)
+    succeeded.response.SetInParent()
+    assert succeeded.HasField("response") and not succeeded.HasField("error")
+    assert ab._gcp_operation_error_status(succeeded) is False
+    assert ab._gcp_operation_terminal(succeeded) is False
+
+    failed = operation_cls(name="op-failed", done=True)
+    failed.error.code = 3
+    failed.error.message = "bad audio"
+    assert failed.HasField("error") and not failed.HasField("response")
+    assert ab._gcp_operation_error_status(failed) is True
+    assert ab._gcp_operation_terminal(failed) is True
+
+
+def test_gcp_running_protobuf_operation_retries_polling_and_keeps_pending_and_object(monkeypatch, tmp_path, capsys):
+    operation_cls = _gcp_protobuf_operation_class()
+    op_name = f"projects/{GCP_PROJECT_SENTINEL}/locations/us/operations/op-proto-running"
+    proto_operation = operation_cls(name=op_name)
+    speech = _GcpSpeechClient()
+    storage = _GcpStorageClient()
+    sdk = _gcp_sdk(speech, storage)
+    out_path = str(tmp_path / "gcp.json")
+    result_calls = {"n": 0}
+
+    class ProtoBackedOperation:
+        def __init__(self, proto):
+            self._operation = proto
+            self.name = proto.name
+
+        def done(self):
+            return self._operation.done
+
+        def result(self, timeout=None):
+            speech.timeouts.append(timeout)
+            result_calls["n"] += 1
+            raise _GcpApiError("temporarily unavailable", code=14)
+
+    def batch_recognize(request=None, retry=None):
+        speech.requests.append(request)
+        speech.retry_args.append(retry)
+        return ProtoBackedOperation(proto_operation)
+
+    speech.batch_recognize = batch_recognize
+    run = _run_gcp(monkeypatch, sdk=sdk, seconds=1, cleanup=True, out_path=out_path)
+    err = run.episodes[0]["error"]
+    assert "pending" in err.lower() and "finished with an error" not in err.lower()
+    assert result_calls["n"] == ab.API_MAX_RETRIES + 1
+    assert len(speech.timeouts) == ab.API_MAX_RETRIES + 1
+    assert len(speech.requests) == 1 and len(storage.uploads) == 1
+    assert storage.deletes == []
+    assert "cleanup deferred" in capsys.readouterr().out.lower()
+    records = [json.loads(line) for p in tmp_path.glob("gcp.json.*.jsonl") for line in p.read_text().splitlines()]
+    pending = [rec for rec in records if rec.get("kind") == "pending"]
+    assert pending and not pending[-1].get("cleared")
+
+
 @pytest.mark.parametrize(
     "done_state,has_error,expected",
     [
