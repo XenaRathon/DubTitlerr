@@ -817,3 +817,246 @@ def test_publish_unit_keeps_the_github_token_off_the_command_line():
     assert not re.search(r"GITHUB_(PAT|USER)=", exec_start)
     assert re.search(r"-e GITHUB_PAT(\s|$)", exec_start)
     assert re.search(r"-e GITHUB_USER(\s|$)", exec_start)
+
+
+def _existing_published_outputs(out_root, ep_name="One Pace - S31E01"):
+    season_dir = out_root / "One Pace" / "Season 31"
+    season_dir.mkdir(parents=True, exist_ok=True)
+    xz_path = season_dir / (ep_name + ".ass.xz")
+    srt_path = season_dir / (ep_name + ".srt")
+    good_xz = b"previously-published-good-compressed-ass"
+    good_srt = b"1\n00:00:00,000 --> 00:00:02,000\nold\n"
+    xz_path.write_bytes(good_xz)
+    srt_path.write_bytes(good_srt)
+    return season_dir, xz_path, srt_path, good_xz, good_srt
+
+
+def test_export_episode_read_failure_does_not_overwrite_or_record_empty_ass(tmp_path, capsys):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    season_dir, xz_path, srt_path, good_xz, good_srt = _existing_published_outputs(out_root)
+
+    # The extractor claims success but leaves no readable file behind: this used to be
+    # caught as OSError and compressed b"" over the good published .ass.xz.
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=lambda video, index, out_path: True,
+    )
+
+    assert entry is None
+    assert xz_path.read_bytes() == good_xz
+    assert srt_path.read_bytes() == good_srt
+    assert set(p.name for p in season_dir.iterdir()) == {xz_path.name, srt_path.name}
+    assert "read" in capsys.readouterr().err.lower()
+
+
+def test_export_episode_oversize_compressed_ass_keeps_existing_published_files(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    season_dir, xz_path, srt_path, good_xz, good_srt = _existing_published_outputs(out_root)
+    monkeypatch.setattr(es, "GITHUB_MAX_FILE_BYTES", 16)
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("not compressible enough " * 100),
+    )
+
+    assert entry is None
+    assert xz_path.read_bytes() == good_xz
+    assert srt_path.read_bytes() == good_srt
+    assert set(p.name for p in season_dir.iterdir()) == {xz_path.name, srt_path.name}
+    assert "limit" in capsys.readouterr().err.lower()
+
+
+def test_export_episode_oversize_srt_keeps_existing_published_files(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "x" * 1000}])
+    out_root = tmp_path / "out"
+    season_dir, xz_path, srt_path, good_xz, good_srt = _existing_published_outputs(out_root)
+    monkeypatch.setattr(es, "GITHUB_MAX_FILE_BYTES", 200)
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer(""),
+    )
+
+    assert entry is None
+    assert xz_path.read_bytes() == good_xz
+    assert srt_path.read_bytes() == good_srt
+    assert set(p.name for p in season_dir.iterdir()) == {xz_path.name, srt_path.name}
+    assert "limit" in capsys.readouterr().err.lower()
+
+
+def test_export_episode_write_failure_keeps_existing_published_files(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    season_dir, xz_path, srt_path, good_xz, good_srt = _existing_published_outputs(out_root)
+    real_open = open
+
+    class PartialWriter:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self._handle.close()
+            return False
+
+        def write(self, data):
+            self._handle.write(data[:3] if isinstance(data, bytes) else data[:3].encode())
+            self._handle.close()
+            raise OSError("disk full")
+
+    def flaky_open(file, mode="r", *args, **kwargs):
+        name = os.path.basename(str(file))
+        writing_published = "w" in mode and ("ass.xz" in name or name.endswith(".srt") or ".srt." in name)
+        if writing_published and os.path.dirname(os.path.abspath(str(file))) == str(season_dir):
+            return PartialWriter(real_open(file, mode, *args, **kwargs))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", flaky_open)
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+    )
+
+    assert entry is None
+    assert xz_path.read_bytes() == good_xz
+    assert srt_path.read_bytes() == good_srt
+    assert set(p.name for p in season_dir.iterdir()) == {xz_path.name, srt_path.name}
+
+
+def test_export_episode_refuses_a_show_name_that_escapes_out_root(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    monkeypatch.setattr(es, "show_for", lambda stem: "../escaped")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+    )
+
+    assert entry is None
+    assert not (tmp_path / "escaped").exists()
+    assert not out_root.exists()
+
+
+def test_export_episode_refuses_a_symlinked_published_target(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    season_dir = out_root / "One Pace" / "Season 31"
+    season_dir.mkdir(parents=True)
+    outside = tmp_path / "outside.ass.xz"
+    outside.write_bytes(b"outside-good-file")
+    xz_path = season_dir / "One Pace - S31E01.ass.xz"
+    xz_path.symlink_to(outside)
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+    )
+
+    assert entry is None
+    assert outside.read_bytes() == b"outside-good-file"
+    assert xz_path.is_symlink()
+    assert not (season_dir / "One Pace - S31E01.srt").exists()
+
+
+def test_export_episode_refuses_a_symlinked_season_directory(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    (out_root / "One Pace").mkdir(parents=True)
+    outside = tmp_path / "outside-season"
+    outside.mkdir()
+    (out_root / "One Pace" / "Season 31").symlink_to(outside)
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+    )
+
+    assert entry is None
+    assert list(outside.iterdir()) == []
+
+
+def test_write_manifest_failure_keeps_the_previous_manifest(tmp_path, monkeypatch):
+    import pytest
+
+    import tools.export_subtitles as es
+
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text('["previously-published"]\n', encoding="utf-8")
+    real_open = open
+
+    class PartialWriter:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self._handle.close()
+            return False
+
+        def write(self, data):
+            self._handle.write(data[:3] if isinstance(data, bytes) else data[:3])
+            self._handle.close()
+            raise OSError("disk full")
+
+    def flaky_open(file, mode="r", *args, **kwargs):
+        if "w" in mode and os.path.dirname(os.path.abspath(str(file))) == str(tmp_path):
+            return PartialWriter(real_open(file, mode, *args, **kwargs))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", flaky_open)
+
+    with pytest.raises(OSError):
+        es.write_manifest(str(manifest), [{"new": 1}])
+
+    assert manifest.read_text(encoding="utf-8") == '["previously-published"]\n'
+    assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]

@@ -6,6 +6,7 @@ TDD entry point. The script does not exist yet; the first run must fail at impor
 
 import json
 import lzma
+import os
 from pathlib import Path
 
 import pytest
@@ -197,3 +198,137 @@ def test_cli_reports_a_file_over_the_github_size_limit(tmp_path, monkeypatch, ca
     assert code != 0
     assert "limit" in output
     assert "largest" in output or "over" in output
+
+
+def _outside_xz(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(lzma.compress(data, format=lzma.FORMAT_XZ))
+
+
+def test_manifest_entry_traversing_out_of_the_repo_is_refused(tmp_path):
+    import tools.compress_subtitles as cs
+
+    repo, _stem, _ass, _srt = _repo(tmp_path)
+    outside = tmp_path / "outside" / "Season 01" / "Evil.ass.xz"
+    _outside_xz(outside, b"outside secret")
+    before = outside.read_bytes()
+    manifest_path = repo / "manifest" / "Show.json"
+    evil = {
+        "show": "../../outside",
+        "season": "Season 01",
+        "episode_title": "Evil",
+        "duration_seconds": 1.0,
+        "status": "unreviewed",
+        "sha256": "legacy",
+        "source": "1:2",
+    }
+    manifest_path.write_text(json.dumps([evil], indent=2) + "\n", encoding="utf-8")
+
+    stats = cs.convert_repo(str(repo))
+
+    assert stats["errors"]
+    entries = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert "files" not in entries[0]
+    assert outside.read_bytes() == before
+
+
+def test_symlinked_ass_file_is_refused_and_left_untouched(tmp_path):
+    import tools.compress_subtitles as cs
+
+    repo, stem, _ass, _srt = _repo(tmp_path)
+    outside = tmp_path / "secret.ass"
+    outside.write_bytes(b"secret dialogue")
+    link = Path(str(stem)).with_name("Link.ass")
+    link.symlink_to(outside)
+
+    stats = cs.convert_repo(str(repo))
+
+    assert stats["errors"]
+    assert link.is_symlink()
+    assert outside.read_bytes() == b"secret dialogue"
+    assert not Path(str(link) + ".xz").exists()
+
+
+def test_symlinked_existing_xz_is_refused_and_the_original_ass_stays(tmp_path):
+    import tools.compress_subtitles as cs
+
+    repo, stem, ass, _srt = _repo(tmp_path)
+    ass_path = Path(str(stem) + ".ass")
+    xz_path = Path(str(stem) + ".ass.xz")
+    outside = tmp_path / "outside.xz"
+    _outside_xz(outside, ass)
+    before = outside.read_bytes()
+    xz_path.symlink_to(outside)
+
+    stats = cs.convert_repo(str(repo))
+
+    assert stats["errors"]
+    assert ass_path.read_bytes() == ass
+    assert xz_path.is_symlink()
+    assert outside.read_bytes() == before
+
+
+def test_convert_file_refuses_a_path_outside_the_subtitles_root(tmp_path):
+    import tools.compress_subtitles as cs
+
+    outside = tmp_path / "outside.ass"
+    outside.write_bytes(b"outside")
+    root = tmp_path / "subtitles"
+    root.mkdir()
+
+    with pytest.raises(cs.ConversionError):
+        cs.convert_file(str(outside), subtitles_root=str(root))
+
+    assert outside.read_bytes() == b"outside"
+    assert not Path(str(outside) + ".xz").exists()
+
+
+def test_a_failed_write_leaves_the_existing_file_intact(tmp_path, monkeypatch):
+    import tools.compress_subtitles as cs
+
+    target = tmp_path / "existing.json"
+    target.write_bytes(b"previously-good")
+    real_open = open
+
+    class PartialWriter:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            self._handle.close()
+            return False
+
+        def write(self, data):
+            self._handle.write(data[:3] if isinstance(data, bytes) else data[:3])
+            self._handle.close()
+            raise OSError("disk full")
+
+    def flaky_open(file, mode="r", *args, **kwargs):
+        if "w" in mode and os.path.dirname(os.path.abspath(str(file))) == str(tmp_path):
+            return PartialWriter(real_open(file, mode, *args, **kwargs))
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", flaky_open)
+
+    with pytest.raises(OSError):
+        cs._write_if_changed(str(target), b"new content")
+
+    assert target.read_bytes() == b"previously-good"
+    assert [p.name for p in tmp_path.iterdir()] == ["existing.json"]
+
+
+def test_size_check_skips_symlinks_to_large_files(tmp_path):
+    import tools.compress_subtitles as cs
+
+    repo, _stem, _ass, _srt = _repo(tmp_path)
+    outside = tmp_path / "large-outside.bin"
+    outside.write_bytes(b"x" * 1000)
+    (repo / "subtitles" / "Show" / "large-link.bin").symlink_to(outside)
+
+    report = cs.check_size_limit(str(repo), limit=500)
+
+    assert report["violations"] == []
+    assert report["largest_path"] != "subtitles/Show/large-link.bin"
