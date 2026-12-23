@@ -1,6 +1,6 @@
 # fix(web): review UI polish after the redesign
 
-Status: open
+Status: closed 2026-12-23
 Created: 2026-12-23
 Type: code
 Review: single
@@ -24,11 +24,37 @@ Tests: web unit, bundle and full Playwright suite, the Python review UI tests, a
 
 ## Acceptance criteria
 
-- [ ] At 320-650px the dashboard and runs pages have readable rows and no sideways page scroll, including a long stale badge, covered by a browser test.
-- [ ] The episode pill's number or label is true for an episode with applied, refused and decided lines, covered by a test.
-- [ ] Inter is served by the app with its licence, the v0.1 footer and `.brand-ver` are gone, and no external request is made.
+- [x] At 320-650px the dashboard and runs pages have readable rows and no sideways page scroll, including a long stale badge, covered by a browser test.
+- [x] The episode pill's number or label is true for an episode with applied, refused and decided lines, covered by a test.
+- [x] Inter is served by the app with its licence, the v0.1 footer and `.brand-ver` are gone, and no external request is made.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=5775cab0ab93c8ba6ae35aba3e683b05eae09e732c83fa449bd02ef9c6d3425a -->
+
+Head: 1cd6a9d49b4c2b24c46897ea1ae00ceae69aadda
+Criteria sha256: 3dadf1c8cfb975116c5d38277a0ba09378171a4fee73527f48ac751744e9ce32
+
+- reviewer: code-reviewer; review_sha c25b3df77ad0c38e6406d340ffe39512763bc319; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-review-ui-polish/reviewer-c25b3df.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428360750/job/158914474949 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428360750/job/158914474521 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428360750/job/158914475132 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/158914850809                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428368438/job/158914489830 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428368438/job/158914490799 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428368438/job/158914490487 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428368438/job/158914490298 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428368438/job/158914490551 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51428368438/job/158914490747 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -77,6 +103,7 @@ Tests: web unit, bundle and full Playwright suite, the Python review UI tests, a
 
 c25b3df reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-ui-polish/reviewer-c25b3df.json
 criteria 3/3 met
+
 1. [F1] `web/src/app.css:1544` — nit: All three 390px screenshots in .team/review/review-ui-polish/ (dashboard-390.png, inbox-390.png, runs-390.png) show the left ~25-30px covered by the mobile sidebar drawer mid-transition. That matches .sidebar's 0.2s translateX(-100%) transition when the capture script resizes from 1440px to 390px without waiting (or opening a fresh 390px viewport), not a layout bug. Re-capture after the transition completes (or at 390px directly) if using these PNGs as visual sign-off.
 2. [F2] `web/src/pages/Dashboard.svelte:455` — nit: On phone cards (dashboard-390.png), nth-child(1) Show, nth-child(3) Episode, and nth-child(10) Updated span both columns, leaving nth-child(2) Season alone in the left half with empty space on the right. Span Season full width or pair Season with Stage/Status for tighter vertical rhythm.
 3. [F3] `` — info: Checks: git-ro HEAD equals c25b3df77ad0c38e6406d340ffe39512763bc319; criteria_sha256 matches 3dadf1c8...; git-ro status clean; diff origin/main...c25b3df stays inside Owns (20 files: web/, changelog.d/review-ui-polish.md, task file); review_server.workspace_asset returns 200 for all 4 Inter woff2 files; dist external URL scan clean; fonts.test.mjs + noLegacyHeaders.test.mjs passed (4/4); web unit tests passed (124/124); review UI Python tests passed (90/90). Not re-run in this sandbox: svelte-check, format:check, Playwright (264 passed in Result), and procoder check (0 blocking in Result).
