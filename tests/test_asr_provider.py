@@ -65,9 +65,10 @@ def _no_word_result(text="hello."):
 class FakeProvider(asr_provider.ASRProvider):
     name = "fake"
 
-    def __init__(self, *, clip_path=None, no_words=False, fail_episode_with=None, leak_key=False):
+    def __init__(self, *, clip_path=None, no_words=False, empty_episode=False, fail_episode_with=None, leak_key=False):
         self.clip_path = clip_path
         self.no_words = no_words
+        self.empty_episode = empty_episode
         self.fail_episode_with = fail_episode_with
         self.leak_key = leak_key
         self.requests = []
@@ -87,6 +88,8 @@ class FakeProvider(asr_provider.ASRProvider):
         if self.fail_episode_with is not None and request.audio_path != self.clip_path:
             message = f"provider request failed with key {self.api_key()}" if self.leak_key else self.fail_episode_with
             raise RuntimeError(message)
+        if self.empty_episode and request.audio_path != self.clip_path:
+            return asr_result.ASRResult(segments=[], confidence_source="none")
         if self.no_words:
             return _no_word_result()
         return _word_result(cost_usd=0.0123)
@@ -104,6 +107,12 @@ def register_provider():
     yield _register
     for name in names:
         asr_provider.unregister_provider(name)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_provider_check_cache(monkeypatch, tmp_path):
+    """The provider test-clip pass cache lives beside GLOSS_DIR; isolate it per test."""
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "glossaries"))
 
 
 @pytest.fixture
@@ -408,6 +417,147 @@ def test_check_word_timestamps_passes_the_clip_duration_seconds(tmp_path):
     provider.check_word_timestamps(str(clip))
 
     assert provider.requests[0].duration_seconds == pytest.approx(0.5)
+
+
+def test_a_providers_own_typed_error_message_is_redacted(monkeypatch, tmp_path):
+    secret = "sk-seam-test-secret-TYPED-9000"
+    monkeypatch.setenv("ASR_API_KEY_ENV", "FAKE_ASR_KEY")
+    monkeypatch.setenv("FAKE_ASR_KEY", secret)
+
+    class TypedLeakProvider(asr_provider.ASRProvider):
+        name = "typed-leak"
+
+        def transcribe(self, request):
+            raise asr_provider.ASRProviderError(f"HTTP 401 for https://api.example.invalid/v1?key={self.api_key()}")
+
+    provider = TypedLeakProvider()
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(asr_provider.ASRRequest(audio_path=str(tmp_path / "episode.wav")))
+
+    message = str(raised.value)
+    assert secret not in message
+    assert "[redacted]" in message
+    assert "HTTP 401" in message
+
+
+def test_a_provider_test_clip_pass_is_cached_per_provider_clip_and_identity(monkeypatch, tmp_path, test_clip, register_provider):
+    provider = FakeProvider(clip_path=str(test_clip))
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+
+    first = generate._load_model()
+    second = generate._load_model()
+
+    assert isinstance(first, asr_provider.ProviderModel)
+    assert isinstance(second, asr_provider.ProviderModel)
+    assert [r.audio_path for r in provider.requests] == [str(test_clip)], "a cached pass must not resend the clip"
+
+    test_clip.write_bytes(b"RIFF-fake-clip-changed")
+    generate._load_model()
+    assert [r.audio_path for r in provider.requests] == [str(test_clip), str(test_clip)]
+
+    monkeypatch.setenv("WHISPER_BEAM_SIZE", "5")
+    generate._load_model()
+    assert [r.audio_path for r in provider.requests] == [str(test_clip), str(test_clip), str(test_clip)]
+
+
+def test_provider_model_accepts_an_empty_transcript_but_refuses_text_without_word_timestamps(tmp_path):
+    class StubProvider(asr_provider.ASRProvider):
+        name = "stub"
+
+        def __init__(self, result):
+            self.result = result
+            self.requests = []
+
+        def transcribe(self, request):
+            self.requests.append(request)
+            return self.result
+
+    empty = asr_result.ASRResult(segments=[], confidence_source="none")
+    empty_model = asr_provider.ProviderModel(StubProvider(empty))
+    result = empty_model.transcribe(str(tmp_path / "empty.wav"))
+    assert result is empty
+
+    text_model = asr_provider.ProviderModel(StubProvider(_no_word_result("hello.")))
+    with pytest.raises(asr_provider.ASRProviderError, match="word timestamps"):
+        text_model.transcribe(str(tmp_path / "text.wav"))
+
+
+def test_an_empty_transcript_is_accepted_and_not_resent_or_rebilled_on_the_next_sweep(
+    monkeypatch, tmp_path, test_clip, register_provider
+):
+    provider = FakeProvider(clip_path=str(test_clip), empty_episode=True)
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
+    monkeypatch.setattr(generate, "audio_start_time", lambda video, idx: None)
+
+    def fake_extract(video, idx, wav):
+        with open(wav, "wb") as f:
+            f.write(b"RIFF")
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(generate, "WMODEL", generate._load_model())
+
+    assert generate.process(str(video)) == "ok"
+    assert len(provider.requests) == 2
+    assert [r.audio_path for r in provider.requests[:1]] == [str(test_clip)]
+    assert os.path.exists(tmp_path / "ep.dubtitles.words.json")
+    assert json.loads((tmp_path / "ep.dubtitles.conf.json").read_text()) == []
+
+    monkeypatch.setenv("SKIP_IF_SRT", "1")
+    assert generate.process(str(video)) == "already-srt"
+    assert generate.partition_todo([str(video)]) == ([], [str(video)])
+    assert len(provider.requests) == 2, "a committed empty transcript must not be resent on the next sweep"
+
+
+def test_transcribe_wav_passes_duration_seconds_only_to_a_provider_model(monkeypatch):
+    seen = []
+
+    class LocalShapedModel:
+        def transcribe(self, wav, **kwargs):
+            seen.append(kwargs)
+            return ([], None)
+
+    monkeypatch.setattr(generate, "WMODEL", LocalShapedModel())
+    generate._transcribe_wav("episode.wav", duration_seconds=1.0)
+    assert "duration_seconds" not in seen[0], "faster-whisper/audio.cpp must not receive a provider-only keyword"
+
+    provider = FakeProvider()
+    monkeypatch.setattr(generate, "WMODEL", asr_provider.ProviderModel(provider))
+    generate._transcribe_wav("episode.wav", duration_seconds=2.5)
+    assert provider.requests[-1].duration_seconds == 2.5
+
+
+def test_a_clip_with_only_timed_empty_text_words_is_refused(tmp_path):
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF-fake-clip")
+
+    class EmptyWordProvider(asr_provider.ASRProvider):
+        name = "empty-word"
+
+        def transcribe(self, request):
+            return asr_result.ASRResult(
+                segments=[
+                    asr_result.ASRSegment(
+                        start=0.0,
+                        end=1.0,
+                        text="",
+                        words=[asr_result.ASRWord(word="   ", start=0.0, end=1.0)],
+                    )
+                ],
+                confidence_source="none",
+            )
+
+    with pytest.raises(asr_provider.ASRProviderError, match="no word timestamps"):
+        EmptyWordProvider().check_word_timestamps(str(clip))
 
 
 def _unexpected_whisper(*a, **kw):
