@@ -862,6 +862,112 @@ def test_bracketed_non_speech_tags_in_reply_text_are_ignored(tmp_path, monkeypat
     assert [w.word for w in result.segments[0].words] == word_texts
 
 
+PROBE_NON_SPEECH_TAGS = [
+    "laughing",
+    "screams",
+    "screaming",
+    "grunts",
+    "panting",
+    "crying",
+    "sobbing",
+    "sniffles",
+    "dramatic music",
+    "indistinct chatter",
+    "explosion",
+    "gunshot",
+    "thunder",
+    "whispering",
+    "humming",
+    "speaking Japanese",
+    "foreign language",
+    "music continues",
+    "birds chirping",
+    "laughs nervously",
+    "sighs heavily",
+    "music ends",
+    "clapping",
+]
+
+
+@pytest.mark.parametrize("tag", PROBE_NON_SPEECH_TAGS)
+def test_common_dub_non_speech_tags_do_not_refuse_a_chunk(tmp_path, monkeypatch, tag):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    text = f"[{tag}] Okay."
+    provider = _gemini(FakeTransport(_timed_doc(text, [("Okay.", 0.1, 0.3)])))
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert result.segments[0].text == text
+    assert [w.word for w in result.segments[0].words] == ["Okay."]
+
+
+@pytest.mark.parametrize(
+    "tag,expected",
+    [
+        ("[I love you]", "[I love you]"),
+        ("[abcdefghijklmnopqrstuvwx]", "[abcdefghijklmnopqrst..."),
+    ],
+)
+def test_a_refusal_names_the_unlisted_bracketed_tag_shortened(tmp_path, monkeypatch, tag, expected):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    text = f"{tag} Okay."
+    provider = _gemini(FakeTransport(_timed_doc(text, [("Okay.", 0.1, 0.3)])))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value)
+    assert "missing" in message.lower() and "timed words" in message.lower()
+    assert expected in message
+    if tag != expected:
+        assert "abcdefghijklmnopqrstuvwx" not in message
+
+
+@pytest.mark.parametrize("marker_size", [23, 24])
+def test_a_key_inside_a_refused_tag_is_redacted_before_shortening(monkeypatch, tmp_path, marker_size):
+    marker = "boundary-marker-" + "x" * (marker_size - len("boundary-marker-"))
+    assert len(marker) == marker_size
+    monkeypatch.setenv("GEMINI_API_KEY", marker)
+    wav = _write_wav(tmp_path / "episode.wav")
+    provider = _gemini(FakeTransport(_timed_doc(f"[{marker}] Okay.", [("Okay.", 0.1, 0.3)])))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value)
+    assert marker not in message
+    assert marker[:20] not in message
+    assert "[redacted]" in message
+
+
+@pytest.mark.parametrize("tag", ["[♪♪]", "[♪ ♫]", "(♫)"])
+def test_music_notes_only_tags_are_listed_as_non_speech(tag):
+    m = _mod()
+    assert m._is_non_speech_tag(tag)
+    assert m._ignored_tags(f"{tag} Okay.") == [tag]
+
+
+def test_chunk_log_uses_ascii_backslashreplace_when_stdout_cannot_encode_it(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    provider = _gemini(FakeTransport())
+    document = _timed_doc("Okay.", [("Okay.", 0.1, 0.3)])
+    printed = []
+
+    def ascii_only_print(text, **kwargs):
+        text.encode("ascii")
+        printed.append(text)
+
+    monkeypatch.setattr("builtins.print", ascii_only_print)
+
+    provider._log_chunk(0.0, 1, ["[♪♪]"], document)
+
+    assert len(printed) == 1
+    assert "Gemini chunk at 0.0s" in printed[0]
+    assert r"[\u266a\u266a]" in printed[0]
+
+
 @pytest.mark.parametrize(
     "text,word_texts",
     [
