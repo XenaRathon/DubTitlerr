@@ -17,6 +17,9 @@ FIRST_WAVE = {
         "ASR_DEVICE",
         "ASR_MONTHLY_LIMIT_USD",
         "ASR_FALLBACK_TO_LOCAL",
+        "ASR_BACKEND",
+        "ASR_PROVIDER_TEST_CLIP",
+        "ASR_API_KEY_ENV",
     ],
     "glossary": [
         "ACQUIRE",

@@ -1,0 +1,607 @@
+"""Story #207: Gemini (gemini-transcribe-1) as an opt-in hosted speech provider.
+
+Only recorded-shape fake HTTP responses run here: no network, no live API call, no key
+value from the environment. faster_whisper is stubbed before importing generate.py, as
+the other generation tests do."""
+
+from __future__ import annotations
+
+import array
+import base64
+import json
+import os
+import sys
+import types
+import wave
+
+import pytest
+
+if "faster_whisper" not in sys.modules:
+    _fake_whisper = types.ModuleType("faster_whisper")
+
+    class _UnusedWhisperModel:
+        def __init__(self, *a, **kw):
+            raise AssertionError("WhisperModel must never be instantiated by these tests")
+
+    _fake_whisper.WhisperModel = _UnusedWhisperModel
+    sys.modules["faster_whisper"] = _fake_whisper
+
+import asr_provider  # noqa: E402
+import asr_result  # noqa: E402
+import common  # noqa: E402
+import generate  # noqa: E402
+import settings_registry  # noqa: E402
+import spend_ledger  # noqa: E402
+
+SECRET = "gemini-secret-test-NEVER-LOG-207"
+MODEL_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-transcribe-1:generateContent"
+
+
+def _mod():
+    import asr_gemini
+
+    return asr_gemini
+
+
+def _fake_encode(wav_path, codec, bitrate=None):
+    return b"FAKE-AUDIO-" + codec.encode()
+
+
+def _write_wav(path, seconds=1.0, *, rate=16000, amplitude=1000, quiet_s=None):
+    """A small valid 16-bit mono PCM WAV; ``quiet_s=(start, end)`` zeroes that span."""
+    n = int(round(seconds * rate))
+    frames = array.array("h")
+    q0 = int(round(quiet_s[0] * rate)) if quiet_s else -1
+    q1 = int(round(quiet_s[1] * rate)) if quiet_s else -1
+    for i in range(n):
+        if q0 <= i < q1:
+            frames.append(0)
+        else:
+            frames.append(amplitude if i % 2 == 0 else -amplitude)
+    if sys.byteorder == "big":
+        frames.byteswap()
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        wav.writeframes(frames.tobytes())
+    return path
+
+
+def _usage(prompt=16000, output=1600):
+    return {"promptTokenCount": prompt, "candidatesTokenCount": output, "totalTokenCount": prompt + output}
+
+
+def _timed_doc(text, words, *, finish="STOP", usage=None, speaker="spk_1"):
+    doc = {
+        "candidates": [
+            {
+                "finishReason": finish,
+                "content": {
+                    "parts": [
+                        {
+                            "audioTranscription": {
+                                "speakerLabel": speaker,
+                                "text": text,
+                                "words": [
+                                    {"word": word, "startOffset": f"{start:.3f}s", "endOffset": f"{end:.3f}s"}
+                                    for word, start, end in words
+                                ],
+                            }
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    if usage is not False:
+        doc["usageMetadata"] = _usage() if usage is None else usage
+    return doc
+
+
+def _loop_doc(lines=None, *, finish="MAX_TOKENS", tokens=792):
+    lines = lines or ["The sky is burning.", "The sky is burning.", "Hold the line.", "Hold the line."] + ["Forever"] * 6
+    return {
+        "candidates": [{"finishReason": finish, "content": {"parts": [{"text": "\n".join(lines)}]}}],
+        "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": tokens},
+    }
+
+
+def _truncated_doc():
+    return {
+        "candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "A normal line of dialogue."}]}}],
+        "usageMetadata": _usage(),
+    }
+
+
+def _empty_doc():
+    return {"candidates": [{"finishReason": "STOP", "content": {"parts": []}}], "usageMetadata": _usage()}
+
+
+class FakeTransport:
+    def __init__(self, *responses):
+        self.responses = list(responses)
+        self.calls = []
+
+    def __call__(self, url, headers, body, timeout):
+        parsed = json.loads(body.decode("utf-8")) if body else None
+        self.calls.append({"url": url, "headers": dict(headers), "body": body, "json": parsed, "timeout": timeout})
+        if not self.responses:
+            raise AssertionError("unexpected extra Gemini request")
+        response = self.responses.pop(0)
+        if isinstance(response, BaseException):
+            raise response
+        if isinstance(response, tuple):
+            return response
+        return 200, {}, json.dumps(response).encode("utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_gemini_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0")
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+    monkeypatch.delenv("ASR_API_KEY_ENV", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("ASR_PROVIDER_TEST_CLIP", raising=False)
+    monkeypatch.delenv("ASR_FALLBACK_TO_LOCAL", raising=False)
+    monkeypatch.setenv("GLOSSARY_DIR", str(tmp_path / "glossaries"))
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "glossaries"))
+    monkeypatch.setattr(
+        generate,
+        "GLOSS",
+        {"show": "show", "names": [], "phrases": [], "token_fixes": [], "phrase_fixes": [], "initial_prompt": ""},
+    )
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
+    monkeypatch.setattr(generate, "audio_start_time", lambda video, idx: None)
+    monkeypatch.setattr(generate.punctuation, "restore", lambda *a, **k: None)
+    monkeypatch.setattr(generate, "WMODEL", None)
+    monkeypatch.setattr(generate, "_LOCAL_FALLBACK_CACHE", {}, raising=False)
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **k: (_ for _ in ()).throw(AssertionError("local")))
+
+
+def _gemini(transport, *, encode=_fake_encode):
+    return _mod().GeminiProvider(transport=transport, encode=encode)
+
+
+def _request(wav, **kw):
+    return asr_provider.ASRRequest(audio_path=str(wav), **kw)
+
+
+def test_gemini_is_registered_and_can_be_selected_through_the_settings_api(monkeypatch, tmp_path):
+    import review_auth
+    import settings_api
+    import settings_store
+
+    provider = asr_provider.create_provider("gemini")
+    assert isinstance(provider, _mod().GeminiProvider)
+
+    monkeypatch.setattr(review_auth, "auth_on", lambda: True)
+    monkeypatch.setattr(review_auth, "setup_required", lambda: False)
+    env = {"CONFIG_DIR": str(tmp_path / "cfg"), "EFFECTIVE_ENV_FILE": str(tmp_path / "eff.env")}
+    revision = settings_store.load(env).rev
+    status, payload = settings_api.handle(
+        "PUT",
+        "/api/settings",
+        {
+            "values": {
+                "ASR_BACKEND": "gemini",
+                "ASR_API_KEY_ENV": "MY_GEMINI_KEY",
+                "ASR_PROVIDER_TEST_CLIP": "/config/clip.wav",
+            },
+            "revision": revision,
+        },
+        environ=env,
+    )
+    assert status == 200, payload
+    assert payload["changed"] == ["ASR_BACKEND", "ASR_API_KEY_ENV", "ASR_PROVIDER_TEST_CLIP"]
+    values = settings_api.handle("GET", "/api/settings", environ=env)[1]["values"]
+    assert values["ASR_BACKEND"]["value"] == "gemini" and values["ASR_BACKEND"]["source"] == "ui"
+    assert values["ASR_API_KEY_ENV"]["value"] == "MY_GEMINI_KEY"
+    assert values["ASR_PROVIDER_TEST_CLIP"]["value"] == "/config/clip.wav"
+
+
+def test_the_setting_states_google_egress_and_the_22_minute_estimate_and_is_editable():
+    entry = settings_registry.REGISTRY["ASR_BACKEND"]
+    assert entry["editable"] is True and entry["first_wave"] is True and entry["advanced"] is False
+    help_text = entry["help"].lower()
+    assert "google" in help_text
+    assert "audio is sent to google" in help_text
+    assert "22-minute" in help_text
+    assert "$0.06" in help_text
+    for key in ("ASR_PROVIDER_TEST_CLIP", "ASR_API_KEY_ENV"):
+        row = settings_registry.REGISTRY[key]
+        assert row["editable"] is True and row["first_wave"] is True and row["advanced"] is False
+    assert "gemini_api_key" in settings_registry.REGISTRY["ASR_API_KEY_ENV"]["help"].lower()
+    assert settings_registry.REGISTRY["ASR_BACKEND"]["default"] == ""
+    assert settings_registry.validate("ASR_BACKEND", "gemini") == "gemini"
+
+
+def test_gemini_produces_subtitles_through_the_normal_pipeline(monkeypatch, tmp_path, capsys):
+    clip = _write_wav(tmp_path / "clip.wav", seconds=0.5)
+    episode_audio = _write_wav(tmp_path / "episode.wav", seconds=1.0)
+    video = tmp_path / "Show - S01E01.mkv"
+    video.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(video))[0]
+
+    monkeypatch.setenv("ASR_BACKEND", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    monkeypatch.setenv("ASR_PROVIDER_TEST_CLIP", str(clip))
+    transport = FakeTransport(
+        _timed_doc("Hello, world!", [("Hello,", 0.1, 0.4), ("world!", 0.5, 0.9)]),
+        _timed_doc("Hello, world!", [("Hello,", 0.1, 0.4), ("world!", 0.5, 0.9)]),
+    )
+    monkeypatch.setattr(_mod(), "urllib_transport", transport)
+    monkeypatch.setattr(_mod(), "encode_gemini_audio", _fake_encode)
+
+    def fake_extract(v, idx, wav):
+        with open(episode_audio, "rb") as src, open(wav, "wb") as dst:
+            dst.write(src.read())
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    srt = stem + ".eng.dubtitles.srt"
+    assert os.path.exists(srt), capsys.readouterr().out
+    text = open(srt, encoding="utf-8").read()
+    assert "Hello, world!" in text
+    words = json.loads(open(stem + ".dubtitles.words.json", encoding="utf-8").read())
+    assert words["backend"] == "gemini"
+    assert words["model"] == "provider:gemini"
+    assert len(transport.calls) == 2
+    assert all(call["url"] == MODEL_URL for call in transport.calls)
+    assert "gemini-secret" not in capsys.readouterr().out
+
+
+def test_an_unselected_gemini_is_never_the_default_even_with_a_key(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+
+    class LocalSentinel:
+        instances = 0
+
+        def __init__(self, *a, **k):
+            LocalSentinel.instances += 1
+
+    monkeypatch.setattr(generate, "WhisperModel", LocalSentinel)
+    assert isinstance(asr_provider.create_provider("gemini"), _mod().GeminiProvider)
+    assert generate._provider_name() is None
+    assert generate._backend_name() == "faster-whisper"
+    assert generate._model_identity_value() == generate.MODEL
+    model = generate._load_model()
+    assert isinstance(model, LocalSentinel) and LocalSentinel.instances == 1
+    assert settings_registry.REGISTRY["ASR_BACKEND"]["default"] == ""
+
+
+def test_requests_send_no_word_list_and_preserve_punctuation(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    transport = FakeTransport(
+        _timed_doc(
+            "Hello, world! It's fine.",
+            [("Hello,", 0.1, 0.3), ("world!", 0.4, 0.6), ("It's", 0.7, 0.8), ("fine.", 0.9, 1.0)],
+        )
+    )
+    provider = _gemini(transport)
+
+    result = provider.run(
+        asr_provider.ASRRequest(
+            audio_path=str(wav), language="en", initial_prompt="Spell names correctly: Naruto", duration_seconds=1.0
+        )
+    )
+
+    assert result.confidence_source == "none"
+    assert result.segments[0].text == "Hello, world! It's fine."
+    assert [w.word for w in result.segments[0].words] == ["Hello,", "world!", "It's", "fine."]
+    assert result.segments[0].words[0].start == pytest.approx(0.1)
+    assert result.segments[0].words[-1].end == pytest.approx(1.0)
+
+    (call,) = transport.calls
+    assert call["url"] == MODEL_URL
+    assert call["headers"]["x-goog-api-key"] == SECRET
+    assert "Authorization" not in call["headers"]
+    assert SECRET not in call["url"]
+    body = call["json"]
+    assert body["generationConfig"]["maxOutputTokens"] == 262144
+    assert body["generationConfig"]["audioTranscriptionConfig"] == {
+        "mode": "VERBATIM",
+        "languageCodes": ["en-US"],
+        "wordTimestamp": True,
+        "diarization": True,
+    }
+    serialized = json.dumps(body)
+    assert "customVocabulary" not in serialized
+    assert "Naruto" not in serialized
+    inline = body["contents"][0]["parts"][0]["inlineData"]
+    assert inline["mimeType"] == "audio/flac"
+    assert base64.b64decode(inline["data"]).startswith(b"FAKE-AUDIO-")
+
+
+def test_the_key_is_read_from_the_named_env_var_and_never_echoed_in_errors(tmp_path, monkeypatch):
+    wav = _write_wav(tmp_path / "episode.wav")
+    monkeypatch.setenv("ASR_API_KEY_ENV", "CUSTOM_GEMINI_TOKEN")
+    monkeypatch.setenv("CUSTOM_GEMINI_TOKEN", SECRET)
+    transport = FakeTransport((500, {}, json.dumps({"error": {"message": f"bad key {SECRET} on request"}}).encode("utf-8")))
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value)
+    assert SECRET not in message and "[redacted]" in message
+    assert "HTTP 500" in message
+    assert transport.calls[0]["headers"]["x-goog-api-key"] == SECRET
+    assert SECRET not in transport.calls[0]["url"]
+    assert SECRET not in json.dumps(transport.calls[0]["json"])
+
+
+def test_a_missing_key_is_refused_before_any_request_or_charge(tmp_path, monkeypatch):
+    wav = _write_wav(tmp_path / "episode.wav")
+    monkeypatch.setenv("ASR_API_KEY_ENV", "MY_GEMINI_KEY")
+    transport = FakeTransport()
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="MY_GEMINI_KEY"):
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert transport.calls == []
+    assert spend_ledger.monthly_spend_usd() == 0.0
+
+
+def test_cost_estimate_covers_a_22_minute_episode_and_is_unknown_without_duration(tmp_path):
+    m = _mod()
+    provider = _gemini(FakeTransport())
+    estimate = provider.estimate_cost(_request(tmp_path / "missing.wav", duration_seconds=22 * 60.0))
+    assert estimate == pytest.approx(0.061875, abs=1e-6)
+    assert round(estimate, 2) == 0.06
+    wav = _write_wav(tmp_path / "minute.wav", seconds=60.0, rate=100)
+    assert provider.estimate_cost(_request(wav)) == pytest.approx(0.0028125, abs=1e-6)
+    assert provider.estimate_cost(_request(tmp_path / "missing.wav")) is None
+    assert provider.estimate_cost(_request(wav, duration_seconds=0.0)) is None
+    assert m.ESTIMATED_COST_22_MIN_USD == pytest.approx(0.061875, abs=1e-6)
+
+
+def test_billed_cost_comes_from_usage_and_settles_the_spending_ledger(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    transport = FakeTransport(
+        _timed_doc("Hello.", [("Hello.", 0.1, 0.2)], usage={"promptTokenCount": 16000, "candidatesTokenCount": 1600})
+    )
+    provider = _gemini(transport)
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    # 16,000 input tokens * $1.25/1M + 1,600 output tokens * $7.50/1M
+    assert result.cost_usd == pytest.approx(0.032, abs=1e-9)
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(0.032, abs=1e-9)
+
+
+def test_missing_usage_keeps_the_estimated_reservation_instead_of_zero(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    transport = FakeTransport(_timed_doc("Hello.", [("Hello.", 0.1, 0.2)], usage=False))
+    provider = _gemini(transport)
+    request = _request(wav, duration_seconds=60.0)
+
+    result = provider.run(request)
+
+    assert result.cost_usd is None
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(provider.estimate_cost(request), abs=1e-9)
+
+
+def test_the_monthly_limit_refuses_a_gemini_request_before_it_is_sent(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0.01")
+    wav = _write_wav(tmp_path / "episode.wav")
+    transport = FakeTransport()
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRSpendLimitError) as raised:
+        provider.run(_request(wav, duration_seconds=22 * 60.0))
+
+    assert "limit" in str(raised.value).lower() and "0.01" in str(raised.value)
+    assert transport.calls == []
+
+
+def test_short_chunks_are_cut_in_quiet_audio_and_word_offsets_merge(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    transport = FakeTransport(
+        _timed_doc("a", [("a", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        _timed_doc("b", [("b", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+    )
+    provider = _gemini(transport)
+
+    result = provider.run(_request(wav, duration_seconds=700.0))
+
+    m = _mod()
+    assert (m.CHUNK_MIN_S, m.CHUNK_MAX_S) == (420.0, 600.0)
+    assert len(transport.calls) == 2
+    words = [w for s in result.segments for w in s.words]
+    assert [w.word for w in words] == ["a", "b"]
+    assert words[0].start == pytest.approx(0.1)
+    assert words[1].start == pytest.approx(500.35, abs=0.05)
+    assert result.cost_usd == pytest.approx(0.032, abs=1e-9)
+
+
+def test_codec_falls_back_from_flac_to_mp3_when_the_inline_cap_is_exceeded(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    m = _mod()
+    monkeypatch.setattr(m, "INLINE_MAX_BYTES", 500)
+    seen = []
+
+    def encode(path, codec, bitrate=None):
+        seen.append((codec, bitrate))
+        return b"X" * 1000 if codec == "flac" else b"Y" * 16
+
+    transport = FakeTransport(_timed_doc("Hi.", [("Hi.", 0.1, 0.2)]))
+    provider = _gemini(transport, encode=encode)
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert result.segments[0].text == "Hi."
+    assert seen[0][0] == "flac" and seen[1] == ("mp3", 96)
+    assert transport.calls[0]["json"]["contents"][0]["parts"][0]["inlineData"]["mimeType"] == "audio/mp3"
+
+
+def test_a_looped_reply_is_detected_and_never_returned(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    transport = FakeTransport(_loop_doc())
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value)
+    assert "repetition loop: Forever repeated 6 times" in message
+    assert "MAX_TOKENS" in message and "792" in message
+
+
+def test_a_repeated_line_on_a_stop_reply_is_kept_as_speech(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    lines = "\n".join(["Forever"] * 6)
+    transport = FakeTransport(_timed_doc(lines, [("Forever", 0.1, 0.2)], finish="STOP"))
+    provider = _gemini(transport)
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert result.segments[0].text == lines
+
+
+def test_a_truncated_reply_is_detected_and_never_returned(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    transport = FakeTransport(_truncated_doc())
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value)
+    assert "MAX_TOKENS" in message and "incomplete" in message
+
+
+def test_an_empty_reply_where_the_audio_has_speech_is_refused_but_silence_is_allowed(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    speech = _write_wav(tmp_path / "speech.wav", amplitude=1200)
+    transport = FakeTransport(_empty_doc())
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="empty transcript"):
+        provider.run(_request(speech, duration_seconds=1.0))
+
+    silent = _write_wav(tmp_path / "silent.wav", amplitude=0)
+    transport = FakeTransport(_empty_doc())
+    provider = _gemini(transport)
+    result = provider.run(_request(silent, duration_seconds=1.0))
+    assert result.segments == []
+
+
+class _LocalFallback:
+    calls = []
+
+    def transcribe(self, wav, **kwargs):
+        _LocalFallback.calls.append((wav, kwargs))
+        return asr_result.ASRResult(
+            segments=[
+                asr_result.ASRSegment(
+                    start=0.0,
+                    end=1.0,
+                    text="Local line.",
+                    words=[
+                        asr_result.ASRWord(word="Local", start=0.0, end=0.5),
+                        asr_result.ASRWord(word="line.", start=0.5, end=1.0),
+                    ],
+                )
+            ],
+            confidence_source="none",
+        )
+
+
+def _bad_doc(kind):
+    return {"loop": _loop_doc(), "truncated": _truncated_doc(), "empty": _empty_doc()}[kind]
+
+
+@pytest.mark.parametrize(
+    "kind,needle",
+    [("loop", "repetition loop"), ("truncated", "MAX_TOKENS"), ("empty", "empty transcript")],
+)
+def test_a_bad_gemini_reply_gets_no_subtitle_and_shows_its_reason(monkeypatch, tmp_path, capsys, kind, needle):
+    clip = _write_wav(tmp_path / "clip.wav", seconds=0.5)
+    episode_audio = _write_wav(tmp_path / "episode.wav", seconds=1.0)
+    video = tmp_path / "Show - S01E01.mkv"
+    video.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setenv("ASR_BACKEND", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    monkeypatch.setenv("ASR_PROVIDER_TEST_CLIP", str(clip))
+    monkeypatch.setattr(_mod(), "urllib_transport", FakeTransport(_timed_doc("Hi.", [("Hi.", 0.1, 0.2)]), _bad_doc(kind)))
+    monkeypatch.setattr(_mod(), "encode_gemini_audio", _fake_encode)
+
+    def fake_extract(v, idx, wav):
+        with open(episode_audio, "rb") as src, open(wav, "wb") as dst:
+            dst.write(src.read())
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    out = capsys.readouterr().out
+    assert "ERROR ASRProviderError" in out and needle in out
+    assert not os.path.exists(stem + ".eng.dubtitles.srt")
+    assert not os.path.exists(stem + ".eng.dubtitles.ass")
+    assert not os.path.exists(stem + ".dubtitles.words.json")
+    assert not os.path.exists(stem + ".dubtitles.fail"), "the next sweep must retry the episode"
+    crash = json.loads(open(stem + ".dubtitles.crash.json", encoding="utf-8").read())
+    assert crash["exc_type"] == "ASRProviderError" and needle in crash["msg"]
+    stages = common.read_stages(stem)
+    assert stages["transcribe"]["outcome"] == "backend-unreachable"
+
+
+@pytest.mark.parametrize(
+    "kind,needle",
+    [("loop", "repetition loop"), ("truncated", "MAX_TOKENS"), ("empty", "empty transcript")],
+)
+def test_the_fallback_setting_handles_a_bad_gemini_reply_and_never_writes_it(monkeypatch, tmp_path, capsys, kind, needle):
+    clip = _write_wav(tmp_path / "clip.wav", seconds=0.5)
+    episode_audio = _write_wav(tmp_path / "episode.wav", seconds=1.0)
+    video = tmp_path / "Show - S01E01.mkv"
+    video.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setenv("ASR_BACKEND", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    monkeypatch.setenv("ASR_PROVIDER_TEST_CLIP", str(clip))
+    monkeypatch.setenv("ASR_FALLBACK_TO_LOCAL", "1")
+    monkeypatch.setattr(_mod(), "urllib_transport", FakeTransport(_timed_doc("Hi.", [("Hi.", 0.1, 0.2)]), _bad_doc(kind)))
+    monkeypatch.setattr(_mod(), "encode_gemini_audio", _fake_encode)
+    _LocalFallback.calls = []
+    monkeypatch.setattr(generate, "_load_local_fallback_model", lambda: _LocalFallback())
+
+    def fake_extract(v, idx, wav):
+        with open(episode_audio, "rb") as src, open(wav, "wb") as dst:
+            dst.write(src.read())
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    out = capsys.readouterr().out
+    assert "FATAL" not in out and "fallback" in out.lower()
+    assert len(_LocalFallback.calls) == 1
+    srt = open(stem + ".eng.dubtitles.srt", encoding="utf-8").read()
+    assert "Local line." in srt
+    assert "Forever" not in srt and "A normal line of dialogue." not in srt
+    words = json.loads(open(stem + ".dubtitles.words.json", encoding="utf-8").read())
+    assert words["fallback"]["used"] is True
+    assert words["fallback"]["provider"] == "gemini"
+    assert needle in words["fallback"]["reason"]
