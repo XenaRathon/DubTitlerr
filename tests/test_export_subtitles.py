@@ -1777,8 +1777,189 @@ def test_an_unchanged_episode_recomputes_review_status_without_re_extracting(tmp
 
     entries, stats = es.plan_export([ep], str(out_root), published, store=store, stream_finder=explode)
 
-    assert entries[0]["status"] == "reviewed"
+    assert entries[0]["status"] == "partially_reviewed"
     assert stats["updated"] == 1 and stats["unchanged"] == 0
+
+
+def test_episode_verdict_count_counts_show_wide_pairs_and_episode_removals(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    first = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    second = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    other = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E03")
+    for stem in (first, second):
+        unresolved.record(stem, "repair", "rejected_guard", original_text="old line", proposed_text="new line")
+    unresolved.record(first, "repair", "rejected_guard", original_text="second line", proposed_text="second fix")
+    unresolved.record(other, "repair", "rejected_guard", original_text="other line", proposed_text="other fix")
+
+    store = {}
+    assert es.episode_verdict_count(first, store) == 0
+    assert es.episode_verdict_count(other, store) == 0
+
+    decisions.record(store, "old line", "new line", "reject")
+    assert es.episode_verdict_count(first, store) == 1
+    assert es.episode_verdict_count(second, store) == 1, "one show-wide verdict marks every episode holding the line"
+    assert es.episode_verdict_count(other, store) == 0
+
+    decisions.record(store, "second line", "second fix", "remove", episode=first)
+    assert es.episode_verdict_count(first, store) == 2
+    assert es.episode_verdict_count(second, store) == 1, "a removal is scoped to its own episode"
+
+    decisions.record(store, "other line", "different proposal", "reject")
+    assert es.episode_verdict_count(other, store) == 1, "judging the line counts even against a different proposal"
+
+
+def test_an_episode_with_a_judged_card_counts_without_a_queue_entry_or_being_opened(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    generated_after = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    never_opened = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    for stem in (generated_after, never_opened):
+        _conf(stem, [{"start": 0.0, "end": 2.0, "text": "I  SAW spondum"}])
+    unresolved.record(
+        generated_after,
+        "repair",
+        "rejected_guard",
+        original_text="unrelated pending line",
+        proposed_text="unrelated fix",
+    )
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "correct", text="I saw Spandam")
+
+    assert es.episode_verdict_count(generated_after, store) == 1, "settled before queueing still counts"
+    assert es.episode_verdict_count(never_opened, store) == 1, "one show-wide verdict marks an unopened episode"
+    assert es.episode_verdict_count(_stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E03"), store) == 0
+
+    entries, _ = es.plan_export(
+        [generated_after, never_opened],
+        str(tmp_path / "out"),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        store=store,
+    )
+    assert [e["status"] for e in entries] == ["partially_reviewed", "partially_reviewed"]
+
+
+def test_episode_verdict_count_folds_case_and_whitespace_on_queued_lines(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    unresolved.record(
+        ep,
+        "repair",
+        "rejected_guard",
+        original_text="I  SAW spondum",
+        proposed_text="i saw SPANDAM",
+    )
+    store = decisions.record({}, "I saw spondum", "i saw Spandam", "reject")
+
+    assert es.episode_verdict_count(ep, store) == 1
+
+
+def test_a_removal_for_another_episode_does_not_mark_this_episode(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    first = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    second = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    for stem in (first, second):
+        unresolved.record(stem, "repair", "rejected_guard", original_text="same line", proposed_text="same fix")
+    store = decisions.record({}, "same line", "same fix", "remove", episode=second)
+
+    assert es.episode_verdict_count(second, store) == 1
+    assert es.episode_verdict_count(first, store) == 0, "removals stay scoped to the episode they name"
+
+
+def test_an_episode_with_every_queued_line_decided_is_still_partially_reviewed(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _stamp(ep, ep + ".mkv")
+    unresolved.record(ep, "repair", "rejected_guard", original_text="line one", proposed_text="fix one")
+    unresolved.record(ep, "repair", "rejected_guard", original_text="line two", proposed_text="fix two")
+    store = decisions.record({}, "line one", "fix one", "reject")
+    with decisions.locked("One Pace", str(tmp_path / "decisions")):
+        decisions.record(store, "line two", "fix two", "accept")
+    out_root = tmp_path / "out"
+
+    entries, _ = es.plan_export(
+        [ep],
+        str(out_root),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        store=store,
+    )
+
+    assert entries[0]["status"] == "partially_reviewed"
+    assert entries[0]["status"] != "reviewed"
+
+
+def test_a_prior_reviewed_status_is_downgraded_on_recompute(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _stamp(ep, ep + ".mkv")
+    out_root = tmp_path / "out"
+    first, _ = es.plan_export(
+        [ep],
+        str(out_root),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        store={},
+    )
+    key = es.entry_key(first[0]["show"], first[0]["season"], first[0]["episode_title"])
+    published = {key: dict(first[0], status="reviewed")}
+
+    def explode(*a, **k):
+        raise AssertionError("the subtitle is unchanged; it must not be re-extracted")
+
+    entries, stats = es.plan_export([ep], str(out_root), published, store={}, stream_finder=explode)
+
+    assert entries[0]["status"] == "unreviewed"
+    assert stats["updated"] == 1 and stats["unchanged"] == 0
+
+
+def test_main_warns_when_the_decision_store_is_unreadable(tmp_path, capsys):
+    import tools.export_subtitles as es
+
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    (decisions_dir / "One Pace.json").write_text("{not json", encoding="utf-8")
+    code = es.main(
+        [
+            "--show",
+            "One Pace",
+            "--media-root",
+            str(tmp_path / "media"),
+            "--out",
+            str(tmp_path / "out"),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--decisions-dir",
+            str(decisions_dir),
+        ]
+    )
+
+    reader = capsys.readouterr()
+    assert code == 0
+    assert "decision store" in reader.err.lower()
+    assert "unreadable" in reader.err.lower()
 
 
 def test_completed_episodes_accepts_a_mux_stamp_when_the_publisher_env_defaults_to_sidecar(tmp_path, monkeypatch):

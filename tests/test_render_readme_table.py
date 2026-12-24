@@ -84,6 +84,38 @@ def test_mixed_status_states_how_many_are_reviewed(tmp_path):
     assert "all unreviewed" not in text
 
 
+def test_partially_reviewed_status_is_displayed_as_partial_not_reviewed(tmp_path):
+    import tools.render_readme_table as r
+
+    m, readme = _setup(tmp_path)
+    _manifest(m, "A", 3)
+    _manifest(m, "B", 2, status="partially_reviewed")
+    _readme(readme)
+
+    r.render(str(m), str(readme), "2026-10-08")
+
+    text = readme.read_text(encoding="utf-8")
+    assert "**5 episodes across 2 shows**, 2 of 5 partially reviewed. " in text
+    assert "2 of 5 reviewed." not in text
+    assert "all unreviewed" not in text
+
+
+def test_only_exact_known_statuses_count_as_reviewed_or_partially_reviewed(tmp_path):
+    import tools.render_readme_table as r
+
+    m, readme = _setup(tmp_path)
+    statuses = ["reviewed", "Reviewed", "complete", "partially-reviewed", "partially_reviewed", "unreviewed"]
+    entries = [{"show": "A", "season": "S1", "episode_title": f"e{i}", "status": status} for i, status in enumerate(statuses)]
+    (m / "A.json").write_text(json.dumps(entries), encoding="utf-8")
+    _readme(readme)
+
+    r.render(str(m), str(readme), "2026-10-08")
+
+    text = readme.read_text(encoding="utf-8")
+    assert "**6 episodes across 1 shows**, 1 of 6 reviewed, 1 of 6 partially reviewed. " in text
+    assert "4 of 6 reviewed" not in text
+
+
 def test_same_manifests_on_a_later_date_leave_the_file_untouched(tmp_path):
     """A daily-changing date line must not turn into a daily noise commit."""
     import tools.render_readme_table as r
