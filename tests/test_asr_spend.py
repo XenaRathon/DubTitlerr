@@ -5,8 +5,10 @@ a per-test CONFIG_DIR so no test touches /config.
 """
 
 import calendar
+import multiprocessing
 import os
 import sys
+import tempfile
 import threading
 import time
 import types
@@ -485,3 +487,147 @@ def test_cost_usd_zero_or_non_numeric_is_not_believed_and_never_erases_the_reser
     with pytest.raises(asr_provider.ASRProviderError):
         asr_provider.ProviderModel(bad_provider).transcribe("bad-estimate.wav")
     assert bad_provider.calls == []
+
+
+def _reserve_in_separate_process(path, now, count, barrier, queue):
+    import spend_ledger
+
+    barrier.wait(timeout=15)
+    accepted = 0
+    refused = 0
+    for _ in range(count):
+        try:
+            spend_ledger.reserve("priced", 0.01, now=now, path=path)
+            accepted += 1
+        except spend_ledger.SpendLimitError:
+            refused += 1
+    queue.put((accepted, refused))
+
+
+def test_cross_process_loops_cannot_spend_past_the_limit(monkeypatch):
+    """Separate processes (not threads) must serialise the ledger through flock."""
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    january = calendar.timegm((2026, 1, 15, 12, 0, 0, 0, 0, 0))
+    path = spend_ledger.ledger_path()
+    workers = 6
+    attempts = 60
+    ctx = multiprocessing.get_context("fork")
+    barrier = ctx.Barrier(workers)
+    queue = ctx.Queue()
+    processes = [
+        ctx.Process(target=_reserve_in_separate_process, args=(path, january, attempts, barrier, queue)) for _ in range(workers)
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(timeout=30)
+    assert all(process.exitcode == 0 for process in processes), [process.exitcode for process in processes]
+    results = [queue.get(timeout=5) for _ in range(workers)]
+    queue.close()
+    accepted = sum(item[0] for item in results)
+    refused = sum(item[1] for item in results)
+    assert accepted == 100, f"accepted {accepted} reservations against a $1.00 limit at $0.01 each"
+    assert refused == workers * attempts - accepted
+    spent = spend_ledger.monthly_spend_usd(now=january, path=path)
+    assert spent <= 1.0 + 1e-9
+    with spend_ledger._locked(path):
+        ledger = spend_ledger._read_ledger(path)
+    entries = [entry for entry in ledger["entries"] if entry.get("month") == "2026-01"]
+    assert len(entries) == accepted, "every accepted request has exactly one ledger entry"
+    assert spent == pytest.approx(accepted * 0.01)
+
+
+def test_an_unreadable_or_invalid_ledger_refuses_instead_of_resetting_spend(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    path = spend_ledger.ledger_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("{not json")
+    provider = PricedProvider(estimate=0.5)
+    with pytest.raises(asr_provider.ASRProviderError, match="ledger"):
+        asr_provider.ProviderModel(provider).transcribe("corrupt.wav")
+    assert provider.calls == []
+    with open(path, encoding="utf-8") as f:
+        assert f.read() == "{not json", "a corrupt ledger is left intact, never reset to $0"
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write('{"version": 1, "entries": "not a list"}')
+    with pytest.raises(asr_provider.ASRProviderError, match="invalid shape"):
+        asr_provider.ProviderModel(provider).transcribe("shape.wav")
+    assert provider.calls == []
+    with open(path, encoding="utf-8") as f:
+        assert f.read() == '{"version": 1, "entries": "not a list"}'
+
+    os.unlink(path)
+    os.mkdir(path)  # opening a directory raises OSError: unreadable ledger
+    with pytest.raises(asr_provider.ASRProviderError, match="unreadable"):
+        asr_provider.ProviderModel(provider).transcribe("unreadable.wav")
+    assert provider.calls == []
+
+
+def test_batch_path_stops_the_sweep_on_the_spending_limit(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    vids = []
+    for i in range(4):
+        video = tmp_path / f"ep{i}.mkv"
+        video.write_bytes(b"x" * 1000)
+        vids.append(str(video))
+    markers = [os.path.splitext(v)[0] + ".dubtitles.fail" for v in vids]
+    for marker in markers:
+        open(marker, "w").close()
+    prepared_batches = []
+    calls = []
+    failures = []
+
+    def fake_prepare(batch):
+        prepared_batches.append([os.path.basename(v) for v in batch])
+        return tempfile.TemporaryDirectory(prefix="spend-batch-"), {}, []
+
+    def fake_process_batch(batch, *, prepared=None):
+        calls.append([os.path.basename(v) for v in batch])
+        raise asr_provider.ASRSpendLimitError("monthly ASR spending limit reached")
+
+    monkeypatch.setattr(generate, "_prepare_batch", fake_prepare)
+    monkeypatch.setattr(generate, "process_batch", fake_process_batch)
+    monkeypatch.setattr(generate, "_run_status", lambda v, sweep: None)
+    monkeypatch.setattr(generate, "_record_episode_failure", lambda v, exc: failures.append(v))
+
+    with pytest.raises(SystemExit) as exited:
+        generate._batch_transcribe(vids, 2, "")
+
+    out = capsys.readouterr().out
+    assert exited.value.code == 2
+    assert calls == [["ep0.mkv", "ep1.mkv"]], "later batches are not processed after the limit is hit"
+    assert failures == [], "nothing is marked failed"
+    assert not os.path.exists(markers[0]) and not os.path.exists(markers[1])
+    assert os.path.exists(markers[2]) and os.path.exists(markers[3])
+    assert "FATAL" in out and "limit" in out.lower()
+
+
+def test_a_zero_estimate_is_treated_as_unknown_while_the_limit_is_on(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    provider = PricedProvider(estimate=0.0)
+    with pytest.raises(asr_provider.ASRProviderError) as refused:
+        asr_provider.ProviderModel(provider).transcribe("zero-estimate.wav")
+    message = str(refused.value).lower()
+    assert "no known price" in message and "cannot enforce" in message
+    assert provider.calls == []
+    assert spend_ledger.monthly_spend_usd() == 0.0
+    assert not os.path.exists(spend_ledger.ledger_path()), "no zero-dollar reservation is written"
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0")
+    allowed = PricedProvider(estimate=0.0)
+    asr_provider.ProviderModel(allowed).transcribe("free.wav")
+    assert allowed.calls == ["free.wav"]
+    assert spend_ledger.monthly_spend_usd() == 0.0
+
+
+def test_provider_contract_documents_no_internal_retries():
+    doc = " ".join((asr_provider.ASRProvider.__doc__ or "").split()).lower()
+    assert "retry" in doc and "run()" in doc
