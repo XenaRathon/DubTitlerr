@@ -70,3 +70,9 @@ Outcome: the Glossary page now lists the shared glossary index, previews exactly
 - Fix commit: `60e83b6` (`fix(glossary): verify previewed sha256 on apply and reject path dot segments`).
 - Post-fix evidence: targeted Python (`tests/test_community_download.py`, `tests/test_community_glossary.py`, `tests/test_repair.py`, `tests/test_review_auth_roles.py`, `tests/test_review_dispatch.py`, `tests/test_review_server.py`, `tests/test_review_remove_line.py`, `tests/test_review_glossary.py`, `tests/test_review_routes_invalid_json.py`) -> exit 0; full Python `python -m pytest -q` -> exit 0 (`/tmp/gloss-full-suite4.log`); `npm run format:check` clean, `npm run check` 0 errors/0 warnings, `npm test` 129 pass/0 fail, `npm run build` succeeded; Playwright `tests/browser/glossary.spec.ts` -> 44 passed, full Playwright -> 286 passed (2.5m, `/tmp/gloss-playwright-full2.log`).
 - Gate: `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` (temporary root `node_modules -> web/node_modules`, removed after) -> exit 0, `procoder gate: 15 clean, 0 unformatted, 0 unchecked, 1 out of scope, 268 hygiene finding(s) (0 blocking)` (`/tmp/gloss-gate-r2.txt`).
+
+## Review
+
+940fe43 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-glossary-download/reviewer-940fe43.json
+criteria 3/3 met
+1. [I1] `` — info: Checks: git-ro HEAD equals 940fe4315761268fd1d9f8ffddbca37b5dff8642; criteria_sha256 matches 6b47a726...; git-ro status clean; test-first commit 0ef4728 verified test-only (+164/-7). S1, S2, and N1 confirmed fixed and verified to fail against 3756bb2. Targeted Python tests passed (401 passed across community_download, community_glossary, repair). Web unit/Playwright tests, full suite, and procoder check were not re-run in this sandbox.
