@@ -484,8 +484,8 @@ def test_merge_skips_hard_fixes_that_would_change_local_entries_in_effect():
     before = copy.deepcopy(local)
     merged, report = cg.merge_into(local, shared)
     assert local == before
-    assert merged["hard_fixes"] == {**before["hard_fixes"], "safe fix": "Safe Fix"}
-    assert report["added"]["hard_fixes"] == {"safe fix": "Safe Fix"}
+    assert merged["hard_fixes"] == {**before["hard_fixes"], "safe fix": "Safe Fix", "rufy is": "Ruffy is"}
+    assert report["added"]["hard_fixes"] == {"safe fix": "Safe Fix", "rufy is": "Ruffy is"}
     unsafe = (
         "zoro",
         "luffy",
@@ -494,7 +494,6 @@ def test_merge_skips_hard_fixes_that_would_change_local_entries_in_effect():
         "gum gum",
         "the",
         "gomu gomu no",
-        "rufy is",
         "pistol whip",
         "gear",
         "monkey d",
@@ -509,10 +508,52 @@ def test_merge_skips_hard_fixes_that_would_change_local_entries_in_effect():
     assert "hard-fix value" in reasons[("hard_fixes", "gum gum")]
     assert "ordinary" in reasons[("hard_fixes", "the")]
     assert "local" in reasons[("hard_fixes", "gomu gomu no")]
-    assert "local" in reasons[("hard_fixes", "rufy is")]
     # Add-only in effect, not just in the file: the corrected line must be unchanged.
     line = "Zoro and Luffy use the gomu gomu no pistol, rufy! Gear Five and Monkey D. Luffy."
     assert glossary.correct(line, glossary.load_dict(merged)) == glossary.correct(line, glossary.load_dict(local))
+
+
+def test_merge_skips_possessive_hyphenated_honorific_and_multi_word_keys_by_effect():
+    local = {
+        "show": "Probe",
+        "names": ["Zoro", "Luffy"],
+        "phrases": ["Gear Five"],
+        "hard_fixes": {"gomu gomu": "Gum Gum"},
+    }
+    # (shared key, shared value, a line that contains the local entry in the form the key matches)
+    table = [
+        ("zoro's", "Zolo's", "Zoro's hat is here"),
+        ("luffy-kun", "Monkey", "Luffy-kun is here"),
+        ("luffy-sama", "Monkey", "Luffy-sama is here"),
+        ("monkey d. luffy", "Manny", "Monkey D. Luffy is here"),
+        ("gomu gomu no", "Rubber", "the gomu gomu no pistol"),
+    ]
+    shared = {"show": "Probe", "names": [], "phrases": [], "hard_fixes": {key: value for key, value, _ in table}}
+    merged, report = cg.merge_into(local, shared)
+    before = glossary.load_dict(local)
+    after = glossary.load_dict(merged)
+    for key, _value, line in table:
+        assert key in report["skipped"]["hard_fixes"], key
+        assert key not in merged["hard_fixes"], key
+        assert glossary.correct(line, before) == glossary.correct(line, after), key
+
+
+def test_merge_keeps_adding_legitimate_new_fixes_that_change_nothing_local():
+    local = {"show": "Probe", "names": ["Zoro", "Luffy"], "phrases": [], "hard_fixes": {}}
+    shared = {
+        "hard_fixes": {
+            "zolo": "Zoro",
+            "loofy": "Luffy",
+            "kaelin": "Kaelin",
+            "ro ro no a": "Ro Ro No A",
+            "usopp": "Usopp",
+            "go mu go mu": "Gomu Gomu",
+        }
+    }
+    merged, report = cg.merge_into(local, shared)
+    assert merged["hard_fixes"] == shared["hard_fixes"]
+    assert report["added"]["hard_fixes"] == shared["hard_fixes"]
+    assert report["skipped"]["hard_fixes"] == []
 
 
 def test_merge_fills_empty_or_absent_scalars_and_containers():
