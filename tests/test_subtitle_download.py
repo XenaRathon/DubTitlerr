@@ -847,9 +847,7 @@ def test_a_manifest_entry_with_bad_hashes_or_duration_is_refused(tmp_path, repo)
 # --- round 3: release matching, race guards, fetch bound and existing subtitles -----------------
 
 
-def test_two_local_encodes_with_different_release_tags_are_not_both_offered_without_a_manifest_release(
-    tmp_path, repo
-):
+def test_two_local_encodes_with_different_release_tags_are_not_both_offered_without_a_manifest_release(tmp_path, repo):
     entry, compressed, srt = _manifest_entry()
     repo.put_manifest([entry])
     repo.put(entry["files"]["ass"]["path"], compressed)
