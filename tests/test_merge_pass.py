@@ -10,6 +10,7 @@ script reaches its own logic instead of exiting at the FATAL guard."""
 
 import json
 import os
+import pytest
 import shlex
 import shutil
 import stat
@@ -625,6 +626,41 @@ def test_sweep_off_rebuilds_only_the_queued_episode_and_leaves_a_stale_sibling_u
     assert not (sibling.parent / (sibling.name + ".eng.dubtitles.ass")).exists()
     assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
     assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("exact_targets", ["", "./Gone/Season 1/Gone - S01E01\n"])
+def test_run_prune_with_no_collected_targets_does_nothing_and_never_falls_back_to_mux_roots(tmp_path, exact_targets):
+    """A race that removes every queued show folder leaves run_prune with zero target roots:
+    it must do nothing instead of calling mux.py --prune-backups with no roots (MUX_ROOTS)."""
+    source = open(MERGE_PASS, encoding="utf-8").read()
+    start = source.index("run_prune() {\n")
+    end = source.index("\n}\n", start) + 3
+    function = source[start:end]
+
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    calls_log = tmp_path / "prune-calls.log"
+    calls_log.write_text("")
+    shim = bindir / "python3"
+    shim.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS_LOG"\n')
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    env = dict(os.environ)
+    env["PATH"] = str(bindir) + os.pathsep + env["PATH"]
+    env["APP"] = str(tmp_path / "app")
+    env["EXACT_TARGETS"] = exact_targets
+    env["CALLS_LOG"] = str(calls_log)
+
+    res = subprocess.run(
+        ["/bin/sh", "-c", function + '\n_exact_targets="$EXACT_TARGETS"\nrun_prune\n'],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls_log.read_text() == "", calls_log.read_text()
 
 
 def test_sweep_off_a_queued_episode_keeps_every_step_path_within_its_episode_or_show(tmp_path, monkeypatch):
