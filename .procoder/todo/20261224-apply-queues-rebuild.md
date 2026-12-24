@@ -119,6 +119,29 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 3. Escalations
    - The critic's S1 note that the same replaced-video gap exists for a library sweep's own loose `.srt` is left as-is: the guard is scoped to exact (Apply-queued) targets, which is the unattended path this change created, and widening it changes existing sweep behaviour.
 
+### Round 6 fix (reviewer 6fb7e7c N1-N3 + brief items 3-4)
+
+1. What changed
+   - `merge_pass.sh`: `waiting_state()` now fails closed — an unreadable check returns `unknown` and the stem is skipped with a log line (the `unknown)` case), matching `delivery_state`/`stage_failure`/`has_record`. The request scope is read on every pass, not only with `LIBRARY_SWEEP` off, so `_exact_targets` and the recorded identities are populated for a default library sweep and the guard applies to an Apply-queued episode there too. New `recorded_identity()` looks up the recorded `"size mtime_ns"` for the stem.
+   - `review_requests.py`: `queue_rebuild()` records the video's `video_size` and `video_mtime_ns` (validated in `validate()`, persisted in `create()`, accepted keys extended). `request_scope_details()` (used by the `scope` CLI, now three tab-separated fields) carries each exact target's recorded `"size mtime_ns"`; `request_scope()` is unchanged for existing callers. `_video_identity()` imports `common.find_video` lazily so the standalone request CLI does not pull in pysubs2.
+   - `review_apply.py`: `waiting_state(stem, expected_size=None, expected_mtime_ns=None)` returns `"replaced"` when both are given and the current video's size or `mtime_ns` differs — a replacement can carry an older mtime, so age alone cannot catch it. Without them (a legacy request) it falls back to the existing video-newer-than-the-.srt check. `queue_waiting()` records the identity when it queues (it goes through `queue_rebuild`).
+   - `tests/test_merge_pass.py`: a replaced video is skipped in a default library sweep; a broken `review_apply` import fails closed; a replacement with an older mtime but a different size is skipped; a legacy request without an identity still runs; a legacy request whose video is newer is skipped by the mtime check.
+   - `tests/test_review_requests.py` / `tests/test_review_apply.py`: `queue_rebuild` and the pick-up record the identity.
+   - `changelog.d/apply-queues-rebuild.md`: updated.
+
+2. Evidence
+   - Test-first commit `328dcdc`: the three new merge_pass tests failed (the pass called repair/signs/mux on the replaced episode) and `test_queue_rebuild_records_the_video_identity_for_the_merge_pass` failed with `KeyError: 'video_size'`. The legacy-request tests pass on the current code (guards).
+   - Fix commit `857092a`, formatter `5124dda`, merge `6a8705e` (origin/main).
+   - Focused modules: `test_merge_pass.py test_merge_pass_runtime_env.py test_merge_pass_app_dir.py test_review_requests.py test_review_apply.py test_review_apply_role.py test_review_server.py test_review_routes_requests.py` -> exit 0 (302 tests).
+   - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0 (6942 tests collected, 0 failed).
+   - Web: `cd web && npm test` -> 127 passed, 0 failed.
+   - `ruff format --check` / `ruff check` clean on the changed Python files; `procoder format merge_pass.sh` clean; `sh -n merge_pass.sh` clean.
+   - Merged `origin/main` (`6a8705e`) before the final gate.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 148 hygiene finding(s) (0 blocking)`.
+
+3. Escalations
+   - None.
+
 ## Review
 
 39fe370 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-39fe370.json
@@ -151,6 +174,7 @@ criteria 3/3 met
 
 6fb7e7c reviewer @ reviewer: PASS, verdict file reviews/20261224-apply-queues-rebuild/reviewer-6fb7e7c.json
 criteria 3/3 met
+
 1. [N1] `merge_pass.sh:282` — nit: waiting_state() fails open (`|| echo "unknown"`), and the case statement only skips 'video-newer' and 'no-video', so if `import review_apply` fails or errors, the stem proceeds to assemble/mux. That contrasts with stage_failure(), has_record() and delivery_state(), which all fail closed; the comment says delivery_state still applies, but delivery_state() does not compare video-vs-srt mtime when there is no stamp.
 2. [N2] `merge_pass.sh:347` — nit: is_exact_target() only matches when LIBRARY_SWEEP=false, because $_exact_targets is never populated when LIBRARY_SWEEP=true (the default). An Apply-queued episode whose video is replaced before a default library sweep is therefore not checked by waiting_state(). This matches critic-68a5578 S1's 'for exact targets (or every stem with no stamp)' option and is noted in the task file's Escalations.
 3. [N3] `review_apply.py:120` — nit: merge_pass.sh re-checks review_apply.waiting_state(stem) (comparing video mtime > .srt mtime), not an Apply-time video size+mtime identity stored in the request. A replaced release with an older or equal mtime would still pass waiting_state(). This follows critic-68a5578 S1's suggested fix directly.
