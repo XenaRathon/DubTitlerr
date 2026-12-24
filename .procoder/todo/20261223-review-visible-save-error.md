@@ -30,3 +30,27 @@ Test first: failing tests in their own commit, then the fix. Gate: web unit and 
 ## Evidence
 
 ## Result
+
+### What changed
+
+- `web/src/review.ts`: added `blockingCorrection()` to identify the first staged correction with invisible-only text.
+- `web/src/App.svelte`: added `saveError` state and `evidenceEl`; client-side blank-correction refusal now shows the reason in the sticky save bar, clears any filter hiding the blocking row, selects it, scrolls it into view and focuses the correction textarea. Server `result.errors` are mapped back to rows by `id` or `index`; the reasons show in the save bar and the first blocked row is revealed the same way. Staged drafts are preserved on refusal, and the error clears when the choice is edited, cleared, or the episode/view changes. No Remove line verdict, button, shortcut, reason field, or apply-warning change was included.
+- `web/src/app.css`: made `.save-bar` sticky, switched `.review-panel` to `overflow-x: clip; overflow-y: visible` with child border radii so sticky works, added `.save-actions`/`.save-error` layout and phone-width wrapping.
+- `changelog.d/review-visible-save-error.md`: recorded the user-visible fix.
+- `web/tests/browser/review-save-error.spec.ts`: browser tests for client-side and server-side refusals on both desktop and mobile projects.
+- `web/tests/review.test.mjs`: unit test for `blockingCorrection()`.
+
+### Evidence
+
+- **Test-first commit:** `b341365` (`test(review): failing tests for visible refused-save guidance`), tests only. RED: `npm test` failed because `blockingCorrection` was missing (`tests/review.test.mjs` failed), and `npx playwright test tests/browser/review-save-error.spec.ts` failed 4/4 with `locator('.save-bar [role="alert"]')` not found on desktop and mobile.
+- **Implementation commit:** `bd2cace` (`fix(review): show refused save reason next to Save and lead to the blocking line`), 4 files, no push.
+- **Web checks:** `npm run format:check` → all matched files use Prettier code style; `npm run check` → `svelte-check found 0 errors and 0 warnings`; `npm test` → `125 pass, 0 fail`; `npm run build` → built.
+- **Full browser suite:** `PATH=... npx playwright test --reporter=line` → `268 passed (2.4m)`, exit 0 (`/tmp/saveerr-playwright.log`), including the 4 new desktop/mobile refusal tests.
+- **Python full suite:** `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (all tests passed). No `review_server.py` change was needed: refusals already return per-entry reasons with `index`/`id`.
+- **Gate:** `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` with temporary root `node_modules -> web/node_modules` symlink (removed afterwards) → `6 clean, 0 unformatted, 0 unchecked, 1 out of scope, 6 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/saveerr-gate.txt`). Hygiene findings are info-only.
+- **Phone screenshots (390x844 CSS px, 780x1688 PNG, synthetic fixture data):** `.team/review/save-error/save-error-client-phone.png` and `.team/review/save-error/save-error-server-phone.png`.
+
+### Escalations / notes
+
+- No Remove line behavior is present in this branch's diff; the only source changes are the save-error guidance, sticky save bar/layout, helper, changelog, and tests.
+- No escalation items outside `Owns:`.
