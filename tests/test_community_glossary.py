@@ -762,3 +762,26 @@ def test_merge_normalizes_nfc_nfd_for_fixes_aliases_and_waived():
     assert report["added"]["hard_fixes"] == {}
     assert report["added"]["arc_aliases"] == {}
     assert report["added"]["arc_waived"] == []
+
+
+def test_merge_into_drops_local_only_deny_and_unknown_keys_from_shared_wiki_scope():
+    local = {"show": "Local", "wiki_scope": {}}
+    shared = {
+        "wiki_scope": {
+            "rung": "whole_wiki",
+            "wiki": "https://example.fandom.com/api.php",
+            "deny": [".*"],
+            "unknown_nested": "drop me",
+        }
+    }
+    merged, _report = cg.merge_into(local, shared)
+    assert merged["wiki_scope"] == {"rung": "whole_wiki", "wiki": "https://example.fandom.com/api.php"}
+    assert "deny" not in merged["wiki_scope"]
+    assert "unknown_nested" not in merged["wiki_scope"]
+
+    with_deny = {
+        "show": "Local",
+        "wiki_scope": {"rung": "whole_wiki", "wiki": "https://local.fandom.com/api.php", "deny": ["^Keep"]},
+    }
+    untouched, _report = cg.merge_into(with_deny, shared)
+    assert untouched["wiki_scope"] == with_deny["wiki_scope"]
