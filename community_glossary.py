@@ -397,9 +397,85 @@ def _local_fix_safety(local: dict) -> tuple[set[str], set[str], set[str], set[st
     return names, phrases, fix_keys, fix_values
 
 
-def _hard_fix_skip_reason(key: str, local_sets: tuple[set[str], set[str], set[str], set[str]]) -> str | None:
-    """Why adding this shared hard fix would change an existing local entry or ordinary English word."""
+# A few ordinary English words, probed in base, possessive and hyphenated form. The
+# single-word refusal in _hard_fix_skip_reason is its own rule; this list catches a key that
+# would rewrite one of them in an affixed or multi-word form (e.g. "castle's" -> "Castle's").
+_ORDINARY_PROBE_WORDS = ("the", "and", "castle", "handsome", "along", "pirate")
+
+
+def _correction_probes(local_sets: tuple[set[str], set[str], set[str], set[str]]) -> list[str]:
+    """Strings whose corrected form a shared hard fix must leave alone: every existing local
+    name, phrase, hard-fix key and hard-fix value in base and possessive form, plus a few
+    ordinary English words in base, possessive and hyphenated form."""
     names, phrases, fix_keys, fix_values = local_sets
+    probes: set[str] = set()
+    for text in names | phrases | fix_keys | fix_values:
+        probes.add(text)
+        probes.add(f"{text}'s")
+        probes.add(f"{text}s'")
+    for word in _ORDINARY_PROBE_WORDS:
+        probes.add(word)
+        probes.add(f"{word}'s")
+        probes.add(f"{word}-like")
+    return sorted(probes)
+
+
+def _local_gloss(local: dict) -> dict:
+    """``glossary.load_dict`` over the local file, with a non-dict container treated as empty."""
+    safe = dict(local)
+    for field in ("hard_fixes", "arc_tags", "episode_tags"):
+        if not isinstance(safe.get(field), dict):
+            safe[field] = {}
+    return glossary.load_dict(safe)
+
+
+def _hard_fix_changes_local(
+    key: str,
+    value: str,
+    local: dict,
+    local_sets: tuple[set[str], set[str], set[str], set[str]],
+    local_gloss: dict,
+    probes: list[str],
+) -> bool:
+    """True if adding this one fix changes what ``glossary.correct`` returns for a local entry.
+
+    The decision is the effect, not the key's shape: build the local glossary and the same
+    glossary plus this one fix, then run the real correction over every probe. A key that
+    contains a local entry (``zoro's``, ``luffy-kun``) is probed on its own text as well, so
+    the form the fix actually matches is measured rather than guessed."""
+    folded_key = _fold(key)
+    entries = local_sets[0] | local_sets[1] | local_sets[2] | local_sets[3]
+    # A fix can only change a probe whose text contains the key; most keys match nothing, so
+    # the substring test keeps the common case from running correct() over every probe.
+    candidates = [probe for probe in probes if folded_key in probe and _word_contains(probe, folded_key)]
+    if any(entry in folded_key and _word_contains(folded_key, entry) for entry in entries):
+        candidates.append(key)
+    if not candidates:
+        return False
+    merged = copy.deepcopy(local)
+    fixes = dict(merged["hard_fixes"]) if isinstance(merged.get("hard_fixes"), dict) else {}
+    fixes[key] = value
+    merged["hard_fixes"] = fixes
+    merged_gloss = glossary.load_dict(merged)
+    for probe in candidates:
+        if glossary.correct(probe, merged_gloss) != glossary.correct(probe, local_gloss):
+            return True
+    return False
+
+
+def _hard_fix_skip_reason(
+    key: str,
+    value: str,
+    local: dict,
+    local_sets: tuple[set[str], set[str], set[str], set[str]],
+    local_gloss: dict,
+    probes: list[str],
+) -> str | None:
+    """Why adding this shared hard fix would change an existing local entry or ordinary English word.
+
+    Identity matches give a precise reason; everything else is decided by effect -- run the real
+    ``glossary.correct`` with and without the fix over the local entries and ordinary words."""
+    names, phrases, _fix_keys, fix_values = local_sets
     folded = _fold(key)
     if folded in names:
         return "matches a local name"
@@ -407,24 +483,10 @@ def _hard_fix_skip_reason(key: str, local_sets: tuple[set[str], set[str], set[st
         return "matches a local phrase"
     if folded in fix_values:
         return "matches a local hard-fix value"
-    is_phrase = any(char.isspace() for char in key)
-    if not is_phrase and glossary.is_ordinary_word(key):
+    if not any(char.isspace() for char in key) and glossary.is_ordinary_word(key):
         return "ordinary single English word"
-    entries = [
-        (kind, text) for kind, texts in (("name", names), ("phrase", phrases), ("hard-fix value", fix_values)) for text in texts
-    ]
-    if is_phrase:
-        if any(local_key != folded and _word_contains(folded, local_key) for local_key in fix_keys):
-            return "phrase contains a local hard-fix key"
-        if any(_word_contains(folded, text) for _kind, text in entries):
-            return "phrase contains a local name, phrase or hard-fix value"
-        for kind, text in entries:
-            if _word_contains(text, folded):
-                return f"would change a local {kind}"
-    else:
-        for kind, text in entries:
-            if _word_contains(text, folded):
-                return f"would change a local {kind}"
+    if _hard_fix_changes_local(key, value, local, local_sets, local_gloss, probes):
+        return "would change a local name, phrase or hard-fix value"
     return None
 
 
@@ -450,7 +512,7 @@ def _merge_unique_map(merged, shared, field, added, skipped, conflicts, *, skip_
                 conflicts.append({"field": field, "key": key, "local": local_raw, "shared": value})
             continue
         if skip_reason is not None:
-            reason = skip_reason(key)
+            reason = skip_reason(key, value)
             if reason:
                 skipped[field].append(key)
                 if skipped_reasons is not None:
@@ -495,6 +557,8 @@ def merge_into(local, shared):
     conflicts = []
     skipped_reasons = []
     hard_fix_sets = _local_fix_safety(local)
+    local_gloss = _local_gloss(local)
+    hard_fix_probes = _correction_probes(hard_fix_sets)
     _merge_unique_list(merged, shared, "names", added, skipped, skip_empty=True)
     _merge_unique_list(merged, shared, "phrases", added, skipped, skip_empty=True)
     _merge_unique_map(
@@ -504,7 +568,7 @@ def merge_into(local, shared):
         added,
         skipped,
         conflicts,
-        skip_reason=lambda key: _hard_fix_skip_reason(key, hard_fix_sets),
+        skip_reason=lambda key, value: _hard_fix_skip_reason(key, value, local, hard_fix_sets, local_gloss, hard_fix_probes),
         skipped_reasons=skipped_reasons,
     )
     _merge_scalars(merged, shared, added, skipped, conflicts)
