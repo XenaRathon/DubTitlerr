@@ -25,9 +25,10 @@ video's own "Dubtitles"-titled subtitle stream (the track mux.py wrote INTO the 
 and the open file must still match the stamp's recorded size and mtime. A stamp that is
 missing or unreadable at export time, or a sidecar stamp whose file is missing, symlinked or
 was rewritten by somebody else, publishes nothing and never falls back to an older embedded
-track. A stamp recording `origin: "shared"` is a subtitle downloaded from the public repo and
-is skipped too, never exported as this install's own work. The manifest records the published
-files and a hash of the subtitle bytes.
+track. A stamp carrying any `origin` field (for example `origin: "shared"` from the public
+subtitle download) belongs to somebody else's delivery and is skipped too, never exported as
+this install's own work. The manifest records the published files and a hash of the subtitle
+bytes.
 """
 
 from __future__ import annotations
@@ -198,14 +199,15 @@ def show_for(stem: str) -> str:
 
 
 def _stamp_is_shared(stamp: dict | None) -> bool:
-    """True for a stamp recording a subtitle downloaded from the public repo; never ours."""
-    return isinstance(stamp, dict) and stamp.get("origin") == "shared"
+    """True for any stamp carrying an `origin` field (a downloaded or foreign subtitle);
+    failing closed on every origin spelling/source keeps it from publishing as our own."""
+    return isinstance(stamp, dict) and "origin" in stamp
 
 
 def _stamp_is_exportable(stamp: dict | None, video: str) -> bool:
     """True when the stamp describes this exact video, records a delivery mode this exporter
-    understands, is not shared-origin, and is current in both build tiers -- independent of
-    the publisher's own OUTPUT_MODE. The stamp's mode is what was actually delivered; the
+    understands, carries no foreign origin, and is current in both build tiers -- independent
+    of the publisher's own OUTPUT_MODE. The stamp's mode is what was actually delivered; the
     publisher env says only what the builder would do next, and the publisher service does
     not set it."""
     if not isinstance(stamp, dict) or not stamp.get("muxed") or _stamp_is_shared(stamp):
@@ -500,15 +502,16 @@ def export_episode(
         return None
 
     stamp = read_stamp(stem + STAMP_SUFFIX)
-    if _stamp_is_shared(stamp):
-        print(f"export: {episode_title}: refusing shared-origin stamp", file=sys.stderr)
+    if not _stamp_is_exportable(stamp, video):
+        if _stamp_is_shared(stamp):
+            print(f"export: {episode_title}: refusing stamp with an origin field", file=sys.stderr)
         return None
-    mode = stamp_mode(stamp) if isinstance(stamp, dict) else None
+    mode = stamp_mode(stamp)
     sidecar_path = None
     delivered_srt_bytes = None
     if mode == "sidecar":
         paths = delivered_sidecar_paths(stem, stamp)
-        if len(paths) != 1:
+        if not paths:
             return None
         sidecar_path = paths[0]
         if not (sidecar_path.endswith(LEGACY_ASS_SUFFIX) or sidecar_path.endswith(SRT_SUFFIX)):
