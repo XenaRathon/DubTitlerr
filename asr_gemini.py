@@ -339,7 +339,8 @@ def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], st
     return words, part_text, untimed
 
 
-_NON_SPEECH_TAG_RE = re.compile(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|<[^>]*>", re.DOTALL)
+_TAG_BODY = r"[^\[\](){}<>\r\n]{1,24}"
+_NON_SPEECH_TAG_RE = re.compile(rf"\[{_TAG_BODY}\]|\({_TAG_BODY}\)|\{{{_TAG_BODY}\}}|<{_TAG_BODY}>")
 
 
 def _word_fingerprint(text: str) -> str:
