@@ -3954,7 +3954,7 @@ def test_glossary_terms_keeps_hard_fix_spellings_when_a_community_merge_adds_man
     """Critic nit F2 on #197: additive shared names must not crowd local hard-fix values out of the prompt."""
     import community_glossary as cg
 
-    local = gl(names=["Luffy", "Zoro"], hard_fixes={"sanji": "Vinsmoke Sanji", "nami": "Nami"})
+    local = {"show": "Example", "names": ["Luffy", "Zoro"], "hard_fixes": {"sanji": "Vinsmoke Sanji", "nami": "Nami"}}
     shared = {"names": [f"Shared Character {i:02d} With A Long Name" for i in range(60)]}
     merged, _report = cg.merge_into(local, shared)
     terms = repair._glossary_terms(glossary.load_dict(merged))

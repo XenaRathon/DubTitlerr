@@ -234,9 +234,15 @@ test('community entry labels show title, year and whether it matches', async () 
 
 test('download errors say nothing changed except conflict and admin-only', async () => {
   const { describeDownloadError } = await import('../src/lib/glossary.js');
-  assert.equal(describeDownloadError(403, { error: 'admin only' }), 'Only an admin can apply a community glossary.');
+  assert.equal(
+    describeDownloadError(403, { error: 'admin only' }),
+    'Only an admin can apply a community glossary.',
+  );
   assert.match(describeDownloadError(409, { error: 'version conflict' }), /conflict/i);
-  assert.match(describeDownloadError(502, { error: 'offline, nothing changed: connection refused' }), /nothing changed/i);
+  assert.match(
+    describeDownloadError(502, { error: 'offline, nothing changed: connection refused' }),
+    /nothing changed/i,
+  );
   assert.equal(
     describeDownloadError(502, { error: 'checksum mismatch' }),
     'Nothing changed: checksum mismatch.',

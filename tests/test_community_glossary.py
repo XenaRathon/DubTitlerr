@@ -355,7 +355,8 @@ def test_module_imports_only_stdlib_and_local_project_modules():
         elif isinstance(node, ast.ImportFrom) and node.module:
             imported.add(node.module.split(".")[0])
     allowed_network = {"urllib", "http", "socket", "asyncio", "requests", "httpx"}
-    assert not (imported & allowed_network)
+    # G3 adds the fixed-host downloader to this module: only the stdlib urllib client, never a third-party HTTP package.
+    assert imported & allowed_network <= {"urllib"}
     for name in imported:
         assert name in sys.stdlib_module_names or os.path.exists(ROOT / f"{name}.py")
 

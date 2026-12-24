@@ -328,7 +328,9 @@ test('a non-admin sees the wiki as text with no Test or Save', async ({ page, re
   await expect(page.getByRole('button', { name: 'Save wiki' })).toHaveCount(0);
 });
 
-test('community glossaries: preview shows exactly what would be added before anything is applied', async ({ page }) => {
+test('community glossaries: preview shows exactly what would be added before anything is applied', async ({
+  page,
+}) => {
   let applyPosts = 0;
   await page.route(/\/api\/community\/glossaries/, async (route) => {
     const url = new URL(route.request().url());
@@ -342,7 +344,15 @@ test('community glossaries: preview shows exactly what would be added before any
         contentType: 'application/json',
         body: JSON.stringify({
           schema: 1,
-          entries: [{ id: 'tvdb:42', title: 'Neon Harbor', year: 2020, slug: 'neon-harbor-2020', sha256: 'a'.repeat(64) }],
+          entries: [
+            {
+              id: 'tvdb:42',
+              title: 'Neon Harbor',
+              year: 2020,
+              slug: 'neon-harbor-2020',
+              sha256: 'a'.repeat(64),
+            },
+          ],
           matched_ids: ['tvdb:42'],
           local: { show: 'Neon Harbor', version: 'v1', community: null },
           preview: {
@@ -370,7 +380,15 @@ test('community glossaries: preview shows exactly what would be added before any
       contentType: 'application/json',
       body: JSON.stringify({
         schema: 1,
-        entries: [{ id: 'tvdb:42', title: 'Neon Harbor', year: 2020, slug: 'neon-harbor-2020', sha256: 'a'.repeat(64) }],
+        entries: [
+          {
+            id: 'tvdb:42',
+            title: 'Neon Harbor',
+            year: 2020,
+            slug: 'neon-harbor-2020',
+            sha256: 'a'.repeat(64),
+          },
+        ],
         matched_ids: ['tvdb:42'],
         local: { show: 'Neon Harbor', version: 'v1', community: null },
       }),
@@ -397,7 +415,13 @@ test('community glossaries: an admin applies the preview with expected_version',
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
-        body: JSON.stringify({ ok: true, version: 'v2', backup: 'Neon Harbor.json.bak-1', changed: true, reapply_hint: true }),
+        body: JSON.stringify({
+          ok: true,
+          version: 'v2',
+          backup: 'Neon Harbor.json.bak-1',
+          changed: true,
+          reapply_hint: true,
+        }),
       });
     }
     if (url.searchParams.get('entry')) {
@@ -406,12 +430,27 @@ test('community glossaries: an admin applies the preview with expected_version',
         contentType: 'application/json',
         body: JSON.stringify({
           schema: 1,
-          entries: [{ id: 'tvdb:42', title: 'Neon Harbor', year: 2020, slug: 'neon-harbor-2020', sha256: 'a'.repeat(64) }],
+          entries: [
+            {
+              id: 'tvdb:42',
+              title: 'Neon Harbor',
+              year: 2020,
+              slug: 'neon-harbor-2020',
+              sha256: 'a'.repeat(64),
+            },
+          ],
           matched_ids: ['tvdb:42'],
           local: { show: 'Neon Harbor', version: 'v1', community: null },
           preview: {
             source: { id: 'tvdb:42', title: 'Neon Harbor', sha256: 'a'.repeat(64) },
-            added: { names: ['Nami'], phrases: [], hard_fixes: {}, arc_aliases: {}, arc_waived: [], fields: {} },
+            added: {
+              names: ['Nami'],
+              phrases: [],
+              hard_fixes: {},
+              arc_aliases: {},
+              arc_waived: [],
+              fields: {},
+            },
             skipped: { names: [], phrases: [], hard_fixes: [], arc_aliases: [], arc_waived: [], fields: [] },
             conflicts: [],
             rejected: [],
@@ -427,7 +466,15 @@ test('community glossaries: an admin applies the preview with expected_version',
       contentType: 'application/json',
       body: JSON.stringify({
         schema: 1,
-        entries: [{ id: 'tvdb:42', title: 'Neon Harbor', year: 2020, slug: 'neon-harbor-2020', sha256: 'a'.repeat(64) }],
+        entries: [
+          {
+            id: 'tvdb:42',
+            title: 'Neon Harbor',
+            year: 2020,
+            slug: 'neon-harbor-2020',
+            sha256: 'a'.repeat(64),
+          },
+        ],
         matched_ids: ['tvdb:42'],
         local: { show: 'Neon Harbor', version: 'v1', community: null },
       }),
@@ -446,17 +493,33 @@ test('community glossaries: a failed download says nothing changed and does not 
     const url = new URL(route.request().url());
     if (url.pathname.endsWith('/apply')) {
       applyPosts++;
-      return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'checksum mismatch' }) });
+      return route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'checksum mismatch' }),
+      });
     }
     if (url.searchParams.get('entry')) {
-      return route.fulfill({ status: 502, contentType: 'application/json', body: JSON.stringify({ error: 'checksum mismatch' }) });
+      return route.fulfill({
+        status: 502,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'checksum mismatch' }),
+      });
     }
     return route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({
         schema: 1,
-        entries: [{ id: 'tvdb:42', title: 'Neon Harbor', year: 2020, slug: 'neon-harbor-2020', sha256: 'a'.repeat(64) }],
+        entries: [
+          {
+            id: 'tvdb:42',
+            title: 'Neon Harbor',
+            year: 2020,
+            slug: 'neon-harbor-2020',
+            sha256: 'a'.repeat(64),
+          },
+        ],
         matched_ids: ['tvdb:42'],
         local: { show: 'Neon Harbor', version: 'v1', community: null },
       }),
@@ -467,4 +530,22 @@ test('community glossaries: a failed download says nothing changed and does not 
   await expect(page.getByRole('alert')).toContainText(/nothing changed/i);
   await expect(page.getByRole('button', { name: 'Download / update' })).toHaveCount(0);
   expect(applyPosts).toBe(0);
+});
+
+test('previews and applies a real community glossary download from the fixture server', async ({ page }) => {
+  await openGlossary(page);
+  await expect(page.getByLabel('Shared glossary')).toHaveValue('tvdb:42');
+  await page.getByRole('button', { name: 'Preview merge' }).click();
+  await expect(page.getByText('Name: Nami')).toBeVisible();
+  await expect(page.getByText('Phrase: Gear Two')).toBeVisible();
+  await expect(page.getByText('Fix: luffy → Monkey D. Luffy')).toBeVisible();
+  await expect(page.getByText(/Rejected: verified/i)).toBeVisible();
+  await expect(page.getByText(/Shared hard fixes are applied longest-phrase first/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Download / update' }).click();
+  await expect(page.getByText(/Downloaded\. Added only the new entries/)).toBeVisible();
+  await expect(page.getByRole('cell', { name: 'Nami', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Preview merge' }).click();
+  await expect(page.getByText('Nothing new to add.')).toBeVisible();
+  await page.getByRole('button', { name: 'Download / update' }).click();
+  await expect(page.getByText(/Already up to date\. Nothing changed\./)).toBeVisible();
 });
