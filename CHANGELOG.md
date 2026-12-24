@@ -8,6 +8,38 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.4.8 - 2026-12-24
+
+A patch release on 0.4.7. The review page now says why a save was refused and takes you to the line that blocks it, and an episode no longer fails when word times run past the end of the audio. If you run the subtitle publisher, there is one step to take: it now writes the shared `.ass` files compressed as `.ass.xz`, and the converter has to run once on your existing checkout before the next publish. The release also adds the groundwork for hosted speech providers (none ships, and `ASR_BACKEND` now refuses a name it does not know) and a Google Cloud Speech-to-Text entrant for the developer bake-off tool. `TRANSCRIBE_VERSION` stays 4 and `TEXT_VERSION` stays 12, so existing subtitles and stamps stay valid.
+
+### Contract changes
+
+- Added env vars `ASR_PROVIDER_TEST_CLIP` (default empty) and `ASR_API_KEY_ENV` (default empty).
+- `ASR_BACKEND` now accepts a registered hosted provider name as well as the built-in faster-whisper (`faster-whisper`, `whisper`) and audio.cpp aliases; an unknown or unregistered value is refused with a clear error instead of falling back to faster-whisper.
+- The public subtitle export now writes `<Episode>.ass.xz` instead of `<Episode>.ass`; `.srt` stays plain. Manifest entries gain a `files` object with `ass` (`path`, `sha256`, `uncompressed_sha256`) and `srt` (`path`, `sha256`).
+- Added the opt-in `gcp:` bake-off entrants; the tool reads `GOOGLE_APPLICATION_CREDENTIALS`, `GCP_PROJECT_ID`, `GCP_STT_LOCATION` and `GCS_BUCKET` and has no pipeline dependency or new app setting.
+
+### Added
+
+- **Hosted speech-provider seam.** `ASR_BACKEND` can select a registered hosted speech provider; providers implement one interface, verify word timestamps on a short test clip before episode audio is sent, expose a per-request cost and pre-request hook, and surface failures as one typed error without falling back to another model. A passing clip check is cached under CONFIG_DIR (never GLOSSARY_DIR) by provider, clip content hash and decoder identity so later sweeps do not resend it; the first untimed episode result drops that cached pass and stops the show with exit 2 instead of re-billing episodes. A legitimately empty episode transcript is committed once like the local backends rather than retried every sweep.
+- **Google Cloud Speech-to-Text V2 entrant for the ASR bake-off.** `--models gcp:chirp_2` and `gcp:chirp_3` transcribe through regional `BatchRecognize` from Cloud Storage after uploading mono 16 kHz FLAC, split long `chirp_3` audio at quiet gaps with offset shifting, can send the show's glossary as speech-adaptation phrase hints (`--gcp-arm glossary`), derive cues from `reflow.py` and write `.srt` files with `--gcp-srt-dir`, report cue counts and unknown confidence, print a cost estimate and enforce `--gcp-max-usd`, resume finished files from cache, and take `--cleanup` to remove uploaded objects.
+
+### Changed
+
+- **Shared subtitles store `.ass` compressed.** The publisher writes deterministic `.ass.xz` (stdlib lzma) beside the readable `.srt`, and every manifest entry records both files plus the compressed and uncompressed `.ass` hashes. `tools/compress_subtitles.py --repo <checkout>` converts an existing checkout, verifies every compressed file round-trips to the original bytes before removing the original, updates manifests and the README with how to get a readable `.ass`, and reports the largest output file against GitHub's 100 MB limit. When upgrading an existing publisher, run the converter on the server's subtitles checkout as part of the upgrade (before the next publish) so the repository does not mix re-exported `.ass.xz` files with legacy `.ass` files under an outdated README; the exporter and converter also sweep leftover temp files at the start of a run.
+- **Review UI polish.** The inbox episode pill now counts every undecided line in the episode, dashboard rows stack as readable cards on phones, and Inter is self-hosted as Latin woff2 for body text.
+
+### Fixed
+
+- **Export temp file is never published.** Extraction uses a private temporary directory in the OS temp area, outside the output checkout, so a hard kill mid-extraction leaves no new file at all in the published tree for `publish_subtitles.sh` to commit; final `.ass.xz`/`.srt` writes stay atomic and older leftover temps are still swept on the next run.
+- Long "stale since" badges on the Runs page wrap on phone widths instead of widening the page.
+- **Refused review saves explain at the Save button and lead to the blocking line.** A client-side refusal (a correction cleared to invisible text) or a server-side refusal (a rejected entry) now shows the reason in the sticky save bar next to Save, clears any filter hiding the line, selects it and brings it into view, and keeps every staged choice. The save bar stays visible while scrolling the review evidence, including on phone width.
+- **Word times past the end of the audio no longer crash an episode.** Reflow clamps out-of-range word timestamps into the media duration without dropping, changing or reordering words, so every card ends inside the audio instead of raising `CascadeInfeasible`. When a clamped tail is squeezed so trailing cards cannot fit, only the trailing cards are merged from the end (never earlier cards); a genuine in-range infeasible cascade still raises. A lone clamped tail word is revealed at most one `MIN_DUR` before the audio end rather than seconds early.
+
+### Removed
+
+- Removed the stale "Review workspace v0.1" sidebar footer and its unused version badge style.
+
 ## 0.4.7 - 2026-12-23
 
 A patch release on 0.4.6. The review web UI is restyled to match dubtitlerr.com, with the same controls. With the audio.cpp backend (opt-in), a silent chunk no longer fails the whole episode, and the web UI and tooling dependencies are updated. It also adds, for later use, the code that checks and merges community glossaries; nothing in the app calls it yet, so there is no in-app download. No upgrade steps are needed: `TRANSCRIBE_VERSION` stays 4, `TEXT_VERSION` stays 12, and existing output and stamps stay valid.

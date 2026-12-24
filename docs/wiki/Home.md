@@ -75,18 +75,23 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.4.7` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.4.8` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.4.7
+## What's new in 0.4.8
 
-0.4.7 stops the opt-in audio.cpp backend from failing a whole episode on a silent chunk (the log now reports how many chunks were silent), and updates the web UI's dependencies. It also adds the code that checks a shared glossary and merges only the entries you lack, which the app does not call yet, so there is no in-app download. No upgrade steps are needed: output and stamps are unchanged.
+0.4.8 needs no upgrade steps for a normal install, and output and stamps are unchanged. If you run the subtitle publisher, there is one: it now writes each shared `.ass` as `.ass.xz`, and you run the converter once on your existing checkout before the next publish ([how to](How-To-Guides.md#read-or-convert-the-published-subtitles)).
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#047---2026-12-23) has the full list.
+- **The review page says why a save was refused.** The reason shows beside **Save**, the blocking line is selected and scrolled into view (any filter hiding it is cleared), and your staged choices are kept.
+- **Word times past the end of the audio no longer crash an episode.** They are clamped into the media's length without dropping or reordering words.
+- **Review page polish.** The inbox pill counts every undecided line in an episode, dashboard rows stack as cards on phones, and the Inter font ships with the app.
+- **Groundwork and developer tools.** `ASR_BACKEND` can select a hosted speech provider, but none ships yet, and a name the app does not know is now refused instead of falling back to faster-whisper. The bake-off tool adds Google Cloud Speech-to-Text entrants.
+
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#048---2026-12-24) has the full list.
 
 ---
 
@@ -137,4 +142,5 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 
 - **Glossaries** — community per-show name dictionaries, pulled into `GLOSSARY_DIR`.
 - **Subtitles** — finished dubtitle files published straight from the pipeline:
-  unreviewed machine output (see that repository's README).
+  unreviewed machine output (see that repository's README). Since 0.4.8 each `.ass` is stored
+  compressed as `.ass.xz`; the `.srt` stays plain text.
