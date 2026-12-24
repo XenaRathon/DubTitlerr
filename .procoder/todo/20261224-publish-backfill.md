@@ -26,8 +26,6 @@ User decision 2026-12-24: (1) an episode made with an older text version is publ
 
 ## Result
 
-## Result
-
 ### What changed
 
 - `tools/export_subtitles.py`: older-text-version stamps (`TRANSCRIBE_VERSION` current) are now eligible when `episode_text_changed_by_review` finds a human verdict that changed an episode line (`correct`, `force`, `accept` of changed wording, or a matching episode removal; rejections and unmatched removals do not qualify). Added `--backfill-list` (read-only `show | episode | why | status` list) and `--backfill` (opt-in export) with helpers `backfill_candidates`, `plan_backfill`, `format_backfill_list`, own-sidecar/track selection; backfilled entries always get `partially_reviewed` or `unreviewed`, never `reviewed`; episodes with any `.dubtitles.done` record, shared-origin downloads, and non-own sidecars are skipped; embedded subtitle tracks whose title is not `Dubtitles` are skipped and listed with status `skipped`.
