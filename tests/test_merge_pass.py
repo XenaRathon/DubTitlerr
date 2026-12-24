@@ -698,6 +698,33 @@ def _apply_queued_show(tmp_path, monkeypatch):
     return root, folder, stem, rdir, app
 
 
+def test_reapplying_after_an_older_mtime_release_replacement_rebuilds_the_new_video(tmp_path, monkeypatch):
+    """After a release is replaced (with an older mtime), a second Apply must queue a request
+    with the new video's identity so the merge pass processes it instead of skipping it as
+    replaced because an older pending request still carries the previous video's identity."""
+    import review_server as rs
+
+    root, folder, stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    first = next(rdir.glob("*.json"))
+    video = folder / "Show - S01E05.mkv"
+    original = video.stat()
+    video.write_text("a different release")
+    older = max(0, original.st_mtime_ns - 3600 * 10**9)
+    os.utime(video, ns=(older, older))
+
+    second = rs.handle_apply(stem)
+
+    assert second["changed"] == 1 and second["queued"] is True, second
+    assert second["request_id"] != first.stem and not second.get("already_queued"), second
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
+    assert "mux Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
+    assert "replaced" not in res.stdout, res.stdout + res.stderr
+    assert srt.exists()
+
+
 def test_a_queued_episode_whose_video_was_replaced_is_skipped_in_a_default_library_sweep(tmp_path, monkeypatch):
     """The guard must also apply when LIBRARY_SWEEP is on (the default): the request still
     names the exact target, so its replaced video is skipped."""

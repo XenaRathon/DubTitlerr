@@ -1660,3 +1660,114 @@ def test_queue_rebuild_records_the_video_identity_for_the_merge_pass(tmp_path):
     st = video.stat()
     assert doc["video_size"] == st.st_size
     assert doc["video_mtime_ns"] == st.st_mtime_ns
+
+
+def test_dedup_after_a_release_replacement_records_the_new_video_identity(tmp_path):
+    """A pending request from the earlier video must not absorb the Apply for the release
+    that replaced it: the new request's identity is what the merge pass must act on."""
+    root, folder = _episode_root(tmp_path)
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"old release")
+    os.utime(video, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
+    rdir = tmp_path / "requests"
+    first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
+
+    status1, resp1 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
+    )
+    assert status1 == 201 and resp1.get("id")
+
+    video.write_bytes(b"replacement with a different size")
+    os.utime(video, ns=(900_000_000_000_000_000, 900_000_000_000_000_000))
+    status2, resp2 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"),
+        "Frieren",
+        anime_root=str(root),
+        requests_dir=str(rdir),
+        now=first_at + datetime.timedelta(hours=1),
+    )
+
+    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
+    st = video.stat()
+    assert review_requests.request_scope_details(str(rdir)) == [
+        ("episode", "Frieren/Season 1/Frieren - S01E05", f"{st.st_size} {st.st_mtime_ns}")
+    ]
+
+
+@pytest.mark.parametrize("changed_field", ["video_size", "video_mtime_ns"])
+def test_dedup_compares_both_video_identity_fields(tmp_path, changed_field):
+    """Either half of the identity changing means a different video, so neither field may be
+    left out of the pending-request comparison."""
+    root, folder = _episode_root(tmp_path)
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"release")
+    os.utime(video, ns=(1_200_000_000_000_000_000, 1_200_000_000_000_000_000))
+    original = video.stat()
+    rdir = tmp_path / "requests"
+    first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
+
+    status1, resp1 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
+    )
+    assert status1 == 201 and resp1.get("id")
+    if changed_field == "video_size":
+        video.write_bytes(b"release with a new size")
+        os.utime(video, ns=(original.st_atime_ns, original.st_mtime_ns))
+    else:
+        newer = original.st_mtime_ns + 5_000_000_000
+        os.utime(video, ns=(original.st_atime_ns, newer))
+    status2, resp2 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"),
+        "Frieren",
+        anime_root=str(root),
+        requests_dir=str(rdir),
+        now=first_at + datetime.timedelta(hours=1),
+    )
+
+    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
+
+
+def test_dedup_does_not_let_a_pending_request_without_an_identity_absorb_one_with_it(tmp_path):
+    """A request queued while the video was missing carries no identity; once the video is
+    present, a fresh Apply must record that identity rather than dedup onto the old request."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
+
+    status1, resp1 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
+    )
+    assert status1 == 201 and resp1.get("id")
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"now present")
+    os.utime(video, ns=(1_300_000_000_000_000_000, 1_300_000_000_000_000_000))
+    status2, resp2 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"),
+        "Frieren",
+        anime_root=str(root),
+        requests_dir=str(rdir),
+        now=first_at + datetime.timedelta(hours=1),
+    )
+
+    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
+    st = video.stat()
+    assert review_requests.request_scope_details(str(rdir)) == [
+        ("episode", "Frieren/Season 1/Frieren - S01E05", f"{st.st_size} {st.st_mtime_ns}")
+    ]
+
+
+def test_repeat_queue_rebuild_for_the_same_video_still_dedups(tmp_path):
+    """An unchanged video keeps the one pending request: a repeat Apply reports already queued."""
+    root, folder = _episode_root(tmp_path)
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"same release")
+    os.utime(video, ns=(1_400_000_000_000_000_000, 1_400_000_000_000_000_000))
+    rdir = tmp_path / "requests"
+    args = {"anime_root": str(root), "requests_dir": str(rdir)}
+
+    status1, resp1 = review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", **args)
+    status2, resp2 = review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", **args)
+
+    assert status1 == 201 and resp1.get("id")
+    assert status2 == 409 and resp2.get("existing_id") == resp1["id"]
+    assert len(list(rdir.glob("*.json"))) == 1
