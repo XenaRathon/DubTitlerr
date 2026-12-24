@@ -2034,15 +2034,45 @@ def _read_hosted_retry_record(stem):
     return doc if isinstance(doc, dict) else None
 
 
+def _provider_model_label(provider):
+    """The provider's model string, or '' when it has none."""
+    value = getattr(provider, "model", None)
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
+def _registered_provider_model(provider_name):
+    """Resolve a registered provider's model without needing WMODEL or a live request.
+
+    Instances and classes are read directly from the registry, so a capped episode does
+    not instantiate a provider just to check its retry key. A bare factory that does not
+    expose ``model`` is instantiated only as a fallback."""
+    registry = getattr(asr_provider, "_PROVIDERS", None)
+    entry = registry.get(provider_name) if isinstance(registry, dict) else None
+    if entry is None:
+        return ""
+    if isinstance(entry, asr_provider.ASRProvider):
+        return _provider_model_label(entry)
+    if isinstance(entry, type):
+        return _provider_model_label(entry)
+    model = _provider_model_label(entry)
+    if model:
+        return model
+    try:
+        resolved = asr_provider.create_provider(provider_name)
+    except asr_provider.ASRProviderError:
+        return ""
+    return _provider_model_label(resolved)
+
+
 def _hosted_provider_model(provider_name):
     model = ""
     provider = getattr(WMODEL, "provider", None)
     if isinstance(provider, asr_provider.ASRProvider):
         name = (getattr(provider, "name", "") or "").strip().lower()
         if not name or name == provider_name:
-            value = getattr(provider, "model", None)
-            if isinstance(value, str) and value.strip():
-                model = value.strip()
+            model = _provider_model_label(provider)
+    if not model:
+        model = _registered_provider_model(provider_name)
     if provider_name == "gemini":
         try:
             import asr_gemini
@@ -2199,8 +2229,7 @@ def _record_episode_failure(video, e):
     try:
         doc = {"path": video, "exc_type": type(e).__name__, "msg": msg, "time": time.time()}
         doc.update(extra)
-        with open(out_for(stem + HOSTED_RETRY_CRASH_SUFFIX), "w") as f:
-            json.dump(doc, f)
+        common.write_json_atomic(out_for(stem + HOSTED_RETRY_CRASH_SUFFIX), doc)
     except OSError:
         pass
 
