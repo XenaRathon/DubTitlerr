@@ -95,6 +95,12 @@ Lead (2026-12-24): Owns also covers spend_ledger.py (needed so billed-then-rejec
 
 - **Verification:** test-first commit `acafcbe` (17 added tests; 8 failed as expected, `/tmp/gemini4-red.txt`), implementation commit `3cbdce3`; `tests/test_asr_gemini.py` 61 passed (`/tmp/gemini4-green.txt`); targeted suite (Gemini + provider + spend + failure + settings + Dockerfile) 164 passed (`/tmp/gemini4-targeted.txt`); `ruff check asr_gemini.py tests/test_asr_gemini.py` `All checks passed!`; full suite 6675 collected, exit 0 (`/tmp/gemini4-full-suite.txt`); gate: `procoder gate: 14 clean, 0 unformatted, 0 unchecked, 1 out of scope, 96 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/gemini4-gate.txt`).
 
+### Result (reviewer 1152e01 nit)
+
+- **Tag stripping is single-line, bounded and non-nesting.** Removed `re.DOTALL` from `_NON_SPEECH_TAG_RE` and bounded each bracket body to `[^\[\](){}<>\r\n]{1,24}` so a tag must be short, closed, on one line, and cannot contain another bracket. A multiline stray bracket or a bracket spanning real words is no longer stripped and the missing words are refused.
+- **Tests:** test-first commit `4385725` added `test_bracketed_tags_do_not_span_lines_and_hide_missing_words` (2 cases) and `test_a_stray_bracket_does_not_swallow_real_words` (nested and long bracket, 2 cases); all 4 failed before the fix (`/tmp/gemini5-red.txt`, DID NOT RAISE) and pass after; the 5 short-tag acceptance cases still pass.
+- **Verification:** implementation commit `809a88f`; `tests/test_asr_gemini.py` 65 passed (`/tmp/gemini5-green.txt`); targeted suite (Gemini + provider + spend + failure + settings + Dockerfile) 168 passed (`/tmp/gemini5-targeted.txt`); `ruff check asr_gemini.py tests/test_asr_gemini.py` `All checks passed!`; full suite 6679 collected, exit 0 (`/tmp/gemini5-full-suite.txt`); gate: `procoder gate: 14 clean, 0 unformatted, 0 unchecked, 1 out of scope, 98 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/gemini5-gate.txt`).
+
 ## Review
 
 155b58c reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-asr-gemini-provider/reviewer-155b58c.json
@@ -130,5 +136,6 @@ prior findings: 56072af/S1 fixed, 56072af/S2 fixed, 56072af/N1 fixed, 56072af/N2
 
 1152e01 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-gemini-provider/reviewer-1152e01.json
 criteria 4/4 met
+
 1. [N1] `asr_gemini.py:342` — nit: _NON_SPEECH_TAG_RE uses re.DOTALL, so a stray unmatched bracket spanning multiple lines (verified: 'Dont [unclosed\nshoot him\n] okay' vs ['Dont', 'okay']) collapses to 'dontokay' and hides the intervening line. Dropping re.DOTALL restricts tag stripping to a single line.
 2. [I1] `` — info: Checks: git-ro HEAD equals 1152e019a6aabf0990541465cc48b501abf43cc9; criteria_sha256 matches 4b84df47...; git-ro status clean; test-first commit acafcbe verified test-only (tests/test_asr_gemini.py +77). Verified: punctuation-keeping mutant killed; old 6e436a6 fails all 8 tag/NFC cases; real missing words still refused; cap factor 2.0 pinned. Targeted pytest passed (164 passed across gemini/provider/spend/failure/settings/dockerfile). No live API calls made and no key read. Full suite and procoder check were not re-run in this sandbox.
