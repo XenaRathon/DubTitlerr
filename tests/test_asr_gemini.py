@@ -865,6 +865,146 @@ def test_bracketed_non_speech_tags_in_reply_text_are_ignored(tmp_path, monkeypat
 @pytest.mark.parametrize(
     "text,word_texts",
     [
+        ("[I love you] fine.", ["fine."]),
+        ("Okay [I love you] fine.", ["Okay", "fine."]),
+        ("[laughs] [I love you] okay.", ["okay."]),
+        ("<I love you> fine.", ["fine."]),
+        ("Okay <I love you> fine.", ["Okay", "fine."]),
+        ("(I love you) fine.", ["fine."]),
+        ("{I love you} fine.", ["fine."]),
+    ],
+)
+def test_unlisted_bracketed_speech_missing_from_words_is_refused(tmp_path, monkeypatch, text, word_texts):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [(word, 0.1 + i * 0.1, 0.15 + i * 0.1) for i, word in enumerate(word_texts)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "missing" in str(raised.value).lower() and "timed words" in str(raised.value).lower()
+
+
+@pytest.mark.parametrize(
+    "text,word_texts",
+    [
+        ("[Okay] fine.", ["Okay", "fine."]),
+        ("<Okay> fine.", ["Okay", "fine."]),
+        ("(Okay) fine.", ["Okay", "fine."]),
+        ("{Okay} fine.", ["Okay", "fine."]),
+        ("[I love you] fine.", ["I", "love", "you", "fine."]),
+        ("<I love you> fine.", ["I", "love", "you", "fine."]),
+    ],
+)
+def test_unlisted_bracketed_speech_present_in_words_is_accepted(tmp_path, monkeypatch, text, word_texts):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [(word, 0.1 + i * 0.1, 0.15 + i * 0.1) for i, word in enumerate(word_texts)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert [[w.word for w in segment.words] for segment in result.segments] == [word_texts]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[LAUGHS] Hello.",
+        "[soft  music] Hello.",
+        "<Applause> Hello.",
+        "(laughter) Hello.",
+        "[♪ música ♪] Hello.",
+    ],
+)
+def test_listed_non_speech_tags_ignore_case_and_spacing(tmp_path, monkeypatch, text):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [("Hello.", 0.1, 0.3)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert [[w.word for w in segment.words] for segment in result.segments] == [["Hello."]]
+
+
+@pytest.mark.parametrize("error", ["unicode", "os", "runtime"])
+def test_a_chunk_log_failure_never_changes_a_good_chunk_outcome(tmp_path, monkeypatch, error):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    provider = _gemini(FakeTransport(_timed_doc("[laughs] Hello.", [("Hello.", 0.1, 0.3)])))
+    real_print = print
+
+    def boom(*args, **kwargs):
+        if args and isinstance(args[0], str) and "Gemini chunk" in args[0]:
+            if error == "unicode":
+                raise UnicodeEncodeError("ascii", args[0], 0, 1, "boom")
+            if error == "os":
+                raise OSError("stdout closed")
+            raise RuntimeError("log broke")
+        return real_print(*args, **kwargs)
+
+    monkeypatch.setattr("builtins.print", boom)
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert result.segments[0].text == "[laughs] Hello."
+    assert [w.word for w in result.segments[0].words] == ["Hello."]
+
+
+def test_a_chunk_log_failure_never_changes_a_refused_chunk_reason(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    provider = _gemini(FakeTransport(_timed_doc("[laughs] Dont shoot him", [("Dont", 0.1, 0.2), ("him", 0.2, 0.3)])))
+    real_print = print
+
+    def boom(*args, **kwargs):
+        if args and isinstance(args[0], str) and "Gemini chunk" in args[0]:
+            raise UnicodeEncodeError("ascii", args[0], 0, 1, "boom")
+        return real_print(*args, **kwargs)
+
+    monkeypatch.setattr("builtins.print", boom)
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "missing" in str(raised.value).lower() and "timed words" in str(raised.value).lower()
+    assert "UnicodeEncodeError" not in str(raised.value)
+
+
+def test_a_no_candidates_reply_still_logs_the_chunk_line(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    provider = _gemini(FakeTransport({"usageMetadata": {"promptTokenCount": 42, "candidatesTokenCount": 0}}))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "no candidates" in str(raised.value).lower()
+    out = capsys.readouterr().out
+    assert "Gemini chunk at 0.0s" in out
+    assert "timed words=0" in out
+    assert "promptTokenCount=42" in out and "candidatesTokenCount=0" in out
+    assert "ignored tags: none" in out
+
+
+def test_chunk_log_final_redaction_removes_the_key_from_usage_field_names(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    usage = {"promptTokenCount": 10, SECRET: 5}
+    provider = _gemini(FakeTransport(_timed_doc("Hello.", [("Hello.", 0.1, 0.3)], usage=usage)))
+
+    provider.run(_request(wav, duration_seconds=1.0))
+
+    out = capsys.readouterr().out
+    assert SECRET not in out
+    assert "[redacted]=5" in out
+
+
+@pytest.mark.parametrize(
+    "text,word_texts",
+    [
         ("Dont [unclosed\nshoot him\n] okay", ["Dont", "okay"]),
         ("Okay [laughs\nstill talking\n] fine", ["Okay", "fine"]),
     ],
@@ -980,20 +1120,13 @@ def test_each_chunk_logs_its_own_usage_and_timed_word_count(tmp_path, monkeypatc
     assert "candidatesTokenCount=900" in lines[1]
 
 
-def test_logged_ignored_tags_are_truncated_and_never_include_the_key(tmp_path, monkeypatch, capsys):
+def test_logged_ignored_tags_are_truncated_and_never_include_the_key(monkeypatch, capsys):
     short_key = "gem-key-123456"
     monkeypatch.setenv("GEMINI_API_KEY", short_key)
-    wav = _write_wav(tmp_path / "episode.wav")
-    provider = _gemini(
-        FakeTransport(
-            _timed_doc(
-                f"[{short_key}] [abcdefghijklmnopqrstuvwx] Okay.",
-                [("Okay.", 0.1, 0.3)],
-            )
-        )
-    )
+    provider = _gemini(FakeTransport())
+    document = _timed_doc("Okay.", [("Okay.", 0.1, 0.3)])
 
-    provider.run(_request(wav, duration_seconds=1.0))
+    provider._log_chunk(0.0, 1, [f"[{short_key}]", "[abcdefghijklmnopqrstuvwx]"], document)
 
     out = capsys.readouterr().out
     assert short_key not in out
@@ -1004,14 +1137,14 @@ def test_logged_ignored_tags_are_truncated_and_never_include_the_key(tmp_path, m
 
 
 @pytest.mark.parametrize("marker_size", [23, 24])
-def test_a_long_key_inside_a_tag_is_redacted_before_truncation(tmp_path, monkeypatch, capsys, marker_size):
+def test_a_long_key_inside_a_tag_is_redacted_before_truncation(monkeypatch, capsys, marker_size):
     marker = "boundary-marker-" + "x" * (marker_size - len("boundary-marker-"))
     assert len(marker) == marker_size
     monkeypatch.setenv("GEMINI_API_KEY", marker)
-    wav = _write_wav(tmp_path / "episode.wav")
-    provider = _gemini(FakeTransport(_timed_doc(f"[{marker}] Okay.", [("Okay.", 0.1, 0.3)])))
+    provider = _gemini(FakeTransport())
+    document = _timed_doc("Okay.", [("Okay.", 0.1, 0.3)])
 
-    provider.run(_request(wav, duration_seconds=1.0))
+    provider._log_chunk(0.0, 1, [f"[{marker}]"], document)
 
     out = capsys.readouterr().out
     assert marker not in out
