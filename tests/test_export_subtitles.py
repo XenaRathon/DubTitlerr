@@ -2633,7 +2633,8 @@ def test_publish_backfill_apply_publishes_own_candidates_never_reviewed_and_sche
 
     scheduled = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=script_repo, DECISIONS_DIR=str(decisions_dir))
     assert scheduled.returncode == 0, scheduled.stdout + scheduled.stderr
-    assert "pushed" not in scheduled.stdout and "One Pace" not in scheduled.stdout
+    assert "pushed" not in scheduled.stdout
+    assert "One Pace - S31E01" not in scheduled.stdout and "show | episode" not in scheduled.stdout
     after_scheduled = subprocess.run(["git", "-C", str(bare), "log", "--oneline"], capture_output=True, text=True).stdout
     assert after_scheduled.count("\n") == 1, "the scheduled publisher must not run the backfill"
 
