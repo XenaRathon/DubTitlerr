@@ -53,5 +53,5 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
    - Full suite: `PATH=<venv>:$PATH python -m pytest -q` — exit 0 (100% dots; only existing thread-exception warnings).
    - Web: `cd web && npm test` — 125 passed, 2 skipped (127 tests); `npm run check` — 0 errors, 0 warnings; `npm run format:check` — clean.
    - `ruff format --check` and `ruff check` on the changed Python files — clean.
-   - `procoder check --paths-from -` — RESULT_PLACEHOLDER
+   - `git diff --name-only origin/main | PATH=<venv>:$PATH procoder check --paths-from -` — exit 0: 12 clean, 0 unformatted, 0 unchecked, 1 out of scope, 141 hygiene findings (0 blocking).
    - Browser Playwright tests were not run: `web/node_modules` is a symlink to the main checkout and `npm run build` fails there on a missing `@fontsource/space-grotesk/500.css`, which is unrelated to this change.
