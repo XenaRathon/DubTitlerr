@@ -2789,6 +2789,19 @@ def test_backfill_sidecar_rewritten_after_delivery_for_rebuild_is_skipped_and_li
     assert entries == [] and stats["skipped"] == 1
 
 
+def test_backfill_skips_a_newer_rebuild_sidecar_even_when_an_older_ass_sidecar_exists(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _no_stamp_episode(tmp_path, sidecar_ext=".ass")
+    srt = ep + common.output_suffix() + ".srt"
+    Path(srt).write_text("1\n00:00:00,000 --> 00:00:02,000\nRaw ASR rewrite waiting for repair\n", encoding="utf-8")
+    os.utime(srt, (2_000_000_000, 2_000_000_000))
+    rows = es.backfill_candidates("One Pace", str(tmp_path), {}, stream_probe=lambda video: [])
+    assert len(rows) == 1 and rows[0]["status"] == "skipped"
+    why = rows[0]["why"].lower()
+    assert "newer" in why or "rebuild" in why
+
+
 @pytest.mark.parametrize(
     "stage,outcome",
     [("repair", "backend-unreachable"), ("signs", "build-error"), ("mux", "refused")],
