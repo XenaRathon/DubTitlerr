@@ -85,6 +85,16 @@ Lead (2026-12-24): Owns also covers spend_ledger.py (needed so billed-then-rejec
 
 - `spend_ledger.py` is outside the task's original `Owns:` list, but failed settlement there discarded `cost_usd` (`actual = None if failed`), so S2 could not be fixed without a small change to `settle()`; the change keeps failed status and raises the amount only to the larger reported cost.
 
+### Result (critic 6e436a6 fix round)
+
+- **[S1] Punctuation and casing differences never refuse a valid chunk.** Added parametrised `test_punctuation_and_casing_differences_between_text_and_words_are_accepted` with 8 cases: missing punctuation (`Hello, world!` vs `Hello` + `world`), uppercase words, curly apostrophe, ellipsis, hyphen split, `$1,000` / `50%` punctuation, unicode ellipsis/music note, and newline in text. `_word_fingerprint` still strips non-alphanumerics and casefolds; replacing it with the punctuation-keeping mutant `' '.join(text.casefold().split())` now fails all 8 cases (`/tmp/gemini4-mutation-punct.txt`), while the unmutated tests pass.
+
+- **[N1] Output-token cap safety factor is pinned.** Added `test_output_token_cap_pins_the_safety_factor_and_margin`: `CHUNK_OUTPUT_TOKEN_SAFETY_FACTOR == 2.0`, margin 256, minimum 512, maximum 8192, `420 s -> 2706`, `600 s -> 3756`, `0.5 s -> 512`, unknown duration -> 8192. Mutating the factor to 1.0 fails the test (`/tmp/gemini4-mutation-cap.txt`).
+
+- **[N2] Bracketed tags and NFC composition no longer refuse an episode.** `_word_fingerprint` now NFC-normalises the text and strips bracketed non-speech tags (`[...]`, `(...)`, `{...}`, `<...>`) before taking the casefolded alphanumeric fingerprint. Added `test_bracketed_non_speech_tags_in_reply_text_are_ignored` (5 cases including `[laughs] Okay.`, `[music] [applause] Hello.`, `(laughs) Okay.`, `{sighs} Fine.`) and `test_nfc_normalised_text_and_words_are_not_refused_for_unicode_composition` (3 NFC/NFD cases including `Café` and `Amélie`); all 8 failed before the fix (`/tmp/gemini4-red.txt`) and pass after. The genuinely missing-word test still refuses `Dont shoot him` with only `Dont` and `him`.
+
+- **Verification:** test-first commit `acafcbe` (17 added tests; 8 failed as expected, `/tmp/gemini4-red.txt`), implementation commit `3cbdce3`; `tests/test_asr_gemini.py` 61 passed (`/tmp/gemini4-green.txt`); targeted suite (Gemini + provider + spend + failure + settings + Dockerfile) 164 passed (`/tmp/gemini4-targeted.txt`); `ruff check asr_gemini.py tests/test_asr_gemini.py` `All checks passed!`; full suite 6675 collected, exit 0 (`/tmp/gemini4-full-suite.txt`); gate: `procoder gate: 14 clean, 0 unformatted, 0 unchecked, 1 out of scope, 96 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/gemini4-gate.txt`).
+
 ## Review
 
 155b58c reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-asr-gemini-provider/reviewer-155b58c.json
@@ -104,12 +114,14 @@ criteria 4/4 met
 
 7592096 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-gemini-provider/reviewer-7592096.json
 criteria 4/4 met
+
 1. [I1] `spend_ledger.py:247` — info: Coder escalated spend_ledger.py as outside the task's original Owns list; the diff is minimal (8 lines in settle()) and strictly needed for critic S2 so failed settlements record max(estimate, billed cost). Lead should confirm the Owns expansion.
 2. [I2] `` — info: Checks: git-ro HEAD equals 75920963b8c12bea3d321cf75e6d1d2d8b6abe53; criteria_sha256 matches 4b84df47...; git-ro status clean; test-first commit b66bd60 verified test-only (tests/test_asr_gemini.py only). All 4 round 3 checks confirmed to fail without the fixes (56072af asr_gemini.py returned 2 segments with untimed chunk 1, dropped looped chunk usage cost, used 125.0 tok/min -> $0.061875; old spend_ledger kept $0.037 instead of $2.00083; default urllib opener followed 302 and sent x-goog-api-key). Targeted suite passed (142 passed). Edge-case probes passed (bad failed cost_usd values keep estimate, 2-chunk loop delta=$2.00083, multi-chunk untimed stops at chunk 1). No live API calls made and no key read. Full suite and procoder check were not re-run in this sandbox.
 
 7592096 critic @ critic: PASS, verdict file reviews/20261223-asr-gemini-provider/critic-7592096.json
 criteria 4/4 met
 prior findings: 56072af/S1 fixed, 56072af/S2 fixed, 56072af/N1 fixed, 56072af/N2 fixed, 56072af/N3 confirmed, 7592096/I1 confirmed, 7592096/I2 confirmed
+
 1. [N1] `asr_gemini.py:565` — nit: transcribe() attaches billed chunk costs only to ASRProviderError. If a later chunk fails with a network error or timeout, the transport's OSError reaches run()'s generic handler, and the usage of earlier billed chunks is dropped. Probe: chunk 1 answered (usage set high to make the loss visible), then the transport raised OSError on chunk 2. The ledger kept only the $0.069 estimate and cost_usd was None. With realistic usage a normal chunk costs less than the per-episode estimate, so the estimate still covers it; this only matters if Google bills a timed-out request. A broader except (re-raising with cost attached) would close it.
 2. [N2] `asr_gemini.py:344` — nit: Carried over from critic 56072af N3, not addressed: a word that is in the part text but absent from words[] is dropped without an error (text 'Dont shoot him', words Dont and him gives untimed=False). Cards are built from words, so 'shoot' disappears. Word timings are force-aligned, so this is unlikely in practice.
 3. [I1] `asr_gemini.py:58` — info: The monthly limit is checked with the $0.07 episode estimate, so one looped request can still overshoot it by about $2 (MAX_OUTPUT_TOKENS = 262144) before the limit refuses the next one. Probe: the ledger reached $5.69 against $5.00, then refused. Now that billing is recorded this is bounded, but a lower maxOutputTokens (Google's figure is about 1,750 for a 10-minute chunk) would cap a loop at about $0.08. This is the user's call; it is not needed to pass.
