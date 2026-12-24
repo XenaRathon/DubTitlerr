@@ -1,6 +1,6 @@
 # fix(asr): cover common Gemini non-speech tags and name a refused tag
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -17,11 +17,38 @@ Small follow-up to #250. Add the probe list in `.team/reviews/20261224-gemini-br
 
 ## Acceptance criteria
 
-- [ ] Common non-speech tags do not refuse a chunk.
-- [ ] The refusal names the offending tag, redacted and shortened.
-- [ ] The two untested branches have tests.
+- [x] Common non-speech tags do not refuse a chunk.
+- [x] The refusal names the offending tag, redacted and shortened.
+- [x] The two untested branches have tests.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=48afe24d2b0574431760e9013220a30391d47e6071715b02a417b8718924d232 -->
+
+Head: fa7c924516e0b5f78eb34a28d200366c9cf11876
+Criteria sha256: d43313ef01a32079c87a589a62fdfa745b473ce94feb26e8ad3f833ff854a7c8
+
+- reviewer: code-reviewer; review_sha 6eedff582a35bf0c0136cd26ed054ba6eae3d4b4; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-gemini-tag-list/reviewer-6eedff5.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha 6eedff582a35bf0c0136cd26ed054ba6eae3d4b4; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-gemini-tag-list/critic-6eedff5.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638494723/job/159615043911 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638494723/job/159615043374 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638494723/job/159615043746 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159615297463                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638498906/job/159615050515 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638498906/job/159615050540 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638498906/job/159615050520 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638498906/job/159615050532 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638498906/job/159615050066 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51638498906/job/159615050567 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -49,17 +76,20 @@ Small follow-up to #250. Add the probe list in `.team/reviews/20261224-gemini-br
 
 6eedff5 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-gemini-tag-list/reviewer-6eedff5.json
 criteria 3/3 met
+
 1. [N1] `asr_gemini.py:522` — nit: If a reply contains an unlisted bracketed tag that IS present in words[] (e.g. '[Okay] Wait.') alongside a separate missing non-bracketed word ('Wait'), _unlisted_tag still reports '[Okay]' as the offending tag. Harmless diagnostic wording.
 2. [I1] `asr_gemini.py:351` — info: Checks: git-ro HEAD equals 6eedff582a35bf0c0136cd26ed054ba6eae3d4b4; criteria_sha256 matches d43313ef...; git-ro status clean. pytest tests/test_asr_gemini.py passed 129/129 (1.63s). Killed mutants: no_music_notes (3 failed), no_ascii_fallback (1 failed), truncate_before_redact (2 failed), origin/main (27 failed). Note: commit 5a004fd combines tests and code rather than a separate test-first commit.
 
 6eedff5 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-gemini-tag-list/reviewer-6eedff5.json
 criteria 3/3 met
+
 1. [N1] `asr_gemini.py:522` — nit: If a reply contains an unlisted bracketed tag that IS present in words[] (e.g. '[Okay] Wait.') alongside a separate missing non-bracketed word ('Wait'), _unlisted_tag still reports '[Okay]' as the offending tag. Harmless diagnostic wording.
 2. [I1] `asr_gemini.py:351` — info: Checks: git-ro HEAD equals 6eedff582a35bf0c0136cd26ed054ba6eae3d4b4; criteria_sha256 matches d43313ef...; git-ro status clean. pytest tests/test_asr_gemini.py passed 129/129 (1.63s). Killed mutants: no_music_notes (3 failed), no_ascii_fallback (1 failed), truncate_before_redact (2 failed), origin/main (27 failed). Note: commit 5a004fd combines tests and code rather than a separate test-first commit.
 
 6eedff5 critic @ critic: PASS, verdict file reviews/20261224-gemini-tag-list/critic-6eedff5.json
 criteria 3/3 met
 prior findings: critic-bd0a857/N1 fixed, critic-bd0a857/N2 fixed, reviewer-6eedff5/N1 confirmed, reviewer-6eedff5/I1 confirmed
+
 1. [N1] `asr_gemini.py:412` — nit: Common variants of listed tags are still refused (probe through run()): yelling, shouting, growls, sniffs, whimpers, scoffs, chuckling, gasping, coughing, sighing, music stops, ominous music, tense music, phone rings, knocking, doorbell, sobs, cries, scream, laugh, speaking Spanish, in Japanese, speaks Japanese, groaning, grunting, pants, breathes heavily, siren, no audio, sound effect. Many are verb-form siblings of listed entries (coughs/coughing, sighs/sighing, screams/scream, groans/groaning). The refusal now names the tag, so an operator can add each as it shows up. That is the intended loop, so a nit and not a blocker. A second batch of the -ing and singular forms would save a few refused, rebilled chunks.
 2. [N2] `asr_gemini.py:524` — nit: _redact replaces only the whole key value, so a key fragment inside a tag is named verbatim. With a fake 39-char key, '[<first 24 chars>]', '[<first 10>]' and '<<last 20>>' each put a fragment of 6 or more key characters into the refusal message. Not reachable in practice: the key is sent only in the x-goog-api-key header (asr_gemini.py:697) and the model never sees it, so it cannot echo it. If the refusal is ever stored somewhere public, a fragment-aware redaction (any run of 6 or more key characters) would close it.
 3. [N3] `asr_gemini.py:436` — nit: The listed-tag skip in _unlisted_tag is untested. If it always returns the first bracketed span, all 129 tests pass. Then '[music] Dont [shoot] him' would be refused naming '[music]', pointing the operator at a tag that is already accepted. A test with a listed tag before the unlisted one would pin it. Related to reviewer-6eedff5/N1 (a present bracketed span named while a plain word is the one missing).
