@@ -707,6 +707,48 @@ def test_mkv_source_never_removes_orig(tmp_path, monkeypatch):
     assert os.path.exists(v)
 
 
+def test_mux_on_a_case_insensitive_mount_does_not_remove_the_muxed_video(tmp_path, monkeypatch):
+    """Manual mux passes orig=ep.MKV and final=ep.mkv. On a case-insensitive mount the replace
+    lands in the same directory entry, so os.path.samefile(orig, final) is true and removing
+    orig would delete the freshly muxed video (its backup is the only copy left)."""
+    import common
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    v = tmp_path / "ep.MKV"
+    v.write_bytes(b"original-bytes")
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+
+    def fake_run(cmd, **kw):
+        out = cmd[cmd.index("-o") + 1]
+        with open(out, "wb") as handle:
+            handle.write(b"muxed-payload")
+
+    monkeypatch.setattr(mux.subprocess, "run", fake_run)
+    real_replace = os.replace
+
+    def case_insensitive_finalize(tmp, dst, **kw):
+        # On the mount dst=ep.mkv resolves to the existing ep.MKV entry; Linux cannot show that in one directory,
+        # so replace ep.MKV itself to mirror the entry the mount would have updated.
+        real_replace(tmp, str(v))
+
+    monkeypatch.setattr(mux, "_finalize", case_insensitive_finalize)
+    real_samefile = os.path.samefile
+
+    def fake_samefile(a, b, *args, **kwargs):
+        if {os.path.basename(str(a)), os.path.basename(str(b))} == {"ep.MKV", "ep.mkv"}:
+            return True
+        return real_samefile(a, b, *args, **kwargs)
+
+    monkeypatch.setattr(mux.os.path, "samefile", fake_samefile)
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert v.exists(), "the freshly muxed video must survive on a case-insensitive mount"
+    assert v.read_bytes() == b"muxed-payload"
+
+
 def test_process_records_verification_failure_as_mux_build_error(tmp_path, monkeypatch):
     """A failed verification must be persisted as a valid mux-stage failure record."""
     import common

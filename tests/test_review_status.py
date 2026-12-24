@@ -514,3 +514,18 @@ def test_a_stamp_stale_only_by_mtime_shows_as_stale(tmp_path, monkeypatch):
     stem, video = _delivered_episode(tmp_path)
     os.utime(video, (1_700_000_005, 1_700_000_005))  # past common._stamp_matches_file's 1 s tolerance
     assert _stage(stem) == "stale"
+
+
+def test_a_stamp_stale_only_by_size_shows_as_stale_for_an_upper_case_extension(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    stem = _create_episode(tmp_path, "ShowB", "Season 1", "E01")
+    video = stem + ".MKV"
+    with open(video, "wb") as f:
+        f.write(b"\0" * 4096)
+    os.utime(video, (1_700_000_000, 1_700_000_000))
+    common.write_stamp(stem + common.STAMP_SUFFIX, video)
+    assert _stage(stem) == "muxed"
+    with open(video, "ab") as f:
+        f.write(b"\0")
+    os.utime(video, (1_700_000_000, 1_700_000_000))  # same mtime: only the size moved
+    assert _stage(stem) == "stale"
