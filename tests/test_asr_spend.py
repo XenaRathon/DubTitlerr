@@ -254,6 +254,7 @@ def test_before_a_sweep_the_log_shows_estimated_cost_and_how_many_episodes_fit(m
     import spend_ledger
 
     monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    monkeypatch.setattr(generate, "media_duration", lambda path: 10.0)
     provider = PricedProvider(estimate=0.25)
     generate._log_asr_sweep_estimate(provider, [f"/media/ep{i}.mkv" for i in range(1, 6)])
     out = capsys.readouterr().out
@@ -282,6 +283,7 @@ def test_before_a_sweep_the_log_says_when_the_limit_cannot_be_enforced(capsys):
 def test_main_logs_the_sweep_estimate_before_transcribing(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("ASR_BACKEND", "priced")
     monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    monkeypatch.setattr(generate, "media_duration", lambda path: 10.0)
     clip = tmp_path / "clip.wav"
     clip.write_bytes(b"RIFF-fake-clip")
     monkeypatch.setenv("ASR_PROVIDER_TEST_CLIP", str(clip))
@@ -341,3 +343,145 @@ def test_audio_cpp_backend_never_uses_the_spend_ledger(monkeypatch):
     assert isinstance(model, FakeAudioCpp)
     assert spend_ledger.monthly_spend_usd() == 0.0
     assert not os.path.exists(spend_ledger.ledger_path())
+
+
+class DurationPricedProvider(asr_provider.ASRProvider):
+    name = "duration-priced"
+
+    def __init__(self, clip_path=None, episode_estimate=0.5, clip_estimate=0.1, cost_usd=None):
+        self.clip_path = clip_path
+        self.episode_estimate = episode_estimate
+        self.clip_estimate = clip_estimate
+        self.cost_usd = cost_usd
+        self.seen_durations = []
+        self.calls = []
+
+    def estimate_cost(self, request):
+        self.seen_durations.append(request.duration_seconds)
+        if self.clip_path and request.audio_path == self.clip_path:
+            return self.clip_estimate
+        if request.duration_seconds is None:
+            return None
+        return self.episode_estimate
+
+    def transcribe(self, request):
+        self.calls.append(request.audio_path)
+        if request.audio_path == self.clip_path:
+            return _word_result(cost_usd=self.cost_usd)
+        return _word_result(cost_usd=self.cost_usd)
+
+
+def test_sweep_estimate_uses_real_audio_duration(monkeypatch, capsys):
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    monkeypatch.setattr(generate, "media_duration", lambda path: 10.0 if path.endswith("a.mkv") else 20.0)
+    provider = DurationPricedProvider()
+    provider.estimate_cost = lambda request: None if request.duration_seconds is None else request.duration_seconds * 0.05
+    seen = []
+    real_estimate = provider.estimate_cost
+
+    def recording(request):
+        seen.append(request.duration_seconds)
+        return real_estimate(request)
+
+    provider.estimate_cost = recording
+    generate._log_asr_sweep_estimate(provider, ["/media/a.mkv", "/media/b.mkv"])
+    out = capsys.readouterr().out
+    assert seen == [10.0, 20.0]
+    assert "estimated cost $1.50" in out
+    assert "1 of 2 episodes fit under the limit" in out
+
+
+def test_mid_sweep_limit_refusal_stops_the_sweep_and_marks_nothing_failed(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ASR_BACKEND", "priced")
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0.35")
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF-fake-clip")
+    monkeypatch.setenv("ASR_PROVIDER_TEST_CLIP", str(clip))
+    provider = DurationPricedProvider(clip_path=str(clip), episode_estimate=0.5, clip_estimate=0.1, cost_usd=0.1)
+    asr_provider.register_provider("priced", provider)
+    try:
+        videos = []
+        for i in range(2):
+            video = tmp_path / f"ep{i}.mkv"
+            video.write_bytes(b"x" * 1000)
+            videos.append(video)
+        extracted = []
+        failures = []
+
+        def fake_extract(video, idx, wav):
+            extracted.append(os.path.basename(video))
+            with open(wav, "wb") as f:
+                f.write(b"RIFF")
+            return True
+
+        monkeypatch.setattr(generate, "WhisperModel", lambda *a, **k: (_ for _ in ()).throw(AssertionError("local")))
+        monkeypatch.setattr(generate, "load_glossary", lambda: None)
+        monkeypatch.setattr(generate, "eng_audio_index", lambda video: 0)
+        monkeypatch.setattr(generate, "media_duration", lambda path: 1.0)
+        monkeypatch.setattr(generate, "extract_wav", fake_extract)
+        monkeypatch.setattr(generate, "_record_episode_failure", lambda video, exc: failures.append(video))
+        monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "glossaries"))
+        monkeypatch.setattr(generate, "GLOSS", {"show": "show"})
+        monkeypatch.setattr(sys, "argv", ["generate.py", *[str(video) for video in videos]])
+
+        with pytest.raises(SystemExit) as exited:
+            generate.main()
+    finally:
+        asr_provider.unregister_provider("priced")
+
+    out = capsys.readouterr().out
+    assert exited.value.code == 2
+    assert extracted == ["ep0.mkv"], "later episodes are not extracted after the limit is hit"
+    assert failures == [], "nothing is marked failed"
+    assert provider.calls == [str(clip)], "no episode request was sent"
+    assert "FATAL" in out and "limit" in out.lower()
+    assert out.count("limit") >= 1
+    for video in videos:
+        stem = os.path.splitext(str(video))[0]
+        assert not os.path.exists(stem + ".dubtitles.fail")
+        assert not os.path.exists(stem + ".dubtitles.crash.json")
+
+
+def test_a_ledger_write_failure_after_a_billed_call_returns_the_result_and_keeps_the_reservation(monkeypatch, capsys):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "5.0")
+    provider = PricedProvider(estimate=0.5, cost_usd=0.01)
+    real_write = spend_ledger._write_ledger
+    writes = []
+
+    def flaky_write(path, ledger):
+        writes.append(path)
+        if len(writes) > 1:
+            raise spend_ledger.SpendLimitError("disk full after upload")
+        return real_write(path, ledger)
+
+    monkeypatch.setattr(spend_ledger, "_write_ledger", flaky_write)
+    result = asr_provider.ProviderModel(provider).transcribe("episode.wav")
+
+    out = capsys.readouterr().out
+    assert result.segments[0].words[0].word == "hello."
+    assert provider.calls == ["episode.wav"]
+    assert len(writes) == 2, "reserve wrote once and settle attempted once"
+    assert spend_ledger.monthly_spend_usd() == 0.5, "the durable estimated reservation is not lost"
+    assert "WARNING" in out and "ledger" in out.lower()
+
+
+def test_cost_usd_zero_or_non_numeric_is_not_believed_and_never_erases_the_reservation(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "5.0")
+    provider = PricedProvider(estimate=2.0, cost_usd=0.0)
+    asr_provider.ProviderModel(provider).transcribe("zero-cost.wav")
+    assert spend_ledger.monthly_spend_usd() == 2.0, "cost_usd=0.0 means unknown, never zero spend"
+
+    with spend_ledger._locked(spend_ledger.ledger_path()):
+        ledger = spend_ledger._read_ledger(spend_ledger.ledger_path())
+        first_id = ledger["entries"][0]["id"]
+    spend_ledger.settle(first_id, cost_usd="0.5")
+    assert spend_ledger.monthly_spend_usd() == 2.0, "a numeric string is not a reported cost"
+
+    bad_provider = PricedProvider(estimate="0.5", cost_usd=None)
+    with pytest.raises(asr_provider.ASRProviderError):
+        asr_provider.ProviderModel(bad_provider).transcribe("bad-estimate.wav")
+    assert bad_provider.calls == []
