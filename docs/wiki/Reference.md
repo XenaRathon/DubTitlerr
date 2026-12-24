@@ -78,6 +78,18 @@ Two status files are not per episode: `run-status-gen.json` and `run-status-merg
 A `.stale` suffix is appended to prior-version output during a version upgrade, e.g.
 `.eng.dubtitles.srt.stale`. The `.dubtitles.done` stamp is the only already-done signal: an embedded Dubtitles track alone does not count, so episodes muxed before stamps existed regenerate on the first sweep. Run `scripts/migrate_write_v1_stamps.py` first (dry run by default, `--apply` to write); it writes sidecar stamps only, never touches media, and never overwrites an existing stamp.
 
+## State store
+
+`state_store.py` (not yet imported by the pipeline) is the SQLite episode-state store for
+[#255](https://github.com/XenaRathon/DubTitlerr/issues/255), a fresh stdlib reimplementation
+credited to SaxxyToo/DubTitlerr (GPL-3.0). It lives at `STATE_DB` (default `$CONFIG_DIR/state.db`)
+and refuses a network or FUSE filesystem, a corrupt database, or an unknown schema version with an
+error naming `STATE_DB`. Keys are canonical NFC POSIX paths relative to the library root (no
+absolute paths or `..`). Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds,
+each in a `live` or `parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI
+skeleton provides `init` and `backup DEST` (both take `--db`); nothing in the pipeline reads or
+writes the store yet, so sidecar files and all existing behaviour stay unchanged.
+
 Per **show** rather than per episode: `.lastrun.json` and the glossary's
 `.acquire-cache.json`.
 
