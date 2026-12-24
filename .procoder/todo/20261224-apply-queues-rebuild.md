@@ -121,3 +121,7 @@ criteria 3/3 met
 
 1. [N1] `merge_pass.sh:249` — nit: If every queued exact-target show folder disappeared between line 170 and run_prune(), set -- leaves zero args and mux.py --prune-backups falls back to walking MUX_ROOTS; adding [ "$#" -gt 0 ] || return 0 closes that race.
 2. [I1] `merge_pass.sh:235` — info: Checks: git-ro HEAD equals 1475d49145757061c9212bedbf0353deadee0504; criteria_sha256 matches 820d6104...; worktree has untracked node_modules symlink (not committed). Test-first commit 212a167 verified test-only (+87/-1); fix commit 645c7db strictly scoped. pytest test_merge_pass.py test_review_requests.py passed 113/113 (24.83s). Verified test_queue_rebuild_keeps_a_subfolder_named_like_the_show_in_the_episode_path fails on e1464bc:review_requests.py; shell check confirmed run_prune now yields ./Show (and ./Show with spaces) rather than '.' (e1464bc gave '.').
+
+68a5578 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-apply-queues-rebuild/reviewer-68a5578.json
+criteria 3/3 met
+1. [I1] `merge_pass.sh:255` — info: Checks: git-ro HEAD equals 68a557875630d316b56435d72786704ffd756970; criteria_sha256 matches 820d6104...; worktree has untracked node_modules symlink (not committed). Test-first commit a37e35b verified test-only (+36); fix commit 809219d touches only merge_pass.sh and changelog.d/apply-queues-rebuild.md. Both run_prune_with_no_collected_targets cases pass at HEAD (2 passed in 0.08s) and fail on 1475d49:merge_pass.sh (2 failed in 0.06s).
