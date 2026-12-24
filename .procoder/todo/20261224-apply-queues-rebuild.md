@@ -18,11 +18,13 @@ Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, `/home/xena/.agents/skills
 
 Test first. Gate: module and web tests, full suite once, `git diff --name-only origin/main | PATH=<venv>:$PATH procoder check --paths-from -` (venv /home/xena/work/code/DubTitlerr/.venv). One `## Result` heading, leave the evidence section empty, Conventional Commits, no AI trailers, don't push. Then `touch /home/xena/work/code/.team/notes/apply-queue.done`.
 
+Added 2026-12-24 (from a check of the real library): the pick-up of already-applied waiting episodes must SKIP a loose dubtitle .srt that does not belong to the current video (its video is gone or was replaced by another release): never apply an old subtitle to a new release; test that case. A waiting episode whose text happens to match the video already may be rebuilt again (she pressed Apply); say in Result that it is.
+
 ## Acceptance criteria
 
 - [ ] Applying an episode queues its rebuild with LIBRARY_SWEEP=false, and the merge pass processes it.
 - [ ] The page reports a queued rebuild only when one was queued.
-- [ ] Already-applied waiting episodes can be picked up.
+- [ ] Already-applied waiting episodes can be picked up, and a leftover .srt that does not belong to the current video is skipped.
 
 ## Evidence
 
