@@ -1,6 +1,6 @@
 # feat(publish): store shared subtitles compressed
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: full
@@ -23,12 +23,39 @@ User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: e
 
 ## Acceptance criteria
 
-- [ ] The publishing tool writes compressed .ass, readable .srt and a manifest recording both, and republishing an unchanged episode changes nothing.
-- [ ] The conversion script verifies every file round-trips to the original bytes before removing it, and is safe to run twice.
-- [ ] No output file exceeds GitHub's 100 MB limit, checked and reported.
-- [ ] The README written by the tool says how to get a readable file.
+- [x] The publishing tool writes compressed .ass, readable .srt and a manifest recording both, and republishing an unchanged episode changes nothing.
+- [x] The conversion script verifies every file round-trips to the original bytes before removing it, and is safe to run twice.
+- [x] No output file exceeds GitHub's 100 MB limit, checked and reported.
+- [x] The README written by the tool says how to get a readable file.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=aa401f86902d69bb7486a639c0c1fffd348e4ee3729bfb44ed33f7fd535a97bb -->
+
+Head: a7a0deabee408170bd33fc62c0281ad0c8488cee
+Criteria sha256: 9512b4e6aaba78b28d86e04a10a5df5937cc8e33e6f38fac952922064e14489c
+
+- reviewer: code-reviewer; review_sha 83d1fcd4bf2ed1d1a94cd798f69ba0c71b68f587; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-compressed-subtitle-store/reviewer-83d1fcd.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha a2980668bc2a9a1176c64190f2c0455580d92dee; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-compressed-subtitle-store/critic-a298066.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477420149/job/159081422500 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477420149/job/159081422508 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477420149/job/159081422113 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159081731648                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477423923/job/159081426566 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477423923/job/159081426449 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477423923/job/159081425837 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477423923/job/159081426184 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477423923/job/159081425962 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51477423923/job/159081426237 |
+
+<!-- close-gate:end -->
 
 ## Result (before review 49455ba)
 
@@ -94,15 +121,17 @@ criteria 4/4 met
 
 83d1fcd reviewer @ code-reviewer: PASS, verdict file reviews/20261223-compressed-subtitle-store/reviewer-83d1fcd.json
 criteria 4/4 met
+
 1. [F1] `tools/export_subtitles.py:122` — nit: is_stale_temp_name() matches any hidden `.*.tmp` file under args.out / repo (outside .git and skipping symlinks), slightly broader than the exact mkstemp prefixes written by this tool. Safe for a subtitles checkout, noted as a minor precision nit.
 2. [F2] `` — info: Checks: git-ro HEAD equals 83d1fcd4bf2ed1d1a94cd798f69ba0c71b68f587; criteria_sha256 matches 9512b4e6...; git-ro status clean; diff origin/main...HEAD stays inside Owns (6 files); test-first commit 267ab82 verified test-only (tests/test_compress_subtitles.py, tests/test_export_subtitles.py). Targeted suite passed (214 passed in 5.54s with venv on PATH). In-memory mutations verified all three guard tests catch their regressions (MUT_C2a_byte_compare_convert_file, MUT_C2b_legacy_private_path, MUT_N1_remove_legacy_ass). Direct probes verified CRLF/CR hash parity (CRLF_MATCH: True, hash_eq: True), stale-name matcher (STALE_NAME_BAD: []), and sweep skipping symlinks and .git (SWEEP_SYMLINK_GIT: 0, outside: True, git_lock: True). Full suite and procoder check from Result were not re-run in this sandbox; no public repo touched.
 
 a298066 critic @ critic: PASS, verdict file reviews/20261223-compressed-subtitle-store/critic-a298066.json
 criteria 4/4 met
 prior findings: F1 confirmed, F2 confirmed
+
 1. [N4] `tools/compress_subtitles.py:202` — nit: Still open from critic-4457991 and not requested this round: there is no fsync before os.remove(original) after the round-trip check. A power loss right after a run can leave a truncated .ass.xz with its original gone; the git checkout still has the original and the manifest step reports the bad xz, so it is recoverable. No data loss was reproduced in normal runs.
 2. [N5] `` — nit: Still open from critic-4457991: branch commits are titled '20261223-compressed-subtitle-store: ...', not Conventional Commits as the repo AGENTS.md asks. A conventional squash-merge title fixes this.
-3. [N6] `tools/export_subtitles.py:429` — nit: The N2 sweep covers only hidden temps and .dubtitlerr-extract-*.ass, but when no legacy .ass is published (every episode in a converted repo, every new episode) extract_path is still the public <Episode>.ass path. Verified in a /tmp child process that writes partial bytes then calls os._exit(9): the tree was left with 'Show - S01E01 - Title.ass' at the published name, and sweep_stale_temp_files removed 0 because the name matches none of the sweep patterns; publish_subtitles.sh then runs git add -A, so a hard-killed extraction can commit a partial .ass. This is pre-existing main behaviour and loses no good published file; the next successful export removes the stray .ass. Fix: always extract into a private .dubtitlerr-extract-*.ass temp path, not only at line 420 when a legacy .ass exists.
+3. [N6] `tools/export_subtitles.py:429` — nit: The N2 sweep covers only hidden temps and .dubtitlerr-extract-_.ass, but when no legacy .ass is published (every episode in a converted repo, every new episode) extract_path is still the public <Episode>.ass path. Verified in a /tmp child process that writes partial bytes then calls os.\_exit(9): the tree was left with 'Show - S01E01 - Title.ass' at the published name, and sweep_stale_temp_files removed 0 because the name matches none of the sweep patterns; publish_subtitles.sh then runs git add -A, so a hard-killed extraction can commit a partial .ass. This is pre-existing main behaviour and loses no good published file; the next successful export removes the stray .ass. Fix: always extract into a private .dubtitlerr-extract-_.ass temp path, not only at line 420 when a legacy .ass exists.
 4. [I1] `` — info: Checks: git-ro HEAD equals a2980668bc2a9a1176c64190f2c0455580d92dee; criteria_sha256 matches 9512b4e6...; git-ro status clean; origin/main...a298066 stays inside Owns (6 files); 83d1fcd..a298066 is the task file only; 267ab82 is test-only (tests/test_export_subtitles.py, tests/test_compress_subtitles.py) and its tests run against 4457991 tools give 3 failed, 66 passed (CRLF hash and both sweeps). At HEAD 69 tests pass in the two files. Mutations removing CRLF normalisation, the round-trip compare, the private extract path, and legacy .ass removal each fail their new test. Prior critic findings C1, C2, N1, N2, N3 are fixed; N4 and N5 still stand as nits. Reviewer 83d1fcd F1 (broad hidden .tmp matcher, nit) is confirmed, F2 (checks) confirmed. Escape probes held as recorded; /tmp end-to-end convert then republish was idempotent and rederived; full suite and procoder check from Result were not re-run here; no public repo was touched and all work ran on /tmp copies.
 
 ## Result
