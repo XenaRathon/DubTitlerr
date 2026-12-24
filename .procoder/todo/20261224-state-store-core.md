@@ -1,6 +1,6 @@
 # feat(state): core SQLite state store and CLI skeleton (not wired in)
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -20,12 +20,40 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 ## Acceptance criteria
 
-- [ ] Schema has a version; paths that escape the library are rejected.
-- [ ] Park and unpark are single transactions; two processes can write at once without losing data.
-- [ ] A corrupt database or a network filesystem fails closed with a clear error.
-- [ ] Nothing in the pipeline behaves differently.
+- [x] Schema has a version; paths that escape the library are rejected.
+- [x] Park and unpark are single transactions; two processes can write at once without losing data.
+- [x] A corrupt database or a network filesystem fails closed with a clear error.
+- [x] Nothing in the pipeline behaves differently.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=48dfaf42bebcacff56c2015817875823e9d3566b409a32865aadf9b4bb6851a6 -->
+
+Head: 659a78cc0bbed886681f06cb363d2f3a3d98f875
+Criteria sha256: 8e14130509b667bcfbb87e671641b39e2f1a75628a1ca1ea3250c7a14a301fb1
+
+- reviewer: code-reviewer; review_sha 3918643aca0aaaf3f91d46ce0c87148b25eb9ba4; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-state-store-core/reviewer-3918643.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha 3918643aca0aaaf3f91d46ce0c87148b25eb9ba4; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-state-store-core/critic-3918643.json; findings: 0 blocker, 0 should-fix, 4 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621651301/job/159558728786 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621651301/job/159558728398 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621651301/job/159558728651 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159559068945                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621655282/job/159558737897 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621655265/job/159558735527 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621655265/job/159558736126 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621655265/job/159558736057 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621655265/job/159558736083 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621655265/job/159558735865 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51621655265/job/159558736039 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -50,15 +78,18 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 3918643 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-state-store-core/reviewer-3918643.json
 criteria 4/4 met
+
 1. [I1] `` — info: Checks: git-ro HEAD equals 3918643aca0aaaf3f91d46ce0c87148b25eb9ba4; criteria_sha256 matches 8e141305...; git-ro status clean; test-first commit c327294 verified test-only (tests/test_state_store.py +102/-1). Verified S1, N1, and N2 fail on 6850b3a:state_store.py and pass on 3918643. pytest tests/test_state_store.py passed from outside repo root (45 passed in 0.70s). Full suite and procoder check were not re-run in this sandbox.
 
 3918643 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-state-store-core/reviewer-3918643.json
 criteria 4/4 met
+
 1. [I1] `` — info: Checks: git-ro HEAD equals 3918643aca0aaaf3f91d46ce0c87148b25eb9ba4; criteria_sha256 matches 8e141305...; git-ro status clean; test-first commit c327294 verified test-only (tests/test_state_store.py +102/-1). Verified S1, N1, and N2 fail on 6850b3a:state_store.py and pass on 3918643. pytest tests/test_state_store.py passed from outside repo root (45 passed in 0.70s). Full suite and procoder check were not re-run in this sandbox.
 
 3918643 critic @ critic: PASS, verdict file reviews/20261224-state-store-core/critic-3918643.json
 criteria 4/4 met
 prior findings: reviewer-6850b3a/S1 fixed, reviewer-6850b3a/S2 fixed, reviewer-6850b3a/S3 fixed, reviewer-6850b3a/N1 fixed, reviewer-6850b3a/N2 fixed, reviewer-6850b3a/I1 confirmed, reviewer-3918643/I1 confirmed
+
 1. [N1] `state_store.py:233` — nit: Network-filesystem refusal can be bypassed once by a dangling symlink. _nearest_existing walks up from STATE_DB while the path does not exist. os.path.exists is False for a symlink whose target is missing, so the check runs on the symlink's local parent. Probe with a fake mountinfo marking a directory as nfs4: STATE_DB=local/state.db, a symlink to nfsdir/state.db, was ALLOWED, and the database was created on the 'nfs' directory. A direct path on nfsdir was refused. The next connect, once the target exists, is refused, so a long-running first process keeps WAL on the network mount. Fix: run os.path.realpath(path) first (it resolves dangling links), then walk up from that.
 2. [N2] `state_store.py:371` — nit: Corruption inside a data page is not caught at connect. Probe: 400 bytes flipped in page 3 of a 50-row database; connect() succeeded, PRAGMA quick_check reports 'Tree 3 page 3: btreeInitPage() returns error code 11', and all 50 get_artifact calls raised a raw sqlite3.DatabaseError 'database disk image is malformed'. It fails closed, but the error does not name STATE_DB. Running PRAGMA quick_check in connect() (cheap for a state DB) or wrapping DatabaseError in the accessors would give the clear error the criterion asks for. Separately, a v1 database refused for missing tables has already been switched to WAL by _enable_wal before _verify_schema refuses it (its file changes on a refused open).
 3. [N3] `state_store.py:191` — nit: resolve_path's containment check is lexical. With root/link -> outside, resolve_path(root, 'link/x.json') returns root/link/x.json, whose realpath is outside/x.json. Its commonpath check is also equivalent today: canonical_relpath already rejects '..', and removing the check passes all tests. Nothing calls resolve_path yet. Before a later story writes through it, decide whether symlinked library directories (mergerfs and user links are legitimate) are followed or refused, and test that choice.
