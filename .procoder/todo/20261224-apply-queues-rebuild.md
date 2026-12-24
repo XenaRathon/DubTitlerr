@@ -6,7 +6,7 @@ Type: code
 Review: full
 Route: none
 Issue: https://github.com/XenaRathon/DubTitlerr/issues/261
-Assigned: coder
+Assigned: coder (Freebuff, coders busy)
 Reason: the user's review fixes silently never reach the video; rewrites media files.
 Owns: review_server.py, review_apply.py, review_requests.py, merge_pass.sh, web/ (message only), tests/, docs/wiki (one line), changelog.d/, this file (Result only)
 Checkout: worktree /home/xena/work/code/DubTitlerr-applyq, branch `fix/apply-queues-rebuild`
