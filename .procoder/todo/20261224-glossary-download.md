@@ -107,6 +107,10 @@ Outcome: `feat(glossary): download a show's shared glossary in the app` now foll
 3. **Escalations.**
    - None.
 
+### Docs follow-up — reviewer 41fd79a N1
+
+Updated the stale out-of-Owns docs to match what this branch ships: `README.md` roadmap now says the Glossary page can preview and download a show's shared glossary (opt-in shared hard fixes, admin apply with backup), `docs/AGENT-GUIDE.md` describes `community_glossary.py` as the fixed-host fetcher/preview/apply module called by the authenticated `/api/community/glossaries` routes, and `docs/wiki/Home.md` roadmap says in-app download is available while upload and subtitle sharing remain planned. Read `review_server.py:1268-1271`, `review_auth.py:618-619` and the `community_glossary.py` handlers to confirm the route/role behavior. Docs only; no code or tests changed. Gate on the four changed files: `procoder check --paths-from -` -> `4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 5 hygiene finding(s) (0 blocking)`.
+
 ## Review
 
 940fe43 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-glossary-download/reviewer-940fe43.json
@@ -135,3 +139,8 @@ criteria 3/3 met
 
 1. [I1] `community_glossary.py:403` — info: Trade-off: _ORDINARY_PROBE_WORDS contains 6 words (the, and, castle, handsome, along, pirate), so single ordinary words remain blocked by glossary.is_ordinary_word() while an affixed/multi-word key targeting an unlisted ordinary word is not probed. Acceptable; keeps probe cost low.
 2. [I2] `community_glossary.py:432` — info: Checks: git-ro HEAD equals a4646a7c6c58b258ee45322999a225e730650594; criteria_sha256 matches 6b47a726...; git-ro status clean; test-first commit 69e52f8 verified test-only (+45/-4); fix commit 3b4000c touches only community_glossary.py (asr_gemini.py and state_store.py came purely from origin/main merge 994f603). pytest test_community_glossary.py test_community_download.py passed 110/110 (11.32s). Red-check on 61e74f1:community_glossary.py: 2 failed, 1 passed, 72 deselected. Benchmark (700 local entries): 500 unrelated fixes = 0.032s, 500 matching fixes (all containing 'luffy') = 0.252s.
+
+41fd79a reviewer @ code-coder2 (acting reviewer): PASS, verdict file reviews/20261224-glossary-download/reviewer-41fd79a.json
+criteria 3/3 met
+
+1. [N1] `README.md:125` — nit: README.md:125 still says downloading glossaries from inside the app is planned and not available now, and docs/AGENT-GUIDE.md:157 still describes community_glossary.py as having no network I/O and no caller in the app yet (docs/wiki/Home.md:106-108 repeats that in-app download is not available). With the new routes wired and the fetch/preview/apply path shipped, a reader is given the opposite instruction (add by hand, feature not available). These files are outside this task's Owns, so the coder left them untouched; the lead should update them or expand scope.

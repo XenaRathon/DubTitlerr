@@ -98,12 +98,14 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 ## Roadmap
 
 - **Community sharing, first** - [XenaRathon/DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries)
-  is the shared repository of per-show glossaries (CC0): 20 shows today. You add them by hand, either
-  by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it, as `decisions.py` documents) or by copying
-  a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy).
-  Planned: downloading glossaries from it and uploading yours back, from inside the app, never
-  overwriting your own fixes or a wiki you set; subtitle sharing follows. 0.4.7 adds the check-and-merge
-  code that download will use, but the app does not call it yet, so in-app download is not available.
+  is the shared repository of per-show glossaries (CC0): 20 shows today. On the **Glossary** page,
+  the **Community glossaries** panel previews what a show's shared glossary would add, lists each
+  new shared hard fix as an opt-in checkbox, explains shared names it skipped, and lets an admin
+  apply the additive merge with a backup; existing local entries, fixes and review state stay
+  unchanged. You can also add one by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull`
+  updates it, as `decisions.py` documents) or by copying a show's file into your own glossary folder
+  (a file with the same name replaces yours, so keep a copy). Uploading yours back from inside the
+  app and subtitle sharing are still planned.
   Community glossary sync is tracked in [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
 
   **This repository's `glossaries/` directory is a snapshot**, used by the tests and by the
