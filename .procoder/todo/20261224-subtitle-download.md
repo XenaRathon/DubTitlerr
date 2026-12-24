@@ -140,6 +140,34 @@ Outcome: closes reviewer REJECT `7176632` (S1, S2, N1). Local path containment n
    - Advisory gate items only: the task file's lead-written Review trail is unformatted, upstream task/changelog files from `origin/main` are absent from this branch worktree, and root `procoder check` cannot resolve web prettier plugins while the repo's `web` format:check passes. No blocking findings.
    - The browser fixture no longer sets `MEDIA_ROOT`; it configures `MERGE_ROOTS` and `review_server.ROOTS` at the fixture media root so containment follows the same configured root the server serves.
 
+### Result (round 6)
+
+Outcome: closes the critic REJECT on `4e377d8` (S1, S2, S3, N1, N2). Downloaded shared subtitles use the group-writable sidecar mode and video ownership, human-review protection reads the decisions store keyed by a raw NFD show folder as well as its NFC form, the stamp is published before the sidecar appears under its final pipeline name, request deadlines cover slow-drip headers as well as the body, and malformed HTTP or filesystem errors return JSON download errors.
+
+1. **What changed.**
+   - `subtitle_download.py`: `_stage_no_overwrite`/`_publish_staged_no_overwrite` stage the sidecar under a hidden temp name, write the stamp with `common.SIDECAR_MODE` and the video owner's uid/gid (falling back to `MEDIA_UID`/`MEDIA_GID`), then link the sidecar to its final name; a sidecar publish failure removes the stamp, and the staged temp is always removed. `_human_review_reason` loads decision stores under the raw show basename, its NFC form and the normalized match show. `_fetch` now uses bounded `http.client` requests with a wall-clock timer that shuts down the socket during the header and body phases; redirect validation remains origin, dot-segment and repository-prefix checked, and request targets are percent-quoted. `http.client.HTTPException` is mapped to a 502 `SubtitleDownloadError`, and OSError during sidecar staging, publishing or stamp writing is wrapped as a 500 `SubtitleDownloadError`.
+   - `tests/test_subtitle_download.py`: 96 module tests (was 88; 104 with routes). Added red-first coverage for sidecar and stamp mode/ownership, NFD show-folder review evidence (conf reject verdict and removal), sidecar invisibility under its final name until the stamp exists, stamp rollback on sidecar publish failure, slow-drip headers, malformed HTTP status lines and sidecar write OSError wrapping.
+   - `docs/wiki/How-To-Guides.md`: refusal/limits now name slow-drip headers and the NFD decisions store; the pipeline section states the stamp-before-sidecar publication and ownership rules.
+   - `changelog.d/subtitle-download.md`: Fixed entries for the round 6 corrections.
+   - Commits: `ad8dbb2` tests first; `6321320` fix + docs/changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before implementation: `pytest tests/test_subtitle_download.py -o addopts="" -q --disable-warnings -k 'sidecar_mode_and_video_ownership or nfd_show_folder or final_name_until_the_stamp_exists or publish_failure_removes_the_stamp or slow_drip_header or malformed_http_status or sidecar_write_oserror'` -> `8 failed, 88 deselected` (stamp mode 0644, both NFD evidence kinds offered as downloadable, sidecar visible before the stamp, missing publish helper, header drip held the request 3.14 s, malformed status line escaped, fsync OSError escaped).
+   - Targeted after fix: `pytest tests/test_subtitle_download.py tests/test_subtitle_routes.py -o addopts="" -q --disable-warnings` -> `104 passed in 44.42s`, exit 0; `ruff check subtitle_download.py tests/test_subtitle_download.py` -> `All checks passed!`; `ruff format --check` -> `2 files already formatted`.
+   - Full Python suite after final changes: `pytest -o addopts="" -q --disable-warnings` -> `6925 passed, 1 skipped, 2 warnings in 463.07s`, exit 0.
+   - Web after fix (no web source changed this round): `npm run format:check` clean; `npm run check` 0 errors/0 warnings; `npm test` 126 pass; `npm run build` built; Playwright `subtitle-download.spec.ts` `6 passed (16.2s)`.
+   - Gate: `git diff --name-only origin/main` filtered to exclude this task file's lead-written `## Review` trail, then `PATH=<venv>/bin:$PATH procoder check --paths-from ...` -> `22 clean, 0 unformatted, 13 unchecked, 2 out of scope, 250 hygiene finding(s) (0 blocking)`, exit 1. The 13 unchecked entries are `origin/main` task/changelog files absent from this branch worktree because `origin/main` advanced past the branch merge base (`d5b9a7d` -> `e480de2`); the task file is excluded because its lead-written Review trail is unformatted and outside Result-only scope. No blocking findings.
+   - S1 proof: `test_downloaded_sidecar_and_stamp_use_sidecar_mode_and_video_ownership` fails on stamp mode 0644 before the fix and passes asserting `stat.S_IMODE` 0664 for both files and recorded chown calls matching both inodes to the video's uid/gid.
+   - S2 proof: `test_human_review_is_found_under_an_nfd_show_folder[conf_decision|removal]` failed before with `downloadable True` and passes after with `found True`, `downloadable False`, a `human review` block and a 409 download refusal leaving no sidecar or stamp.
+   - S3 proof: `test_a_sidecar_is_not_visible_under_its_final_name_until_the_stamp_exists` asserts the final sidecar is absent before and after the stamp write and present once download returns with no temp leftovers; `test_a_sidecar_publish_failure_removes_the_stamp_it_just_wrote` asserts the stamp is removed and no sidecar or temp remains.
+   - N1 proof: `test_a_slow_drip_header_response_is_bounded_by_the_deadline` fails before at 3.14 s against a 1.0 s bound and passes after raising `timed out` under the bound; the existing slow-drip body test still passes.
+   - N2 proof: `test_a_malformed_http_status_line_is_a_download_error` and `test_a_sidecar_write_oserror_is_a_download_error_and_leaves_no_files` fail by escaping before the fix and pass after with 502/500 `SubtitleDownloadError` and untouched files.
+   - Acceptance criteria 1-3 remain covered by the 104-test targeted run and 6925-test full suite; the accepted null-ASS SRT-only path and stamp/export behavior are unchanged.
+
+3. **Escalations.**
+   - Cross-PR #258: the `origin == "shared"` skip in `tools/export_subtitles.py` is on `origin/main` via #269, but this branch is based at `d5b9a7d` and has not been merged with `origin/main` in this round; merge origin/main before both land.
+   - Advisory gate items (non-blocking): the 13 unchecked `origin/main` task/changelog files absent in this worktree, and the task file's lead-written Review trail reported unformatted outside Result-only scope.
+
 ## Review
 
 83b6cb9 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-subtitle-download/reviewer-83b6cb9.json
