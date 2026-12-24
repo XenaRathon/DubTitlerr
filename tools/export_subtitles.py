@@ -49,6 +49,7 @@ import argparse
 import hashlib
 import json
 import lzma
+import math
 import os
 import re
 import stat
@@ -68,15 +69,18 @@ from common import (
     TEXT_VERSION,
     TRANSCRIBE_VERSION,
     delivered_sidecar_paths,
+    failed_stage,
     is_our_track,
     out_path,
     output_suffix,
+    read_stages,
     read_stamp,
     stamp_mode,
     ts_srt,
 )
 
 CONF_SUFFIX = ".dubtitles.conf.json"
+FAIL_SUFFIX = ".dubtitles.fail"
 VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
 ASS_SUFFIX = ".ass.xz"
 LEGACY_ASS_SUFFIX = ".ass"
@@ -269,13 +273,15 @@ def completed_episodes(show: str, media_root: str, store: dict | None = None) ->
             video = find_video(stem)
             if video is None:
                 continue
+            if os.path.lexists(stem + FAIL_SUFFIX):
+                continue
             stamp = read_stamp(stem + STAMP_SUFFIX)
             if _stamp_is_exportable(stamp, video):
                 stems.append(stem)
             elif (
                 store is not None
                 and _stamp_is_exportable(stamp, video, allow_older_text=True)
-                and episode_text_changed_by_review(stem, store)
+                and episode_text_changed_by_review(stem, store, stamp=stamp)
             ):
                 stems.append(stem)
     stems.sort()
@@ -517,12 +523,11 @@ def _read_owned_sidecar(sidecar_path: str, stamp: dict, episode_title: str) -> b
             os.close(fd)
 
 
-def _backfill_sidecar(stem: str) -> str | None:
-    """Our own delivered sidecar beside an unstamped episode: <stem><OUTPUT_SUFFIX>.<ass|srt>.
+def _own_sidecar_paths(stem: str) -> list[str]:
+    """Every regular own-named sidecar beside an unstamped episode, .ass before .srt per suffix.
 
     The configured suffix and the historical default name are ours; a symlink or a file
-    with any other name (Bazarr's .srt, .en.srt, an arbitrary download) is not. Returns the
-    .ass when both are present, matching the pipeline's own artifact preference."""
+    with any other name (Bazarr's .srt, .en.srt, an arbitrary download) is not."""
     suffixes = []
     try:
         current = output_suffix()
@@ -532,14 +537,23 @@ def _backfill_sidecar(stem: str) -> str | None:
         suffixes.append(current)
     if DEFAULT_OUTPUT_SUFFIX not in suffixes:
         suffixes.append(DEFAULT_OUTPUT_SUFFIX)
+    paths = []
     for suffix in suffixes:
         for ext in (".ass", ".srt"):
             path = stem + suffix + ext
             if os.path.islink(path):
                 continue
             if os.path.isfile(path):
-                return path
-    return None
+                paths.append(path)
+    return paths
+
+
+def _backfill_sidecar(stem: str) -> str | None:
+    """Our own delivered sidecar beside an unstamped episode: <stem><OUTPUT_SUFFIX>.<ass|srt>.
+
+    Returns the .ass when both are present, matching the pipeline's own artifact preference."""
+    paths = _own_sidecar_paths(stem)
+    return paths[0] if paths else None
 
 
 def _read_backfill_sidecar(path: str, episode_title: str) -> bytes | None:
@@ -607,6 +621,10 @@ def export_episode(
         print(f"export: {episode_title}: refusing unsafe published path components", file=sys.stderr)
         return None
 
+    if os.path.lexists(stem + FAIL_SUFFIX):
+        print(f"export: {episode_title}: refusing episode with a {FAIL_SUFFIX} marker", file=sys.stderr)
+        return None
+
     if not backfill and store is not None:
         status = _backfill_status(stem, store)
 
@@ -620,6 +638,10 @@ def export_episode(
             return None
         status = _backfill_status(stem, store)
         sidecar_path = _backfill_sidecar(stem)
+        blocked = _backfill_blocked_reason(stem, sidecar_path)
+        if blocked is not None:
+            print(f"export: {episode_title}: refusing backfill: {blocked}", file=sys.stderr)
+            return None
         if sidecar_path is not None:
             delivered_bytes = _read_backfill_sidecar(sidecar_path, episode_title)
             if delivered_bytes is None:
@@ -872,15 +894,15 @@ def _episode_cards(stem: str) -> list:
     return cards if isinstance(cards, list) else []
 
 
-def _verdict_changed_text(entry: dict, orig: str) -> bool:
-    """True only for an applying human verdict whose wording differs from the ASR line.
+def _changed_wording(entry: dict, orig: str) -> str | None:
+    """The wording of an applying verdict when it differs from the original ASR text.
 
     `reject` keeps the original text and never qualifies. `correct` ships the human's typed
     text; `force` ships its stored wording (falling back to the model proposal for old
-    entries); `accept` ships the model proposal the human approved. An entry that restores
-    the original wording is not a change."""
+    entries); `accept` ships the model proposal the human approved. Returns None when the
+    verdict does not change the line."""
     if not isinstance(entry, dict) or entry.get("orig") != decisions.key(orig):
-        return False
+        return None
     verdict = entry.get("verdict")
     if verdict == "correct":
         wording = entry.get("text")
@@ -889,23 +911,118 @@ def _verdict_changed_text(entry: dict, orig: str) -> bool:
     elif verdict == "accept":
         wording = entry.get("proposed") or entry.get("text")
     else:
-        return False
+        return None
     if not isinstance(wording, str):
-        return False
+        return None
     key = decisions.key(wording)
-    return bool(key) and key != decisions.key(orig)
+    return wording if key and key != decisions.key(orig) else None
 
 
-def episode_text_changed_by_review(stem: str, store: dict | None) -> bool:
-    """True when a human verdict changed a line this episode carries.
+def _verdict_changed_text(entry: dict, orig: str) -> bool:
+    return _changed_wording(entry, orig) is not None
+
+
+def _verdict_at(entry: dict) -> float | None:
+    value = entry.get("at") if isinstance(entry, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _delivered_time(stamp: dict | None) -> float | None:
+    """When the delivered file was produced, as the stamp recorded it: the video mtime for
+    mux deliveries, the delivered sidecar mtime for sidecar deliveries."""
+    if not isinstance(stamp, dict):
+        return None
+    key = "sidecar_mtime" if stamp_mode(stamp) == "sidecar" else "mtime"
+    value = stamp.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _delivered_sidecar_text(stem: str, stamp: dict | None) -> str | None:
+    """The owned sidecar's decoded text for a sidecar stamp, or None if unreadable/foreign."""
+    if not isinstance(stamp, dict) or stamp_mode(stamp) != "sidecar":
+        return None
+    paths = delivered_sidecar_paths(stem, stamp)
+    if not paths:
+        return None
+    try:
+        fd = os.open(paths[0], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
+def _delivered_contains_wording(delivered_text: str | None, wording: str) -> bool:
+    """True when the delivered subtitle text visibly carries the human's wording.
+
+    ASS override tags are stripped, hard line breaks become spaces (SRT wraps are already
+    whitespace), and the same case/apostrophe/whitespace fold `decisions.key` uses is
+    applied before checking the substring."""
+    if not delivered_text:
+        return False
+    cleaned = re.sub(r"\{[^}]*\}", "", delivered_text).replace("\\N", " ").replace("\\n", " ")
+    key = decisions.key(wording)
+    return bool(key) and key in decisions.key(cleaned)
+
+
+def _verdict_applies(
+    entry: dict,
+    orig: str,
+    delivered_time: float | None,
+    delivered_text: str | None,
+    *,
+    removal: bool = False,
+) -> bool:
+    """A changing verdict counts only when it demonstrably reached the delivered file: either
+    it was recorded no later than that file's recorded delivery time, or for wording verdicts
+    the delivered text actually carries the wording. Removals have no wording to match and
+    rely on the timestamp."""
+    if removal:
+        at = _verdict_at(entry)
+        return at is not None and delivered_time is not None and at <= delivered_time + 1e-6
+    wording = _changed_wording(entry, orig)
+    if wording is None:
+        return False
+    at = _verdict_at(entry)
+    if at is not None and delivered_time is not None and at <= delivered_time + 1e-6:
+        return True
+    return _delivered_contains_wording(delivered_text, wording)
+
+
+def episode_text_changed_by_review(
+    stem: str, store: dict | None, stamp: dict | None = None, delivered_text: str | None = None
+) -> bool:
+    """True when a human verdict changed a line this episode carries AND that change is
+    demonstrably in the delivered file being published.
 
     Matches show-wide verdicts on the ORIGINAL text of cards in conf.json and queued lines
     (the same identity `episode_verdict_count` uses), plus an episode-scoped removal only
-    when it actually matches one of this episode's cards. A rejection changes nothing and
-    does not qualify. Kept as ONE helper so the older-text-version publish rule has a single
-    testable definition."""
+    when it matches one of this episode's cards. A rejection changes nothing and does not
+    qualify. A verdict recorded after the delivered file's recorded time does not qualify
+    unless its wording is present in the delivered sidecar text."""
     if not isinstance(store, dict):
         return False
+    if stamp is None:
+        stamp = read_stamp(stem + STAMP_SUFFIX)
+    delivered_time = _delivered_time(stamp)
+    if delivered_text is None:
+        delivered_text = _delivered_sidecar_text(stem, stamp)
     seen = set()
     texts = list(_episode_card_texts(stem))
     texts.extend(
@@ -920,15 +1037,16 @@ def episode_text_changed_by_review(stem: str, store: dict | None) -> bool:
         if not key or key in seen:
             continue
         seen.add(key)
-        if any(_verdict_changed_text(entry, text) for entry in decisions.for_orig(store, text)):
+        if any(_verdict_applies(entry, text, delivered_time, delivered_text) for entry in decisions.for_orig(store, text)):
             return True
     removals = decisions.removals_for(store, stem)
     if removals:
         cards = _episode_cards(stem)
         if cards:
-            removed, _unmatched = decisions.match_removals_to_cards(removals, cards)
-            if removed:
-                return True
+            for removal in removals:
+                removed, _unmatched = decisions.match_removals_to_cards([removal], cards)
+                if removed and _verdict_applies(removal, "", delivered_time, delivered_text, removal=True):
+                    return True
     return False
 
 
@@ -1033,6 +1151,43 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
     return entries, stats
 
 
+def _backfill_blocked_reason(stem: str, sidecar_path: str | None) -> str | None:
+    """Why an otherwise-candidate backfill episode is not provably a finished DubTitlerr
+    delivery, or None when the evidence holds.
+
+    A fail marker or a failed/refused stage blocks every candidate. A sidecar additionally
+    needs the pipeline's own finished `mux: ok` stage, must not be newer than that record
+    (a queued rebuild after review_apply/reopen/reapply_glossary), and must have no pending
+    unresolved queue entries. An embedded own track is its own finished-delivery proof."""
+    if os.path.lexists(stem + FAIL_SUFFIX):
+        return f"episode has a {FAIL_SUFFIX} marker; skipped"
+    bad = failed_stage(stem)
+    if bad:
+        rec = read_stages(stem).get(bad, {})
+        outcome = rec.get("outcome", "unknown") if isinstance(rec, dict) else "unknown"
+        return f"stage {bad} is {outcome}, not finished; skipped"
+    if sidecar_path is None:
+        return None
+    stages = read_stages(stem)
+    mux = stages.get("mux") if isinstance(stages, dict) else None
+    if not isinstance(mux, dict) or mux.get("outcome") != "ok":
+        return "sidecar has no finished mux stage record; skipped"
+    mux_at = _verdict_at(mux)
+    if mux_at is None:
+        return "mux stage record has no timestamp; skipped"
+    for path in _own_sidecar_paths(stem):
+        try:
+            sidecar_mtime = os.stat(path).st_mtime
+        except OSError:
+            return "sidecar cannot be stat'ed; skipped"
+        if sidecar_mtime > mux_at:
+            return f"own sidecar {os.path.basename(path)} is newer than its last finished mux stage (queued rebuild); skipped"
+    pending = unresolved.pending(stem)
+    if pending:
+        return f"sidecar has {len(pending)} unresolved queue entr(ies); skipped"
+    return None
+
+
 def _backfill_row(show: str, episode: str, why: str, status: str, stem: str) -> dict:
     return {"show": show, "episode": episode, "why": why, "status": status, "stem": stem}
 
@@ -1067,8 +1222,18 @@ def backfill_candidates(show: str, media_root: str, store: dict | None = None, *
         episode = published_title(os.path.basename(stem))
         sidecar = _backfill_sidecar(stem)
         if sidecar is not None:
-            why = f"no .dubtitles.done record; own sidecar {os.path.basename(sidecar)}"
+            blocked = _backfill_blocked_reason(stem, sidecar)
+            if blocked is not None:
+                why = f"no .dubtitles.done record; {blocked}"
+                rows.append(_backfill_row(show, episode, why, "skipped", stem))
+                continue
+            why = f"no .dubtitles.done record; finished own sidecar {os.path.basename(sidecar)}"
             rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
+            continue
+        blocked = _backfill_blocked_reason(stem, None)
+        if blocked is not None:
+            why = f"no .dubtitles.done record; {blocked}"
+            rows.append(_backfill_row(show, episode, why, "skipped", stem))
             continue
         streams = stream_probe(videos[stem])
         if streams is None:
@@ -1086,7 +1251,7 @@ def backfill_candidates(show: str, media_root: str, store: dict | None = None, *
             )
             why = (
                 f"no .dubtitles.done record; subtitle {described} cannot be shown to be "
-                "Dubtiterr's own (title is not Dubtitles); skipped"
+                "DubTitlerr's own (title is not Dubtitles); skipped"
             )
             rows.append(_backfill_row(show, episode, why, "skipped", stem))
     rows.sort(key=lambda row: (row["show"], row["episode"], row["why"]))
