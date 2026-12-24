@@ -26,3 +26,26 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 ## Evidence
 
 ## Result
+
+Published manifest entries now say `"partially_reviewed"` when at least one stored human verdict applies to a line queued for that episode, and `"unreviewed"` when none does. Nothing writes `"reviewed"`, and a prior `"reviewed"` value is downgraded on recompute. The README table counts and displays partially reviewed episodes separately instead of promoting them to reviewed.
+
+### What changed
+
+- `tools/export_subtitles.py`: added `episode_verdict_count(stem, store)` as the single rule for "a verdict applies to this episode". A show-wide text-pair decision counts when it matches one of the episode's queued `original_text`/`proposed_text` pairs, so one verdict marks every episode holding that line; an episode-scoped removal counts only for its own episode. `plan_export` writes `partially_reviewed`/`unreviewed` and recomputes both new and unchanged entries, downgrading a prior `reviewed`. CLI help and summary counts updated.
+- `tools/render_readme_table.py`: counts `partially_reviewed` separately from complete `reviewed` and renders e.g. `2 of 5 partially reviewed` (or both counts when mixed).
+- `changelog.d/partial-review-status.md`: fixed note plus contract change for the new status value.
+- `docs/wiki/Home.md:145`: subtitles description now says unreviewed or partially reviewed machine output.
+- Tests: `tests/test_export_subtitles.py` covers the counting rule (show-wide pair across episodes, episode-scoped removal, non-matching pair), two queued lines both decided staying partially reviewed, prior `reviewed` downgrade on recompute, and unchanged recompute to `partially_reviewed`; `tests/test_render_readme_table.py` covers partial display and that it is not called reviewed.
+
+### Evidence
+
+- Test-first failing run before implementation: 4 failed, 1 passed (`test_an_unchanged_episode_recomputes_review_status_without_re_extracting` got `reviewed`; `test_episode_verdict_count_counts_show_wide_pairs_and_episode_removals` `AttributeError`; `test_an_episode_with_every_queued_line_decided_is_still_partially_reviewed` got `reviewed`; `test_partially_reviewed_status_is_displayed_as_partial_not_reviewed` missing partial wording). The prior-`reviewed`-downgrade test already passed pre-fix because old recompute returned `unreviewed` without a verdict.
+- Module tests after merge: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest tests/test_export_subtitles.py tests/test_render_readme_table.py tests/test_review_status.py` -> `147 passed in 1.50s`.
+- Full suite after merge: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=short` -> `6900 passed, 1 skipped, 2 warnings in 348.62s (0:05:48)`.
+- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 9 clean, 1 unformatted, 0 unchecked, 0 out of scope, 92 hygiene finding(s) (0 blocking)`, exit 1 solely because of the out-of-scope unformatted `.procoder/todo/20261224-publisher-gaps.md` (see Escalations); all 9 owned/changed paths are clean.
+- Commits on `fix/partial-review-status` (not pushed): `56af9ce` tests, `4613882` fix, `28da56a` wiki docs, `eda4d34` merge of `origin/main`.
+
+### Escalations
+
+- Out-of-scope branch debt: `fix/partial-review-status` carries prior `fix/publisher-gaps` commits (`52e623f`, `d60758a`, `538c7c8`), so `git diff --name-only origin/main` includes `docs/wiki/Reference.md`, `changelog.d/publisher-gaps.md`, `.procoder/todo/20261224-publisher-gaps.md` and the publisher-gaps test/code changes. That pre-existing `.procoder/todo/20261224-publisher-gaps.md` is the one unformatted path making the gate exit 1. It is outside `Owns:` so I left it untouched; format it or base the task branch on `origin/main` without those commits.
+- Other branch `feat/subtitle-download` (not on this base, so untouched): its consumer must accept and display `partially_reviewed`: `subtitle_download.py:69` `STATUSES = ("reviewed", "unreviewed")` currently rejects such manifest entries at `~:402`; `web/src/types.ts:64,96` status unions, `web/src/App.svelte:1009` reviewed/warn tone and status display, and `web/tests/browser/subtitle-download.spec.ts` / `web/tests/fixture_server.py` need the new status too.
