@@ -79,6 +79,24 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 3. Escalations
    - None.
 
+### Round 4 fix (reviewer 1475d49 N1)
+
+1. What changed
+   - `merge_pass.sh`: after collecting exact-target show folders, `run_prune()` returns 0 when no target roots remain (`[ "$#" -gt 0 ] || return 0`), so an empty list never calls `mux.py --prune-backups` with no roots and never falls back to `MUX_ROOTS`.
+   - `tests/test_merge_pass.py`: new parametrized test extracts `run_prune()` and runs it with no exact targets and with a vanished target folder; a stub `python3` logs any `mux.py --prune-backups` call, and the test asserts none is made.
+   - `changelog.d/apply-queues-rebuild.md`: noted that pruning does nothing when no queued show folder remains.
+
+2. Evidence
+   - Test-first commit `a37e35b` added the test alone. Before the fix, `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q --disable-warnings --tb=short tests/test_merge_pass.py::test_run_prune_with_no_collected_targets_does_nothing_and_never_falls_back_to_mux_roots` -> `2 failed`, each recording `.../app/mux.py --prune-backups` with no roots.
+   - Fix commit `809219d`: the same test passes and the existing queued-episode scoping test still passes; `--prune-backups` is only called with `./Show`.
+   - Focused tests: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q --disable-warnings --tb=short tests/test_merge_pass.py tests/test_review_requests.py` -> exit 0 (115 tests).
+   - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=no` -> exit 0, `6852 passed, 1 skipped, 1 warning`.
+   - Web: `cd web && npm test -- --run` -> exit 0, `127 passed, 0 failed`.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 147 hygiene finding(s) (0 blocking)`.
+
+3. Escalations
+   - None.
+
 ## Review
 
 39fe370 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-39fe370.json
@@ -100,5 +118,6 @@ criteria 3/3 met
 
 1475d49 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-apply-queues-rebuild/reviewer-1475d49.json
 criteria 3/3 met
+
 1. [N1] `merge_pass.sh:249` — nit: If every queued exact-target show folder disappeared between line 170 and run_prune(), set -- leaves zero args and mux.py --prune-backups falls back to walking MUX_ROOTS; adding [ "$#" -gt 0 ] || return 0 closes that race.
 2. [I1] `merge_pass.sh:235` — info: Checks: git-ro HEAD equals 1475d49145757061c9212bedbf0353deadee0504; criteria_sha256 matches 820d6104...; worktree has untracked node_modules symlink (not committed). Test-first commit 212a167 verified test-only (+87/-1); fix commit 645c7db strictly scoped. pytest test_merge_pass.py test_review_requests.py passed 113/113 (24.83s). Verified test_queue_rebuild_keeps_a_subfolder_named_like_the_show_in_the_episode_path fails on e1464bc:review_requests.py; shell check confirmed run_prune now yields ./Show (and ./Show with spaces) rather than '.' (e1464bc gave '.').
