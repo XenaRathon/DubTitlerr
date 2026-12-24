@@ -87,3 +87,7 @@ criteria 2/3 met; not met: 2 (F1 (tools/export_subtitles.py:422, tools/publish_s
 b148d38 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-export-temp-ass/reviewer-b148d38.json
 criteria 3/3 met
 1. [F1] `` — info: Checks: git-ro HEAD equals b148d38fcfad9869dae7f1e58a4931d8e4b0485c; criteria_sha256 matches b93b214c...; git-ro status clean; round-1 F1 and F2 nit both fixed (TemporaryDirectory outside out_dir also eliminates the mkstemp+unlink race); test-first commit 2e94e78 verified test-only (tests/test_export_subtitles.py, +39/-14); targeted suite passed (120 passed in 1.42s with venv on PATH); direct throwaway git probe confirmed STAGED_BY_GIT_ADD_A=''. Full suite and procoder check were not re-run in this sandbox.
+
+b148d38 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-export-temp-ass/reviewer-b148d38.json
+criteria 3/3 met
+1. [F1] `` — info: Checks: git-ro HEAD equals b148d38fcfad9869dae7f1e58a4931d8e4b0485c; criteria_sha256 matches b93b214c...; git-ro status clean; round-1 F1 and F2 nit both fixed (TemporaryDirectory outside out_dir also eliminates the mkstemp+unlink race); test-first commit 2e94e78 verified test-only (tests/test_export_subtitles.py, +39/-14); targeted suite passed (120 passed in 1.42s with venv on PATH); direct throwaway git probe confirmed STAGED_BY_GIT_ADD_A=''. Full suite and procoder check were not re-run in this sandbox.
