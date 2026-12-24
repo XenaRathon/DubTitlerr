@@ -770,6 +770,20 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
         saved_count = 0
         with decisions.locked(show, ddir):
             store = decisions.load(show, ddir)
+
+            def remaining_starts(store_now, orig_text, prop_text):
+                starts = unresolved.card_starts(ep).get(decisions.key(orig_text), [])
+                if not starts:
+                    return []
+                relevant = [
+                    r
+                    for r in decisions.removals_for(store_now, ep)
+                    if r.get("orig") == decisions.key(orig_text) and r.get("proposed") == decisions.key(prop_text)
+                ]
+                cards = [{"text": orig_text, "start": s} for s in starts]
+                removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
+                return [s for i, s in enumerate(starts) if i not in removed_idx]
+
             for d in verdicts if isinstance(verdicts, list) else []:
                 if not isinstance(d, dict):
                     errors.append({"index": None, "error": "not a verdict"})
@@ -824,9 +838,10 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                         continue
                     # Removal is one episode's one line, never the show-wide pair key. The
                     # client sends the occurrence it picked; a scripted caller may omit it,
-                    # in which case the first card with this text is the line addressed.
+                    # in which case the first card with this text not already removed is
+                    # the line addressed, so a second default Remove targets the twin.
                     if line_start is None:
-                        starts = unresolved.card_starts(ep).get(decisions.key(orig), [])
+                        starts = remaining_starts(store, orig, prop)
                         line_start = starts[0] if starts else None
                     if line_start is None:
                         errors.append(
@@ -860,18 +875,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                         errors.append({"index": index, "error": "the removal could not be stored; the entry stays pending"})
                         continue
                     saved_count += 1
-                    starts = unresolved.card_starts(ep).get(decisions.key(orig), [])
-                    remaining = []
-                    if starts:
-                        cards = [{"text": orig, "start": s} for s in starts]
-                        relevant = [
-                            r
-                            for r in decisions.removals_for(store, ep)
-                            if r.get("orig") == decisions.key(orig) and r.get("proposed") == decisions.key(prop)
-                        ]
-                        removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
-                        remaining = [s for i, s in enumerate(starts) if i not in removed_idx]
-                    if not remaining:
+                    if not remaining_starts(store, orig, prop):
                         updates.append((index, False, note))
                     continue
                 active_removals = [
@@ -1228,6 +1232,7 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
             text=str(body.get("text", "")),
             note=str(body.get("note", "")),
             reason=str(body.get("reason", "")),
+            line_start=body.get("line_start"),
         )
     if method == "GET" and path == "/api/shared":
         return 200, handle_shared()
