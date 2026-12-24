@@ -4,5 +4,5 @@
 
 ### Contract changes
 
-- New authenticated web routes: `GET /api/community/glossaries` (`user`, index and optional `show`/`entry` preview) and `POST /api/community/glossaries/apply` (`admin`, body `{show, entry, expected_version}`).
+- New authenticated web routes: `GET /api/community/glossaries` (`user`, index and optional `show`/`entry` preview) and `POST /api/community/glossaries/apply` (`admin`, body `{show, entry, expected_version, expected_sha256}`; 409 when the remote sha256 changed since the preview).
 - Applied shared glossaries store a local-only `_community` object (`id`, `sha256`, `slug`, `title`, `file`) in the show's glossary JSON; the share copy still drops it.

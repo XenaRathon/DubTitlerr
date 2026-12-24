@@ -47,7 +47,7 @@
     sha256?: string;
   };
   type CommunityPreview = {
-    source: { id: string; title?: string; slug?: string; sha256?: string };
+    source: { id: string; title?: string; slug?: string; sha256: string };
     added: {
       names?: string[];
       phrases?: string[];
@@ -327,6 +327,7 @@
         show,
         entry: preview.source.id,
         expected_version: preview.local_version,
+        expected_sha256: preview.source.sha256,
       })) as { changed?: boolean; reapply_hint?: boolean };
       communityPreview = null;
       await loadDetail({ quiet: true, clearForm: false });

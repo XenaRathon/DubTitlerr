@@ -392,27 +392,26 @@ def _glossary_terms(gloss, arc=None, episode=None):
     # name in half mid-word, which would feed the model a garbled "canonical spelling".
     def cap(terms):
         result = ""
+        included = set()
         for t in terms:
             candidate = t if not result else f"{result}, {t}"
             if len(candidate) > 1000:
                 break
             result = candidate
-        return result
+            included.add(t)
+        return result, included
 
-    normal = cap(out)
+    normal, included = cap(out)
     # F2 on #197: an additive community merge can append hundreds of names after local
     # names, and the 1000-char cap would otherwise push local hard-fix reference spellings
     # out of the prompt. Keep the original order whenever every hard-fix value fits; if
     # one would be dropped, give hard-fix values the first claim on the budget.
     hard_values = set(gloss["token_fixes"].values()) | set(gloss["phrase_fixes"].values())
-    if not hard_values:
-        return normal
-    included = set(normal.split(", ")) if normal else set()
-    if hard_values <= included:
+    if not hard_values or hard_values <= included:
         return normal
     hard_first = [t for t in out if t in hard_values]
     rest = [t for t in out if t not in hard_values]
-    return cap(hard_first + rest)
+    return cap(hard_first + rest)[0]
 
 
 def skips_unanchored(ref, gloss=None):

@@ -12,6 +12,7 @@ import copy
 import datetime
 import hashlib
 import json
+import posixpath
 import re
 import time
 import unicodedata
@@ -538,7 +539,29 @@ def _check_fetch_url(url):
         raw_base = urllib.parse.urlsplit(RAW_BASE_URL)
     except ValueError:
         raise CommunityError("invalid download URL") from None
-    if not parts.path.startswith(raw_base.path):
+
+    def decode_path(path):
+        # Decode repeatedly so a percent-encoded (or double-encoded) dot segment cannot sneak past.
+        decoded = path
+        for _ in range(4):
+            next_decoded = urllib.parse.unquote(decoded)
+            if next_decoded == decoded:
+                break
+            decoded = next_decoded
+        return decoded
+
+    path = decode_path(parts.path)
+    if "\\" in path or "\x00" in path:
+        raise CommunityError("download URL path is invalid")
+    if any(segment in (".", "..") for segment in path.split("/")):
+        raise CommunityError("download URL must not contain dot segments")
+    base_path = posixpath.normpath(decode_path(raw_base.path))
+    normalized = posixpath.normpath(path)
+    if base_path == "/":
+        inside = normalized.startswith("/")
+    else:
+        inside = normalized == base_path or normalized.startswith(base_path.rstrip("/") + "/")
+    if not inside:
         raise CommunityError("download URL is outside the glossary repository")
 
 
@@ -1014,12 +1037,15 @@ def _handle_apply(body, operator):
     show = body.get("show")
     entry_ref = body.get("entry", body.get("entry_id", body.get("id")))
     expected = body.get("expected_version")
+    expected_sha = body.get("expected_sha256")
     if not isinstance(show, str) or not show:
         return 400, {"error": "invalid show"}
     if not isinstance(entry_ref, str) or not entry_ref:
         return 400, {"error": "entry is required"}
     if not isinstance(expected, str) or not expected:
         return 400, {"error": "expected_version is required"}
+    if not isinstance(expected_sha, str) or not _SHA256_RE.fullmatch(expected_sha):
+        return 400, {"error": "expected_sha256 is required"}
     try:
         review_glossary._check_show(show)
     except review_glossary._Refused as refused:
@@ -1031,6 +1057,8 @@ def _handle_apply(body, operator):
     entry = _find_entry(index, entry_ref)
     if entry is None:
         return 404, {"error": "no such glossary entry"}
+    if expected_sha != entry["sha256"]:
+        return 409, {"error": "remote content changed", "sha256": entry["sha256"]}
     try:
         shared, rejected = download_entry(entry)
     except CommunityError as exc:
