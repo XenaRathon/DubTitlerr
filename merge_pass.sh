@@ -278,20 +278,18 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		echo "skip mux: soft stop (the assembled sidecar waits for the next pass)"
 		continue
 	fi
-	for ext in mkv mp4 m4v; do # mux the video (root); embeds + stamps
-		[ -f "$stem.$ext" ] && {
-			run_status mux "$stem"
-			python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'mux')" "$stem" </dev/null >/dev/null 2>&1 || true
-			# MUX_ROOTS for this one command only (not exported to repair.py or dub_signs_merge.py): the library this pass works on,
-			# so mux.py's per-backup free-space check looks in the right tree even when MERGE_ROOTS is not in the environment
-			MUX_ROOTS="$ROOT" python3 "$APP/mux.py" --apply "$stem.$ext" </dev/null
-			rc=$?
-			if [ $rc -ne 0 ]; then
-				python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'mux' in common.read_stages(s) else common.write_stage(s, 'mux', 'crashed', 'rc='+rc) or 1)" "$stem" "$rc" </dev/null >/dev/null 2>&1 || true
-			fi
-			break
-		}
-	done
+	video=$(python3 -c "import common,sys; print(common.find_video(sys.argv[1]) or '')" "$stem" </dev/null 2>/dev/null)
+	if [ -n "$video" ]; then # mux the video (root); embeds + stamps
+		run_status mux "$stem"
+		python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'mux')" "$stem" </dev/null >/dev/null 2>&1 || true
+		# MUX_ROOTS for this one command only (not exported to repair.py or dub_signs_merge.py): the library this pass works on,
+		# so mux.py's per-backup free-space check looks in the right tree even when MERGE_ROOTS is not in the environment
+		MUX_ROOTS="$ROOT" python3 "$APP/mux.py" --apply "$video" </dev/null
+		rc=$?
+		if [ $rc -ne 0 ]; then
+			python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'mux' in common.read_stages(s) else common.write_stage(s, 'mux', 'crashed', 'rc='+rc) or 1)" "$stem" "$rc" </dev/null >/dev/null 2>&1 || true
+		fi
+	fi
 done
 after=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
 

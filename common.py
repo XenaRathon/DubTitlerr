@@ -960,9 +960,32 @@ def delivery_state(stem: str) -> str:
 
 
 def find_video(stem):
+    """Find the video at `stem` with any known extension, ignoring extension case.
+
+    The lowercase spelling is tried first so an existing library keeps its exact answer;
+    otherwise the directory is scanned for one exact stem plus a case-insensitive
+    VIDEO_EXTS suffix and the actual on-disk name (including its case) is returned."""
+    stem = os.fspath(stem)
     for e in VIDEO_EXTS:
-        if os.path.exists(stem + e):
-            return stem + e
+        candidate = stem + e
+        if os.path.exists(candidate):
+            return candidate
+    directory = os.path.dirname(stem)
+    base = os.path.basename(stem)
+    try:
+        names = os.listdir(directory or ".")
+    except OSError:
+        return None
+    matches = {}
+    for name in names:
+        root, ext = os.path.splitext(name)
+        lower = ext.lower()
+        if root == base and lower in VIDEO_EXTS:
+            matches.setdefault(lower, []).append(name)
+    for e in VIDEO_EXTS:
+        candidates = sorted(matches.get(e, ()))
+        if candidates:
+            return os.path.join(directory, candidates[0]) if directory else candidates[0]
     return None
 
 
