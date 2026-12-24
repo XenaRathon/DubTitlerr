@@ -135,6 +135,8 @@ delete the marker:
 rm "Show - S01E05".dubtitles.fail
 ```
 
+For a hosted speech service, after three failures that may have been billed the episode stays paused and the dashboard names its `.dubtitles.crash.json`; delete that crash file to force a retry (a changed video or speech setting starts the count over).
+
 From 0.2.2, stopping the container with `docker stop` no longer leaves this marker, so one now
 means a real crash. A SIGKILL or a power cut during transcription can still leave one. See
 [Stop the container without losing work](#stop-the-container-without-losing-work).
