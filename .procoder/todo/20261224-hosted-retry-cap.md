@@ -50,10 +50,25 @@ Implemented the hosted retry cap in `generate.py` with regression tests in `test
 
 **Commits:** `c877f56 test(asr): cover the hosted retry cap`, `e9f316c fix(asr): stop re-billing an episode that keeps failing`, `9710a06 style(asr): format the hosted retry cap tests`; task Result commit follows. No push.
 
+### Round 2 fixes (reviewer bc68092)
+
+- **S1 (retry key before/after model load, all hosted providers):** `_hosted_provider_model()` now falls back to `_registered_provider_model()`, which reads `model` from the registered provider instance or class without needing `WMODEL` (and only instantiates a bare factory that exposes no `model` attribute). `gemini` keeps its module-model handling. The key is therefore identical in `needs_work()` before the model loads and in `_record_episode_failure()` after, for every registered provider, and a capped episode returns before `create_provider`, the sweep estimate or `_load_model`.
+- **N1 (atomic crash record):** `_record_episode_failure()` now writes `<stem>.dubtitles.crash.json` with `common.write_json_atomic(out_for(...), doc)` instead of `open(..., "w")`.
+
+**Round 2 evidence:**
+
+- Test-first `7d05a41`: 4 new tests failed before the fix — custom-provider retry key changed across `WMODEL=None` vs loaded, the fresh-process second-provider key mismatched, `_hosted_retry_capped` was false without `WMODEL`, and the crash record was not written through `write_json_atomic`.
+- Fix `1d06721`, merge `b08da61`.
+- `python -m pytest -q tests/test_asr_failure_setting.py` — 24 passed.
+- Targeted modules (`test_asr_failure_setting`, `test_asr_provider`, `test_asr_spend`, `test_asr_gemini`, `test_review_status`, `test_review_status_route`, `test_generate`, `test_generate_batch`) — exit 0, all passed.
+- Full suite `python -m pytest -q` — exit 0 (`/tmp/retry2-full.log`; only pre-existing `test_repair_transport_retry.py` thread warning).
+- Gate: `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` — exit 0: `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 37 hygiene finding(s) (0 blocking)` (`/tmp/retry2-gate2.txt`).
+
 ## Review
 
 bc68092 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-hosted-retry-cap/reviewer-bc68092.json
 criteria 2/3 met; not met: 2 (Video and speech-setting changes reset the count and unbilled failures do not count, but _hosted_provider_model returns '' before WMODEL loads and provider.model after for any non-Gemini hosted provider, causing retry_key mismatch in needs_work across fresh generate.py subprocesses (see S1).)
+
 1. [S1] `generate.py:2037` — should-fix: _hosted_provider_model(provider_name) only avoids WMODEL being None for provider_name == 'gemini'. For any other registered hosted provider, needs_work() (generate.py:2342) runs in a fresh generate.py subprocess with WMODEL=None and computes provider_model='', while _record_episode_failure() runs after WMODEL is loaded and records provider_model=provider.model. Verified live: for a custom registered provider with model='custom-v2', retry_key before WMODEL != retry_key after WMODEL (gemini matches: 'gemini-transcribe-1'). Tests missed this because generate.main() runs repeatedly in one process with stale global WMODEL. While _preflight_video still skips the episode request after _load_model, every fresh sweep wastes create_provider, sweep estimate, and _load_model (which can run check_word_timestamps). Resolve the registered provider's model without relying on WMODEL, and reset generate.WMODEL = None before sweep #4 in the test.
 2. [N1] `generate.py:2173` — nit: _record_episode_failure writes .dubtitles.crash.json with plain open(..., 'w') rather than common.write_json_atomic (pre-existing pattern, though it now holds persistent retry state).
 3. [I1] `generate.py:2105` — info: Verified every ASRProviderError message in asr_gemini.py against _hosted_failure_billed: non-200 HTTP, missing key, missing audio, audio encode failed, inline cap, and timed out match unbilled on chunk 0, and any chunk failure after an earlier billed chunk has cost_usd > 0 (checked before unbilled). Post-request errors (no candidates, word mismatch, repetition loop, finishReason, invalid JSON, API error, empty transcript, untimed) count as strikes. Minor edge: a repetition-loop message literally containing 'timeout'/'timed out' with no usageMetadata (cost_usd=None) would be classified unbilled. Local behaviour is unchanged.
