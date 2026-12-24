@@ -49,6 +49,15 @@ def _stamp(stem, video):
     common.write_stamp(stem + common.STAMP_SUFFIX, video)
 
 
+def _edit_stamp(stem, **fields):
+    path = stem + common.STAMP_SUFFIX
+    with open(path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    doc.update(fields)
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(doc, handle)
+
+
 def test_completed_episodes_finds_an_episode_with_a_valid_matching_stamp(tmp_path):
     import tools.export_subtitles as es
 
@@ -75,6 +84,20 @@ def test_completed_episodes_excludes_a_stamp_that_no_longer_matches_the_video(tm
     # own job, this test only proves completed_episodes actually delegates to it.
     with open(ep + ".mkv", "wb") as f:
         f.write(b"a completely different and longer file")
+
+    assert es.completed_episodes("One Pace", str(tmp_path)) == []
+
+
+@pytest.mark.parametrize(
+    "field, current",
+    [("text_version", common.TEXT_VERSION), ("transcribe_version", common.TRANSCRIBE_VERSION)],
+)
+def test_completed_episodes_excludes_a_stamp_behind_in_either_version_tier(tmp_path, field, current):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _stamp(ep, ep + ".mkv")
+    _edit_stamp(ep, **{field: current - 1})
 
     assert es.completed_episodes("One Pace", str(tmp_path)) == []
 
@@ -1451,14 +1474,9 @@ def _write_sidecar(ep, suffix=".ass", content=b"[Script Info]\nTitle: Sidecar\n"
     return path
 
 
-def _mark_stamp_shared(ep):
-    """A downloaded-subtitle stamp: valid for the builder, but not this install's own work."""
-    path = ep + common.STAMP_SUFFIX
-    with open(path, encoding="utf-8") as handle:
-        doc = json.load(handle)
-    doc["origin"] = "shared"
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(doc, handle)
+def _mark_stamp_shared(ep, origin="shared"):
+    """An origin-stamped subtitle: valid for the builder, but not this install's own work."""
+    _edit_stamp(ep, origin=origin)
 
 
 def test_completed_episodes_accepts_a_sidecar_stamp_independently_of_the_publisher_mode(tmp_path):
@@ -1577,6 +1595,110 @@ def test_export_episode_publishes_a_delivered_srt_sidecar_without_inventing_an_a
     assert not (season_dir / "One Pace - S31E01.ass.xz").exists()
     assert entry["files"]["ass"] is None
     assert entry["files"]["srt"]["path"].endswith(".srt")
+
+
+def test_export_episode_rechecks_the_video_match_after_the_completed_walk(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Old sidecar timed for old video\n")
+    assert es.completed_episodes("One Pace", str(tmp_path)) == [ep]
+    with open(ep + ".mkv", "wb") as f:
+        f.write(b"new release replaced between walk and export, different size")
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a stamp no longer matching the video must never publish")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
+
+
+@pytest.mark.parametrize(
+    "field, current",
+    [("text_version", common.TEXT_VERSION), ("transcribe_version", common.TRANSCRIBE_VERSION)],
+)
+def test_export_episode_rechecks_either_version_tier(tmp_path, field, current):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Stale tier\n")
+    _edit_stamp(ep, **{field: current - 1})
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a stale-tier stamp must never publish")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
+
+
+def test_publishing_a_delivered_srt_removes_a_stale_published_ass_xz(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    srt_text = "1\n00:00:01,000 --> 00:00:03,000\nDialogue only\n"
+    _write_sidecar(ep, ".srt", srt_text.encode("utf-8"))
+    out_root = tmp_path / "out"
+    season_dir = out_root / "One Pace" / "Season 31"
+    season_dir.mkdir(parents=True)
+    stale_xz = season_dir / "One Pace - S31E01.ass.xz"
+    stale_xz.write_bytes(b"mux-era compressed ass")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=lambda video, index, out_path: True,
+    )
+
+    assert entry is not None
+    assert entry["files"]["ass"] is None
+    assert not stale_xz.exists()
+    assert (season_dir / "One Pace - S31E01.srt").read_text(encoding="utf-8") == srt_text
+
+
+def test_a_delivered_sidecar_with_an_unknown_extension_is_refused(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".vtt", b"WEBVTT\n\n00:00.000 --> 00:02.000\nNot ass or srt\n")
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a sidecar with an unknown extension must never be published")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
 
 
 def test_a_sidecar_correction_republishes_the_episode(tmp_path):
@@ -1780,6 +1902,43 @@ def test_completed_episodes_skips_a_stamp_whose_origin_is_shared(tmp_path):
     _mark_stamp_shared(ep)
 
     assert es.completed_episodes("One Pace", str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("origin", ["Shared", "shared ", ["shared"], "local", "", 0, None])
+def test_completed_episodes_skips_any_stamp_with_an_origin_key(tmp_path, origin):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Foreign origin\n")
+    _mark_stamp_shared(ep, origin)
+
+    assert es.completed_episodes("One Pace", str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("origin", ["Shared", "shared ", ["shared"], "local", "", 0, None])
+def test_export_episode_refuses_any_stamp_with_an_origin_key(tmp_path, origin):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Foreign origin\n")
+    _mark_stamp_shared(ep, origin)
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("any origin field marks a subtitle that is not this install's own work")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
 
 
 @pytest.mark.parametrize("mode", ["mux", "sidecar"])
