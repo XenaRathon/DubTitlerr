@@ -622,7 +622,9 @@ def test_downloaded_subtitle_is_stamped_as_shared_and_not_retranscribed(tmp_path
     assert stamp["shared"]["offset_s"] == 0
     assert stamp["shared"]["verified_at"] > 0
     assert stamp["sidecar"] == dest.name
-    assert stamp["mode"] == mode
+    assert stamp["mode"] == "sidecar"
+    assert common.stamp_mode(stamp) == "sidecar"
+    assert common.delivered_sidecar_paths(stem, stamp) == [str(dest)]
     assert common.stamp_valid(stamp, stem + ".mkv") is True
     assert common.delivery_state(stem) == "delivered"
     # The generated conf.json is not touched: the download is not a repair.
@@ -1397,15 +1399,21 @@ def test_a_sidecar_publish_failure_removes_the_stamp_it_just_wrote(tmp_path, rep
     stem, duration = _episode(tmp_path)
     dest = Path(stem + common.output_suffix() + ".ass")
     stamp = Path(stem + common.STAMP_SUFFIX)
+    real_publish = sd._publish_staged_no_overwrite
+    seen = []
 
-    def fail_publish(*args, **kwargs):
+    def fail_sidecar_publish(tmp, target, *args, **kwargs):
+        if Path(target).name == stamp.name:
+            return real_publish(tmp, target, *args, **kwargs)
+        seen.append(Path(target).name)
         raise sd.SubtitleDownloadError("simulated sidecar publish failure", status=500)
 
-    monkeypatch.setattr(sd, "_publish_staged_no_overwrite", fail_publish)
+    monkeypatch.setattr(sd, "_publish_staged_no_overwrite", fail_sidecar_publish)
     with pytest.raises(sd.SubtitleDownloadError) as exc:
         sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
 
     assert exc.value.status == 500
+    assert seen == [dest.name], "the sidecar publish must be the one that failed, after the stamp was written"
     assert not stamp.exists()
     assert not dest.exists()
     assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
@@ -1452,3 +1460,52 @@ def test_a_sidecar_write_oserror_is_a_download_error_and_leaves_no_files(tmp_pat
     assert exc.value.status == 500
     assert "write" in str(exc.value).lower() or "disk" in str(exc.value).lower()
     assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_manifest_path_that_cannot_be_utf8_encoded_is_rejected(tmp_path, repo):
+    bad_path = "subtitles/One Pace/Season 19/Bad\ud800.srt"
+    assert sd.is_safe_relative_repo_path(bad_path) is False
+    entry, compressed, srt = _manifest_entry(ass=None, srt_path=bad_path)
+    repo.put_manifest([entry])
+    stem, duration = _episode(tmp_path)
+
+    lookup = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert lookup["found"] is False
+    assert lookup["downloadable"] is False
+    assert not any("Bad" in request for request in repo.requests)
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "srt", base_url=repo.base, probe=lambda video: duration)
+    assert exc.value.status == 404
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+@pytest.mark.parametrize("evidence", ["conf_decision", "removal"])
+def test_human_review_is_found_when_the_store_uses_an_nfd_show_name(tmp_path, repo, monkeypatch, evidence):
+    nfd_show = "Cafe\u0301 Show"
+    nfc_show = unicodedata.normalize("NFC", nfd_show)
+    assert nfd_show != nfc_show
+    entry, compressed, srt = _manifest_entry(show=nfc_show)
+    repo.put_manifest([entry], name=f"manifest/{nfc_show}.json")
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path, show=nfc_show, make_conf=(evidence == "conf_decision"))
+    ddir = tmp_path / "decisions"
+    ddir.mkdir()
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    if evidence == "conf_decision":
+        store = decisions.record({}, "Hello, world!", "Hello, worlds!", "reject")
+    else:
+        store = decisions.record_removal({}, "Hello, world!", "Hello, world!", stem, line_start=1.0, reason="lyrics")
+    assert decisions.save(store, nfd_show, str(ddir))
+
+    lookup = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert lookup["found"] is True
+    assert lookup["downloadable"] is False
+    assert "human review" in lookup["blocked_reason"].lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert exc.value.status == 409 and "human review" in str(exc.value).lower()
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
