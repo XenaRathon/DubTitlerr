@@ -96,7 +96,7 @@ def _write_srt(path: str, rows: list, texts: list) -> None:
         pass  # non-root, or a filesystem without it
 
 
-def waiting_state(stem: str) -> str:
+def waiting_state(stem: str, expected_size: int | str | None = None, expected_mtime_ns: int | str | None = None) -> str:
     """Whether an already-applied episode is waiting for delivery, or why it is not.
 
     "waiting": a loose .srt, no completion stamp, no .ass, and its video is present and not
@@ -105,6 +105,11 @@ def waiting_state(stem: str) -> str:
     "video-newer" mean the loose .srt does not demonstrably belong to the current video: its
     video is gone, or the video was replaced after the subtitle was written -- never apply
     that old subtitle to the new release.
+
+    ``expected_size``/``expected_mtime_ns`` are the video identity recorded when the rebuild
+    was queued. When both are given and the current video differs, the answer is "replaced":
+    a replacement can carry an older mtime, so age alone cannot catch it. Without them
+    (episodes queued before the identity was recorded) this falls back to the mtime check.
     """
     srt = stem + SRT_SUFFIX
     if not os.path.exists(srt):
@@ -116,6 +121,19 @@ def waiting_state(stem: str) -> str:
     video = find_video(stem)
     if video is None:
         return "no-video"
+    try:
+        st = os.stat(video)
+    except OSError:
+        return "no-video"
+    if expected_size is not None and expected_mtime_ns is not None:
+        try:
+            size = int(expected_size)
+            mtime_ns = int(expected_mtime_ns)
+        except (TypeError, ValueError):
+            size = mtime_ns = None
+        if size is not None and mtime_ns is not None:
+            if int(st.st_size) != size or int(st.st_mtime_ns) != mtime_ns:
+                return "replaced"
     try:
         if os.path.getmtime(video) > os.path.getmtime(srt):
             return "video-newer"

@@ -16,7 +16,9 @@ from typing import Any
 REQUESTS_DIR = os.environ.get("REQUESTS_DIR", "/config/requests")
 ANIME_ROOT = os.environ.get("ANIME_ROOT", "/media/Anime Library")
 
-ALLOWED_BODY_KEYS = frozenset(("show", "season", "episode_re", "episode_path", "require_eng", "webhook"))
+ALLOWED_BODY_KEYS = frozenset(
+    ("show", "season", "episode_re", "episode_path", "require_eng", "webhook", "video_size", "video_mtime_ns")
+)
 
 
 class Refused(Exception):
@@ -375,6 +377,16 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
     if webhook is not None and not isinstance(webhook, dict):
         raise Refused(400, "webhook must be an object or null")
 
+    video_size = body.get("video_size")
+    if video_size is not None and (isinstance(video_size, bool) or not isinstance(video_size, int) or video_size < 0):
+        raise Refused(400, "video_size must be a non-negative integer or null")
+
+    video_mtime_ns = body.get("video_mtime_ns")
+    if video_mtime_ns is not None and (
+        isinstance(video_mtime_ns, bool) or not isinstance(video_mtime_ns, int) or video_mtime_ns < 0
+    ):
+        raise Refused(400, "video_mtime_ns must be a non-negative integer or null")
+
     return {
         "show": show,
         "season": season_from if season_from == season_to else None,
@@ -384,6 +396,8 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
         "episode_path": episode_path,
         "require_eng": require_eng,
         "webhook": webhook,
+        "video_size": video_size,
+        "video_mtime_ns": video_mtime_ns,
     }
 
 
@@ -509,6 +523,8 @@ def create(
             "season_to": clean["season_to"],
             "episode_re": clean["episode_re"],
             "episode_path": clean["episode_path"],
+            "video_size": clean.get("video_size"),
+            "video_mtime_ns": clean.get("video_mtime_ns"),
             "generate_only_re": gen_re,
             "require_eng": clean["require_eng"],
             "status": "pending",
@@ -634,7 +650,26 @@ def queue_rebuild(
     aroot = anime_root or os.environ.get("ANIME_ROOT", ANIME_ROOT)
     episode_path = _episode_relpath_from_stem(stem, show, aroot)
     body = {"show": show, "season": season, "episode_re": episode_re, "episode_path": episode_path}
+    body.update(_video_identity(stem))
     return create(body, anime_root=anime_root, requests_dir=requests_dir, now=now)
+
+
+def _video_identity(stem: str) -> dict:
+    """The video's size and mtime_ns at Apply time, so the merge pass can tell a replacement.
+
+    The mtime alone is not enough: a replaced release can carry an older or equal mtime. Imported
+    lazily so the standalone request CLI does not need common.py's heavier dependencies.
+    """
+    from common import find_video
+
+    video = find_video(stem)
+    if video is None:
+        return {}
+    try:
+        st = os.stat(video)
+    except OSError:
+        return {}
+    return {"video_size": int(st.st_size), "video_mtime_ns": int(st.st_mtime_ns)}
 
 
 def list_requests(requests_dir: str | None = None, now: Any = None) -> list[dict]:
@@ -752,19 +787,27 @@ def request_shows(requests_dir: str | None = None, days: int = 7) -> list[str]:
     return sorted(shows)
 
 
-def request_scope(requests_dir: str | None = None, days: int = 7) -> list[tuple[str, str]]:
-    """Merge-pass scope of active run requests: whole show dirs or exact episode stems.
+def _identity_string(data: dict) -> str:
+    """The recorded "size mtime_ns" for a request, or "" when it carries none."""
+    size = data.get("video_size")
+    mtime_ns = data.get("video_mtime_ns")
+    if isinstance(size, int) and not isinstance(size, bool) and isinstance(mtime_ns, int) and not isinstance(mtime_ns, bool):
+        return f"{size} {mtime_ns}"
+    return ""
 
-    Requests with an ``episode_path`` yield ``("episode", "Show/Season 1/Stem")`` so the
-    merge pass processes only that episode and never walks the show folder. Historical
-    requests without it yield ``("show", "Show")``. A request whose exact path is malformed
-    is skipped rather than widened to its whole show. A show with any whole-show request
-    supersedes exact entries under it. Read-only, same active windows as ``request_shows``.
+
+def _scope_entries(requests_dir: str | None = None, days: int = 7) -> list[tuple[str, str, str]]:
+    """(kind, value, identity): identity is the recorded "size mtime_ns" for an exact target.
+
+    The identity lets the merge pass tell a release replaced after Apply queued the rebuild,
+    even when the replacement carries an older mtime. A request written before the identity
+    was recorded yields "" and the pass falls back to the mtime check.
     """
     rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
     cutoff = time.time() - max(1, int(days)) * 86400
     shows = set()
     targets = set()
+    identities: dict[str, str] = {}
     for d in (rdir, os.path.join(rdir, "done")):
         try:
             entries = list(os.scandir(d))
@@ -799,9 +842,30 @@ def request_scope(requests_dir: str | None = None, days: int = 7) -> list[tuple[
             except Refused:
                 continue
             if episode_path is not None:
-                targets.add(f"{show}/{episode_path}")
+                target = f"{show}/{episode_path}"
+                targets.add(target)
+                identities[target] = _identity_string(data)
     targets = {target for target in targets if target.split("/", 1)[0] not in shows}
-    return [("show", show) for show in sorted(shows)] + [("episode", target) for target in sorted(targets)]
+    return [("show", show, "") for show in sorted(shows)] + [
+        ("episode", target, identities.get(target, "")) for target in sorted(targets)
+    ]
+
+
+def request_scope(requests_dir: str | None = None, days: int = 7) -> list[tuple[str, str]]:
+    """Merge-pass scope of active run requests: whole show dirs or exact episode stems.
+
+    Requests with an ``episode_path`` yield ``("episode", "Show/Season 1/Stem")`` so the
+    merge pass processes only that episode and never walks the show folder. Historical
+    requests without it yield ``("show", "Show")``. A request whose exact path is malformed
+    is skipped rather than widened to its whole show. A show with any whole-show request
+    supersedes exact entries under it. Read-only, same active windows as ``request_shows``.
+    """
+    return [(kind, value) for kind, value, _identity in _scope_entries(requests_dir, days)]
+
+
+def request_scope_details(requests_dir: str | None = None, days: int = 7) -> list[tuple[str, str, str]]:
+    """Like request_scope, plus each exact target's recorded "size mtime_ns" ("" for a show)."""
+    return _scope_entries(requests_dir, days)
 
 
 def next_pending(dir: str | None = None) -> str | None:
@@ -1401,8 +1465,8 @@ def main() -> None:
 
     elif cmd == "scope":
         days = int(args[2]) if len(args) > 2 else 7
-        for kind, value in request_scope(args[1] if len(args) > 1 else None, days=days):
-            print(f"{kind}\t{value}")
+        for kind, value, identity in request_scope_details(args[1] if len(args) > 1 else None, days=days):
+            print(f"{kind}\t{value}\t{identity}")
 
     elif cmd == "window-open":
         sfile = args[1] if len(args) > 1 else None

@@ -155,31 +155,38 @@ command -v library_sweep_enabled >/dev/null 2>&1 || library_sweep_enabled() { re
 # (review_requests.py refuses path parts), and a folder that does not exist is dropped. No qualifying show: the pass does nothing.
 set -- .
 _exact_targets=""
+_exact_identities=""
+# Read the request scope on every pass, not only with LIBRARY_SWEEP off: an Apply-queued
+# episode must be re-checked against its recorded video identity even during a default sweep.
+_req_scope=$(python3 "$APP/review_requests.py" scope "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_scope=""
 if ! library_sweep_enabled; then
 	set --
-	_req_scope=$(python3 "$APP/review_requests.py" scope "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_scope=""
-	while IFS='	' read -r _kind _value; do
-		[ -n "$_kind" ] || continue
-		case "$_kind" in
-		show)
+fi
+	while IFS='	' read -r _kind _value _identity; do
+	[ -n "$_kind" ] || continue
+	case "$_kind" in
+	show)
+		if ! library_sweep_enabled; then
 			[ -n "$_value" ] && [ -d "./$_value" ] && set -- "$@" "./$_value"
-			;;
-		episode)
-			[ -n "$_value" ] || continue
-			_show="${_value%%/*}"
-			[ -n "$_show" ] && [ -d "./$_show" ] || continue
-			_exact_targets="${_exact_targets}./${_value}
+		fi
+		;;
+	episode)
+		[ -n "$_value" ] || continue
+		_show="${_value%%/*}"
+		[ -n "$_show" ] && [ -d "./$_show" ] || continue
+		_exact_targets="${_exact_targets}./${_value}
 "
-			;;
-		esac
-	done <<EOF
+		_exact_identities="${_exact_identities}./${_value}	${_identity}
+"
+		;;
+	esac
+done <<EOF
 $_req_scope
 EOF
-	if [ "$#" -eq 0 ] && [ -z "$_exact_targets" ]; then
-		echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
-		run_status idle
-		exit 0
-	fi
+if ! library_sweep_enabled && [ "$#" -eq 0 ] && [ -z "$_exact_targets" ]; then
+	echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
+	run_status idle
+	exit 0
 fi
 
 # Scope file lists for the pass: whole show roots in "$@" (or "." for a sweep) plus exact
@@ -277,10 +284,20 @@ delivery_state() {
 # Whether a loose .srt beside the stem still belongs to the current video: review_apply's own
 # rule ("video-newer" when the video was replaced after the subtitle was written, "no-video"
 # when the video is gone). A queued Apply rebuild runs at the next window, possibly hours
-# later, so the identity is re-checked here, where the video is rewritten. An unreadable
-# state is "unknown" and does not skip: the delivery_state guard above still applies.
+# later, so the identity is re-checked here, where the video is rewritten. $2 is the
+# "size mtime_ns" recorded when Apply queued the rebuild ("" for a legacy request).
+# Fails closed: an unreadable check is "unknown" and the caller skips the stem.
 waiting_state() {
-	python3 -c "import review_apply,sys; print(review_apply.waiting_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "unknown"
+	python3 -c 'import review_apply,sys; i=(sys.argv[2] if len(sys.argv)>2 else "").split(); print(review_apply.waiting_state(sys.argv[1], i[0] if i else None, i[1] if len(i)>1 else None))' "$1" "${2:-}" </dev/null 2>/dev/null || echo "unknown"
+}
+
+# The "size mtime_ns" recorded for an exact target when Apply queued it, or empty.
+recorded_identity() {
+	while IFS='	' read -r _t _ident; do
+		[ "$_t" = "$1" ] && { printf '%s\n' "$_ident"; return 0; }
+	done <<EOF
+$_exact_identities
+EOF
 }
 
 # True when this stem was named exactly by a request (an Apply rebuild), rather than found by
@@ -345,14 +362,22 @@ list_sidecars "$@" |
 	# possibly hours later. Never assemble an old subtitle onto a replaced (or vanished) release.
 	# Scoped to a request that named the stem exactly; a sweep's own stems keep their behaviour.
 	if is_exact_target "$stem"; then
-		_wstate=$(waiting_state "$stem")
+		_wstate=$(waiting_state "$stem" "$(recorded_identity "$stem")")
 		case "$_wstate" in
+		replaced)
+			echo "skip: $stem's video was replaced since Apply queued its rebuild"
+			continue
+			;;
 		video-newer)
 			echo "skip: $stem's video is newer than its .srt (replaced release)"
 			continue
 			;;
 		no-video)
 			echo "skip: $stem has a .srt but no video"
+			continue
+			;;
+		unknown)
+			echo "skip: cannot tell whether $stem's subtitle belongs to its video"
 			continue
 			;;
 		esac
