@@ -70,6 +70,7 @@ import ordering
 import punctuation
 import qc
 import reflow
+import spend_ledger
 from common import (
     STAMP_SUFFIX,
     TRANSCRIBE_VERSION,
@@ -377,12 +378,53 @@ def _invalidate_provider_check_cache(provider_name: str | None = None, clip_path
         _write_provider_check_cache(passed)
 
 
-def _load_model():
+def _log_asr_sweep_estimate(provider, videos) -> None:
+    """Log the sweep's estimated hosted spend and how many episodes fit under the monthly limit."""
+    estimates = []
+    for video in videos:
+        try:
+            estimates.append(provider.estimate_cost(asr_provider.ASRRequest(audio_path=str(video))))
+        except Exception:  # noqa: BLE001 - an estimation failure means unknown price, not a crash before the sweep
+            estimates.append(None)
+    report = spend_ledger.estimate_sweep(estimates)
+    label = provider.label()
+    episodes = report["episodes"]
+    limit = report["limit_usd"]
+    spent = report["spent_usd"]
+    if not report["known_price"]:
+        if report["limit_enabled"]:
+            log(
+                f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost unknown; "
+                f"spent ${spent:.2f} of ${limit:.2f} limit; provider {label!r} has no known price so the "
+                f"monthly spending limit cannot enforce it; the limit cannot be enforced for this service — "
+                f"set {spend_ledger.MONTHLY_LIMIT_ENV}=0 to turn the limit off; 0 of {episodes} episodes fit under the limit"
+            )
+        else:
+            log(
+                f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost unknown; "
+                f"monthly spending limit is off; all {episodes} episode(s) fit"
+            )
+        return
+    total = report["estimated_cost_usd"]
+    if not report["limit_enabled"]:
+        log(
+            f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost ${total:.2f}; "
+            f"monthly spending limit is off; all {episodes} episode(s) fit"
+        )
+        return
+    log(
+        f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost ${total:.2f}; "
+        f"spent ${spent:.2f} of ${limit:.2f} limit; {report['fits']} of {episodes} episodes fit under the limit"
+    )
+
+
+def _load_model(provider=None):
     """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected,
     or a registered hosted provider's adapter after its test clip proves it returns word timestamps."""
     provider_name = _provider_name()
     if provider_name:
-        provider = asr_provider.create_provider(provider_name)
+        if provider is None:
+            provider = asr_provider.create_provider(provider_name)
         clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
         cache_key = _provider_check_key(provider_name, clip_path)
         passed = _read_provider_check_cache() if cache_key else set()
@@ -1980,12 +2022,20 @@ def main():
     # The model is loaded ONLY when something actually needs the decoder. A text-only
     # sweep otherwise paid a ~40s GPU model load to perform zero transcription, which
     # would have made the cheap tier quietly not cheap.
+    provider = None
+    if provider_name and transcribe_todo:
+        try:
+            provider = asr_provider.create_provider(provider_name)
+            _log_asr_sweep_estimate(provider, transcribe_todo)
+        except (asr_provider.ASRProviderError, spend_ledger.SpendLimitError) as e:
+            log(f"FATAL: {e}")
+            sys.exit(2)
     if transcribe_todo and common.stop_requested():
         # the loops below break on their first check; do not pay the load for nothing
         log("stop requested: not loading the model")
     elif transcribe_todo:
         try:
-            globals()["WMODEL"] = _load_model()
+            globals()["WMODEL"] = _load_model(provider) if provider is not None else _load_model()
         except asr_provider.ASRProviderError as e:
             log(f"FATAL: {e}")
             sys.exit(2)

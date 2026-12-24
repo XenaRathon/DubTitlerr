@@ -61,7 +61,7 @@ class PricedProvider(asr_provider.ASRProvider):
         self.calls.append(request.audio_path)
         if self.delay:
             time.sleep(self.delay)
-        if self.fail and request.audio_path != "clip.wav":
+        if self.fail and not request.audio_path.endswith("clip.wav"):
             raise RuntimeError("network broke after upload")
         return _word_result(self.cost_usd)
 
@@ -194,13 +194,14 @@ def test_concurrent_loops_cannot_spend_past_the_limit(monkeypatch):
     assert spend_ledger.monthly_spend_usd() == 1.0
 
 
-def test_failed_requests_and_the_setup_clip_count_toward_the_limit(monkeypatch):
+def test_failed_requests_and_the_setup_clip_count_toward_the_limit(monkeypatch, tmp_path):
     import spend_ledger
 
     monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "2.0")
     provider = PricedProvider(estimate=1.0, fail=True)
-    clip = os.path.join(os.getcwd(), "clip.wav")
-    provider.check_word_timestamps(clip, duration_seconds=1.0)
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF-fake-clip")
+    provider.check_word_timestamps(str(clip), duration_seconds=1.0)
     assert spend_ledger.monthly_spend_usd() == 1.0, "the setup test clip was billed"
 
     with pytest.raises(asr_provider.ASRProviderError) as failed:
@@ -224,7 +225,7 @@ def test_a_successful_result_replaces_the_reservation_with_its_reported_cost(mon
     assert spend_ledger.monthly_spend_usd() == pytest.approx(0.01)
 
 
-def test_a_service_with_no_known_price_requires_the_limit_to_be_turned_off(monkeypatch):
+def test_a_service_with_no_known_price_requires_the_limit_to_be_turned_off(monkeypatch, tmp_path):
     provider = UnknownPriceProvider()
     model = asr_provider.ProviderModel(provider)
     with pytest.raises(asr_provider.ASRProviderError) as refused:
@@ -237,8 +238,10 @@ def test_a_service_with_no_known_price_requires_the_limit_to_be_turned_off(monke
     assert "0" in message and "turn" in lowered
     assert provider.calls == []
 
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF-fake-clip")
     with pytest.raises(asr_provider.ASRProviderError):
-        provider.check_word_timestamps("clip.wav", duration_seconds=1.0)
+        provider.check_word_timestamps(str(clip), duration_seconds=1.0)
     assert provider.calls == [], "the setup clip is refused before it is sent too"
 
     monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0")
@@ -274,6 +277,38 @@ def test_before_a_sweep_the_log_says_when_the_limit_cannot_be_enforced(capsys):
     assert "cannot enforce" in out.lower()
     assert "ASR_MONTHLY_LIMIT_USD" in out and "0" in out
     assert "estimated cost unknown" in out.lower()
+
+
+def test_main_logs_the_sweep_estimate_before_transcribing(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("ASR_BACKEND", "priced")
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    clip = tmp_path / "clip.wav"
+    clip.write_bytes(b"RIFF-fake-clip")
+    monkeypatch.setenv("ASR_PROVIDER_TEST_CLIP", str(clip))
+    provider = PricedProvider(estimate=0.25)
+    asr_provider.register_provider("priced", provider)
+    try:
+        videos = []
+        for i in range(5):
+            video = tmp_path / f"ep{i}.mkv"
+            video.write_bytes(b"x" * 1000)
+            videos.append(video)
+        monkeypatch.setattr(generate, "WhisperModel", lambda *a, **k: (_ for _ in ()).throw(AssertionError("local")))
+        monkeypatch.setattr(generate, "load_glossary", lambda: None)
+        monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "glossaries"))
+        monkeypatch.setattr(generate, "GLOSS", {"show": "show"})
+        monkeypatch.setattr(generate, "process", lambda video: "ok")
+        monkeypatch.setattr(sys, "argv", ["generate.py", *[str(video) for video in videos]])
+
+        generate.main()
+    finally:
+        asr_provider.unregister_provider("priced")
+
+    out = capsys.readouterr().out
+    assert "hosted ASR sweep estimate" in out
+    assert "estimated cost $1.25" in out
+    assert "4 of 5 episodes fit under the limit" in out
+    assert "FATAL" not in out
 
 
 def test_local_backends_never_use_the_spend_ledger(monkeypatch):
