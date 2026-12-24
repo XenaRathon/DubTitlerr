@@ -90,14 +90,23 @@ Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each i
 `parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI provides `init` and
 `backup DEST`, plus the migration commands `census ROOT`, `import ROOT`, `export ROOT` and
 `prune ROOT` (all take `--db`; `import`/`export`/`prune` are dry-run unless `--apply` is given,
-`export` accepts `--kind`, and `--json` prints a machine-readable result). Import commits each row
-before unlinking its legacy file, imports dependencies first with `.dubtitles.done` last, resumes
-after a crash, stops on a conflict with a newer or different file, and never touches deliverables,
-mux backups, recovery markers or foreign `.bak`/`.tmp` files. Export restores every moved sidecar
-byte for byte with its recorded modification time and mode; `prune` drops episodes whose video is
-gone, matching video extensions case-insensitively and reporting paths that escape the library root
-as skipped instead of pruning them. Nothing in the pipeline reads or writes the store yet, so
-sidecar files and all existing behaviour stay unchanged.
+`export` accepts `--kind`, `prune` accepts `--force`, and `--json` prints a machine-readable
+result). Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
+until the pipeline reads the store it still reads the sidecar files that import moves out of the
+tree, and removing `.done` stamps can start re-transcription. The commands also refuse to apply
+while an unexpired row in `episode_leases` is held. Import commits each row before unlinking its
+legacy file, verifies the file's inode, size and mtime again before unlinking, imports
+dependencies first with `.dubtitles.done` last, resumes after a crash, stops on a conflict with a
+newer or different file, and never touches deliverables, mux backups, recovery markers or foreign
+`.bak`/`.tmp` files; symlinked state files and symlinked directories are reported as skipped, and
+names that are not valid UTF-8 are skipped rather than crashing. Export restores every moved
+sidecar byte for byte at its original path spelling (including NFD names) with its recorded
+modification time, mode and ownership, and restores parent directory mtimes; `prune` drops
+episodes whose video is gone, matching extensions case-insensitively and NFD/NFC names, reporting
+paths that escape the library root as skipped instead of pruning them, and refusing to run when no
+episode video is found or more than 10% of episodes would be removed unless `--force` is passed.
+Nothing in the pipeline reads or writes the store yet, so sidecar files and all existing behaviour
+stay unchanged.
 
 Per **show** rather than per episode: `.lastrun.json` and the glossary's
 `.acquire-cache.json`.
