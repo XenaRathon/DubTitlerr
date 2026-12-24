@@ -342,13 +342,72 @@ def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], st
 
 
 _TAG_BODY = r"[^\[\](){}<>\r\n]{1,24}"
-_NON_SPEECH_TAG_RE = re.compile(rf"\[{_TAG_BODY}\]|\({_TAG_BODY}\)|\{{{_TAG_BODY}\}}|<{_TAG_BODY}>")
+_BRACKET_TAG_RE = re.compile(rf"\[{_TAG_BODY}\]|\({_TAG_BODY}\)|\{{{_TAG_BODY}\}}|<{_TAG_BODY}>")
+# Explicit non-speech tags transcribers emit. Anything else in brackets is speech and must match words[].
+NON_SPEECH_TAGS = frozenset(
+    {
+        "applause",
+        "applause and laughter",
+        "background music",
+        "background noise",
+        "beep",
+        "breathing",
+        "cheering",
+        "cheers",
+        "chuckle",
+        "chuckles",
+        "clears throat",
+        "cough",
+        "coughs",
+        "crosstalk",
+        "door closes",
+        "door opens",
+        "door slam",
+        "door slams",
+        "footsteps",
+        "gasp",
+        "gasps",
+        "groan",
+        "groans",
+        "inaudible",
+        "laughter",
+        "laughter and applause",
+        "laughs",
+        "music",
+        "music playing",
+        "musica",
+        "música",
+        "noise",
+        "phone ringing",
+        "sigh",
+        "sighs",
+        "silence",
+        "snickers",
+        "soft music",
+        "static",
+        "unintelligible",
+        "upbeat music",
+    }
+)
+
+
+def _tag_body(tag: str) -> str:
+    body = tag[1:-1] if len(tag) >= 2 and tag[0] in "[({<" and tag[-1] in "])}>" else tag
+    return unicodedata.normalize("NFC", body).strip()
+
+
+def _is_non_speech_tag(tag: str) -> bool:
+    body = _tag_body(tag)
+    if body and all(char in "♪♫ " for char in body):
+        return True
+    key = re.sub(r"\s+", " ", body.strip("♪♫ ").strip().casefold())
+    return bool(key) and key in NON_SPEECH_TAGS
 
 
 def _ignored_tags(text: str) -> list[str]:
-    """Bracketed non-speech tags that the word check strips from ``text``."""
+    """Listed non-speech tags that the word check strips from ``text``."""
     normalised = unicodedata.normalize("NFC", text)
-    return [match.group(0) for match in _NON_SPEECH_TAG_RE.finditer(normalised)]
+    return [match.group(0) for match in _BRACKET_TAG_RE.finditer(normalised) if _is_non_speech_tag(match.group(0))]
 
 
 def _short_tag(tag: str, limit: int = TAG_LOG_LIMIT) -> str:
@@ -379,9 +438,12 @@ def _usage_numbers(value, prefix: str = "") -> list[str]:
 
 
 def _word_fingerprint(text: str) -> str:
-    """NFC-normalised, case- and punctuation-insensitive letters, ignoring bracketed tags."""
+    """NFC-normalised, case- and punctuation-insensitive letters, ignoring only listed non-speech tags."""
     text = unicodedata.normalize("NFC", text)
-    text = _NON_SPEECH_TAG_RE.sub(" ", text)
+    text = _BRACKET_TAG_RE.sub(
+        lambda match: " " if _is_non_speech_tag(match.group(0)) else match.group(0),
+        text,
+    )
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
@@ -617,10 +679,23 @@ class GeminiProvider(asr_provider.ASRProvider):
         return document, _usage_cost_usd(document)
 
     def _log_chunk(self, offset: float, timed_words: int, ignored_tags: list[str], document: dict) -> None:
-        usage = ", ".join(_usage_numbers(document.get("usageMetadata"))) or "none"
-        tags = ", ".join(_short_tag(self._redact(tag)) for tag in ignored_tags) or "none"
-        message = f"Gemini chunk at {offset:.1f}s: timed words={timed_words}; usageMetadata: {usage}; ignored tags: {tags}"
-        print(self._redact(message), flush=True)
+        # Logging is diagnostic only: no failure here may raise or change a billed chunk's outcome.
+        try:
+            usage = ", ".join(_usage_numbers(document.get("usageMetadata"))) or "none"
+            tags = ", ".join(_short_tag(self._redact(tag)) for tag in ignored_tags) or "none"
+            message = f"Gemini chunk at {offset:.1f}s: timed words={timed_words}; usageMetadata: {usage}; ignored tags: {tags}"
+            message = self._redact(message)
+            try:
+                print(message, flush=True)
+            except (UnicodeError, ValueError):
+                try:
+                    print(message.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
+                except (OSError, UnicodeError, ValueError):
+                    pass
+            except OSError:
+                pass
+        except Exception:
+            pass
 
     def _parse_and_log(self, document: dict, offset: float) -> _ParsedChunk:
         logged = [False]
