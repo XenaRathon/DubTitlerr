@@ -415,18 +415,15 @@ def export_episode(
         print(f"export: {episode_title}: refusing output path: {exc}", file=sys.stderr)
         return None
 
-    # Extract over the legacy .ass name only when no published file lives there; if one
-    # does, use a private temp path so a failed read or extraction can never damage it.
-    if os.path.exists(legacy_ass_path):
-        try:
-            fd, extract_path = tempfile.mkstemp(dir=out_dir, prefix=".dubtitlerr-extract-", suffix=".ass")
-            os.close(fd)
-            os.unlink(extract_path)
-        except OSError as exc:
-            print(f"export: {episode_title}: cannot prepare extraction file: {exc}", file=sys.stderr)
-            return None
-    else:
-        extract_path = legacy_ass_path
+    # Extract in a private directory in the OS temp area, never inside out_dir: a hard kill
+    # mid-extraction must leave nothing in the published checkout that publish_subtitles.sh's
+    # git add -A could commit. The final .ass.xz/.srt are written atomically below.
+    try:
+        extract_dir = tempfile.TemporaryDirectory(prefix="dubtitlerr-extract-", ignore_cleanup_errors=True)
+    except OSError as exc:
+        print(f"export: {episode_title}: cannot prepare extraction temp directory: {exc}", file=sys.stderr)
+        return None
+    extract_path = os.path.join(extract_dir.name, "extract.ass")
     try:
         try:
             extracted = extractor(video, index, extract_path)
@@ -448,7 +445,7 @@ def export_episode(
             )
             return None
     finally:
-        _remove_quietly(extract_path)
+        extract_dir.cleanup()
     # Match main's text-mode read: universal newlines normalised CRLF (and lone CR) to LF
     # before content_hash, so published CRLF .ass files do not churn their manifest hash.
     ass_text = ass_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
