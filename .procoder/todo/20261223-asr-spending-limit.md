@@ -68,10 +68,43 @@ Outcome: added the monthly spending limit and cost estimate for hosted speech se
 - The estimate is shown in the builder log (the story allows "dashboard or log"); no web/review_server changes were needed beyond the registry entry that the existing Settings page renders.
 - `cost_usd` is now consumed by `ASRProvider.run` to settle the reservation instead of being dropped downstream.
 
+### Result (reviewer 126c41c fix round)
+
+Outcome: fixed all three should-fix findings and the cost nit from `reviewer-126c41c.json`: the sweep estimate now probes and passes real audio duration, hitting the monthly limit stops the sweep with one FATAL message without marking anything failed, a ledger write failure after a billed call warns and returns the result while keeping the durable reservation, and `cost_usd=0.0`/non-numeric values can no longer erase a reservation.
+
+#### What changed
+
+- `generate.py`: `_log_asr_sweep_estimate()` probes each episode with `media_duration(video)` (falling back to `duration_seconds=None` on probe failure) and passes it in `ASRRequest(duration_seconds=...)`; main catches `ASRSpendLimitError` in the transcript loop (and batch loops) to remove `.dubtitles.fail`, log one `FATAL:` message and exit 2 without `_record_episode_failure` or a crash file, so later episodes are not extracted or billed.
+- `asr_provider.py`: added `ASRSpendLimitError(ASRProviderError)` and `run()` now raises it for `SpendLimitError`; `_settle_quietly()` wraps every settle call (success and failure paths), catches ledger write errors, logs a redacted `WARNING:` and returns the already-billed `ASRResult` while the durable estimated reservation remains on disk; docs state providers must report `cost_usd=None`, not `0.0`, when unknown.
+- `spend_ledger.py`: `_cost()` accepts only finite non-negative int/float (rejects bools and numeric strings); `_reported_cost()` treats `0.0`, negative, non-numeric and missing values as unknown so `settle()` keeps the estimated reservation instead of zeroing it; `settle()` docstring documents the `None` contract.
+- `changelog.d/asr-spending-limit.md`: updated to mention measured-duration estimates, sweep stop on limit, write-failure handling and zero-cost safety.
+- `tests/test_asr_spend.py`: added failing tests for real-duration estimation, mid-sweep limit stop/no failed markers/no later extraction, ledger write failure after billed call, and `cost_usd=0.0`/numeric-string reservation preservation.
+
+#### Test-first and verification evidence
+
+- Failing tests committed alone first: `a786859` (`20261223-asr-spending-limit: failing tests for reviewer findings`) touched only `tests/test_asr_spend.py`; RED run `4 failed, 13 passed in 0.39s` (`/tmp/spend2-red2.txt`).
+- Implementation commit: `fe897f1` (`20261223-asr-spending-limit: fix reviewer findings`); no push.
+- Targeted suite (`test_asr_spend`, `test_asr_provider`, `test_generate_batch`, `test_asr_audiocpp`, `test_asr_result`, `test_generate`, `test_settings_registry`, `test_settings_api`, `test_dockerfile_copy`, `test_settings_registry_scan`) → `322 passed in 3.92s` (exit 0); `tests/test_asr_spend.py` → `17 passed in 0.59s`.
+- Full Python suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (`/tmp/spend2-full-suite.txt`).
+- `ruff check` on changed Python files → `All checks passed!`; `procoder format` clean on changed files.
+- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` → `9 clean, 0 unformatted, 0 unchecked, 1 out of scope, 88 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/spend2-gate.txt`).
+
+#### Acceptance criteria
+
+- [x] Settings has a monthly limit a user can change or turn off; default $5 unchanged (registry/API tests still pass).
+- [x] No request is sent over the limit; mid-sweep refusal stops immediately with exit 2 and marks nothing failed; retries/billed failures and setup clip still count; ledger write failure keeps the reservation and returns the billed result.
+- [x] Before a sweep the log shows estimated cost using real measured audio duration and how many episodes fit under the limit.
+- [x] Local turbo and audio.cpp behaviour unchanged (existing tests and ledger-isolation tests pass).
+
+#### Escalations / notes
+
+- None outside `Owns:`.
+
 ## Review
 
 126c41c reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-asr-spending-limit/reviewer-126c41c.json
 criteria 2/4 met; not met: 2 (The ledger itself is strong (multi-process flock race 5/5 exact at spend=3.0, UTC rollover immune to TZ=America/New_York, all 6 corrupt ledger shapes fail closed, under-estimate settle blocks next request). However, F2 (asr_provider.py:150, generate.py:2039): a mid-sweep spend limit refusal is downgraded to generic ASRProviderError, so generate.main() does NOT stop — it extracts and bills subsequent cheaper episodes. F3 (asr_provider.py:158): an unhandled SpendLimitError from settle() after a billed transcribe() drops the already-billed ASRResult, causing a retry and double-billing on the next sweep.), 3 (F1 (generate.py:386): _log_asr_sweep_estimate() calls provider.estimate_cost(ASRRequest(audio_path=str(video))) with duration_seconds=None. Verified directly: a duration-priced provider (request.duration_seconds * 0.01) logs 'estimated cost unknown; 0 of 1 episodes fit under the limit', and a mock provider whose 10s episode costs $0.50 logged '$0.20; 2 of 2 fit'.)
+
 1. [F1] `generate.py:386` — should-fix: _log_asr_sweep_estimate() calls provider.estimate_cost(ASRRequest(audio_path=str(video))) with duration_seconds=None. Every real duration-priced hosted speech provider (Gemini, Fish, Google STT, OpenAI) prices by audio duration and returns None when duration_seconds is missing. Verified directly in probe: (a) a duration-priced provider logged 'estimated cost unknown; 0 of 1 episodes fit under the limit'; (b) a provider returning $0.50 for 10s and $0.10 otherwise logged '$0.20; 2 of 2 episodes fit under the limit'. Fix: probe duration with media_duration(video) (falling back to None on probe failure) and pass duration_seconds to ASRRequest in _log_asr_sweep_estimate(), and add a duration-priced provider test.
 2. [F2] `asr_provider.py:150` — should-fix: When the monthly spending limit is hit mid-sweep, generate.main() does not stop the sweep. ASRProvider.run() turns SpendLimitError into plain ASRProviderError (not a subclass), so main() catches it in the generic per-episode except block, marks the episode as failed, and keeps calling extract_wav and transcribe on every remaining episode. Verified directly in probe: under a $0.35 limit (clip $0.01 -> $0.10 actual), ep1 ($0.50) was refused with 'ERROR ASRProviderError monthly ASR spending limit $0.35 would be exceeded', then ep2 ($0.10) was extracted, transcribed, and returned ok (extracted=['ep1.mkv', 'ep2.mkv'], transcribed=[('clip.wav', None), ('a.wav', 1.0)]). Fix: raise an ASRSpendLimitError(ASRProviderError) subclass (matching ASRWordTimestampsError) and catch it in generate.main() to remove .fail, log FATAL, and exit 2 immediately.
 3. [F3] `asr_provider.py:158` — should-fix: Post-transcribe spend_ledger.settle(reservation, cost_usd=result.cost_usd) runs outside any try/except. Verified directly in probe: if settle() raises SpendLimitError (e.g. disk full or read-only mount after transcribe() succeeded), raw SpendLimitError escapes (violating the single ASRProviderError boundary) and the already-billed ASRResult is discarded — causing the next sweep to re-send and double-bill the episode. Fix: catch spend_ledger.SpendLimitError around the success-path settle(), log a warning (the durable reservation at the estimated cost remains on disk), and return result.
