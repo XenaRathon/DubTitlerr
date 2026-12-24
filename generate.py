@@ -305,6 +305,68 @@ def _model_version() -> str:
     return getattr(fw, "__version__", "unknown") if fw is not None else "unknown"
 
 
+FALLBACK_TO_LOCAL_ENV = "ASR_FALLBACK_TO_LOCAL"
+_BOOL_TRUE = ("1", "true", "yes", "on")
+_LOCAL_FALLBACK_CACHE: dict = {}
+
+
+def _fallback_to_local_enabled() -> bool:
+    """Whether ASR_FALLBACK_TO_LOCAL asks for a local faster-whisper fallback (default off)."""
+    return os.environ.get(FALLBACK_TO_LOCAL_ENV, "").strip().lower() in _BOOL_TRUE
+
+
+def _hosted_fallback_enabled() -> bool:
+    """True only when a hosted provider is selected and the fallback setting is on.
+
+    Local backends (faster-whisper, audio.cpp) never enter the fallback path."""
+    if not _fallback_to_local_enabled():
+        return False
+    try:
+        return _provider_name() is not None
+    except asr_provider.ASRProviderError:
+        return False
+
+
+def _fallback_info(provider_name: str, error: BaseException) -> dict:
+    """The fallback record written into words.json, the QC sidecar and logs."""
+    return {
+        "used": True,
+        "provider": provider_name,
+        "backend": "faster-whisper",
+        "model": MODEL,
+        "reason": str(error),
+        "exc_type": type(error).__name__,
+        "at": time.time(),
+    }
+
+
+def _load_local_fallback_model():
+    """Load (and reuse) the local faster-whisper model for a hosted-service fallback.
+
+    Uses the configured WHISPER_MODEL (default large-v3-turbo), ASR_DEVICE, COMPUTE_TYPE and MODEL_DIR,
+    exactly like the local faster-whisper backend."""
+    key = (MODEL, ASR_DEVICE, COMPUTE, MODEL_DIR, WhisperModel)
+    model = _LOCAL_FALLBACK_CACHE.get(key)
+    if model is None:
+        model = WhisperModel(MODEL, device=ASR_DEVICE, compute_type=COMPUTE, download_root=MODEL_DIR)
+        _LOCAL_FALLBACK_CACHE[key] = model
+    return model
+
+
+class _FallbackLocalModel:
+    """Local faster-whisper model used when the hosted provider failed during setup.
+
+    Carries the fallback record so process() can write it into the episode's output metadata."""
+
+    def __init__(self, model, fallback_info):
+        self.model = model
+        self.fallback_info = fallback_info
+
+    def transcribe(self, audio_path, **kwargs):
+        kwargs.pop("duration_seconds", None)
+        return self.model.transcribe(audio_path, **kwargs)
+
+
 PROVIDER_CHECK_CACHE_FILE = ".asr_provider_check.json"
 
 
@@ -424,21 +486,36 @@ def _log_asr_sweep_estimate(provider, videos) -> None:
 
 def _load_model(provider=None):
     """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected,
-    or a registered hosted provider's adapter after its test clip proves it returns word timestamps."""
+    or a registered hosted provider's adapter after its test clip proves it returns word timestamps.
+
+    With ASR_FALLBACK_TO_LOCAL on, a hosted provider that fails its setup check falls back to the local
+    faster-whisper model, wrapped so the episodes record that the fallback was used."""
     provider_name = _provider_name()
     if provider_name:
-        if provider is None:
-            provider = asr_provider.create_provider(provider_name)
-        clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
-        cache_key = _provider_check_key(provider_name, clip_path)
-        passed = _read_provider_check_cache() if cache_key else set()
-        if cache_key and cache_key in passed:
+        try:
+            if provider is None:
+                provider = asr_provider.create_provider(provider_name)
+            clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
+            cache_key = _provider_check_key(provider_name, clip_path)
+            passed = _read_provider_check_cache() if cache_key else set()
+            if cache_key and cache_key in passed:
+                return asr_provider.ProviderModel(provider)
+            provider.check_word_timestamps(clip_path)
+            if cache_key:
+                passed.add(cache_key)
+                _write_provider_check_cache(passed)
             return asr_provider.ProviderModel(provider)
-        provider.check_word_timestamps(clip_path)
-        if cache_key:
-            passed.add(cache_key)
-            _write_provider_check_cache(passed)
-        return asr_provider.ProviderModel(provider)
+        except asr_provider.ASRProviderError as e:
+            if not _hosted_fallback_enabled():
+                raise
+            if isinstance(e, asr_provider.ASRWordTimestampsError):
+                _invalidate_provider_check_cache()
+            info = _fallback_info(provider_name, e)
+            log(
+                f"asr fallback: hosted provider {provider_name!r} failed during setup "
+                f"({type(e).__name__}: {e}); using local faster-whisper model={MODEL}"
+            )
+            return _FallbackLocalModel(_load_local_fallback_model(), info)
     if _asr_backend() in AUDIOCPP_BACKENDS:
         import asr_audiocpp
 
@@ -767,8 +844,12 @@ def write_words(
     confidence_source=None,
     confidence_missing_fields=None,
     backend=None,
+    fallback=None,
 ):
     """Persist the word list so a TEXT-tier change can re-run without the GPU.
+
+    ``fallback`` (optional) records that a hosted provider failed and the transcript came from the local
+    faster-whisper model; it is output metadata only and never part of the cache identity.
 
     Written at exactly one point: AFTER punctuation.restore() has mutated word["text"]
     in place, and BEFORE reflow splits anything. That is what makes a replay free of the
@@ -817,6 +898,8 @@ def write_words(
             "words": words,
         }
     )
+    if fallback:
+        doc["fallback"] = fallback
     _atomic_write(out_for(stem + WORDS_SUFFIX), lambda f: json.dump(doc, f))
 
 
@@ -1185,6 +1268,7 @@ def text_stages(
     confidence_source=None,
     confidence_missing_fields=None,
     backend=None,
+    fallback=None,
 ):
     """Everything downstream of the word list: reflow, glossary correction, the
     hallucination gate, layout re-validation, and the srt/conf write.
@@ -1200,6 +1284,16 @@ def text_stages(
     if confidence_missing_fields is None:
         confidence_missing_fields = inferred_missing
     backend = backend or _backend_name()
+    if fallback:
+        rec.count("asr_fallback", 1)
+        rec.event(
+            priority=True,
+            reason="asr_fallback",
+            provider=fallback.get("provider"),
+            backend=fallback.get("backend"),
+            model=fallback.get("model"),
+            detail=fallback.get("reason"),
+        )
     if confidence_source != "whisper":
         missing = ",".join(confidence_missing_fields) or "none"
         log(f"  confidence: backend={backend} source={confidence_source} missing={missing}")
@@ -1401,17 +1495,15 @@ def process_text(video):
             source = inferred_source
         if missing is None:
             missing = inferred_missing
-    return text_stages(
-        stem,
-        words,
-        segments,
-        doc.get("audio_duration"),
-        rec,
-        stem + ".dubtitles.fail",
-        confidence_source=source,
-        confidence_missing_fields=missing,
-        backend=backend,
-    )
+    stage_kwargs = {
+        "confidence_source": source,
+        "confidence_missing_fields": missing,
+        "backend": backend,
+    }
+    fallback = doc.get("fallback")
+    if fallback is not None:
+        stage_kwargs["fallback"] = fallback
+    return text_stages(stem, words, segments, doc.get("audio_duration"), rec, stem + ".dubtitles.fail", **stage_kwargs)
 
 
 def _preflight_video(video):
@@ -1538,6 +1630,51 @@ def _transcribe_wav(wav, duration_seconds=None):
     return _coerce_asr_result(list(segs))
 
 
+def _transcribe_local_wav(model, wav):
+    """Transcribe one WAV with a local faster-whisper model (never a provider-only keyword)."""
+    beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
+    raw = model.transcribe(
+        wav,
+        language="en",
+        task="transcribe",
+        beam_size=beam_size,
+        best_of=beam_size,
+        word_timestamps=True,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.9,
+        log_prob_threshold=-2.0,
+        initial_prompt=INITIAL_PROMPT,
+    )
+    if isinstance(raw, asr_result.ASRResult):
+        return raw
+    segs, _info = raw
+    return _coerce_asr_result(list(segs))
+
+
+def _transcribe_with_fallback(wav, duration_seconds=None):
+    """Run the configured model, falling back to local faster-whisper only when the setting is on.
+
+    Returns ``(segments, fallback_info_or_None)``. A hosted failure with the setting off re-raises
+    unchanged; local backends never reach the fallback branch."""
+    try:
+        return _transcribe_wav(wav, duration_seconds=duration_seconds), None
+    except asr_provider.ASRProviderError as e:
+        if not _hosted_fallback_enabled():
+            raise
+        try:
+            provider_name = _provider_name()
+        except asr_provider.ASRProviderError:
+            provider_name = "hosted"
+        info = _fallback_info(provider_name or "hosted", e)
+        log(
+            f"asr fallback: hosted provider {info['provider']!r} failed ({type(e).__name__}: {e}); "
+            f"transcribing with local faster-whisper model={MODEL}"
+        )
+        local = _load_local_fallback_model()
+        return _transcribe_local_wav(local, wav), info
+
+
 def _transcribe_batch_wavs(wavs):
     """Run the configured ASR model over several extracted WAVs in one batch call."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
@@ -1561,7 +1698,7 @@ def _transcribe_batch_wavs(wavs):
     return out
 
 
-def _commit_transcription(video, stem, idx, fail, segs, audio_duration):
+def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=None):
     """Persist one episode's transcription: words.json first, then every text stage."""
     result = _coerce_asr_result(segs)
     words, segments = _segs_to_words(result)
@@ -1572,6 +1709,15 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration):
         os.remove(fail)  # transcription finished -> clear in-flight mark
     except OSError:
         pass
+    try:
+        common.clear_stage(stem, "transcribe")  # a successful (or fallback) transcription clears an earlier failure
+    except (OSError, ValueError):
+        pass
+    for crash_path in {common.out_path(stem + ".dubtitles.crash.json"), out_for(stem + ".dubtitles.crash.json")}:
+        try:
+            os.remove(crash_path)
+        except OSError:
+            pass
     # A0: restore sentence punctuation to the WORD LIST before anything splits it. This has
     # to happen here and not in repair.py: repair edits card text, but by then the cards are
     # already split and timed, so the text would read better while the boundaries stayed
@@ -1586,31 +1732,26 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration):
     # output is already committed by this point, so a failed sidecar write costs the
     # episode its cheap path, not its run. It is COUNTED, because an uncacheable episode
     # that says nothing looks identical to one that simply needed transcribing.
+    words_kwargs = {
+        "initial_prompt": INITIAL_PROMPT,
+        "confidence_source": result.confidence_source,
+        "confidence_missing_fields": missing_fields,
+        "backend": backend,
+    }
+    stage_kwargs = {
+        "confidence_source": result.confidence_source,
+        "confidence_missing_fields": missing_fields,
+        "backend": backend,
+    }
+    if fallback is not None:
+        words_kwargs["fallback"] = fallback
+        stage_kwargs["fallback"] = fallback
     try:
-        write_words(
-            stem,
-            words,
-            segments,
-            audio_duration,
-            initial_prompt=INITIAL_PROMPT,
-            confidence_source=result.confidence_source,
-            confidence_missing_fields=missing_fields,
-            backend=backend,
-        )
+        write_words(stem, words, segments, audio_duration, **words_kwargs)
     except Exception as e:
         rec.count("words_missing")
         log("words.json write failed (episode stays GPU-only):", stem, e)
-    return text_stages(
-        stem,
-        words,
-        segments,
-        audio_duration,
-        rec,
-        fail,
-        confidence_source=result.confidence_source,
-        confidence_missing_fields=missing_fields,
-        backend=backend,
-    )
+    return text_stages(stem, words, segments, audio_duration, rec, fail, **stage_kwargs)
 
 
 def process(video):
@@ -1627,8 +1768,12 @@ def process(video):
             open(fail, "w").close()  # mark in-flight (a segfault here leaves the
         except OSError:
             pass  # marker, so a resume skips this poison file)
-        segs = _transcribe_wav(wav, duration_seconds=audio_duration)
-    return _commit_transcription(video, stem, idx, fail, segs, audio_duration)
+        segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
+    if fallback is None:
+        fallback = getattr(WMODEL, "fallback_info", None)
+    if fallback is None:
+        return _commit_transcription(video, stem, idx, fail, segs, audio_duration)
+    return _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback)
 
 
 def _prepare_batch(videos):
@@ -1664,10 +1809,13 @@ def _prepare_batch(videos):
     return td, results, ready
 
 
-def _commit_batch_item(item, segs, results):
+def _commit_batch_item(item, segs, results, fallback=None):
     video, stem, idx, fail, _wav, audio_duration = item
     try:
-        status = _commit_transcription(video, stem, idx, fail, segs, audio_duration)
+        if fallback is None:
+            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration)
+        else:
+            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback)
     except RuntimeError:
         raise
     except Exception as e:
@@ -1683,7 +1831,7 @@ def _commit_batch_item(item, segs, results):
 def _transcribe_one_batch_item(item, results):
     video, _stem, _idx, _fail, wav, audio_duration = item
     try:
-        segs = _transcribe_wav(wav, duration_seconds=audio_duration)
+        segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
     except (RuntimeError, asr_provider.ASRSpendLimitError):
         raise
     except Exception as e:
@@ -1691,7 +1839,26 @@ def _transcribe_one_batch_item(item, results):
         _record_episode_failure(video, e)
         results[video] = "error"
         return
-    _commit_batch_item(item, segs, results)
+    if fallback is None:
+        fallback = getattr(WMODEL, "fallback_info", None)
+    if fallback is None:
+        _commit_batch_item(item, segs, results)
+    else:
+        _commit_batch_item(item, segs, results, fallback=fallback)
+
+
+def _retry_batch_one_by_one(ready, results):
+    for _video, _stem, _idx, fail, _wav, _duration in ready:
+        try:
+            os.remove(fail)
+        except OSError:
+            pass
+    for item in ready:
+        try:
+            open(item[3], "w").close()
+        except OSError:
+            pass
+        _transcribe_one_batch_item(item, results)
 
 
 def process_batch(videos, *, prepared=None):
@@ -1713,21 +1880,17 @@ def process_batch(videos, *, prepared=None):
             return results
         try:
             batch_out = list(_transcribe_batch_wavs([item[4] for item in ready]))
-        except (RuntimeError, asr_provider.ASRSpendLimitError):
+        except RuntimeError:
             raise
-        except Exception as e:
-            for _video, _stem, _idx, fail, _wav, _duration in ready:
-                try:
-                    os.remove(fail)
-                except OSError:
-                    pass
+        except asr_provider.ASRSpendLimitError as e:
+            if not _hosted_fallback_enabled():
+                raise
             log(f"  batch transcription failed ({type(e).__name__}); retrying one episode at a time")
-            for item in ready:
-                try:
-                    open(item[3], "w").close()
-                except OSError:
-                    pass
-                _transcribe_one_batch_item(item, results)
+            _retry_batch_one_by_one(ready, results)
+            return results
+        except Exception as e:
+            log(f"  batch transcription failed ({type(e).__name__}); retrying one episode at a time")
+            _retry_batch_one_by_one(ready, results)
             return results
         for item, out in zip(ready, batch_out, strict=False):
             segs = out[0] if isinstance(out, tuple) else out
@@ -1845,15 +2008,21 @@ def _run_status(video, sweep):
 
 def _record_episode_failure(video, e):
     """Non-GPU failure path shared by the single and batch loops: clear the in-flight
-    marker so the next sweep retries the episode and persist the crash record."""
+    marker so the next sweep retries the episode and persist the crash record and a
+    failed transcribe stage record so the dashboard shows the episode and its reason."""
     stem = os.path.splitext(video)[0]
     try:
         os.remove(stem + ".dubtitles.fail")
     except OSError:
         pass
+    msg = str(e)
+    try:
+        common.write_stage(stem, "transcribe", "backend-unreachable", msg)
+    except (OSError, ValueError):
+        pass
     try:
         with open(out_for(stem + ".dubtitles.crash.json"), "w") as f:
-            json.dump({"path": video, "exc_type": type(e).__name__, "msg": str(e), "time": time.time()}, f)
+            json.dump({"path": video, "exc_type": type(e).__name__, "msg": msg, "time": time.time()}, f)
     except OSError:
         pass
 
@@ -2037,22 +2206,44 @@ def main():
     # sweep otherwise paid a ~40s GPU model load to perform zero transcription, which
     # would have made the cheap tier quietly not cheap.
     provider = None
+    setup_fallback = None
     if provider_name and transcribe_todo:
         try:
             provider = asr_provider.create_provider(provider_name)
             _log_asr_sweep_estimate(provider, transcribe_todo)
         except (asr_provider.ASRProviderError, spend_ledger.SpendLimitError) as e:
-            log(f"FATAL: {e}")
-            sys.exit(2)
+            if _fallback_to_local_enabled():
+                setup_fallback = _fallback_info(provider_name, e)
+                log(
+                    f"asr fallback: hosted provider {provider_name!r} failed during setup "
+                    f"({type(e).__name__}: {e}); using local faster-whisper model={MODEL}"
+                )
+                provider = None
+            else:
+                log(f"FATAL: {e}")
+                sys.exit(2)
     if transcribe_todo and common.stop_requested():
         # the loops below break on their first check; do not pay the load for nothing
         log("stop requested: not loading the model")
     elif transcribe_todo:
         try:
-            globals()["WMODEL"] = _load_model(provider) if provider is not None else _load_model()
+            if setup_fallback is not None:
+                globals()["WMODEL"] = _FallbackLocalModel(_load_local_fallback_model(), setup_fallback)
+            else:
+                globals()["WMODEL"] = _load_model(provider) if provider is not None else _load_model()
         except asr_provider.ASRProviderError as e:
-            log(f"FATAL: {e}")
-            sys.exit(2)
+            if provider_name and _fallback_to_local_enabled() and setup_fallback is None:
+                if isinstance(e, asr_provider.ASRWordTimestampsError):
+                    _invalidate_provider_check_cache()
+                setup_fallback = _fallback_info(provider_name, e)
+                log(
+                    f"asr fallback: hosted provider {provider_name!r} failed during setup "
+                    f"({type(e).__name__}: {e}); using local faster-whisper model={MODEL}"
+                )
+                globals()["WMODEL"] = _FallbackLocalModel(_load_local_fallback_model(), setup_fallback)
+            else:
+                log(f"FATAL: {e}")
+                sys.exit(2)
     else:
         log("text-tier work only — skipping the model load")
     t0 = time.monotonic()  # V2 C1: per-show run summary

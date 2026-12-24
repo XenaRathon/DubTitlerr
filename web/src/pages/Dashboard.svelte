@@ -46,6 +46,7 @@
     stem: string;
     stage: string;
     last_outcome: string;
+    failure_reason?: string | null;
     repair_model: string | null;
     text_version: number | null;
     pending_review_count: number;
@@ -260,7 +261,7 @@
   {#if loading && !episodes.length}
     <p class="page-sub">Loading episode status…</p>
   {:else}
-    <!-- Ten columns do not fit a phone: the table scrolls inside this region (focusable, so the keyboard can too;
+    <!-- Eleven columns do not fit a phone: the table scrolls inside this region (focusable, so the keyboard can too;
          axe's scrollable-region-focusable rule requires it). -->
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
     <div class="table-scroll" role="region" aria-label="Episode status" tabindex="0">
@@ -273,6 +274,7 @@
             <th scope="col">Stage</th>
             <th scope="col">Progress</th>
             <th scope="col">Last outcome</th>
+            <th scope="col">Reason</th>
             <th scope="col">Repair model</th>
             <th scope="col">Text version</th>
             <th scope="col">Pending review</th>
@@ -300,13 +302,20 @@
                 {/if}
               </td>
               <td data-label="Last outcome">{ep.last_outcome}</td>
+              <td data-label="Reason">
+                {#if ep.failure_reason}<span class="reason">{ep.failure_reason}</span>{:else}<span
+                    class="unset"
+                  >
+                    —
+                  </span>{/if}
+              </td>
               <td data-label="Repair model">{ep.repair_model ?? '—'}</td>
               <td class="num" data-label="Text version">{ep.text_version ?? '—'}</td>
               <td class="num" data-label="Pending review">{ep.pending_review_count}</td>
               <td data-label="Updated" title={formatTime(ep.updated_at)}>{formatAgo(ep.updated_at)}</td>
             </tr>
           {:else}
-            <tr><td class="empty-row" colspan="10">No episodes on this page.</td></tr>
+            <tr><td class="empty-row" colspan="11">No episodes on this page.</td></tr>
           {/each}
         </tbody>
       </table>
@@ -370,7 +379,10 @@
     color: var(--muted);
   }
   .dashboard-table {
-    min-width: 860px;
+    min-width: 980px;
+  }
+  .reason {
+    overflow-wrap: anywhere;
   }
   .num {
     text-align: right;
@@ -402,7 +414,7 @@
     border-color: var(--accent);
     color: var(--text);
   }
-  /* Phones: ten columns cannot fit without a cramped sideways-scrolling table. Each episode becomes a
+  /* Phones: eleven columns cannot fit without a cramped sideways-scrolling table. Each episode becomes a
      labelled card; the episode name gets the full card width. Desktop keeps the table above 650px. */
   @media (max-width: 650px) {
     .dashboard-table {
@@ -454,7 +466,8 @@
     }
     .dashboard-table td:nth-child(1),
     .dashboard-table td:nth-child(3),
-    .dashboard-table td:nth-child(10) {
+    .dashboard-table td:nth-child(7),
+    .dashboard-table td:nth-child(11) {
       grid-column: 1 / -1;
     }
     .dashboard-table td.num {

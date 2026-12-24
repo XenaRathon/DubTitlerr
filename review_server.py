@@ -1125,12 +1125,50 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
     if path == "/api/status" and method == "GET":
         # ONE read of the cache global: list and fill time always come from the same fill.
         snapshot = _STEMS_CACHE
-        return review_status.handle(method, path, body, stems_cache=snapshot, open_entries=open_entries, now=time.monotonic())
+        status, payload = review_status.handle(
+            method, path, body, stems_cache=snapshot, open_entries=open_entries, now=time.monotonic()
+        )
+        if status == 200 and isinstance(payload, dict):
+            episodes = payload.get("episodes")
+            if isinstance(episodes, list):
+                for ep in episodes:
+                    if isinstance(ep, dict):
+                        ep["failure_reason"] = _status_failure_reason(ep) if ep.get("stage") == "failed" else None
+        return status, payload
     if path == "/api/glossary" and method in ("GET", "POST"):
         p = decision.principal
         who = f"{p.kind}:{p.name}" if p and p.name else ("token" if auth_required() else "anonymous")
         return review_glossary.handle(method, path, body, operator=who, role=decision.role or "user")
     return 404, {"error": "no such route"}
+
+
+def _status_failure_reason(episode: dict) -> str | None:
+    """The human reason a failed episode carries: stage detail first, else its crash record.
+
+    Only called for failed episodes on the requested page, so the status route still does no tree walk
+    and reads no sidecar for healthy rows."""
+    stem = episode.get("stem")
+    if not isinstance(stem, str) or not stem:
+        return None
+    try:
+        stages = common.read_stages(stem)
+        if isinstance(stages, dict) and stages:
+            failed = common.failed_stage(stem)
+            rec = stages.get(failed) if failed else None
+            detail = rec.get("detail") if isinstance(rec, dict) else None
+            if isinstance(detail, str) and detail.strip():
+                return detail.strip()
+    except Exception:
+        pass
+    try:
+        with open(common.out_path(stem + ".dubtitles.crash.json"), encoding="utf-8") as f:
+            doc = json.load(f)
+        msg = doc.get("msg") if isinstance(doc, dict) else None
+        if isinstance(msg, str) and msg.strip():
+            return msg.strip()
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 def _js(value: str) -> str:

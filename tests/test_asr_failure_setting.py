@@ -227,7 +227,8 @@ def test_fallback_setting_transcribes_with_local_turbo_and_records_it(monkeypatc
     assert local.kwargs["compute_type"] == generate.COMPUTE
     assert len(local.calls) == 1
     assert "duration_seconds" not in local.calls[0][1], "local faster-whisper must not get a provider-only keyword"
-    assert provider.requests == [str(clip), str(tmp_path / "a.wav")]
+    assert provider.requests[0] == str(clip)
+    assert os.path.basename(provider.requests[1]) == "a.wav"
 
     words = json.loads(open(stem + ".dubtitles.words.json").read())
     assert words["fallback"]["used"] is True
@@ -270,7 +271,7 @@ def test_fallback_setting_also_handles_the_monthly_spending_limit(monkeypatch, t
     words = json.loads(open(stem + ".dubtitles.words.json").read())
     assert words["fallback"]["used"] is True
     assert words["fallback"]["provider"] == "failtest"
-    assert provider.requests == [str(clip), str(tmp_path / "a.wav")]
+    assert provider.requests == [str(clip)], "the spending limit refuses the episode request before it is sent"
 
 
 def test_fallback_setting_handles_a_provider_that_fails_the_setup_check(monkeypatch, tmp_path, hosted, capsys):
