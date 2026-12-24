@@ -30,3 +30,40 @@ Test first: failing tests in their own commit, record the failing run, then impl
 ## Evidence
 
 ## Result
+
+### Result
+
+Outcome: added the monthly spending limit and cost estimate for hosted speech services. `ASR_MONTHLY_LIMIT_USD` is on by default at $5.00, editable in Settings (0 turns it off); every hosted request reserves its estimated cost in a durable, lock-protected monthly ledger before it is sent, including the setup test clip, retries and failed requests; no request is sent that would exceed the limit across restarts or concurrent loops; and the builder logs the sweep estimate and how many episodes fit before transcribing. Local faster-whisper/turbo and audio.cpp paths are untouched.
+
+#### What changed
+
+- `spend_ledger.py` (new): persistent UTC-month ledger at `CONFIG_DIR/asr-spend.json` with atomic fsync + replace writes and sidecar `flock` plus an in-process thread lock; `reserve()` refuses over-limit requests and providers with no known price while the limit is on (naming `ASR_MONTHLY_LIMIT_USD=0` to turn it off), `settle()` keeps the estimate on failure and replaces it with reported `cost_usd` on success, and `estimate_sweep()` computes estimated total and episodes that fit.
+- `asr_provider.py`: `ASRProvider.run()` runs the provider's `pre_request`, reserves the estimated cost through `spend_ledger` before `transcribe()` (so overriding `pre_request` cannot bypass it), keeps the reservation on failures, settles the actual cost from `ASRResult.cost_usd` on success, and converts `SpendLimitError` into the existing redacted `ASRProviderError`. Docs updated.
+- `generate.py`: added `_log_asr_sweep_estimate()` and call it in `main()` before model load/transcription; it logs estimated cost, month spent of limit, `N of M episodes fit under the limit`, or unknown-price / limit-off wording. `_load_model(provider=None)` reuses the provider created for the estimate; local paths still call `_load_model()` with no argument.
+- `settings_registry.py`: added first-wave editable `ASR_MONTHLY_LIMIT_USD` (transcription, float, default 5.0, min 0, max 100000, scope `gen`, applies `next_show`) with help explaining $5 default, 0 off, and unknown-price refusal. The generic Settings UI/API expose it.
+- `Dockerfile.builder`: added `spend_ledger.py` to the container COPY line.
+- `changelog.d/asr-spending-limit.md`: feature and contract-change note.
+- Tests: new `tests/test_asr_spend.py` (13 tests covering registry default/validation, settings API change/off, persistence across restart, month rollover, concurrent loops, failed requests + setup clip, actual `cost_usd`, unknown-price refusal with limit on and allowance with 0, sweep estimate logs and unknown-price log, main integration log before sweep, local faster-whisper and audio.cpp not touching the ledger). Updated `tests/test_settings_registry.py` first-wave list and `tests/test_asr_provider.py` fixture to turn the limit off for its no-price stub providers (spending has its own test file).
+
+#### Test-first and verification evidence
+
+- Failing tests committed alone first: `7c48e71` (`20261223-asr-spending-limit: failing tests for monthly spending limit`) touched only `tests/test_asr_spend.py` and `tests/test_settings_registry.py`; RED run `14 failed, 34 passed in 0.55s` (`/tmp/spend-red.txt`), including missing `spend_ledger`, missing sweep-estimate helper, missing registry key, and no limit enforcement.
+- Implementation commit: `f4463bc` (`20261223-asr-spending-limit: monthly spending ledger and sweep estimate`); no push.
+- Targeted suite: `tests/test_asr_spend.py tests/test_asr_provider.py tests/test_generate_batch.py tests/test_settings_registry.py tests/test_settings_api.py tests/test_settings_api_write.py tests/test_dockerfile_copy.py tests/test_settings_registry_scan.py` → `161 passed in 1.43s` (exit 0). Broader targeted run including `test_asr_result.py`, `test_generate.py` → `273 passed in 2.95s`.
+- Full Python suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (`/tmp/spend-full-suite2.txt`). (First full run exposed 9 existing `test_generate_batch.py` monkeypatched `_load_model` lambdas taking no args; fixed main to call `_load_model()` unchanged when no hosted provider is selected, then reran.)
+- Web unit tests (web source untouched) with temporary symlink to the main checkout's `web/node_modules` (removed afterwards): `cd web && npm test` → `122 pass, 0 fail, 2 skipped` (bundle tests skip without a built `web/dist`).
+- `ruff check` on changed Python files → `All checks passed!`; `procoder format` clean on all changed files.
+- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` → `9 clean, 0 unformatted, 0 unchecked, 1 out of scope, 83 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/spend-gate.txt`).
+
+#### Acceptance criteria
+
+- [x] Settings has a monthly limit a user can change or turn off; the default is $5. Tested via registry default/validation and `PUT /api/settings` in `test_monthly_limit_setting_defaults_to_five_and_is_editable` / `test_monthly_limit_can_be_changed_or_turned_off_through_settings_api`.
+- [x] No request is sent once it would take the month's estimated spend over the limit, including after restarts and across concurrent loops; retries and billed failures count. Tested by `test_requests_stop_at_the_monthly_limit_and_the_ledger_survives_restart`, `test_the_monthly_limit_rolls_over_to_a_new_month`, `test_concurrent_loops_cannot_spend_past_the_limit`, `test_failed_requests_and_the_setup_clip_count_toward_the_limit`, `test_a_successful_result_replaces_the_reservation_with_its_reported_cost`, and `test_a_service_with_no_known_price_requires_the_limit_to_be_turned_off`.
+- [x] Before a sweep the dashboard or log shows the estimated cost and how many episodes fit under the limit. Tested by `test_before_a_sweep_the_log_shows_estimated_cost_and_how_many_episodes_fit`, `test_before_a_sweep_the_log_says_when_the_limit_cannot_be_enforced`, and `test_main_logs_the_sweep_estimate_before_transcribing`.
+- [x] Local turbo and audio.cpp behaviour is unchanged. Existing generate/audio.cpp tests pass; `test_local_backends_never_use_the_spend_ledger` and `test_audio_cpp_backend_never_uses_the_spend_ledger` assert no ledger is created for either local backend.
+
+#### Escalations / notes
+
+- None outside `Owns:`.
+- The estimate is shown in the builder log (the story allows "dashboard or log"); no web/review_server changes were needed beyond the registry entry that the existing Settings page renders.
+- `cost_usd` is now consumed by `ASRProvider.run` to settle the reservation instead of being dropped downstream.
