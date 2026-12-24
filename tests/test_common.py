@@ -16,12 +16,27 @@ import os
 import types
 
 import pysubs2
+import pytest
 
 import common
 
 
 def ev(text="hello", style="Default", start=0, end=1000, comment=False):
     return pysubs2.SSAEvent(text=text, style=style, start=start, end=end, type="Comment" if comment else "Dialogue")
+
+
+@pytest.mark.parametrize("ext", [".MKV", ".Mp4", ".m4V"])
+def test_find_video_matches_video_extensions_case_insensitively(tmp_path, ext):
+    video = tmp_path / ("episode" + ext)
+    video.write_bytes(b"x")
+
+    assert common.find_video(str(tmp_path / "episode")) == str(video)
+
+
+def test_find_video_does_not_match_a_different_base_name(tmp_path):
+    (tmp_path / "episode 2.MKV").write_bytes(b"x")
+
+    assert common.find_video(str(tmp_path / "episode")) is None
 
 
 def test_write_stage_merges_and_stamps_at(tmp_path, monkeypatch):

@@ -163,7 +163,7 @@ common.OUTPUT_ROOT = ""
 name = {name!r}
 arg = sys.argv[-1]
 for suffix in (".dubtitles.conf.json", ".eng.dubtitles.srt", ".mkv", ".mp4"):
-    if arg.endswith(suffix):
+    if arg.lower().endswith(suffix):
         stem = arg[: -len(suffix)]
         break
 with open(os.environ["CALLLOG"], "a") as f:
@@ -181,6 +181,8 @@ if mode == "silent":  # exits 0 without recording anything
 if mode != "ok":
     common.write_stage(stem, name, mode)
     sys.exit(0)
+if name == "mux" and not os.path.exists(arg):
+    sys.exit(9)
 common.write_stage(stem, name, "ok")
 if name == "signs":
     open(stem + ".eng.dubtitles.ass", "w").close()
@@ -290,9 +292,7 @@ def test_a_failed_stage_scan_never_prints_complete(tmp_path, monkeypatch):
     common.write_stage(stem, "repair", "ok")
     _fake_bin(tmp_path, "ffmpeg")
     wrapper = tmp_path / "fakebin" / "python3"
-    wrapper.write_text(
-        f'#!/bin/sh\ncase "$2" in *failed_stage*) exit 1 ;;\nesac\nexec {shlex.quote(sys.executable)} "$@"\n'
-    )
+    wrapper.write_text(f'#!/bin/sh\ncase "$2" in *failed_stage*) exit 1 ;;\nesac\nexec {shlex.quote(sys.executable)} "$@"\n')
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     res = _run(tmp_path, root)
     assert "MERGE PASS COMPLETE" not in res.stdout, res.stdout + res.stderr
@@ -536,3 +536,50 @@ def test_sweep_on_still_merges_every_show(tmp_path):
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "true", "REQUESTS_DIR": str(rdir)})
     assert (root / "Requested" / "ep01.eng.dubtitles.ass").exists()
     assert (root / "Second" / "ep01.eng.dubtitles.ass").exists()
+
+
+def test_merge_pass_muxes_a_video_with_an_upper_case_extension(tmp_path):
+    root, stem = _episode(tmp_path)
+    (root / "Show" / "ep01.mkv").rename(root / "Show" / "ep01.MKV")
+
+    res, calls = _gated_run(tmp_path, root)
+
+    assert calls == ["repair ep01", "signs ep01", "mux ep01"], (calls, res.stdout, res.stderr)
+    assert "MERGE PASS COMPLETE" in res.stdout
+
+
+def test_mux_mode_on_an_upper_case_video_leaves_one_muxed_video(tmp_path, monkeypatch):
+    import mux
+
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    video = tmp_path / "ep.MKV"
+    video.write_bytes(b"original-bytes")
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    monkeypatch.setattr(
+        mux,
+        "identify",
+        lambda p: {
+            "tracks": [
+                {"id": 0, "type": "video", "properties": {}},
+                {"id": 1, "type": "audio", "properties": {"language": "eng"}},
+            ]
+        },
+    )
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+
+    def fake_run(cmd, **kw):
+        out = cmd[cmd.index("-o") + 1]
+        with open(out, "wb") as handle:
+            handle.write(b"muxed-payload")
+
+    monkeypatch.setattr(mux.subprocess, "run", fake_run)
+
+    assert mux.process(str(video), apply=True) == "muxed"
+    videos = sorted(p.name for p in tmp_path.iterdir() if p.is_file() and p.suffix.lower() in common.VIDEO_EXTS)
+    assert videos == ["ep.mkv"]
+    final = tmp_path / "ep.mkv"
+    assert final.read_bytes() == b"muxed-payload"
+    assert common.stamp_valid(common.read_stamp(str(tmp_path / ("ep" + common.STAMP_SUFFIX))), str(final))
