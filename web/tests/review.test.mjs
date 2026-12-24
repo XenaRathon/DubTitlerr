@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { blank, changedWordCount, diffParts, nextOpenIndex, timecode } from '../src/review.ts';
+import {
+  blank,
+  blockingCorrection,
+  changedWordCount,
+  diffParts,
+  nextOpenIndex,
+  timecode,
+} from '../src/review.ts';
 
 test('diff preserves the exact original and proposed words including untrusted HTML', () => {
   const original = 'A <script>factory</script> is here.';
@@ -53,4 +60,19 @@ test('changedWordCount counts only words removed from the original, not inserted
   assert.equal(changedWordCount('The blue compass is ours.', 'The compass is ours.'), 1);
   assert.equal(changedWordCount('Wait me', 'Wait for me'), 0, 'a pure insertion removes no original words');
   assert.equal(changedWordCount('Meet me at the harbor', 'Meet me at the harbor.'), 0);
+});
+
+test('a blank correction identifies the row that blocks saving', () => {
+  const rows = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  const drafts = {
+    a: { verdict: 'reject', text: '' },
+    b: { verdict: 'correct', text: ' \u200b' },
+    c: { verdict: 'accept', text: '' },
+  };
+  assert.equal(blockingCorrection(rows, drafts), rows[1]);
+  assert.equal(
+    blockingCorrection(rows, { a: { verdict: 'correct', text: 'We need a factory.' } }),
+    undefined,
+  );
+  assert.equal(blockingCorrection([], {}), undefined);
 });
