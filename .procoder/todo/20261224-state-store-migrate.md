@@ -83,6 +83,23 @@ Fixed the critic findings from `critic-c40d7ed.json` (commits `033fa6e` tests fi
 
 - `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`: exit 0, `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 41 hygiene finding(s) (0 blocking)` (`/tmp/state-migrate3-gate.txt`).
 
+### Round 4 fixes
+
+Fixed the reviewer findings from `reviewer-213d1e0.json` (failing tests first at `f5f0929`, fix at `a96c03c`, merged `origin/main` at `02dbb22`).
+
+- **A (migration lease for the whole apply):** all apply commands (`import`, `export`, `prune`) now acquire a migration lease row in `episode_leases` for every affected episode at the start of `--apply`, with owner `state-migrate`, a unique token and a 300 s expiry. The row is renewed before each file and before export/prune row work; if another owner replaces or expires the lease, the command raises `StateStoreError` and leaves the remaining legacy files and rows in place. Active leases still refuse the command before acquisition, expired leases for the affected episodes are replaced, and the lease rows are released in a `finally` block. A pipeline lease acquisition now conflicts with the migration lease for the whole run instead of racing a one-time check.
+- **B (verify current bytes before unlink):** `_unlink_verified` now receives the imported bytes, opens the file with `O_NOFOLLOW`, checks dev/inode/size/mtime with `fstat`, reads the current bytes and compares them with the imported payload, then re-checks `lstat` identity before unlinking. A same-size, same-mtime in-place overwrite is kept and reported as changed.
+- **C (export exit on skipped rows):** `export` exits 1 whenever `result["skipped"]` is non-empty (dry-run or `--apply`) as well as on a dry-run mismatch, so a scripted rollback cannot mistake a skipped row for a successful restore.
+- Docs and changelog updated for migration leases, byte verification and export exit status.
+
+#### Round 4 Evidence
+
+- Failing tests committed first at `f5f0929`; before the fix they failed on missing migration lease rows, same-size/same-mtime rewrite before unlink, external lease replacement mid-import, export lease rows and export skipped exit status.
+- `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -o addopts="" -q --disable-warnings --tb=short tests/test_state_store_migrate.py tests/test_state_store.py` -> 80 passed.
+- Full suite after merging `origin/main`: `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -o addopts="" -q --disable-warnings --tb=short` -> 6977 passed, 1 skipped, 2 warnings in 423.36s (`/tmp/state-migrate4-full2.log`).
+- `ruff format --check` and `ruff check state_store.py tests/test_state_store_migrate.py`: clean.
+- Gate: `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 49 hygiene finding(s) (0 blocking)` (`/tmp/state-migrate4-gate2.txt`).
+
 ## Review
 
 ccda942 reviewer @ reviewer: REJECT, verdict file reviews/20261224-state-store-migrate/reviewer-ccda942.json
@@ -103,6 +120,7 @@ criteria 3/3 met
 
 213d1e0 reviewer @ code-coder3 (acting reviewer): REJECT, verdict file reviews/20261224-state-store-migrate/reviewer-213d1e0.json
 criteria 3/3 met
+
 1. [A] `state_store.py:993` — should-fix: The active-lease refusal is a single check at the start of import/export/prune (also lines 1164 and 1332) and no migration lease or lock is acquired. Probe in a mktemp -d library: pre-create the episodes row for Show/Ep, start import --apply with no lease, then insert an unexpired episode_leases row while the first _read_legacy is running; import never re-checks, returns 0, imports both words and done, and unlinks both files while the lease is held. A pipeline starting mid-apply is neither refused nor locked, so it can still race sidecar writes or lose its .done stamps.
 2. [B] `state_store.py:933` — should-fix: _unlink_verified compares only dev/inode, size and mtime_ns; it never verifies the current bytes. Probe: give Ep.dubtitles.words.json payload AAAA with a fixed mtime, overwrite it in place with BBBB (same size) and restore the same mtime between _read_legacy and unlink; the fresh lstat matches, so import returns 0, commits the old AAAA payload, and deletes the file now holding BBBB. This drops the changed state the safeguard is meant to keep (for example on a coarse-mtime media filesystem or any writer restoring mtime); compare current bytes or a hash, or hold an exclusive lock, before unlinking.
 3. [C] `state_store.py:1183` — should-fix: export_library catches InvalidRelpath for a row, appends it to skipped, and main returns 0 for every apply run regardless of skipped (line 1499; dry-run also ignores skipped). Probe: import Show/Ep, then replace the Show directory with a symlink to an outside directory and run export --apply --json; it returns exit 0 with written 0, files [], and both rows skipped, restoring no files (the previous behavior raised StateStoreError and exited 1). A scripted rollback sees success while the .done stamp is missing and the pipeline re-transcribes.
