@@ -415,18 +415,16 @@ def export_episode(
         print(f"export: {episode_title}: refusing output path: {exc}", file=sys.stderr)
         return None
 
-    # Extract over the legacy .ass name only when no published file lives there; if one
-    # does, use a private temp path so a failed read or extraction can never damage it.
-    if os.path.exists(legacy_ass_path):
-        try:
-            fd, extract_path = tempfile.mkstemp(dir=out_dir, prefix=".dubtitlerr-extract-", suffix=".ass")
-            os.close(fd)
-            os.unlink(extract_path)
-        except OSError as exc:
-            print(f"export: {episode_title}: cannot prepare extraction file: {exc}", file=sys.stderr)
-            return None
-    else:
-        extract_path = legacy_ass_path
+    # Always extract to a private hidden temp name: a hard kill mid-extraction must never
+    # leave a partial plain .ass at the published path, and sweep_stale_temp_files removes
+    # any leftover .dubtitlerr-extract-*.ass on the next run before the publisher commits.
+    try:
+        fd, extract_path = tempfile.mkstemp(dir=out_dir, prefix=".dubtitlerr-extract-", suffix=".ass")
+        os.close(fd)
+        os.unlink(extract_path)
+    except OSError as exc:
+        print(f"export: {episode_title}: cannot prepare extraction file: {exc}", file=sys.stderr)
+        return None
     try:
         try:
             extracted = extractor(video, index, extract_path)
