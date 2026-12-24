@@ -127,7 +127,11 @@ def _determine_outcome(stages: dict, default: str = "unknown") -> str:
 
 
 def _behind_on_version_or_mode(stamp: dict) -> bool:
-    """The part of common.stale_tiers that needs no video: a tier version behind, or delivered in the other mode."""
+    """The part of common.stale_tiers that needs no video: a tier version behind, or delivered in the other mode.
+    A shared download is terminal for this exact video, as common.stale_tiers treats it: a version bump or a mode
+    switch must not make the status view show it stale."""
+    if common.stamp_is_shared(stamp):
+        return False
     tv = common._tier_version(stamp, "transcribe_version")
     xv = common._tier_version(stamp, "text_version")
     mode = common.current_output_mode()
