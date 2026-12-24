@@ -1765,7 +1765,7 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     except Exception as e:
         # The hosted request already billed and these words are committed, so the next sweep
         # would re-bill the whole episode: mark the failure so it counts as a strike.
-        if _result_billed(result):
+        if _result_billed(result, fallback):
             try:
                 setattr(e, HOSTED_BILLED_COMMIT_ATTR, True)
             except (AttributeError, TypeError):
@@ -2177,9 +2177,20 @@ _UNBILLED_PREFIX_RES = (
 )
 
 
-def _result_billed(result):
-    """Whether a transcription result reports a billed cost (a hosted request that ran)."""
+def _result_billed(result, fallback=None):
+    """Whether a transcription result reports a billed cost (a hosted request that ran).
+
+    A positive cost is billed and an explicit 0.0 is not. A hosted result whose provider
+    reported no cost (cost_usd=None) kept its estimated spend reservation, so it counts
+    as billed too -- unless the episode fell back to local transcription (fallback set)."""
     cost = getattr(result, "cost_usd", None)
+    if cost is None:
+        if fallback is not None:
+            return False
+        try:
+            return _provider_name() is not None
+        except asr_provider.ASRProviderError:
+            return False
     return isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost > 0
 
 
