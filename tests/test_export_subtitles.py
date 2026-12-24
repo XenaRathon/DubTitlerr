@@ -1087,6 +1087,77 @@ def test_main_sweeps_stale_temp_files_from_the_subtitles_tree(tmp_path):
     assert real_srt.read_bytes() == b"published srt"
 
 
+def test_a_hard_kill_mid_extraction_leaves_no_published_ass_and_the_next_sweep_removes_the_temp(tmp_path):
+    """Critic N6 on #219: when no legacy .ass is published, extraction used the published
+    .ass path directly, so a hard kill left a partial plain .ass at the published name and
+    sweep_stale_temp_files removed nothing -- publish_subtitles.sh's git add -A would commit
+    it. Reproduce with a child process that writes partial bytes and calls os._exit(9)."""
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    season_dir = out_root / "One Pace" / "Season 31"
+    season_dir.mkdir(parents=True)
+    published_xz = season_dir / "One Pace - S31E01.ass.xz"
+    published_srt = season_dir / "One Pace - S31E01.srt"
+    published_xz.write_bytes(b"published xz")
+    published_srt.write_bytes(b"published srt")
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = f"""
+import os, sys
+sys.path.insert(0, {repo_root!r})
+import tools.export_subtitles as es
+
+def killed_extractor(video, index, out_path):
+    with open(out_path, "wb") as handle:
+        handle.write(b"[Script Info]\\npartial extraction")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os._exit(9)
+
+es.export_episode(
+    {ep!r},
+    {str(out_root)!r},
+    probe=lambda video: 700.0,
+    stream_finder=lambda video: 3,
+    extractor=killed_extractor,
+)
+"""
+    proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True)
+    assert proc.returncode == 9, proc.stderr
+
+    published_ass = season_dir / "One Pace - S31E01.ass"
+    assert not published_ass.exists(), "a killed export must not leave a plain .ass at the published name"
+    leftovers = list(season_dir.glob(".dubtitlerr-extract-*.ass"))
+    assert leftovers, "the partial extraction should be left only under a sweepable hidden temp name"
+    assert all(es.is_stale_temp_name(path.name) for path in leftovers)
+    assert published_xz.read_bytes() == b"published xz"
+    assert published_srt.read_bytes() == b"published srt"
+
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    code = es.main(
+        [
+            "--show",
+            "One Pace",
+            "--media-root",
+            str(media_root),
+            "--out",
+            str(out_root),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--decisions-dir",
+            str(tmp_path / "decisions"),
+        ]
+    )
+
+    assert code == 0
+    assert not published_ass.exists()
+    assert not list(season_dir.glob(".dubtitlerr-extract-*.ass")), "the next run's sweep must remove the temp"
+    assert set(path.name for path in season_dir.iterdir()) == {published_xz.name, published_srt.name}
+
+
 def test_export_episode_refuses_a_show_name_that_escapes_out_root(tmp_path, monkeypatch):
     import tools.export_subtitles as es
 
