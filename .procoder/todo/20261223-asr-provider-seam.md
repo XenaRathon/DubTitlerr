@@ -1,6 +1,6 @@
 # feat(asr): one plug-in point for hosted speech services, refusing any without word timestamps
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: full
@@ -31,13 +31,40 @@ User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: e
 
 ## Acceptance criteria
 
-- [ ] A provider is added by implementing one interface; a test registers a fake provider and runs it through the generate stage with no change to pipeline code.
-- [ ] Selecting a provider whose test clip returns no word timestamps fails with a clear message and no episode audio is sent.
-- [ ] API keys are read by environment variable name and never logged or written to subtitle, stamp or cache files.
-- [ ] Provider failures raise one typed error and never fall back to another model.
-- [ ] Local turbo and audio.cpp behaviour is unchanged.
+- [x] A provider is added by implementing one interface; a test registers a fake provider and runs it through the generate stage with no change to pipeline code.
+- [x] Selecting a provider whose test clip returns no word timestamps fails with a clear message and no episode audio is sent.
+- [x] API keys are read by environment variable name and never logged or written to subtitle, stamp or cache files.
+- [x] Provider failures raise one typed error and never fall back to another model.
+- [x] Local turbo and audio.cpp behaviour is unchanged.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=5430267f447ad43c96646757cb3d7d0c3188345ff34b08ac631e732fe3f57cc1 -->
+
+Head: babdb4d886ec1853a459f48dd147126d2870a06b
+Criteria sha256: 878d23604df4b27f54c9b391320a058239b3e8082b8a159847e57443996c17ad
+
+- reviewer: code-reviewer; review_sha 5daf83600791629de99db9bd997b6d35249617db; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-provider-seam/reviewer-5daf836.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha 704be3bf08110bdd14b8ad999459ff4ff277f6cb; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-provider-seam/critic-704be3b.json; findings: 0 blocker, 0 should-fix, 3 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474545524/job/159071822025 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474545524/job/159071822253 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474545524/job/159071822338 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159072087589                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474549175/job/159071829067 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474549175/job/159071829322 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474549175/job/159071828579 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474549175/job/159071828942 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474549175/job/159071829124 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51474549175/job/159071828952 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -135,12 +162,14 @@ criteria 5/5 met
 
 5daf836 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-provider-seam/reviewer-5daf836.json
 criteria 5/5 met
+
 1. [F1] `generate.py:2027` — nit: Both _transcribe_wav() (line 1463) and main() (line 2027) call _invalidate_provider_check_cache() when ASRWordTimestampsError propagates. Harmless because the second call finds the key already removed and skips writing, just redundant.
 2. [F2] `` — info: Checks: git-ro HEAD equals 5daf83600791629de99db9bd997b6d35249617db; criteria_sha256 matches 878d2360...; git-ro status clean; diff origin/main...HEAD stays inside Owns (plus previously accepted 1-token Dockerfile.builder COPY edit); test-first commit 6405e20 verified test-only (tests/test_asr_provider.py, +85/-1). Cache location verified: CONFIG_DIR defaults to /config (settings_registry.py:144, generate.py:315), mounted read-write in compose.yaml (${CONFIG_ROOT:-./dubtitlerr-config}:/config), and neither review_glossary.list_shows() (scans GLOSSARY_DIR) nor review_requests.list_shows() (scans _anime_root()) lists /config. Batch mode requires hasattr(WMODEL, 'transcribe_batch'), which ProviderModel lacks, so episodes never bypass the main() ASRWordTimestampsError handler. Targeted tests passed (420 passed in 4.27s across 8 modules including test_review_glossary.py). Mutation probes verified R1 and R2 tests fail when their fixes are reverted. Full suite and procoder check from Result were not re-run in this sandbox.
 
 704be3b critic @ critic: PASS, verdict file reviews/20261223-asr-provider-seam/critic-704be3b.json
 criteria 5/5 met
 prior findings: R1 fixed, R2 fixed, F1 confirmed, F2 confirmed
+
 1. [N1] `generate.py:2027` — nit: A provider that returns timed words for the short test clip but untimed text for full episodes still bills one clip and one episode per show per sweep. Each show's run re-checks the clip (it passes and is cached again), bills its first episode, is refused and exits 2. gen_loop then moves on to the next show and does the same. That is bounded (one episode per show every RESCAN_INTERVAL) and every run logs FATAL, so it is not the unbounded loop from R1. To end it, write a provider-refused marker and stop the pass, as gen_loop already does for exit 78 (_gpu_config_stop), until the settings change.
 2. [N2] `settings_registry.py:392` — nit: Carried from b33a9b1 N4: the settings page still saves a mistyped ASR_BACKEND, which then stops every show with exit 2.
 3. [N3] `` — nit: Carried: the branch commits are not Conventional Commits; a conventional squash-merge title fixes this.
