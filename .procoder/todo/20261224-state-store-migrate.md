@@ -64,6 +64,25 @@ Fixed the reviewer findings from `reviewer-ccda942.json` (commits `9ec32b9` test
 
 - `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`: exit 0, `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 26 hygiene finding(s) (0 blocking)` (`/tmp/state-migrate2-gate.txt`).
 
+### Round 3 fixes
+
+Fixed the critic findings from `critic-c40d7ed.json` (commits `033fa6e` tests first, `2179568` implementation, `8935308` docs/changelog, `e025bce` merge of `origin/main`).
+
+- B1: export writes each row back at the original path spelling recorded in `meta.legacy_path` (so NFD show and episode names round-trip byte for byte and no NFC duplicate folder appears); `prune` locates directories component by component matching NFC-normalised names on both sides and matches video names after NFC and casefolding. Names that are not valid UTF-8 are skipped and reported as skipped by census/import, and `canonical_relpath` rejects them with `InvalidRelpath` so export/prune cannot bind surrogates to SQLite.
+- S1: `prune` refuses to plan or apply when no episode video is found at all or more than 10% of episodes would be removed, with `--force` to override, guarding an unmounted library.
+- S2: `_unlink_verified` now re-checks inode, size and mtime before unlinking and keeps the file on any change; apply commands refuse while an unexpired `episode_leases` row is held; the wiki now tells operators to stop the container before `import --apply` or `export --apply`.
+- S3: invalid UTF-8 names no longer raise uncaught `UnicodeEncodeError`; the CLI catches SQLite/Unicode errors and prints a `state_store: error:` line without a traceback.
+- N1: added tests for skipping a symlinked state file, keeping a file replaced between read and unlink, and reporting a symlinked show folder in census skipped output. Also restored parent directory mtimes and recorded/restored file uid/gid where permitted.
+
+#### Round 3 Evidence
+
+- Failing tests committed first at `033fa6e`; before the fix they failed on NFD round trip/prune, invalid UTF-8 skip/rejection, prune missing-library and >10% guards, append-before-unlink, symlinked show folder reporting, and active-lease refusal.
+- `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_state_store.py tests/test_state_store_migrate.py`: 75 passed (after merge of `origin/main`).
+- `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q`: exit 0 (`/tmp/state-migrate3-full.log`; only the pre-existing `tests/test_repair_transport_retry.py:267` thread `IndexError` warning).
+- `ruff format --check` and `ruff check state_store.py tests/test_state_store_migrate.py`: clean.
+
+- `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`: exit 0, `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 41 hygiene finding(s) (0 blocking)` (`/tmp/state-migrate3-gate.txt`).
+
 ## Review
 
 ccda942 reviewer @ reviewer: REJECT, verdict file reviews/20261224-state-store-migrate/reviewer-ccda942.json
@@ -78,5 +97,6 @@ criteria 3/3 met
 
 c40d7ed reviewer @ reviewer: PASS, verdict file reviews/20261224-state-store-migrate/reviewer-c40d7ed.json
 criteria 3/3 met
+
 1. [I1] `state_store.py:1057` — info: Round 1 findings resolved: S1 (prune InvalidRelpath skip + case-insensitive video extension matching via os.scandir), S2 (connect checks integrity before _enable_wal on schema v1 DBs), N1 (same-size/same-mtime different-payload tests, with and without sha256 meta), N2 (prune --apply raises StateStoreError on missing STATE_DB), and N3 (DELETE-mode tail-page corruption test verifies header bytes 18:20 stay \x01\x01 and no -wal file is created). Note: _episode_video_state uses entry.is_file() (follows symlinks) and catches OSError as skipped, so a dangling symlink is prunable while an unreadable dir or valid symlinked video is kept.
 2. [I2] `tests/test_state_store_migrate.py:404` — info: Checks: git-ro HEAD equals c40d7ed95984005154aa4f188e534b51f2105c0e; criteria_sha256 matches fd356b2b...; git-ro status clean before render. Commit structure: 9ec32b9 test-only (+148), d74451d strictly scoped (state_store.py +45/-16), 841a587 docs (+6/-4), ed25b30/0249f75 pure origin/main merges, c40d7ed docs. pytest test_state_store.py + test_state_store_migrate.py: 65 passed in 0.86s. Red-check on ccda942:state_store.py: symlink skip, all 4 uppercase extensions (.MKV/.MP4/.M4V/.Mkv), missing-DB prune --apply, and delete_mode tail-page WAL check all fail. Mutants against HEAD: drop_conflict_check (1 failed), drop_corrupt_quick_check (1 failed), wal_before_integrity (1 failed), lowercase_only_prune (4 failed). Full suite and procoder check were not re-run in this review.
