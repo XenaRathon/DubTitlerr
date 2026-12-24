@@ -846,6 +846,8 @@ def test_punctuation_and_casing_differences_between_text_and_words_are_accepted(
         ("Okay. [laughs]", ["Okay"]),
         ("(laughs) Okay.", ["Okay"]),
         ("{sighs} Fine.", ["Fine"]),
+        ("<laughs> Okay.", ["Okay."]),
+        ("<soft music> Hello.", ["Hello"]),
     ],
 )
 def test_bracketed_non_speech_tags_in_reply_text_are_ignored(tmp_path, monkeypatch, text, word_texts):
@@ -915,6 +917,90 @@ def test_nfc_normalised_text_and_words_are_not_refused_for_unicode_composition(t
     result = provider.run(_request(wav, duration_seconds=1.0))
 
     assert [[w.word for w in segment.words] for segment in result.segments] == [word_texts]
+
+
+def test_a_chunk_logs_ignored_tags_and_usage_counts_next_to_its_timed_word_count(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    usage = {
+        "promptTokenCount": 1234,
+        "candidatesTokenCount": 56,
+        "totalTokenCount": 1290,
+        "thoughtsTokenCount": 7,
+        "cachedContentTokenCount": 89,
+        "promptTokensDetails": [{"modality": "AUDIO", "tokenCount": 1200}],
+    }
+    provider = _gemini(
+        FakeTransport(
+            _timed_doc(
+                "[laughs] Hello [soft music] world.",
+                [("Hello", 0.1, 0.3), ("world.", 0.4, 0.7)],
+                usage=usage,
+            )
+        )
+    )
+
+    provider.run(_request(wav, duration_seconds=1.0))
+
+    out = capsys.readouterr().out
+    assert "[laughs]" in out and "[soft music]" in out
+    assert "timed words=2" in out
+    for needle in (
+        "candidatesTokenCount=56",
+        "promptTokenCount=1234",
+        "totalTokenCount=1290",
+        "thoughtsTokenCount=7",
+        "cachedContentTokenCount=89",
+        "tokenCount=1200",
+    ):
+        assert needle in out
+    assert SECRET not in out
+
+
+def test_each_chunk_logs_its_own_usage_and_timed_word_count(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        _timed_doc(
+            "Two and three.",
+            [("Two", 0.1, 0.2), ("and", 0.2, 0.3), ("three.", 0.3, 0.4)],
+            usage={"promptTokenCount": 9000, "candidatesTokenCount": 900},
+        ),
+    )
+    provider = _gemini(transport)
+
+    provider.run(_request(wav, duration_seconds=700.0))
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if "Gemini chunk at" in line]
+    assert len(lines) == 2
+    assert "timed words=1" in lines[0] and "promptTokenCount=8000" in lines[0]
+    assert "candidatesTokenCount=800" in lines[0]
+    assert "timed words=3" in lines[1] and "promptTokenCount=9000" in lines[1]
+    assert "candidatesTokenCount=900" in lines[1]
+
+
+def test_logged_ignored_tags_are_truncated_and_never_include_the_key(tmp_path, monkeypatch, capsys):
+    short_key = "gem-key-123456"
+    monkeypatch.setenv("GEMINI_API_KEY", short_key)
+    wav = _write_wav(tmp_path / "episode.wav")
+    provider = _gemini(
+        FakeTransport(
+            _timed_doc(
+                f"[{short_key}] [abcdefghijklmnopqrstuvwx] Okay.",
+                [("Okay.", 0.1, 0.3)],
+            )
+        )
+    )
+
+    provider.run(_request(wav, duration_seconds=1.0))
+
+    out = capsys.readouterr().out
+    assert short_key not in out
+    assert "[redacted]" in out
+    assert "timed words=1" in out
+    assert "abcdefghijklmnopqrstuvwx" not in out
+    assert "[abcdefghijklmnopqrst..." in out
 
 
 def test_duration_value_requires_finite_non_negative_numbers():
