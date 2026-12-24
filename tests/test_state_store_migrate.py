@@ -784,3 +784,146 @@ def test_apply_commands_refuse_while_a_pipeline_lease_is_held(tmp_path, capsys):
         assert state_store.get_artifact(conn, key, "words") is not None
     finally:
         conn.close()
+
+
+def test_import_holds_a_migration_lease_for_the_whole_apply(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    key = "Show/Season 1/Show - S01E01"
+    real_read = state_store._read_legacy
+    seen = []
+
+    def checking_read(path):
+        conn = state_store.connect(db)
+        try:
+            row = conn.execute(
+                "SELECT owner, token, expires_at FROM episode_leases WHERE relpath=?",
+                (key,),
+            ).fetchone()
+            seen.append(dict(row) if row is not None else None)
+        finally:
+            conn.close()
+        return real_read(path)
+
+    monkeypatch.setattr(state_store, "_read_legacy", checking_read)
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    assert seen and all(row is not None for row in seen), seen
+    assert {row["owner"] for row in seen} == {"state-migrate"}
+    assert all(row["token"] and (row["expires_at"] is None or row["expires_at"] > time.time()) for row in seen)
+    conn = state_store.connect(db)
+    try:
+        assert conn.execute("SELECT count(*) FROM episode_leases").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_import_keeps_a_file_overwritten_with_same_size_and_mtime_between_read_and_unlink(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    target = str(state_paths["mux.log"])
+    real_read = state_store._read_legacy
+    new_bytes = b"X" * state_paths["mux.log"].stat().st_size
+
+    def rewriting_read(path):
+        data, st = real_read(path)
+        if str(path) == target:
+            with open(path, "r+b") as f:
+                f.write(new_bytes)
+            os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        return data, st
+
+    monkeypatch.setattr(state_store, "_read_legacy", rewriting_read)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+    err = capsys.readouterr().err
+
+    assert rc == 1
+    assert "changed" in err.lower()
+    assert state_paths["mux.log"].exists()
+    assert state_paths["mux.log"].read_bytes() == new_bytes
+
+
+def test_import_aborts_and_keeps_the_file_if_an_external_lease_replaces_its_migration_lease(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    key = "Show/Season 1/Show - S01E01"
+    target = str(state_paths["words"])
+    conn = state_store.connect(db)
+    try:
+        with state_store.transaction(conn):
+            conn.execute("INSERT INTO episodes(relpath, updated_at) VALUES(?,?)", (key, time.time()))
+    finally:
+        conn.close()
+    real_read = state_store._read_legacy
+
+    def racing_read(path):
+        data, st = real_read(path)
+        if str(path) == target:
+            conn = state_store.connect(db)
+            try:
+                with state_store.transaction(conn):
+                    conn.execute("DELETE FROM episode_leases WHERE relpath=?", (key,))
+                    conn.execute(
+                        "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
+                        (key, "builder", "external", time.time(), time.time(), time.time() + 3600),
+                    )
+            finally:
+                conn.close()
+        return data, st
+
+    monkeypatch.setattr(state_store, "_read_legacy", racing_read)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+    err = capsys.readouterr().err
+
+    assert rc == 1
+    assert "lease" in err.lower()
+    assert state_paths["words"].exists()
+    assert state_paths["done"].exists()
+
+
+def test_export_apply_holds_a_migration_lease_for_the_whole_apply(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    key = "Show/Season 1/Show - S01E01"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    real_write = state_store._write_export_file
+    seen = []
+
+    def checking_write(dest, payload, meta):
+        conn = state_store.connect(db)
+        try:
+            row = conn.execute(
+                "SELECT owner, token, expires_at FROM episode_leases WHERE relpath=?",
+                (key,),
+            ).fetchone()
+            seen.append(dict(row) if row is not None else None)
+        finally:
+            conn.close()
+        return real_write(dest, payload, meta)
+
+    monkeypatch.setattr(state_store, "_write_export_file", checking_write)
+    assert state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--apply"]) == 0
+    assert seen and all(row is not None for row in seen), seen
+    assert {row["owner"] for row in seen} == {"state-migrate"}
+    conn = state_store.connect(db)
+    try:
+        assert conn.execute("SELECT count(*) FROM episode_leases").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_export_apply_exits_nonzero_when_a_row_is_skipped(tmp_path, capsys):
+    root, _video, _state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    os.rename(root / "Show", outside / "Show")
+    (root / "Show").symlink_to(outside / "Show", target_is_directory=True)
+    capsys.readouterr()
+
+    rc = state_store.main(["--db", str(db), "export", str(root), "--apply", "--json"])
+    out = json.loads(capsys.readouterr().out)
+
+    assert rc != 0
+    assert out["skipped"]
+    assert out["files"] == []
