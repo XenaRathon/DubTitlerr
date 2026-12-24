@@ -95,8 +95,9 @@ before unlinking its legacy file, imports dependencies first with `.dubtitles.do
 after a crash, stops on a conflict with a newer or different file, and never touches deliverables,
 mux backups, recovery markers or foreign `.bak`/`.tmp` files. Export restores every moved sidecar
 byte for byte with its recorded modification time and mode; `prune` drops episodes whose video is
-gone. Nothing in the pipeline reads or writes the store yet, so sidecar files and all existing
-behaviour stay unchanged.
+gone, matching video extensions case-insensitively and reporting paths that escape the library root
+as skipped instead of pruning them. Nothing in the pipeline reads or writes the store yet, so
+sidecar files and all existing behaviour stay unchanged.
 
 Per **show** rather than per episode: `.lastrun.json` and the glossary's
 `.acquire-cache.json`.
