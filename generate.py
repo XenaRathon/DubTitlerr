@@ -383,7 +383,11 @@ def _log_asr_sweep_estimate(provider, videos) -> None:
     estimates = []
     for video in videos:
         try:
-            estimates.append(provider.estimate_cost(asr_provider.ASRRequest(audio_path=str(video))))
+            duration = media_duration(str(video))
+        except Exception:  # noqa: BLE001 - an unreadable file means unknown duration, never a crash before the sweep
+            duration = None
+        try:
+            estimates.append(provider.estimate_cost(asr_provider.ASRRequest(audio_path=str(video), duration_seconds=duration)))
         except Exception:  # noqa: BLE001 - an estimation failure means unknown price, not a crash before the sweep
             estimates.append(None)
     report = spend_ledger.estimate_sweep(estimates)
@@ -1680,7 +1684,7 @@ def _transcribe_one_batch_item(item, results):
     video, _stem, _idx, _fail, wav, audio_duration = item
     try:
         segs = _transcribe_wav(wav, duration_seconds=audio_duration)
-    except RuntimeError:
+    except (RuntimeError, asr_provider.ASRSpendLimitError):
         raise
     except Exception as e:
         log("  ERROR", type(e).__name__, e)
@@ -1709,7 +1713,7 @@ def process_batch(videos, *, prepared=None):
             return results
         try:
             batch_out = list(_transcribe_batch_wavs([item[4] for item in ready]))
-        except RuntimeError:
+        except (RuntimeError, asr_provider.ASRSpendLimitError):
             raise
         except Exception as e:
             for _video, _stem, _idx, fail, _wav, _duration in ready:
@@ -1917,6 +1921,16 @@ def _batch_transcribe(videos, batch_size, sweep):
                 _run_status(v, sweep)
             try:
                 results = process_batch(batch, prepared=prepared)
+            except asr_provider.ASRSpendLimitError as e:
+                _cleanup_prepared(next_future)
+                next_future = None
+                for v in batch:
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
+                log(f"FATAL: {e}")
+                sys.exit(2)
             except Exception as e:
                 _cleanup_prepared(next_future)
                 next_future = None
@@ -2074,6 +2088,16 @@ def main():
                     for k in totals:
                         totals[k] += _LAST_STATS.get(k, 0)
             except Exception as e:
+                if isinstance(e, asr_provider.ASRSpendLimitError):
+                    # The monthly limit is reached: stop the sweep so later cheaper
+                    # episodes cannot still spend, remove the in-flight marker and do not
+                    # record a failed episode or crash file.
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
+                    log(f"FATAL: {e}")
+                    sys.exit(2)
                 if isinstance(e, asr_provider.ASRWordTimestampsError):
                     # A cached clip pass hid a provider that stopped returning timed words:
                     # drop the pass and stop the show instead of re-billing episodes.

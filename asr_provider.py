@@ -14,9 +14,10 @@ The base class owns the policy every provider must obey:
   ``ASR_API_KEY_ENV`` setting), never stored on the provider or put in a message;
 * :meth:`ASRProvider.run` enforces the monthly spending limit through
   :mod:`spend_ledger` before every request: it reserves :meth:`ASRProvider.estimate_cost`
-  under a durable lock and refuses a request that would take the month's estimated spend
-  over ``ASR_MONTHLY_LIMIT_USD`` (or a provider with no known price while the limit is on);
-  :meth:`ASRProvider.pre_request` remains the provider-specific pre-request hook;
+  under a durable lock and raises :class:`ASRSpendLimitError` for a request that would take
+  the month's estimated spend over ``ASR_MONTHLY_LIMIT_USD`` (or a provider with no known
+  price while the limit is on); :meth:`ASRProvider.pre_request` remains the provider-specific
+  pre-request hook;
 * :meth:`ASRProvider.check_word_timestamps` runs a short test clip at setup and refuses
   a service that returns no word timestamps, before any episode audio is sent;
 * any provider failure becomes one :class:`ASRProviderError`; the pipeline never falls
@@ -52,6 +53,15 @@ class ASRWordTimestampsError(ASRProviderError):
 
     This is a setup failure: the pipeline stops the show and drops any cached
     test-clip pass instead of re-billing episode audio on every sweep.
+    """
+
+
+class ASRSpendLimitError(ASRProviderError):
+    """The monthly spending limit refused a request before it was sent.
+
+    The generate loop stops the whole sweep on this error (clearing the in-flight
+    marker without recording a failed episode), because cheaper later episodes
+    could otherwise still spend while the limit is already reached.
     """
 
 
@@ -137,30 +147,54 @@ class ASRProvider(ABC):
                 text = text.replace(secret, "[redacted]")
         return text
 
+    def _settle_quietly(self, reservation, *, cost_usd=None, failed: bool = False) -> None:
+        """Settle a reservation without letting a ledger write failure lose a billed result.
+
+        The reservation is already durable on disk at its estimated cost; if updating it
+        fails after the call, warn and keep that estimate rather than raising and making
+        the caller re-send (and double-bill) the request."""
+        if not reservation:
+            return
+        try:
+            spend_ledger.settle(reservation, cost_usd=cost_usd, failed=failed)
+        except (spend_ledger.SpendLimitError, OSError) as exc:
+            print(
+                f"WARNING: could not update the ASR spending ledger for {self.label()!r}; "
+                f"the reserved estimate stays recorded: {self._redact(str(exc))}",
+                flush=True,
+            )
+
     def run(self, request: ASRRequest) -> asr_result.ASRResult:
         """Invoke one provider request with the shared spending ledger, pre-checks and typed error boundary.
 
         The reservation is durable before the request is sent and kept when the request
-        fails, covering retries, possibly-billed failures and the setup test clip."""
+        fails, covering retries, possibly-billed failures and the setup test clip. A
+        refund/actual-cost update that cannot be written is warned about and leaves the
+        reservation in place instead of dropping the already-billed result. Providers
+        must report ``ASRResult.cost_usd=None`` (not ``0.0``) when the actual cost is
+        unknown; zero and non-numeric values keep the estimated reservation."""
         reservation = None
         try:
             self.pre_request(request)
             reservation = spend_ledger.reserve(self.label(), self.estimate_cost(request))
             result = self.transcribe(request)
         except spend_ledger.SpendLimitError as exc:
-            raise ASRProviderError(self._redact(str(exc))) from None
+            raise ASRSpendLimitError(self._redact(str(exc))) from None
+        except ASRSpendLimitError as exc:
+            self._settle_quietly(reservation, failed=True)
+            raise ASRSpendLimitError(self._redact(str(exc))) from None
         except ASRProviderError as exc:
-            spend_ledger.settle(reservation, failed=True)
+            self._settle_quietly(reservation, failed=True)
             raise ASRProviderError(self._redact(str(exc))) from None
         except Exception as exc:  # noqa: BLE001 - every provider failure becomes one typed error
-            spend_ledger.settle(reservation, failed=True)
+            self._settle_quietly(reservation, failed=True)
             # Never include the underlying message: an HTTP/client exception can echo a
             # key or request URL. Only the exception class name is safe diagnostics.
             raise ASRProviderError(self._redact(f"ASR provider {self.label()!r} request failed ({type(exc).__name__})")) from None
         if not isinstance(result, asr_result.ASRResult):
-            spend_ledger.settle(reservation, failed=True)
+            self._settle_quietly(reservation, failed=True)
             raise ASRProviderError(f"ASR provider {self.label()!r} returned an invalid result (expected ASRResult)")
-        spend_ledger.settle(reservation, cost_usd=result.cost_usd)
+        self._settle_quietly(reservation, cost_usd=result.cost_usd)
         return result
 
     def check_word_timestamps(self, clip_path: str, duration_seconds: float | None = None) -> None:

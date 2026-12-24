@@ -148,13 +148,21 @@ def monthly_spend_usd(now: float | None = None, path: str | None = None) -> floa
 
 
 def _cost(value) -> float | None:
-    if value is None or isinstance(value, bool):
+    """A finite, non-negative int/float cost estimate; strings, bools and NaN are not costs."""
+    if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
+    number = float(value)
     return number if math.isfinite(number) and number >= 0 else None
+
+
+def _reported_cost(value) -> float | None:
+    """A provider's reported per-request cost, or None when unknown.
+
+    Providers report ``cost_usd=None`` when the actual cost is unknown. A zero or
+    non-numeric value is treated the same way (never zeroing out the reservation) so a
+    placeholder cannot make the month look unspent."""
+    number = _cost(value)
+    return number if number is not None and number > 0 else None
 
 
 def reserve(provider_name: str, estimate_usd, now: float | None = None, path: str | None = None) -> str | None:
@@ -208,13 +216,15 @@ def settle(reservation_id: str | None, cost_usd=None, failed: bool = False, path
     """Record the outcome of a reserved request.
 
     On failure keep the estimate (a failed request that may be billed still counts). On
-    success replace it with the provider's reported ``cost_usd`` when that is known;
-    otherwise the estimate stands.
+    success replace it with the provider's reported ``cost_usd`` only when that is a
+    positive finite int/float; providers must return ``None`` (not ``0.0``) when the
+    actual cost is unknown, and zero, non-numeric and invalid values keep the estimate so
+    a reservation is never erased or under-counted.
     """
     if not reservation_id:
         return
     target = ledger_path() if path is None else path
-    actual = None if failed else _cost(cost_usd)
+    actual = None if failed else _reported_cost(cost_usd)
     with _locked(target):
         ledger = _read_ledger(target)
         for entry in ledger.get("entries", []):
