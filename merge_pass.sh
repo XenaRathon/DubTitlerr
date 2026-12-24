@@ -232,8 +232,11 @@ run_prune() {
 	_seen=""
 	while IFS= read -r _target; do
 		[ -n "$_target" ] || continue
-		_showdir="./${_target#./}"
-		_showdir="${_showdir%%/*}"
+		_showdir="${_target#./}"
+		_showdir="./${_showdir%%/*}"
+		case "$_showdir" in
+		"." | "./") continue ;;
+		esac
 		[ -d "$_showdir" ] || continue
 		case "$_seen" in
 		*"

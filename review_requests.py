@@ -587,13 +587,28 @@ def _episode_filter_from_stem(stem: str) -> tuple[int | None, str]:
     return season, f"(?:[Ee]0*(?:{inner}))" + r"(?!\d)"
 
 
-def _episode_relpath_from_stem(stem: str, show: str) -> str:
-    """The episode stem's path relative to its show folder, for exact merge-pass targeting."""
+def _episode_relpath_from_stem(stem: str, show: str, anime_root: str | None = None) -> str:
+    """The episode stem's path relative to its show folder, for exact merge-pass targeting.
+
+    Anchors on the show folder under ``anime_root`` when given, so a subfolder named like the
+    show stays part of the relative path; fallback matches the first show-named component.
+    """
+    if anime_root:
+        stem_norm = os.path.normpath(os.path.abspath(stem.replace("\\", "/")))
+        show_root = os.path.normpath(os.path.abspath(os.path.join(anime_root, show)))
+        try:
+            under_show = stem_norm != show_root and os.path.commonpath([stem_norm, show_root]) == show_root
+        except ValueError:
+            under_show = False
+        if under_show:
+            rel = os.path.relpath(stem_norm, show_root).replace(os.sep, "/")
+            rel = _VIDEO_EXT_RE.sub("", rel)
+            return _clean_episode_path(rel) or ""
     parts = [part for part in stem.replace("\\", "/").split("/") if part not in ("", ".")]
     indexes = [index for index, part in enumerate(parts) if part == show and index < len(parts) - 1]
     if not indexes:
         raise Refused(400, "cannot scope a rebuild request to this episode: stem is not inside the show folder")
-    rel = "/".join(parts[max(indexes) + 1 :])
+    rel = "/".join(parts[min(indexes) + 1 :])
     rel = _VIDEO_EXT_RE.sub("", rel)
     return _clean_episode_path(rel) or ""
 
@@ -616,7 +631,8 @@ def queue_rebuild(
     or 409 with existing_id when an identical pending request already covers this episode.
     """
     season, episode_re = _episode_filter_from_stem(stem)
-    episode_path = _episode_relpath_from_stem(stem, show)
+    aroot = anime_root or os.environ.get("ANIME_ROOT", ANIME_ROOT)
+    episode_path = _episode_relpath_from_stem(stem, show, aroot)
     body = {"show": show, "season": season, "episode_re": episode_re, "episode_path": episode_path}
     return create(body, anime_root=anime_root, requests_dir=requests_dir, now=now)
 
