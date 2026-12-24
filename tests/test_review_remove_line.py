@@ -689,6 +689,84 @@ def test_an_unmatched_removal_reopens_its_queue_entry_for_the_review_page(tmp_pa
     assert summary["removals_unmatched"] == 1
 
 
+def _unmatched_removal_with_settled_entry(tmp_path, monkeypatch, verdict):
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(decisions_dir))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(review_server, "_resolve", lambda stem: stem)
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "_QUEUE_MTIME", {})
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+        {"start": 5.0, "end": 7.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+    ]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    orig, proposed = "garbled line here", "Garbled line here."
+    unresolved.record(stem, "repair_applied", "accepted", original_text=orig, proposed_text=proposed)
+    store = decisions.record({}, orig, proposed, "remove", episode=stem, line_start=0.0, line_end=2.0, reason="lyrics")
+    if verdict == "superseded":
+        assert unresolved.resolve(stem, 0, accept=False, note=f"{repair.SUPERSEDED_NOTE}: newer proposal")
+    else:
+        store = decisions.record(
+            store,
+            orig,
+            proposed,
+            verdict,
+            text="Garbled line here." if verdict == "correct" else "",
+            episode=stem,
+            line_start=5.0,
+        )
+        assert unresolved.resolve(stem, 0, accept=(verdict != "reject"), note="human verdict")
+    assert decisions.save(store, "Show", str(decisions_dir))
+    shifted = [{**rows[0], "start": 0.4, "end": 2.4}]
+    with open(stem + CONF, "w", encoding="utf-8") as f:
+        json.dump(shifted, f)
+    with open(stem + SRT, "w", encoding="utf-8") as f:
+        f.write("1\n00:00:00,400 --> 00:00:02,400\ngarbled line here\n\n")
+    # For the superseded case keep the model's echo unchanged so this test isolates the
+    # unmatched-removal reopen from queue_proposal's separate A -> B -> A reopen rule.
+    llm_text = "garbled line here" if verdict == "superseded" else "Garbled line here."
+    _repair_patch(monkeypatch, stem, store, llm_text=llm_text)
+    assert repair.process(stem + repair.CONF_SUFFIX) == "repaired"
+    return stem, store
+
+
+@pytest.mark.parametrize("verdict", ["accept", "reject", "correct", "force"])
+def test_an_unmatched_removal_never_reopens_an_entry_settled_by_a_decision(tmp_path, monkeypatch, verdict):
+    """Reviewer F1: a durable human verdict on the pair (accept, reject, correct or force)
+    settles it; an unmatched removal must not strip its queue resolution and metadata."""
+    stem, _store = _unmatched_removal_with_settled_entry(tmp_path, monkeypatch, verdict)
+    items = unresolved.items(stem)
+    assert len(items) == 1
+    entry = items[0]
+    assert entry.get("resolved") is True, "the human-settled entry must stay resolved"
+    assert entry.get("accepted") is (verdict != "reject")
+    assert entry.get("note") == "human verdict"
+    assert entry.get("reopened") is None, "a settled entry is not reopened"
+    assert unresolved.pending(stem) == [], "no zombie pending entry"
+    assert review_server.handle_episode(stem)["entries"] == []
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["removals_unmatched"] == 1
+
+
+def test_an_unmatched_removal_never_reopens_a_superseded_entry(tmp_path, monkeypatch):
+    """Reviewer F1: an entry retired as superseded is not a question a human must answer
+    again, so an unmatched removal leaves it resolved with its note intact."""
+    stem, _store = _unmatched_removal_with_settled_entry(tmp_path, monkeypatch, "superseded")
+    items = unresolved.items(stem)
+    assert len(items) == 1
+    entry = items[0]
+    assert entry.get("resolved") is True
+    assert entry.get("accepted") is False
+    assert entry["note"].startswith(repair.SUPERSEDED_NOTE)
+    assert entry.get("reopened") is None
+    assert unresolved.pending(stem) == []
+    assert review_server.handle_episode(stem)["entries"] == []
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["removals_unmatched"] == 1
+
+
 def test_a_removal_tolerant_match_ignores_an_apostrophe_change():
     """Critic N1: 'don't' and 'dont' are the same words for removal matching."""
     removal = decisions.record({}, "don't go", "Don't go.", "remove", episode="ep", line_start=1.0, reason="lyrics")["removals"][
