@@ -805,6 +805,14 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     errors.append({"index": index, "error": "a correction needs text; the entry stays pending"})
                     continue
                 orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
+                line_start = d.get("line_start")
+                if line_start is not None and (
+                    isinstance(line_start, bool) or not isinstance(line_start, (int, float)) or not math.isfinite(line_start)
+                ):
+                    errors.append({"index": index, "error": "line_start must be a number; the entry stays pending"})
+                    continue
+                if line_start is not None:
+                    line_start = float(line_start)
                 if verdict == "remove":
                     if reason not in ("", *decisions.REMOVE_REASONS):
                         errors.append(
@@ -817,15 +825,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     # Removal is one episode's one line, never the show-wide pair key. The
                     # client sends the occurrence it picked; a scripted caller may omit it,
                     # in which case the first card with this text is the line addressed.
-                    line_start = d.get("line_start")
-                    if line_start is not None and (
-                        isinstance(line_start, bool) or not isinstance(line_start, (int, float)) or not math.isfinite(line_start)
-                    ):
-                        errors.append({"index": index, "error": "line_start must be a number; the entry stays pending"})
-                        continue
-                    if line_start is not None:
-                        line_start = float(line_start)
-                    else:
+                    if line_start is None:
                         starts = unresolved.card_starts(ep).get(decisions.key(orig), [])
                         line_start = starts[0] if starts else None
                     if line_start is None:
@@ -874,7 +874,25 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     if not remaining:
                         updates.append((index, False, note))
                     continue
-                store = decisions.record(store, orig, prop, verdict, text=text, note=note, episode=ep)
+                active_removals = [
+                    r
+                    for r in decisions.removals_for(store, ep)
+                    if r.get("orig") == decisions.key(orig) and r.get("proposed") == decisions.key(prop)
+                ]
+                # A verdict on a repeated line's twin must not clear another occurrence's
+                # removal. Without an explicit line_start, leave active removals intact; with
+                # one, decisions.record clears only a removal on that same line.
+                clear_episode = ep if (line_start is not None or not active_removals) else ""
+                store = decisions.record(
+                    store,
+                    orig,
+                    prop,
+                    verdict,
+                    text=text,
+                    note=note,
+                    episode=clear_episode,
+                    line_start=line_start,
+                )
                 stored = decisions.lookup(store, orig, prop)
                 if stored is None:
                     # Counted as saved only once the verdict is in the store (record() refuses an unusable pair or verdict).
@@ -901,10 +919,13 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
     return out
 
 
-def handle_decide(stem: str, index: int, verdict: str, text: str = "", note: str = "", reason: str = "") -> dict:
+def handle_decide(stem: str, index: int, verdict: str, text: str = "", note: str = "", reason: str = "", line_start=None) -> dict:
     """One verdict, as a batch of one. The --review CLI and the single-entry tests keep this
     shape; there is deliberately no second implementation of the two writes behind it."""
-    res = handle_decide_batch(stem, [{"index": index, "verdict": verdict, "text": text, "note": note, "reason": reason}])
+    decision = {"index": index, "verdict": verdict, "text": text, "note": note, "reason": reason}
+    if line_start is not None:
+        decision["line_start"] = line_start
+    res = handle_decide_batch(stem, [decision])
     if res.get("error"):
         return {"error": res["error"]}
     if res.get("errors"):

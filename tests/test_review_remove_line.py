@@ -699,9 +699,10 @@ def test_a_verdict_on_a_repeated_lines_twin_keeps_the_other_occurrences_removal(
     assert [r["line_start"] for r in decisions.removals_for(store, stem)] == [0.0]
     applied = review_apply.apply_episode(stem, store, apply=True)
     assert applied["removed"] == 1
+    twin_text = "Garbled line here." if verdict == "correct" else "garbled line here"
     assert _cues(stem + SRT) == [
         ("00:00:02,000 --> 00:00:04,000", "keep this line"),
-        ("00:00:05,000 --> 00:00:07,000", "garbled line here"),
+        ("00:00:05,000 --> 00:00:07,000", twin_text),
     ]
 
 

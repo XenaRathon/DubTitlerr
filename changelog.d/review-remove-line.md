@@ -5,4 +5,4 @@
 ### Fixed
 
 - A review save refused by the client or by the server (blank correction, invalid removal reason, missing line time, stale entry) now says why next to the Save button and scrolls to the blocking line, keeping every staged choice on desktop and phone instead of only raising the general banner.
-- A `Remove line` verdict now follows its line through a reflow/retranscribe time shift and punctuation changes without matching a different line; removals that match no card are warned about, recorded in the repair summary, and counted as pending review on the status dashboard.
+- A `Remove line` verdict applies only to the exact line it was made on: matching normalised text and a start within 0.25 s, and only when that picks a single card; ambiguous or larger shifts delete nothing and surface the removal as needing a decision again. Verdicts on a repeated line's twin no longer clear the other occurrence's removal.

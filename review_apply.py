@@ -121,7 +121,7 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
         orig = (c or {}).get("text", "")
         start, end = float(c.get("start", 0)), float(c.get("end", 0))
         # A Remove line verdict is scoped to this episode and one line occurrence; matching
-        # tolerates shifted times / punctuation changes on that line but never a different line.
+        # requires normalised text equal, start within 0.25 s, and exactly one candidate.
         if index in removed_cards:
             removed += 1
             changed += 1

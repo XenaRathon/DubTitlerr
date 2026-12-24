@@ -37,9 +37,10 @@ import unicodedata
 VERDICTS = ("accept", "reject", "correct", "force", "remove")
 REMOVE_VERDICT = "remove"
 REMOVE_REASONS = ("lyrics", "unintelligible", "not_speech")
-# A reflow can move a line's clock by a noticeable amount; beyond this it may be a different
-# line with the same text, so the removal is surfaced as unmatched instead of guessing.
-REMOVAL_TIME_SHIFT = 2.0
+# A removal targets the exact line it was made on: normalised text and start within this
+# window, and only when that picks exactly one card. Anything else deletes nothing and is
+# surfaced as unmatched so the reviewer decides again instead of the code guessing.
+REMOVAL_START_TOLERANCE = 0.25
 
 DECISIONS_DIR = os.environ.get("DECISIONS_DIR", "/config/decisions")
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
@@ -155,55 +156,43 @@ def _tolerant_removal_text(text) -> str:
     return " ".join("".join(out).split())
 
 
+def _removal_candidates(removal: dict, cards: list) -> list:
+    """Card indices whose normalised text and start are within the removal's exact window."""
+    old_start = _optional_number(removal.get("line_start"))
+    orig = _tolerant_removal_text(removal.get("orig", ""))
+    if old_start is None or not orig:
+        return []
+    out = []
+    for ci, card in enumerate(cards):
+        if not isinstance(card, dict):
+            continue
+        if _tolerant_removal_text(card.get("text", "")) != orig:
+            continue
+        start = _optional_number(card.get("start"))
+        if start is None or abs(old_start - start) > REMOVAL_START_TOLERANCE:
+            continue
+        out.append(ci)
+    return out
+
+
 def match_removals_to_cards(removals: list, cards: list) -> tuple[set, list]:
     """Resolve this episode's removals to card indices. Returns ``(removed_indices, unmatched)``.
 
-    Exact (key + 1 ms start) matches rank first. A removal may still find its own line when a
-    re-transcribe/reflow shifted the time or punctuation changed: same words (punctuation
-    folded) and the nearest start win, so an identical-text line elsewhere is never deleted
-    just because it comes first. Each removal matches at most one card and each card at most
-    one removal. A removal with no matching words in the episode is returned in ``unmatched``
-    so callers can surface it instead of silently dropping it (never match a different line)."""
-    card_list = [c for c in cards if isinstance(c, dict)]
-    edges = []
-    for ri, removal in enumerate(removals):
+    A removal applies only to its own line: normalised text equal and start within
+    ``REMOVAL_START_TOLERANCE`` (0.25 s), and exactly one card must satisfy both. No unique
+    match (zero cards, or two candidates in the window) deletes nothing and returns the
+    removal in ``unmatched`` so callers surface it as needing a decision again. Each card is
+    removed at most once; never guess across a larger shift or a repeated line."""
+    removed_cards: set = set()
+    unmatched: list = []
+    for removal in removals:
         if not isinstance(removal, dict):
             continue
-        old_start = _optional_number(removal.get("line_start"))
-        if old_start is None:
-            continue
-        old_end = _optional_number(removal.get("line_end"))
-        orig = key(removal.get("orig", ""))
-        tolerant = _tolerant_removal_text(orig)
-        if not orig:
-            continue
-        for ci, card in enumerate(card_list):
-            text = card.get("text", "")
-            exact = key(text) == orig
-            tolerant_match = bool(tolerant) and tolerant == _tolerant_removal_text(text)
-            if not exact and not tolerant_match:
-                continue
-            new_start = _optional_number(card.get("start"))
-            if new_start is None:
-                continue
-            new_end = _optional_number(card.get("end"))
-            time_exact = abs(old_start - new_start) <= 0.001
-            if not time_exact and abs(old_start - new_start) > REMOVAL_TIME_SHIFT:
-                continue
-            if old_end is not None and new_end is not None:
-                end_diff = abs(old_end - new_end)
-            else:
-                end_diff = 0.0 if old_end is None else float("inf")
-            score = (0 if time_exact else 1, 0 if exact else 1, abs(old_start - new_start), end_diff, ci)
-            edges.append((score, ri, ci))
-    matched_removals: set = set()
-    removed_cards: set = set()
-    for _score, ri, ci in sorted(edges, key=lambda item: item[0]):
-        if ri in matched_removals or ci in removed_cards:
-            continue
-        matched_removals.add(ri)
-        removed_cards.add(ci)
-    unmatched = [removal for ri, removal in enumerate(removals) if isinstance(removal, dict) and ri not in matched_removals]
+        candidates = _removal_candidates(removal, cards)
+        if len(candidates) == 1 and candidates[0] not in removed_cards:
+            removed_cards.add(candidates[0])
+        else:
+            unmatched.append(removal)
     return removed_cards, unmatched
 
 
