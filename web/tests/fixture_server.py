@@ -156,7 +156,7 @@ def main():
         subs_files: dict[str, bytes] = {}
 
         def _shared_entry(
-            show: str, season: str, ep: str, duration: float, *, with_ass: bool = True
+            show: str, season: str, ep: str, duration: float, *, with_ass: bool = True, status: str = "unreviewed"
         ) -> tuple[dict, dict[str, bytes]]:
             title = f"{show} - {ep}"
             ass = (
@@ -173,7 +173,7 @@ def main():
                 "season": season,
                 "episode_title": title,
                 "duration_seconds": duration,
-                "status": "unreviewed",
+                "status": status,
                 "sha256": hashlib.sha256(ass + b"\x00" + srt).hexdigest(),
                 "source": "fixture-video-fingerprint",
                 "files": {
@@ -205,7 +205,9 @@ def main():
         subs_files["manifest/Neon Harbor.json"] = json.dumps([exact, near], indent=2).encode("utf-8")
         paper3 = media / "Paper Moon" / "Season 02" / "Paper Moon - S02E03"
         dur3 = subtitle_download.probe_duration_seconds(str(paper3) + ".mkv") or 18.0
-        srt_only, srt_only_files = _shared_entry("Paper Moon", "Season 02", "S02E03", dur3, with_ass=False)
+        srt_only, srt_only_files = _shared_entry(
+            "Paper Moon", "Season 02", "S02E03", dur3, with_ass=False, status="partially_reviewed"
+        )
         subs_files.update(srt_only_files)
         subs_files["manifest/Paper Moon.json"] = json.dumps([srt_only], indent=2).encode("utf-8")
         subtitle_download.BASE_URL = "http://127.0.0.1:18842/subs/"

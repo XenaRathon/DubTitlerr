@@ -327,6 +327,22 @@ def test_a_reviewed_entry_is_shown_with_its_status_and_source(tmp_path, repo):
     assert match["source"]["repo"] == "XenaRathon/DubTitlerr-subtitles"
 
 
+def test_a_partially_reviewed_entry_is_accepted_and_shown_with_its_status(tmp_path, repo):
+    assert "partially_reviewed" in sd.STATUSES
+    entry, compressed, srt = _manifest_entry(status="partially_reviewed")
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert result["found"] is True
+    assert result["match"]["status"] == "partially_reviewed"
+    downloaded = sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert downloaded["status"] == "partially_reviewed"
+
+
 def test_srt_only_entry_offers_only_srt(tmp_path, repo):
     entry, compressed, srt = _manifest_entry(ass=None, srt=SRT_TEXT)
     assert entry["files"]["ass"] is None

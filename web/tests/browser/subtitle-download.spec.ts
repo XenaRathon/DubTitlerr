@@ -60,6 +60,7 @@ test('an srt-only entry offers only the srt download', async ({ page }) => {
 
   const match = page.getByTestId('subtitle-match');
   await expect(match).toContainText('Paper Moon - S02E03');
+  await expect(match).toContainText('partially_reviewed');
   await expect(page.getByRole('button', { name: 'Download .srt (dialogue only)' })).toBeVisible();
   await expect(page.getByRole('button', { name: /^Download \.ass/ })).toHaveCount(0);
   await expectNoAxeViolations(page);
