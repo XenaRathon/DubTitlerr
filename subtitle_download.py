@@ -35,20 +35,20 @@ module, so `tools/export_subtitles.py` finds no Dubtitles track to republish; th
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import lzma
 import math
 import os
 import re
 import secrets
+import socket
 import sys
 import tempfile
 import threading
 import time
 import unicodedata
-import urllib.error
 import urllib.parse
-import urllib.request
 
 import common
 import decisions
@@ -354,30 +354,22 @@ def _manifest_url(show: str, base_url: str | None) -> str:
     return _repo_url(base_url, f"manifest/{_safe_show(show)}.json")
 
 
-class _RedirectGuard(urllib.request.HTTPRedirectHandler):
-    def __init__(self, origin, base_path):
-        super().__init__()
-        self.origin = origin
-        self.base_path = base_path
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_MAX_REDIRECTS = 10
 
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        target = urllib.parse.urljoin(req.full_url, newurl)
-        if not _same_origin(target, self.origin):
-            raise urllib.error.URLError("redirect off the fixed host refused")
-        target_path = urllib.parse.urlsplit(target).path
-        raw_path = None
-        if headers is not None:
-            location = headers.get("Location")
-            if isinstance(location, str):
-                raw_path = urllib.parse.urlsplit(location).path
-        for path in (target_path, raw_path):
-            if path is None:
-                continue
-            if _unsafe_path_text(path) or _unsafe_path_text(_unquote_all(path)):
-                raise urllib.error.URLError("redirect to a dot-segment path refused")
-        if not target_path.startswith(self.base_path) or not _unquote_all(target_path).startswith(self.base_path):
-            raise urllib.error.URLError("redirect outside the fixed subtitles repository refused")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+def _redirect_target(current_url: str, location: str, origin, base_path: str) -> str:
+    target = urllib.parse.urljoin(current_url, location)
+    if not _same_origin(target, origin):
+        raise SubtitleDownloadError("redirect off the fixed host refused", status=502)
+    target_path = urllib.parse.urlsplit(target).path
+    location_path = urllib.parse.urlsplit(location).path
+    for path in (target_path, location_path):
+        if _unsafe_path_text(path) or _unsafe_path_text(_unquote_all(path)):
+            raise SubtitleDownloadError("redirect to a dot-segment path refused", status=502)
+    if not target_path.startswith(base_path) or not _unquote_all(target_path).startswith(base_path):
+        raise SubtitleDownloadError("redirect outside the fixed subtitles repository refused", status=502)
+    return target
 
 
 def _fetch(url: str, *, base_url: str | None, max_bytes: int, timeout: float | None = None) -> bytes:
@@ -391,55 +383,118 @@ def _fetch(url: str, *, base_url: str | None, max_bytes: int, timeout: float | N
         raise SubtitleDownloadError("refusing a URL with dot segments", status=502)
     limit_s = HTTP_TIMEOUT_S if timeout is None else timeout
     deadline = time.monotonic() + limit_s
-    request = urllib.request.Request(url, headers={"User-Agent": "DubTitlerr-subtitle-download", "Accept": "*/*"}, method="GET")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RedirectGuard(origin, base_path))
+    current_url = url
+    expired = threading.Event()
     try:
-        with opener.open(request, timeout=limit_s) as response:
-            declared = response.headers.get("Content-Length")
-            if declared is not None:
-                try:
-                    declared_n = int(declared)
-                except (TypeError, ValueError):
-                    declared_n = None
-                if declared_n is not None and declared_n > max_bytes:
-                    raise SubtitleDownloadError(
-                        f"upstream response is too large ({declared_n} bytes; limit {max_bytes})", status=502
-                    )
-            data = bytearray()
-            read = getattr(response, "read1", response.read)
-            while True:
+        for redirects in range(_MAX_REDIRECTS + 1):
+            split = urllib.parse.urlsplit(current_url)
+            if not _same_origin(current_url, origin):
+                raise SubtitleDownloadError("refusing a URL outside the fixed subtitles host", status=502)
+            if _unsafe_path_text(split.path) or _unsafe_path_text(_unquote_all(split.path)):
+                raise SubtitleDownloadError("refusing a URL with dot segments", status=502)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
+            port = split.port or (443 if split.scheme == "https" else 80)
+            conn_cls = http.client.HTTPSConnection if split.scheme == "https" else http.client.HTTPConnection
+            conn = conn_cls(split.hostname, port, timeout=max(0.001, remaining))
+            response = None
+            timer = None
+            sock = None
+            target = urllib.parse.quote(split.path or "/", safe="/%:@!$&'()*+,;=-._~")
+            if split.query:
+                target += "?" + urllib.parse.quote(split.query, safe="=&%:@!$'()*+,;/?-._~")
+            try:
+                conn.connect()
+                sock = conn.sock
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
-                sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+                expired.clear()
                 if sock is not None:
                     try:
                         sock.settimeout(max(0.001, remaining))
                     except OSError:
                         pass
-                chunk = read(4096)
-                if not chunk:
-                    break
-                data.extend(chunk)
-                if len(data) > max_bytes:
-                    raise SubtitleDownloadError(f"upstream response is too large (limit {max_bytes} bytes)", status=502)
-            if time.monotonic() > deadline:
-                raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
-            return bytes(data)
-    except urllib.error.HTTPError as exc:
-        if exc.code == 404:
-            raise SubtitleDownloadError("the published subtitle file was not found (404)", status=404) from exc
-        raise SubtitleDownloadError(f"the subtitles repository answered HTTP {exc.code}", status=502) from exc
+
+                    def expire(bound=sock):
+                        expired.set()
+                        try:
+                            bound.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+
+                    timer = threading.Timer(remaining, expire)
+                    timer.daemon = True
+                    timer.start()
+                headers = {"User-Agent": "DubTitlerr-subtitle-download", "Accept": "*/*", "Connection": "close"}
+                conn.request("GET", target, headers=headers)
+                response = conn.getresponse()
+                status = response.status
+                if status in _REDIRECT_STATUSES:
+                    location = response.getheader("Location")
+                    if not isinstance(location, str) or not location.strip():
+                        raise SubtitleDownloadError("redirect without a Location target refused", status=502)
+                    current_url = _redirect_target(current_url, location.strip(), origin, base_path)
+                    if redirects >= _MAX_REDIRECTS:
+                        raise SubtitleDownloadError("too many redirects from the subtitles repository", status=502)
+                    continue
+                if status == 404:
+                    raise SubtitleDownloadError("the published subtitle file was not found (404)", status=404)
+                if status != 200:
+                    raise SubtitleDownloadError(f"the subtitles repository answered HTTP {status}", status=502)
+                declared = response.getheader("Content-Length")
+                if declared is not None:
+                    try:
+                        declared_n = int(declared)
+                    except (TypeError, ValueError):
+                        declared_n = None
+                    if declared_n is not None and declared_n > max_bytes:
+                        raise SubtitleDownloadError(
+                            f"upstream response is too large ({declared_n} bytes; limit {max_bytes})", status=502
+                        )
+                data = bytearray()
+                read = getattr(response, "read1", response.read)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if expired.is_set() or remaining <= 0:
+                        raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
+                    if sock is not None:
+                        try:
+                            sock.settimeout(max(0.001, remaining))
+                        except OSError:
+                            pass
+                    chunk = read(4096)
+                    if not chunk:
+                        break
+                    data.extend(chunk)
+                    if len(data) > max_bytes:
+                        raise SubtitleDownloadError(f"upstream response is too large (limit {max_bytes} bytes)", status=502)
+                if expired.is_set() or time.monotonic() > deadline:
+                    raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
+                return bytes(data)
+            finally:
+                if timer is not None:
+                    timer.cancel()
+                if response is not None:
+                    try:
+                        response.close()
+                    except Exception:
+                        pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
     except SubtitleDownloadError:
         raise
-    except (TimeoutError, urllib.error.URLError, OSError) as exc:
-        reason = str(getattr(exc, "reason", exc))
-        lowered = reason.lower()
-        if "redirect" in lowered:
-            raise SubtitleDownloadError(reason or "redirect off the fixed host refused", status=502) from exc
-        if isinstance(exc, TimeoutError) or "timed out" in lowered or "timeout" in lowered:
+    except (TimeoutError, http.client.HTTPException, OSError) as exc:
+        lowered = str(exc).lower()
+        if expired.is_set() or isinstance(exc, TimeoutError) or "timed out" in lowered or "timeout" in lowered:
             raise SubtitleDownloadError("the subtitles repository request timed out", status=502) from exc
+        if isinstance(exc, http.client.HTTPException):
+            raise SubtitleDownloadError("the subtitles repository sent an invalid HTTP response", status=502) from exc
         raise SubtitleDownloadError("could not reach the subtitles repository", status=502) from exc
+    raise SubtitleDownloadError("too many redirects from the subtitles repository", status=502)
 
 
 def _decompress_xz(raw: bytes, max_bytes: int) -> bytes:
@@ -600,8 +655,12 @@ def _human_review_reason(stem: str, show: str, roots: list[str]) -> str:
     safe_stem = _contained_roots(roots, stem, label="library root")
     if _queue_has_resolved(safe_stem, roots):
         return "A human review is recorded for this episode; refusing to overwrite it."
-    store = decisions.load(show, decisions.DECISIONS_DIR)
-    if decisions.removals_for(store, safe_stem):
+    raw_show = os.path.basename(os.path.dirname(os.path.dirname(safe_stem)))
+    stores = []
+    for candidate in dict.fromkeys([raw_show, _norm(raw_show), show]):
+        if candidate:
+            stores.append(decisions.load(candidate, decisions.DECISIONS_DIR))
+    if any(decisions.removals_for(store, safe_stem) for store in stores):
         return "A human review is recorded for this episode; refusing to overwrite it."
     raw_conf = _read_review_json(safe_stem, roots, ".dubtitles.conf.json")
     try:
@@ -613,7 +672,7 @@ def _human_review_reason(stem: str, show: str, roots: list[str]) -> str:
             if not isinstance(card, dict):
                 continue
             text = card.get("text", "")
-            if isinstance(text, str) and text and decisions.for_orig(store, text):
+            if isinstance(text, str) and text and any(decisions.for_orig(store, text) for store in stores):
                 return "A human review is recorded for this episode; refusing to overwrite it."
     return ""
 
@@ -796,14 +855,33 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None, roots=None) ->
     }
 
 
-def _write_no_overwrite(dest: str, data: bytes, *, mode: int | None = None, roots=None) -> None:
+def _owner_for(path: str) -> tuple[int, int]:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return (common.MEDIA_UID, common.MEDIA_GID)
+    return (st.st_uid or common.MEDIA_UID, st.st_gid or common.MEDIA_GID)
+
+
+def _remove_temp(roots: list[str], raw_tmp: str | None) -> None:
+    if raw_tmp is None:
+        return
+    try:
+        cleanup = _contained_roots(roots, raw_tmp, label="library root")
+        os.unlink(cleanup)
+    except (OSError, SubtitleDownloadError):
+        pass
+
+
+def _stage_no_overwrite(dest: str, data: bytes, *, mode: int | None = None, owner=None, roots=None) -> str:
     roots = _library_roots(roots)
     dest = _contained_roots(roots, dest, label="library root")
     directory = os.path.dirname(dest)
-    os.makedirs(directory, exist_ok=True)
-    fd, raw_tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(dest)}.", suffix=".tmp")
-    tmp = None
+    raw_tmp = None
+    fd = -1
     try:
+        os.makedirs(directory, exist_ok=True)
+        fd, raw_tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(dest)}.", suffix=".tmp")
         tmp = _contained_roots(roots, raw_tmp, label="library root")
         handle = os.fdopen(fd, "wb")
         fd = -1
@@ -814,25 +892,59 @@ def _write_no_overwrite(dest: str, data: bytes, *, mode: int | None = None, root
         if mode is not None:
             try:
                 os.chmod(tmp, mode)
+            except OSError as exc:
+                raise SubtitleDownloadError(f"could not set permissions on the downloaded subtitle: {exc}", status=500) from exc
+        if owner is not None:
+            try:
+                os.chown(tmp, owner[0], owner[1])
             except OSError:
                 pass
-        try:
-            os.link(tmp, dest)
-        except FileExistsError as exc:
-            raise SubtitleDownloadError(
-                "An existing subtitle or stamp is already beside this video; refusing to overwrite it.", status=409
-            ) from exc
-    finally:
+        return tmp
+    except SubtitleDownloadError:
         if fd != -1:
             os.close(fd)
-        cleanup = tmp if tmp is not None else raw_tmp
-        try:
-            os.unlink(_contained_roots(roots, cleanup, label="library root"))
-        except (OSError, SubtitleDownloadError):
-            pass
+        _remove_temp(roots, raw_tmp)
+        raise
+    except OSError as exc:
+        if fd != -1:
+            os.close(fd)
+        _remove_temp(roots, raw_tmp)
+        raise SubtitleDownloadError(f"could not write the downloaded subtitle: {exc}", status=500) from exc
 
 
-def _write_stamp_exclusive(stem: str, video: str, dest: str, provenance: dict, roots: list[str]) -> None:
+def _publish_staged_no_overwrite(tmp: str, dest: str, *, roots=None) -> None:
+    roots = _library_roots(roots)
+    tmp = _contained_roots(roots, tmp, label="library root")
+    dest = _contained_roots(roots, dest, label="library root")
+    try:
+        os.link(tmp, dest)
+    except FileExistsError as exc:
+        raise SubtitleDownloadError(
+            "An existing subtitle or stamp is already beside this video; refusing to overwrite it.", status=409
+        ) from exc
+    except OSError as exc:
+        raise SubtitleDownloadError(f"could not publish the downloaded subtitle: {exc}", status=500) from exc
+
+
+def _write_no_overwrite(dest: str, data: bytes, *, mode: int | None = None, roots=None, owner=None) -> None:
+    roots = _library_roots(roots)
+    dest = _contained_roots(roots, dest, label="library root")
+    tmp = None
+    try:
+        tmp = _stage_no_overwrite(dest, data, mode=mode, owner=owner, roots=roots)
+        _publish_staged_no_overwrite(tmp, dest, roots=roots)
+    finally:
+        _remove_temp(roots, tmp)
+
+
+def _write_stamp_exclusive(
+    stem: str,
+    video: str,
+    dest: str,
+    provenance: dict,
+    roots: list[str],
+    sidecar_stat: tuple[int, float] | None = None,
+) -> None:
     stem = _contained_roots(roots, stem, label="library root")
     video = _contained_roots(roots, video, label="library root")
     dest = _contained_roots(roots, dest, label="library root")
@@ -847,6 +959,9 @@ def _write_stamp_exclusive(stem: str, video: str, dest: str, provenance: dict, r
         common.write_stamp(tmp_stamp, video, mode=mode, sidecar=os.path.basename(dest))
         with open(tmp_stamp, encoding="utf-8") as handle:
             doc = json.load(handle)
+        if sidecar_stat is not None:
+            doc["sidecar_size"] = sidecar_stat[0]
+            doc["sidecar_mtime"] = sidecar_stat[1]
         doc["origin"] = "shared"
         doc["shared"] = {
             "repo": REPO,
@@ -863,7 +978,13 @@ def _write_stamp_exclusive(stem: str, video: str, dest: str, provenance: dict, r
             "verified_at": time.time(),
         }
         raw = json.dumps(doc, indent=2).encode("utf-8") + b"\n"
-        _write_no_overwrite(stem + common.STAMP_SUFFIX, raw, mode=0o644, roots=roots)
+        _write_no_overwrite(
+            stem + common.STAMP_SUFFIX,
+            raw,
+            mode=common.SIDECAR_MODE,
+            roots=roots,
+            owner=_owner_for(video),
+        )
     finally:
         try:
             os.unlink(tmp_stamp)
@@ -935,19 +1056,33 @@ def download(stem: str, fmt: str = "", *, base_url: str | None = None, probe=Non
             "uncompressed_sha256": uncompressed_sha,
             "source_stamp": match["source"].get("source_stamp"),
         }
-        _write_no_overwrite(dest, data, mode=common.SIDECAR_MODE, roots=roots)
+        owner = _owner_for(video)
+        staged = None
+        stamp_path = _contained_roots(roots, stem + common.STAMP_SUFFIX, label="library root")
         try:
-            _write_stamp_exclusive(stem, video, dest, provenance, roots)
-        except Exception as exc:
+            staged = _stage_no_overwrite(dest, data, mode=common.SIDECAR_MODE, owner=owner, roots=roots)
             try:
-                os.unlink(_contained_roots(roots, dest, label="library root"))
-            except OSError:
-                pass
-            if isinstance(exc, SubtitleDownloadError):
+                st = os.stat(staged)
+            except OSError as exc:
+                raise SubtitleDownloadError(f"could not read the staged downloaded subtitle: {exc}", status=500) from exc
+            try:
+                _write_stamp_exclusive(stem, video, dest, provenance, roots, sidecar_stat=(st.st_size, st.st_mtime))
+            except Exception as exc:
+                if isinstance(exc, SubtitleDownloadError):
+                    raise
+                raise SubtitleDownloadError(
+                    "could not record the shared subtitle stamp; the downloaded subtitle was rolled back", status=500
+                ) from exc
+            try:
+                _publish_staged_no_overwrite(staged, dest, roots=roots)
+            except Exception:
+                try:
+                    os.unlink(stamp_path)
+                except OSError:
+                    pass
                 raise
-            raise SubtitleDownloadError(
-                "could not record the shared subtitle stamp; the downloaded subtitle was rolled back", status=500
-            ) from exc
+        finally:
+            _remove_temp(roots, staged)
         common.log(
             f"subtitle download: {os.path.basename(stem)} <- {REPO}@{REPO_REF} {record['path']} "
             f"(format={chosen}, status={match['status']}, sha256={written_sha[:12]})"

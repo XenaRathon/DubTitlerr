@@ -840,10 +840,10 @@ Near matches and retiming are story #222.
 **What is refused:** an existing subtitle file for the episode (including `.sup`, and any `Subs/` folder beside the
 video), an existing stamp, a video that already carries a Dubtitles track, or an episode with human review evidence (a
 resolved unresolved entry, a recorded line removal, or a reviewed card, including a `conf.json` stored under
-`OUTPUT_ROOT`). A failed download leaves the files untouched. The download uses a fixed host and a fixed repository
-path, refuses dot segments in paths or redirect targets (raw or percent-encoded), refuses redirects off that host or
-outside that repository path, and enforces byte, decompressed-size and wall-clock time limits on the whole response
-including a slow-drip body.
+`OUTPUT_ROOT` and a decisions store named by the raw NFD show folder or its NFC form). A failed download leaves the
+files untouched. The download uses a fixed host and a fixed repository path, refuses dot segments in paths or redirect
+targets (raw or percent-encoded), refuses redirects off that host or outside that repository path, and enforces byte,
+decompressed-size and wall-clock time limits on the whole response including slow-drip headers and body.
 
 **What is verified:** the compressed `.ass.xz` sha256, the unpacked `.ass` sha256, or the `.srt` sha256 from the
 manifest, plus the size limits and the fixed-origin and dot-segment rules. The stamp records the manifest, entry,
@@ -861,6 +861,9 @@ publisher's label, not a check by this install.
 
 **In the pipeline:** the stamp is a valid `.dubtitles.done` for this exact video (size and mtime) and carries
 `origin: "shared"`, so `generate.py` and the merge pass treat the episode as delivered and do not transcribe it again.
+The stamp is written before the sidecar appears under its final pipeline name, and a sidecar publish failure removes
+the stamp, so a merge pass never sees an unstamped shared file to adopt. Both files use the group-writable sidecar
+mode and are chowned to the video owner (falling back to `MEDIA_UID`/`MEDIA_GID` when that cannot be read).
 A later `TRANSCRIBE_VERSION` or `TEXT_VERSION` bump or an `OUTPUT_MODE` switch does not re-transcribe a downloaded
 subtitle over. Replacing the video still makes the stamp stale, as for our own deliveries. The downloaded file stays a
 sidecar and is never embedded, so the publish exporter finds no Dubtitles track to publish as your own work.
