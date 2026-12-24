@@ -1,6 +1,6 @@
 # fix(export): review status is "partially reviewed", never complete yet
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -20,10 +20,38 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 ## Acceptance criteria
 
-- [ ] An episode with any human verdict publishes as partially reviewed; none publishes as reviewed.
-- [ ] The README table and download list show and accept the new status.
+- [x] An episode with any human verdict publishes as partially reviewed; none publishes as reviewed.
+- [x] The README table and download list show and accept the new status.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=cb2e6b7cce5ae462199cb4493ee70fac470f23dfa7e90e86c340cc22e376e319 -->
+
+Head: f2846eea31e43375376cc518be1c21a8e2a6f2d1
+Criteria sha256: cebc14fb3a5f4dbbe7ab10df529b3b63d145fe9f690eeca789591c501d6dd993
+
+- reviewer: code-coder2 (acting reviewer); review_sha 28f29092b0c9c81caa59eff9a9536860cc1835cf; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-partial-review-status/reviewer-28f2909.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: critic; review_sha 28f29092b0c9c81caa59eff9a9536860cc1835cf; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-partial-review-status/critic-28f2909.json; findings: 0 blocker, 0 should-fix, 1 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666707071/job/159708833166 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666707071/job/159708833618 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666707071/job/159708833566 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159709103820                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666710393/job/159708838326 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666710322/job/159708838493 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666710322/job/159708838547 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666710322/job/159708838077 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666710322/job/159708838507 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666710322/job/159708838465 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51666710322/job/159708838449 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -59,15 +87,18 @@ criteria 2/2 met
 
 28f2909 reviewer @ code-coder2 (acting reviewer): PASS, verdict file reviews/20261224-partial-review-status/reviewer-28f2909.json
 criteria 2/2 met
+
 1. [N1] `tools/export_subtitles.py:729` — nit: _load_decision_store only validates that the store's top level is a JSON object, so a structurally corrupt store such as {"decisions": ["not-a-dict"]} is returned without warning; episode_verdict_count then calls decisions.for_orig, whose list comprehension calls e.get('orig') on the string and raises AttributeError, aborting the whole export. Before this change the old exporter skipped non-dict decision entries with isinstance(entry, dict), so this is a small robustness regression for malformed stores. Guard non-dict entries or validate the decisions/removals lists in _load_decision_store and fall back with the warning.
 
 28f2909 reviewer @ code-coder2 (acting reviewer): PASS, verdict file reviews/20261224-partial-review-status/reviewer-28f2909.json
 criteria 2/2 met
+
 1. [N1] `tools/export_subtitles.py:729` — nit: _load_decision_store only validates that the store's top level is a JSON object, so a structurally corrupt store such as {"decisions": ["not-a-dict"]} is returned without warning; episode_verdict_count then calls decisions.for_orig, whose list comprehension calls e.get('orig') on the string and raises AttributeError, aborting the whole export. Before this change the old exporter skipped non-dict decision entries with isinstance(entry, dict), so this is a small robustness regression for malformed stores. Guard non-dict entries or validate the decisions/removals lists in _load_decision_store and fall back with the warning.
 
 28f2909 critic @ critic: PASS, verdict file reviews/20261224-partial-review-status/critic-28f2909.json
 criteria 2/2 met
 prior findings: reviewer-28f2909/N1 confirmed, critic-057bd6f/S1 fixed, critic-057bd6f/N1 fixed, critic-057bd6f/N2 fixed, critic-057bd6f/I1 confirmed
+
 1. [N1] `tools/export_subtitles.py:699` — nit: Two new paths have no test. (1) Replacing out_path(stem + CONF_SUFFIX) with the bare path in _episode_card_texts passes all 152 module tests. An install with OUTPUT_ROOT set would then miss every card and fall back to queue-only counting, which is the round-1 bug. A probe with OUTPUT_ROOT set shows the current code counts correctly (1). (2) Disabling the 'not a JSON object' warning branch in _load_decision_store also passes all tests; only the parse-error branch is tested.
 2. [I1] `tools/export_subtitles.py:729` — info: The 'any judged line' rule is the S1 fix I offered, and it now applies to whole episodes, so the lead and the user should see what it means in practice. (1) One verdict on a common short line marks every episode that contains it. Probe: record 'Yeah.' -> 'Yeah!' as reject, and three episodes that each contain 'yeah.' all count 1 and publish as partially_reviewed. (2) A verdict counts even when it was given against a different proposal, so the repair actually shipped in this episode may be unreviewed. The new test codifies this ('judging the line counts even against a different proposal'). Both follow for_orig's documented meaning ('has a human ruled on this line at all') and the task's 'at least one human verdict applying to it'. Never 'reviewed' still holds. If 'partially reviewed' should mean more than that, the user would have to set a stricter rule, such as a minimum count or verdicts given in this episode only.
 3. [I2] `` — info: Checks: git-ro HEAD = 28f29092b0c9c81caa59eff9a9536860cc1835cf; the criteria hash matches. Non-merge diff reviewed (6fe2675..28f2909: tools, tests, changelog). Mutants killed: warning removed (1 failed), old README rule (1). Surviving mutants: see N1. Full suite on a git-archive copy: 6942 passed, 1 skipped, 2 warnings in 377.95s. Reviewer N1 confirmed, and it stays a nit. Probe: main() on a store of {"decisions": ["x"]} raises AttributeError, and null or dict values raise as well. But publish_subtitles.sh:64-72 catches a failed export, logs "publish: FAILED for <show>" and goes on to the next show, so the failure is loud and never publishes a wrong status. decisions.lookup raises on the same store, so generation is already broken by it. Prior critic findings: S1, N1 and N2 fixed. I1's outside-Owns items are still recorded in Result for the lead (subtitles README prose, dubtitlerr.com copy, OUTPUT_ROOT on the publish service). Probes ran in mktemp -d copies; nothing deleted; no network. The checkout's uncommitted task-file change is not mine and was left alone.
