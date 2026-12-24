@@ -29,7 +29,7 @@ def main():
         os.environ.pop("REVIEW_AUTH", None)
         # The new pages' backends: admin-guarded run requests, a settings read and two backend probes.
         os.environ["ANIME_ROOT"] = str(media)
-        os.environ["MEDIA_ROOT"] = str(media)
+        os.environ["MERGE_ROOTS"] = str(media)
         os.environ["REQUESTS_DIR"] = str(base / "requests")
         os.environ["SCHEDULE_FILE"] = str(base / "schedule.json")
         os.environ["REPAIR_LLAMACPP_URL"] = "http://127.0.0.1:18842/healthz"  # this very server: the probe succeeds
