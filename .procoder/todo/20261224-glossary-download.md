@@ -18,12 +18,14 @@ Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, `/home/xena/.agents/skills
 
 On the Glossary page a user fetches the show's shared glossary, sees a preview of exactly what would be added, and applies it. A download only adds: it never changes or removes local entries, fixes or review state. A failed or invalid download leaves files untouched. Size limits and checksum from the index; fixed host only. This also fixes the two critic nits recorded on #197 if still open (check the merged code and the review files under .team/reviews/_glossary_).
 
+User decision (2026-12-24, design change): (1) shared hard fixes are never added automatically: the preview lists them and the user ticks each one to add; (2) names and phrases download as now, but skip a shared name when running `glossary._fix_token` with the merged names would change any word of the local names, phrases or fix values, and show the reason; (3) drop the effect-probe code that only existed to auto-add hard fixes.
+
 Test first with a fake index server; no real network in tests. Gate: module and web tests, Playwright for the page, full suite once, `git diff --name-only origin/main | PATH=<venv>:$PATH procoder check --paths-from -` (venv /home/xena/work/code/DubTitlerr/.venv). Screenshots at 390 and 1440 with sample data into /home/xena/work/code/.team/review/glossary-download/. One `## Result` heading, Conventional Commits, leave the evidence section empty. No AI trailers, don't push. Then `touch /home/xena/work/code/.team/notes/glossary-download.done`.
 
 ## Acceptance criteria
 
-- [ ] A preview shows exactly what would be added before anything is written.
-- [ ] Applying adds only; existing names, fixes and review state are unchanged.
+- [ ] A preview shows exactly what would be added before anything is written, lists each new shared hard fix separately as an opt-in choice (never added automatically), and shows why a shared name was skipped.
+- [ ] Applying adds only: names and phrases merge as before except a shared name that would change a word of the local names, phrases or fix values is skipped; selected hard fixes are added only when the user ticks them; existing names, fixes and review state are unchanged.
 - [ ] A failed or invalid download leaves local files untouched.
 
 ## Evidence
@@ -81,6 +83,29 @@ Outcome: the Glossary page now lists the shared glossary index, previews exactly
 - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 14 clean, 1 unformatted, 0 unchecked, 1 out of scope, 275 hygiene finding(s) (0 blocking)`; the one unformatted path is this task file before it was formatted. The branch was merged with `origin/main` (`994f603`) so the diff no longer lists files this branch never had.
 - Full Python suite in this sandbox: 85 failures, all pre-existing environment failures (subprocesses use a `python3` without `pysubs2`/ffmpeg) in `test_merge_pass*`, `test_sidecar_output`, `test_run_status`, `test_mux*`, `test_healthz_heartbeat`, `test_gen_loop_gpu_config` and `test_render_readme_table`; the same failures reproduce on `09c2f55` (before this change), and none are in the changed files.
 
+### Round 5 — user decision (2026-12-24)
+
+Outcome: `feat(glossary): download a show's shared glossary in the app` now follows the user's design decision. Shared hard fixes are never added automatically; the preview lists each new one as an opt-in checkbox and only ticked keys are added. Names and phrases merge as before, except a shared name is skipped with a visible reason when `glossary._fix_token` with the merged names would change any word of the local names, phrases or hard-fix values. The effect-probe code that existed only to auto-add hard fixes is removed.
+
+1. **What changed.**
+   - `community_glossary.py`: `merge_into()` removed the effect-probe helpers (`_ORDINARY_PROBE_WORDS`, `_correction_probes`, `_local_gloss`, `_local_fix_safety`, `_word_contains`, `_hard_fix_changes_local`, `_hard_fix_skip_reason`). Names merge through `_local_protected_words()` / `_name_skip_reason()`: for each new shared name, words of local names, phrases and hard-fix values are compared under `glossary._fix_token` with the local names versus the merged names; a name that changes any word is skipped and gets a `skipped_reasons` entry (category, word and replacement). Phrases merge unchanged. `_merge_hard_fixes()` keeps every new non-conflicting shared fix in `available_hard_fixes`; only keys in `selected_hard_fixes` are added, local conflicts and identical keys are never overwritten. `merge_into(..., selected_hard_fixes=...)`, preview/apply responses (`available_hard_fixes`), and `POST /api/community/glossaries/apply` (`selected_hard_fixes`, with a `hard_fixes` list/dict alias; malformed selection 400) expose the selection.
+   - `web/src/lib/glossary.js` / `web/src/pages/Glossary.svelte`: added `previewHardFixChoices()`; the preview renders **Shared hard fixes (tick to add)** checkboxes with a "never added automatically" note, keeps the skipped-reasons list for skipped shared names, resets selection on preview/entry/show change, and sends `selected_hard_fixes` on apply.
+   - `docs/wiki/How-To-Guides.md`: rewrote "Download a show's community glossary" steps for opt-in hard fixes, skipped shared-name reasons, and add-only behavior. `changelog.d/community-glossary-download.md`: updated Added and Contract changes for `available_hard_fixes`, `selected_hard_fixes`, and skipped shared names.
+   - `tests/test_community_glossary.py`, `tests/test_community_download.py`, `web/tests/glossary.test.mjs`, `web/tests/browser/glossary.spec.ts`: replaced the old effect-skip expectations with opt-in hard-fix choice/selection tests, shared-name skip reason tests (phrase and hard-fix value words), malformed selection refusal, checkbox UI and apply-body browser coverage.
+   - Updated this task's Description (user decision recorded) and acceptance criteria above.
+   - Commits: `c130ad5` merge `origin/main` first; `522289d` failing tests first; `5fa9c7e` fix + UI + wiki + changelog; this Result commit. No push.
+
+2. **Evidence.**
+   - Red phase before the fix: `pytest tests/test_community_glossary.py tests/test_community_download.py` -> 13 failed, 101 passed (old merge auto-added/skipped hard fixes by effect and apply refused no selection); web `npm test` -> 131 tests, 1 failed (`previewHardFixChoices is not a function`). Browser tests were updated to expect the opt-in checkboxes and selected apply body.
+   - Python after fix: `pytest tests/test_community_glossary.py tests/test_community_download.py -o addopts="" -q --disable-warnings` -> 114 passed in 14.00s; targeted suite (`test_community_download`, `test_community_glossary`, `test_repair`, `test_review_auth_roles`, `test_review_dispatch`, `test_review_server`, `test_review_remove_line`, `test_review_glossary`, `test_review_routes_invalid_json`) -> 789 passed in 30.76s, exit 0; `ruff check community_glossary.py tests/test_community_glossary.py tests/test_community_download.py` -> `All checks passed!`.
+   - Full Python suite: `pytest -o addopts="" -q --disable-warnings` -> `6978 passed, 1 skipped, 4 warnings in 364.97s (0:06:04)`, exit 0.
+   - Web: `npm run format:check` clean; `npm run check` -> 0 errors, 0 warnings; `npm test` -> 131 pass, 0 fail; `npm run build` built; `npm run test:browser -- tests/browser/glossary.spec.ts` -> 44 passed (21.5s) at desktop and mobile.
+   - Criterion 1: `test_preview_lists_exact_additions_conflicts_and_rejected_fields_without_writing`, `test_preview_lists_new_hard_fixes_as_opt_in_choices_without_writing`, `test_preview_skips_shared_names_that_would_change_local_words_with_reasons`, browser preview test (unchecked opt-in checkboxes, skip reason shown, no write). Criterion 2: `test_merge_lists_hard_fixes_as_choices_and_adds_only_selected`, `test_merge_skips_shared_names_that_would_change_local_words_and_shows_the_reason`, `test_apply_adds_only_preserves_local_fixes_and_review_state_and_writes_one_audit_line`, `test_apply_adds_only_selected_hard_fixes_and_preserves_local_conflicts`, browser apply tests (ticks luffy, sends `selected_hard_fixes: ['luffy']`, real fixture sends both ticked fixes); local names/fixes/review state preserved. Criterion 3: existing failed/invalid download tests plus `test_apply_refuses_a_malformed_hard_fix_selection_without_writing` pass with local bytes and backups unchanged.
+   - Screenshots refreshed with sample preview data at `.team/review/glossary-download/desktop-1440.png` and `.team/review/glossary-download/phone-390.png` (show added names/phrases, opt-in hard-fix checkboxes, skipped shared-name reason).
+
+3. **Escalations.**
+   - None.
+
 ## Review
 
 940fe43 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-glossary-download/reviewer-940fe43.json
@@ -106,5 +131,6 @@ criteria 2/3 met; not met: 2 (Whitespace phrases and exact matches against local
 
 a4646a7 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-glossary-download/reviewer-a4646a7.json
 criteria 3/3 met
+
 1. [I1] `community_glossary.py:403` — info: Trade-off: _ORDINARY_PROBE_WORDS contains 6 words (the, and, castle, handsome, along, pirate), so single ordinary words remain blocked by glossary.is_ordinary_word() while an affixed/multi-word key targeting an unlisted ordinary word is not probed. Acceptable; keeps probe cost low.
 2. [I2] `community_glossary.py:432` — info: Checks: git-ro HEAD equals a4646a7c6c58b258ee45322999a225e730650594; criteria_sha256 matches 6b47a726...; git-ro status clean; test-first commit 69e52f8 verified test-only (+45/-4); fix commit 3b4000c touches only community_glossary.py (asr_gemini.py and state_store.py came purely from origin/main merge 994f603). pytest test_community_glossary.py test_community_download.py passed 110/110 (11.32s). Red-check on 61e74f1:community_glossary.py: 2 failed, 1 passed, 72 deselected. Benchmark (700 local entries): 500 unrelated fixes = 0.032s, 500 matching fixes (all containing 'luffy') = 0.252s.
