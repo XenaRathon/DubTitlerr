@@ -73,6 +73,13 @@ FFMPEG_TIMEOUT = 1800
 CHUNK_MIN_S = 420.0
 CHUNK_MAX_S = 600.0
 CHUNK_GAP_S = 0.5
+# gemini-transcribe-1 accepts up to 15 min with diarization; fold only a tiny tail
+# into the previous chunk while that merged request stays within the limit.
+CHUNK_MODEL_LIMIT_S = 900.0
+TINY_TAIL_S = 120.0
+# A final chunk shorter than the normal 420 s minimum is a short trailing piece; an
+# empty reply there is accepted and logged instead of failing the whole episode.
+SHORT_TAIL_S = CHUNK_MIN_S
 
 # Gemini API paid-tier list prices read 2026-12-23:
 # input audio $1.25/1M tokens ($0.0019/min), output text $7.50/1M tokens ($0.0013/min).
@@ -523,7 +530,8 @@ def _silence_chunk_wav(wav_path: str, chunk_s: float, out_dir: str, min_s: float
             min_frames = int(max_frames * 0.8)
         start, index = 0, 0
         while start < nframes:
-            if nframes - start <= max_frames:
+            is_tail = nframes - start <= max_frames
+            if is_tail:
                 end = nframes
             else:
                 end = _quietest_cut_frame(
@@ -537,6 +545,25 @@ def _silence_chunk_wav(wav_path: str, chunk_s: float, out_dir: str, min_s: float
                 )
                 if end <= start:
                     end = min(nframes, start + max_frames)
+            tail_seconds = (end - start) / rate
+            if is_tail and index > 0 and tail_seconds <= TINY_TAIL_S:
+                prev_start_frame = int(round(chunks[-1][0] * rate))
+                combined_seconds = (end - prev_start_frame) / rate
+                if combined_seconds <= CHUNK_MODEL_LIMIT_S:
+                    src.setpos(prev_start_frame)
+                    frames = src.readframes(end - prev_start_frame)
+                    with wave.open(chunks[-1][1], "wb") as dst:
+                        dst.setnchannels(channels)
+                        dst.setsampwidth(sampwidth)
+                        dst.setframerate(rate)
+                        dst.writeframes(frames)
+                    print(
+                        f"Gemini tail at {start / rate:.1f}s ({tail_seconds:.1f}s) folded into the previous chunk "
+                        f"({combined_seconds:.1f}s)",
+                        flush=True,
+                    )
+                    start = end
+                    break
             src.setpos(start)
             frames = src.readframes(end - start)
             out_path = os.path.join(out_dir, f"chunk_{index:03d}.wav")
@@ -647,15 +674,29 @@ class GeminiProvider(asr_provider.ASRProvider):
         with tempfile.TemporaryDirectory(prefix="gemini-chunks-") as work_dir:
             chunks = chunk_wav(request.audio_path, work_dir)
             try:
-                for offset, chunk_path in chunks:
+                for chunk_index, (offset, chunk_path) in enumerate(chunks):
                     document, cost = self._post_chunk(chunk_path, key)
                     if cost is not None:
                         billed_cost += cost
                     parsed = self._parse_and_log(document, offset)
-                    if not parsed.segments and not parsed.text and _wav_has_speech(chunk_path):
-                        raise asr_provider.ASRProviderError(
-                            f"Gemini returned an empty transcript where the audio has speech (chunk at {offset:.1f}s)"
+                    if not parsed.segments and not parsed.text:
+                        chunk_seconds = _wav_duration_seconds(chunk_path)
+                        is_short_tail = (
+                            len(chunks) > 1
+                            and chunk_index == len(chunks) - 1
+                            and chunk_seconds is not None
+                            and chunk_seconds < SHORT_TAIL_S
                         )
+                        if is_short_tail:
+                            print(
+                                f"Gemini returned an empty transcript at {offset:.1f}s for the short trailing "
+                                f"chunk ({chunk_seconds:.1f}s); accepting the gap",
+                                flush=True,
+                            )
+                        elif _wav_has_speech(chunk_path):
+                            raise asr_provider.ASRProviderError(
+                                f"Gemini returned an empty transcript where the audio has speech (chunk at {offset:.1f}s)"
+                            )
                     if parsed.untimed and parsed.segments:
                         raise asr_provider.ASRProviderError(
                             "Gemini returned untimed text alongside timed words; refusing a partial transcript"

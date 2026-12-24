@@ -683,6 +683,64 @@ def test_an_empty_reply_where_the_audio_has_speech_is_refused_but_silence_is_all
     assert result.segments == []
 
 
+def test_a_tiny_last_chunk_is_folded_into_the_previous_chunk_within_the_model_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=610.0, rate=100, quiet_s=(560.0, 561.0))
+    m = _mod()
+    out = tmp_path / "chunks"
+    out.mkdir()
+    chunks = m.chunk_wav(str(wav), str(out))
+
+    assert m.CHUNK_MODEL_LIMIT_S == 900.0
+    assert len(chunks) == 1, "the tiny tail must ride with the previous chunk"
+    assert chunks[0][0] == 0.0
+    assert m._wav_duration_seconds(chunks[0][1]) == pytest.approx(610.0, abs=0.1)
+
+    transport = FakeTransport(_timed_doc("Hi.", [("Hi.", 0.1, 0.2)]))
+    provider = _gemini(transport)
+    result = provider.run(_request(wav, duration_seconds=610.0))
+
+    assert result.segments[0].text == "Hi."
+    assert len(transport.calls) == 1
+
+
+def test_a_short_trailing_chunk_with_an_empty_reply_completes_logs_the_gap_and_keeps_the_billed_cost(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        _empty_doc(),
+    )
+    provider = _gemini(transport)
+
+    result = provider.run(_request(wav, duration_seconds=700.0))
+
+    assert [segment.text for segment in result.segments] == ["One."]
+    assert len(transport.calls) == 2
+    out = capsys.readouterr().out
+    assert "empty transcript" in out and "trailing" in out
+    expected = (8000 * 1.25 + 800 * 7.50 + 16000 * 1.25 + 1600 * 7.50) / 1_000_000.0
+    assert result.cost_usd == pytest.approx(expected, abs=1e-9)
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(expected, abs=1e-9)
+
+
+def test_an_empty_reply_for_a_normal_chunk_with_speech_is_still_refused_even_on_a_multi_chunk_episode(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=860.0, rate=100, quiet_s=(420.0, 422.0))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)]),
+        _empty_doc(),
+    )
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="empty transcript"):
+        provider.run(_request(wav, duration_seconds=860.0))
+
+    assert len(transport.calls) == 2
+
+
 def test_a_key_crossing_the_error_truncation_boundary_is_redacted_before_truncation(tmp_path, monkeypatch):
     key = "BOUNDARY_MARKER_NOT_A_KEY"
     monkeypatch.setenv("ASR_API_KEY_ENV", "BOUNDARY_KEY")
