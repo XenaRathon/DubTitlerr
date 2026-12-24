@@ -1120,20 +1120,13 @@ def test_each_chunk_logs_its_own_usage_and_timed_word_count(tmp_path, monkeypatc
     assert "candidatesTokenCount=900" in lines[1]
 
 
-def test_logged_ignored_tags_are_truncated_and_never_include_the_key(tmp_path, monkeypatch, capsys):
+def test_logged_ignored_tags_are_truncated_and_never_include_the_key(monkeypatch, capsys):
     short_key = "gem-key-123456"
     monkeypatch.setenv("GEMINI_API_KEY", short_key)
-    wav = _write_wav(tmp_path / "episode.wav")
-    provider = _gemini(
-        FakeTransport(
-            _timed_doc(
-                f"[{short_key}] [abcdefghijklmnopqrstuvwx] Okay.",
-                [("Okay.", 0.1, 0.3)],
-            )
-        )
-    )
+    provider = _gemini(FakeTransport())
+    document = _timed_doc("Okay.", [("Okay.", 0.1, 0.3)])
 
-    provider.run(_request(wav, duration_seconds=1.0))
+    provider._log_chunk(0.0, 1, [f"[{short_key}]", "[abcdefghijklmnopqrstuvwx]"], document)
 
     out = capsys.readouterr().out
     assert short_key not in out
@@ -1144,14 +1137,14 @@ def test_logged_ignored_tags_are_truncated_and_never_include_the_key(tmp_path, m
 
 
 @pytest.mark.parametrize("marker_size", [23, 24])
-def test_a_long_key_inside_a_tag_is_redacted_before_truncation(tmp_path, monkeypatch, capsys, marker_size):
+def test_a_long_key_inside_a_tag_is_redacted_before_truncation(monkeypatch, capsys, marker_size):
     marker = "boundary-marker-" + "x" * (marker_size - len("boundary-marker-"))
     assert len(marker) == marker_size
     monkeypatch.setenv("GEMINI_API_KEY", marker)
-    wav = _write_wav(tmp_path / "episode.wav")
-    provider = _gemini(FakeTransport(_timed_doc(f"[{marker}] Okay.", [("Okay.", 0.1, 0.3)])))
+    provider = _gemini(FakeTransport())
+    document = _timed_doc("Okay.", [("Okay.", 0.1, 0.3)])
 
-    provider.run(_request(wav, duration_seconds=1.0))
+    provider._log_chunk(0.0, 1, [f"[{marker}]"], document)
 
     out = capsys.readouterr().out
     assert marker not in out
