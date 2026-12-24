@@ -97,6 +97,28 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 3. Escalations
    - None.
 
+### Round 5 fix (critic 68a5578 S1 + N1)
+
+1. What changed
+   - `merge_pass.sh`: new `waiting_state()` (review_apply's own rule) and `is_exact_target()` helpers. In the stem loop, a stem named exactly by a request is skipped with a log line when its loose `.srt` is `video-newer` or `no-video`, so a release replaced between Apply and the merge window never receives the old subtitle. Scoped to exact targets; a library sweep's own stems keep their existing behaviour.
+   - `review_apply.py`: `from repair import fits_card` moved inside `apply_episode()`, so `import review_apply` no longer loads the whole repair pipeline. The merge pass's `python3 -c "import review_apply; ..."` needs `waiting_state()` without `repair`, and the test harness's stub `APP_DIR` replaces `repair.py`.
+   - `tests/test_merge_pass.py`: new end-to-end test — Apply queues, the video's mtime is moved an hour past the `.srt`, and the `LIBRARY_SWEEP=false` pass must make no repair/signs/mux call, leave the `.srt` bytes unchanged, write no `.ass`, and log the skip.
+   - `tests/test_review_requests.py`: two guard tests for the N1 scoping rules — a second encode of the same `SxxEyy` under another name is a new request (201, not 409 `already_queued`), and `request_scope` drops an exact target under a whole-show request.
+   - `changelog.d/apply-queues-rebuild.md`: noted the merge-pass re-check.
+
+2. Evidence
+   - Test-first commit `e2f54e9`: `test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply` failed (the pass called `['repair Show - S01E05', 'signs Show - S01E05', 'mux Show - S01E05']`). The two `test_review_requests.py` tests pass on the current code: they pin the `episode_path` comparison and the show-supersedes-target filter that the critic found untested.
+   - Fix commit `74edb26`: the replaced-video test passes; the existing `test_sweep_off_processes_an_applied_episode_when_apply_queued_its_rebuild`, the sibling-scoping and runtime-env tests still pass.
+   - Focused modules: `test_merge_pass.py test_merge_pass_runtime_env.py test_merge_pass_app_dir.py test_review_requests.py test_review_apply.py test_review_apply_role.py test_review_server.py test_review_routes_requests.py` -> exit 0 (295 tests).
+   - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0 (6931 tests collected, 0 failed).
+   - Web: `cd web && npm test` -> 127 passed, 0 failed.
+   - `ruff format --check` / `ruff check` clean on `review_apply.py` and the two test files; `sh -n merge_pass.sh` clean.
+   - Merged `origin/main` (`4632dea`) before the final gate so the scoped diff no longer lists files this branch never had.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 148 hygiene finding(s) (0 blocking)`.
+
+3. Escalations
+   - The critic's S1 note that the same replaced-video gap exists for a library sweep's own loose `.srt` is left as-is: the guard is scoped to exact (Apply-queued) targets, which is the unattended path this change created, and widening it changes existing sweep behaviour.
+
 ## Review
 
 39fe370 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-39fe370.json
@@ -124,4 +146,5 @@ criteria 3/3 met
 
 68a5578 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-apply-queues-rebuild/reviewer-68a5578.json
 criteria 3/3 met
+
 1. [I1] `merge_pass.sh:255` — info: Checks: git-ro HEAD equals 68a557875630d316b56435d72786704ffd756970; criteria_sha256 matches 820d6104...; worktree has untracked node_modules symlink (not committed). Test-first commit a37e35b verified test-only (+36); fix commit 809219d touches only merge_pass.sh and changelog.d/apply-queues-rebuild.md. Both run_prune_with_no_collected_targets cases pass at HEAD (2 passed in 0.08s) and fail on 1475d49:merge_pass.sh (2 failed in 0.06s).
