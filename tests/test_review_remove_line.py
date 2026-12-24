@@ -641,6 +641,66 @@ def test_an_unmatched_removal_never_removes_a_different_line_and_is_surfaced(tmp
     assert "completely different words" in open(stem + SRT, encoding="utf-8").read()
 
 
+def test_an_unmatched_removal_reopens_its_queue_entry_for_the_review_page(tmp_path, monkeypatch):
+    """Critic S1: after a rebuild shifts the removed card outside the 0.25 s window, the
+    removal stops matching. It must reopen its queue entry so the line is held for review
+    and shown in the inbox, instead of coming back unreviewed with no decision possible."""
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(decisions_dir))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(review_server, "_resolve", lambda stem: stem)
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "_QUEUE_MTIME", {})
+    rows = [{"start": 0.0, "end": 2.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1}]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    unresolved.record(stem, "repair_applied", "accepted", original_text="garbled line here", proposed_text="Garbled line here.")
+    entry = review_server.handle_episode(stem)["entries"][0]
+
+    res = review_server.handle_decide_batch(
+        stem,
+        [{"index": entry["index"], "id": entry["id"], "verdict": "remove", "reason": "lyrics", "line_start": 0.0}],
+    )
+
+    assert res["saved"] == 1 and res["queue_cleared"] is True
+    assert unresolved.items(stem)[0]["resolved"] is True
+    store = decisions.load("Show", str(decisions_dir))
+    # Rebuild shifts the line by 0.4 s, outside REMOVAL_START_TOLERANCE (0.25 s).
+    shifted = [{**rows[0], "start": 0.4, "end": 2.4}]
+    with open(stem + CONF, "w", encoding="utf-8") as f:
+        json.dump(shifted, f)
+    with open(stem + SRT, "w", encoding="utf-8") as f:
+        f.write("1\n00:00:00,400 --> 00:00:02,400\ngarbled line here\n\n")
+    _repair_patch(monkeypatch, stem, store, llm_text="Garbled line here.")
+
+    assert repair.process(stem + repair.CONF_SUFFIX) == "repaired"
+
+    pending = unresolved.pending(stem)
+    assert len(pending) == 1, "the unmatched removal must reopen its queue entry"
+    assert pending[0]["stage"] == "repair_applied"
+    assert pending[0]["original_text"] == "garbled line here"
+    assert pending[0]["proposed_text"] == "Garbled line here."
+    assert pending[0].get("reopened") == 1
+    entries = review_server.handle_episode(stem)["entries"]
+    assert len(entries) == 1, "the reopened decision must be shown in the review page"
+    assert entries[0]["original_text"] == "garbled line here"
+    assert entries[0]["starts"] == [0.4]
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["removals_unmatched"] == 1
+
+
+def test_a_removal_tolerant_match_ignores_an_apostrophe_change():
+    """Critic N1: 'don't' and 'dont' are the same words for removal matching."""
+    removal = decisions.record({}, "don't go", "Don't go.", "remove", episode="ep", line_start=1.0, reason="lyrics")["removals"][
+        0
+    ]
+
+    removed, unmatched = decisions.match_removals_to_cards([removal], [{"text": "dont go", "start": 1.0}])
+
+    assert removed == {0}
+    assert unmatched == []
+
+
 def test_review_status_surfaces_unmatched_removals(tmp_path):
     """Critic R4: review status must show an unmatched removal as still needing review."""
     import review_status
