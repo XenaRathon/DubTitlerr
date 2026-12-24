@@ -1,6 +1,6 @@
 # fix(publish): a killed export never leaves a plain .ass in the published tree
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: single
@@ -21,11 +21,37 @@ Test first: a failing test in its own commit (kill simulated mid-extraction), th
 
 ## Acceptance criteria
 
-- [ ] An export killed mid-extraction leaves no published-looking .ass file.
-- [ ] Any leftover temp file is removed by the next run's sweep and never committed by the publisher.
-- [ ] Published output for successful exports is unchanged.
+- [x] An export killed mid-extraction leaves no published-looking .ass file.
+- [x] Any leftover temp file is removed by the next run's sweep and never committed by the publisher.
+- [x] Published output for successful exports is unchanged.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=a1760222c3015a021888b3a7b06d668f6ebf938df5b2afcef9ebbbe7cdd15d32 -->
+
+Head: 560d23568de3aee8670d14a73beb383a112469d6
+Criteria sha256: b93b214c318b67904c5e0d6565b33842101cd9a38331c6acea62b00f662a2800
+
+- reviewer: code-reviewer; review_sha b148d38fcfad9869dae7f1e58a4931d8e4b0485c; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-export-temp-ass/reviewer-b148d38.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505186155/job/159173101269 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505186155/job/159173100876 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505186155/job/159173101098 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159173402656                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505188144/job/159173100376 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505188144/job/159173100494 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505188144/job/159173100031 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505188144/job/159173100305 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505188144/job/159173100756 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51505188144/job/159173100449 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -86,8 +112,10 @@ criteria 2/3 met; not met: 2 (F1 (tools/export_subtitles.py:422, tools/publish_s
 
 b148d38 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-export-temp-ass/reviewer-b148d38.json
 criteria 3/3 met
+
 1. [F1] `` — info: Checks: git-ro HEAD equals b148d38fcfad9869dae7f1e58a4931d8e4b0485c; criteria_sha256 matches b93b214c...; git-ro status clean; round-1 F1 and F2 nit both fixed (TemporaryDirectory outside out_dir also eliminates the mkstemp+unlink race); test-first commit 2e94e78 verified test-only (tests/test_export_subtitles.py, +39/-14); targeted suite passed (120 passed in 1.42s with venv on PATH); direct throwaway git probe confirmed STAGED_BY_GIT_ADD_A=''. Full suite and procoder check were not re-run in this sandbox.
 
 b148d38 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-export-temp-ass/reviewer-b148d38.json
 criteria 3/3 met
+
 1. [F1] `` — info: Checks: git-ro HEAD equals b148d38fcfad9869dae7f1e58a4931d8e4b0485c; criteria_sha256 matches b93b214c...; git-ro status clean; round-1 F1 and F2 nit both fixed (TemporaryDirectory outside out_dir also eliminates the mkstemp+unlink race); test-first commit 2e94e78 verified test-only (tests/test_export_subtitles.py, +39/-14); targeted suite passed (120 passed in 1.42s with venv on PATH); direct throwaway git probe confirmed STAGED_BY_GIT_ADD_A=''. Full suite and procoder check were not re-run in this sandbox.
