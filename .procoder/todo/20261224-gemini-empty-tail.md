@@ -47,10 +47,33 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 - None.
 
+### Result (round 2)
+
+Addressed reviewer B1 (`SHORT_TAIL_S` was 420 s): an empty transcript is now accepted only for a final trailing chunk of at most 30 seconds when folding it into the previous chunk was not possible, and a tail of at most 30 seconds is folded into the previous chunk whenever the combined request fits `CHUNK_MODEL_LIMIT_S` (900 s) so it is never sent alone. Anything longer with speech is refused. Also merged `origin/main` (`75ed085`, including the bracketed-speech change) so the branch carries the latest `asr_gemini.py` and the gate diff is clean.
+
+### What changed (round 2)
+
+- `asr_gemini.py` — `SHORT_TAIL_S = 30.0`, `TINY_TAIL_S = SHORT_TAIL_S` (was 120 s), and the empty-reply acceptance check uses `chunk_seconds <= SHORT_TAIL_S`; folding, gap logging, and billed-cost accounting are unchanged.
+- `tests/test_asr_gemini.py` — test-first commit `a35a89f`: an exact 29.0 s tail (599.25 s chunk + 29.0 s tail, wav 628.25 s) folds into the previous chunk within the model limit; with `CHUNK_MODEL_LIMIT_S` lowered to 600 s so that fold cannot happen, a 29.0 s trailing chunk with an empty speech reply completes, logs the gap, and records both chunks' usage cost; a 31.0 s trailing chunk empty speech reply is refused; a 400.0 s final chunk empty speech reply is refused; the existing normal multi-chunk refusal test remains.
+- `changelog.d/gemini-empty-tail.md` — updated to state the 30 second fold/accept boundary and that longer trailing speech chunks are still refused.
+- `.procoder/todo/20261224-gemini-empty-tail.md` — this round-2 Result only.
+
+### Evidence (round 2)
+
+- **Test first (red):** `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest tests/test_asr_gemini.py -q --disable-warnings -k 'short_tail or 29_second or 31_second or 400_second or normal_chunk_with_speech'` before the fix -> `3 failed, 2 passed` (the fold test failed on `SHORT_TAIL_S == 30.0` with `420.0 == 30.0`; the 31 s test failed `DID NOT RAISE` after logging `Gemini tail at 599.2s (31.0s) folded into the previous chunk`; the 400 s test failed `DID NOT RAISE` after logging `accepting the gap` for the 400.0 s chunk); the 29 s acceptance test passed before and after because the old threshold was larger.
+- **After the fix:** the same targeted command -> `5 passed`; after merging `origin/main`, `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -o addopts="" tests/test_asr_gemini.py --disable-warnings -q` -> `103 passed in 1.49s`; full suite `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=short` -> exit 0, `6826 passed, 1 skipped, 2 warnings in 349.39s` (`/tmp/tail2-full2.txt`).
+- **Gate:** `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 61 hygiene finding(s) (0 blocking)` (`/tmp/tail2-gate3.txt`).
+- **Commits:** `a35a89f test(asr): bound the empty Gemini tail acceptance at 30 seconds`, `bc07ef8 fix(asr): accept only a 30 second empty Gemini tail`, `75ed085 Merge remote-tracking branch 'origin/main' into fix/gemini-empty-tail`; task Result commit follows. No push, no AI trailers.
+
+### Escalations (round 2)
+
+- None.
+
 ## Review
 
 89676c4 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-gemini-empty-tail/reviewer-89676c4.json
 criteria 1/2 met; not met: 2 (SHORT_TAIL_S = CHUNK_MIN_S = 420.0 (7 minutes) accepts a completely empty transcript with speech on any final chunk up to 419.9 s. Verified live on a 1310 s (~21.8 min) episode whose final chunk is 399.5 s (6m 40s, 30.5% of the episode) with _wav_has_speech=True: the episode completes silently with that entire ending dropped (see B1).)
+
 1. [B1] `asr_gemini.py:82` — blocker: SHORT_TAIL_S = CHUNK_MIN_S (420.0 s = 7 minutes) is far too large for silently accepting an empty transcript on speech audio. Ordinary 22-24 min anime episodes routinely end with a 200-419 s final chunk; verified live on a 1310 s episode producing chunks [(0.0, 490.2), (490.2, 420.2), (910.5, 399.5)] with _wav_has_speech=True on the 399.5 s tail -- transcribe() logs 'accepting the gap' and completes with 30.5% of the episode missing. Even the new test accepts a 200 s (3m 20s) empty speech tail. Note also that since every previous chunk is <= CHUNK_MAX_S (600 s) and CHUNK_MODEL_LIMIT_S is 900 s, any tail <= TINY_TAIL_S (120 s) already folds into the previous chunk (<= 720 s <= 900 s). Tighten SHORT_TAIL_S to a genuinely short trailing piece (or fold up to CHUNK_MODEL_LIMIT_S - prev_len and accept empty only when a truly short piece <= ~60-120 s cannot be folded), and add a test refusing an empty 200-400 s final speech chunk.
 2. [I1] `asr_gemini.py:550` — info: Folding and billing checks passed: _silence_chunk_wav keeps chunks[-1][0] unchanged when overwriting chunks[-1][1], so word offsets stay exact; max_output_tokens_for_seconds returns 4456 for 720 s and 5506 for 900 s (both below MAX_OUTPUT_TOKENS=8192); billed_cost and total_cost both include the empty tail's usage. Note: commit 4149b07 combines tests and code rather than a separate test-first commit.
 3. [I2] `tests/test_asr_gemini.py:686` — info: Checks: git-ro HEAD equals 89676c488fcacb4d9feec6e4739f085538d0a98c; criteria_sha256 matches 14416090...; git-ro status clean. pytest tests/test_asr_gemini.py passed 77/77 (1.44s). Verified against origin/main:asr_gemini.py: 2 failed, 1 passed, 74 deselected (the 1 pass is the existing normal-chunk refusal test).
