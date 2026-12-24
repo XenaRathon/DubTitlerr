@@ -85,10 +85,18 @@ A `.stale` suffix is appended to prior-version output during a version upgrade, 
 credited to SaxxyToo/DubTitlerr (GPL-3.0). It lives at `STATE_DB` (default `$CONFIG_DIR/state.db`)
 and refuses a network or FUSE filesystem, a corrupt database, or an unknown schema version with an
 error naming `STATE_DB`. Keys are canonical NFC POSIX paths relative to the library root (no
-absolute paths or `..`). Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds,
-each in a `live` or `parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI
-skeleton provides `init` and `backup DEST` (both take `--db`); nothing in the pipeline reads or
-writes the store yet, so sidecar files and all existing behaviour stay unchanged.
+absolute paths or `..`); paths resolving through a symlink outside the library root are refused.
+Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each in a `live` or
+`parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI provides `init` and
+`backup DEST`, plus the migration commands `census ROOT`, `import ROOT`, `export ROOT` and
+`prune ROOT` (all take `--db`; `import`/`export`/`prune` are dry-run unless `--apply` is given,
+`export` accepts `--kind`, and `--json` prints a machine-readable result). Import commits each row
+before unlinking its legacy file, imports dependencies first with `.dubtitles.done` last, resumes
+after a crash, stops on a conflict with a newer or different file, and never touches deliverables,
+mux backups, recovery markers or foreign `.bak`/`.tmp` files. Export restores every moved sidecar
+byte for byte with its recorded modification time and mode; `prune` drops episodes whose video is
+gone. Nothing in the pipeline reads or writes the store yet, so sidecar files and all existing
+behaviour stay unchanged.
 
 Per **show** rather than per episode: `.lastrun.json` and the glossary's
 `.acquire-cache.json`.
