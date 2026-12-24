@@ -125,7 +125,6 @@ export function previewAddedSummary(preview) {
   const lines = [];
   for (const name of added.names ?? []) lines.push(`Name: ${name}`);
   for (const phrase of added.phrases ?? []) lines.push(`Phrase: ${phrase}`);
-  for (const [key, value] of Object.entries(added.hard_fixes ?? {})) lines.push(`Fix: ${key} → ${value}`);
   for (const [key, value] of Object.entries(added.arc_aliases ?? {}))
     lines.push(`Arc alias: ${key} → ${value}`);
   for (const item of added.arc_waived ?? []) lines.push(`Arc waived: ${item}`);
@@ -133,6 +132,19 @@ export function previewAddedSummary(preview) {
     lines.push(`Field ${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
   }
   return lines;
+}
+
+/**
+ * Shared hard fixes offered as opt-in checkboxes in the preview; never added automatically.
+ * @param {{ available_hard_fixes?: Record<string, string> } | null} preview
+ * @returns {Array<{ key: string, value: string, label: string }>}
+ */
+export function previewHardFixChoices(preview) {
+  return Object.entries(preview?.available_hard_fixes ?? {}).map(([key, value]) => ({
+    key,
+    value,
+    label: `Fix: ${key} → ${value}`,
+  }));
 }
 
 /**

@@ -9,6 +9,7 @@
     filterTerms,
     isDirty,
     previewAddedSummary,
+    previewHardFixChoices,
     previewSkippedSummary,
     sortTerms,
     validateTerm,
@@ -57,6 +58,7 @@
       arc_waived?: string[];
       fields?: Record<string, unknown>;
     };
+    available_hard_fixes?: Record<string, string>;
     skipped_reasons?: Array<{ field: string; key?: string; reason: string }>;
     conflicts: Array<{ field: string; key?: string; local: unknown; shared: unknown }>;
     rejected: Array<{ field: string; reason: string }>;
@@ -73,7 +75,9 @@
   let communityLoading = $state(false);
   let communityBusy = $state(false);
   const communityAddedLines = $derived(communityPreview ? previewAddedSummary(communityPreview) : []);
+  const communityHardFixChoices = $derived(communityPreview ? previewHardFixChoices(communityPreview) : []);
   const communitySkippedLines = $derived(communityPreview ? previewSkippedSummary(communityPreview) : []);
+  let communitySelectedHardFixes = $state<string[]>([]);
   let tab = $state<Key>('names');
   let query = $state('');
   let status = $state('');
@@ -303,6 +307,7 @@
     communityError = '';
     communityStatus = '';
     communityPreview = null;
+    communitySelectedHardFixes = [];
     try {
       const data = (await api(
         '/api/community/glossaries?show=' +
@@ -331,8 +336,10 @@
         entry: preview.source.id,
         expected_version: preview.local_version,
         expected_sha256: preview.source.sha256,
+        selected_hard_fixes: [...communitySelectedHardFixes],
       })) as { changed?: boolean; reapply_hint?: boolean };
       communityPreview = null;
+      communitySelectedHardFixes = [];
       await loadDetail({ quiet: true, clearForm: false });
       await loadCommunity();
       communityStatus = res.changed
@@ -352,6 +359,7 @@
 
   async function changeShow() {
     communityPreview = null;
+    communitySelectedHardFixes = [];
     communityError = '';
     communityStatus = '';
     communityEntryId = '';
@@ -492,7 +500,10 @@
               id="community-entry"
               bind:value={communityEntryId}
               disabled={communityBusy || saving}
-              onchange={() => (communityPreview = null)}
+              onchange={() => {
+                communityPreview = null;
+                communitySelectedHardFixes = [];
+              }}
             >
               {#each communityEntries as entry (entry.id)}
                 <option value={entry.id}>
@@ -522,20 +533,30 @@
                 <ul>
                   {#each communityAddedLines as line (line)}<li>{line}</li>{/each}
                 </ul>
-              {:else}
+              {:else if communityHardFixChoices.length === 0}
                 <p class="page-sub">Nothing new to add.</p>
+              {/if}
+              {#if communityHardFixChoices.length > 0}
+                <h3>Shared hard fixes (tick to add)</h3>
+                <p class="page-sub">
+                  Shared hard fixes are never added automatically. Tick each one you want to add.
+                </p>
+                <ul>
+                  {#each communityHardFixChoices as choice (choice.key)}
+                    <li>
+                      <label>
+                        <input type="checkbox" value={choice.key} bind:group={communitySelectedHardFixes} />
+                        {choice.label}
+                      </label>
+                    </li>
+                  {/each}
+                </ul>
               {/if}
               {#if communitySkippedLines.length > 0}
                 <h3>Skipped (not added)</h3>
                 <ul>
                   {#each communitySkippedLines as line (line)}<li>{line}</li>{/each}
                 </ul>
-              {/if}
-              {#if Object.keys(communityPreview.added.hard_fixes ?? {}).length > 0}
-                <p class="page-sub">
-                  Shared hard fixes are applied longest-phrase first. Any that would change a local entry or
-                  an ordinary English word are skipped above.
-                </p>
               {/if}
               {#if communityPreview.conflicts.length > 0}
                 <h3>Conflicts (local kept)</h3>
