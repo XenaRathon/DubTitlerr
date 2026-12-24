@@ -142,5 +142,5 @@ The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#
 
 - **Glossaries** — community per-show name dictionaries, pulled into `GLOSSARY_DIR`.
 - **Subtitles** — finished dubtitle files published straight from the pipeline:
-  unreviewed machine output (see that repository's README). Since 0.4.8 each `.ass` is stored
+  unreviewed or partially reviewed machine output (see that repository's README). Since 0.4.8 each `.ass` is stored
   compressed as `.ass.xz`; the `.srt` stays plain text.
