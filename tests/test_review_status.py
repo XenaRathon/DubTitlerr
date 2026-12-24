@@ -204,6 +204,7 @@ def test_status_cost_bound(tmp_path, monkeypatch):
     orig_exists = os.path.exists
     orig_getmtime = os.path.getmtime
     orig_stat = os.stat
+    orig_listdir = os.listdir
 
     touches = {}
 
@@ -229,10 +230,22 @@ def test_status_cost_bound(tmp_path, monkeypatch):
         track(path)
         return orig_stat(path, *args, **kwargs)
 
+    listings = {}
+
+    def wrapped_listdir(path, *args, **kwargs):
+        # common.find_video lists the episode's directory, which does not contain the stem path itself.
+        directory = os.path.abspath(str(path))
+        for s in stems:
+            if os.path.dirname(s) == directory:
+                touches[s] = touches.get(s, 0) + 1
+                listings[s] = listings.get(s, 0) + 1
+        return orig_listdir(path, *args, **kwargs)
+
     monkeypatch.setattr(builtins, "open", wrapped_open)
     monkeypatch.setattr(os.path, "exists", wrapped_exists)
     monkeypatch.setattr(os.path, "getmtime", wrapped_getmtime)
     monkeypatch.setattr(os, "stat", wrapped_stat)
+    monkeypatch.setattr(os, "listdir", wrapped_listdir)
 
     # Request page 1 with limit 2 -> only stems[0] and stems[1] should be touched
     stems_cache = (100.0, stems, 50.0)
@@ -254,7 +267,7 @@ def test_status_cost_bound(tmp_path, monkeypatch):
     # An episode whose stamp is otherwise current and carries size+mtime is compared against its video (stale_tiers):
     # spec.md allows 5 reads plus up to 4 for that lookup (three extension probes, then the stat). The video is the last
     # extension probed, the worst case, and the stamp is the one mux writes for it. common.find_video adds one directory
-    # listing only when no lower-case spelling exists (the mixed-case lookup).
+    # listing only when no lower-case spelling exists (the mixed-case lookup); the budget counts that listing.
     probed = _create_episode(tmp_path, "ShowA", "S02", "E01")
     video = probed + common.VIDEO_EXTS[-1]
     with orig_open(video, "wb") as f:
@@ -271,6 +284,35 @@ def test_status_cost_bound(tmp_path, monkeypatch):
     )
     assert payload["episodes"][0]["stage"] == "muxed"
     assert touches.get(probed, 0) <= 9, f"Stem {probed} exceeded the video-lookup budget with {touches.get(probed)} touches"
+    assert listings.get(probed, 0) == 0, "the lower-case probe must not list the directory"
+
+    # A mixed-case extension misses the three lower-case probes and lists the directory once; spec.md allows that
+    # one listing on top of the four lookup touches.
+    probed_upper = _create_episode(tmp_path, "ShowA", "S02", "E02")
+    upper_video = probed_upper + ".MKV"
+    with orig_open(upper_video, "wb") as f:
+        f.write(b"\0" * 64)
+    common.write_stamp(probed_upper + common.STAMP_SUFFIX, upper_video)
+    with orig_open(probed_upper + ".dubtitles.stages.json", "w") as f:
+        json.dump({"mux": {"outcome": "ok"}}, f)
+    with orig_open(probed_upper + ".dubtitles.repair-summary.json", "w") as f:
+        json.dump({"model": "test-m"}, f)
+    touches.clear()
+    listings.clear()
+    stems.append(probed_upper)
+    status, payload = review_status.handle(
+        "GET",
+        "/api/status",
+        {"page": 1, "limit": 1},
+        stems_cache=(100.0, [probed_upper], 50.0),
+        open_entries=lambda s: [],
+        now=60.0,
+    )
+    assert payload["episodes"][0]["stage"] == "muxed"
+    assert listings.get(probed_upper) == 1, "the mixed-case lookup must list the directory once"
+    assert touches.get(probed_upper, 0) <= 10, (
+        f"Stem {probed_upper} exceeded the mixed-case budget with {touches.get(probed_upper)} touches"
+    )
 
 
 def test_status_malformed_sidecars(tmp_path):

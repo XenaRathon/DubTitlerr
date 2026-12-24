@@ -964,6 +964,13 @@ def temp_path(stem: str) -> str:
     return f"{stem}.{os.getpid()}.{secrets.token_hex(4)}.muxtmp.mkv"
 
 
+def _only_case_differs(a: str, b: str) -> bool:
+    """True when two paths name entries in the same directory whose basenames differ only by case."""
+    da, db = os.path.dirname(os.path.abspath(a)), os.path.dirname(os.path.abspath(b))
+    ba, bb = os.path.basename(a), os.path.basename(b)
+    return da == db and ba != bb and ba.casefold() == bb.casefold()
+
+
 def _source_unchanged(orig: str, st: os.stat_result) -> bool:
     """True if orig exists with identical size and mtime within 1 second.
 
@@ -1211,8 +1218,32 @@ def process(orig, apply):
                     same = os.path.samefile(orig, final)
                 except FileNotFoundError:
                     same = False  # no final beside orig: the old unlink path still applies
-                except OSError:
+                except OSError as e:
                     same = True  # cannot prove they differ: never risk deleting the freshly muxed video
+                    log(
+                        f"  WARNING: muxed and stamped, but comparing {os.path.basename(orig)} with "
+                        f"{os.path.basename(final)} failed ({e}); keeping {os.path.basename(orig)}"
+                    )
+                if not same and _only_case_differs(orig, final):
+                    # CIFS with noserverino invents inode numbers, so samefile can return False for one
+                    # case-insensitive directory entry. Only a listing that shows both spellings as
+                    # separate entries proves removing orig cannot delete the freshly muxed final.
+                    dirname = os.path.dirname(os.path.abspath(orig))
+                    try:
+                        entries = os.listdir(dirname)
+                    except OSError as e:
+                        same = True
+                        log(
+                            f"  WARNING: muxed and stamped, but could not list {dirname} to tell "
+                            f"{os.path.basename(orig)} from {os.path.basename(final)} ({e}); keeping {os.path.basename(orig)}"
+                        )
+                    else:
+                        if os.path.basename(orig) not in entries or os.path.basename(final) not in entries:
+                            same = True
+                            log(
+                                f"  WARNING: muxed and stamped, but {os.path.basename(orig)} and "
+                                f"{os.path.basename(final)} are one directory entry; keeping {os.path.basename(orig)}"
+                            )
                 if not same:
                     try:
                         os.remove(orig)  # mp4->mkv: drop the OLD library link (partner survives)
