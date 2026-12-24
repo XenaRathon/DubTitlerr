@@ -49,7 +49,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import asr_provider
 import asr_result
@@ -88,6 +88,7 @@ ESTIMATED_COST_22_MIN_USD = PRICE_PER_MINUTE_USD * 22.0
 
 CODECS = (("flac", None, "audio/flac"), ("mp3", 96, "audio/mp3"), ("mp3", 64, "audio/mp3"))
 LOOP_MIN_REPEAT = 6
+TAG_LOG_LIMIT = 24
 
 
 @dataclass
@@ -97,6 +98,7 @@ class _ParsedChunk:
     segments: list[asr_result.ASRSegment]
     text: str
     untimed: bool = False
+    ignored_tags: list[str] = field(default_factory=list)
 
 
 def _wav_duration_seconds(path: str) -> float | None:
@@ -343,6 +345,39 @@ _TAG_BODY = r"[^\[\](){}<>\r\n]{1,24}"
 _NON_SPEECH_TAG_RE = re.compile(rf"\[{_TAG_BODY}\]|\({_TAG_BODY}\)|\{{{_TAG_BODY}\}}|<{_TAG_BODY}>")
 
 
+def _ignored_tags(text: str) -> list[str]:
+    """Bracketed non-speech tags that the word check strips from ``text``."""
+    normalised = unicodedata.normalize("NFC", text)
+    return [match.group(0) for match in _NON_SPEECH_TAG_RE.finditer(normalised)]
+
+
+def _short_tag(tag: str, limit: int = TAG_LOG_LIMIT) -> str:
+    """Keep logged tag text short without dropping the opening bracket marker."""
+    if len(tag) <= limit:
+        return tag
+    return tag[: limit - 3] + "..."
+
+
+def _usage_numbers(value, prefix: str = "") -> list[str]:
+    """Every numeric usageMetadata field, including nested token details, as name=value."""
+    numbers: list[str] = []
+    if isinstance(value, dict):
+        for key, item in value.items():
+            name = f"{prefix}.{key}" if prefix else str(key)
+            if isinstance(item, (dict, list)):
+                numbers.extend(_usage_numbers(item, name))
+            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                numbers.append(f"{name}={item}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            name = f"{prefix}[{index}]"
+            if isinstance(item, (dict, list)):
+                numbers.extend(_usage_numbers(item, name))
+            elif isinstance(item, (int, float)) and not isinstance(item, bool):
+                numbers.append(f"{name}={item}")
+    return numbers
+
+
 def _word_fingerprint(text: str) -> str:
     """NFC-normalised, case- and punctuation-insensitive letters, ignoring bracketed tags."""
     text = unicodedata.normalize("NFC", text)
@@ -368,11 +403,13 @@ def _parse_response(document: dict, offset: float) -> _ParsedChunk:
     parts = _response_parts(document)
     segments: list[asr_result.ASRSegment] = []
     texts: list[str] = []
+    ignored_tags: list[str] = []
     untimed = False
     for part in parts:
         if not isinstance(part, dict):
             continue
         words, part_text, part_untimed = _parse_part(part, offset)
+        ignored_tags.extend(_ignored_tags(part_text))
         if words and not part_untimed and part_text:
             if _word_fingerprint(part_text) != _word_fingerprint(" ".join(word.word for word in words)):
                 raise asr_provider.ASRProviderError(
@@ -400,7 +437,7 @@ def _parse_response(document: dict, offset: float) -> _ParsedChunk:
         if loop is not None:
             raise asr_provider.ASRProviderError(_loop_message(document, loop, unfinished))
         raise asr_provider.ASRProviderError(f"Gemini finishReason {unfinished}: chunk is incomplete")
-    return _ParsedChunk(segments=segments, text=" ".join(texts).strip(), untimed=untimed)
+    return _ParsedChunk(segments=segments, text=" ".join(texts).strip(), untimed=untimed, ignored_tags=ignored_tags)
 
 
 def _safe_error_message(raw: bytes, key: str) -> str:
@@ -563,6 +600,13 @@ class GeminiProvider(asr_provider.ASRProvider):
             raise asr_provider.ASRProviderError(f"Gemini API error: {self._redact(message)}")
         return document, _usage_cost_usd(document)
 
+    def _log_chunk(self, offset: float, parsed: _ParsedChunk, document: dict) -> None:
+        timed_words = sum(len(segment.words) for segment in parsed.segments)
+        usage = ", ".join(_usage_numbers(document.get("usageMetadata"))) or "none"
+        tags = ", ".join(_short_tag(tag) for tag in parsed.ignored_tags) or "none"
+        message = f"Gemini chunk at {offset:.1f}s: timed words={timed_words}; usageMetadata: {usage}; ignored tags: {tags}"
+        print(self._redact(message), flush=True)
+
     def transcribe(self, request: asr_provider.ASRRequest) -> asr_result.ASRResult:
         key = self.api_key()
         if not key:
@@ -579,6 +623,7 @@ class GeminiProvider(asr_provider.ASRProvider):
                     if cost is not None:
                         billed_cost += cost
                     parsed = _parse_response(document, offset)
+                    self._log_chunk(offset, parsed, document)
                     if not parsed.segments and not parsed.text and _wav_has_speech(chunk_path):
                         raise asr_provider.ASRProviderError(
                             f"Gemini returned an empty transcript where the audio has speech (chunk at {offset:.1f}s)"
