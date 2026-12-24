@@ -7,6 +7,7 @@ faster_whisper is stubbed before importing generate.py, as the other generate te
 import json
 import os
 import sys
+import tempfile
 import types
 
 import pytest
@@ -74,10 +75,20 @@ class _LocalWhisper:
 class _HostedProvider(asr_provider.ASRProvider):
     name = "failtest"
 
-    def __init__(self, *, clip_path, fail_episode=None, fail_clip=None, episode_estimate=0.25, clip_estimate=0.1):
+    def __init__(
+        self,
+        *,
+        clip_path,
+        fail_episode=None,
+        fail_clip=None,
+        untimed_episode=False,
+        episode_estimate=0.25,
+        clip_estimate=0.1,
+    ):
         self.clip_path = clip_path
         self.fail_episode = fail_episode
         self.fail_clip = fail_clip
+        self.untimed_episode = untimed_episode
         self.episode_estimate = episode_estimate
         self.clip_estimate = clip_estimate
         self.requests = []
@@ -91,6 +102,20 @@ class _HostedProvider(asr_provider.ASRProvider):
             raise self.fail_clip
         if request.audio_path != self.clip_path and self.fail_episode is not None:
             raise self.fail_episode
+        if request.audio_path != self.clip_path and self.untimed_episode:
+            return asr_result.ASRResult(
+                segments=[
+                    asr_result.ASRSegment(
+                        start=0.0,
+                        end=1.0,
+                        text="hello.",
+                        avg_logprob=-0.1,
+                        no_speech_prob=0.01,
+                        words=[],
+                    )
+                ],
+                confidence_source="none",
+            )
         return _word_result(cost_usd=0.01)
 
 
@@ -236,7 +261,16 @@ def test_fallback_setting_transcribes_with_local_turbo_and_records_it(monkeypatc
     assert words["fallback"]["backend"] == "faster-whisper"
     assert words["fallback"]["model"] == "large-v3-turbo"
     assert "out of credit" in words["fallback"]["reason"]
-    assert words["backend"] == "failtest"
+    assert words["model"] == "large-v3-turbo"
+    assert words["backend"] == "faster-whisper"
+    assert common.read_words(stem, expect=generate.decoder_identity()) is None, (
+        "a local fallback transcript must not be cached under the hosted provider's identity"
+    )
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+    assert common.read_words(stem, expect=generate.decoder_identity()) is not None, (
+        "a local fallback transcript is cached under the local faster-whisper identity"
+    )
+    monkeypatch.setenv("ASR_BACKEND", "failtest")
     assert not os.path.exists(stem + ".dubtitles.crash.json")
     assert common.failed_stage(stem) is None
     qc_doc = json.loads(open(stem + ".dubtitles.qc.json").read())
@@ -334,3 +368,97 @@ def test_a_local_failure_is_never_retried_on_another_model(monkeypatch, tmp_path
 
     with pytest.raises(ValueError, match="local decode failed"):
         generate.process(str(video))
+
+
+def test_an_untimed_provider_is_not_billed_for_later_episodes_with_fallback_on(monkeypatch, tmp_path, hosted, capsys):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(_HostedProvider(clip_path=str(clip), untimed_episode=True))
+    monkeypatch.setenv("ASR_FALLBACK_TO_LOCAL", "1")
+    monkeypatch.setattr(generate, "MODEL", "large-v3-turbo")
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    videos = [_episode(tmp_path, f"ep{i}.mkv") for i in range(4)]
+    monkeypatch.setattr(sys, "argv", ["generate.py", *[str(v) for v in videos]])
+
+    # Prime the test-clip pass cache so the run sends only episode requests to the hosted provider.
+    generate._load_model()
+    assert provider.requests == [str(clip)]
+    provider.requests.clear()
+
+    generate.main()
+
+    assert len(provider.requests) == 1, "an untimed provider must not be sent later episodes in the same run"
+    assert os.path.basename(provider.requests[0]) == "a.wav"
+    assert len(_LocalWhisper.instances) == 1
+    assert len(_LocalWhisper.instances[0].calls) == 4, "every episode falls back to the local model"
+    for video in videos:
+        stem = os.path.splitext(str(video))[0]
+        assert os.path.exists(stem + ".eng.dubtitles.srt")
+        words = json.loads(open(stem + ".dubtitles.words.json").read())
+        assert words["fallback"]["used"] is True
+        assert words["fallback"]["provider"] == "failtest"
+        assert words["model"] == "large-v3-turbo"
+        assert words["backend"] == "faster-whisper"
+        assert common.failed_stage(stem) is None
+
+
+def test_a_local_backend_failure_writes_no_transcribe_stage_record(monkeypatch, tmp_path):
+    class FailingLocal:
+        def __init__(self, *a, **kw):
+            pass
+
+        def transcribe(self, wav, **kwargs):
+            raise ValueError("bad audio")
+
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+    monkeypatch.setattr(generate, "WhisperModel", FailingLocal)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    crash = json.loads(open(stem + ".dubtitles.crash.json").read())
+    assert crash["exc_type"] == "ValueError" and crash["msg"] == "bad audio"
+    assert not os.path.exists(stem + ".dubtitles.fail")
+    assert "transcribe" not in common.read_stages(stem), "local failures never wrote a stage record before this change"
+    assert common.failed_stage(stem) is None
+
+
+def test_a_provider_creation_failure_with_the_setting_off_is_fatal_and_never_uses_local(monkeypatch, tmp_path, hosted, capsys):
+    def broken_factory():
+        raise RuntimeError("provider factory broke")
+
+    hosted(broken_factory)
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    with pytest.raises(SystemExit) as exited:
+        generate.main()
+
+    out = capsys.readouterr().out
+    assert exited.value.code == 2
+    assert "FATAL" in out
+    assert _LocalWhisper.instances == [], "the fallback setting is off, so no local model may be loaded"
+    assert not os.path.exists(stem + ".eng.dubtitles.srt")
+
+
+def test_a_batch_spend_limit_with_the_setting_off_still_raises(monkeypatch, tmp_path, hosted):
+    hosted(_HostedProvider(clip_path=str(tmp_path / "clip.wav")))
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    td = tempfile.TemporaryDirectory()
+    ready = [(str(video), stem, 0, stem + ".dubtitles.fail", str(tmp_path / "a.wav"), 1.0)]
+    retried = []
+
+    def spend_limit(wavs):
+        raise asr_provider.ASRSpendLimitError("monthly limit reached")
+
+    monkeypatch.setattr(generate, "_transcribe_batch_wavs", spend_limit)
+    monkeypatch.setattr(generate, "_transcribe_one_batch_item", lambda item, results: retried.append(item))
+
+    with pytest.raises(asr_provider.ASRSpendLimitError, match="monthly limit reached"):
+        generate.process_batch([str(video)], prepared=(td, {}, ready))
+
+    assert retried == [], "with the setting off a batch spend-limit refusal must not retry locally"
