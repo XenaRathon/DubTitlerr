@@ -347,7 +347,7 @@ def test_second_connection_waits_for_the_first_transaction_instead_of_failing(db
 
 def test_two_processes_append_to_one_episode_without_losing_or_duplicating_seq(db_path):
     state_store.connect(db_path).close()
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(state_store.__file__)))
+    repo_root = os.path.dirname(os.path.abspath(state_store.__file__))
     code = (
         "import sys\n"
         "sys.path.insert(0, sys.argv[1])\n"
@@ -363,6 +363,7 @@ def test_two_processes_append_to_one_episode_without_losing_or_duplicating_seq(d
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            cwd=str(db_path.parent),
         )
         for name in ("a", "b")
     ]
@@ -420,3 +421,103 @@ def test_non_string_kind_or_slot_is_rejected(db_path):
             state_store.get_artifact(conn, "Show/E01", "words", ["live"])
     finally:
         conn.close()
+
+
+def test_mountinfo_later_same_mount_point_shadows_the_earlier_entry():
+    text = "\n".join(
+        [
+            "1 0 0:1 / / rw - ext4 /dev/root rw",
+            "2 1 0:2 / /data rw - ext4 /dev/sdb rw",
+            "3 2 0:3 / /data rw - fuse.sshfs sshfs rw",
+        ]
+    )
+    assert state_store._mount_fstype_from_text(text, "/data/state.db") == "fuse.sshfs"
+
+
+def test_simultaneous_first_connect_on_a_new_database_is_safe(tmp_path):
+    errors = []
+    for trial in range(5):
+        path = tmp_path / f"fresh-{trial}.db"
+        barrier = threading.Barrier(4)
+
+        def opener(barrier=barrier, path=path):
+            try:
+                barrier.wait(timeout=10)
+                conn = state_store.connect(path)
+                try:
+                    assert conn.execute("PRAGMA user_version").fetchone()[0] == state_store.SCHEMA_VERSION
+                finally:
+                    conn.close()
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        threads = [threading.Thread(target=opener) for _ in range(4)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=20)
+        assert not any(thread.is_alive() for thread in threads)
+    assert errors == [], errors
+    conn = state_store.connect(path)
+    try:
+        assert state_store.get_artifact(conn, "Show/E01", "words") is None
+    finally:
+        conn.close()
+
+
+def test_file_uri_paths_are_not_exempt_from_the_local_filesystem_check(monkeypatch):
+    monkeypatch.setattr(state_store, "_filesystem_type", lambda path: "fuse.sshfs")
+    with pytest.raises(state_store.StateStoreError, match="STATE_DB=.*fuse.sshfs"):
+        state_store._check_local_filesystem("file:/mnt/sshfs/state.db")
+
+
+def test_connect_refuses_a_file_uri_but_keeps_memory(tmp_path):
+    target = "file:" + str(tmp_path / "state.db")
+    with pytest.raises(state_store.StateStoreError, match="STATE_DB=.*file: URI"):
+        state_store.connect(target)
+    assert not (tmp_path / "state.db").exists()
+    conn = state_store.connect(":memory:")
+    try:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == state_store.SCHEMA_VERSION
+    finally:
+        conn.close()
+
+
+class _FakeCursor:
+    def __init__(self, row):
+        self.row = row
+
+    def fetchone(self):
+        return self.row
+
+
+class _FailingBackupSource:
+    def __init__(self, db_path):
+        self.db_path = db_path
+
+    def execute(self, sql):
+        assert sql == "PRAGMA database_list"
+        return _FakeCursor((0, "main", str(self.db_path)))
+
+    def backup(self, dst):
+        dst.execute("CREATE TABLE partial(x INTEGER)")
+        raise sqlite3.OperationalError("simulated disk full")
+
+
+def test_failed_backup_unlinks_the_destination_it_created(db_path):
+    state_store.connect(db_path).close()
+    dest = db_path.parent / "partial.db"
+    with pytest.raises(state_store.StateStoreError, match="backup of STATE_DB .* failed"):
+        state_store.backup(_FailingBackupSource(db_path), dest)
+    assert not dest.exists()
+
+
+def test_failed_backup_leaves_a_preexisting_destination_alone(db_path):
+    state_store.connect(db_path).close()
+    dest = db_path.parent / "existing.db"
+    raw = sqlite3.connect(dest)
+    raw.execute("CREATE TABLE marker(x INTEGER)")
+    raw.close()
+    with pytest.raises(state_store.StateStoreError, match="backup of STATE_DB .* failed"):
+        state_store.backup(_FailingBackupSource(db_path), dest)
+    assert dest.exists()
