@@ -759,6 +759,302 @@ def test_a_stream_that_needs_nothing_records_no_cascades():
     assert times == [(0.0, 1.2), (2.0, 3.4)]
 
 
+# --- T10b: word times past the audio end --------------------------------------
+
+
+def _past_audio_end_words():
+    """The Fish shape: a last word ending past the media, then zero-duration
+    trailing words timed beyond the end of the audio."""
+    return [
+        mkword("First.", 0.0, 4.0, seg=0),
+        mkword("Knights.", 4.5, 5.2, seg=1),
+        mkword("of God!", 6.0, 6.0, seg=2),
+        mkword("I'm gonna be King.", 6.0, 6.0, seg=3),
+    ]
+
+
+def _segments_from_words(words):
+    return [{"start": w["start"], "end": w["end"], "no_speech_prob": 0.1} for w in words]
+
+
+def test_reflow_word_times_past_audio_end_do_not_crash_episode():
+    words = _past_audio_end_words()
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert cards
+    assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_reflow_clamps_word_times_past_audio_end_and_leaves_earlier_source_times():
+    words = [mkword("Hello.", 0.0, 4.0, seg=0), mkword("past", 5.2, 5.3, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [c["text"] for c in cards] == ["Hello.", "past"]
+    assert (cards[0]["source_start"], cards[0]["source_end"]) == (0.0, 4.0)
+    assert cards[0]["start"] == 0.0
+    assert cards[1]["start"] < cards[1]["end"]
+    assert cards[1]["end"] <= 5.0 + reflow.EPS
+
+
+def test_reflow_word_time_at_exact_audio_end_does_not_leave_card_past_audio():
+    words = [mkword("Hello.", 0.0, 4.0, seg=0), mkword("end", 5.0, 5.0, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [c["text"] for c in cards] == ["Hello.", "end"]
+    assert all(c["end"] <= 5.0 + reflow.EPS for c in cards)
+
+
+def test_time_cards_handles_word_starts_past_audio_end():
+    groups = [[mkword("Oh.", 0.0, 0.10, seg=0)], [mkword("past.", 6.0, 6.0, seg=1)]]
+    times, _records = reflow.time_cards(groups, audio_duration=5.0)
+    assert len(times) == 2
+    for start, end in times:
+        assert start < end
+        assert end <= 5.0 + reflow.EPS
+    assert times[1][0] - times[0][1] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_reflow_out_of_range_tail_keeps_word_order_and_cards_inside_audio():
+    words = [mkword("keep", 4.95, 5.0, seg=0)] + [mkword(f"w{i}", 6.0, 6.0, seg=i + 1) for i in range(4)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [t for c in cards for t in c["text"].split()] == ["keep", "w0", "w1", "w2", "w3"]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+
+
+def test_reflow_zero_duration_word_before_out_of_range_tail_keeps_cards_inside_audio():
+    words = [mkword("Hello.", 0.0, 4.0, seg=0), mkword("mid.", 4.1, 4.1, seg=1), mkword("End.", 6.0, 6.0, seg=2)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [t for c in cards for t in c["text"].split()] == ["Hello.", "mid.", "End."]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+
+
+def test_clamp_words_to_audio_non_positive_duration_returns_input_unchanged():
+    words = [mkword("Hello.", 0.0, 1.0, seg=0), mkword("past", 1.2, 1.5, seg=1)]
+    for audio_duration in (-1.0, 0.0):
+        assert reflow._clamp_words_to_audio(words, audio_duration) is words
+
+
+@pytest.mark.parametrize("audio_duration", [-1.0, 0.0])
+def test_reflow_non_positive_audio_duration_does_not_synthesize_negative_times(audio_duration):
+    words = [mkword("Hello.", 0.0, 1.0, seg=0), mkword("past", 1.2, 1.5, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=audio_duration)
+    assert cards == reflow.reflow(words, segments)
+    assert all(c["start"] >= 0.0 and c["start"] < c["end"] for c in cards)
+
+
+def test_reflow_short_card_before_out_of_range_tail_does_not_raise_cascade():
+    """Critic F1 repro: the clamped tail word leaves a short last card and the earlier
+    short card's forward steal would cross the audio end; it must truncate instead of
+    raising CascadeInfeasible, keeping both cards inside the media and in order."""
+    words = [mkword("Hi.", 4.7, 4.8, seg=0), mkword("Tail.", 5.5, 5.6, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+    assert [c["text"] for c in cards] == ["Hi.", "Tail."]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 5.0 + reflow.EPS
+    assert cards[1]["start"] - cards[0]["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_reflow_clamped_tail_after_short_cards_does_not_raise_cascade():
+    """Larger critic F1 repro: several short cards before a clamped out-of-range tail
+    must all stay inside the audio rather than raising from the forward steal."""
+    words = [
+        mkword("Yes.", 0.05, 0.25, seg=0),
+        mkword("Hi.", 0.3, 0.5, seg=1),
+        mkword("A longer sentence.", 0.7, 1.7, seg=2),
+        mkword("More words here.", 5.0, 5.6, seg=3),
+    ]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=2.0)
+    assert [t for c in cards for t in c["text"].split()] == ["Yes.", "Hi.", "A", "longer", "sentence.", "More", "words", "here."]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 2.0 + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+def test_time_cards_direct_short_card_before_out_of_range_tail_does_not_raise():
+    groups = [[mkword("Hi.", 4.7, 4.8, seg=0)], [mkword("Tail.", 5.5, 5.6, seg=1)]]
+    times, _records = reflow.time_cards(groups, audio_duration=5.0)
+    assert len(times) == 2
+    for start, end in times:
+        assert start < end
+        assert end <= 5.0 + reflow.EPS
+    assert times[1][0] - times[0][1] >= reflow.MIN_GAP - reflow.EPS
+
+
+def _assert_cards_cover_words_in_order(cards, words, audio_duration):
+    assert cards
+    assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["start"] >= -reflow.EPS
+        assert c["end"] <= audio_duration + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] > prev["start"]
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+@pytest.mark.parametrize(
+    ("words", "audio_duration"),
+    [
+        (
+            [
+                mkword("Hi.", 7.994, 8.734, seg=0),
+                mkword("Yes.", 9.876, 9.958, seg=1),
+                mkword("Tail.", 10.3, 10.6, seg=2),
+            ],
+            10.0,
+        ),
+        (
+            [
+                mkword("Hi.", 1.686, 1.774, seg=0),
+                mkword("More.", 2.084, 2.495, seg=1),
+                mkword("Tail.", 2.657, 3.120, seg=2),
+                mkword("End.", 3.222, 3.614, seg=3),
+            ],
+            2.0,
+        ),
+    ],
+)
+def test_reflow_squeezed_clamped_tail_merges_trailing_cards_instead_of_raising(words, audio_duration):
+    """Reviewer 5565d41 F1: when less than MIN_GAP remains per trailing card, the clamped
+    tail must be merged into the preceding cards until the timing fits inside the audio."""
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=audio_duration)
+    _assert_cards_cover_words_in_order(cards, words, audio_duration)
+    assert len(cards) < len(words)
+
+
+def test_squeezed_tail_merge_touches_only_the_trailing_cards():
+    """A clamped tail may merge the last card into its predecessor, but it must not
+    re-group earlier cards: merging the first two instead of the last two would still keep
+    word order and bounds yet ship a giant opening card."""
+    words = [
+        mkword("Opening one.", 0.0, 1.0, seg=0),
+        mkword("Opening two.", 2.0, 3.0, seg=1),
+        mkword("Hi.", 7.994, 8.734, seg=2),
+        mkword("Yes.", 9.876, 9.958, seg=3),
+        mkword("Tail.", 10.3, 10.6, seg=4),
+    ]
+    segments = _segments_from_words(words)
+    hi = 10.0
+    prefix_words = [w for w in words if w["start"] < hi - reflow.EPS]
+    prefix_cards = reflow.reflow(prefix_words, segments, audio_duration=hi)
+    cards = reflow.reflow(words, segments, audio_duration=hi)
+
+    assert [c["text"] for c in cards] == ["Opening one.", "Opening two.", "Hi.", "Yes. Tail."]
+    assert cards[:-1] == prefix_cards[:-1], "cards before the merged tail must equal the prefix-only output"
+    assert cards[-1]["text"].split() == prefix_cards[-1]["text"].split() + ["Tail."]
+
+
+def test_reflow_lone_clamped_tail_word_is_not_spread_back_over_the_whole_silence():
+    """A lone word clamped to the audio end should start near the end (one MIN_DUR of
+    reveal), not seconds early over the silence before it."""
+    words = [mkword("Hi.", 0.0, 1.0, seg=0), mkword("End.", 5.0, 5.0, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+
+    assert [c["text"] for c in cards] == ["Hi.", "End."]
+    assert cards[1]["start"] >= 5.0 - reflow.MIN_DUR - reflow.EPS
+    assert cards[1]["start"] > 4.0, "the clamped tail word must not be revealed seconds early"
+    assert cards[1]["end"] <= 5.0 + reflow.EPS
+
+
+def _dense_sentences_with_optional_tail(add_tail):
+    """Thirty five-word sentences 0.25s long, 0.05s apart: the in-range prefix is already
+    an infeasible cascade (raises at card 10). Optionally append one word past the end."""
+    words = []
+    segments = []
+    t = 0.0
+    for i in range(30):
+        for j in range(5):
+            start = round(t + 0.25 * j / 5, 4)
+            end = round(t + 0.25 * (j + 1) / 5, 4)
+            words.append(mkword("word" if j < 4 else "end.", start, end, seg=i))
+        segments.append({"start": round(t, 4), "end": round(t + 0.25, 4), "no_speech_prob": 0.1})
+        t = round(t + 0.3, 4)
+    hi = round(t - 0.05, 3)
+    if add_tail:
+        words.append(mkword("Tail.", round(hi + 0.5, 4), round(hi + 0.6, 4), seg=30))
+        segments.append({"start": round(hi + 0.5, 4), "end": round(hi + 0.6, 4), "no_speech_prob": 0.1})
+    return words, segments, hi
+
+
+def test_time_cards_genuine_in_range_cascade_still_raises_with_a_clamped_tail():
+    groups = _dense_no_slack_chain() + [[mkword("Tail.", 4.0, 4.1, seg=0)]]
+    with pytest.raises(reflow.CascadeInfeasible):
+        reflow.time_cards(groups, audio_duration=3.0)
+
+
+def test_reflow_genuine_in_range_cascade_still_raises_with_a_word_past_end():
+    words, segments, hi = _dense_sentences_with_optional_tail(add_tail=False)
+    with pytest.raises(reflow.CascadeInfeasible):
+        reflow.reflow(words, segments, audio_duration=hi)
+    words, segments, hi = _dense_sentences_with_optional_tail(add_tail=True)
+    with pytest.raises(reflow.CascadeInfeasible):
+        reflow.reflow(words, segments, audio_duration=hi)
+
+
+def test_time_cards_direct_squeezed_tail_merges_trailing_groups():
+    groups = [
+        [mkword("Hi.", 7.994, 8.734, seg=0)],
+        [mkword("Yes.", 9.876, 9.958, seg=1)],
+        [mkword("Tail.", 10.3, 10.6, seg=2)],
+    ]
+    before = [[dict(w) for w in g] for g in groups]
+    times, _records = reflow.time_cards(groups, audio_duration=10.0)
+    assert groups == before, "time_cards() must not mutate caller groups while merging"
+    assert len(times) < len(groups)
+    assert times[0][0] < times[0][1]
+    for (start, end), (nxt_start, _nxt_end) in zip(times, times[1:], strict=False):
+        assert start < end
+        assert end <= 10.0 + reflow.EPS
+        assert nxt_start - end >= reflow.MIN_GAP - reflow.EPS
+    assert times[-1][1] <= 10.0 + reflow.EPS
+
+
+def test_reflow_in_range_words_with_audio_duration_are_byte_identical():
+    words = [mkword("Oh.", 0.0, 0.10, seg=0), mkword("A much longer line here.", 0.15, 3.0, seg=0)]
+    segments = [{"start": 0.0, "end": 3.0, "no_speech_prob": 0.1}]
+    assert reflow.reflow(words, segments, audio_duration=5.0) == [
+        {
+            "source_start": 0.0,
+            "source_end": 0.1,
+            "start": 0.0,
+            "end": 0.83,
+            "text": "Oh.",
+            "avg_logprob": -0.10536051565782628,
+            "no_speech_prob": 0.1,
+            "orphan": False,
+        },
+        {
+            "source_start": 0.15,
+            "source_end": 3.0,
+            "start": 0.9129999999999999,
+            "end": 3.0,
+            "text": "A much longer line here.",
+            "avg_logprob": -0.10536051565782628,
+            "no_speech_prob": 0.1,
+            "orphan": False,
+        },
+    ]
+
+
 # --- T11: source timing vs display timing (C6) -------------------------------
 
 

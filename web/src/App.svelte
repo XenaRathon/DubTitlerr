@@ -38,7 +38,7 @@
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
   import type { Draft, Entry, Episode, SaveResult, Shared, Verdict } from './types';
   import {
-    blank,
+    blockingCorrection,
     changedWordCount,
     diffParts,
     nextOpenIndex,
@@ -74,6 +74,7 @@
   let saving = $state(false);
   let message = $state('');
   let error = $state('');
+  let saveError = $state('');
   let episodes = $state<Episode[]>([]);
   let selected = $state<Episode | null>(null);
   let entries = $state<Entry[]>([]);
@@ -105,6 +106,7 @@
   let player = $state<HTMLAudioElement>();
   let correction = $state<HTMLTextAreaElement>();
   let reviewPanel = $state<HTMLElement>();
+  let evidenceEl = $state<HTMLElement>();
   let helpDialog = $state<HTMLDialogElement>();
   $effect(() => {
     if (showHelp && helpDialog && !helpDialog.open) helpDialog.showModal();
@@ -349,6 +351,7 @@
     mobileNav = false;
     message = '';
     error = '';
+    saveError = '';
     if (next === 'shared') {
       loading = true;
       try {
@@ -379,6 +382,7 @@
     entries = data.entries;
     selected = ep;
     activeId = entries[0]?.id ?? '';
+    saveError = '';
   }
   // Single-column layout (same breakpoint as app.css): the editor sits below the list, so bring it into view.
   async function revealReviewPanel() {
@@ -394,6 +398,7 @@
     loading = true;
     error = '';
     message = '';
+    saveError = '';
     drafts = {};
     stopAudio();
     try {
@@ -417,6 +422,7 @@
   }
   function choose(verdict: Verdict) {
     if (!current || saving || !current.offered.includes(verdict)) return;
+    saveError = '';
     drafts[current.id] = {
       verdict,
       text: drafts[current.id]?.text ?? current.proposed_text ?? '',
@@ -431,19 +437,45 @@
     }
   }
   function editDraft(field: 'text' | 'note', value: string) {
-    if (current && drafts[current.id]) drafts[current.id][field] = value;
+    if (current && drafts[current.id]) {
+      drafts[current.id][field] = value;
+      saveError = '';
+    }
   }
   function clearChoice() {
-    if (current && !saving) delete drafts[current.id];
+    if (current && !saving) {
+      delete drafts[current.id];
+      saveError = '';
+    }
+  }
+  async function revealBlockingLine(row: Entry | Shared) {
+    // Clear the filters only when they hide the blocking line, so the reviewer lands on it.
+    if (!visible.some((e) => e.id === row.id)) {
+      lineQuery = '';
+      risk = 'all';
+    }
+    activeId = row.id;
+    await tick();
+    await revealReviewPanel();
+    evidenceEl?.scrollIntoView({
+      block: 'center',
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    });
+    if (drafts[row.id]?.verdict === 'correct') correction?.focus({ preventScroll: true });
   }
   async function save() {
     if (!staged || saving || loading) return;
     const rows = view === 'shared' ? shared : entries;
     const wanted = rows.filter((e) => drafts[e.id]);
-    if (wanted.some((e) => drafts[e.id].verdict === 'correct' && blank(drafts[e.id].text))) {
-      error = 'A correction needs visible text. Fill it in or clear that choice.';
+    const blocked = blockingCorrection(wanted, drafts);
+    if (blocked) {
+      error = '';
+      message = '';
+      saveError = 'A correction needs visible text. Fill it in or clear that choice.';
+      await revealBlockingLine(blocked);
       return;
     }
+    saveError = '';
     if (
       wanted.some((e) => drafts[e.id].verdict === 'force') &&
       !window.confirm(
@@ -470,7 +502,26 @@
       const live = new Set((view === 'shared' ? shared : entries).map((e) => e.id));
       for (const id of Object.keys(drafts)) if (!live.has(id)) delete drafts[id];
       message = `${result.saved} choice${result.saved === 1 ? '' : 's'} saved. ${result.warning ?? 'Apply is a separate step; media was not rewritten.'}`;
-      if (result.errors?.length) error = result.errors.map((e) => e.error).join(' · ');
+      const serverErrors = result.errors ?? [];
+      if (serverErrors.length) {
+        const blockedRow = serverErrors
+          .map((err) =>
+            rows.find(
+              (r) =>
+                (err.id !== undefined && r.id === err.id) ||
+                (err.index !== undefined && 'index' in r && r.index === err.index),
+            ),
+          )
+          .find((r) => r !== undefined);
+        const reasons = serverErrors.map((e) => e.error).join(' · ');
+        if (blockedRow) {
+          error = '';
+          saveError = reasons;
+          await revealBlockingLine(blockedRow);
+        } else {
+          error = reasons;
+        }
+      }
       stopAudio();
       await loadIndex();
     } catch (exc) {
@@ -892,7 +943,7 @@
                       {#if drafts[e.id]}<Check size={13} />{:else}{i + 1}{/if}
                     </button>{/each}
                 </div>
-                <div class="evidence" data-testid="evidence">
+                <div class="evidence" data-testid="evidence" bind:this={evidenceEl}>
                   <div class="card-meta">
                     <div>
                       <span class="badge neutral">{riskLabels[current.risk]}</span>{#if 'stage' in current}
@@ -1079,8 +1130,10 @@
                   </small>
                 </div>
               </div>
-              <div>
-                {#if view === 'inbox' && selected}<button
+              <div class="save-actions">
+                {#if saveError}<p class="save-error" role="alert">
+                    {saveError}
+                  </p>{/if}{#if view === 'inbox' && selected}<button
                     class="secondary apply-button"
                     onclick={apply}
                     disabled={saving || loading}
