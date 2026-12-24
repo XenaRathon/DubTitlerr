@@ -516,6 +516,98 @@ def test_an_empty_reply_where_the_audio_has_speech_is_refused_but_silence_is_all
     assert result.segments == []
 
 
+def test_a_key_crossing_the_error_truncation_boundary_is_redacted_before_truncation(tmp_path, monkeypatch):
+    key = "sk-boundary-0123456789-xyz"
+    monkeypatch.setenv("ASR_API_KEY_ENV", "BOUNDARY_KEY")
+    monkeypatch.setenv("BOUNDARY_KEY", key)
+    wav = _write_wav(tmp_path / "episode.wav")
+    body = json.dumps({"error": {"message": "x" * 290 + key + " tail"}}).encode("utf-8")
+    provider = _gemini(FakeTransport((500, {}, body)))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value)
+    assert key not in message
+    assert key[:10] not in message
+    assert "[redacted]" in message and "HTTP 500" in message
+
+
+@pytest.mark.parametrize(
+    "bad_word",
+    [
+        {"word": "shoot"},
+        {"word": "shoot", "startOffset": "0.400s"},
+        {"word": "shoot", "endOffset": "0.600s"},
+        {"word": "shoot", "startOffset": "0.600s", "endOffset": "0.400s"},
+        {"word": "shoot", "startOffset": "nans", "endOffset": "0.400s"},
+        {"word": "shoot", "startOffset": "-1.0s", "endOffset": "0.400s"},
+        {"word": "shoot", "startOffset": "0.200s", "endOffset": "infs"},
+        {"word": "shoot", "startOffset": "0.200s", "endOffset": "-0.1s"},
+    ],
+)
+def test_a_word_with_invalid_offsets_is_refused_never_silently_dropped(tmp_path, monkeypatch, bad_word):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [
+        {"word": "Dont", "startOffset": "0.100s", "endOffset": "0.300s"},
+        bad_word,
+        {"word": "him", "startOffset": "0.500s", "endOffset": "0.700s"},
+    ]
+    doc = {
+        "candidates": [
+            {
+                "finishReason": "STOP",
+                "content": {
+                    "parts": [
+                        {
+                            "audioTranscription": {
+                                "text": "Dont shoot him",
+                                "words": words,
+                            }
+                        }
+                    ]
+                },
+            }
+        ],
+        "usageMetadata": _usage(),
+    }
+    provider = _gemini(FakeTransport(doc))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "untimed" in str(raised.value).lower() or "word timestamps" in str(raised.value).lower()
+
+
+def test_duration_value_requires_finite_non_negative_numbers():
+    m = _mod()
+    for bad in ("nans", "nan", "infs", "-inf", "-1.0s", float("nan"), float("inf"), -0.1, None, "", True, False):
+        assert m._duration_value(bad) is None, bad
+    assert m._duration_value("0.100s") == pytest.approx(0.1)
+    assert m._duration_value(0) == 0.0
+    assert m._duration_value(2.5) == 2.5
+
+
+def test_malformed_parts_and_words_types_are_guarded_not_iterated(tmp_path, monkeypatch):
+    m = _mod()
+    assert m._response_parts({"candidates": [{"content": {"parts": "not-a-list"}}]}) == []
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    doc = {
+        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"audioTranscription": {"words": 5}}]}}],
+        "usageMetadata": _usage(),
+    }
+    provider = _gemini(FakeTransport(doc))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value)
+    assert "empty transcript" in message.lower()
+    assert "request failed" not in message.lower()
+
+
 class _LocalFallback:
     calls = []
 
