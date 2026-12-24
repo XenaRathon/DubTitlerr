@@ -1607,6 +1607,46 @@ def test_request_scope_drops_an_exact_target_under_a_whole_show_request(tmp_path
     assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]
 
 
+def _write_request(path, *, identity=None, created_at="2026-12-24T10:00:00.000000Z"):
+    doc = {
+        "id": path.stem,
+        "show": "Frieren",
+        "episode_path": "Season 1/Frieren - S01E05",
+        "created_at": created_at,
+        "status": "pending",
+    }
+    if identity is not None:
+        doc["video_size"], doc["video_mtime_ns"] = identity
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc))
+
+
+@pytest.mark.parametrize("pending_newer", [True, False])
+def test_request_scope_prefers_a_pending_identity_over_a_done_one(tmp_path, pending_newer):
+    """A completed request for the same episode must never overwrite a newer pending
+    request's recorded identity, whatever the scan order: the pending Apply wins."""
+    rdir = tmp_path / "requests"
+    pending_at = "2026-12-24T11:00:00.000000Z" if pending_newer else "2026-12-24T09:00:00.000000Z"
+    done_at = "2026-12-24T09:00:00.000000Z" if pending_newer else "2026-12-24T11:00:00.000000Z"
+    _write_request(rdir / "pending.json", identity=(200, 999), created_at=pending_at)
+    _write_request(rdir / "done" / "finished.json", identity=(100, 111), created_at=done_at)
+
+    assert review_requests.request_scope_details(str(rdir)) == [
+        ("episode", "Frieren/Season 1/Frieren - S01E05", "200 999")
+    ]
+
+
+def test_request_scope_uses_the_newest_done_identity_when_no_pending_one_exists(tmp_path):
+    """With no pending request, the newest completed one supplies the identity."""
+    rdir = tmp_path / "requests"
+    _write_request(rdir / "done" / "old.json", identity=(100, 111), created_at="2026-12-24T09:00:00.000000Z")
+    _write_request(rdir / "done" / "new.json", identity=(300, 777), created_at="2026-12-24T12:00:00.000000Z")
+
+    assert review_requests.request_scope_details(str(rdir)) == [
+        ("episode", "Frieren/Season 1/Frieren - S01E05", "300 777")
+    ]
+
+
 def test_queue_rebuild_records_the_video_identity_for_the_merge_pass(tmp_path):
     """The merge pass compares the recorded size and mtime_ns, so a replaced release is caught
     even when its mtime is older than the subtitle."""
