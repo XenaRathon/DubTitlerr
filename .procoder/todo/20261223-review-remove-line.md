@@ -142,7 +142,7 @@ Outcome: fixed the four should-fix findings from critic review `d8e5442` (`criti
 - **Full Python suite:** `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (no failures; `/tmp/remline3-full-suite.txt`).
 - **Web checks:** `cd web && npm run format:check` → all matched files formatted; `npm run check` → `svelte-check found 0 errors and 0 warnings`; `npm test` → `126 pass, 0 fail`; `npm run build` → built; full Playwright suite `npx playwright test --reporter=line` → `270 passed (2.6m)` (exit 0; new R3 test passes on desktop and mobile).
 - **Lint/format:** `ruff check` on all changed Python files → `All checks passed!`; `procoder format` clean on changed Python files; Prettier check clean on web files.
-- **Gate:** scoped `git diff --name-only origin/main | procoder check --paths-from -` (temporary root `node_modules -> web/node_modules` symlink removed afterwards) → see follow-up evidence; current run before task-file formatting was `12 clean, 1 unformatted, 0 unchecked, 2 out of scope, 50 hygiene finding(s) (0 blocking)`, with the only unformatted file being this task file before this Result was formatted.
+- **Gate:** scoped `git diff --name-only origin/main | procoder check --paths-from -` (temporary root `node_modules -> web/node_modules` symlink removed afterwards) → `13 clean, 0 unformatted, 0 unchecked, 2 out of scope, 50 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/remline3-gate2.txt`). The 2 out-of-scope files are pre-existing branch files outside this round's `Owns:`; hygiene findings are info-only (existing C901/docstring notes plus the single `match_removals_to_cards` C901 note above).
 
 ### Escalations / notes
 
