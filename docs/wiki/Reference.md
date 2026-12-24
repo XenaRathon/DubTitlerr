@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.4.8`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.0`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -647,10 +647,12 @@ An entry is keyed on the **normalised text pair**, never on episode or line numb
 }
 ```
 
-**Verdicts:** `accept`, `reject`, `correct`, `force`.
+**Verdicts:** `accept`, `reject`, `correct`, `force`, `remove`.
 
 `force` admits a repair the mechanical gate refused. It overrides the judgement checks but
 never the card-fit check, because card timing is immutable.
+
+`remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review.
 
 **Normalisation for matching:** case and runs of whitespace are folded; the curly apostrophe
 `'` is folded to `'`. **Punctuation is otherwise kept** — it is part of a line's identity.

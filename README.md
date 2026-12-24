@@ -61,13 +61,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.8
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.0
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
-`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.4.8` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.0` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -104,25 +104,28 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.4.8
+## What's new in 0.5.0
 
-0.4.8 needs no upgrade steps for a normal install: the default speech model and sidecar output are unchanged, and `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) stay the same, so existing subtitles and stamps stay valid. If you run the subtitle publisher, read the first item.
+0.5.0 adds Gemini as an optional hosted speech service. Nothing changes unless you turn it on: the default is still local faster-whisper, and `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) stay the same, so existing subtitles and stamps stay valid. If you run the subtitle publisher and are coming from 0.4.7 or earlier, also read the first item of the [0.4.8 notes](CHANGELOG.md#048---2026-12-24).
 
-- **The publisher stores `.ass` compressed, so convert once.** The public subtitle export now writes each episode as `<Episode>.ass.xz` beside the plain `.srt`, to keep the repository under GitHub's size limits, and each manifest entry records both files. Before the next publish, run `tools/compress_subtitles.py --repo <your subtitles checkout>` once; it checks that every compressed file unpacks to the original bytes before it removes the original. Anyone reading the files unpacks one with `xz -dk "Episode.ass.xz"`. The steps are in [Read or convert the published subtitles](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#read-or-convert-the-published-subtitles). A hard kill during an export also no longer leaves a stray temporary file in the checkout.
-- **The review page says why a save was refused.** The reason now shows in the save bar beside **Save**, the page clears any filter that hides the blocking line, selects it and scrolls to it, and every choice you staged is kept. The save bar stays in view while you scroll the evidence, on phones too.
-- **Word times past the end of the audio no longer crash an episode.** Out-of-range word times are clamped into the length of the media without dropping or reordering words, so an episode that used to fail with `CascadeInfeasible` now finishes.
-- **Review page polish.** The inbox episode pill counts every undecided line in the episode, dashboard rows stack as cards on phones, long "stale since" badges on the Runs page wrap, and the page font (Inter) now ships with the app.
-- **Groundwork and developer tools.** The app can select a hosted speech provider through `ASR_BACKEND`, checking word timestamps on a short test clip first, but no provider ships yet, so nothing changes today. An `ASR_BACKEND` value the app does not know is now refused with an error instead of quietly using faster-whisper. The bake-off tool gains Google Cloud Speech-to-Text entrants (`gcp:chirp_2`, `gcp:chirp_3`).
+- **Gemini speech recognition, opt-in.** In Settings > Transcription set **ASR backend** to `gemini`, give it a key in `GEMINI_API_KEY` (or name another variable with `ASR_API_KEY_ENV`) and a short speech clip in `ASR_PROVIDER_TEST_CLIP`. **Your episode audio is sent to Google**, at about $0.07 per 22-minute episode at the paid-tier list price. The service must return word timestamps for the clip before any episode is sent. Steps: [Use Gemini as the speech model](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#use-gemini-as-the-speech-model).
+- **A monthly spending limit.** `ASR_MONTHLY_LIMIT_USD` defaults to $5.00 and `0` turns it off. Each hosted request reserves its estimated cost before it is sent, and a request that would take the month over the limit is refused, as is a service whose price is unknown while the limit is on. Hitting the limit stops the sweep.
+- **You choose what happens when the hosted service fails.** By default the episode gets no subtitle, is tried again on the next sweep and shows its reason in a new Reason column on the Status dashboard. `ASR_FALLBACK_TO_LOCAL=1` transcribes it with local faster-whisper instead; that is logged and recorded with the episode.
+- **Switching backend does not redo episodes you already have.** A finished episode keeps its `.dubtitles.done` stamp, and the stamp does not record which backend made it. To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present; either leftover file makes the sweep skip it.
+- **Review: Remove line.** A new verdict, with an optional reason (lyrics, unintelligible, not speech) and a note, drops one line from one episode's rebuilt subtitles. It matches the exact line, never the same text elsewhere. **It has no undo in the review page yet**, so remove only lines you are sure about. A save refused for an invalid removal reason, a missing line time or a stale entry now says why next to **Save**, as 0.4.8 did for a blank correction.
+- **Smaller fixes.** Gemini refuses a reply that hides spoken words in brackets (only a short list of sounds such as music or laughter may be skipped), and its billing is capped per chunk. The subtitle publisher never commits a temp file left by a killed export.
+- **Groundwork.** `state_store.py`, a SQLite store for episode state, is in the code, but nothing uses it yet.
+- **Known issues.** An episode whose audio ends in a very short stretch with no speech can fail on Gemini ([#263](https://github.com/XenaRathon/DubTitlerr/issues/263)), and hosted failures have no retry cap, so a failing episode is tried again on every sweep ([#264](https://github.com/XenaRathon/DubTitlerr/issues/264)).
 
-The full list is in the [changelog](CHANGELOG.md#048---2026-12-24).
+The full list is in the [changelog](CHANGELOG.md#050---2026-12-24).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.8`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.0`) instead of `:latest`.
 
 ## Roadmap
 
-Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up is sharing, so nobody has to build every glossary and subtitle alone. Today, [DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries) holds shared glossaries for 20 shows (CC0); you add them by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it) or by copying a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy). Downloading and uploading from inside the app is planned, with a download-first community as the 1.0 goal; it is not available now: 0.4.7 adds the check-and-merge code it will use, which the app does not call yet. After that: Scryer compatibility (its webhook receiver shipped in 0.4.5) and a state database.
+Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up is sharing, so nobody has to build every glossary and subtitle alone. Today, [DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries) holds shared glossaries for 20 shows (CC0); you add them by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it) or by copying a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy). Downloading and uploading from inside the app is planned, with a download-first community as the 1.0 goal; it is not available now: 0.4.7 adds the check-and-merge code it will use, which the app does not call yet. After that: a state database (the storage module is in 0.5.0, but nothing uses it yet).
 
 ## Reporting problems
 

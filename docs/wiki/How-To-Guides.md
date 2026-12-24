@@ -330,7 +330,11 @@ list disables word timestamps), preserving punctuation and returning word timest
 reported from the API's token usage to the monthly ledger. A looped reply (`finishReason` other than
 `STOP` with a line repeated 6+ times), a truncated reply (`finishReason` other than `STOP`) or an empty
 reply where the audio has speech is refused and handled by the failure setting, never written silently.
-To redo an already stamped episode, follow [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch).
+**Switching to Gemini does not redo finished episodes.** An episode that already has a `.dubtitles.done` stamp is skipped, because the stamp records versions, size and modification time but not the backend. To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present (a leftover `.srt` is enough to skip it while `SKIP_IF_SRT` is at its default of `1`), as in [Redo an episode from scratch](#redo-an-episode-from-scratch).
+
+**If Gemini fails.** By default the episode gets no subtitle, keeps a failed `transcribe` record, is tried again on the next sweep, and its reason shows in the **Reason** column of the Status page (`failure_reason` in `/api/status`). Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper for it instead; after the first hosted failure in a run, the rest of that run goes to the fallback too, and a fallback transcript is judged as local. When the monthly limit is reached the sweep stops with a `FATAL` log line and records no failed episode.
+
+**Known issues in 0.5.0.** An episode whose audio ends in a very short empty stretch can fail on Gemini ([#263](https://github.com/XenaRathon/DubTitlerr/issues/263)), and hosted failures have no retry cap ([#264](https://github.com/XenaRathon/DubTitlerr/issues/264)), so a failing episode is tried again on every sweep.
 
 ---
 
@@ -474,6 +478,8 @@ is skipped and the log says so.
 kept in the file but hidden from the default view, because in a blind sample of 100 real
 rejections no acceptable fix needed more than that. Show them with the all-reasons view. Raise
 `REPAIR_AUTO_DISMISS_WORDS` to see more by default, or set it to `off` to see all.
+
+**Remove a line.** Choose **Remove line** (shortcut `D`) on a line that should not be in the subtitles at all, such as song lyrics or something that is not speech, pick a reason if you like, add a note, and save. The line leaves that episode's rebuilt subtitles only; the same text in another episode keeps its card. **There is no undo in the review page yet**, so remove only lines you are sure about. If the line later moves or can no longer be matched to exactly one card, nothing is deleted and the line comes back for you to decide again.
 
 **What to expect.** On the Wano run, about four in five rejections were right, so the queue is
 mostly confirming a guard. The ones worth finding are casing, punctuation and single-name
@@ -798,13 +804,13 @@ Each manifest entry lists both files under `files`: `files.ass` has the `path`, 
 
 **To convert an existing checkout** (only if you run the publish unit; a normal install never does):
 
-1. Update the publisher to 0.4.8 first, with the image the publish unit runs (`DUBTITLERR_IMAGE`). Do not run another publish before step 2, or the checkout will mix new `.ass.xz` files with old `.ass` files under an out-of-date README.
+1. Update the publisher to 0.4.8 or later first, with the image the publish unit runs (`DUBTITLERR_IMAGE`). Do not run another publish before step 2, or the checkout will mix new `.ass.xz` files with old `.ass` files under an out-of-date README.
 2. Run the converter once on the subtitles checkout, mounted the same way the publish unit mounts it:
 
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.4.8 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.0 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.
