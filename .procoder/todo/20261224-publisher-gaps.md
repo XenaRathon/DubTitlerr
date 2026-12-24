@@ -34,28 +34,31 @@ Added 2026-12-24: a stamp with origin = 'shared' marks a subtitle downloaded fro
 
 ## Result
 
+Outcome: the publisher now re-validates each episode's stamp at export time, refuses every stamp carrying an `origin` field (including any spelling/value, not just `origin: "shared"`), and keeps the three original acceptance criteria green: sidecar episodes publish from their stamp-owned delivered sidecar and corrections republish; review status is recomputed on unchanged episodes; a stale embedded track is never published over a newer sidecar.
+
 1. **What changed.**
-   - `tools/export_subtitles.py`: `export_episode` now fails closed when the stamp is missing, unreadable or records an unknown mode: only `mode == "mux"` extracts the embedded track, `mode == "sidecar"` reads the stamp-owned sidecar, and everything else returns `None`. Sidecars are opened with `os.open(..., os.O_RDONLY | O_NOFOLLOW)` and the open fd is checked with `os.fstat` against the stamp's `sidecar_size` and `sidecar_mtime` before reading, catching `OSError` and refusing symlinks or a stat-to-open swap. `_stamp_is_shared` rejects `origin == "shared"` in `_stamp_is_exportable`, `source_fingerprint` (so it never matches a prior manifest as unchanged) and `export_episode` (so it never extracts or publishes downloaded subtitles as own work). Module docstring updated.
-   - `tests/test_export_subtitles.py`: 89 tests. `_conf` now stamps an existing video as a completed mux unless a test deliberately changes/removes its stamp. Added red-first regression tests: missing/unreadable stamp fail-closed (2), symlinked sidecar refused (1), sidecar swapped between ownership stat and open for size and mtime changes (2), shared-origin stamp skipped by `completed_episodes` (1), refused by `export_episode` in mux and sidecar modes (2), and never matched as unchanged prior work (1).
-   - `docs/wiki/Reference.md`: "Subtitle publisher" section now documents fail-closed stamps, `O_NOFOLLOW`/`fstat` sidecar ownership checks and shared-origin skipping.
-   - `changelog.d/publisher-gaps.md`: Fixed entry updated with fail-closed stamp handling, sidecar open checks and shared-origin skip.
-   - Commits: `5261610` tests for fail-closed stamps and sidecar open ownership; `b950151` fix + docs/changelog; `f039f34` merge `origin/main` (to keep the gate diff scoped); `6d7ac6e` tests for shared-origin stamps; `fcbda17` fix + docs/changelog. Branch not pushed.
+   - `tools/export_subtitles.py`: `export_episode` now calls `_stamp_is_exportable(stamp, video)` on its freshly read stamp, re-checking the video size/mtime match, both version tiers, the known delivery mode and absence of `origin` before selecting the source; a stamp that fails any check (or is missing/unreadable) returns `None` before extraction or sidecar publication. `_stamp_is_shared` now fails closed on `"origin" in stamp` for any origin value/spelling, blocking it in `completed_episodes`, `source_fingerprint` and `export_episode`. Sidecar path branch uses `if not paths`. Module docstring updated for any origin field and export-time revalidation.
+   - `tests/test_export_subtitles.py`: 110 tests (was 89). Added export-time recheck tests for a video replaced after `completed_episodes` and for both version tiers, completed-walk version-tier tests for `text_version` and `transcribe_version` using `current - 1` (they fail if the gate is removed or off by one), stale `.ass.xz` removal when a delivered `.srt` publishes, unknown-extension sidecar refusal (`.vtt`), and 7 origin values each for `completed_episodes` and `export_episode` (`"Shared"`, `"shared "`, `["shared"]`, `"local"`, `""`, `0`, `None`).
+   - `docs/wiki/Reference.md`: "Subtitle publisher" wording now says any stamp with an `origin` field is skipped and never exported as own work.
+   - `changelog.d/publisher-gaps.md`: Fixed entry updated to any `origin` field and export-time stamp revalidation.
+   - Commits: `42d6b89` tests first; `a8ccf1f` fix + docs/changelog; `d2dccc3` merge `origin/main` (to keep gate scope to this task); branch not pushed.
 
 2. **Evidence.**
-   - Red phase S1/S2 (before the fix): `pytest tests/test_export_subtitles.py -q -o addopts="" --disable-warnings` -> `5 failed, 80 passed in 0.92s`.
-   - Red phase shared-origin (before the fix): `pytest tests/test_export_subtitles.py ...` -> `4 failed, 85 passed in 0.98s`.
-   - After fixes: module `89 passed in 0.49s`; with docs drift `pytest tests/test_export_subtitles.py tests/test_check_docs_drift.py ...` -> `131 passed in 1.14s`.
-   - Full suite: `PATH=<venv>/bin:$PATH pytest -o addopts="" -q --disable-warnings` -> `6815 passed, 1 skipped, 2 warnings in 348.30s (0:05:48)` (exit 0).
-   - Gate: `VENV="$(cd ../DubTitlerr/.venv && pwd)" && git diff --name-only origin/main | PATH="$VENV/bin:$PATH" procoder check --paths-from -` -> exit 0, `4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 62 hygiene finding(s) (0 blocking)`. The unformatted file is this task file's lead-written `## Review` trail (missing blank line before findings), outside this task's Result-only write scope.
-   - Reviewer S1: `test_export_episode_fails_closed_when_the_stamp_is_missing_or_unreadable[missing|unreadable]` exercise deleted/corrupt stamps and assert `stream_finder`/`extractor` are never called, entry `None`, no output directory.
-   - Reviewer S2: `test_a_symlinked_delivered_sidecar_is_never_published` and `test_a_sidecar_replaced_between_the_ownership_stat_and_open_is_rejected[size|mtime]` assert `entry is None` and no output directory.
-   - Updated brief (shared origin): `test_completed_episodes_skips_a_stamp_whose_origin_is_shared`, `test_export_episode_refuses_a_shared_origin_stamp[mux|sidecar]` and `test_a_shared_stamp_never_matches_a_prior_manifest_as_unchanged` pass.
-   - Original criteria: all sidecar publishing/correction, review-status recomputation and stale-embedded-track tests still pass in the 89-test module.
+   - Red phase before implementation: `pytest tests/test_export_subtitles.py -q -o addopts="" --disable-warnings` -> `17 failed, 93 passed in 1.28s` (3 S1 export recheck failures: replaced video and two version tiers; 14 any-origin failures across completed_episodes and export_episode). The S2 completed-walk version tests and N2 stale-`.ass.xz`/`.vtt` tests pass on current code as regression guards and fail under the mutations described in the findings.
+   - After fix: `pytest tests/test_export_subtitles.py -q -o addopts="" --disable-warnings` -> `110 passed in 0.85s`, exit 0.
+   - Full suite after final merge: `PATH=<venv>/bin:$PATH pytest -o addopts="" -q --disable-warnings` -> `6860 passed, 1 skipped, 3 warnings in 360.94s (0:06:00)`, exit 0.
+   - Gate: `VENV="$(cd ../DubTitlerr/.venv && pwd)" && git diff --name-only origin/main | PATH="$VENV/bin:$PATH" procoder check --paths-from -` -> exit 0, `4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 69 hygiene finding(s) (0 blocking)`. The unformatted file is this task file's lead-written `## Review` trail missing a blank line before findings, outside the Result-only write scope.
+   - Critic S1 verified by `test_export_episode_rechecks_the_video_match_after_the_completed_walk` and `test_export_episode_rechecks_either_version_tier[text_version-12|transcribe_version-4]`.
+   - Critic S2 verified by `test_completed_episodes_excludes_a_stamp_behind_in_either_version_tier[text_version-12|transcribe_version-4]` (a removed gate or `< current - 1` admits the `current - 1` stamp and fails both) plus the export-time version tests.
+   - Critic N1 verified by `test_completed_episodes_skips_any_stamp_with_an_origin_key[...]` and `test_export_episode_refuses_any_stamp_with_an_origin_key[...]` across all 7 values, and the existing shared-origin tests.
+   - Critic N2 verified by `test_publishing_a_delivered_srt_removes_a_stale_published_ass_xz` and `test_a_delivered_sidecar_with_an_unknown_extension_is_refused`; `len(paths) != 1` simplified to `if not paths`.
+   - Original criteria 1-3 remain verified by the 110-test module (sidecar publish/correction, review-status recompute and stale-embedded-track tests all pass).
 
 3. **Escalations.**
    - Issue #258 text and comments remain unreadable by this seat: `../../.team/bin/with-secret GH_TOKEN=GITHUB_PAT -- gh issue view 258 --repo XenaRathon/DubTitlerr --comments` returned HTTP 403 permission denied for `GITHUB_PAT`; analysis uses the task brief, story and code.
-   - Reviewer info I1 is cross-repo and outside `Owns`: `../dubtitlerr.com/src/pages/subtitles.astro:374` still synthesizes an `.ass.xz` URL when `files.ass` is null (`.srt`-only sidecar entries); recorded in the changelog contract change and flagged for the website follow-up.
-   - Advisory non-blocking gate findings remain: missing docstrings and `export_episode`/`plan_export` C901 complexity; no blocking findings.
+   - Critic info I1 remains pre-existing/accepted and was not changed: a malformed stamp `mtime` (null or string) can raise `TypeError` in the version/video equality expression during a walk, matching `common.stamp_valid`; the size+mtime ownership model accepts a same-size sidecar with restored mtime.
+   - Cross-repo info I1 from the prior review remains outside `Owns`: `../dubtitlerr.com/src/pages/subtitles.astro:374` still synthesizes an `.ass.xz` URL when `files.ass` is null.
+   - Advisory non-blocking gate findings: missing docstrings and `export_episode`/`plan_export` C901 complexity; no blocking findings.
 
 ## Review
 
