@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""One plug-in interface for hosted speech-to-text providers.
+
+A hosted provider implements :class:`ASRProvider` and registers a factory with
+:func:`register_provider`. ``generate.py`` selects it through ``ASR_BACKEND`` and wraps
+it in :class:`ProviderModel`, which presents the small ``transcribe`` surface the
+pipeline already uses for faster-whisper and audio.cpp. Providers return the shared
+:class:`asr_result.ASRResult` shape, with ``cost_usd`` carrying the per-request cost
+when known.
+
+The base class owns the policy every provider must obey:
+
+* the API key is read from the environment variable *named* by ``api_key_env`` (or the
+  ``ASR_API_KEY_ENV`` setting), never stored on the provider or put in a message;
+* :meth:`ASRProvider.pre_request` is the pre-request hook where the monthly spending
+  limit can refuse a request before it is sent; :meth:`ASRProvider.estimate_cost` is
+  its optional estimate hook;
+* :meth:`ASRProvider.check_word_timestamps` runs a short test clip at setup and refuses
+  a service that returns no word timestamps, before any episode audio is sent;
+* any provider failure becomes one :class:`ASRProviderError`; the pipeline never falls
+  back to another model.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import wave
+from abc import ABC, abstractmethod
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import asr_result
+
+PROVIDER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
+_RESERVED_NAMES = frozenset(("audiocpp", "audio.cpp", "cohere", "faster-whisper", "whisper"))
+
+
+class ASRProviderError(Exception):
+    """The typed failure every hosted ASR provider raises or is wrapped in.
+
+    The message is safe to log and persist: :meth:`ASRProvider.run` replaces any
+    occurrence of the provider's API key with ``[redacted]``.
+    """
+
+
+class ASRWordTimestampsError(ASRProviderError):
+    """A provider returned transcript text without timed words.
+
+    This is a setup failure: the pipeline stops the show and drops any cached
+    test-clip pass instead of re-billing episode audio on every sweep.
+    """
+
+
+# A friendly alias for callers that just want the interface's error type.
+ProviderError = ASRProviderError
+
+
+def _wav_duration_seconds(path: str) -> float | None:
+    """Duration of a WAV test clip in seconds, or None when the file is not a readable WAV."""
+    try:
+        with wave.open(path, "rb") as wav:
+            rate = wav.getframerate()
+            frames = wav.getnframes()
+    except (OSError, EOFError, wave.Error):
+        return None
+    return frames / rate if rate > 0 else None
+
+
+@dataclass(frozen=True)
+class ASRRequest:
+    """One transcription request handed to a provider."""
+
+    audio_path: str
+    language: str = "en"
+    initial_prompt: str = ""
+    duration_seconds: float | None = None
+
+
+class ASRProvider(ABC):
+    """The single interface a hosted speech service implements to join the pipeline."""
+
+    name: str = ""
+    #: Fixed environment variable NAME holding this provider's API key. When empty,
+    #: the generic ``ASR_API_KEY_ENV`` setting names the variable.
+    api_key_env: str = ""
+
+    def api_key_env_name(self) -> str | None:
+        """The environment variable NAME to read the API key from, or None."""
+        fixed = (getattr(self, "api_key_env", "") or "").strip()
+        if fixed:
+            return fixed
+        generic = os.environ.get("ASR_API_KEY_ENV", "").strip()
+        return generic or None
+
+    def api_key(self) -> str | None:
+        """Read the API key value from the named environment variable at request time."""
+        name = self.api_key_env_name()
+        if not name:
+            return None
+        value = os.environ.get(name, "").strip()
+        return value or None
+
+    def estimate_cost(self, request: ASRRequest) -> float | None:
+        """Estimate one request's cost in USD; None when the provider cannot estimate it."""
+        return None
+
+    def pre_request(self, request: ASRRequest) -> None:
+        """Pre-request hook (spending limit lives here in a later story).
+
+        Called before every :meth:`transcribe`. Raising :class:`ASRProviderError`
+        refuses the request before it is sent.
+        """
+        return None
+
+    @abstractmethod
+    def transcribe(self, request: ASRRequest) -> asr_result.ASRResult:
+        """Transcribe one request and return the shared ASRResult shape with word timestamps."""
+
+    def label(self) -> str:
+        """The provider's display name for safe log and error messages."""
+        name = (getattr(self, "name", "") or "").strip()
+        return name or type(self).__name__
+
+    def _redact(self, text: str) -> str:
+        """Remove the API key value from a message (keys are never logged or persisted)."""
+        name = self.api_key_env_name()
+        if not name:
+            return text
+        raw = os.environ.get(name, "")
+        for secret in (raw, raw.strip()):
+            if secret:
+                text = text.replace(secret, "[redacted]")
+        return text
+
+    def run(self, request: ASRRequest) -> asr_result.ASRResult:
+        """Invoke one provider request with the shared pre-checks and typed error boundary."""
+        try:
+            self.pre_request(request)
+            result = self.transcribe(request)
+        except ASRProviderError as exc:
+            raise ASRProviderError(self._redact(str(exc))) from None
+        except Exception as exc:  # noqa: BLE001 - every provider failure becomes one typed error
+            # Never include the underlying message: an HTTP/client exception can echo a
+            # key or request URL. Only the exception class name is safe diagnostics.
+            raise ASRProviderError(self._redact(f"ASR provider {self.label()!r} request failed ({type(exc).__name__})")) from None
+        if not isinstance(result, asr_result.ASRResult):
+            raise ASRProviderError(f"ASR provider {self.label()!r} returned an invalid result (expected ASRResult)")
+        return result
+
+    def check_word_timestamps(self, clip_path: str, duration_seconds: float | None = None) -> None:
+        """Verify the provider returns word timestamps using a short clip, at setup."""
+        path = (clip_path or "").strip()
+        if not path:
+            raise ASRProviderError(
+                f"ASR provider {self.label()!r} requires ASR_PROVIDER_TEST_CLIP: set it to a short speech clip "
+                "so word timestamps are checked before any episode audio is sent or billed"
+            )
+        if not os.path.isfile(path):
+            raise ASRProviderError(
+                f"ASR provider {self.label()!r} test clip does not exist: {path!r}; set ASR_PROVIDER_TEST_CLIP "
+                "to a short speech clip"
+            )
+        if duration_seconds is None:
+            duration_seconds = _wav_duration_seconds(path)
+        result = self.run(ASRRequest(audio_path=path, duration_seconds=duration_seconds))
+        if not asr_result.has_word_timestamps(result):
+            raise ASRWordTimestampsError(
+                f"ASR provider {self.label()!r} returned no word timestamps for the test clip; it is refused "
+                "before any episode audio is sent or billed (word timestamps are required; a local alignment "
+                "model is not implemented yet)"
+            )
+
+
+def _result_has_text(result: asr_result.ASRResult) -> bool:
+    """True when a result carries any non-empty transcript text (segment or word)."""
+    return any(
+        (segment.text or "").strip() or any((word.word or "").strip() for word in segment.words) for segment in result.segments
+    )
+
+
+class ProviderModel:
+    """WhisperModel-shaped adapter that hands a hosted provider to ``generate.py``."""
+
+    def __init__(self, provider: ASRProvider):
+        if not isinstance(provider, ASRProvider):
+            raise TypeError("ProviderModel needs an ASRProvider")
+        self.provider = provider
+
+    def transcribe(self, audio_path: str, **kwargs) -> asr_result.ASRResult:
+        """Run one request; returns an ASRResult directly (no generator/info tuple)."""
+        request = ASRRequest(
+            audio_path=audio_path,
+            language=str(kwargs.get("language") or "en"),
+            initial_prompt=str(kwargs.get("initial_prompt") or ""),
+            duration_seconds=kwargs.get("duration_seconds"),
+        )
+        result = self.provider.run(request)
+        if not asr_result.has_word_timestamps(result) and _result_has_text(result):
+            raise ASRWordTimestampsError(
+                f"ASR provider {self.provider.label()!r} returned no word timestamps for {audio_path!r}; refusing "
+                "the result (word timestamps are required; a local alignment model is not implemented yet)"
+            )
+        return result
+
+
+_PROVIDERS: dict[str, ASRProvider | Callable[[], ASRProvider]] = {}
+
+
+def normalize_provider_name(name: str) -> str:
+    return (name or "").strip().lower()
+
+
+def register_provider(name: str, provider_or_factory: ASRProvider | Callable[[], ASRProvider]) -> None:
+    """Register a hosted provider under ``name`` (a class/factory or an instance)."""
+    key = normalize_provider_name(name)
+    if not PROVIDER_NAME_RE.fullmatch(key):
+        raise ValueError("provider name must be lowercase letters, digits, dots, dashes or underscores (1-64 chars)")
+    if key in _RESERVED_NAMES:
+        raise ValueError(f"{key!r} is a built-in local ASR backend")
+    _PROVIDERS[key] = provider_or_factory
+
+
+def unregister_provider(name: str) -> None:
+    """Remove a registered provider (used by tests and future provider unloads)."""
+    _PROVIDERS.pop(normalize_provider_name(name), None)
+
+
+def is_registered(name: str) -> bool:
+    return normalize_provider_name(name) in _PROVIDERS
+
+
+def create_provider(name: str) -> ASRProvider:
+    """Instantiate (or return) the registered provider for ``name``."""
+    key = normalize_provider_name(name)
+    entry = _PROVIDERS.get(key)
+    if entry is None:
+        raise ASRProviderError(f"unknown hosted ASR provider {name!r}")
+    try:
+        provider = entry() if callable(entry) and not isinstance(entry, ASRProvider) else entry
+    except Exception as exc:  # noqa: BLE001 - setup failure is one typed error, details omitted to keep keys safe
+        raise ASRProviderError(f"ASR provider {key!r} could not be created ({type(exc).__name__})") from None
+    if not isinstance(provider, ASRProvider):
+        raise ASRProviderError(f"ASR provider {key!r} factory did not return an ASRProvider")
+    if not (getattr(provider, "name", "") or "").strip():
+        provider.name = key
+    return provider
+
+
+def get_provider(name: str) -> ASRProvider:
+    """Alias for :func:`create_provider`, for callers reading by name."""
+    return create_provider(name)

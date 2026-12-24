@@ -205,6 +205,34 @@ def test_empty_result_is_none_source_and_produces_no_cards(monkeypatch, tmp_path
     assert "cards=0 " in out and "unknown-conf=0 " in out and "meanlp=n/a" in out
 
 
+def test_has_word_timestamps_rejects_timed_empty_text_words():
+    empty = asr_result.ASRResult(
+        segments=[
+            asr_result.ASRSegment(
+                start=0.0,
+                end=1.0,
+                text="",
+                words=[asr_result.ASRWord(word="   ", start=0.0, end=1.0)],
+            )
+        ],
+        confidence_source="none",
+    )
+    assert asr_result.has_word_timestamps(empty) is False
+
+    real = asr_result.ASRResult(
+        segments=[
+            asr_result.ASRSegment(
+                start=0.0,
+                end=1.0,
+                text="hi",
+                words=[asr_result.ASRWord(word="hi", start=0.0, end=1.0)],
+            )
+        ],
+        confidence_source="none",
+    )
+    assert asr_result.has_word_timestamps(real) is True
+
+
 def test_reflow_card_confidence_propagates_unknowns_as_none():
     words = [
         {"text": " a", "start": 0.0, "end": 0.4, "prob": None, "seg": 0},
