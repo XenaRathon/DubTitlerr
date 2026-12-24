@@ -88,12 +88,12 @@ the default output changed from muxing to a sidecar file.
 
 - **Gemini speech recognition, opt-in.** Set **ASR backend** to `gemini` in Settings > Transcription with a key and a short test clip. **Your episode audio is sent to Google**, about $0.07 per 22-minute episode at the paid-tier list price ([how to](How-To-Guides.md#use-gemini-as-the-speech-model)).
 - **A monthly spending limit** of $5.00 by default (`ASR_MONTHLY_LIMIT_USD`, `0` turns it off). A request that would pass it, or whose price is unknown, is refused.
-- **Failures are your choice.** By default a failed episode gets no subtitle, is retried on the next sweep and shows its reason on the Status page. `ASR_FALLBACK_TO_LOCAL=1` uses local faster-whisper for it instead.
+- **Failures are your choice.** By default a failed episode gets no subtitle, is retried on the next sweep and shows its reason on the Status page. After three failures that may have been billed it is paused rather than billed again. `ASR_FALLBACK_TO_LOCAL=1` uses local faster-whisper for it instead.
 - **Switching backend does not redo finished episodes.** To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present ([Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)).
 - **Review: Remove line**, with an optional reason, drops one line from one episode. It has no undo in the review page yet.
-- **Known issues.** A very short empty tail at the end of the audio can fail an episode on Gemini ([#263](https://github.com/XenaRathon/DubTitlerr/issues/263)), and hosted failures have no retry cap ([#264](https://github.com/XenaRathon/DubTitlerr/issues/264)).
+- **Known issues.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. Review **Apply** writes the corrected subtitle but does not queue the video rebuild, although the page says it does ([#261](https://github.com/XenaRathon/DubTitlerr/issues/261)).
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-24) has the full list.
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) has the full list.
 
 ---
 

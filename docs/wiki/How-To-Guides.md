@@ -336,7 +336,7 @@ reply where the audio has speech is refused and handled by the failure setting, 
 
 **If Gemini fails.** By default the episode gets no subtitle, keeps a failed `transcribe` record, is tried again on the next sweep, and its reason shows in the **Reason** column of the Status page (`failure_reason` in `/api/status`). Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper for it instead; after the first hosted failure in a run, the rest of that run goes to the fallback too, and a fallback transcript is judged as local. When the monthly limit is reached the sweep stops with a `FATAL` log line and records no failed episode.
 
-**Known issues in 0.5.0.** An episode whose audio ends in a very short empty stretch can fail on Gemini ([#263](https://github.com/XenaRathon/DubTitlerr/issues/263)), and hosted failures have no retry cap ([#264](https://github.com/XenaRathon/DubTitlerr/issues/264)), so a failing episode is tried again on every sweep.
+**Known issues in 0.5.0.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. Review **Apply** writes the corrected subtitle but does not queue the video rebuild, although the page says it does ([#261](https://github.com/XenaRathon/DubTitlerr/issues/261)).
 
 ---
 
