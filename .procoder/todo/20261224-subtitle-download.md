@@ -168,6 +168,33 @@ Outcome: closes the critic REJECT on `4e377d8` (S1, S2, S3, N1, N2). Downloaded 
    - Cross-PR #258: the `origin == "shared"` skip in `tools/export_subtitles.py` is on `origin/main` via #269, but this branch is based at `d5b9a7d` and has not been merged with `origin/main` in this round; merge origin/main before both land.
    - Advisory gate items (non-blocking): the 13 unchecked `origin/main` task/changelog files absent in this worktree, and the task file's lead-written Review trail reported unformatted outside Result-only scope.
 
+### Result (round 7)
+
+Outcome: closes the four critic nits on `c91ecfd` (N1-N4). The rollback test now actually fails the sidecar publish after the stamp is written, manifest paths that cannot be UTF-8 encoded are rejected before they can escape as `UnicodeEncodeError`, human-review protection also finds an NFD-keyed decisions store beside an NFC show folder, and a downloaded shared sidecar is always stamped `mode: "sidecar"` even when `OUTPUT_MODE=mux`.
+
+1. **What changed.**
+   - `subtitle_download.py`: `is_safe_relative_repo_path` rejects paths that do not encode as UTF-8, and `_repo_url` wraps `UnicodeEncodeError` as a 502 `SubtitleDownloadError`; `_human_review_reason` also loads the decisions store under the NFD form of the raw and matched show names; `_write_stamp_exclusive` always writes `mode="sidecar"` because a download always delivers a sidecar.
+   - `tests/test_subtitle_download.py`: added red-first tests for a surrogate manifest path and for an NFD store beside an NFC show folder (conf decision and removal); updated the mode-parametrized shared-stamp test to require `mode: "sidecar"` plus `common.stamp_mode`/`delivered_sidecar_paths` in both modes; fixed `test_a_sidecar_publish_failure_removes_the_stamp_it_just_wrote` to let the stamp publish succeed and fail only the sidecar publish (mutation-verified: removing the rollback makes it fail).
+   - `docs/wiki/How-To-Guides.md`: refusal section now says the decisions store is read by raw folder spelling or its NFC/NFD form.
+   - `changelog.d/subtitle-download.md`: Fixed entry for the sidecar-mode stamp, surrogate path rejection and NFD/NFC store lookup.
+   - Commits: `628597e` tests first; `a0f2bfa` fix + docs/changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before implementation: `pytest tests/test_subtitle_download.py -o addopts="" -q --disable-warnings -k 'stamped_as_shared_and_not_retranscribed or sidecar_publish_failure_removes or manifest_path_that_cannot_be_utf8 or human_review_is_found_when_the_store_uses_an_nfd'` -> `4 failed, 2 passed` (mux mode stamped `mux`; surrogate path accepted; both reverse NFD-store cases missed review; the corrected rollback test passed because the production rollback already works).
+   - Rollback mutation check: removing the `os.unlink(stamp_path)` rollback from `subtitle_download.py` in a temporary edit makes `test_a_sidecar_publish_failure_removes_the_stamp_it_just_wrote` fail with the stamp still present; restored with `cmp` equal to the fixed file.
+   - Targeted after fix: `pytest tests/test_subtitle_download.py tests/test_subtitle_routes.py -o addopts="" -q --disable-warnings` -> `107 passed in 48.56s`, exit 0; `ruff check subtitle_download.py tests/test_subtitle_download.py` and `ruff format --check subtitle_download.py` clean.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6928 passed, 1 skipped, 2 warnings in 461.35s`, exit 0.
+   - Web (unchanged this round): format check clean, svelte-check 0 errors/0 warnings, 126 unit tests pass, build succeeds, Playwright `subtitle-download.spec.ts` `6 passed (14.9s)`.
+   - Gate excluding only this task file's lead-owned Review trail: `procoder check --paths-from /tmp/sd-r7-paths-notask.txt` -> `22 clean, 0 unformatted, 13 unchecked, 2 out of scope, 252 hygiene finding(s) (0 blocking)`, exit 1; the 13 unchecked entries are `origin/main` task/changelog files absent from this branch worktree (`d5b9a7d` -> `e480de2`), same as round 6, with no blocking findings.
+   - N1 proof: corrected rollback test mutation killed as above.
+   - N2 proof: `test_a_manifest_path_that_cannot_be_utf8_encoded_is_rejected` asserts the validator rejects `Bad\ud800.srt`, lookup returns `found False`/`downloadable False`, no file request is made, download raises a 404 `SubtitleDownloadError`, and files stay untouched.
+   - N3 proof: `test_human_review_is_found_when_the_store_uses_an_nfd_show_name[conf_decision|removal]` fails before with `downloadable True` and passes after with `downloadable False`, `human review` blocked reason and 409 refusal leaving no sidecar/stamp.
+   - N4 proof: `test_downloaded_subtitle_is_stamped_as_shared_and_not_retranscribed[mux]` now passes with `stamp["mode"] == "sidecar"`, `common.stamp_mode(stamp) == "sidecar"` and `common.delivered_sidecar_paths(stem, stamp) == [str(dest)]`.
+   - All three acceptance criteria remain covered by the 107-test targeted run and 6928-test full suite; existing overwrite, review, stamp and export protections are unchanged.
+
+3. **Escalations.**
+   - Unchanged from round 6: the gate's 13 unchecked `origin/main` task/changelog files are absent from this branch worktree because it has not merged `origin/main`; the task file's lead-owned Review trail is excluded from the gate run. No new escalations.
+
 ## Review
 
 83b6cb9 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-subtitle-download/reviewer-83b6cb9.json
