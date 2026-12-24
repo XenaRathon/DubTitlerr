@@ -175,6 +175,13 @@ def repo():
     r.close()
 
 
+@pytest.fixture(autouse=True)
+def _media_root(tmp_path, monkeypatch):
+    """Tests lay episodes under <tmp_path>/media, mirroring the library nested under MEDIA_ROOT."""
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(tmp_path))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+
+
 def _episode(tmp_path, *, show=SHOW, season=SEASON, name=TITLE, duration=DURATION, make_conf=False):
     folder = tmp_path / "media" / show / season
     folder.mkdir(parents=True, exist_ok=True)
@@ -1049,3 +1056,101 @@ def test_a_shared_download_goes_stale_once_the_video_is_replaced(tmp_path, repo)
     assert common.stale_tiers(stamp, video) == {"transcribe", "text"}
     assert common.stamp_valid(stamp, video) is False
     assert common.superseded_stamp(stamp, video) is True
+
+
+# --- local path containment (CodeQL py/path-injection) ---------------------------------------
+
+
+def _outside_tree(root):
+    """An episode with a matching video outside the allowed media root."""
+    folder = root / "outside" / SHOW / SEASON
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = str(folder / TITLE)
+    Path(stem + ".mkv").write_bytes(b"not a real video")
+    return stem
+
+
+@pytest.mark.parametrize("kind", ["traversal-inside", "traversal-escape", "absolute", "symlink"])
+@pytest.mark.parametrize("action", ["lookup", "download"])
+def test_local_episode_paths_outside_the_media_root_are_refused(tmp_path, repo, monkeypatch, kind, action):
+    _serve(repo)
+    media = tmp_path / "media"
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
+    outside_stem = _outside_tree(tmp_path)
+    if kind == "symlink":
+        media.mkdir(exist_ok=True)
+        (media / SHOW).symlink_to(tmp_path / "outside" / SHOW, target_is_directory=True)
+        stem = str(media / SHOW / SEASON / TITLE)
+    else:
+        inside_folder = media / SHOW / SEASON
+        inside_folder.mkdir(parents=True, exist_ok=True)
+        inside_stem = str(inside_folder / TITLE)
+        Path(inside_stem + ".mkv").write_bytes(b"not a real video")
+        if kind == "traversal-inside":
+            stem = str(inside_folder / ".." / SEASON / TITLE)
+        elif kind == "traversal-escape":
+            stem = str(inside_folder / ".." / ".." / ".." / "outside" / SHOW / SEASON / TITLE)
+        else:
+            stem = outside_stem
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        if action == "lookup":
+            sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION)
+        else:
+            sd.download(stem, "ass", base_url=repo.base, probe=lambda video: DURATION)
+
+    assert exc.value.status == 400
+    assert "outside" in str(exc.value).lower() or "path" in str(exc.value).lower()
+    assert list((tmp_path / "outside" / SHOW / SEASON).iterdir()) == [Path(outside_stem + ".mkv")]
+    assert not Path(outside_stem + common.output_suffix() + ".ass").exists()
+    assert not Path(outside_stem + common.STAMP_SUFFIX).exists()
+
+
+def test_write_no_overwrite_refuses_targets_outside_the_media_root(tmp_path, monkeypatch):
+    media = tmp_path / "media"
+    media.mkdir()
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
+    outside = tmp_path / "outside.ass"
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd._write_no_overwrite(str(outside), b"new subtitle bytes")
+
+    assert exc.value.status == 400
+    assert not outside.exists()
+
+    link = media / "linked.ass"
+    link.symlink_to(outside)
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd._write_no_overwrite(str(link), b"new subtitle bytes")
+
+    assert exc.value.status == 400
+    assert not outside.exists()
+
+
+def test_output_root_conf_symlink_escape_is_refused(tmp_path, repo, monkeypatch):
+    media = tmp_path / "media"
+    media.mkdir()
+    out_root = tmp_path / "out"
+    ddir = tmp_path / "decisions"
+    ddir.mkdir()
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(out_root))
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    _serve(repo)
+    folder = media / SHOW / SEASON
+    folder.mkdir(parents=True)
+    stem = str(folder / TITLE)
+    Path(stem + ".mkv").write_bytes(b"not a real video")
+    store = decisions.record({}, "Hello, world!", "Hello, worlds!", "reject")
+    assert decisions.save(store, SHOW, str(ddir))
+    outside_conf = tmp_path / "outside-conf.json"
+    outside_conf.write_text(json.dumps([{"start": 1.0, "end": 3.0, "text": "Hello, world!"}]), encoding="utf-8")
+    out_folder = out_root / SHOW / SEASON
+    out_folder.mkdir(parents=True)
+    (out_folder / (TITLE + ".dubtitles.conf.json")).symlink_to(outside_conf)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION)
+
+    assert exc.value.status == 400
+    assert "outside" in str(exc.value).lower() or "path" in str(exc.value).lower()
