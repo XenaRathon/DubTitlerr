@@ -139,3 +139,7 @@ criteria 4/4 met
 
 1. [N1] `asr_gemini.py:342` — nit: _NON_SPEECH_TAG_RE uses re.DOTALL, so a stray unmatched bracket spanning multiple lines (verified: 'Dont [unclosed\nshoot him\n] okay' vs ['Dont', 'okay']) collapses to 'dontokay' and hides the intervening line. Dropping re.DOTALL restricts tag stripping to a single line.
 2. [I1] `` — info: Checks: git-ro HEAD equals 1152e019a6aabf0990541465cc48b501abf43cc9; criteria_sha256 matches 4b84df47...; git-ro status clean; test-first commit acafcbe verified test-only (tests/test_asr_gemini.py +77). Verified: punctuation-keeping mutant killed; old 6e436a6 fails all 8 tag/NFC cases; real missing words still refused; cap factor 2.0 pinned. Targeted pytest passed (164 passed across gemini/provider/spend/failure/settings/dockerfile). No live API calls made and no key read. Full suite and procoder check were not re-run in this sandbox.
+
+53a03cf reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-gemini-provider/reviewer-53a03cf.json
+criteria 4/4 met
+1. [I1] `` — info: Checks: git-ro HEAD equals 53a03cf0030e5f516a96b50f76f18b9be466d2d2; criteria_sha256 matches 4b84df47...; git-ro status clean; test-first commit 4385725 verified test-only (tests/test_asr_gemini.py +38). All 4 new cases confirmed to wrongly pass on 1152e01:asr_gemini.py and raise on 53a03cf; short single-line tags still ignored. tests/test_asr_gemini.py passed (65 passed). No live API calls made and no key read.
