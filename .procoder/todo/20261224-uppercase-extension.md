@@ -44,3 +44,26 @@ Outcome: video lookup is case-insensitive through `common.find_video`, which ret
 
 3. **Escalations.**
    - `review_status.py::_find_video` (outside `Owns`) still loops `common.VIDEO_EXTS` directly, so the status view may not see an upper-case-extension video by this lookup even though delivery, stamping and publishing work; left untouched as outside this task's paths.
+
+### Result (round 2)
+
+Outcome: fixes the two reviewer nits on `0adc382`. The status dashboard now uses the shared `common.find_video` lookup, so an upper-case-extension video is seen when deciding staleness, and mux cleanup checks `os.path.samefile(orig, final)` before unlinking the source, so manual mux on a case-insensitive mount no longer deletes the freshly muxed video.
+
+1. **What changed.**
+   - `review_status.py`: `_find_video` now delegates to `common.find_video` instead of probing only the lower-case extensions; the docstring records the extra directory listing for mixed-case names.
+   - `mux.py`: before removing `orig` after a finalize whose final name differs only by extension, compare `orig` and `final` with `os.path.samefile`; a missing `final` keeps the old unlink path, and any other stat error skips the unlink rather than risk deleting the muxed video.
+   - `tests/test_review_status.py`: added the failing upper-case stale test; fixed the cost-bound wrapper so `os.path.exists` probes are not double-counted with the `os.stat` they call.
+   - `tests/test_mux.py`: added the failing case-insensitive-mount test that simulates the shared directory entry and fakes `os.path.samefile`; no production mux behavior was broken for the existing stubbed-finalize tests.
+   - `changelog.d/uppercase-ext.md`: mentions the status dashboard lookup and the samefile unlink guard.
+   - Commits: `e5469e5` tests first; `5d1bde9` fix + changelog + test instrumentation; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: `pytest tests/test_review_status.py::test_a_stamp_stale_only_by_size_shows_as_stale_for_an_upper_case_extension tests/test_mux.py::test_mux_on_a_case_insensitive_mount_does_not_remove_the_muxed_video` -> `2 failed` (status stayed `muxed` instead of `stale`; mux deleted `ep.MKV` and lost the muxed payload).
+   - Targeted after fix: `pytest tests/test_review_status.py tests/test_mux.py tests/test_merge_pass.py tests/test_common.py -o addopts="" -q --disable-warnings` -> `226 passed in 26.26s`, exit 0; `ruff check` and `ruff format --check` clean on the four changed files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6956 passed, 1 skipped, 4 warnings in 408.45s`, exit 0.
+   - Gate: `git diff --name-only origin/main` -> `18 clean, 0 unformatted, 0 unchecked, 0 out of scope, 279 hygiene finding(s) (0 blocking)`, exit 0.
+   - N1 proof: `test_a_stamp_stale_only_by_size_shows_as_stale_for_an_upper_case_extension` passes and `test_status_cost_bound` still passes after the wrapper adjustment, so the lower-case fast path remains within the existing touch budget.
+   - N2 proof: `test_mux_on_a_case_insensitive_mount_does_not_remove_the_muxed_video` passes with the faked `samefile` returning true for `ep.MKV`/`ep.mkv`; existing `test_process_orig_removal_failure_still_removes_sidecars` and `test_process_post_stamp_cleanup_removes_a_stale_ass_part` still pass, covering the real mp4 unlink path.
+
+3. **Escalations.**
+   - None. The previous escalation about `review_status.py::_find_video` is resolved; both files were touched under the reviewer-fix brief's permission.
