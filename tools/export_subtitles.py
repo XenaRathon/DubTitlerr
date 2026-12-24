@@ -17,7 +17,10 @@ manifest remains the tool for a future reviewed release.
 Per episode: the dialogue-only `.srt` (regenerated from `.dubtitles.conf.json`, since
 mux.py deletes the loose srt/ass sidecars on a successful mux) and the merged `.ass`
 (extracted from the muxed video's own "Dubtitles"-titled subtitle stream -- the sidecar
-mux.py wrote INTO the file, not a copy that can drift from it).
+mux.py wrote INTO the file, not a copy that can drift from it). The `.ass` is stored
+compressed as `.ass.xz` (stdlib lzma, deterministic) so the repository stays under
+GitHub's size limits; the `.srt` stays readable plain text. The manifest records both
+files and a hash of the uncompressed `.ass`.
 """
 
 from __future__ import annotations
@@ -25,10 +28,12 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import lzma
 import os
 import re
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -38,6 +43,120 @@ from common import STAMP_SUFFIX, TRACK_NAME, out_path, read_stamp, stamp_valid, 
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
+ASS_SUFFIX = ".ass.xz"
+LEGACY_ASS_SUFFIX = ".ass"
+SRT_SUFFIX = ".srt"
+GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
+XZ_PRESET = 6
+
+
+def compress_ass(data: bytes) -> bytes:
+    """Deterministic XZ compression for a published .ass file (same bytes on every run)."""
+    return lzma.compress(data, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=XZ_PRESET)
+
+
+def decompress_ass(data: bytes) -> bytes:
+    """Inverse of `compress_ass`, used to verify a compressed file before publishing or
+    removing its original."""
+    return lzma.decompress(data, format=lzma.FORMAT_XZ)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _unsafe_part(part) -> bool:
+    """True for a path component that could escape its root or address another file."""
+    return (
+        not isinstance(part, str)
+        or not part
+        or part in (".", "..")
+        or "\x00" in part
+        or os.path.isabs(part)
+        or "/" in part
+        or "\\" in part
+    )
+
+
+def _safe_join_under(root: str, *parts: str) -> str:
+    """Join `parts` under `root`, refusing traversal, absolute paths and symlinks.
+
+    Raises ValueError; callers report it and leave every existing published file alone."""
+    root_abs = os.path.abspath(root)
+    root_real = os.path.realpath(root_abs)
+    if not parts:
+        raise ValueError("no path parts given")
+    for part in parts:
+        if _unsafe_part(part):
+            raise ValueError(f"unsafe path component {part!r}")
+    candidate = os.path.join(root_abs, *parts)
+    current = root_abs
+    for part in parts:
+        current = os.path.join(current, part)
+        if os.path.islink(current):
+            raise ValueError(f"symlink path component is not allowed: {current}")
+    real = os.path.realpath(candidate)
+    try:
+        common = os.path.commonpath([root_real, real])
+    except ValueError as exc:
+        raise ValueError(f"path escapes {root}: {candidate}") from exc
+    if common != root_real:
+        raise ValueError(f"path escapes {root}: {candidate}")
+    return candidate
+
+
+def is_stale_temp_name(name: str) -> bool:
+    """True for temp files this tool or the converter writes beside published files.
+
+    A hard kill (OOM, SIGKILL) can leave one behind; publish_subtitles.sh then runs
+    `git add -A`, so stale temps are swept before each export run instead of committed."""
+    return (
+        (name.startswith(".dubtitlerr-extract-") and name.endswith(".ass"))
+        or (name.startswith(".") and name.endswith(".tmp"))
+        or name.endswith(".ass.xz.tmp")
+    )
+
+
+def sweep_stale_temp_files(root: str) -> int:
+    """Remove leftover temp files under `root` (never following symlinks); return count."""
+    if not root or os.path.islink(root) or not os.path.isdir(root):
+        return 0
+    removed = 0
+    for current_root, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != ".git" and not os.path.islink(os.path.join(current_root, d)))
+        for name in files:
+            if not is_stale_temp_name(name):
+                continue
+            path = os.path.join(current_root, name)
+            if os.path.islink(path):
+                continue
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
+def _write_temp_bytes(final_path: str, data: bytes) -> str:
+    """Write `data` to a sibling temp file and return its path; clean up on failure."""
+    directory = os.path.dirname(os.path.abspath(final_path)) or "."
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(final_path)}.", suffix=".tmp")
+    os.close(fd)
+    try:
+        with open(tmp, "wb") as handle:
+            handle.write(data)
+    except BaseException:
+        _remove_quietly(tmp)
+        raise
+    return tmp
 
 
 def find_video(stem: str) -> str | None:
@@ -238,6 +357,7 @@ def manifest_entry(
     status: str = "unreviewed",
     sha256: str = "",
     source: str | None = None,
+    files: dict | None = None,
 ) -> dict:
     return {
         "show": show,
@@ -247,6 +367,7 @@ def manifest_entry(
         "status": status,
         "sha256": sha256,
         "source": source,
+        "files": files if files is not None else {"ass": None, "srt": None},
     }
 
 
@@ -263,44 +384,135 @@ def export_episode(
     video has no TRACK_NAME stream to extract -- despite a valid completion stamp, that
     means there is nothing here actually worth shipping.
 
-    Writes the `.ass` and `.srt` and returns the manifest entry carrying their content hash.
-    Deciding whether that hash is NEW is the caller's job (`plan_export`), because only the
-    caller has the previous manifest."""
+    Writes the compressed `.ass.xz` and readable `.srt`, and returns the manifest entry
+    carrying their content hash and file records. Deciding whether that hash is NEW is the
+    caller's job (`plan_export`), because only the caller has the previous manifest."""
     video = find_video(stem)
     if video is None:
         return None
     show = show_for(stem)
     season = os.path.basename(os.path.dirname(stem))
     episode_title = published_title(os.path.basename(stem))
+    if any(_unsafe_part(part) for part in (show, season, episode_title)):
+        print(f"export: {episode_title}: refusing unsafe published path components", file=sys.stderr)
+        return None
 
     index = stream_finder(video)
     if index is None:
         return None
 
-    out_dir = os.path.join(out_root, show, season)
-    os.makedirs(out_dir, exist_ok=True)
-    ass_path = os.path.join(out_dir, episode_title + ".ass")
-    if not extractor(video, index, ass_path):
-        try:
-            os.remove(ass_path)
-        except OSError:
-            pass
-        return None
     try:
-        with open(ass_path, encoding="utf-8", errors="replace") as f:
-            ass_text = f.read()
-    except OSError:
-        # The extractor reported success, so the episode still exports -- the pre-existing
-        # contract trusts it, and refusing here would newly drop episodes for a read error.
-        # The hash then covers the srt alone, which is conservative in the right direction:
-        # it can only ever say "changed" when it should not, never the reverse.
-        ass_text = None
+        out_dir = _safe_join_under(out_root, show, season)
+        os.makedirs(out_dir, exist_ok=True)
+        out_root_real = os.path.realpath(os.path.abspath(out_root))
+        out_dir_real = os.path.realpath(out_dir)
+        if os.path.commonpath([out_root_real, out_dir_real]) != out_root_real:
+            raise ValueError(f"output directory escapes {out_root}: {out_dir}")
+        ass_xz_path = _safe_join_under(out_root, show, season, episode_title + ASS_SUFFIX)
+        srt_path = _safe_join_under(out_root, show, season, episode_title + SRT_SUFFIX)
+        legacy_ass_path = _safe_join_under(out_root, show, season, episode_title + LEGACY_ASS_SUFFIX)
+    except (OSError, ValueError) as exc:
+        print(f"export: {episode_title}: refusing output path: {exc}", file=sys.stderr)
+        return None
+
+    # Extract over the legacy .ass name only when no published file lives there; if one
+    # does, use a private temp path so a failed read or extraction can never damage it.
+    if os.path.exists(legacy_ass_path):
+        try:
+            fd, extract_path = tempfile.mkstemp(dir=out_dir, prefix=".dubtitlerr-extract-", suffix=".ass")
+            os.close(fd)
+            os.unlink(extract_path)
+        except OSError as exc:
+            print(f"export: {episode_title}: cannot prepare extraction file: {exc}", file=sys.stderr)
+            return None
+    else:
+        extract_path = legacy_ass_path
+    try:
+        try:
+            extracted = extractor(video, index, extract_path)
+        except Exception as exc:
+            print(
+                f"export: {episode_title}: extraction failed: {exc}; keeping existing published files",
+                file=sys.stderr,
+            )
+            return None
+        if not extracted:
+            return None
+        try:
+            with open(extract_path, "rb") as f:
+                ass_bytes = f.read()
+        except OSError as exc:
+            print(
+                f"export: {episode_title}: cannot read extracted .ass: {exc}; keeping existing published files",
+                file=sys.stderr,
+            )
+            return None
+    finally:
+        _remove_quietly(extract_path)
+    # Match main's text-mode read: universal newlines normalised CRLF (and lone CR) to LF
+    # before content_hash, so published CRLF .ass files do not churn their manifest hash.
+    ass_text = ass_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+    compressed = compress_ass(ass_bytes)
+    if len(compressed) > GITHUB_MAX_FILE_BYTES:
+        print(
+            f"export: {episode_title}: compressed .ass ({len(compressed)} bytes) exceeds GitHub's "
+            f"{GITHUB_MAX_FILE_BYTES} byte limit; skipping",
+            file=sys.stderr,
+        )
+        return None
 
     srt = dialogue_srt(stem)
-    if srt is not None:
-        with open(os.path.join(out_dir, episode_title + ".srt"), "w", encoding="utf-8") as f:
-            f.write(srt)
+    srt_bytes = srt.encode("utf-8") if srt is not None else None
+    if srt_bytes is not None and len(srt_bytes) > GITHUB_MAX_FILE_BYTES:
+        print(
+            f"export: {episode_title}: .srt ({len(srt_bytes)} bytes) exceeds GitHub's "
+            f"{GITHUB_MAX_FILE_BYTES} byte limit; skipping",
+            file=sys.stderr,
+        )
+        return None
 
+    temp_xz = None
+    temp_srt = None
+    try:
+        try:
+            temp_xz = _write_temp_bytes(ass_xz_path, compressed)
+            if srt_bytes is not None:
+                temp_srt = _write_temp_bytes(srt_path, srt_bytes)
+        except OSError as exc:
+            print(
+                f"export: {episode_title}: cannot write output: {exc}; keeping existing published files",
+                file=sys.stderr,
+            )
+            return None
+        try:
+            os.replace(temp_xz, ass_xz_path)
+            temp_xz = None
+            if temp_srt is not None:
+                os.replace(temp_srt, srt_path)
+                temp_srt = None
+        except OSError as exc:
+            print(
+                f"export: {episode_title}: cannot publish output: {exc}; keeping existing published files",
+                file=sys.stderr,
+            )
+            return None
+    finally:
+        if temp_xz is not None:
+            _remove_quietly(temp_xz)
+        if temp_srt is not None:
+            _remove_quietly(temp_srt)
+    _remove_quietly(legacy_ass_path)
+
+    rel_base = f"subtitles/{show}/{season}/{episode_title}"
+    files = {
+        "ass": {
+            "path": rel_base + ASS_SUFFIX,
+            "sha256": _sha256_bytes(compressed),
+            "uncompressed_sha256": _sha256_bytes(ass_bytes),
+        },
+        "srt": ({"path": rel_base + SRT_SUFFIX, "sha256": _sha256_bytes(srt_bytes)} if srt_bytes is not None else None),
+    }
     return manifest_entry(
         stem,
         show,
@@ -310,6 +522,7 @@ def export_episode(
         status=status,
         sha256=content_hash(ass_text, srt),
         source=source_fingerprint(stem),
+        files=files,
     )
 
 
@@ -346,8 +559,15 @@ def is_reviewed(stem: str, store: dict) -> bool:
 
 def _published_files_exist(out_root: str, entry: dict) -> bool:
     """True while the repository still carries either file for this manifest entry."""
-    stem = os.path.join(out_root, entry.get("show", ""), entry.get("season", ""), entry.get("episode_title", ""))
-    return os.path.exists(stem + ".srt") or os.path.exists(stem + ".ass")
+    show, season, title = entry.get("show", ""), entry.get("season", ""), entry.get("episode_title", "")
+    for suffix in (SRT_SUFFIX, ASS_SUFFIX, LEGACY_ASS_SUFFIX):
+        try:
+            path = _safe_join_under(out_root, show, season, title + suffix)
+        except ValueError:
+            continue
+        if os.path.exists(path):
+            return True
+    return False
 
 
 def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw) -> tuple:
@@ -425,9 +645,13 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
 
 def write_manifest(path: str, entries: list) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(entries, handle, indent=2)
-        handle.write("\n")
+    data = (json.dumps(entries, indent=2) + "\n").encode("utf-8")
+    tmp = _write_temp_bytes(path, data)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        _remove_quietly(tmp)
+        raise
 
 
 def main(argv=None):
@@ -442,6 +666,7 @@ def main(argv=None):
         help="mark episodes whose every queued line has a verdict as status=reviewed",
     )
     args = parser.parse_args(argv)
+    sweep_stale_temp_files(args.out)
 
     import decisions  # local: only the reviewed-status path needs the store
 
