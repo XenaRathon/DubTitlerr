@@ -15,10 +15,12 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 import common
+import decisions
 
 EP_SUFFIX = ".dubtitles.conf.json"
 
@@ -2182,3 +2184,475 @@ def test_a_shared_stamp_never_matches_a_prior_manifest_as_unchanged(tmp_path):
     assert entries == []
     assert stats["skipped"] == 1
     assert stats["unchanged"] == 0
+
+
+# --- round 6: older text versions with human review, and opt-in backfill (#276) ---
+
+
+def _old_text_episode(tmp_path, cards=None, sidecar=b"[Script Info]\nTitle: Old sidecar\n"):
+    """An episode stamped under an older TEXT_VERSION, delivered by sidecar, with the
+    current transcription tier. Default cards are the lines a human verdict can name."""
+    cards = cards or [
+        {"start": 0.0, "end": 2.0, "text": "Hello world"},
+        {"start": 3.0, "end": 5.0, "text": "Second line"},
+    ]
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, cards)
+    _write_sidecar(ep, ".ass", sidecar)
+    _edit_stamp(ep, text_version=common.TEXT_VERSION - 1, version=common.TEXT_VERSION - 1)
+    return ep
+
+
+def test_episode_text_changed_by_review_only_counts_verdicts_that_change_a_line(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+
+    assert es.episode_text_changed_by_review(ep, {}) is False
+    reject = decisions.record({}, "Hello world", "old proposal", "reject")
+    assert es.episode_text_changed_by_review(ep, reject) is False, "a rejection keeps the ASR text"
+
+    correct = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+    assert es.episode_text_changed_by_review(ep, correct) is True
+
+    accept = decisions.record({}, "Hello world", "Hello repaired", "accept")
+    assert es.episode_text_changed_by_review(ep, accept) is True
+
+    force = decisions.record({}, "Hello world", "old proposal", "force", text="Human wording")
+    assert es.episode_text_changed_by_review(ep, force) is True
+
+    same_force = decisions.record({}, "Hello world", "old proposal", "force", text="hello world")
+    assert es.episode_text_changed_by_review(ep, same_force) is False
+
+    unknown = {
+        "decisions": [{"orig": decisions.key("Hello world"), "proposed": "x", "verdict": "correct", "text": " Changed wording "}]
+    }
+    assert es.episode_text_changed_by_review(ep, unknown) is True
+    assert (
+        es.episode_text_changed_by_review(
+            ep, {"decisions": [{"orig": "different line", "proposed": "x", "verdict": "force", "text": "New"}]}
+        )
+        is False
+    )
+
+
+def test_episode_text_changed_by_review_counts_a_removal_only_for_the_matching_episode_line(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    store = decisions.record({}, "Second line", "", "remove", episode=ep, line_start=3.0)
+    assert es.episode_text_changed_by_review(ep, store) is True
+
+    unmatched = decisions.record({}, "Second line", "", "remove", episode=ep, line_start=9.9)
+    assert es.episode_text_changed_by_review(ep, unmatched) is False
+    other_episode = decisions.record({}, "Second line", "", "remove", episode=ep.replace("S31E01", "S31E02"), line_start=3.0)
+    assert es.episode_text_changed_by_review(ep, other_episode) is False
+
+
+@pytest.mark.parametrize(
+    "verdict,text,proposed",
+    [
+        ("correct", "Human wording", "old proposal"),
+        ("force", "Human wording", "old proposal"),
+        ("accept", "Hello repaired", "Hello repaired"),
+    ],
+)
+def test_an_older_text_version_episode_is_published_when_a_human_review_changed_its_text(tmp_path, verdict, text, proposed):
+    import lzma
+
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    store = decisions.record({}, "Hello world", proposed, verdict, text=text)
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [ep]
+    out_root = tmp_path / "out"
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        store=store,
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: (_ for _ in ()).throw(AssertionError("must use the delivered sidecar")),
+        extractor=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must use the delivered sidecar")),
+    )
+    assert entry is not None
+    assert entry["status"] == "partially_reviewed"
+    assert entry["sha256"]
+    season_dir = out_root / "One Pace" / "Season 31"
+    assert (
+        lzma.decompress((season_dir / "One Pace - S31E01.ass.xz").read_bytes()).decode() == "[Script Info]\nTitle: Old sidecar\n"
+    )
+    assert (season_dir / "One Pace - S31E01.srt").exists()
+
+
+def test_an_older_text_version_episode_is_not_published_without_a_text_changing_review(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    assert es.completed_episodes("One Pace", str(tmp_path)) == []
+    reject = decisions.record({}, "Hello world", "old proposal", "reject")
+    assert es.completed_episodes("One Pace", str(tmp_path), store=reject) == []
+    out_root = tmp_path / "out"
+    assert es.export_episode(ep, str(out_root), store=reject) is None
+    assert not (out_root / "One Pace").exists()
+
+
+def test_a_verdict_for_another_episode_line_does_not_publish_an_older_text_version_episode(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    store = decisions.record({}, "A line not in this episode", "proposal", "correct", text="Human wording")
+    assert es.episode_text_changed_by_review(ep, store) is False
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == []
+
+
+def test_an_older_transcribe_version_is_not_published_even_with_a_text_review(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    _edit_stamp(
+        ep,
+        text_version=common.TEXT_VERSION - 1,
+        version=common.TEXT_VERSION - 1,
+        transcribe_version=common.TRANSCRIBE_VERSION - 1,
+    )
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == []
+    assert es.export_episode(ep, str(tmp_path / "out"), store=store) is None
+
+
+def test_plan_export_publishes_an_older_text_version_episode_reviewed_by_a_human(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+    entries, stats = es.plan_export(
+        [ep],
+        str(tmp_path / "out"),
+        {},
+        store=store,
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: (_ for _ in ()).throw(AssertionError("must use the delivered sidecar")),
+        extractor=lambda *a, **k: (_ for _ in ()).throw(AssertionError("must use the delivered sidecar")),
+    )
+    assert stats["new"] == 1
+    assert entries[0]["season"] == "Season 31" and entries[0]["status"] == "partially_reviewed"
+
+
+def test_a_legacy_text_version_stamp_with_a_review_is_not_mistaken_for_stale_transcribe(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    _edit_stamp(ep, text_version=common.TEXT_VERSION - 2, version=common.TEXT_VERSION - 2)
+    store = decisions.record({}, "Hello world", "Hello repaired", "accept")
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [ep]
+
+
+def _no_stamp_episode(tmp_path, episode="One Pace - S31E01", sidecar_ext=".srt", sidecar_text=None):
+    ep = _stem(tmp_path, "One Pace", "Season 31", episode)
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "Hello world"}])
+    os.remove(ep + common.STAMP_SUFFIX)
+    if sidecar_ext:
+        path = ep + common.output_suffix() + sidecar_ext
+        if sidecar_text is None:
+            sidecar_text = (
+                "1\n00:00:00,000 --> 00:00:02,000\nDialogue from our sidecar\n"
+                if sidecar_ext == ".srt"
+                else "[Script Info]\nTitle: Our sidecar\n"
+            )
+        Path(path).write_text(sidecar_text, encoding="utf-8")
+    return ep
+
+
+def _tree_snapshot(root):
+    root = Path(root)
+    if not root.exists():
+        return None
+    snap = {}
+    for path in sorted(root.rglob("*")):
+        if ".git" in path.parts:
+            continue
+        rel = str(path.relative_to(root))
+        snap[rel] = path.read_bytes() if path.is_file() else None
+    return snap
+
+
+def test_backfill_candidates_lists_an_own_sidecar_without_a_stamp_and_a_skipped_foreign_track(tmp_path):
+    import tools.export_subtitles as es
+
+    _no_stamp_episode(tmp_path)
+    foreign = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    _conf(foreign, [{"start": 0.0, "end": 2.0, "text": "Hi"}])
+    os.remove(foreign + common.STAMP_SUFFIX)
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+
+    rows = es.backfill_candidates(
+        "One Pace",
+        str(tmp_path),
+        store,
+        stream_probe=lambda video: [{"index": 2, "tags": {"title": "English"}}] if video.startswith(foreign) else [],
+    )
+    by_ep = {row["episode"]: row for row in rows}
+    assert set(by_ep) == {"One Pace - S31E01", "One Pace - S31E02"}
+    assert by_ep["One Pace - S31E01"]["status"] == "partially_reviewed"
+    assert "sidecar" in by_ep["One Pace - S31E01"]["why"]
+    assert by_ep["One Pace - S31E02"]["status"] == "skipped"
+    assert "English" in by_ep["One Pace - S31E02"]["why"]
+    assert "not" in by_ep["One Pace - S31E02"]["why"].lower() or "cannot" in by_ep["One Pace - S31E02"]["why"].lower()
+
+
+def test_backfill_candidates_keeps_downloaded_stamps_and_random_subtitles_skipped(tmp_path):
+    import tools.export_subtitles as es
+
+    shared = _no_stamp_episode(tmp_path, "One Pace - S31E01")
+    _write_sidecar(shared, ".ass", b"[Script Info]\nTitle: Downloaded\n")
+    _mark_stamp_shared(shared, "shared")
+    random = _no_stamp_episode(tmp_path, "One Pace - S31E02", sidecar_ext=None)
+    Path(random + ".srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nBazarr\n", encoding="utf-8")
+
+    assert es.backfill_candidates("One Pace", str(tmp_path), {}, stream_probe=lambda video: []) == []
+
+
+def test_backfill_candidates_finds_our_own_embedded_track_and_skips_a_track_that_cannot_be_shown_own(tmp_path):
+    import tools.export_subtitles as es
+
+    own = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(own, [{"start": 0.0, "end": 2.0, "text": "Hi"}])
+    os.remove(own + common.STAMP_SUFFIX)
+    foreign = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    _conf(foreign, [{"start": 0.0, "end": 2.0, "text": "Hi"}])
+    os.remove(foreign + common.STAMP_SUFFIX)
+
+    def probe(video):
+        if video == own + ".mkv":
+            return [{"index": 2, "tags": {"title": "Dubtitles"}}]
+        if video == foreign + ".mkv":
+            return [{"index": 3, "tags": {"title": "English"}}]
+        return []
+
+    rows = es.backfill_candidates("One Pace", str(tmp_path), {}, stream_probe=probe)
+    by_ep = {row["episode"]: row for row in rows}
+    assert by_ep["One Pace - S31E01"]["status"] == "unreviewed"
+    assert "Dubtitles" in by_ep["One Pace - S31E01"]["why"]
+    assert by_ep["One Pace - S31E02"]["status"] == "skipped"
+
+
+def test_backfill_list_main_prints_the_list_and_writes_nothing(tmp_path, capsys):
+    import tools.export_subtitles as es
+
+    ep = _no_stamp_episode(tmp_path)
+    out_root = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    before = _tree_snapshot(tmp_path)
+    code = es.main(
+        [
+            "--show",
+            "One Pace",
+            "--media-root",
+            str(tmp_path),
+            "--out",
+            str(out_root),
+            "--manifest",
+            str(manifest),
+            "--decisions-dir",
+            str(tmp_path / "decisions"),
+            "--backfill-list",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0
+    assert "show" in captured.out and "episode" in captured.out and "why" in captured.out and "status" in captured.out
+    assert "One Pace" in captured.out and "One Pace - S31E01" in captured.out and "unreviewed" in captured.out
+    assert _tree_snapshot(tmp_path) == before
+    assert not out_root.exists() and not manifest.exists()
+    assert ep
+
+
+def test_plan_backfill_publishes_only_own_subtitles_and_never_reviewed(tmp_path):
+    import lzma
+
+    import tools.export_subtitles as es
+
+    sidecar = _no_stamp_episode(tmp_path, "One Pace - S31E01", ".srt")
+    own_sidecar = _no_stamp_episode(tmp_path, "One Pace - S31E02", ".ass", "[Script Info]\nTitle: Our ASS\n")
+    reviewed = _no_stamp_episode(tmp_path, "One Pace - S31E03", ".srt")
+    # A foreign embedded track is listed as skipped, never exported.
+    foreign = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E04")
+    _conf(foreign, [{"start": 0.0, "end": 2.0, "text": "Hi"}])
+    os.remove(foreign + common.STAMP_SUFFIX)
+
+    def probe(video):
+        if video == foreign + ".mkv":
+            return [{"index": 2, "tags": {"title": "English"}}]
+        return []
+
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+    rows = es.backfill_candidates("One Pace", str(tmp_path), store, stream_probe=probe)
+    out_root = tmp_path / "out"
+    prior = {
+        "show": "One Pace",
+        "season": "Season 31",
+        "episode_title": "One Pace - S31E01",
+        "status": "reviewed",
+        "sha256": "old",
+        "source": None,
+        "files": {"ass": None, "srt": {"path": "subtitles/One Pace/Season 31/One Pace - S31E01.srt", "sha256": "old"}},
+    }
+    entries, stats = es.plan_backfill(
+        rows,
+        str(out_root),
+        {es.entry_key("One Pace", "Season 31", "One Pace - S31E01"): prior},
+        store=store,
+        probe=lambda video: 700.0,
+    )
+    by_ep = {e["episode_title"]: e for e in entries}
+    assert set(by_ep) == {"One Pace - S31E01", "One Pace - S31E02", "One Pace - S31E03"}
+    assert all(e["status"] in ("partially_reviewed", "unreviewed") for e in entries)
+    assert by_ep["One Pace - S31E01"]["status"] == "partially_reviewed", (
+        "a prior reviewed entry is never re-published as reviewed"
+    )
+    assert stats["new"] == 2 and stats["updated"] == 1 and stats["skipped"] == 1
+    assert not (out_root / "One Pace" / "Season 31" / "One Pace - S31E04.srt").exists()
+    assert not (out_root / "One Pace" / "Season 31" / "One Pace - S31E04.ass.xz").exists()
+    assert (out_root / "One Pace" / "Season 31" / "One Pace - S31E02.ass.xz").exists()
+    assert (
+        lzma.decompress((out_root / "One Pace" / "Season 31" / "One Pace - S31E02.ass.xz").read_bytes()).decode()
+        == "[Script Info]\nTitle: Our ASS\n"
+    )
+    assert sidecar and own_sidecar and reviewed
+
+
+def _write_stats_ass(out_path):
+    Path(out_path).write_bytes(b"[Script Info]\nTitle: Own track\n")
+    return True
+
+
+def test_plan_backfill_exports_an_own_embedded_track_without_a_stamp_and_respects_status(tmp_path):
+    import lzma
+
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "Hi"}])
+    os.remove(ep + common.STAMP_SUFFIX)
+    rows = es.backfill_candidates(
+        "One Pace", str(tmp_path), {}, stream_probe=lambda video: [{"index": 3, "tags": {"title": "Dubtitles"}}]
+    )
+    out_root = tmp_path / "out"
+
+    entries, stats = es.plan_backfill(
+        rows,
+        str(out_root),
+        {},
+        store={},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=lambda video, index, out_path: _write_stats_ass(out_path),
+    )
+    assert stats["new"] == 1
+    assert entries[0]["status"] == "unreviewed"
+    assert (
+        lzma.decompress((out_root / "One Pace" / "Season 31" / "One Pace - S31E01.ass.xz").read_bytes()).decode()
+        == "[Script Info]\nTitle: Own track\n"
+    )
+
+
+def test_main_backfill_list_does_not_probe_or_touch_shared_downloads(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    shared = _no_stamp_episode(tmp_path, "One Pace - S31E01")
+    _write_sidecar(shared, ".ass", b"[Script Info]\nTitle: Downloaded\n")
+    _mark_stamp_shared(shared, "shared")
+    called = []
+    monkeypatch.setattr(es, "backfill_candidates", lambda *a, **k: called.append((a, k)) or [])
+    code = es.main(
+        [
+            "--show",
+            "One Pace",
+            "--media-root",
+            str(tmp_path),
+            "--decisions-dir",
+            str(tmp_path / "decisions"),
+            "--backfill-list",
+        ]
+    )
+    assert code == 0 and called
+    assert "no candidates" in capsys.readouterr().out.lower()
+
+
+def test_publish_backfill_dry_run_lists_without_changing_the_checkout_or_git(tmp_path):
+    script_repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bare, subs = _seeded_checkout(tmp_path)
+    media = tmp_path / "media"
+    ep = media / "One Pace" / "Season 31" / "One Pace - S31E01"
+    Path(ep).parent.mkdir(parents=True)
+    Path(str(ep) + ".mkv").write_bytes(b"x")
+    Path(str(ep) + ".dubtitles.conf.json").write_text(json.dumps([{"start": 0.0, "end": 2.0, "text": "Hello"}]), encoding="utf-8")
+    Path(str(ep) + common.output_suffix() + ".srt").write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\nOur sidecar\n", encoding="utf-8"
+    )
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    before_repo = _tree_snapshot(subs)
+    before_media = _tree_snapshot(media)
+    before_head = subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+    proc = _run_publish(
+        subs,
+        tmp_path,
+        PUBLISH_BACKFILL="1",
+        APP_DIR=script_repo,
+        DECISIONS_DIR=str(decisions_dir),
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "One Pace - S31E01" in proc.stdout
+    assert "show" in proc.stdout and "status" in proc.stdout
+    assert "unreviewed" in proc.stdout
+    assert _tree_snapshot(subs) == before_repo
+    assert _tree_snapshot(media) == before_media
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+        == before_head
+    )
+    assert subprocess.run(["git", "-C", str(subs), "status", "--porcelain"], capture_output=True, text=True).stdout == ""
+    assert bare.exists()
+
+
+def test_publish_backfill_apply_publishes_own_candidates_never_reviewed_and_scheduled_does_not(tmp_path):
+    script_repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    bare, subs = _seeded_checkout(tmp_path)
+    media = tmp_path / "media"
+    ep = media / "One Pace" / "Season 31" / "One Pace - S31E01"
+    Path(ep).parent.mkdir(parents=True)
+    Path(str(ep) + ".mkv").write_bytes(b"x")
+    Path(str(ep) + ".dubtitles.conf.json").write_text(json.dumps([{"start": 0.0, "end": 2.0, "text": "Hello"}]), encoding="utf-8")
+    Path(str(ep) + common.output_suffix() + ".srt").write_text(
+        "1\n00:00:00,000 --> 00:00:02,000\nOur sidecar\n", encoding="utf-8"
+    )
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+
+    scheduled = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=script_repo, DECISIONS_DIR=str(decisions_dir))
+    assert scheduled.returncode == 0, scheduled.stdout + scheduled.stderr
+    assert "pushed" not in scheduled.stdout and "One Pace" not in scheduled.stdout
+    after_scheduled = subprocess.run(["git", "-C", str(bare), "log", "--oneline"], capture_output=True, text=True).stdout
+    assert after_scheduled.count("\n") == 1, "the scheduled publisher must not run the backfill"
+
+    real = _run_publish(
+        subs, tmp_path, PUBLISH_BACKFILL="1", PUBLISH_APPLY="1", APP_DIR=script_repo, DECISIONS_DIR=str(decisions_dir)
+    )
+    assert real.returncode == 0, real.stdout + real.stderr
+    assert "pushed" in real.stdout
+    manifest = subprocess.run(
+        ["git", "-C", str(bare), "show", "HEAD:manifest/One Pace.json"], capture_output=True, text=True
+    ).stdout
+    entries = json.loads(manifest)
+    assert len(entries) == 1
+    assert entries[0]["episode_title"] == "One Pace - S31E01"
+    assert entries[0]["status"] in ("partially_reviewed", "unreviewed")
+    assert entries[0]["status"] != "reviewed"
+    files = subprocess.run(
+        ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="], capture_output=True, text=True
+    ).stdout
+    assert "subtitles/One Pace/Season 31/One Pace - S31E01.srt" in files
+    assert "manifest/One Pace.json" in files
+    assert bare.exists()
