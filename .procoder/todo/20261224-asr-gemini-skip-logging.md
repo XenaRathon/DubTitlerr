@@ -39,3 +39,11 @@ Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, `/home/xena/.agents/skills
 ### Escalations
 
 None.
+
+## Review
+
+2471d82 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-asr-gemini-skip-logging/reviewer-2471d82.json
+criteria 1/2 met; not met: 1 (Normal parsed chunks log timed words, nested numeric usageMetadata (incl. candidatesTokenCount), and ignored tags. However, _short_tag truncates before self._redact (leaking a 20-char prefix of a 23- or 24-char key inside brackets: S1), and chunks rejected inside _parse_response (MAX_TOKENS, truncation, word-check mismatch) never emit the chunk log line (S2).)
+1. [S1] `asr_gemini.py:606` — should-fix: _log_chunk calls _short_tag(tag) (line 606, limit 24) before self._redact(message) (line 608). Because _TAG_BODY matches up to 24 chars inside brackets (total tag length up to 26), a 23- or 24-char key inside brackets is sliced to tag[:21]+'...' before _redact runs, defeating full-string replacement. Verified by probe: both 23- and 24-char dummy keys printed their first 20 characters verbatim ('ignored tags: [MARKER_KEY_23_CHAR_L...'). The existing test only used a 14-char key (total tag len 16 <= 24), so it missed the boundary. Redact each tag before calling _short_tag, and test a 23- or 24-char dummy marker.
+2. [S2] `asr_gemini.py:626` — should-fix: _log_chunk runs after _parse_response(document, offset) (line 625-626). When _parse_response raises on MAX_TOKENS/truncation or on a _word_fingerprint mismatch, no 'Gemini chunk at ...' line is printed at all (verified by probe: both MAX_TOKENS and missing-word refusal printed zero chunk log lines). Those are the exact failure modes a supervised live run needs usageMetadata and ignored tags for. Emit the chunk usage/tag log before raising inside _parse_response (or catch/log in transcribe() before re-raising).
+3. [I1] `` — info: Checks: git-ro HEAD equals 2471d825427d0d395c443f16627aa1863aff109b; criteria_sha256 matches be774180...; git-ro status clean; test-first commit 4878b97 verified test-only (tests/test_asr_gemini.py +86); diff touches only Owns files (asr_gemini.py, tests/test_asr_gemini.py, changelog.d/asr-gemini-skip-logging.md, task file). tests/test_asr_gemini.py passed (70 passed). _usage_numbers safely skips bools and recurses dicts/lists. No live API calls made and no key read.
