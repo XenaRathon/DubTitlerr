@@ -294,6 +294,46 @@ loading. Ask for a real completion instead, as above.
 
 ---
 
+## Use Gemini as the speech model
+
+**Problem:** you want Google's Gemini speech model to transcribe episodes instead of local Whisper.
+
+**Where your audio goes.** Setting `ASR_BACKEND` to `gemini` sends each episode's English dub audio to
+Google's Gemini API (`gemini-transcribe-1`). Paid-tier list price is about **$0.06 per 22-minute
+episode** (input audio plus output text tokens; see [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)).
+The free tier exists, but Google may use unpaid data to improve its products, so the estimate uses the
+paid tier. The `ASR_BACKEND` row in Settings > Transcription states both the Google egress and the
+estimate. Read [Gemini audio](https://ai.google.dev/gemini-api/docs/audio) and
+[Gemini logs policy](https://ai.google.dev/gemini-api/docs/logs-policy) before pointing a real library at it.
+
+**1. Give the container the key by variable name.** Put your Gemini API key in `GEMINI_API_KEY` on the
+host and pass it through. To use a different variable name, set `ASR_API_KEY_ENV` to that name; the key
+value itself stays out of config files, command lines and logs.
+
+```yaml
+environment:
+  GEMINI_API_KEY: ${GEMINI_API_KEY}
+```
+
+**2. Select it in Settings > Transcription.** Set **ASR backend** to `gemini` and **Hosted ASR test clip
+path** to a short speech WAV inside the container (for example `/config/test-clip.wav`). Leave **Hosted
+ASR API key variable** empty to use `GEMINI_API_KEY`, or name another variable. The test clip checks
+word timestamps before any episode audio is sent and is cached per provider, clip and decoder identity.
+Save; setting changes apply from the next show. The hosted ASR monthly limit (default $5, `0` turns it
+off) is enforced before each request, and `ASR_FALLBACK_TO_LOCAL` optionally sends an episode to local
+faster-whisper when Gemini fails instead of leaving it for a later sweep.
+
+**3. Run a sweep.** Gemini is never selected unless you choose it; with `ASR_BACKEND` empty the local
+default is unchanged. Each episode is cut into 420-600 s silence-cut chunks, encoded as FLAC (MP3
+96/64 kbps fallback when the 20 MB inline cap requires it) and sent without a custom word list (a word
+list disables word timestamps), preserving punctuation and returning word timestamps. Billed cost is
+reported from the API's token usage to the monthly ledger. A looped reply (`finishReason` other than
+`STOP` with a line repeated 6+ times), a truncated reply (`finishReason` other than `STOP`) or an empty
+reply where the audio has speech is refused and handled by the failure setting, never written silently.
+To redo an already stamped episode, follow [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch).
+
+---
+
 ## Repair with a hosted model
 
 **Problem:** you have a key for an OpenAI-compatible API and want repair to use it instead of a
