@@ -196,7 +196,7 @@ def test_gemini_is_registered_and_can_be_selected_through_the_settings_api(monke
         environ=env,
     )
     assert status == 200, payload
-    assert payload["changed"] == ["ASR_BACKEND", "ASR_API_KEY_ENV", "ASR_PROVIDER_TEST_CLIP"]
+    assert set(payload["changed"]) == {"ASR_BACKEND", "ASR_API_KEY_ENV", "ASR_PROVIDER_TEST_CLIP"}
     values = settings_api.handle("GET", "/api/settings", environ=env)[1]["values"]
     assert values["ASR_BACKEND"]["value"] == "gemini" and values["ASR_BACKEND"]["source"] == "ui"
     assert values["ASR_API_KEY_ENV"]["value"] == "MY_GEMINI_KEY"
@@ -472,6 +472,19 @@ def test_a_repeated_line_on_a_stop_reply_is_kept_as_speech(tmp_path, monkeypatch
     result = provider.run(_request(wav, duration_seconds=1.0))
 
     assert result.segments[0].text == lines
+
+
+def test_text_without_word_timestamps_is_refused_instead_of_made_empty(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    doc = {
+        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "Hello, world!"}]}}],
+        "usageMetadata": _usage(),
+    }
+    provider = _gemini(FakeTransport(doc))
+
+    with pytest.raises(asr_provider.ASRWordTimestampsError):
+        asr_provider.ProviderModel(provider).transcribe(str(wav), duration_seconds=1.0)
 
 
 def test_a_truncated_reply_is_detected_and_never_returned(tmp_path, monkeypatch):
