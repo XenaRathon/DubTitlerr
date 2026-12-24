@@ -1,6 +1,6 @@
 # fix(reflow): word times past the end of the audio must not crash the episode
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: full
@@ -21,11 +21,38 @@ User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: e
 
 ## Acceptance criteria
 
-- [ ] A failing test reproduces the crash before the fix.
-- [ ] Word times past the audio end are handled without dropping, changing or reordering words, and every card ends inside the audio.
-- [ ] Output for input already inside the audio is unchanged.
+- [x] A failing test reproduces the crash before the fix.
+- [x] Word times past the audio end are handled without dropping, changing or reordering words, and every card ends inside the audio.
+- [x] Output for input already inside the audio is unchanged.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=08fb224b6bde069b68a4be9ea2956f372734cb5910eefc6c93996c8e5fd90b92 -->
+
+Head: 294bfc538f7b815c63d88fa33b492a515d296070
+Criteria sha256: 65ee362c0d4173e8e358af5b2d671b93099385c7d1eda289fca1df1176fa8d2e
+
+- reviewer: code-reviewer; review_sha e4d9beb11d3eaeb0dc3884dae30714d99eb9005d; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-words-past-audio-end/reviewer-e4d9beb.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha f976c2ec403beee890fbba3ee009a7f81ba1a290; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-words-past-audio-end/critic-f976c2e.json; findings: 0 blocker, 0 should-fix, 2 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483380448/job/159101185248 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483380448/job/159101185543 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483380448/job/159101185624 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159101385902                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483382396/job/159101186879 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483382396/job/159101187220 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483382396/job/159101187204 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483382396/job/159101187433 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483382396/job/159101187136 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51483382396/job/159101187166 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -165,12 +192,14 @@ criteria 3/3 met
 
 e4d9beb reviewer @ code-reviewer: PASS, verdict file reviews/20261223-words-past-audio-end/reviewer-e4d9beb.json
 criteria 3/3 met
+
 1. [F1] `reflow.py:581` — nit: When time_cards() is called directly with explicit tail_clamped=True, it skips _raise_if_prefix_cascade_infeasible() because inferred_tail is False (intended for reflow(), which already ran the prefix check on pre-clamped words). Direct callers should leave tail_clamped=None unless they already ran the prefix check.
 2. [F2] `` — info: Checks: git-ro HEAD equals e4d9beb11d3eaeb0dc3884dae30714d99eb9005d; criteria_sha256 matches 65ee362c...; git-ro status clean; diff origin/main...HEAD stays inside Owns (5 files); test-first commit dd8432f verified test-only (+90/-1); test_reflow.py + test_reflow_properties.py passed (352 passed). S1 mutation probe (merge first two cards) caught by both test_squeezed_tail_merge_touches_only_the_trailing_cards (AssertionError) and test_random_out_of_range_tails_do_not_raise_and_keep_cards_ordered_inside_audio (AssertionError). Lone clamped tail word verified at 4.17-5.0s. Note on random-tail probe: 93/4610 trials differed in final-card grouping from prefix-only because _spread_tail_suffix() redistributed the trailing zero-duration suffix (splitting the last prefix card into individual word slots, never merging opening cards). Full suite and procoder check from Result were not re-run in this sandbox.
 
 f976c2e critic @ critic: PASS, verdict file reviews/20261223-words-past-audio-end/critic-f976c2e.json
 criteria 3/3 met
 prior findings: F1 confirmed, F2 confirmed
+
 1. [N3] `` — nit: Branch commits are still titled '20261223-words-past-audio-end: ...', not Conventional Commits; a conventional squash-merge title fixes this. Carried over from the previous critic round.
 2. [N4] `reflow.py:641` — nit: Residual, pre-existing behaviour reduced (not introduced) this round: _spread_tail_suffix() walks back over words that end at audio_duration and redistributes them together with the clamped tail, so an in-range-start word whose end was clamped to the audio end can be re-timed earlier. [('Hi.', 0-1), ('Okay.', 4.5-5.2), ('Tail.', 6.0-6.0)] at 5.0 s now gives 'Okay.' 3.34-4.17 and 'Tail.' 4.253-5.0 (f389d3c gave 'Okay.' 1.0-2.917), 1.16 s before 'Okay.' is spoken. Words, order and bounds stay valid. Reviewer e4d9beb F2 noted the same spread effect.
 3. [I1] `` — info: Checks: git-ro HEAD equals f976c2ec403beee890fbba3ee009a7f81ba1a290; git-ro status clean; origin/main...f976c2e touches only the 5 Owns files; f389d3c..f976c2e touches reflow.py, tests/test_reflow.py, tests/test_reflow_properties.py, changelog.d and the task file; e4d9beb..f976c2e is the task file only (reviewer e4d9beb checked the same code). Reviewer F1 nit stands: time_cards() called directly with explicit tail_clamped=True skips the prefix check (reflow() runs it itself); direct callers should pass tail_clamped=None unless they already ran it. Full suite and procoder check from Result were not re-run here (the previous critic round ran the full suite on f389d3c: 6510 passed, 1 skipped); the round-5 diff is confined to reflow.py and its tests.
