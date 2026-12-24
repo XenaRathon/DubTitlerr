@@ -87,6 +87,7 @@ criteria 2/4 met; not met: 1 (F1 (tools/export_subtitles.py:322): on an ass_path
 
 d2851c3 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-compressed-subtitle-store/reviewer-d2851c3.json
 criteria 4/4 met
+
 1. [F1] `tools/export_subtitles.py:454` — nit: If os.replace(temp_xz, ass_xz_path) succeeds and the subsequent os.replace(temp_srt, srt_path) raises OSError, the episode is left with the new .ass.xz paired with the old .srt (neither file is deleted or truncated; acceptable rare POSIX edge case, noting for completeness).
 2. [F2] `tools/compress_subtitles.py:305` — nit: _update_readme() does not check os.path.islink(readme_path), though _write_if_changed() uses os.replace() so a symlink target outside the repo cannot be overwritten (only the symlink itself would be replaced).
 3. [F3] `` — info: Checks: git-ro HEAD equals d2851c34befda12737c1f7f72342242d96783f21; criteria_sha256 matches 9512b4e6...; git-ro status clean; diff origin/main...HEAD stays inside Owns (6 files); test-first commit c064dea verified test-only (tests/test_compress_subtitles.py, tests/test_export_subtitles.py); prior F1, F2, F3, and F4 verified fixed directly. Targeted suite passed (207 passed + 18/18 render_readme_table passed with venv on PATH; test_cli_renders_with_explicit_date invokes bare 'python3' so requires venv on PATH). Full suite and procoder check from Result were not re-run in this sandbox; no public repo was touched.
@@ -115,3 +116,29 @@ Outcome (fix round after REJECT 49455ba): both should-fix findings and both nits
 
 - No real public repository conversion was run; the test matrix uses synthetic temp repos only (per task instruction).
 - The duplicate-encode test now needs its extractor to produce content, matching the new rule that a missing extracted file is a refused export rather than an empty `.ass.xz`.
+
+## Result (critic fix round)
+
+Outcome: fixed critic REJECT findings C1, C2 (both guards), N1, N2 and N3. Failing tests were committed alone first (`267ab82`), implementation is `555c7bd`; nothing was pushed and no public repo was touched.
+
+### What changed
+
+- `tools/export_subtitles.py` — `export_episode()` now normalises the decoded `.ass` text with `.replace("\r\n", "\n").replace("\r", "\n")` before `content_hash`, exactly matching main's text-mode read, while still compressing the raw extracted bytes and recording their raw `uncompressed_sha256`. Added `is_stale_temp_name()` / `sweep_stale_temp_files()` for `.dubtitlerr-extract-*.ass`, hidden `.*.tmp` files and `*.ass.xz.tmp`; `main()` sweeps `args.out` at the start of every run so a crashed export's dotfiles are removed before `publish_subtitles.sh` runs `git add -A`.
+- `tools/compress_subtitles.py` — `convert_repo()` calls `sweep_stale_temp_files(repo)` at the start, cleaning leftover `.ass.xz.tmp` and atomic-write temp files from an interrupted conversion.
+- `tests/test_export_subtitles.py` — added `test_a_crlf_ass_hashes_like_the_lf_text_main_read` (CRLF `.ass` + old-style LF prior hash lands in `rederived`, not `updated`), `test_export_episode_extracts_to_a_private_path_when_a_legacy_ass_is_published` (failed extraction preserves the legacy `.ass`), `test_export_episode_removes_a_legacy_ass_after_a_successful_export` (no `.ass` left beside `.ass.xz`), and `test_main_sweeps_stale_temp_files_from_the_subtitles_tree`; `_ass_writer` now accepts bytes.
+- `tests/test_compress_subtitles.py` — added `test_a_valid_xz_of_wrong_bytes_is_not_accepted_as_verified` (valid xz of wrong bytes must fail the compare and keep the original) and `test_conversion_sweeps_stale_temp_files`.
+- `changelog.d/compressed-subtitle-store.md` — says to run the converter on the server's subtitles checkout when upgrading an existing publisher (before the next publish) so the repository does not mix `.ass.xz` and legacy `.ass` under an outdated README; notes the stale-temp sweep.
+
+### Evidence
+
+- **TDD red:** `267ab82` (tests only) run before the implementation: `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_export_subtitles.py tests/test_compress_subtitles.py` -> `3 failed, 66 passed`. The failures were the CRLF hash test (entry hash was over CRLF, not the old LF hash), the exporter stale-temp sweep test, and the converter stale-temp sweep test. The C2 guard tests and the legacy `.ass` removal test passed against the existing guards (they were present but untested, as the critic said).
+- **Fix commit:** `555c7bd 20261223-compressed-subtitle-store: normalise ass hash and sweep stale temps`.
+- **Targeted after fix:** `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_export_subtitles.py tests/test_compress_subtitles.py` -> `69 passed`.
+- **Full suite:** `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0, all tests passed (1 skip as before).
+- **Gate:** `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 6 clean, 0 unformatted, 0 unchecked, 0 out of scope, 66 hygiene finding(s) (0 blocking)`.
+- **Marker:** `~/work/code/.team/notes/compressed-store3.done` touched.
+
+### Escalations / notes
+
+- The real public `DubTitlerr-subtitles` checkout was not modified. The lead/user must run `tools/compress_subtitles.py --repo <server checkout>` with the repo venv or container (it needs `pysubs2`) when upgrading the publisher, as the changelog now says.
+- N4 (fsync before removing the original) was a nit not requested for this round and was left unchanged.
