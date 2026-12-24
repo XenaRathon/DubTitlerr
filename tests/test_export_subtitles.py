@@ -1808,7 +1808,74 @@ def test_episode_verdict_count_counts_show_wide_pairs_and_episode_removals(tmp_p
     assert es.episode_verdict_count(second, store) == 1, "a removal is scoped to its own episode"
 
     decisions.record(store, "other line", "different proposal", "reject")
-    assert es.episode_verdict_count(other, store) == 0, "a verdict on a different text pair does not apply"
+    assert es.episode_verdict_count(other, store) == 1, "judging the line counts even against a different proposal"
+
+
+def test_an_episode_with_a_judged_card_counts_without_a_queue_entry_or_being_opened(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    generated_after = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    never_opened = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    for stem in (generated_after, never_opened):
+        _conf(stem, [{"start": 0.0, "end": 2.0, "text": "I  SAW spondum"}])
+    unresolved.record(
+        generated_after,
+        "repair",
+        "rejected_guard",
+        original_text="unrelated pending line",
+        proposed_text="unrelated fix",
+    )
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "correct", text="I saw Spandam")
+
+    assert es.episode_verdict_count(generated_after, store) == 1, "settled before queueing still counts"
+    assert es.episode_verdict_count(never_opened, store) == 1, "one show-wide verdict marks an unopened episode"
+    assert es.episode_verdict_count(_stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E03"), store) == 0
+
+    entries, _ = es.plan_export(
+        [generated_after, never_opened],
+        str(tmp_path / "out"),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        store=store,
+    )
+    assert [e["status"] for e in entries] == ["partially_reviewed", "partially_reviewed"]
+
+
+def test_episode_verdict_count_folds_case_and_whitespace_on_queued_lines(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    unresolved.record(
+        ep,
+        "repair",
+        "rejected_guard",
+        original_text="I  SAW spondum",
+        proposed_text="i saw SPANDAM",
+    )
+    store = decisions.record({}, "I saw spondum", "i saw Spandam", "reject")
+
+    assert es.episode_verdict_count(ep, store) == 1
+
+
+def test_a_removal_for_another_episode_does_not_mark_this_episode(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    first = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    second = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    for stem in (first, second):
+        unresolved.record(stem, "repair", "rejected_guard", original_text="same line", proposed_text="same fix")
+    store = decisions.record({}, "same line", "same fix", "remove", episode=second)
+
+    assert es.episode_verdict_count(second, store) == 1
+    assert es.episode_verdict_count(first, store) == 0, "removals stay scoped to the episode they name"
 
 
 def test_an_episode_with_every_queued_line_decided_is_still_partially_reviewed(tmp_path):
