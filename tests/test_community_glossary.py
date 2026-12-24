@@ -6,6 +6,7 @@ import json
 import os
 import pathlib
 import sys
+import time
 
 import pytest
 
@@ -532,6 +533,37 @@ def test_merge_skips_shared_names_that_would_change_local_words_and_shows_the_re
     merged_gloss = glossary.load_dict(merged)
     for line in ("Sanji cooks.", "Straw hat"):
         assert glossary.correct(line, merged_gloss) == glossary.correct(line, local_gloss), line
+
+
+def test_merge_skipped_name_reason_reports_the_actual_before_and_after_word():
+    local = {"show": "Probe", "names": ["Straw"], "phrases": ["Strow Hat"]}
+    shared = {"show": "Probe", "names": ["Strow"]}
+    merged, report = cg.merge_into(local, shared)
+    assert report["skipped"]["names"] == ["Strow"]
+    assert report["skipped_reasons"] == [
+        {
+            "field": "names",
+            "key": "Strow",
+            "reason": "would change the local phrase word 'Straw' to 'Strow'",
+        }
+    ]
+
+
+def test_merge_name_guard_is_fast_at_realistic_glossary_sizes():
+    local = {
+        "show": "Perf",
+        "names": [f"LocalName{i:04d}" for i in range(600)],
+        "phrases": [f"PhraseName{i:04d}" for i in range(100)],
+        "hard_fixes": {f"key{i}": f"FixValue{i:04d}" for i in range(50)},
+    }
+    shared = {"show": "Perf", "names": [f"SharedName{i:04d}" for i in range(600)]}
+    started = time.monotonic()
+    merged, report = cg.merge_into(local, shared)
+    elapsed = time.monotonic() - started
+    assert len(merged["names"]) == 1200
+    assert report["skipped"]["names"] == []
+    assert len(report["added"]["names"]) == 600
+    assert elapsed < 2.0, f"merge_into took {elapsed:.2f}s for 600 shared names against 750 local words"
 
 
 def test_merge_fills_empty_or_absent_scalars_and_containers():

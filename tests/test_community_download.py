@@ -386,6 +386,43 @@ def test_matching_never_uses_the_glossary_show_field_alone_and_checks_tvdb_confl
     assert cg.match_entry(SHOW, index) is None
 
 
+def test_matching_ignores_empty_normalized_names_and_keeps_tvdb_matching():
+    index = {
+        "entries": [
+            {
+                "id": "tvdb:1",
+                "slug": "jp",
+                "title": "日本語",
+                "file": "jp.json",
+                "aliases": [],
+                "updated": "2026-12-22",
+            },
+            {
+                "id": "tvdb:2",
+                "slug": "punct",
+                "title": "---",
+                "file": "p.json",
+                "aliases": [],
+                "updated": "2026-12-22",
+            },
+            {
+                "id": "tvdb:3",
+                "slug": "neon",
+                "title": SHOW,
+                "year": 2020,
+                "tvdb": 3,
+                "file": "neon.json",
+                "aliases": ["---"],
+                "updated": "2026-12-22",
+            },
+        ]
+    }
+    assert cg.matching_entries("日本語", index) == []
+    assert cg.matching_entries("!!!", index) == []
+    assert cg.matching_entries("日本語 {tvdb-1}", index) == [index["entries"][0]]
+    assert cg.matching_entries("---", index) == []
+
+
 # --- preview and apply through the handler ------------------------------------
 
 
