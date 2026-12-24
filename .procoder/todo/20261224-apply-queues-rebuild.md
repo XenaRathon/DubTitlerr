@@ -73,7 +73,7 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
    - Focused modules: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q --disable-warnings --tb=short tests/test_merge_pass.py tests/test_review_requests.py tests/test_review_apply.py tests/test_review_server.py tests/test_review_routes_requests.py tests/test_merge_pass_runtime_env.py tests/test_merge_pass_app_dir.py` -> exit 0 (289 tests).
    - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=no` -> exit 0, `6826 passed, 1 skipped, 2 warnings`.
    - Web: `cd web && npm test -- --run` -> exit 0, `127 passed, 0 failed`.
-   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> see below.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 4 unchecked, 1 out of scope, 194 hygiene finding(s) (0 blocking)` (the unchecked entries are files on the newer origin/main absent from this branch base, not blocking).
 
 3. Escalations
    - None.
