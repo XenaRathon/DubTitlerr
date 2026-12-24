@@ -67,7 +67,41 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with: { python-version: "3.13" }
       - run: pip install pysubs2 jellyfish
-      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg (bounded, with retry)
+        timeout-minutes: 8
+        run: |
+          set -u
+          if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+            echo "ffmpeg and ffprobe already available; skipping apt-get"
+            exit 0
+          fi
+          for attempt in 1 2; do
+            echo "Installing ffmpeg (attempt ${attempt}/2)"
+            if sudo env DEBIAN_FRONTEND=noninteractive timeout --signal=TERM --kill-after=5s 100s apt-get \
+                -o Acquire::http::Timeout=15 \
+                -o Acquire::https::Timeout=15 \
+                -o Acquire::Retries=1 \
+                -o Acquire::ForceIPv4=true \
+                update \
+              && sudo env DEBIAN_FRONTEND=noninteractive timeout --signal=TERM --kill-after=5s 100s apt-get \
+                -o Acquire::http::Timeout=15 \
+                -o Acquire::https::Timeout=15 \
+                -o Acquire::Retries=1 \
+                -o Acquire::ForceIPv4=true \
+                install -y --no-install-recommends ffmpeg; then
+              if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+                ffmpeg -version | head -n 1
+                exit 0
+              fi
+            fi
+            if [ "${attempt}" -lt 2 ]; then
+              echo "ffmpeg install attempt ${attempt} failed or timed out; cleaning up and retrying"
+              sudo timeout --signal=TERM --kill-after=5s 15s dpkg --configure -a || true
+              sleep 5
+            fi
+          done
+          echo "ffmpeg installation failed after 2 bounded attempts" >&2
+          exit 1
       - run: npm ci
         working-directory: web
       - run: npm run format:check && npm run check && npm test && npm run build

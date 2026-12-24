@@ -1,6 +1,6 @@
 # fix(export): episodes and reviews that never reach the public repo
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -26,11 +26,39 @@ Added 2026-12-24: a stamp with origin = 'shared' marks a subtitle downloaded fro
 
 ## Acceptance criteria
 
-- [ ] Sidecar episodes publish from their delivered sidecar, and corrections republish.
-- [ ] Review status is recomputed even when the subtitle is unchanged.
-- [ ] A stale embedded track is never published over a newer sidecar.
+- [x] Sidecar episodes publish from their delivered sidecar, and corrections republish.
+- [x] Review status is recomputed even when the subtitle is unchanged.
+- [x] A stale embedded track is never published over a newer sidecar.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=fa25465e1f63163b3759f55bfceb534c07cbe46a25fb4a01aa4eb95788144e91 -->
+
+Head: 54e9a03a56898f883e47174047ace003ed750baa
+Criteria sha256: bd81146e2d860c7a369533ac1136a503d46e8dc63011aaed5fd8d352f9a91f14
+
+- reviewer: code-reviewer; review_sha 52e623f26d9bfd9ef6a69bbd5f6d10e300a822dc; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-publisher-gaps/reviewer-52e623f.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha 52e623f26d9bfd9ef6a69bbd5f6d10e300a822dc; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-publisher-gaps/critic-52e623f.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648064199/job/159646877358 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648064199/job/159646877659 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648064199/job/159646876842 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159647170604                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648070470/job/159646890829 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648070392/job/159646890667 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648070392/job/159646890180 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648070392/job/159646890740 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648070392/job/159646890570 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648070392/job/159646890712 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51648070392/job/159646890563 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -64,6 +92,7 @@ Outcome: the publisher now re-validates each episode's stamp at export time, ref
 
 5045df9 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-publisher-gaps/reviewer-5045df9.json
 criteria 2/3 met; not met: 3 (The steady-state path refuses embedded extraction for sidecar stamps (including deleted or rewritten sidecars), but export_episode fails open to embedded extraction when the stamp is missing or unreadable (see S1) and reads the sidecar without O_NOFOLLOW or fstat ownership verification (see S2).)
+
 1. [S1] `tools/export_subtitles.py:478` — should-fix: export_episode fails open to embedded-track extraction when read_stamp returns None or an unreadable value. completed_episodes walks a network mount for minutes (documented as 297s for 989 episodes); if a sidecar episode's .dubtitles.done stamp is deleted or corrupted between the walk and export_episode (for example, review_apply.py drops the stamp to re-open an episode), mode is None, elif isinstance(stamp, dict) and mode != 'mux' is skipped, and else calls stream_finder(video) -- extracting and publishing an unstamped or stale embedded track. Verified by direct probe (6_unstamped_direct_calls_stream_finder=True). Fail closed with elif mode == 'mux': ... else: return None (and add a regression test).
 2. [S2] `tools/export_subtitles.py:467` — should-fix: export_episode opens sidecar_path with open(sidecar_path, 'rb') after delivered_sidecar_paths calls os.stat(path) (which follows symlinks). While _safe_join_under blocks symlinks on the output path, the input sidecar read has neither O_NOFOLLOW nor an os.fstat check against stamp['sidecar_size'] and stamp['sidecar_mtime']. A symlinked sidecar matching the recorded stats is read and published verbatim into the public repo (verified by probe: 1_symlink_sidecar_published=True), and a foreign file swapped in between stat and open (TOCTOU) is read without re-checking ownership. Open with os.open(sidecar_path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0)), verify os.fstat(fd) matches stamp['sidecar_size'] and stamp['sidecar_mtime'], and catch OSError to return None.
 3. [I1] `/home/xena/work/code/dubtitlerr.com/src/pages/subtitles.astro:374` — info: Cross-repo follow-up (outside DubTitlerr-pub Owns): subtitleUrl(item, 'ass') falls back to synthesizing subtitles/<show>/<dir>/<episode_title>.ass.xz when item.files.ass is null, so .srt-only sidecar entries would render a 404 .ass.xz download link on dubtitlerr.com. In-repo consumers (tools/compress_subtitles.py, tools/render_readme_table.py) handle files.ass: null cleanly, and changelog.d/publisher-gaps.md records the contract change.
@@ -72,21 +101,36 @@ criteria 2/3 met; not met: 3 (The steady-state path refuses embedded extraction 
 2f94d30 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-publisher-gaps/reviewer-2f94d30.json
 criteria 3/3 met
 prior findings: reviewer-5045df9/S1 fixed, reviewer-5045df9/S2 fixed, reviewer-5045df9/I1 confirmed
+
 1. [I1] `/home/xena/work/code/dubtitlerr.com/src/pages/subtitles.astro:374` — info: Cross-repo follow-up carried from round 1 (outside DubTitlerr-pub Owns): subtitleUrl(item, 'ass') still synthesizes .ass.xz when item.files.ass is null; changelog.d/publisher-gaps.md records the contract change.
 2. [I2] `tools/export_subtitles.py:1` — info: Checks: git-ro HEAD equals 2f94d30fb1d1cc1c758fd71b92303e96cc37a59a; criteria_sha256 matches bd81146e...; git-ro status clean; test-first commits 5261610 (+104) and 6d7ac6e (+83) verified test-only; fix commits b950151 and fcbda17 strictly scoped (state_store.py came purely from origin/main merge f039f34). Verified all 9 new tests fail on 5045df9:tools/export_subtitles.py (9 failed, 80 deselected). Targeted pytest (test_export_subtitles.py, test_compress_subtitles.py, test_render_readme_table.py) passed 124/124 (1.42s). Live cross-check with #221 subtitle_download._write_stamp_exclusive: _stamp_is_exportable=False, source_fingerprint=None, export_episode=None. Note: coder could not read issue #258 text/comments (HTTP 403 for GITHUB_PAT).
 
 538c7c8 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-publisher-gaps/reviewer-538c7c8.json
 criteria 3/3 met
+
 1. [I1] `/home/xena/work/code/dubtitlerr.com/src/pages/subtitles.astro:374` — info: Cross-repo follow-up carried from earlier rounds (outside DubTitlerr-pub Owns): subtitleUrl(item, 'ass') still synthesizes .ass.xz when item.files.ass is null; changelog.d/publisher-gaps.md records the contract change.
 2. [I2] `tools/export_subtitles.py:201` — info: Checks: git-ro HEAD equals 538c7c8a78f84d2e2c28c52c309535a7b145d80f; criteria_sha256 matches bd81146e...; git-ro status clean; test-first commit 42d6b89 verified test-only (+167/-8); fix commit a8ccf1f strictly scoped. pytest tests/test_export_subtitles.py passed 110/110 (1.02s). Red-check on 2f94d30: 17 failed, 93 deselected. Mutants killed: drop_version_gate (2 failed), off_by_one_version (2 failed), drop_stale_xz_remove (1 failed), drop_ext_check (1 failed). Note: coder still could not read issue #258 text/comments (HTTP 403 for GITHUB_PAT).
 
 538c7c8 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-publisher-gaps/reviewer-538c7c8.json
 criteria 3/3 met
+
 1. [I1] `/home/xena/work/code/dubtitlerr.com/src/pages/subtitles.astro:374` — info: Cross-repo follow-up carried from earlier rounds (outside DubTitlerr-pub Owns): subtitleUrl(item, 'ass') still synthesizes .ass.xz when item.files.ass is null; changelog.d/publisher-gaps.md records the contract change.
 2. [I2] `tools/export_subtitles.py:201` — info: Checks: git-ro HEAD equals 538c7c8a78f84d2e2c28c52c309535a7b145d80f; criteria_sha256 matches bd81146e...; git-ro status clean; test-first commit 42d6b89 verified test-only (+167/-8); fix commit a8ccf1f strictly scoped. pytest tests/test_export_subtitles.py passed 110/110 (1.02s). Red-check on 2f94d30: 17 failed, 93 deselected. Mutants killed: drop_version_gate (2 failed), off_by_one_version (2 failed), drop_stale_xz_remove (1 failed), drop_ext_check (1 failed). Note: coder still could not read issue #258 text/comments (HTTP 403 for GITHUB_PAT).
 
 538c7c8 critic @ critic: PASS, verdict file reviews/20261224-publisher-gaps/critic-538c7c8.json
 criteria 3/3 met
 prior findings: critic-2f94d30/S1 fixed, critic-2f94d30/S2 fixed, critic-2f94d30/N1 fixed, critic-2f94d30/N2 fixed, critic-2f94d30/I1 confirmed, critic-2f94d30/I2 confirmed, reviewer-538c7c8/I1 confirmed, reviewer-538c7c8/I2 confirmed
+
 1. [N1] `tools/export_subtitles.py:505` — nit: An export-time refusal for a replaced video or a stale version prints nothing; only the origin case logs. plan_export counts it as skipped, so the summary moves, but the operator cannot see which episode or why. One stderr line, like the other refusals in export_episode, would match the workspace's visible-defaults rule.
 2. [I1] `` — info: Round-2 findings, verified by probe and mutant. S1 is fixed (above). S2 is fixed: the version gate is now tested (removing it fails 4, an off-by-one fails 4, dropping the transcribe tier fails 2, removing the video match fails 2). N1 is fixed: any origin key is refused in the walk and at export. Probes with origin 'Shared', 'shared ' and None were all refused, and the exact-'shared' mutant fails 14. Nothing in this repo's stamp writer (common.write_stamp) writes origin, so our own episodes are unaffected. N2 is fixed: the stale .ass.xz removal and the extension check are now tested (each mutant fails 1); `len(paths) != 1` was simplified to `not paths`. Manifest: an episode refused at export leaves its key unclaimed, and the prior entry is retained while its files exist (unchanged). I1 from round 2 (a null mtime crashes the walk) is pre-existing and still present. The site subtitleUrl follow-up (reviewer I1) is outside Owns and still open. Checks: git-ro HEAD = 538c7c8a78f84d2e2c28c52c309535a7b145d80f; criteria hash matches. The checkout has an uncommitted task-file change that is not mine; left alone. Probes in mktemp -d copies; nothing deleted. Full suite on a git-archive copy: 6860 passed, 1 skipped, 2 warnings in 348.65s.
+
+52e623f reviewer @ code-reviewer: PASS, verdict file reviews/20261224-publisher-gaps/reviewer-52e623f.json
+criteria 3/3 met
+
+1. [I1] `tools/export_subtitles.py:1` — info: Checks: git-ro HEAD equals 52e623f26d9bfd9ef6a69bbd5f6d10e300a822dc; criteria_sha256 matches bd81146e...; git-ro status clean. git-ro diff --stat 538c7c8..52e623f touches only origin/main merge files (.procoder/todo/20261224-gemini-tag-list.md, asr_gemini.py, changelog.d/gemini-tag-list.md, tests/test_asr_gemini.py) and .procoder/todo/20261224-publisher-gaps.md (+16 review trail). pytest tests/test_export_subtitles.py: 110 passed in 1.18s. No code or task files edited; verdict-render not run per brief.
+
+52e623f critic @ critic: PASS, verdict file reviews/20261224-publisher-gaps/critic-52e623f.json
+criteria 3/3 met
+prior findings: critic-538c7c8/N1 confirmed, critic-538c7c8/I1 confirmed
+
+1. [I1] `` — info: Merge d60758a brings in only #266 (gemini tag list): asr_gemini.py, tests/test_asr_gemini.py, changelog.d/gemini-tag-list.md and its task file. 52e623f adds only the review trail to this task file. Nothing in tools/, common.py or deploy/ changed, and the publisher modules do not import asr_gemini. On a git-archive copy of 52e623f, the export, compress, README table, deploy publish unit and asr_gemini tests passed together (280 passed in 2.76s). Checks: git-ro HEAD = 52e623f26d9bfd9ef6a69bbd5f6d10e300a822dc; criteria hash matches. The 538c7c8 nit (silent export-time refusal) and the open follow-ups (a null-mtime stamp crashing the walk; site subtitleUrl, outside Owns) carry forward unchanged. Full suite not re-run: the merged code is #266's, which passed its own full suite.
