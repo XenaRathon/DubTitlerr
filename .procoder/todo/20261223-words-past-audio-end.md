@@ -73,6 +73,26 @@ User decision (2026-12-23, away: "keep going with the sprints"; earlier 11-20: e
 - **After fix:** `tests/test_reflow.py` + `tests/test_reflow_properties.py` all pass (including the existing in-range byte-identical guard and bounded-audio property tests); targeted callers `tests/test_generate.py`, `tests/test_generate_batch.py`, `tests/test_glossary_asr_bakeoff.py` all pass. Full suite `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> all passed (0 failures, 1 skip as before).
 - **Gate:** `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `5 clean, 0 unformatted, 19 unchecked, 0 out of scope, 75 hygiene finding(s) (0 blocking)` (the 19 UNCHECKED are backlog files present on `origin/main` but absent from this branch's older base; no blocking findings).
 
+### Critic fix (round 5)
+
+Outcome: fixed critic `f389d3c` S1 and both behaviour nits N1/N2. Failing tests were committed alone first (`dd8432f`), implementation is `398141d`; no push, no AI trailers.
+
+- **S1 (only tail cards are merged):** added `test_squeezed_tail_merge_touches_only_the_trailing_cards` asserting the full result is `Opening one.`, `Opening two.`, `Hi.`, `Yes. Tail.`, that every card before the merged tail equals the prefix-only `reflow()` output (`cards[:-1] == prefix_cards[:-1]`), and that the merged card holds the last prefix card's words plus the clamped tail word. Extended `test_random_out_of_range_tails_do_not_raise_and_keep_cards_ordered_inside_audio` to compare against prefix-only `reflow()`: every card before the first card containing a clamped tail word must keep the prefix-only grouping, and the remaining prefix tokens (if absorbed) plus all tail tokens must follow in order.
+  - Mutation check: temporarily changing `_merge_trailing_group` to merge the FIRST two cards made `test_squeezed_tail_merge_touches_only_the_trailing_cards` fail (`['Opening one. Opening two. Hi. Yes.', 'Tail.']`) and the random-tail property test fail (seed 3: opening card `['A', 'longer', 'sentence.', 'More.', 'A', 'longer', 'sentence.', 'Yes.']` instead of prefix-only `['A', 'longer', 'sentence.']`).
+- **N1 (genuine in-range cascade still raises with a past-end word):** added `_word_start_before_audio_end` and `_raise_if_prefix_cascade_infeasible`; `reflow()` now times the in-range prefix (words with start `< audio_duration - EPS`) with the same grouping/merge pass and re-raises its `CascadeInfeasible` before using the tail fallback. `time_cards()` does the same prefix check for direct callers (when `tail_clamped` is inferred from the supplied groups). New tests `test_time_cards_genuine_in_range_cascade_still_raises_with_a_clamped_tail` and `test_reflow_genuine_in_range_cascade_still_raises_with_a_word_past_end` (30 dense five-word sentences, 0.3s apart; prefix raises at card 10 both with and without a trailing word past the end).
+- **N2 (lone clamped tail word not spread seconds early):** `_spread_tail_suffix` now spreads the trailing run over at most `len(suffix) * MIN_DUR` ending at `audio_duration` (`window_start = max(prev_end, hi - len(suffix) * MIN_DUR)`), so `[('Hi.', 0-1s), ('End.', 5.0-5.0s)]` at 5.0s gives `End.` at `4.17-5.0` instead of `1.0-5.0`; short gaps still use the whole gap. New test `test_reflow_lone_clamped_tail_word_is_not_spread_back_over_the_whole_silence`.
+- **Changelog:** `changelog.d/words-past-audio-end.md` now says squeezed trailing cards merge from the end only, genuine in-range cascades still raise, and a lone clamped tail word starts at most one `MIN_DUR` early.
+
+**Failing run before the fix:** test-only commit `dd8432f` (`20261223-words-past-audio-end: failing tests for tail-only merge, cascade and spread`); `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_reflow.py tests/test_reflow_properties.py` -> `3 failed, 349 passed` (N2 `cards[1]["start"] == 1.0` < `5.0 - MIN_DUR`; N1 `time_cards` and `reflow` returned truncated cards instead of raising `CascadeInfeasible`). The S1 unit and property tests passed on baseline and were verified against the first-two merge mutant as above.
+
+**After fix:**
+
+- `python -m pytest -q tests/test_reflow.py tests/test_reflow_properties.py` -> all 352 passed.
+- `python -m pytest -q tests/test_reflow.py tests/test_reflow_properties.py tests/test_generate.py tests/test_generate_batch.py tests/test_glossary_asr_bakeoff.py` -> all passed.
+- Full suite `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0, all tests passed (1 skip as before).
+- Gate: `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 89 hygiene finding(s) (0 blocking)`.
+- Marker: `~/work/code/.team/notes/words-past-end5.done` touched.
+
 ## Review
 
 111b339 reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-words-past-audio-end/reviewer-111b339.json
@@ -138,6 +158,7 @@ criteria 2/3 met; not met: 2 (F1 (reflow.py:474): the critic's two exact repros 
 
 8dfd248 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-words-past-audio-end/reviewer-8dfd248.json
 criteria 3/3 met
+
 1. [F1] `reflow.py:867` — nit: reflow() calls _fit_tail_groups_to_audio() and then calls time_cards(..., tail_clamped=tail_clamped), which calls _fit_tail_groups_to_audio() a second time. Harmless because the second call is idempotent on already-fitted groups, just redundant.
 2. [F2] `reflow.py:475` — info: Card-limit breach report from the 20,000-trial random out-of-range tail attack (69,286 total cards, MAX_DUR=7.0, MAX_CHARS=84, MAX_CPS=17.0, MIN_DUR=0.83): over_dur=0; over_card_chars=3,507 (max 219 chars when up to 6 long trailing phrases are crammed into the tail); over_cps=36,324 (max 175,000.0 cps on synthetic hi=0.05s; 80.6 cps on the 10.0s single-tail repro); under_min_dur=31,003 (recorded as audio_truncated_tail / unfixable: True). These breaches are unavoidable when preserving every word inside [0, audio_duration] without dropping text.
 3. [F3] `` — info: Checks: git-ro HEAD equals 8dfd2485cedc55e17122902c0c6a77aa0436f2b6; criteria_sha256 matches 65ee362c...; git-ro status clean; diff origin/main...HEAD stays inside Owns (5 files); round-3 F2 nit fixed (reflow.py:400 clamps degenerate end against limit); test-first commit 9706fd6 verified test-only (tests/test_reflow.py, tests/test_reflow_properties.py); test_reflow.py + test_reflow_properties.py passed (348 passed). Full suite and procoder check from Result were not re-run in this sandbox.
