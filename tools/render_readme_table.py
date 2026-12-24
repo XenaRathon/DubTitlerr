@@ -54,15 +54,25 @@ def _load(manifest_dir):
 
 def _block(shows, today):
     total = sum(len(e) for _, e in shows)
-    # Reviewed only on positive evidence: a missing, null, empty or non-string status, or an
-    # entry that is not an object, counts as unreviewed.
-    reviewed = sum(
-        1
-        for _, es in shows
-        for e in es
-        if isinstance(e, dict) and isinstance(e.get("status"), str) and e["status"].strip() and e["status"] != "unreviewed"
-    )
-    review = "all unreviewed" if reviewed == 0 else f"{reviewed} of {total} reviewed"
+
+    # Statuses count only on positive evidence: a missing, null, empty or non-string status,
+    # or an entry that is not an object, counts as unreviewed. "partially_reviewed" is
+    # displayed separately and never promoted to complete "reviewed".
+    def _status(entry):
+        if isinstance(entry, dict) and isinstance(entry.get("status"), str):
+            return entry["status"].strip()
+        return ""
+
+    partially = sum(1 for _, es in shows for e in es if _status(e) == "partially_reviewed")
+    reviewed = sum(1 for _, es in shows for e in es if _status(e) and _status(e) not in ("unreviewed", "partially_reviewed"))
+    if reviewed == 0 and partially == 0:
+        review = "all unreviewed"
+    elif reviewed == 0:
+        review = f"{partially} of {total} partially reviewed"
+    elif partially == 0:
+        review = f"{reviewed} of {total} reviewed"
+    else:
+        review = f"{reviewed} of {total} reviewed, {partially} of {total} partially reviewed"
     rows = sorted(shows, key=lambda s: (-len(s[1]), s[0]))
     lines = [
         f"Last updated {today}: **{total} episodes across {len(shows)} shows**, {review}. "

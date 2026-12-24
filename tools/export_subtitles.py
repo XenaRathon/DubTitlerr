@@ -10,9 +10,11 @@ Workstream C). Shipping under that gate means shipping nothing.
 This tool gates on completion instead: a valid `.dubtitles.done` stamp (common.stamp_valid)
 that matches the episode's current video is the same claim mux.py itself relies on to skip
 a re-mux -- "this episode's dubtitle track is the one actually in the file". Every episode
-that passes is exported with `"status": "unreviewed"` in its manifest entry, and the
-repository README says so up front. Decision 11 is untouched; export_reviewed.py's stricter
-manifest remains the tool for a future reviewed release.
+that passes is exported with `"status": "unreviewed"` in its manifest entry, or
+`"partially_reviewed"` when at least one human verdict applies to a line queued for it;
+nothing is marked complete `"reviewed"` yet, because unflagged lines may still need fixes.
+The repository README says so up front. Decision 11 is untouched; export_reviewed.py's
+stricter manifest remains the tool for a future reviewed release.
 
 Per episode: the dialogue-only `.srt` and the merged `.ass` (stored compressed as
 `.ass.xz`, stdlib lzma, deterministic, so the repository stays under GitHub's size
@@ -45,6 +47,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import decisions
 import reflow
 import unresolved
 from common import (
@@ -689,16 +692,34 @@ def read_manifest(path: str) -> dict:
     return out
 
 
-def is_reviewed(stem: str, store: dict) -> bool:
-    """Decision 11: this episode has a review queue and every queued line has a verdict.
+def episode_verdict_count(stem: str, store: dict) -> int:
+    """How many stored human verdicts apply to one episode.
 
-    Imported semantics, not a second implementation -- `unresolved.undecided` is the same
-    call `export_reviewed.qualifying_episodes` makes. Measured 2026-08-31: ZERO episodes in
-    the library pass this today (255 One Pace episodes carry a queue, 7,222 queued lines
-    have no verdict), which is why the completion gate exists and why this is a per-episode
-    STATUS rather than a separate tool and a separate, empty repository."""
+    A show-wide text-pair decision counts when it matches a line queued for this episode
+    (`original_text`, `proposed_text`), and an episode-scoped removal counts when it names
+    this episode and matches a queued line. One show-wide verdict can therefore mark
+    several episodes. Kept as the single rule for this question so it can change (for
+    example, to only episodes the reviewer worked on) without touching the export path."""
+    if not isinstance(store, dict):
+        return 0
     queue = unresolved.items(stem)
-    return bool(queue) and not unresolved.undecided(queue, store)
+    if not queue:
+        return 0
+    decided = {(entry.get("orig"), entry.get("proposed")) for entry in store.get("decisions", []) if isinstance(entry, dict)}
+    removed = {
+        (entry.get("orig"), entry.get("proposed")) for entry in decisions.removals_for(store, stem) if isinstance(entry, dict)
+    }
+    count = 0
+    for entry in queue:
+        if not isinstance(entry, dict):
+            continue
+        pair = (
+            decisions.key(str(entry.get("original_text", ""))),
+            decisions.key(str(entry.get("proposed_text", ""))),
+        )
+        if pair in decided or pair in removed:
+            count += 1
+    return count
 
 
 def _published_files_exist(out_root: str, entry: dict) -> bool:
@@ -758,7 +779,7 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
         if prior and prior.get("source") and prior["source"] == source_fingerprint(stem):
             status = prior.get("status", "unreviewed")
             if store is not None:
-                recomputed = "reviewed" if is_reviewed(stem, store) else "unreviewed"
+                recomputed = "partially_reviewed" if episode_verdict_count(stem, store) else "unreviewed"
                 if recomputed != status:
                     entries.append(dict(prior, status=recomputed))
                     published_once.add(key)
@@ -768,7 +789,7 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
             published_once.add(key)
             stats["unchanged"] += 1
             continue
-        status = "reviewed" if (store is not None and is_reviewed(stem, store)) else "unreviewed"
+        status = "partially_reviewed" if (store is not None and episode_verdict_count(stem, store)) else "unreviewed"
         entry = export_episode(stem, out_root, status=status, **kw)
         if entry is None:
             # The key is deliberately NOT claimed: an episode this encode cannot export
@@ -817,13 +838,11 @@ def main(argv=None):
     parser.add_argument(
         "--decisions-dir",
         default=os.environ.get("DECISIONS_DIR", "/config/decisions"),
-        help="mark episodes whose every queued line has a verdict as status=reviewed",
+        help="mark episodes with an applying human verdict as status=partially_reviewed",
     )
     args = parser.parse_args(argv)
     sweep_stale_temp_files(args.out)
     sweep_stale_temp_files(os.path.dirname(os.path.abspath(args.manifest)))
-
-    import decisions  # local: only the reviewed-status path needs the store
 
     stems = completed_episodes(args.show, args.media_root)
     published = read_manifest(args.manifest)
@@ -836,10 +855,14 @@ def main(argv=None):
     # zero is recorded rather than left stale.
     if entries or os.path.exists(args.manifest):
         write_manifest(args.manifest, entries)
+    partially = sum(1 for e in entries if e.get("status") == "partially_reviewed")
     reviewed = sum(1 for e in entries if e.get("status") == "reviewed")
-    print(
-        f"exported {len(entries)} of {len(stems)} completed episodes ({reviewed} reviewed, {len(entries) - reviewed} unreviewed)"
-    )
+    unreviewed = len(entries) - partially - reviewed
+    detail = f"{partially} partially reviewed, "
+    if reviewed:
+        detail += f"{reviewed} reviewed, "
+    detail += f"{unreviewed} unreviewed"
+    print(f"exported {len(entries)} of {len(stems)} completed episodes ({detail})")
     print(
         "  new={new} updated={updated} rederived-identical={rederived} unchanged={unchanged}"
         " skipped={skipped} duplicate-encode={duplicate} retained={retained}".format(**stats)
