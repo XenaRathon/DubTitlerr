@@ -36,7 +36,7 @@ bytes.
 A stamp behind ONLY the text tier is still eligible when a human verdict changed one of
 that episode's lines (a rejection keeps the original text and does not qualify; an older
 transcribe tier still skips). The explicit opt-in backfill (``--backfill`` / ``--backfill-list``,
-which the publish script runs only with ``PUBLISH_BACKFILL=1``) handles unstamped episodes:
+which the publish script runs only when invoked with ``--backfill``) handles unstamped episodes:
 it accepts only our own suffix-named sidecar or a TRACK_NAME-titled embedded track, lists
 foreign tracks as skipped, writes nothing on a list run, and marks every exported entry
 partially_reviewed or unreviewed, never reviewed. Shared-origin stamps and other existing

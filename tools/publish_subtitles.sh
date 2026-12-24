@@ -26,11 +26,27 @@
 #   DECISIONS_DIR  decision stores, for the reviewed/unreviewed status field
 #   SHOWS          newline- or space-separated show directory names (default: all)
 #   PUBLISH_APPLY  set to 1 to commit and push; unset = dry run
-#   PUBLISH_BACKFILL  set to 1 for the one-time backfill of unstamped episodes. With
-#                  PUBLISH_APPLY unset it only prints the list (show, episode, why,
-#                  status it would get) and changes nothing on disk or in git; set
-#                  PUBLISH_APPLY=1 to publish that list. Unset on the scheduled unit.
+#
+# Usage: publish_subtitles.sh [--backfill]
+#   --backfill  opt-in one-time backfill of unstamped episodes. With PUBLISH_APPLY unset
+#               it only prints the list (show, episode, why, status it would get) and
+#               changes nothing on disk or in git; with PUBLISH_APPLY=1 it publishes that
+#               list. The scheduled unit invokes the script with no argument.
 set -eu
+
+backfill=0
+while [ "$#" -gt 0 ]; do
+	case "$1" in
+	--backfill)
+		backfill=1
+		;;
+	*)
+		echo "publish: unknown argument $1" >&2
+		exit 2
+		;;
+	esac
+	shift
+done
 
 APP="${APP_DIR:-/app}"
 MEDIA_ROOT="${MEDIA_ROOT:-/media/Anime Library}"
@@ -59,8 +75,8 @@ fi
 
 # The one-time backfill is its own opt-in mode. Its dry run is read-only: no exporter
 # write, no README render, no temp sweep and no git config change; the user reads the list
-# before any real run (PUBLISH_BACKFILL=1 PUBLISH_APPLY=1).
-if [ "${PUBLISH_BACKFILL:-}" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
+# before any real run (--backfill with PUBLISH_APPLY=1).
+if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
 	echo "$shows" | while IFS= read -r show; do
 		[ -n "$show" ] || continue
 		out=$(python3 "$APP/tools/export_subtitles.py" \
@@ -85,7 +101,7 @@ fi
 git config --global --add safe.directory "$SUBS_REPO" >/dev/null 2>&1 || true
 
 export_show() {
-	if [ "${PUBLISH_BACKFILL:-}" = "1" ]; then
+	if [ "$backfill" = "1" ]; then
 		python3 "$APP/tools/export_subtitles.py" --backfill "$@" 2>&1
 	else
 		python3 "$APP/tools/export_subtitles.py" "$@" 2>&1

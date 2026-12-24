@@ -815,7 +815,7 @@ def _seeded_checkout(tmp_path):
     return bare, subs
 
 
-def _run_publish(subs, tmp_path, **extra_env):
+def _run_publish(subs, tmp_path, extra_args=(), **extra_env):
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "publish_subtitles.sh")
     media = tmp_path / "media"
     media.mkdir(exist_ok=True)
@@ -827,7 +827,7 @@ def _run_publish(subs, tmp_path, **extra_env):
         "HOME": str(tmp_path),
         **extra_env,
     }
-    return subprocess.run(["sh", script], env=env, capture_output=True, text=True)
+    return subprocess.run(["sh", script, *extra_args], env=env, capture_output=True, text=True)
 
 
 def _write_fake_publish_tool(tmp_path, name, paths=()):
@@ -2599,7 +2599,7 @@ def test_publish_backfill_dry_run_lists_without_changing_the_checkout_or_git(tmp
     proc = _run_publish(
         subs,
         tmp_path,
-        PUBLISH_BACKFILL="1",
+        extra_args=("--backfill",),
         APP_DIR=script_repo,
         DECISIONS_DIR=str(decisions_dir),
     )
@@ -2639,7 +2639,7 @@ def test_publish_backfill_apply_publishes_own_candidates_never_reviewed_and_sche
     assert after_scheduled.count("\n") == 1, "the scheduled publisher must not run the backfill"
 
     real = _run_publish(
-        subs, tmp_path, PUBLISH_BACKFILL="1", PUBLISH_APPLY="1", APP_DIR=script_repo, DECISIONS_DIR=str(decisions_dir)
+        subs, tmp_path, extra_args=("--backfill",), PUBLISH_APPLY="1", APP_DIR=script_repo, DECISIONS_DIR=str(decisions_dir)
     )
     assert real.returncode == 0, real.stdout + real.stderr
     assert "pushed" in real.stdout
