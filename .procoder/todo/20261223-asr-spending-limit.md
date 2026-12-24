@@ -100,6 +100,35 @@ Outcome: fixed all three should-fix findings and the cost nit from `reviewer-126
 
 - None outside `Owns:`.
 
+### Critic fix (round 3)
+
+Outcome: fixed critic REJECT `93b64a6` (`critic-93b64a6.json`). Added a separate-process flock race test, corrupt/unreadable-ledger refusal and batch limit-stop tests, made zero cost estimates refuse like unknown prices while the limit is on (never a $0 reservation), and documented the no-internal-retry rule in the provider contract.
+
+#### What changed
+
+- `spend_ledger.py`: `reserve()` now treats a zero estimate like `None` while `ASR_MONTHLY_LIMIT_USD` is on: it raises the no-known-price `SpendLimitError` before any request and writes no $0 entry; with the limit off both return `None` without writing a zero reservation. Added `_no_known_price_error()` and updated the module/reserve docs.
+- `asr_provider.py`: module and `ASRProvider` contract docstrings, plus `estimate_cost()` and `transcribe()` docstrings, now state that zero estimates are invalid/treated as unknown while the limit is on and that providers must not retry inside `transcribe()`; every retry is separately billed and must be routed through `run()`.
+- `changelog.d/asr-spending-limit.md`: records zero-estimate refusal and the no-internal-retry contract.
+- `tests/test_asr_spend.py`: added tests for 6 separate processes x 60 reservations of $0.01 against a $1.00 limit, corrupt JSON / invalid shape / unreadable directory ledgers refusing without resetting spend, `_batch_transcribe` stopping with exit 2 on `ASRSpendLimitError`, zero-estimate refusal while on and allowance while off, and the no-internal-retry docstring.
+
+#### Evidence
+
+- **Test-first commit:** `fb82303` (`test(asr): cover spending-limit critic safety paths and zero estimates`), tests only (`tests/test_asr_spend.py`, +146 lines). RED run: `tests/test_asr_spend.py` → `2 failed, 20 passed` (zero-estimate test `DID NOT RAISE ASRProviderError`; docstring test missing `retry`/`run()`).
+- **Mutation checks for the two safety paths (temporary patches, reverted):**
+  - Removing the `fcntl.flock` acquisition made `test_cross_process_loops_cannot_spend_past_the_limit` fail: `AssertionError: accepted 360 reservations against a $1.00 limit at $0.01 each` (exit 1).
+  - Treating a corrupt ledger as an empty ledger made `test_an_unreadable_or_invalid_ledger_refuses_instead_of_resetting_spend` fail: `DID NOT RAISE ASRProviderError` (exit 1).
+  - Making the `_batch_transcribe` `ASRSpendLimitError` handler never match made `test_batch_path_stops_the_sweep_on_the_spending_limit` fail: `DID NOT RAISE SystemExit` (exit 1).
+- **Fix commit:** `6966a4c` (`fix(asr): refuse zero cost estimates and document no internal retries`), no push.
+- **Targeted suite:** `tests/test_asr_spend.py tests/test_asr_provider.py tests/test_asr_result.py tests/test_generate.py tests/test_generate_batch.py tests/test_asr_audiocpp.py tests/test_settings_registry.py tests/test_settings_api.py tests/test_settings_api_write.py tests/test_dockerfile_copy.py tests/test_settings_registry_scan.py` → `359 passed in 4.00s`.
+- **Full Python suite:** `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (`/tmp/spend-full-suite3.txt`).
+- **Lint/format:** `ruff check` on changed Python files → `All checks passed!`; `ruff format` clean.
+- **Gate:** `git diff --name-only $(git merge-base HEAD origin/main)..HEAD | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` → `9 clean, 0 unformatted, 0 unchecked, 1 out of scope, 92 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/spend3-gate-own.txt`). `origin/main` has advanced past this branch (3eb0a7c); `git diff --name-only origin/main` therefore also names 3 files that exist only on main and are absent here (`UNCHECKED`), so the gate was scoped to the branch merge-base. Hygiene findings are info-only.
+
+#### Escalations / notes
+
+- No web/review_server files were touched, so web tests were not run.
+- No escalation items outside `Owns:`.
+
 ## Review
 
 126c41c reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-asr-spending-limit/reviewer-126c41c.json
@@ -114,5 +143,6 @@ criteria 2/4 met; not met: 2 (The ledger itself is strong (multi-process flock r
 
 48d8ea7 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-spending-limit/reviewer-48d8ea7.json
 criteria 4/4 met
+
 1. [F1] `spend_ledger.py:71` — nit: Deleting CONFIG_DIR/asr-spend.json mid-month resets recorded spend to $0.00 (carried over from round 1; unavoidable single-file limit).
 2. [F2] `` — info: Checks: git-ro HEAD equals 48d8ea72fef6b949a70e15e266e4a05285a8c131; criteria_sha256 matches 5f3dff43...; git-ro status clean; diff origin/main...HEAD stays inside Owns (10 files); test-first commit a786859 verified test-only (tests/test_asr_spend.py, +144 lines); targeted suite passed (300 passed in 3.53s across 10 modules). Direct probes verified: media_duration(nonexistent) is None; settle(0.0) and settle('0.5') keep reservation ($2.0); reserve('0.5') refused; _settle_quietly() redacts API key in WARNING and returns ASRResult. Full Python suite, web tests, and procoder check from Result were not re-run in this sandbox.
