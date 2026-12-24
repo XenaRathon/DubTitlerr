@@ -17,13 +17,16 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import re
 import sqlite3
 import sys
+import tempfile
 import time
 import unicodedata
+import urllib.parse
 
 SCHEMA_VERSION = 1
 BUSY_TIMEOUT_MS = 30000
@@ -48,6 +51,39 @@ KINDS = frozenset(
     }
 )
 SLOTS = frozenset({"live", "parked"})
+
+# Legacy sidecar suffix for each moved kind; a parked slot carries STALE_SUFFIX.
+KIND_SUFFIXES = {
+    "done": ".dubtitles.done",
+    "text-build": ".dubtitles.text-build",
+    "stages": ".dubtitles.stages.json",
+    "words": ".dubtitles.words.json",
+    "conf": ".dubtitles.conf.json",
+    "qc": ".dubtitles.qc.json",
+    "repair.csv": ".dubtitles.repair.csv",
+    "repair-summary": ".dubtitles.repair-summary.json",
+    "publish_gate": ".dubtitles.publish_gate.json",
+    "crash": ".dubtitles.crash.json",
+    "fail": ".dubtitles.fail",
+    "mux.log": ".dubtitles.mux.log",
+}
+STALE_SUFFIX = ".stale"
+# Dependencies first; the completion stamp is committed and unlinked last per episode.
+IMPORT_ORDER = (
+    "words",
+    "conf",
+    "qc",
+    "repair.csv",
+    "repair-summary",
+    "stages",
+    "text-build",
+    "crash",
+    "fail",
+    "publish_gate",
+    "mux.log",
+    "done",
+)
+_IMPORT_RANK = {kind: index for index, kind in enumerate(IMPORT_ORDER)}
 
 _SCHEMA = (
     """
@@ -179,12 +215,24 @@ def canonical_relpath(value):
 
 
 def resolve_path(root, value):
-    """Map a canonical key under `root`, refusing anything that would leave the root."""
+    """Map a canonical key under `root`, refusing anything that would leave the root.
+
+    Containment is checked on the resolved (realpath) root and destination, so a symlinked
+    directory inside the library that points outside is refused, while a symlink whose target
+    stays inside the root (mergerfs and user links) is allowed."""
     key = canonical_relpath(value)
     root_abs = os.path.abspath(os.fspath(root))
     dest = os.path.normpath(os.path.join(root_abs, *key.split("/")))
     if os.path.commonpath([root_abs, dest]) != root_abs:
         raise InvalidRelpath(f"state key escapes the library root: {value!r}")
+    real_root = os.path.realpath(root_abs)
+    real_dest = os.path.realpath(dest)
+    try:
+        inside = os.path.commonpath([real_root, real_dest]) == real_root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise InvalidRelpath(f"state key escapes the library root through a symlink: {value!r}")
     return dest
 
 
@@ -214,7 +262,9 @@ def _mount_fstype_from_text(mountinfo, path):
 
 
 def _nearest_existing(path):
-    current = os.path.abspath(path)
+    # realpath first so a dangling symlink resolves to its missing target on the real
+    # filesystem, instead of walking up from the symlink's local parent.
+    current = os.path.realpath(path)
     while not os.path.exists(current):
         parent = os.path.dirname(current)
         if parent == current:
@@ -353,6 +403,14 @@ def _create_or_verify_schema(conn, target):
     _verify_schema(conn, target)
 
 
+def _check_integrity(conn, target):
+    """PRAGMA quick_check at connect; a corrupt data page fails closed naming STATE_DB."""
+    rows = conn.execute("PRAGMA quick_check").fetchall()
+    values = [row[0] for row in rows]
+    if values != ["ok"]:
+        raise StateStoreError(f"STATE_DB={target} failed integrity quick_check: {'; '.join(str(v) for v in values[:5])}")
+
+
 def connect(path=None, *, environ=None):
     """Open the store, checking the filesystem, schema version and corruption fail-closed."""
     target = os.fspath(path) if path is not None else db_path(environ)
@@ -381,8 +439,14 @@ def connect(path=None, *, environ=None):
             raise StateStoreError(
                 f"STATE_DB={target} uses schema version {version}; this build supports version {SCHEMA_VERSION}"
             )
+        # Verify an existing schema before enabling WAL so a refused open does not modify
+        # the file's journal mode. A new database is created and verified after the switch.
+        if version == SCHEMA_VERSION:
+            _verify_schema(conn, target)
         _enable_wal(conn, target)
-        _create_or_verify_schema(conn, target)
+        if version == 0:
+            _create_or_verify_schema(conn, target)
+        _check_integrity(conn, target)
     except StateStoreError:
         if "conn" in locals():
             conn.close()
@@ -619,6 +683,425 @@ def backup(conn, destination):
     return dest
 
 
+def _classify_legacy_name(name):
+    """(kind, slot, suffix) for a moved state filename, or None for any other file."""
+    for suffix, kind in sorted(_SUFFIX_KINDS.items(), key=lambda item: len(item[0]), reverse=True):
+        if name.endswith(suffix + STALE_SUFFIX):
+            return kind, "parked", suffix + STALE_SUFFIX
+        if name.endswith(suffix):
+            return kind, "live", suffix
+    return None
+
+
+_SUFFIX_KINDS = {suffix: kind for kind, suffix in KIND_SUFFIXES.items()}
+
+
+def _entry_rank(entry):
+    kind, slot = entry["kind"], entry["slot"]
+    if kind == "done":
+        return (2, 0 if slot == "live" else 1, 0)
+    return (0 if slot == "live" else 1, _IMPORT_RANK.get(kind, len(IMPORT_ORDER)), 0)
+
+
+def _scan_legacy(root):
+    """Every moved state sidecar under root, sorted dependencies-first with done last.
+
+    Deliverables, mux backups, recovery markers, foreign .bak/.tmp files and every other
+    name are ignored. Symlinked state files are skipped rather than followed outside root."""
+    root_abs = os.path.abspath(os.fspath(root))
+    if not os.path.isdir(root_abs):
+        raise StateStoreError(f"library root does not exist: {root}")
+    entries = []
+    skipped = []
+    for dirpath, _dirnames, filenames in os.walk(root_abs, followlinks=False):
+        for filename in sorted(filenames):
+            classified = _classify_legacy_name(filename)
+            if classified is None:
+                continue
+            path = os.path.join(dirpath, filename)
+            relfile = os.path.relpath(path, root_abs).replace(os.sep, "/")
+            if os.path.islink(path):
+                skipped.append({"path": relfile, "reason": "symlink"})
+                continue
+            kind, slot, suffix = classified
+            try:
+                key = canonical_relpath(relfile[: -len(suffix)])
+            except InvalidRelpath as e:
+                skipped.append({"path": relfile, "reason": str(e)})
+                continue
+            entries.append({"path": path, "relfile": relfile, "relpath": key, "kind": kind, "slot": slot, "suffix": suffix})
+    entries.sort(key=lambda entry: (entry["relpath"], _entry_rank(entry), entry["kind"], entry["slot"]))
+    return entries, skipped
+
+
+def census(root):
+    """Dry-run inventory of the moved state sidecars under root; changes nothing."""
+    entries, skipped = _scan_legacy(root)
+    kinds = {kind: {"live": 0, "parked": 0} for kind in KIND_SUFFIXES}
+    episodes = set()
+    for entry in entries:
+        kinds[entry["kind"]][entry["slot"]] += 1
+        episodes.add(entry["relpath"])
+    return {
+        "root": os.fspath(root),
+        "episodes": len(episodes),
+        "files": len(entries),
+        "kinds": kinds,
+        "skipped": skipped,
+    }
+
+
+def _artifact_suffix(kind, slot="live"):
+    _check_kind(kind)
+    _check_slot(slot)
+    return KIND_SUFFIXES[kind] + (STALE_SUFFIX if slot == "parked" else "")
+
+
+def _open_readonly(target):
+    """Open an existing STATE_DB read-only for dry-run planning without creating or writing it."""
+    if target == ":memory:" or not os.path.exists(target):
+        return None
+    path = os.path.abspath(os.fspath(target))
+    uri = "file:" + urllib.parse.quote(path, safe="/") + "?mode=ro"
+    try:
+        conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=BUSY_TIMEOUT_MS / 1000)
+        conn.row_factory = sqlite3.Row
+        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        rows = conn.execute("PRAGMA quick_check").fetchall()
+        values = [row[0] for row in rows]
+        if values != ["ok"]:
+            raise StateStoreError(f"STATE_DB={path} failed integrity quick_check: {'; '.join(str(v) for v in values[:5])}")
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "artifacts" not in tables:
+            raise StateStoreError(f"STATE_DB={path} schema is missing tables: artifacts")
+    except StateStoreError:
+        if "conn" in locals():
+            conn.close()
+        raise
+    except sqlite3.DatabaseError as e:
+        if "conn" in locals():
+            conn.close()
+        raise StateStoreError(f"STATE_DB={path} is not a usable SQLite database: {e}") from e
+    return conn
+
+
+def _read_legacy(path):
+    """Read a legacy sidecar through one fd, refusing symlinks; returns (bytes, fstat)."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as e:
+        raise StateStoreError(f"cannot read legacy state file {path}: {e}") from e
+    try:
+        st = os.fstat(fd)
+        chunks = []
+        while True:
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks), st
+    except OSError as e:
+        raise StateStoreError(f"cannot read legacy state file {path}: {e}") from e
+    finally:
+        os.close(fd)
+
+
+def _import_meta(relfile, st, data):
+    return {
+        "legacy_path": relfile,
+        "size": st.st_size,
+        "mtime_ns": st.st_mtime_ns,
+        "atime_ns": st.st_atime_ns,
+        "mode": st.st_mode & 0o7777,
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "source": "import",
+        "imported_at": time.time(),
+    }
+
+
+def _row_matches_file(row, data, st):
+    if row["payload"] != data:
+        return False, "different payload"
+    meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+    if "size" in meta and meta["size"] != st.st_size:
+        return False, "different size"
+    if "mtime_ns" in meta and meta["mtime_ns"] != st.st_mtime_ns:
+        return False, "newer or different modification time"
+    if "sha256" in meta and meta["sha256"] != hashlib.sha256(data).hexdigest():
+        return False, "different checksum"
+    return True, None
+
+
+def _unlink_verified(path, st):
+    try:
+        current = os.lstat(path)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise StateStoreError(f"cannot inspect legacy state file {path}: {e}") from e
+    if (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino):
+        raise StateStoreError(f"legacy state file changed during import and was not removed: {path}")
+    try:
+        os.unlink(path)
+    except OSError as e:
+        raise StateStoreError(f"could not remove imported legacy state file {path}: {e}") from e
+
+
+def import_library(root, *, db=None, apply=False):
+    """Import legacy sidecars into STATE_DB, commit each row, then unlink its file.
+
+    Dry-run by default. Dependencies go first and the .done stamp last per episode; an
+    interrupted run resumes because committed rows match their leftover files. A conflict
+    with a newer or different file stops without overwriting the row or removing the file."""
+    target = os.fspath(db) if db is not None else db_path(os.environ)
+    entries, skipped = _scan_legacy(root)
+    result = {
+        "apply": bool(apply),
+        "root": os.fspath(root),
+        "db": target,
+        "scanned": len(entries),
+        "would_import": 0,
+        "imported": 0,
+        "already": 0,
+        "removed": 0,
+        "conflicts": [],
+        "errors": [],
+        "skipped": skipped,
+        "files": [],
+    }
+    conn = connect(target, environ=os.environ) if apply else _open_readonly(target)
+    try:
+        for entry in entries:
+            path = entry["path"]
+            try:
+                data, st = _read_legacy(path)
+            except StateStoreError as e:
+                if apply:
+                    raise
+                result["errors"].append({"path": entry["relfile"], "reason": str(e)})
+                continue
+            row = get_artifact(conn, entry["relpath"], entry["kind"], entry["slot"]) if conn is not None else None
+            if row is not None:
+                matches, reason = _row_matches_file(row, data, st)
+                if not matches:
+                    conflict = {"path": entry["relfile"], "reason": reason}
+                    if apply:
+                        raise StateStoreError(
+                            f"import conflict for {entry['relfile']}: {reason}; existing row kept, file left in place"
+                        )
+                    result["conflicts"].append(conflict)
+                    continue
+                if apply:
+                    _unlink_verified(path, st)
+                    result["removed"] += 1
+                result["already"] += 1
+                result["files"].append(
+                    {"path": entry["relfile"], "kind": entry["kind"], "slot": entry["slot"], "action": "already"}
+                )
+                continue
+            if apply:
+                meta = _import_meta(entry["relfile"], st, data)
+                put_artifact(conn, entry["relpath"], entry["kind"], data, meta=meta, slot=entry["slot"])
+                result["imported"] += 1
+                _unlink_verified(path, st)
+                result["removed"] += 1
+                action = "imported"
+            else:
+                result["would_import"] += 1
+                action = "would-import"
+            result["files"].append({"path": entry["relfile"], "kind": entry["kind"], "slot": entry["slot"], "action": action})
+    finally:
+        if conn is not None:
+            conn.close()
+    return result
+
+
+def _meta_mtime_ns(meta):
+    value = meta.get("mtime_ns")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    value = meta.get("mtime")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return int(round(value * 1_000_000_000))
+    return None
+
+
+def _meta_atime_ns(meta, mtime_ns):
+    value = meta.get("atime_ns")
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    return mtime_ns
+
+
+def _export_file_state(dest, payload, meta):
+    if not os.path.exists(dest):
+        return "missing"
+    try:
+        st = os.stat(dest)
+        with open(dest, "rb") as f:
+            current = f.read()
+    except OSError:
+        return "unreadable"
+    if current != payload:
+        return "different"
+    mtime_ns = _meta_mtime_ns(meta)
+    if mtime_ns is not None and st.st_mtime_ns != mtime_ns:
+        return "metadata"
+    mode = meta.get("mode")
+    if isinstance(mode, int) and not isinstance(mode, bool) and (st.st_mode & 0o7777) != (mode & 0o7777):
+        return "metadata"
+    return "current"
+
+
+def _write_export_file(dest, payload, meta):
+    parent = os.path.dirname(dest) or "."
+    try:
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=os.path.basename(dest) + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(payload)
+                f.flush()
+                os.fsync(f.fileno())
+            mode = meta.get("mode")
+            if not isinstance(mode, int) or isinstance(mode, bool):
+                mode = 0o644
+            os.chmod(tmp, mode & 0o7777)
+            mtime_ns = _meta_mtime_ns(meta)
+            if mtime_ns is not None:
+                os.utime(tmp, ns=(_meta_atime_ns(meta, mtime_ns), mtime_ns))
+            os.replace(tmp, dest)
+            tmp = None
+        finally:
+            if tmp is not None:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+    except OSError as e:
+        raise StateStoreError(f"could not export state file {dest}: {e}") from e
+
+
+def export_library(root, *, db=None, apply=False, kind=None):
+    """Export rows back to legacy sidecars byte-for-byte with their recorded mtime/mode.
+
+    Dry-run by default; --apply writes atomically and keeps the rows. --kind limits the
+    export to one artifact kind (live and parked)."""
+    target = os.fspath(db) if db is not None else db_path(os.environ)
+    if kind is not None:
+        _check_kind(kind)
+    if not os.path.isdir(os.fspath(root)):
+        raise StateStoreError(f"library root does not exist: {root}")
+    result = {
+        "apply": bool(apply),
+        "root": os.fspath(root),
+        "db": target,
+        "kind": kind,
+        "rows": 0,
+        "written": 0,
+        "current": 0,
+        "would_write": 0,
+        "mismatched": 0,
+        "files": [],
+    }
+    if apply:
+        if target != ":memory:" and not os.path.exists(target):
+            raise StateStoreError(f"STATE_DB={target} not found")
+        conn = connect(target, environ=os.environ)
+    else:
+        conn = _open_readonly(target)
+    if conn is None:
+        return result
+    try:
+        if kind is None:
+            raw_rows = conn.execute("SELECT relpath, kind, slot, payload, meta, updated_at FROM artifacts").fetchall()
+        else:
+            raw_rows = conn.execute(
+                "SELECT relpath, kind, slot, payload, meta, updated_at FROM artifacts WHERE kind=?", (kind,)
+            ).fetchall()
+        rows = [_row(row) for row in raw_rows]
+        rows.sort(key=lambda row: (row["relpath"], _entry_rank(row), row["kind"], row["slot"]))
+        result["rows"] = len(rows)
+        for row in rows:
+            suffix = _artifact_suffix(row["kind"], row["slot"])
+            dest = resolve_path(root, row["relpath"] + suffix)
+            state = _export_file_state(dest, row["payload"], row["meta"])
+            if state == "current":
+                result["current"] += 1
+                action = "current"
+            elif apply:
+                _write_export_file(dest, row["payload"], row["meta"])
+                result["written"] += 1
+                action = "written"
+            else:
+                result["would_write"] += 1
+                if state == "different":
+                    result["mismatched"] += 1
+                action = state
+            result["files"].append(
+                {
+                    "path": os.path.relpath(dest, os.fspath(root)).replace(os.sep, "/"),
+                    "kind": row["kind"],
+                    "slot": row["slot"],
+                    "action": action,
+                }
+            )
+    finally:
+        conn.close()
+    return result
+
+
+def prune(root, *, db=None, apply=False):
+    """Drop episodes whose media file no longer exists under root; dry-run by default."""
+    target = os.fspath(db) if db is not None else db_path(os.environ)
+    if not os.path.isdir(os.fspath(root)):
+        raise StateStoreError(f"library root does not exist: {root}")
+    result = {
+        "apply": bool(apply),
+        "root": os.fspath(root),
+        "db": target,
+        "episodes": 0,
+        "kept": 0,
+        "candidates": [],
+        "removed": 0,
+    }
+    if apply:
+        if target != ":memory:" and not os.path.exists(target):
+            return result
+        conn = connect(target, environ=os.environ)
+    else:
+        conn = _open_readonly(target)
+    if conn is None:
+        return result
+    try:
+        episodes = [row[0] for row in conn.execute("SELECT relpath FROM episodes ORDER BY relpath").fetchall()]
+        result["episodes"] = len(episodes)
+        candidates = []
+        for relpath in episodes:
+            present = False
+            for ext in (".mkv", ".mp4", ".m4v"):
+                try:
+                    path = resolve_path(root, relpath + ext)
+                except InvalidRelpath:
+                    continue
+                if os.path.exists(path):
+                    present = True
+                    break
+            if not present:
+                candidates.append(relpath)
+        result["candidates"] = candidates
+        result["kept"] = len(episodes) - len(candidates)
+        if apply and candidates:
+            with transaction(conn):
+                for relpath in candidates:
+                    conn.execute("DELETE FROM episodes WHERE relpath=?", (relpath,))
+            result["removed"] = len(candidates)
+    finally:
+        conn.close()
+    return result
+
+
 def _main_init(args):
     conn = connect(args.db, environ=os.environ)
     try:
@@ -629,6 +1112,45 @@ def _main_init(args):
     return 0
 
 
+def _print_census(result):
+    print(f"census: {result['files']} state file(s) for {result['episodes']} episode(s) under {result['root']}")
+    for kind in sorted(result["kinds"]):
+        counts = result["kinds"][kind]
+        if counts["live"] or counts["parked"]:
+            print(f"  {kind}: {counts['live']} live, {counts['parked']} parked")
+    if result["skipped"]:
+        print(f"  skipped: {len(result['skipped'])}")
+
+
+def _print_import(result):
+    mode = "apply" if result["apply"] else "dry run"
+    print(f"import: {result['scanned']} state file(s) under {result['root']} ({mode})")
+    print(
+        f"  imported: {result['imported']}, already: {result['already']}, "
+        f"would_import: {result['would_import']}, removed: {result['removed']}"
+    )
+    for conflict in result["conflicts"]:
+        print(f"  CONFLICT {conflict['path']}: {conflict['reason']}")
+    for error in result["errors"]:
+        print(f"  ERROR {error['path']}: {error['reason']}")
+
+
+def _print_export(result):
+    mode = "apply" if result["apply"] else "dry run"
+    print(f"export: {result['rows']} row(s) under {result['root']} ({mode})")
+    print(
+        f"  written: {result['written']}, current: {result['current']}, "
+        f"would_write: {result['would_write']}, mismatched: {result['mismatched']}"
+    )
+
+
+def _print_prune(result):
+    mode = "apply" if result["apply"] else "dry run"
+    print(f"prune: {result['episodes']} episode(s), {result['kept']} kept, {len(result['candidates'])} candidate(s) ({mode})")
+    for relpath in result["candidates"]:
+        print(f"  {'REMOVED' if result['apply'] else 'WOULD REMOVE'} {relpath}")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="state_store", description="DubTitlerr SQLite state store (not wired in yet)")
     parser.add_argument("--db", default=None, help="STATE_DB path (default: $STATE_DB or $CONFIG_DIR/state.db)")
@@ -637,8 +1159,35 @@ def main(argv=None):
     backup_parser = sub.add_parser("backup", help="online backup of STATE_DB to a file")
     backup_parser.add_argument("destination")
 
+    def add_db_option(command_parser):
+        command_parser.add_argument("--db", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
+    census_parser = sub.add_parser("census", help="dry-run inventory of legacy state sidecars")
+    census_parser.add_argument("root")
+    census_parser.add_argument("--json", action="store_true")
+    add_db_option(census_parser)
+
+    import_parser = sub.add_parser("import", help="import legacy state sidecars into STATE_DB (dry run default)")
+    import_parser.add_argument("root")
+    import_parser.add_argument("--apply", action="store_true")
+    import_parser.add_argument("--json", action="store_true")
+    add_db_option(import_parser)
+
+    export_parser = sub.add_parser("export", help="export STATE_DB rows back to legacy sidecars (dry run default)")
+    export_parser.add_argument("root")
+    export_parser.add_argument("--apply", action="store_true")
+    export_parser.add_argument("--kind", default=None)
+    export_parser.add_argument("--json", action="store_true")
+    add_db_option(export_parser)
+
+    prune_parser = sub.add_parser("prune", help="drop rows whose media file disappeared (dry run default)")
+    prune_parser.add_argument("root")
+    prune_parser.add_argument("--apply", action="store_true")
+    prune_parser.add_argument("--json", action="store_true")
+    add_db_option(prune_parser)
+
     args = parser.parse_args(argv)
-    args.db = os.fspath(args.db) if args.db is not None else db_path(os.environ)
+    args.db = os.fspath(args.db) if getattr(args, "db", None) is not None else db_path(os.environ)
     try:
         if args.command == "init":
             return _main_init(args)
@@ -649,6 +1198,34 @@ def main(argv=None):
             finally:
                 conn.close()
             print(f"backed up {args.db} to {dest}")
+            return 0
+        if args.command == "census":
+            result = census(args.root)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                _print_census(result)
+            return 0
+        if args.command == "import":
+            result = import_library(args.root, db=args.db, apply=args.apply)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                _print_import(result)
+            return 1 if result["conflicts"] or result["errors"] else 0
+        if args.command == "export":
+            result = export_library(args.root, db=args.db, apply=args.apply, kind=args.kind)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                _print_export(result)
+            return 1 if (not args.apply and result["mismatched"]) else 0
+        if args.command == "prune":
+            result = prune(args.root, db=args.db, apply=args.apply)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            else:
+                _print_prune(result)
             return 0
     except StateStoreError as e:
         print(f"state_store: error: {e}", file=sys.stderr)
