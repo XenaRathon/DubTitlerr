@@ -29,6 +29,9 @@ Request shape and limits (docs read 2026-12-23):
   * Chunks follow the second bake-off run's 420-600 s silence-cut window
     (``docs/asr-bakeoff/README.md``): each chunk is at most 10 minutes and cut at the
     quietest 0.5 s gap between 7 and 10 minutes, well below the 15-minute timing limit.
+    Each request caps ``maxOutputTokens`` to twice Google's 175 output tokens/min for
+    that chunk's length (bounded to 512..8192) so a bad reply cannot overshoot the
+    monthly spending limit far.
 """
 
 from __future__ import annotations
@@ -55,7 +58,11 @@ API_BASE = "https://generativelanguage.googleapis.com/v1beta"
 API_KEY_ENV_DEFAULT = "GEMINI_API_KEY"
 LANGUAGE = "en-US"
 MODE = "VERBATIM"
-MAX_OUTPUT_TOKENS = 262144
+# A bad reply cannot run past the cap below; per-chunk caps scale with chunk length.
+MAX_OUTPUT_TOKENS = 8192
+MIN_OUTPUT_TOKENS = 512
+CHUNK_OUTPUT_TOKEN_SAFETY_FACTOR = 2.0
+CHUNK_OUTPUT_TOKEN_MARGIN = 256
 INLINE_MAX_BYTES = 20_000_000
 TIMEOUT_S = 600.0
 FFMPEG_TIMEOUT = 1800
@@ -174,6 +181,19 @@ def encode_gemini_audio(wav_path: str, codec: str, bitrate: int | None = None) -
             pass
 
 
+def max_output_tokens_for_seconds(seconds: float | None) -> int:
+    """Output-token cap for a chunk of ``seconds``: 2x Google's 175/min plus a margin, bounded.
+
+    Unknown or unusable durations get the hard ceiling; every cap is at most MAX_OUTPUT_TOKENS."""
+    if not isinstance(seconds, (int, float)) or isinstance(seconds, bool):
+        return MAX_OUTPUT_TOKENS
+    seconds = float(seconds)
+    if not math.isfinite(seconds) or seconds <= 0:
+        return MAX_OUTPUT_TOKENS
+    needed = seconds / 60.0 * OUTPUT_TOKENS_PER_MINUTE * CHUNK_OUTPUT_TOKEN_SAFETY_FACTOR + CHUNK_OUTPUT_TOKEN_MARGIN
+    return max(MIN_OUTPUT_TOKENS, min(MAX_OUTPUT_TOKENS, math.ceil(needed)))
+
+
 def _request_body(audio: bytes, mime_type: str, max_output_tokens: int) -> bytes:
     document = {
         "contents": [{"parts": [{"inlineData": {"mimeType": mime_type, "data": base64.b64encode(audio).decode("ascii")}}]}],
@@ -190,9 +210,11 @@ def _request_body(audio: bytes, mime_type: str, max_output_tokens: int) -> bytes
     return json.dumps(document).encode("utf-8")
 
 
-def gemini_chunk_body(wav_path: str, encode=None, max_output_tokens: int = MAX_OUTPUT_TOKENS) -> tuple[bytes, str]:
+def gemini_chunk_body(wav_path: str, encode=None, max_output_tokens: int | None = None) -> tuple[bytes, str]:
     """Encode one chunk, preferring FLAC then MP3 96/64 kbps until the request fits 20 MB."""
     encoder = encode or encode_gemini_audio
+    if max_output_tokens is None:
+        max_output_tokens = max_output_tokens_for_seconds(_wav_duration_seconds(wav_path))
     last_size = 0
     for codec, bitrate, mime in CODECS:
         audio = encoder(wav_path, codec, bitrate)
@@ -315,6 +337,11 @@ def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], st
     return words, part_text, untimed
 
 
+def _word_fingerprint(text: str) -> str:
+    """Case- and punctuation-insensitive letters so punctuation-only differences are not gaps."""
+    return "".join(ch for ch in text.casefold() if ch.isalnum())
+
+
 def _response_parts(document: dict) -> list:
     parts: list = []
     for candidate in document.get("candidates") or []:
@@ -338,6 +365,11 @@ def _parse_response(document: dict, offset: float) -> _ParsedChunk:
         if not isinstance(part, dict):
             continue
         words, part_text, part_untimed = _parse_part(part, offset)
+        if words and not part_untimed and part_text:
+            if _word_fingerprint(part_text) != _word_fingerprint(" ".join(word.word for word in words)):
+                raise asr_provider.ASRProviderError(
+                    "Gemini reply text has words missing from the timed words; refusing a partial transcript"
+                )
         if part_text:
             texts.append(part_text)
         if words:
@@ -565,6 +597,13 @@ class GeminiProvider(asr_provider.ASRProvider):
             except asr_provider.ASRProviderError as exc:
                 if billed_cost > 0:
                     exc.cost_usd = max(getattr(exc, "cost_usd", None) or 0.0, billed_cost)
+                raise
+            except Exception as exc:
+                if billed_cost > 0:
+                    raise asr_provider.ASRProviderError(
+                        f"Gemini request failed after an earlier billed chunk ({type(exc).__name__})",
+                        cost_usd=billed_cost,
+                    ) from None
                 raise
         return asr_result.ASRResult(
             segments=segments,
