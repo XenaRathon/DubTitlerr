@@ -84,6 +84,7 @@ class _HostedProvider(asr_provider.ASRProvider):
         untimed_episode=False,
         episode_estimate=0.25,
         clip_estimate=0.1,
+        episode_cost_usd=0.01,
     ):
         self.clip_path = clip_path
         self.fail_episode = fail_episode
@@ -91,6 +92,7 @@ class _HostedProvider(asr_provider.ASRProvider):
         self.untimed_episode = untimed_episode
         self.episode_estimate = episode_estimate
         self.clip_estimate = clip_estimate
+        self.episode_cost_usd = episode_cost_usd
         self.requests = []
 
     def estimate_cost(self, request):
@@ -116,7 +118,8 @@ class _HostedProvider(asr_provider.ASRProvider):
                 ],
                 confidence_source="none",
             )
-        return _word_result(cost_usd=0.01)
+        cost_usd = self.episode_cost_usd if request.audio_path != self.clip_path else 0.01
+        return _word_result(cost_usd=cost_usd)
 
 
 @pytest.fixture(autouse=True)
@@ -906,3 +909,69 @@ def test_preflight_video_reports_a_capped_episode(monkeypatch, tmp_path, hosted)
         generate.main()
 
     assert generate._preflight_video(str(video)) == "hosted-retry-capped"
+
+
+# --- Round 4: an unknown hosted cost still counts as billed --------------------------------
+
+
+def test_a_text_stage_failure_after_a_hosted_result_with_unknown_cost_counts_as_a_strike(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(_HostedProvider(clip_path=str(clip), episode_cost_usd=None))
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+
+    def boom(*args, **kwargs):
+        raise ValueError("text stage exploded")
+
+    monkeypatch.setattr(generate, "text_stages", boom)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    crash_path = stem + ".dubtitles.crash.json"
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(3):
+        generate.main()
+
+    assert len(_episode_requests(provider, clip)) == 3
+    crash = json.loads(open(crash_path).read())
+    assert crash["consecutive_failures"] == 3
+    detail = common.read_stages(stem)["transcribe"]["detail"]
+    assert "paused until retried" in detail.lower()
+
+    generate.main()
+    assert len(_episode_requests(provider, clip)) == 3, "an unknown hosted cost still caps after three strikes"
+
+
+def test_an_explicit_zero_cost_hosted_result_is_not_counted_as_billed(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(_HostedProvider(clip_path=str(clip), episode_cost_usd=0.0))
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+
+    def boom(*args, **kwargs):
+        raise ValueError("text stage exploded")
+
+    monkeypatch.setattr(generate, "text_stages", boom)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(3):
+        generate.main()
+
+    assert len(_episode_requests(provider, clip)) == 3, "an explicit zero cost never reaches the retry cap"
+    crash = json.loads(open(stem + ".dubtitles.crash.json").read())
+    assert "consecutive_failures" not in crash
+
+
+def test_an_unknown_cost_result_is_billed_only_without_local_fallback(tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    hosted(_HostedProvider(clip_path=str(clip)))
+
+    assert generate._result_billed(_word_result(cost_usd=None), fallback=None) is True
+    assert generate._result_billed(_word_result(cost_usd=None), fallback={"used": True}) is False
+    assert generate._result_billed(_word_result(cost_usd=0.0), fallback=None) is False
+
+
+def test_a_local_unknown_cost_result_is_not_billed(monkeypatch):
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+
+    assert generate._result_billed(_word_result(cost_usd=None), fallback=None) is False
