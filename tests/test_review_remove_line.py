@@ -454,3 +454,206 @@ def test_repair_refuses_an_episode_whose_every_card_is_removed(tmp_path, monkeyp
     assert result == "refused"
     assert open(srt_path, encoding="utf-8").read() == before, "the previous srt must not be replaced with an empty one"
     assert common.read_stages(stem)["repair"]["outcome"] == "refused"
+
+
+def _duplicate_episode_server(tmp_path, monkeypatch, name="dup", text="garbled line here", proposed="Garbled line here."):
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(decisions_dir))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(review_server, "_resolve", lambda stem: stem)
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "_QUEUE_MTIME", {})
+    (tmp_path / name).mkdir(parents=True, exist_ok=True)
+    stem = _muxed(
+        tmp_path / name,
+        "ep",
+        [
+            {"start": 0.0, "end": 2.0, "text": text},
+            {"start": 2.0, "end": 4.0, "text": "keep this line"},
+            {"start": 5.0, "end": 7.0, "text": text},
+        ],
+    )
+    unresolved.record(stem, "repair_applied", "accepted", original_text=text, proposed_text=proposed)
+    return stem, decisions_dir
+
+
+def test_removing_one_occurrence_keeps_the_queue_open_for_identical_occurrences(tmp_path, monkeypatch):
+    """Critic R1: the queue entry is the question for the pair, not one line. Removing the
+    0.0 occurrence must not settle the identical 5.0 occurrence unreviewed."""
+    stem, decisions_dir = _duplicate_episode_server(tmp_path, monkeypatch)
+    entry = review_server.handle_episode(stem)["entries"][0]
+    assert entry["starts"] == [0.0, 5.0]
+
+    res = review_server.handle_decide_batch(
+        stem,
+        [{"index": entry["index"], "id": entry["id"], "verdict": "remove", "reason": "lyrics", "line_start": 0.0}],
+    )
+
+    assert res["saved"] == 1 and not res["errors"]
+    store = decisions.load("Show", str(decisions_dir))
+    assert [r["line_start"] for r in decisions.removals_for(store, stem)] == [0.0]
+    assert unresolved.items(stem)[0]["resolved"] is False, "the twin occurrence is still unreviewed"
+    remaining = review_server.handle_episode(stem)["entries"]
+    assert remaining, "the queue entry stays open for the remaining occurrence"
+    assert remaining[0]["starts"] == [5.0]
+    assert repair.queue_proposal(stem, unresolved.items(stem), "garbled line here", "Garbled line here.") == "open"
+
+    entry2 = remaining[0]
+    res2 = review_server.handle_decide_batch(
+        stem,
+        [{"index": entry2["index"], "id": entry2["id"], "verdict": "remove", "reason": "lyrics", "line_start": 5.0}],
+    )
+
+    assert res2["saved"] == 1 and not res2["errors"]
+    store = decisions.load("Show", str(decisions_dir))
+    assert [r["line_start"] for r in decisions.removals_for(store, stem)] == [0.0, 5.0]
+    assert unresolved.items(stem)[0]["resolved"] is True
+    assert review_server.handle_episode(stem)["entries"] == []
+
+
+def _repair_patch(monkeypatch, stem, store, llm_text="garbled line here"):
+    calls = []
+
+    def fake_llm(prompt, model=None):
+        calls.append(prompt)
+        return llm_text
+
+    monkeypatch.setattr(repair, "find_video", lambda s: stem + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: glossary.load_dict({"names": [], "hard_fixes": {}, "show": "Show"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 2.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", fake_llm)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    return calls
+
+
+def test_removal_only_removes_its_own_line_through_apply_and_repair(tmp_path, monkeypatch):
+    """Critic R2: two identical-text cards in one episode; removing the second must leave
+    the first untouched through both review_apply and repair."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+        {"start": 2.0, "end": 4.0, "text": "keep this line"},
+        {"start": 5.0, "end": 7.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+    ]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record(
+        {}, "garbled line here", "Garbled line here.", "remove", episode=stem, line_start=5.0, line_end=7.0, reason="lyrics"
+    )
+
+    res = review_apply.apply_episode(stem, store, apply=True)
+
+    assert res["removed"] == 1
+    assert _cues(stem + SRT) == [
+        ("00:00:00,000 --> 00:00:02,000", "garbled line here"),
+        ("00:00:02,000 --> 00:00:04,000", "keep this line"),
+    ]
+    _repair_patch(monkeypatch, stem, store)
+    assert repair.process(stem + repair.CONF_SUFFIX) == "repaired"
+    assert _cues(stem + SRT) == [
+        ("00:00:00,000 --> 00:00:02,000", "garbled line here"),
+        ("00:00:02,000 --> 00:00:04,000", "keep this line"),
+    ]
+
+
+def test_a_removal_follows_a_reflow_time_shift(tmp_path, monkeypatch):
+    """Critic R4: rewording/refit can shift every card's start; the removal must still find
+    its own line instead of silently coming back."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+        {"start": 2.0, "end": 4.0, "text": "keep this line"},
+        {"start": 5.0, "end": 7.0, "text": "garbled line here", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+    ]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record(
+        {}, "garbled line here", "Garbled line here.", "remove", episode=stem, line_start=5.0, line_end=7.0, reason="lyrics"
+    )
+    shifted = [{**row, "start": row["start"] + 0.35, "end": row["end"] + 0.35} for row in rows]
+    with open(stem + CONF, "w", encoding="utf-8") as f:
+        json.dump(shifted, f)
+
+    res = review_apply.apply_episode(stem, store, apply=True)
+
+    assert res["removed"] == 1
+    assert _cues(stem + SRT) == [
+        ("00:00:00,350 --> 00:00:02,350", "garbled line here"),
+        ("00:00:02,350 --> 00:00:04,350", "keep this line"),
+    ]
+    _repair_patch(monkeypatch, stem, store)
+    assert repair.process(stem + repair.CONF_SUFFIX) == "repaired"
+    assert _cues(stem + SRT) == [
+        ("00:00:00,350 --> 00:00:02,350", "garbled line here"),
+        ("00:00:02,350 --> 00:00:04,350", "keep this line"),
+    ]
+
+
+def test_a_removal_follows_a_punctuation_change_on_its_own_line(tmp_path):
+    """Critic R4: punctuation restoration changes the text key; the removal still applies
+    to that line and not to the identical words elsewhere in the episode."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "sing along"},
+        {"start": 2.0, "end": 4.0, "text": "keep this line"},
+        {"start": 5.0, "end": 7.0, "text": "Sing along!"},
+    ]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record(
+        {}, "sing along", "Sing along.", "remove", episode=stem, line_start=5.0, line_end=7.0, reason="lyrics"
+    )
+
+    res = review_apply.apply_episode(stem, store, apply=True)
+
+    assert res["removed"] == 1
+    assert _cues(stem + SRT) == [
+        ("00:00:00,000 --> 00:00:02,000", "sing along"),
+        ("00:00:02,000 --> 00:00:04,000", "keep this line"),
+    ]
+
+
+def test_an_unmatched_removal_never_removes_a_different_line_and_is_surfaced(tmp_path, monkeypatch, capsys):
+    """Critic R4: a removal whose words changed cannot safely match another line. It is
+    left visible, warned about, and recorded in the repair summary."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "sing along"},
+        {"start": 5.0, "end": 7.0, "text": "completely different words"},
+    ]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record(
+        {}, "sing along", "Sing along.", "remove", episode=stem, line_start=5.0, line_end=7.0, reason="lyrics"
+    )
+
+    applied = review_apply.apply_episode(stem, store)
+    assert applied["removed"] == 0
+    assert applied["removals_unmatched"] == 1
+
+    with open(stem + SRT, "w", encoding="utf-8") as f:
+        f.write(
+            "1\n00:00:00,000 --> 00:00:02,000\nsing along\n\n2\n00:00:05,000 --> 00:00:07,000\ncompletely different words\n\n"
+        )
+    _repair_patch(monkeypatch, stem, store)
+    result = repair.process(stem + repair.CONF_SUFFIX)
+    out = capsys.readouterr().out
+    assert result == "repaired"
+    assert "matched no card" in out.lower()
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["removals_unmatched"] == 1
+    assert summary["removed"] == 0
+    assert "completely different words" in open(stem + SRT, encoding="utf-8").read()
+
+
+def test_review_status_surfaces_unmatched_removals(tmp_path):
+    """Critic R4: review status must show an unmatched removal as still needing review."""
+    import review_status
+
+    (tmp_path / "ep_status").mkdir(parents=True, exist_ok=True)
+    stem = _muxed(tmp_path / "ep_status", "ep", [{"start": 0.0, "end": 2.0, "text": "sing along"}])
+    with open(stem + ".dubtitles.repair-summary.json", "w", encoding="utf-8") as f:
+        json.dump({"model": "test-m", "removals_unmatched": 2, "removed": 0}, f)
+
+    status, payload = review_status.handle(
+        "GET", "/api/status", {}, stems_cache=(100.0, [stem], 50.0), open_entries=lambda s: [], now=60.0
+    )
+
+    assert status == 200
+    ep = payload["episodes"][0]
+    assert ep["removals_unmatched"] == 2
+    assert ep["stage"] == "pending-review"
+    assert ep["pending_review_count"] == 2

@@ -67,3 +67,43 @@ test('a refused save explains at the Save button and brings the blocking line in
   await saveButton.click();
   await expect(page.getByRole('status')).toContainText('2 choices saved');
 });
+
+test('a server refusal explains at the Save button and brings the blocked line into view', async ({ page }) => {
+  await openNeonEpisode(page);
+  await page.getByLabel('Search review lines').fill('factory');
+  await page.getByRole('button', { name: /Remove line/ }).click();
+  await page.getByLabel('Reason for removing').selectOption('lyrics');
+  await expect(page.locator('.save-count')).toHaveText('1');
+  // Hide the blocked line behind a filter, then save: the refusal must take the reviewer back to it.
+  await page.getByLabel('Search review lines').fill('blue');
+  await page.route('**/api/decide', async (route) => {
+    const body = route.request().postDataJSON();
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        saved: 0,
+        errors: [
+          {
+            index: body.decisions[0].index,
+            error: 'reason must be empty, lyrics, unintelligible, or not_speech; the entry stays pending',
+          },
+        ],
+      }),
+    });
+  });
+
+  const saveButton = page.getByRole('button', { name: /Save 1 choice/ });
+  await saveButton.scrollIntoViewIfNeeded();
+  await saveButton.click();
+
+  const saveAlert = page.locator('.save-bar [role="alert"]');
+  await expect(saveAlert).toBeVisible();
+  await expect(saveAlert).toContainText('reason must be empty');
+  await expect(page.getByLabel('Search review lines')).toHaveValue('');
+  await expect(page.getByTestId('evidence')).toContainText("We're looking for a factory.");
+  await expect(page.getByLabel('Reason for removing')).toHaveValue('lyrics');
+  await expect(page.locator('.save-count')).toHaveText('1');
+  await expect(saveButton).toBeEnabled();
+  await page.unroute('**/api/decide');
+});
