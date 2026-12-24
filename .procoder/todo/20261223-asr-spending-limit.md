@@ -1,6 +1,6 @@
 # feat(asr): monthly spending limit and cost estimate for hosted speech services
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: full
@@ -22,12 +22,39 @@ Test first: failing tests in their own commit, record the failing run, then impl
 
 ## Acceptance criteria
 
-- [ ] Settings has a monthly limit a user can change or turn off; the default is $5.
-- [ ] No request is sent once it would take the month's estimated spend over the limit, including after restarts and across concurrent loops; retries and billed failures count.
-- [ ] Before a sweep the dashboard or log shows the estimated cost and how many episodes fit under the limit.
-- [ ] Local turbo and audio.cpp behaviour is unchanged.
+- [x] Settings has a monthly limit a user can change or turn off; the default is $5.
+- [x] No request is sent once it would take the month's estimated spend over the limit, including after restarts and across concurrent loops; retries and billed failures count.
+- [x] Before a sweep the dashboard or log shows the estimated cost and how many episodes fit under the limit.
+- [x] Local turbo and audio.cpp behaviour is unchanged.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=f89008918e5d6f97a44f3d9a5375fabfec6a1e2ad1672dcb0ab4bd05a950f39a -->
+
+Head: cd6834857cb9db7ab77242ef2b77cb5f6069fbae
+Criteria sha256: 5f3dff4382f153742deea2d5f3214cfc32abc9c70815485f90cae1c34b05e562
+
+- reviewer: code-reviewer; review_sha 7bf8812e71e4a365661f5d758fac39cfda1a76c8; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-spending-limit/reviewer-7bf8812.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha 6d478849c8db43884a637574cf35ca1ed0b82bdc; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-spending-limit/critic-6d47884.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573787143/job/159398654473 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573787143/job/159398654423 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573787143/job/159398654037 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159399279456                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573791210/job/159398664726 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573791210/job/159398664184 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573791210/job/159398664665 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573791210/job/159398664672 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573791210/job/159398664567 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51573791210/job/159398664754 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -149,12 +176,14 @@ criteria 4/4 met
 
 7bf8812 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-spending-limit/reviewer-7bf8812.json
 criteria 4/4 met
+
 1. [F1] `spend_ledger.py:242` — nit: estimate_sweep([0.0], limit_usd=5.0, spent_usd=0.0) still returns known_price=True and fits=1, even though reserve() now treats a 0.0 estimate as unknown price and refuses it while the limit is on. Using _reported_cost() inside estimate_sweep() keeps the pre-sweep log consistent with reserve().
 2. [F2] `` — info: Checks: git-ro HEAD equals 7bf8812e71e4a365661f5d758fac39cfda1a76c8; criteria_sha256 matches 5f3dff43...; git-ro status clean; Conventional Commits used (fb82303, 6966a4c, 7bf8812); test-first commit fb82303 verified test-only (tests/test_asr_spend.py, +146 lines); targeted suite passed (305 passed in 3.70s across 10 modules). Mutation probes confirmed: no-op fcntl.flock caught (360 reservations accepted vs 100); empty-on-corrupt _read_ledger caught (DID NOT RAISE ASRProviderError). Full suite and procoder check were not re-run in this sandbox.
 
 6d47884 critic @ critic: PASS, verdict file reviews/20261223-asr-spending-limit/critic-6d47884.json
 criteria 4/4 met
 prior findings: S1 fixed, S2 fixed, N1 fixed, N3 fixed, F1 confirmed, F2 confirmed
+
 1. [N1] `spend_ledger.py:254` — nit: Confirms reviewer 7bf8812 F1: estimate_sweep([0.0, 0.0, 0.0], limit 5.0) reports known_price True, cost $0.00 and 3 of 3 fit, while reserve() refuses every one of those requests. The pre-sweep log is misleading but spend-safe. Treat a zero estimate as unknown here too.
 2. [N2] `spend_ledger.py:122` — nit: Nothing tests that a ledger entry with an invalid amount refuses: making _spent_for skip such entries keeps all 255 targeted tests green, which would under-count a hand-edited or damaged ledger.
 3. [I1] `` — info: Carried and still by design: real spend can pass the limit by one request's under-estimate; the sweep estimate is logged per show. Internal provider retries are now forbidden by the provider contract (docstrings and changelog). The new commits are Conventional Commits.

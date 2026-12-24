@@ -1087,6 +1087,102 @@ def test_main_sweeps_stale_temp_files_from_the_subtitles_tree(tmp_path):
     assert real_srt.read_bytes() == b"published srt"
 
 
+def test_a_hard_kill_mid_extraction_leaves_the_output_tree_unchanged(tmp_path):
+    """Reviewer F1 on #242: extracting inside out_dir still leaves a hidden temp in the
+    published git checkout, and publish_subtitles.sh runs git add -A right after a failed
+    show -- so a kill during the last show can still commit the partial file. Reproduce
+    with a child process that writes partial bytes and calls os._exit(9), then assert the
+    extraction path was outside the output tree and no new file appears there."""
+    import shutil
+
+    import tools.export_subtitles as es
+
+    def tree_snapshot(root):
+        snapshot = {}
+        for path in sorted(root.rglob("*")):
+            rel = str(path.relative_to(root))
+            snapshot[rel] = path.read_bytes() if path.is_file() else None
+        return snapshot
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    season_dir = out_root / "One Pace" / "Season 31"
+    season_dir.mkdir(parents=True)
+    published_xz = season_dir / "One Pace - S31E01.ass.xz"
+    published_srt = season_dir / "One Pace - S31E01.srt"
+    published_xz.write_bytes(b"published xz")
+    published_srt.write_bytes(b"published srt")
+    before = tree_snapshot(out_root)
+    extract_tmp = tmp_path / "extract-tmp"
+    extract_tmp.mkdir()
+    marker = tmp_path / "extract-path.txt"
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    script = f"""
+import os, sys
+sys.path.insert(0, {repo_root!r})
+import tools.export_subtitles as es
+
+def killed_extractor(video, index, out_path):
+    with open({str(marker)!r}, "w", encoding="utf-8") as marker_handle:
+        marker_handle.write(out_path)
+    with open(out_path, "wb") as handle:
+        handle.write(b"[Script Info]\\npartial extraction")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os._exit(9)
+
+es.export_episode(
+    {ep!r},
+    {str(out_root)!r},
+    probe=lambda video: 700.0,
+    stream_finder=lambda video: 3,
+    extractor=killed_extractor,
+)
+"""
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        env={**os.environ, "TMPDIR": str(extract_tmp)},
+    )
+    assert proc.returncode == 9, proc.stderr
+
+    after = tree_snapshot(out_root)
+    assert after == before, (
+        f"a killed export must leave the output tree with no new file at all; new entries: {sorted(set(after) - set(before))}"
+    )
+    seen_path = os.path.realpath(marker.read_text(encoding="utf-8"))
+    out_root_real = os.path.realpath(str(out_root))
+    assert os.path.commonpath([out_root_real, seen_path]) != out_root_real, (
+        f"extraction temp {seen_path} must be outside the output tree {out_root_real}"
+    )
+    assert not (season_dir / "One Pace - S31E01.ass").exists()
+    assert published_xz.read_bytes() == b"published xz"
+    assert published_srt.read_bytes() == b"published srt"
+
+    media_root = tmp_path / "media"
+    media_root.mkdir()
+    code = es.main(
+        [
+            "--show",
+            "One Pace",
+            "--media-root",
+            str(media_root),
+            "--out",
+            str(out_root),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--decisions-dir",
+            str(tmp_path / "decisions"),
+        ]
+    )
+
+    assert code == 0
+    assert tree_snapshot(out_root) == before
+    shutil.rmtree(extract_tmp, ignore_errors=True)
+
+
 def test_export_episode_refuses_a_show_name_that_escapes_out_root(tmp_path, monkeypatch):
     import tools.export_subtitles as es
 

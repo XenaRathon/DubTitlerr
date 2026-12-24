@@ -61,13 +61,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.7
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.4.8
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
-`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.4.7` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.4.8` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -104,20 +104,21 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.4.7
+## What's new in 0.4.8
 
-0.4.7 needs no upgrade steps and keeps the default speech model and sidecar output.
+0.4.8 needs no upgrade steps for a normal install: the default speech model and sidecar output are unchanged, and `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) stay the same, so existing subtitles and stamps stay valid. If you run the subtitle publisher, read the first item.
 
-- **The audio.cpp backend survives silent chunks.** With the opt-in `ASR_BACKEND=audiocpp`, a silent chunk or file no longer fails the whole episode: it yields no words, later chunks keep their timestamps, and the log reports how many chunks were silent. A missing result for a chunk that did have speech still fails.
-- **Groundwork for community glossaries.** The app can now check a shared glossary and merge only the entries you lack, without overwriting your own. Nothing in the app calls it yet, so there is no in-app download; see the [roadmap](#roadmap) for what works today.
-- **Dependency and tooling updates.** The web UI's `svelte` and `@lucide/svelte` move up a patch or minor release, plus dev tooling; the Fish bake-off route no longer sends fields the service rejects (developer tool). No Python runtime dependency changes.
-- **No output changes.** `TRANSCRIBE_VERSION` stays 4 and `TEXT_VERSION` stays 12, so existing subtitles and stamps stay valid.
+- **The publisher stores `.ass` compressed, so convert once.** The public subtitle export now writes each episode as `<Episode>.ass.xz` beside the plain `.srt`, to keep the repository under GitHub's size limits, and each manifest entry records both files. Before the next publish, run `tools/compress_subtitles.py --repo <your subtitles checkout>` once; it checks that every compressed file unpacks to the original bytes before it removes the original. Anyone reading the files unpacks one with `xz -dk "Episode.ass.xz"`. The steps are in [Read or convert the published subtitles](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#read-or-convert-the-published-subtitles). A hard kill during an export also no longer leaves a stray temporary file in the checkout.
+- **The review page says why a save was refused.** The reason now shows in the save bar beside **Save**, the page clears any filter that hides the blocking line, selects it and scrolls to it, and every choice you staged is kept. The save bar stays in view while you scroll the evidence, on phones too.
+- **Word times past the end of the audio no longer crash an episode.** Out-of-range word times are clamped into the length of the media without dropping or reordering words, so an episode that used to fail with `CascadeInfeasible` now finishes.
+- **Review page polish.** The inbox episode pill counts every undecided line in the episode, dashboard rows stack as cards on phones, long "stale since" badges on the Runs page wrap, and the page font (Inter) now ships with the app.
+- **Groundwork and developer tools.** The app can select a hosted speech provider through `ASR_BACKEND`, checking word timestamps on a short test clip first, but no provider ships yet, so nothing changes today. An `ASR_BACKEND` value the app does not know is now refused with an error instead of quietly using faster-whisper. The bake-off tool gains Google Cloud Speech-to-Text entrants (`gcp:chirp_2`, `gcp:chirp_3`).
 
-The full list is in the [changelog](CHANGELOG.md#047---2026-12-23).
+The full list is in the [changelog](CHANGELOG.md#048---2026-12-24).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.7`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.4.8`) instead of `:latest`.
 
 ## Roadmap
 

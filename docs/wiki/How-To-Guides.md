@@ -743,6 +743,37 @@ Community glossaries live in their own repository with a pull-request path for c
 
 ---
 
+## Read or convert the published subtitles
+
+**Problem:** since 0.4.8 the subtitle publisher stores each episode's `.ass` file compressed as `<Episode>.ass.xz`, so you either need to read one, or you run the publisher and your checkout still holds plain `.ass` files. The `.srt` files stay plain text.
+
+**To read a compressed file** (anyone who downloads from the subtitles repository), unpack it next to itself and use the result in your player or muxing tool:
+
+```sh
+xz -dk "Episode.ass.xz"                  # writes Episode.ass and keeps the .xz
+xz -dc "Episode.ass.xz" > "Episode.ass"  # or send the unpacked file anywhere
+```
+
+Each manifest entry lists both files under `files`: `files.ass` has the `path`, the `sha256` of the compressed `.ass.xz` and the `uncompressed_sha256` of the unpacked `.ass`; `files.srt` has its `path` and `sha256`.
+
+**To convert an existing checkout** (only if you run the publish unit; a normal install never does):
+
+1. Update the publisher to 0.4.8 first, with the image the publish unit runs (`DUBTITLERR_IMAGE`). Do not run another publish before step 2, or the checkout will mix new `.ass.xz` files with old `.ass` files under an out-of-date README.
+2. Run the converter once on the subtitles checkout, mounted the same way the publish unit mounts it:
+
+   ```sh
+   docker run --rm --entrypoint python3 \
+     -v /path/to/subtitles-checkout:/subs \
+     ghcr.io/xenarathon/dubtitlerr:v0.4.8 /app/tools/compress_subtitles.py --repo /subs
+   ```
+
+   For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.
+
+3. Look at the last two lines it prints. Exit status `0` with `0 error(s)` means done. Status `1` prints each problem as `error:` or `over GitHub size limit:`; fix it and run the converter again, which is safe to repeat and converts nothing the second time.
+4. Let the next scheduled publish commit the converted files, or review `git status` in the checkout first.
+
+---
+
 ## Compare speech models (developer tools)
 
 **Problem:** you want to try another speech model on your own episodes before you change `WHISPER_MODEL`. These tools are for people working on DubTitlerr or testing models. A normal install never runs them, and they need their own virtual environment (see `docs/asr-bakeoff/README.md` in the repository).
@@ -761,6 +792,7 @@ Community glossaries live in their own repository with a pull-request path for c
 
 - **MOSS:** `moss:<model>` talks to a MOSS-Transcribe-Diarize server that you run yourself (SGLang or vLLM). Point `--moss-base` at it (default `http://localhost:8000`); a key is read from the variable `--moss-key-env` names (default `MOSS_API_KEY`), and an empty or unset variable sends none. `--moss-chunk-s` (default 600 seconds) and `--moss-max-new-tokens` (default 65536) tune each request. Speaker ids restart in every chunk, so S01 in one chunk is not S01 in the next.
 
+- **Google Cloud Speech-to-Text:** `gcp:chirp_2` and `gcp:chirp_3` (new in 0.4.8) upload mono 16 kHz FLAC audio of the episode to a Cloud Storage bucket you own and transcribe it with the regional batch API. **This sends the episode's dub audio to Google.** `--gcp-arm glossary` adds the show's glossary as phrase hints (needs `--glossaries DIR`), `--gcp-max-usd` stops a run whose estimated cost goes over the limit (default 10), `--gcp-srt-dir DIR` writes the cards as `.srt` files, and `--cleanup` deletes the uploaded objects afterwards. It needs two extra packages in its own venv and the variables `GOOGLE_APPLICATION_CREDENTIALS`, `GCP_PROJECT_ID` and `GCS_BUCKET`; the steps are in `docs/asr-bakeoff/README.md` in the repository.
 - **Long films and memory:** `tools/separate_vocals.py` splits the dub track into overlapping windows, so system RAM follows the window and not the film. `--chunk-min` is the window in minutes (default 10; `0` goes back to one pass) and `--chunk-overlap` the crossfade in seconds (default 5). `--chunk-min` limits system RAM per window; it does not limit GPU memory. If the GPU runs out of memory, lower `--segment` (default 7.8 seconds; `docs/asr-bakeoff/demucs.md` suggests `--segment 4` for a 6 GB card) or use `--device cpu`.
 - **Glossary decision models:** `tools/glossary_bakeoff.py` puts the same verify and acquire questions to several decision models (`run --arm <name>`, then `score`), and since 0.4.3 it has a `celeris` arm (key in `CELERIS_API_KEY`), refreshed OpenRouter arms, and `--explain`, which asks Celeris for a one-sentence reason with each answer (it needs its own results file). Since 0.4.4 it also has a `local-decision` arm, configured with `GLOSSARY_BAKEOFF_LOCAL_DECISION_URL` and `GLOSSARY_BAKEOFF_LOCAL_DECISION_MODEL` (optional `LOCAL_DECISION_API_KEY`). `tools/glossary_cc_key.py` builds an answer key for one show from a closed-caption track that you supply by path, and scores each arm against it. The measured comparisons, their caveats and the model choices are on [Choosing a model](Choosing-a-Model.md); one episode is not a general ranking. The plan and arm details are in `docs/glossary-bakeoff/PLAN.md`.
 - **Unknown confidence in the bake-off tools:** `tools/model_bakeoff.py` skips unknown segment confidence in its statistics and prints `unknown_conf <n>` when a run has any; `tools/timing_compare.py` puts cards with a missing or `null` `no_speech_prob`/`avg_logprob` into an `unknown` bucket (`kept_in_gap.by_nsp` and `by_lp`); `tools/glossary_asr_bakeoff.py` keeps a real `0.0` word probability, writes unknown confidence as `null`, and records each run's `confidence_source` in its words file; Fish entrants report `confidence_source: none`, and CrisperWhisper carries per-word probabilities as `partial` or reports `none` with the missing fields named. Existing Whisper reports and numbers are unchanged.
