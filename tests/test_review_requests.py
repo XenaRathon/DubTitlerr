@@ -1605,3 +1605,22 @@ def test_request_scope_drops_an_exact_target_under_a_whole_show_request(tmp_path
     review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
 
     assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]
+
+
+def test_queue_rebuild_records_the_video_identity_for_the_merge_pass(tmp_path):
+    """The merge pass compares the recorded size and mtime_ns, so a replaced release is caught
+    even when its mtime is older than the subtitle."""
+    root, folder = _episode_root(tmp_path)
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"x" * 1234)
+    rdir = tmp_path / "requests"
+
+    status, resp = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir)
+    )
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    st = video.stat()
+    assert doc["video_size"] == st.st_size
+    assert doc["video_mtime_ns"] == st.st_mtime_ns

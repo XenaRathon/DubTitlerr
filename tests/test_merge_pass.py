@@ -667,6 +667,117 @@ def test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply(t
     assert calls == [], (calls, res.stdout, res.stderr)
     assert srt.read_bytes() == before
     assert not (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "replaced" in res.stdout, res.stdout + res.stderr
+
+
+def _apply_queued_show(tmp_path, monkeypatch):
+    """A show with one conf.json episode whose Apply has queued its rebuild."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    stem = str(folder / "Show - S01E05")
+    video = folder / "Show - S01E05.mkv"
+    video.write_text("")
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    applied = rs.handle_apply(stem)
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+    return root, folder, stem, rdir, app
+
+
+def test_a_queued_episode_whose_video_was_replaced_is_skipped_in_a_default_library_sweep(tmp_path, monkeypatch):
+    """The guard must also apply when LIBRARY_SWEEP is on (the default): the request still
+    names the exact target, so its replaced video is skipped."""
+    root, folder, _stem, _rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    before = srt.read_bytes()
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root)  # LIBRARY_SWEEP defaults on
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert srt.read_bytes() == before
+    assert "replaced" in res.stdout, res.stdout + res.stderr
+
+
+def test_a_queued_episode_is_skipped_when_the_waiting_state_cannot_be_checked(tmp_path, monkeypatch):
+    """waiting_state() must fail closed: if review_apply cannot be imported, skip the stem."""
+    root, _folder, _stem, rdir, app = _apply_queued_show(tmp_path, monkeypatch)
+    (app / "review_apply.py").write_text("raise RuntimeError('cannot import review_apply')\n")
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert "cannot tell" in res.stdout, res.stdout + res.stderr
+
+
+def test_a_queued_episode_is_skipped_when_its_video_was_replaced_with_an_older_mtime(tmp_path, monkeypatch):
+    """Identity, not age: a release replaced with an older mtime but a different size is still
+    replaced, so the old .srt must not be muxed into it."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    before = srt.read_bytes()
+    video.write_text("a different release")
+    older = os.path.getmtime(srt) - 3600
+    os.utime(video, (older, older))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert srt.read_bytes() == before
+    assert "replaced" in res.stdout, res.stdout + res.stderr
+
+
+def test_a_legacy_request_without_a_recorded_identity_is_not_treated_as_replaced(tmp_path, monkeypatch):
+    """Episodes queued before this change carry no video identity. They must fall back to the
+    existing video-newer-than-the-.srt check, not be treated as replaced."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc.pop("video_size", None)
+    doc.pop("video_mtime_ns", None)
+    req.write_text(json.dumps(doc))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "replaced" not in res.stdout, res.stdout + res.stderr
+
+
+def test_a_legacy_request_whose_video_is_newer_than_its_srt_is_skipped(tmp_path, monkeypatch):
+    """A request written before the identity was recorded still uses the mtime check."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc.pop("video_size", None)
+    doc.pop("video_mtime_ns", None)
+    req.write_text(json.dumps(doc))
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
     assert "video is newer" in res.stdout, res.stdout + res.stderr
 
 

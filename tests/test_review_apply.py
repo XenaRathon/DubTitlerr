@@ -449,6 +449,21 @@ def test_pickup_queues_waiting_episodes_and_writes_no_media(tmp_path, monkeypatc
     assert not os.path.exists(stem + STAMP) and not os.path.exists(stem + ASS)
 
 
+def test_pickup_records_the_video_identity_when_it_queues(tmp_path, monkeypatch):
+    """An episode queued by the pick-up records the video identity, so the merge pass can
+    still tell a later replacement."""
+    root, stem = _waiting(tmp_path)
+    rdir = tmp_path / "requests"
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+
+    res = review_apply.queue_waiting(str(root), apply=True)
+
+    assert res["queued"] == 1, res
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    st = os.stat(stem + ".mkv")
+    assert doc["video_size"] == st.st_size and doc["video_mtime_ns"] == st.st_mtime_ns
+
+
 def test_pickup_skips_a_loose_srt_that_belongs_to_an_old_release(tmp_path, monkeypatch):
     """Never apply an old subtitle to a new release: a video newer than its loose .srt is
     the replaced-release case, and it must not be queued. A missing video is skipped too."""
