@@ -484,7 +484,92 @@ test('community glossaries: an admin applies the preview with expected_version',
   await page.getByRole('button', { name: 'Preview merge' }).click();
   await page.getByRole('button', { name: 'Download / update' }).click();
   await expect(page.locator('.notice.success').first()).toBeVisible();
-  expect(posted).toEqual({ show: 'Neon Harbor', entry: 'tvdb:42', expected_version: 'v1' });
+  expect(posted).toEqual({
+    show: 'Neon Harbor',
+    entry: 'tvdb:42',
+    expected_version: 'v1',
+    expected_sha256: 'a'.repeat(64),
+  });
+});
+
+test('community glossaries: a remote content change refuses the apply with 409', async ({ page }) => {
+  let posted: Record<string, unknown> | null = null;
+  await page.route(/\/api\/community\/glossaries/, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname.endsWith('/apply')) {
+      posted = route.request().postDataJSON();
+      return route.fulfill({
+        status: 409,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'remote content changed', sha256: 'b'.repeat(64) }),
+      });
+    }
+    if (url.searchParams.get('entry')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          schema: 1,
+          entries: [
+            {
+              id: 'tvdb:42',
+              title: 'Neon Harbor',
+              year: 2020,
+              slug: 'neon-harbor-2020',
+              sha256: 'a'.repeat(64),
+            },
+          ],
+          matched_ids: ['tvdb:42'],
+          local: { show: 'Neon Harbor', version: 'v1', community: null },
+          preview: {
+            source: { id: 'tvdb:42', title: 'Neon Harbor', sha256: 'a'.repeat(64) },
+            added: {
+              names: ['Nami'],
+              phrases: [],
+              hard_fixes: {},
+              arc_aliases: {},
+              arc_waived: [],
+              fields: {},
+            },
+            skipped: { names: [], phrases: [], hard_fixes: [], arc_aliases: [], arc_waived: [], fields: [] },
+            conflicts: [],
+            rejected: [],
+            changed: true,
+            update_available: true,
+            local_version: 'v1',
+          },
+        }),
+      });
+    }
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        schema: 1,
+        entries: [
+          {
+            id: 'tvdb:42',
+            title: 'Neon Harbor',
+            year: 2020,
+            slug: 'neon-harbor-2020',
+            sha256: 'a'.repeat(64),
+          },
+        ],
+        matched_ids: ['tvdb:42'],
+        local: { show: 'Neon Harbor', version: 'v1', community: null },
+      }),
+    });
+  });
+  await openGlossary(page);
+  await page.getByRole('button', { name: 'Preview merge' }).click();
+  await page.getByRole('button', { name: 'Download / update' }).click();
+  await expect(page.getByRole('alert')).toContainText(/conflict|changed/i);
+  expect(posted).toEqual({
+    show: 'Neon Harbor',
+    entry: 'tvdb:42',
+    expected_version: 'v1',
+    expected_sha256: 'a'.repeat(64),
+  });
 });
 
 test('community glossaries: a failed download says nothing changed and does not write', async ({ page }) => {

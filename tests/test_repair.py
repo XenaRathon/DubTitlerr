@@ -3950,6 +3950,21 @@ def test_glossary_terms_episode_and_arc_order():
     assert result == "Zoro, Nami, Luffy, Usopp, Sanji, Robin"
 
 
+def test_glossary_terms_does_not_reorder_for_a_hard_fix_value_containing_comma_space():
+    """Reviewer nit N1: a hard-fix value with ', ' must not look dropped when every term fits."""
+    gloss = {
+        "show": "Example",
+        "names": ["EpFirst", "Alice"],
+        "phrases": [],
+        "token_fixes": {},
+        "phrase_fixes": {"yeah sir": "Yes, sir"},
+        "initial_prompt": "",
+        "arc_tags": {},
+        "episode_tags": {},
+    }
+    assert repair._glossary_terms(gloss) == "EpFirst, Alice, Yes, sir"
+
+
 def test_glossary_terms_keeps_hard_fix_spellings_when_a_community_merge_adds_many_names():
     """Critic nit F2 on #197: additive shared names must not crowd local hard-fix values out of the prompt."""
     import community_glossary as cg

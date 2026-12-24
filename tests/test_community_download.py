@@ -228,6 +228,20 @@ def test_fetch_refuses_any_host_but_the_fixed_repository_host(monkeypatch):
             cg.fetch_index()
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://raw.githubusercontent.com/XenaRathon/DubTitlerr-glossaries/master/../../other/repo/main/x.json",
+        "https://raw.githubusercontent.com/XenaRathon/DubTitlerr-glossaries/master/%2e%2e/%2e%2e/other/repo/main/x.json",
+        "https://raw.githubusercontent.com/XenaRathon/DubTitlerr-glossaries/master/%2E%2E/other/x.json",
+        "https://raw.githubusercontent.com/XenaRathon/DubTitlerr-glossaries/master/./index.json",
+    ],
+)
+def test_fetch_refuses_dot_segments_and_encoded_dot_segments(url):
+    with pytest.raises(ValueError, match="dot|segment|repository|path"):
+        cg._check_fetch_url(url)
+
+
 def test_fetch_reports_http_and_offline_errors_cleanly(server):
     with pytest.raises(ValueError, match="404|HTTP|failed"):
         cg.fetch_index()
@@ -384,7 +398,7 @@ def test_apply_adds_only_preserves_local_fixes_and_review_state_and_writes_one_a
     status, payload = cg.handle(
         "POST",
         "/api/community/glossaries/apply",
-        {"show": SHOW, "entry": ENTRY_ID, "expected_version": version},
+        {"show": SHOW, "entry": ENTRY_ID, "expected_version": version, "expected_sha256": entry["sha256"]},
         operator="session:root",
         role="admin",
     )
@@ -416,13 +430,56 @@ def test_apply_adds_only_preserves_local_fixes_and_review_state_and_writes_one_a
     again = cg.handle(
         "POST",
         "/api/community/glossaries/apply",
-        {"show": SHOW, "entry": ENTRY_ID, "expected_version": payload["version"]},
+        {"show": SHOW, "entry": ENTRY_ID, "expected_version": payload["version"], "expected_sha256": entry["sha256"]},
         operator="session:root",
         role="admin",
     )
     assert again[0] == 200 and again[1]["changed"] is False and again[1]["backup"] is None
     assert sorted(f.name for f in gdir.iterdir() if ".bak-" in f.name) == backups
     assert json.loads(p.read_text(encoding="utf-8")) == disk
+
+
+def test_apply_refuses_a_remote_content_change_since_preview(server, gdir):
+    old_raw = _raw({"show": SHOW, "names": ["Old Name"]})
+    old_entry = _entry(raw_bytes=old_raw)
+    new_raw = _raw({"show": SHOW, "names": ["New Name"]})
+    new_entry = _entry(raw_bytes=new_raw)
+    p = _put_local(gdir)
+    before = p.read_bytes()
+    _serve_entry(server, old_entry, old_raw)
+    status, preview = cg.handle("GET", "/api/community/glossaries", {"show": SHOW, "entry": ENTRY_ID})
+    assert status == 200
+    assert preview["preview"]["source"]["sha256"] == old_entry["sha256"]
+
+    # The remote index updates to a different file after the preview.
+    _serve_entry(server, new_entry, new_raw)
+    status, payload = cg.handle(
+        "POST",
+        "/api/community/glossaries/apply",
+        {
+            "show": SHOW,
+            "entry": ENTRY_ID,
+            "expected_version": _version(p),
+            "expected_sha256": old_entry["sha256"],
+        },
+        role="admin",
+    )
+    assert status == 409, payload
+    assert isinstance(payload.get("error"), str) and payload["error"]
+    assert p.read_bytes() == before
+    assert "New Name" not in p.read_text(encoding="utf-8")
+    assert [f for f in gdir.iterdir() if ".bak-" in f.name] == []
+
+    # Missing or malformed expected_sha256 is a bad request and never writes.
+    for missing in (None, "", "not-a-sha", "f" * 64):
+        body = {"show": SHOW, "entry": ENTRY_ID, "expected_version": _version(p)}
+        if missing is not None:
+            body["expected_sha256"] = missing
+        status, payload = cg.handle("POST", "/api/community/glossaries/apply", body, role="admin")
+        assert status in (400, 409), payload
+        assert isinstance(payload.get("error"), str) and payload["error"]
+        assert p.read_bytes() == before
+        assert [f for f in gdir.iterdir() if ".bak-" in f.name] == []
 
 
 def test_apply_requires_admin_and_a_stale_version_writes_nothing(server, gdir):
@@ -435,14 +492,14 @@ def test_apply_requires_admin_and_a_stale_version_writes_nothing(server, gdir):
     user = cg.handle(
         "POST",
         "/api/community/glossaries/apply",
-        {"show": SHOW, "entry": ENTRY_ID, "expected_version": _version(p)},
+        {"show": SHOW, "entry": ENTRY_ID, "expected_version": _version(p), "expected_sha256": entry["sha256"]},
         role="user",
     )
     assert user[0] == 403
     status, payload = cg.handle(
         "POST",
         "/api/community/glossaries/apply",
-        {"show": SHOW, "entry": ENTRY_ID, "expected_version": "0" * 64},
+        {"show": SHOW, "entry": ENTRY_ID, "expected_version": "0" * 64, "expected_sha256": entry["sha256"]},
         role="admin",
     )
     assert status == 409 and payload["error"] == "version conflict"
@@ -461,7 +518,7 @@ def test_a_busy_lock_returns_503_and_leaves_local_untouched(server, gdir):
         status, payload = cg.handle(
             "POST",
             "/api/community/glossaries/apply",
-            {"show": SHOW, "entry": ENTRY_ID, "expected_version": _version(p)},
+            {"show": SHOW, "entry": ENTRY_ID, "expected_version": _version(p), "expected_sha256": entry["sha256"]},
             role="admin",
         )
     assert (status, payload) == (503, {"error": "glossary busy"})
@@ -501,7 +558,7 @@ def test_failed_or_invalid_download_leaves_local_files_untouched(failure, server
         lambda: cg.handle(
             "POST",
             "/api/community/glossaries/apply",
-            {"show": SHOW, "entry": ENTRY_ID, "expected_version": _version(p)},
+            {"show": SHOW, "entry": ENTRY_ID, "expected_version": _version(p), "expected_sha256": entry["sha256"]},
             role="admin",
         ),
     ):
