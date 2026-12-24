@@ -1003,6 +1003,74 @@ def test_logged_ignored_tags_are_truncated_and_never_include_the_key(tmp_path, m
     assert "[abcdefghijklmnopqrst..." in out
 
 
+@pytest.mark.parametrize("marker_size", [23, 24])
+def test_a_long_key_inside_a_tag_is_redacted_before_truncation(tmp_path, monkeypatch, capsys, marker_size):
+    marker = "boundary-marker-" + "x" * (marker_size - len("boundary-marker-"))
+    assert len(marker) == marker_size
+    monkeypatch.setenv("GEMINI_API_KEY", marker)
+    wav = _write_wav(tmp_path / "episode.wav")
+    provider = _gemini(FakeTransport(_timed_doc(f"[{marker}] Okay.", [("Okay.", 0.1, 0.3)])))
+
+    provider.run(_request(wav, duration_seconds=1.0))
+
+    out = capsys.readouterr().out
+    assert marker not in out
+    assert marker[:20] not in out
+    assert "[redacted]" in out
+    assert "timed words=1" in out
+
+
+def test_a_refused_truncated_reply_still_logs_tags_usage_and_timed_words(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    usage = {"promptTokenCount": 12, "candidatesTokenCount": 792, "totalTokenCount": 804}
+    provider = _gemini(
+        FakeTransport(
+            _timed_doc(
+                "[laughs] A normal line of dialogue.",
+                [],
+                finish="MAX_TOKENS",
+                usage=usage,
+            )
+        )
+    )
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "MAX_TOKENS" in str(raised.value)
+    out = capsys.readouterr().out
+    assert "Gemini chunk at" in out
+    assert "timed words=0" in out
+    assert "promptTokenCount=12" in out and "candidatesTokenCount=792" in out
+    assert "[laughs]" in out
+
+
+def test_a_refused_missing_word_reply_still_logs_tags_usage_and_timed_words(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    usage = {"promptTokenCount": 15000, "candidatesTokenCount": 262144}
+    provider = _gemini(
+        FakeTransport(
+            _timed_doc(
+                "[laughs] Dont shoot him",
+                [("Dont", 0.1, 0.2), ("him", 0.2, 0.3)],
+                usage=usage,
+            )
+        )
+    )
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "missing" in str(raised.value).lower()
+    out = capsys.readouterr().out
+    assert "Gemini chunk at" in out
+    assert "timed words=2" in out
+    assert "promptTokenCount=15000" in out and "candidatesTokenCount=262144" in out
+    assert "[laughs]" in out
+
+
 def test_duration_value_requires_finite_non_negative_numbers():
     m = _mod()
     for bad in ("nans", "nan", "infs", "-inf", "-1.0s", float("nan"), float("inf"), -0.1, None, "", True, False):
