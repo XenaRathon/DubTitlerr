@@ -162,7 +162,7 @@ _req_scope=$(python3 "$APP/review_requests.py" scope "${REQUESTS_DIR:-${CONFIG_D
 if ! library_sweep_enabled; then
 	set --
 fi
-	while IFS='	' read -r _kind _value _identity; do
+while IFS='	' read -r _kind _value _identity; do
 	[ -n "$_kind" ] || continue
 	case "$_kind" in
 	show)
@@ -294,7 +294,10 @@ waiting_state() {
 # The "size mtime_ns" recorded for an exact target when Apply queued it, or empty.
 recorded_identity() {
 	while IFS='	' read -r _t _ident; do
-		[ "$_t" = "$1" ] && { printf '%s\n' "$_ident"; return 0; }
+		[ "$_t" = "$1" ] && {
+			printf '%s\n' "$_ident"
+			return 0
+		}
 	done <<EOF
 $_exact_identities
 EOF
