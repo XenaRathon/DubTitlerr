@@ -8,6 +8,8 @@ the verdict with another one restores the line. Older stores and verdicts must k
 import json
 import os
 
+import pytest
+
 import common
 import decisions
 import glossary
@@ -567,7 +569,7 @@ def test_a_removal_follows_a_reflow_time_shift(tmp_path, monkeypatch):
     store = decisions.record(
         {}, "garbled line here", "Garbled line here.", "remove", episode=stem, line_start=5.0, line_end=7.0, reason="lyrics"
     )
-    shifted = [{**row, "start": row["start"] + 0.35, "end": row["end"] + 0.35} for row in rows]
+    shifted = [{**row, "start": row["start"] + 0.2, "end": row["end"] + 0.2} for row in rows]
     with open(stem + CONF, "w", encoding="utf-8") as f:
         json.dump(shifted, f)
 
@@ -575,14 +577,14 @@ def test_a_removal_follows_a_reflow_time_shift(tmp_path, monkeypatch):
 
     assert res["removed"] == 1
     assert _cues(stem + SRT) == [
-        ("00:00:00,350 --> 00:00:02,350", "garbled line here"),
-        ("00:00:02,350 --> 00:00:04,350", "keep this line"),
+        ("00:00:00,200 --> 00:00:02,200", "garbled line here"),
+        ("00:00:02,200 --> 00:00:04,200", "keep this line"),
     ]
     _repair_patch(monkeypatch, stem, store)
     assert repair.process(stem + repair.CONF_SUFFIX) == "repaired"
     assert _cues(stem + SRT) == [
-        ("00:00:00,350 --> 00:00:02,350", "garbled line here"),
-        ("00:00:02,350 --> 00:00:04,350", "keep this line"),
+        ("00:00:00,200 --> 00:00:02,200", "garbled line here"),
+        ("00:00:02,200 --> 00:00:04,200", "keep this line"),
     ]
 
 
@@ -667,3 +669,122 @@ def test_review_status_surfaces_unmatched_removals(tmp_path):
     assert ep["removals_unmatched"] == 2
     assert ep["stage"] == "pending-review"
     assert ep["pending_review_count"] == 2
+
+
+@pytest.mark.parametrize("verdict", ["reject", "accept", "correct"])
+@pytest.mark.parametrize("twin_line_start", [None, 5.0])
+def test_a_verdict_on_a_repeated_lines_twin_keeps_the_other_occurrences_removal(tmp_path, monkeypatch, verdict, twin_line_start):
+    """Reviewer F1 ATTACK: removing 0.0 then deciding its 5.0 twin must not clear 0.0's
+    removal, with or without the client sending the twin's line_start."""
+    stem, decisions_dir = _duplicate_episode_server(tmp_path, monkeypatch)
+    entry = review_server.handle_episode(stem)["entries"][0]
+    assert entry["starts"] == [0.0, 5.0]
+    res = review_server.handle_decide_batch(
+        stem,
+        [{"index": entry["index"], "id": entry["id"], "verdict": "remove", "reason": "lyrics", "line_start": 0.0}],
+    )
+    assert res["saved"] == 1 and not res["errors"]
+
+    remaining = review_server.handle_episode(stem)["entries"]
+    assert remaining and remaining[0]["starts"] == [5.0]
+    decision = {"index": remaining[0]["index"], "id": remaining[0]["id"], "verdict": verdict}
+    if verdict == "correct":
+        decision["text"] = "Garbled line here."
+    if twin_line_start is not None:
+        decision["line_start"] = twin_line_start
+    res2 = review_server.handle_decide_batch(stem, [decision])
+
+    assert res2["saved"] == 1 and not res2["errors"]
+    store = decisions.load("Show", str(decisions_dir))
+    assert [r["line_start"] for r in decisions.removals_for(store, stem)] == [0.0]
+    applied = review_apply.apply_episode(stem, store, apply=True)
+    assert applied["removed"] == 1
+    assert _cues(stem + SRT) == [
+        ("00:00:02,000 --> 00:00:04,000", "keep this line"),
+        ("00:00:05,000 --> 00:00:07,000", "garbled line here"),
+    ]
+
+
+def test_attack_1a_a_dropped_removed_line_never_matches_a_kept_twin(tmp_path):
+    """Reviewer ATTACK_1A: 'Yeah!' at 0.0 was removed, then dropped while the kept twin at
+    1.2 remains. The removal must delete nothing and surface as needing a decision again."""
+    rows = [{"start": 1.2, "end": 2.0, "text": "Yeah!"}]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record({}, "Yeah!", "Yeah.", "remove", episode=stem, line_start=0.0, line_end=1.0, reason="lyrics")
+    removed, unmatched = decisions.match_removals_to_cards(decisions.removals_for(store, stem), rows)
+    assert removed == set()
+    assert len(unmatched) == 1
+    applied = review_apply.apply_episode(stem, store, apply=True)
+    assert applied["removed"] == 0
+    assert applied["removals_unmatched"] == 1
+    assert "needs a decision again" in applied["warning"]
+    assert not os.path.exists(stem + SRT)
+
+
+def test_attack_1b_an_edited_removed_line_never_matches_a_kept_twin(tmp_path):
+    """Reviewer ATTACK_1B: 'Yeah!' at 1.2 was removed, kept 'Yeah!' at 0.0, then 1.2 was
+    edited to 'Yes!'. The removal must not delete the kept 0.0 line."""
+    rows = [{"start": 0.0, "end": 1.0, "text": "Yeah!"}, {"start": 1.2, "end": 2.0, "text": "Yes!"}]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record({}, "Yeah!", "Yeah.", "remove", episode=stem, line_start=1.2, line_end=2.0, reason="lyrics")
+    removed, unmatched = decisions.match_removals_to_cards(decisions.removals_for(store, stem), rows)
+    assert removed == set()
+    assert len(unmatched) == 1
+    applied = review_apply.apply_episode(stem, store, apply=True)
+    assert applied["removed"] == 0
+    assert applied["removals_unmatched"] == 1
+    assert not os.path.exists(stem + SRT)
+
+
+def test_a_removal_matches_only_its_own_start_within_a_quarter_second():
+    """Reviewer BOUNDARY_2.0S: a removal at 10.0 must only match a card at 10.25 or closer;
+    a 2.0 s shift or 0.26 s shift leaves it unmatched instead of deleting a guessed line."""
+    stem = "/ep"
+    for shift, should_match in ((0.25, True), (0.26, False), (2.0, False)):
+        removal = decisions.record({}, "Stop.", "Stop.", "remove", episode=stem, line_start=10.0, reason="lyrics")["removals"][0]
+        cards = [{"start": 10.0 + shift, "end": 11.0 + shift, "text": "Stop."}]
+        removed, unmatched = decisions.match_removals_to_cards([removal], cards)
+        assert removed == ({0} if should_match else set()), shift
+        assert len(unmatched) == (0 if should_match else 1), shift
+
+
+def test_an_ambiguous_removal_deletes_nothing_and_is_surfaced(tmp_path):
+    """Two same-text candidates inside the 0.25 s window mean no unique match: delete
+    nothing and show the removal as needing a decision again."""
+    rows = [{"start": 10.0, "end": 11.0, "text": "Stop."}, {"start": 10.1, "end": 11.1, "text": "Stop."}]
+    stem = _conf_episode(tmp_path / "Show" / "Season 1", "Episode 01", rows)
+    store = decisions.record({}, "Stop.", "Stop.", "remove", episode=stem, line_start=10.1, line_end=11.1, reason="lyrics")
+    removed, unmatched = decisions.match_removals_to_cards(decisions.removals_for(store, stem), rows)
+    assert removed == set()
+    assert len(unmatched) == 1
+    applied = review_apply.apply_episode(stem, store, apply=True)
+    assert applied["removed"] == 0
+    assert applied["removals_unmatched"] == 1
+    assert "needs a decision again" in applied["warning"]
+    assert not os.path.exists(stem + SRT)
+
+
+def test_attack_3_handle_episode_keeps_both_twins_visible_when_removal_matches_none(tmp_path, monkeypatch):
+    """Reviewer ATTACK_3: a removal recorded at 0.0 must not hide 'yeah' twins at 1.2 and
+    10.0 from the reviewer when neither is within 0.25 s of the removal."""
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir(exist_ok=True)
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(decisions_dir))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(review_server, "_resolve", lambda stem: stem)
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "_QUEUE_MTIME", {})
+    (tmp_path / "attack3").mkdir(parents=True, exist_ok=True)
+    stem = _muxed(
+        tmp_path / "attack3",
+        "ep",
+        [
+            {"start": 1.2, "end": 2.0, "text": "yeah"},
+            {"start": 10.0, "end": 11.0, "text": "yeah"},
+        ],
+    )
+    unresolved.record(stem, "repair_applied", "accepted", original_text="yeah", proposed_text="Yeah.")
+    store = decisions.record({}, "yeah", "Yeah.", "remove", episode=stem, line_start=0.0, line_end=0.2, reason="lyrics")
+    assert decisions.save(store, "Show", str(decisions_dir))
+    entry = review_server.handle_episode(stem)["entries"][0]
+    assert entry["starts"] == [1.2, 10.0]
