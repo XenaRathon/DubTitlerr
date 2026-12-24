@@ -3,7 +3,7 @@
 Status: open
 Created: 2026-12-23
 Epic: community-sharing
-Sprint: -
+Sprint: 017-use-what-others-already-made
 Issue: #222
 
 ## Description
