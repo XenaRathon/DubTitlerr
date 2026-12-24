@@ -1,0 +1,373 @@
+"""Story 2 of #255: census, import, export, prune and rollback round trips."""
+
+import json
+import os
+import stat
+
+import pytest
+
+import state_store
+
+KIND_SUFFIXES = {
+    "done": ".dubtitles.done",
+    "text-build": ".dubtitles.text-build",
+    "stages": ".dubtitles.stages.json",
+    "words": ".dubtitles.words.json",
+    "conf": ".dubtitles.conf.json",
+    "qc": ".dubtitles.qc.json",
+    "repair.csv": ".dubtitles.repair.csv",
+    "repair-summary": ".dubtitles.repair-summary.json",
+    "publish_gate": ".dubtitles.publish_gate.json",
+    "crash": ".dubtitles.crash.json",
+    "fail": ".dubtitles.fail",
+    "mux.log": ".dubtitles.mux.log",
+}
+
+
+def _snapshot(paths):
+    out = {}
+    for p in paths:
+        st = p.stat()
+        out[str(p)] = (p.read_bytes(), st.st_mtime_ns, stat.S_IMODE(st.st_mode))
+    return out
+
+
+def _library(tmp_path):
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    video = folder / "Show - S01E01.mkv"
+    video.write_bytes(b"video bytes")
+    stem = folder / "Show - S01E01"
+
+    import common
+
+    st = video.stat()
+    stamp = {
+        "size": st.st_size,
+        "mtime": st.st_mtime,
+        "muxed": True,
+        "version": common.TEXT_VERSION,
+        "transcribe_version": common.TRANSCRIBE_VERSION,
+        "text_version": common.TEXT_VERSION,
+        "mode": "sidecar",
+    }
+    words = {
+        "transcribe_version": common.TRANSCRIBE_VERSION,
+        "words": [{"word": " hello", "start": 0.0, "end": 1.0}],
+    }
+    contents = {
+        "done": json.dumps(stamp).encode(),
+        "text-build": json.dumps({"text_version": common.TEXT_VERSION}).encode(),
+        "stages": json.dumps({"repair": {"outcome": "ok"}}).encode(),
+        "words": json.dumps(words).encode(),
+        "conf": json.dumps([{"start": 0.0, "end": 1.0, "text": "hello"}]).encode(),
+        "qc": b'{"counters": {}}\n',
+        "repair.csv": b"orig,repaired\nhello,hello\n",
+        "repair-summary": b'{"targets": 1}\n',
+        "publish_gate": b'{"ok": true}\n',
+        "crash": b'{"msg": "old crash"}\n',
+        "fail": b"",
+        "mux.log": b"mux log line\n",
+    }
+    state_paths = {}
+    base_ns = 1_700_000_000_000_000_000
+    for i, (kind, suffix) in enumerate(KIND_SUFFIXES.items()):
+        p = folder / (stem.name + suffix)
+        p.write_bytes(contents[kind])
+        os.chmod(p, 0o640)
+        os.utime(p, ns=(base_ns + i * 1_000_000_123, base_ns + i * 1_000_000_123))
+        state_paths[kind] = p
+    parked = {}
+    for j, kind in enumerate(("conf", "qc", "words")):
+        p = folder / (stem.name + KIND_SUFFIXES[kind] + ".stale")
+        p.write_bytes(contents[kind] + b".stale")
+        os.chmod(p, 0o640)
+        ns = base_ns + 50_000_000_000 + j * 1_000_000_123
+        os.utime(p, ns=(ns, ns))
+        parked[kind] = p
+
+    safety = {}
+    safety["srt"] = folder / "Show - S01E01.eng.dubtitles.srt"
+    safety["srt"].write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n\n")
+    safety["ass"] = folder / "Show - S01E01.eng.dubtitles.ass"
+    safety["ass"].write_text("[Script Info]\n")
+    safety["backup"] = folder / ".Show - S01E01.mkv.dubtitlerr-orig"
+    safety["backup"].write_bytes(b"original video backup")
+    safety["recovery"] = folder / "Show - S01E01.dubtitles.mux-recovery"
+    safety["recovery"].write_text("recovery marker")
+    safety["bak"] = folder / "Show - S01E01.eng.dubtitles.srt.bak"
+    safety["bak"].write_text("foreign backup")
+    safety["tmp"] = folder / "Show - S01E01.eng.dubtitles.srt.tmp"
+    safety["tmp"].write_text("temp")
+    safety["muxtmp"] = folder / "Show - S01E01.muxtmp.mkv"
+    safety["muxtmp"].write_bytes(b"partial mux")
+    for k, p in safety.items():
+        ns = base_ns + 90_000_000_000 + len(k)
+        os.utime(p, ns=(ns, ns))
+    return root, video, state_paths, parked, safety
+
+
+def test_a_dangling_state_db_symlink_to_a_network_mount_is_refused(monkeypatch, tmp_path):
+    nfs = tmp_path / "nfsdir"
+    nfs.mkdir()
+    local = tmp_path / "local"
+    local.mkdir()
+    link = local / "state.db"
+    link.symlink_to(nfs / "state.db")
+    nfs_real = os.path.realpath(nfs)
+
+    def fake_fstype(_text, path):
+        return "nfs4" if os.path.realpath(path).startswith(nfs_real) else "ext4"
+
+    monkeypatch.setattr(state_store, "_mount_fstype_from_text", fake_fstype)
+    with pytest.raises(state_store.StateStoreError, match="STATE_DB=.*nfs4"):
+        state_store.connect(link)
+    assert not (nfs / "state.db").exists()
+
+
+def test_a_page_corrupt_database_is_refused_at_connect_naming_state_db(tmp_path):
+    path = tmp_path / "state.db"
+    conn = state_store.connect(path)
+    try:
+        for i in range(50):
+            state_store.put_artifact(conn, f"Show/E{i:02d}", "words", b"x" * 200)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    raw = bytearray(path.read_bytes())
+    assert len(raw) > 3 * 4096
+    raw[2 * 4096 : 2 * 4096 + 400] = b"\x00" * 400
+    path.write_bytes(raw)
+    with pytest.raises(state_store.StateStoreError, match="STATE_DB=.*(quick_check|corrupt|malformed)"):
+        state_store.connect(path)
+
+
+def test_a_refused_missing_table_database_is_not_switched_to_wal(tmp_path):
+    path = tmp_path / "state.db"
+    import sqlite3
+
+    raw = sqlite3.connect(path)
+    raw.execute("PRAGMA user_version=1")
+    raw.execute("CREATE TABLE episodes(relpath TEXT PRIMARY KEY, updated_at REAL NOT NULL)")
+    raw.execute("PRAGMA journal_mode=DELETE")
+    raw.close()
+    before = path.read_bytes()
+    with pytest.raises(state_store.StateStoreError, match="missing tables"):
+        state_store.connect(path)
+    assert path.read_bytes() == before
+    assert not (tmp_path / "state.db-wal").exists()
+
+
+def test_resolve_path_refuses_a_symlink_that_leaves_the_root_but_allows_an_internal_one(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (root / "escape").symlink_to(outside, target_is_directory=True)
+    with pytest.raises(state_store.InvalidRelpath):
+        state_store.resolve_path(root, "escape/x.json")
+
+    (root / "real").mkdir()
+    (root / "alias").symlink_to(root / "real", target_is_directory=True)
+    assert state_store.resolve_path(root, "alias/x.json") == str(root / "alias" / "x.json")
+
+
+def test_census_reports_kinds_without_changing_anything(tmp_path, capsys):
+    root, _video, state_paths, parked, safety = _library(tmp_path)
+    paths = list(state_paths.values()) + list(parked.values()) + list(safety.values())
+    before = _snapshot(paths)
+    db = tmp_path / "state.db"
+
+    rc = state_store.main(["--db", str(db), "census", str(root), "--json"])
+
+    assert rc == 0
+    assert not db.exists()
+    out = json.loads(capsys.readouterr().out)
+    assert out["files"] == len(KIND_SUFFIXES) + len(parked)
+    assert out["episodes"] == 1
+    assert out["kinds"]["done"] == {"live": 1, "parked": 0}
+    assert out["kinds"]["conf"] == {"live": 1, "parked": 1}
+    assert _snapshot(paths) == before
+
+
+def test_import_dry_run_changes_nothing(tmp_path, capsys):
+    root, _video, state_paths, parked, safety = _library(tmp_path)
+    paths = list(state_paths.values()) + list(parked.values()) + list(safety.values())
+    before = _snapshot(paths)
+    db = tmp_path / "state.db"
+
+    rc = state_store.main(["--db", str(db), "import", str(root), "--json"])
+
+    assert rc == 0
+    assert not db.exists()
+    out = json.loads(capsys.readouterr().out)
+    assert out["would_import"] == len(KIND_SUFFIXES) + len(parked)
+    assert out["conflicts"] == []
+    assert _snapshot(paths) == before
+
+
+def test_import_export_round_trip_restores_every_state_file_and_keeps_safety_files(tmp_path, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    root, video, state_paths, parked, safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    original_state = _snapshot(list(state_paths.values()) + list(parked.values()))
+    original_safety = _snapshot(list(safety.values()))
+
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    for p in list(state_paths.values()) + list(parked.values()):
+        assert not p.exists(), p
+    assert _snapshot(list(safety.values())) == original_safety
+
+    conn = state_store.connect(db)
+    try:
+        for kind, p in state_paths.items():
+            row = state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", kind)
+            assert row["payload"] == original_state[str(p)][0]
+            assert row["slot"] == "live"
+        for kind, p in parked.items():
+            row = state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", kind, "parked")
+            assert row["payload"] == original_state[str(p)][0]
+    finally:
+        conn.close()
+
+    assert state_store.main(["--db", str(db), "export", str(root), "--apply"]) == 0
+    assert _snapshot(list(state_paths.values()) + list(parked.values())) == original_state
+    assert _snapshot(list(safety.values())) == original_safety
+
+    import common
+    import generate
+
+    stamp = common.read_stamp(str(state_paths["done"]))
+    assert common.stamp_valid(stamp, str(video))
+    assert generate.partition_todo([str(video)]) == ([], [])
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", "done") is not None
+    finally:
+        conn.close()
+
+
+def test_export_dry_run_restores_nothing_and_kind_filter_limits_apply(tmp_path, capsys):
+    root, _video, state_paths, parked, safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    original_safety = _snapshot(list(safety.values()))
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+
+    rc = state_store.main(["--db", str(db), "export", str(root), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["would_write"] == len(KIND_SUFFIXES) + len(parked)
+    assert not state_paths["done"].exists()
+    assert _snapshot(list(safety.values())) == original_safety
+
+    assert state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--apply"]) == 0
+    assert state_paths["words"].exists()
+    assert parked["words"].exists()
+    assert not state_paths["done"].exists()
+    assert not parked["conf"].exists()
+
+
+def test_import_is_idempotent_for_an_unchanged_file_and_conflicts_on_a_different_one(tmp_path, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    original = _snapshot([state_paths["words"]])[str(state_paths["words"])]
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    state_paths["words"].write_bytes(original[0])
+    os.utime(state_paths["words"], ns=(original[1], original[1]))
+    os.chmod(state_paths["words"], original[2])
+
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    assert not state_paths["words"].exists()
+
+    state_paths["conf"].write_bytes(b"different bytes")
+    newer = original[1] + 10_000_000_000
+    os.utime(state_paths["conf"], ns=(newer, newer))
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+    assert rc == 1
+    assert "conflict" in capsys.readouterr().err.lower()
+    assert state_paths["conf"].exists()
+    conn = state_store.connect(db)
+    try:
+        row = state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", "conf")
+        assert row["payload"] != b"different bytes"
+    finally:
+        conn.close()
+
+
+def test_interrupted_import_resumes_and_imports_done_last(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    real_unlink = os.unlink
+    failed = []
+
+    def flaky_unlink(path):
+        if not failed:
+            failed.append(str(path))
+            raise OSError("simulated crash before unlink")
+        return real_unlink(path)
+
+    monkeypatch.setattr(state_store.os, "unlink", flaky_unlink)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+    assert rc == 1
+    assert failed
+    assert state_paths["done"].exists()
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", "words") is not None
+    finally:
+        conn.close()
+    monkeypatch.setattr(state_store.os, "unlink", real_unlink)
+
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    for p in list(state_paths.values()):
+        assert not p.exists(), p
+
+    order = []
+    real_put = state_store.put_artifact
+
+    def recording_put(conn, relpath, kind, payload, meta=None, slot="live"):
+        order.append((kind, slot))
+        return real_put(conn, relpath, kind, payload, meta=meta, slot=slot)
+
+    # Run against a fresh database to record the import order.
+    root2, _video2, _state2, _parked2, _safety2 = _library(tmp_path / "second")
+    db2 = tmp_path / "second.db"
+    monkeypatch.setattr(state_store, "put_artifact", recording_put)
+    assert state_store.main(["--db", str(db2), "import", str(root2), "--apply"]) == 0
+    monkeypatch.setattr(state_store, "put_artifact", real_put)
+    assert order[-1][0] == "done"
+    assert sum(1 for kind, slot in order if kind == "done" and slot == "live") == 1
+
+
+def test_prune_drops_only_episodes_whose_video_disappeared(tmp_path, capsys):
+    root = tmp_path / "library"
+    (root / "Show").mkdir(parents=True)
+    (root / "Show" / "Keep.mkv").write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Keep", "words", b"keep")
+        state_store.put_artifact(conn, "Show/Gone", "words", b"gone")
+    finally:
+        conn.close()
+
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["candidates"] == ["Show/Gone"]
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Gone", "words") is not None
+    finally:
+        conn.close()
+
+    assert state_store.main(["--db", str(db), "prune", str(root), "--apply"]) == 0
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Keep", "words") is not None
+        assert state_store.get_artifact(conn, "Show/Gone", "words") is None
+        assert conn.execute("SELECT count(*) FROM episodes WHERE relpath='Show/Gone'").fetchone()[0] == 0
+    finally:
+        conn.close()
