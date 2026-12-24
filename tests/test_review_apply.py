@@ -506,7 +506,6 @@ def test_pickup_cli_writes_the_request(tmp_path, monkeypatch):
 
 def test_pickup_cli_exits_nonzero_when_an_episode_cannot_be_queued(tmp_path, monkeypatch, capsys):
     root, _ = _waiting(tmp_path)
-    loose = root / "Loose - S01E01"
     (root / "Loose - S01E01.mkv").write_text("")
     (root / "Loose - S01E01.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
     os.utime(root / "Loose - S01E01.mkv", (1000, 1000))

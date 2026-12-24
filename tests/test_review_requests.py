@@ -1505,7 +1505,12 @@ def test_request_scope_keeps_whole_show_requests_when_no_exact_episode_is_given(
         ("Show - S01E05 - Episode2", 1, ["Show - S01E05 - Episode2.mkv"], ["Show - S01E02 - Episode2.mkv"]),
         ("Show - S01E05 - Title [E12]", 1, ["Show - S01E05 - Title [E12].mkv"], ["Show - S01E12 - Title [E12].mkv"]),
         ("Boss01e02 - S02E05", 2, ["Boss01e02 - S02E05.mkv"], ["Boss01e02 - S01E02.mkv"]),
-        ("Show - S01E05 - Title [E1234567]", 1, ["Show - S01E05 - Title [E1234567].mkv"], ["Show - S01E05 - Title [E1234567].mkv"]),
+        (
+            "Show - S01E05 - Title [E1234567]",
+            1,
+            ["Show - S01E05 - Title [E1234567].mkv"],
+            ["Show - S01E05 - Title [E1234567].mkv"],
+        ),
     ],
 )
 def test_queue_rebuild_parses_only_the_anchored_episode_code(tmp_path, name, season, wanted, unwanted):
@@ -1552,7 +1557,5 @@ def test_a_request_episode_path_must_stay_inside_the_show_folder(tmp_path):
             {"show": "Show", "episode_path": "../Other/Show - S01E05"}, anime_root=str(root), requests_dir=str(rdir)
         )
     with pytest.raises(Refused):
-        review_requests.queue_rebuild(
-            str(root / "Other" / "Show - S01E05"), "Show", anime_root=str(root), requests_dir=str(rdir)
-        )
+        review_requests.queue_rebuild(str(root / "Other" / "Show - S01E05"), "Show", anime_root=str(root), requests_dir=str(rdir))
     assert not list(rdir.glob("*.json")) if rdir.exists() else True
