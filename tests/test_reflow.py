@@ -940,6 +940,76 @@ def test_reflow_squeezed_clamped_tail_merges_trailing_cards_instead_of_raising(w
     assert len(cards) < len(words)
 
 
+def test_squeezed_tail_merge_touches_only_the_trailing_cards():
+    """A clamped tail may merge the last card into its predecessor, but it must not
+    re-group earlier cards: merging the first two instead of the last two would still keep
+    word order and bounds yet ship a giant opening card."""
+    words = [
+        mkword("Opening one.", 0.0, 1.0, seg=0),
+        mkword("Opening two.", 2.0, 3.0, seg=1),
+        mkword("Hi.", 7.994, 8.734, seg=2),
+        mkword("Yes.", 9.876, 9.958, seg=3),
+        mkword("Tail.", 10.3, 10.6, seg=4),
+    ]
+    segments = _segments_from_words(words)
+    hi = 10.0
+    prefix_words = [w for w in words if w["start"] < hi - reflow.EPS]
+    prefix_cards = reflow.reflow(prefix_words, segments, audio_duration=hi)
+    cards = reflow.reflow(words, segments, audio_duration=hi)
+
+    assert [c["text"] for c in cards] == ["Opening one.", "Opening two.", "Hi.", "Yes. Tail."]
+    assert cards[:-1] == prefix_cards[:-1], "cards before the merged tail must equal the prefix-only output"
+    assert cards[-1]["text"].split() == prefix_cards[-1]["text"].split() + ["Tail."]
+
+
+def test_reflow_lone_clamped_tail_word_is_not_spread_back_over_the_whole_silence():
+    """A lone word clamped to the audio end should start near the end (one MIN_DUR of
+    reveal), not seconds early over the silence before it."""
+    words = [mkword("Hi.", 0.0, 1.0, seg=0), mkword("End.", 5.0, 5.0, seg=1)]
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=5.0)
+
+    assert [c["text"] for c in cards] == ["Hi.", "End."]
+    assert cards[1]["start"] >= 5.0 - reflow.MIN_DUR - reflow.EPS
+    assert cards[1]["start"] > 4.0, "the clamped tail word must not be revealed seconds early"
+    assert cards[1]["end"] <= 5.0 + reflow.EPS
+
+
+def _dense_sentences_with_optional_tail(add_tail):
+    """Thirty five-word sentences 0.25s long, 0.05s apart: the in-range prefix is already
+    an infeasible cascade (raises at card 10). Optionally append one word past the end."""
+    words = []
+    segments = []
+    t = 0.0
+    for i in range(30):
+        for j in range(5):
+            start = round(t + 0.25 * j / 5, 4)
+            end = round(t + 0.25 * (j + 1) / 5, 4)
+            words.append(mkword("word" if j < 4 else "end.", start, end, seg=i))
+        segments.append({"start": round(t, 4), "end": round(t + 0.25, 4), "no_speech_prob": 0.1})
+        t = round(t + 0.3, 4)
+    hi = round(t - 0.05, 3)
+    if add_tail:
+        words.append(mkword("Tail.", round(hi + 0.5, 4), round(hi + 0.6, 4), seg=30))
+        segments.append({"start": round(hi + 0.5, 4), "end": round(hi + 0.6, 4), "no_speech_prob": 0.1})
+    return words, segments, hi
+
+
+def test_time_cards_genuine_in_range_cascade_still_raises_with_a_clamped_tail():
+    groups = _dense_no_slack_chain() + [[mkword("Tail.", 4.0, 4.1, seg=0)]]
+    with pytest.raises(reflow.CascadeInfeasible):
+        reflow.time_cards(groups, audio_duration=3.0)
+
+
+def test_reflow_genuine_in_range_cascade_still_raises_with_a_word_past_end():
+    words, segments, hi = _dense_sentences_with_optional_tail(add_tail=False)
+    with pytest.raises(reflow.CascadeInfeasible):
+        reflow.reflow(words, segments, audio_duration=hi)
+    words, segments, hi = _dense_sentences_with_optional_tail(add_tail=True)
+    with pytest.raises(reflow.CascadeInfeasible):
+        reflow.reflow(words, segments, audio_duration=hi)
+
+
 def test_time_cards_direct_squeezed_tail_merges_trailing_groups():
     groups = [
         [mkword("Hi.", 7.994, 8.734, seg=0)],

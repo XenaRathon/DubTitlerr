@@ -367,9 +367,11 @@ def test_random_out_of_range_tails_do_not_raise_and_keep_cards_ordered_inside_au
         prefix = [w for w in words if w["start"] < hi - reflow.EPS]
         if prefix:
             try:
-                reflow.reflow(prefix, segments, audio_duration=hi)
+                prefix_cards = reflow.reflow(prefix, segments, audio_duration=hi)
             except reflow.CascadeInfeasible:
                 continue  # genuine in-range dense cascade: allowed to raise as before
+        else:
+            prefix_cards = []
         checked += 1
         cards = reflow.reflow(words, segments, audio_duration=hi)
         assert cards
@@ -381,6 +383,23 @@ def test_random_out_of_range_tails_do_not_raise_and_keep_cards_ordered_inside_au
         for prev, nxt in zip(cards, cards[1:], strict=False):
             assert nxt["start"] > prev["start"], seed
             assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS, seed
+        # Only trailing cards may be merged: every card before the first card holding a
+        # clamped tail word must keep the prefix-only grouping, and the remaining prefix
+        # words (if any were absorbed) plus all tail words must follow in order.
+        prefix_tokens = [t for c in prefix_cards for t in c["text"].split()]
+        tail_tokens = [t for w in words if w["start"] >= hi - reflow.EPS for t in w["text"].split()]
+        card_tokens = [c["text"].split() for c in cards]
+        total = 0
+        tail_start = len(cards)
+        for idx, tokens in enumerate(card_tokens):
+            if total + len(tokens) > len(prefix_tokens):
+                tail_start = idx
+                break
+            total += len(tokens)
+        assert card_tokens[:tail_start] == [c["text"].split() for c in prefix_cards[:tail_start]], seed
+        assert [t for tokens in card_tokens[tail_start:] for t in tokens] == [
+            t for c in prefix_cards[tail_start:] for t in c["text"].split()
+        ] + tail_tokens, seed
     assert checked >= 50
 
 
