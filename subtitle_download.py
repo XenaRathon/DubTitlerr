@@ -293,6 +293,10 @@ def is_safe_relative_repo_path(path) -> bool:
     backslash, query, fragment, NUL/control, or `.`/`..` segment at any decoding depth."""
     if not isinstance(path, str) or not path or path.startswith("/"):
         return False
+    try:
+        path.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
     if any(char in path for char in ("\\", "?", "#", "\x00")):
         return False
     if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
@@ -346,7 +350,10 @@ def _repo_url(base_url: str | None, relative: str) -> str:
         raise SubtitleDownloadError("refusing a repository path with dot segments", status=502)
     if relative.startswith("/") or "\\" in relative or "?" in relative or "#" in relative:
         raise SubtitleDownloadError("refusing an unsafe repository path", status=502)
-    encoded = "/".join(urllib.parse.quote(part, safe="") for part in relative.split("/"))
+    try:
+        encoded = "/".join(urllib.parse.quote(part, safe="") for part in relative.split("/"))
+    except UnicodeEncodeError as exc:
+        raise SubtitleDownloadError("refusing an unsafe repository path", status=502) from exc
     return base + encoded
 
 
@@ -657,7 +664,14 @@ def _human_review_reason(stem: str, show: str, roots: list[str]) -> str:
         return "A human review is recorded for this episode; refusing to overwrite it."
     raw_show = os.path.basename(os.path.dirname(os.path.dirname(safe_stem)))
     stores = []
-    for candidate in dict.fromkeys([raw_show, _norm(raw_show), show]):
+    names = [
+        raw_show,
+        _norm(raw_show),
+        unicodedata.normalize("NFD", raw_show),
+        show,
+        unicodedata.normalize("NFD", show),
+    ]
+    for candidate in dict.fromkeys(names):
         if candidate:
             stores.append(decisions.load(candidate, decisions.DECISIONS_DIR))
     if any(decisions.removals_for(store, safe_stem) for store in stores):
@@ -955,8 +969,7 @@ def _write_stamp_exclusive(
         label="library root",
     )
     try:
-        mode = common.output_mode()
-        common.write_stamp(tmp_stamp, video, mode=mode, sidecar=os.path.basename(dest))
+        common.write_stamp(tmp_stamp, video, mode="sidecar", sidecar=os.path.basename(dest))
         with open(tmp_stamp, encoding="utf-8") as handle:
             doc = json.load(handle)
         if sidecar_stat is not None:

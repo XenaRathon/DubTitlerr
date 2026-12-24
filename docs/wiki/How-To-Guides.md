@@ -840,7 +840,7 @@ Near matches and retiming are story #222.
 **What is refused:** an existing subtitle file for the episode (including `.sup`, and any `Subs/` folder beside the
 video), an existing stamp, a video that already carries a Dubtitles track, or an episode with human review evidence (a
 resolved unresolved entry, a recorded line removal, or a reviewed card, including a `conf.json` stored under
-`OUTPUT_ROOT` and a decisions store named by the raw NFD show folder or its NFC form). A failed download leaves the
+`OUTPUT_ROOT` and a decisions store named by the raw show folder or its NFC or NFD form). A failed download leaves the
 files untouched. The download uses a fixed host and a fixed repository path, refuses dot segments in paths or redirect
 targets (raw or percent-encoded), refuses redirects off that host or outside that repository path, and enforces byte,
 decompressed-size and wall-clock time limits on the whole response including slow-drip headers and body.
