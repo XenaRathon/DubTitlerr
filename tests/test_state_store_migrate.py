@@ -928,3 +928,349 @@ def test_export_apply_exits_nonzero_when_a_row_is_skipped(tmp_path, capsys):
     assert rc != 0
     assert out["skipped"]
     assert out["files"] == []
+
+
+def _episode_library(tmp_path, count=3):
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    state_paths = {}
+    base_ns = 1_700_000_000_000_000_000
+    for ep in range(1, count + 1):
+        name = f"Show - S01E{ep:02d}"
+        for i, kind in enumerate(("words", "conf", "qc", "mux.log")):
+            path = folder / (name + KIND_SUFFIXES[kind])
+            path.write_bytes(f"{name}:{kind}\n".encode())
+            os.chmod(path, 0o640)
+            ns = base_ns + ep * 10_000_000 + i * 1_000_000
+            os.utime(path, ns=(ns, ns))
+            state_paths[(name, kind)] = path
+    return root, state_paths
+
+
+def _replace_lease(db, key, *, owner="builder", token="external", expires_in=3600.0):
+    conn = state_store.connect(db)
+    try:
+        now = time.time()
+        with state_store.transaction(conn):
+            conn.execute(
+                "INSERT INTO episodes(relpath, updated_at) VALUES(?,?) ON CONFLICT(relpath) DO NOTHING",
+                (key, now),
+            )
+            conn.execute("DELETE FROM episode_leases WHERE relpath=?", (key,))
+            conn.execute(
+                "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
+                (key, owner, token, now, now, now + expires_in),
+            )
+    finally:
+        conn.close()
+
+
+def _lease_rows(db):
+    conn = state_store.connect(db)
+    try:
+        return {row["relpath"]: dict(row) for row in conn.execute("SELECT relpath, owner, token, expires_at FROM episode_leases")}
+    finally:
+        conn.close()
+
+
+def _path_key(root, path):
+    return os.path.relpath(str(path), str(root)).replace(os.sep, "/").split(".dubtitles")[0]
+
+
+def _prune_library(tmp_path):
+    root = tmp_path / "library"
+    (root / "Show").mkdir(parents=True)
+    (root / "Show" / "Keep.mkv").write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Keep", "words", b"keep")
+        for key in ("Show/Gone1", "Show/Gone2", "Show/Gone3"):
+            state_store.put_artifact(conn, key, "words", b"gone")
+    finally:
+        conn.close()
+    return root, db
+
+
+def test_import_takes_leases_per_episode_and_finishes_after_the_lease_ttl(tmp_path, monkeypatch):
+    root, state_paths = _episode_library(tmp_path, 3)
+    db = tmp_path / "state.db"
+    clock = [1000.0]
+    monkeypatch.setattr(state_store.time, "time", lambda: clock[0])
+    real_read = state_store._read_legacy
+    first_leases = {}
+
+    def slow_read(path):
+        clock[0] += 80.0
+        key = _path_key(root, path)
+        if key not in first_leases:
+            first_leases[key] = _lease_rows(db)
+        return real_read(path)
+
+    monkeypatch.setattr(state_store, "_read_legacy", slow_read)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+
+    assert rc == 0
+    assert all(not path.exists() for path in state_paths.values())
+    assert first_leases
+    for key, leases in first_leases.items():
+        assert set(leases) == {key}, (key, leases)
+        assert leases[key]["owner"] == "state-migrate"
+    assert _lease_rows(db) == {}
+
+
+def test_export_takes_leases_per_episode_and_finishes_after_the_lease_ttl(tmp_path, monkeypatch):
+    root, state_paths = _episode_library(tmp_path, 3)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    clock = [1000.0]
+    monkeypatch.setattr(state_store.time, "time", lambda: clock[0])
+    real_write = state_store._write_export_file
+    first_leases = {}
+
+    def slow_write(dest, payload, meta):
+        clock[0] += 80.0
+        key = _path_key(root, dest)
+        if key not in first_leases:
+            first_leases[key] = _lease_rows(db)
+        return real_write(dest, payload, meta)
+
+    monkeypatch.setattr(state_store, "_write_export_file", slow_write)
+    rc = state_store.main(["--db", str(db), "export", str(root), "--apply"])
+
+    assert rc == 0
+    assert all(path.exists() for path in state_paths.values())
+    assert first_leases
+    for key, leases in first_leases.items():
+        assert set(leases) == {key}, (key, leases)
+        assert leases[key]["owner"] == "state-migrate"
+    assert _lease_rows(db) == {}
+
+
+def test_prune_takes_leases_per_episode_and_finishes_after_the_lease_ttl(tmp_path, monkeypatch, capsys):
+    root, db = _prune_library(tmp_path)
+    clock = [1000.0]
+    monkeypatch.setattr(state_store.time, "time", lambda: clock[0])
+    real_state = state_store._episode_video_state
+    first_leases = {}
+
+    def slow_state(root_arg, relpath):
+        if not first_leases:
+            first_leases["at_scan"] = _lease_rows(db)
+        clock[0] += 200.0
+        return real_state(root_arg, relpath)
+
+    monkeypatch.setattr(state_store, "_episode_video_state", slow_state)
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply", "--force", "--json"])
+
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert first_leases == {"at_scan": {}}
+    assert out["removed"] == 3
+    assert out["lease_skips"] == []
+    conn = state_store.connect(db)
+    try:
+        assert conn.execute("SELECT count(*) FROM episodes").fetchone()[0] == 1
+    finally:
+        conn.close()
+    assert _lease_rows(db) == {}
+
+
+def test_import_skips_an_episode_leased_mid_run_and_continues(tmp_path, monkeypatch, capsys):
+    root, state_paths = _episode_library(tmp_path, 3)
+    db = tmp_path / "state.db"
+    e1 = "Show/Season 1/Show - S01E01"
+    e2 = "Show/Season 1/Show - S01E02"
+    e3 = "Show/Season 1/Show - S01E03"
+    real_read = state_store._read_legacy
+    injected = [False]
+
+    def racing_read(path):
+        data, st = real_read(path)
+        if not injected[0] and str(path).endswith("Show - S01E01.dubtitles.words.json"):
+            injected[0] = True
+            _replace_lease(db, e2)
+        return data, st
+
+    monkeypatch.setattr(state_store, "_read_legacy", racing_read)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply", "--json"])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+
+    assert rc == 1
+    assert [entry["relpath"] for entry in out["lease_skips"]] == [e2]
+    assert any(entry["path"] == e2 for entry in out["skipped"])
+    assert "lease" in captured.err.lower()
+    for (name, _kind), path in state_paths.items():
+        assert path.exists() is (name == "Show - S01E02")
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, e1, "words") is not None
+        assert state_store.get_artifact(conn, e2, "words") is None
+        assert state_store.get_artifact(conn, e3, "words") is not None
+    finally:
+        conn.close()
+    leases = _lease_rows(db)
+    assert set(leases) == {e2}
+    assert leases[e2]["owner"] == "builder"
+    assert leases[e2]["token"] == "external"
+
+
+def test_import_rechecks_the_lease_before_unlinking_and_continues(tmp_path, monkeypatch, capsys):
+    root, state_paths = _episode_library(tmp_path, 2)
+    db = tmp_path / "state.db"
+    e1 = "Show/Season 1/Show - S01E01"
+    e2 = "Show/Season 1/Show - S01E02"
+    real_put = state_store.put_artifact
+    injected = [False]
+
+    def taking_over_put(conn, relpath, kind, payload, meta=None, slot="live"):
+        result = real_put(conn, relpath, kind, payload, meta=meta, slot=slot)
+        if not injected[0] and relpath == e1 and kind == "words" and slot == "live":
+            injected[0] = True
+            _replace_lease(db, e1)
+        return result
+
+    monkeypatch.setattr(state_store, "put_artifact", taking_over_put)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply", "--json"])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+
+    assert rc == 1
+    assert [entry["relpath"] for entry in out["lease_skips"]] == [e1]
+    assert "lease" in captured.err.lower()
+    assert state_paths[("Show - S01E01", "words")].exists()
+    assert all(not path.exists() for (name, _kind), path in state_paths.items() if name == "Show - S01E02")
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, e1, "words") is not None
+        assert state_store.get_artifact(conn, e2, "words") is not None
+    finally:
+        conn.close()
+
+
+def test_export_skips_an_episode_leased_mid_run_and_continues(tmp_path, monkeypatch, capsys):
+    root, state_paths = _episode_library(tmp_path, 3)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    e1 = "Show/Season 1/Show - S01E01"
+    e2 = "Show/Season 1/Show - S01E02"
+    real_state = state_store._export_file_state
+    injected = [False]
+
+    def racing_state(dest, payload, meta):
+        result = real_state(dest, payload, meta)
+        if not injected[0] and _path_key(root, dest) == e1:
+            injected[0] = True
+            _replace_lease(db, e2)
+        return result
+
+    monkeypatch.setattr(state_store, "_export_file_state", racing_state)
+    rc = state_store.main(["--db", str(db), "export", str(root), "--apply", "--json"])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+
+    assert rc == 1
+    assert [entry["relpath"] for entry in out["lease_skips"]] == [e2]
+    assert any(entry["path"] == e2 for entry in out["skipped"])
+    assert "lease" in captured.err.lower()
+    for (name, _kind), path in state_paths.items():
+        assert path.exists() is (name != "Show - S01E02")
+
+
+def test_export_rechecks_the_lease_before_writing_and_skips_the_episode(tmp_path, monkeypatch, capsys):
+    root, state_paths = _episode_library(tmp_path, 2)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    e1 = "Show/Season 1/Show - S01E01"
+    real_state = state_store._export_file_state
+    injected = [False]
+
+    def taking_over_state(dest, payload, meta):
+        result = real_state(dest, payload, meta)
+        if not injected[0] and _path_key(root, dest) == e1:
+            injected[0] = True
+            _replace_lease(db, e1)
+        return result
+
+    monkeypatch.setattr(state_store, "_export_file_state", taking_over_state)
+    rc = state_store.main(["--db", str(db), "export", str(root), "--apply", "--json"])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+
+    assert rc == 1
+    assert [entry["relpath"] for entry in out["lease_skips"]] == [e1]
+    assert all(not path.exists() for (name, _kind), path in state_paths.items() if name == "Show - S01E01")
+    assert all(path.exists() for (name, _kind), path in state_paths.items() if name == "Show - S01E02")
+
+
+def test_prune_skips_an_episode_leased_mid_run_and_continues(tmp_path, monkeypatch, capsys):
+    root, db = _prune_library(tmp_path)
+    real_state = state_store._episode_video_state
+    injected = [False]
+
+    def racing_state(root_arg, relpath):
+        result = real_state(root_arg, relpath)
+        if not injected[0] and relpath == "Show/Gone1":
+            injected[0] = True
+            _replace_lease(db, "Show/Gone2")
+        return result
+
+    monkeypatch.setattr(state_store, "_episode_video_state", racing_state)
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply", "--force", "--json"])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+
+    assert rc == 1
+    assert [entry["relpath"] for entry in out["lease_skips"]] == ["Show/Gone2"]
+    assert any(entry["relpath"] == "Show/Gone2" for entry in out["skipped"])
+    assert "lease" in captured.err.lower()
+    assert out["removed"] == 2
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Gone1", "words") is None
+        assert state_store.get_artifact(conn, "Show/Gone2", "words") is not None
+        assert state_store.get_artifact(conn, "Show/Gone3", "words") is None
+        assert state_store.get_artifact(conn, "Show/Keep", "words") is not None
+    finally:
+        conn.close()
+
+
+def test_prune_rechecks_the_lease_before_deleting_an_episode(tmp_path, monkeypatch, capsys):
+    root, db = _prune_library(tmp_path)
+    target = "Show/Gone1"
+    real_verify = state_store._verify_migration_lease
+    injected = [False]
+
+    def taking_over_verify(conn, relpath, token):
+        if relpath == target and not injected[0]:
+            injected[0] = True
+            now = time.time()
+            conn.execute("DELETE FROM episode_leases WHERE relpath=?", (relpath,))
+            conn.execute(
+                "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
+                (relpath, "builder", "external", now, now, now + 3600),
+            )
+        return real_verify(conn, relpath, token)
+
+    monkeypatch.setattr(state_store, "_verify_migration_lease", taking_over_verify)
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply", "--force", "--json"])
+    captured = capsys.readouterr()
+    out = json.loads(captured.out)
+
+    assert rc == 1
+    assert injected[0] is True
+    assert [entry["relpath"] for entry in out["lease_skips"]] == [target]
+    assert any(entry["relpath"] == target for entry in out["skipped"])
+    assert "lease" in captured.err.lower()
+    assert out["removed"] == 2
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, target, "words") is not None
+        assert state_store.get_artifact(conn, "Show/Gone2", "words") is None
+        assert state_store.get_artifact(conn, "Show/Gone3", "words") is None
+    finally:
+        conn.close()
