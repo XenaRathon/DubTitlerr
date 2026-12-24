@@ -468,6 +468,20 @@ main {
   border-radius: var(--radius);
   overflow: hidden;
 }
+/* The save bar sticks to the viewport while a long answer is on screen. `hidden` would make
+   the panel the scrollport and stop the bar (and its refused-save message) sticking, so the
+   panel's rounded corners are carried by its first and last children instead. */
+.review-panel {
+  overflow-x: clip;
+  overflow-y: visible;
+  min-width: 0;
+}
+.review-panel > .review-title {
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+.review-panel > .save-bar {
+  border-radius: 0 0 var(--radius) var(--radius);
+}
 .panel-title {
   display: flex;
   align-items: center;
@@ -1023,6 +1037,9 @@ textarea {
   min-height: 32px;
 }
 .save-bar {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
   padding: 14px 20px;
   background: var(--surface);
   border-top: 1px solid var(--border);
@@ -1031,6 +1048,18 @@ textarea {
   gap: 12px;
   align-items: center;
   flex-wrap: wrap;
+}
+.save-actions {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.save-error {
+  margin: 0;
+  color: var(--bad);
+  font-size: 13px;
+  line-height: 1.4;
+  max-width: 420px;
 }
 .save-bar > div {
   display: flex;
@@ -1633,6 +1662,11 @@ code,
   }
   .save-bar > div:last-child {
     justify-content: space-between;
+    flex-wrap: wrap;
+  }
+  .save-bar .save-error {
+    flex-basis: 100%;
+    max-width: none;
   }
   .save-bar .primary {
     flex: 1;
