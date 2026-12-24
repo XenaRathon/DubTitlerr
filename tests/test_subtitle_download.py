@@ -455,6 +455,33 @@ def test_a_recorded_line_removal_counts_as_human_review(tmp_path, repo, monkeypa
     assert not Path(stem + common.STAMP_SUFFIX).exists()
 
 
+def test_a_recorded_decision_under_output_root_counts_as_human_review(tmp_path, repo, monkeypatch):
+    """issue #48: generate.py writes conf.json through out_for, so review protection must
+    read the OUTPUT_ROOT copy rather than the bare media path and silently miss verdicts."""
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    media = tmp_path / "media"
+    out_root = tmp_path / "out"
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(out_root))
+    ddir = tmp_path / "decisions"
+    ddir.mkdir()
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    conf_path = Path(common.out_for(stem + ".dubtitles.conf.json"))
+    assert conf_path.is_relative_to(out_root)
+    conf_path.write_text(json.dumps([{"start": 1.0, "end": 3.0, "text": "Hello, world!"}]), encoding="utf-8")
+    assert not Path(stem + ".dubtitles.conf.json").exists()
+    store = decisions.record({}, "Hello, world!", "Hello, worlds!", "reject")
+    assert decisions.save(store, SHOW, str(ddir))
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 409
+    assert "review" in str(exc.value).lower()
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
 def test_a_failed_hash_verification_leaves_every_file_untouched(tmp_path, repo):
     entry, compressed, srt = _manifest_entry()
     repo.put_manifest([entry])
@@ -673,6 +700,57 @@ def test_a_redirect_on_the_same_host_is_followed(tmp_path, repo):
     stem, duration = _episode(tmp_path)
 
     assert sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)["found"] is True
+
+
+def _prefixed_manifest(repo):
+    prefix = "XenaRathon/DubTitlerr-subtitles/master/"
+    entry, _compressed, _srt = _manifest_entry()
+    raw = json.dumps([entry]).encode("utf-8")
+    manifest_path = f"/{prefix}manifest/{SHOW}.json"
+    repo.files[manifest_path] = raw
+    return repo.base + prefix, manifest_path, raw
+
+
+def test_a_same_origin_redirect_to_another_repo_is_refused(tmp_path, repo):
+    base_url, manifest_path, raw = _prefixed_manifest(repo)
+    repo.files[f"/evil/repo/{SHOW}.json"] = raw
+    repo.redirects[manifest_path] = f"/evil/repo/{urllib.parse.quote(SHOW)}.json"
+    stem, duration = _episode(tmp_path)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=base_url, probe=lambda video: duration)
+
+    assert exc.value.status == 502
+    assert "redirect" in str(exc.value).lower()
+    assert f"/evil/repo/{SHOW}.json" not in repo.requests
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_same_origin_redirect_with_dot_segments_is_refused(tmp_path, repo):
+    prefix = "XenaRathon/DubTitlerr-subtitles/master/"
+    base_url, manifest_path, raw = _prefixed_manifest(repo)
+    repo.files[f"/{prefix}evil/{SHOW}.json"] = raw
+    repo.redirects[manifest_path] = f"/{prefix}manifest/../evil/{urllib.parse.quote(SHOW)}.json"
+    stem, duration = _episode(tmp_path)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=base_url, probe=lambda video: duration)
+
+    assert exc.value.status == 502
+    assert "redirect" in str(exc.value).lower()
+    assert f"/{prefix}evil/{SHOW}.json" not in repo.requests
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_redirect_within_the_fixed_repository_is_followed(tmp_path, repo):
+    prefix = "XenaRathon/DubTitlerr-subtitles/master/"
+    base_url, manifest_path, raw = _prefixed_manifest(repo)
+    repo.files[f"/{prefix}moved/{SHOW}.json"] = raw
+    repo.redirects[manifest_path] = f"/{prefix}moved/{urllib.parse.quote(SHOW)}.json"
+    stem, duration = _episode(tmp_path)
+
+    result = sd.lookup(stem, base_url=base_url, probe=lambda video: duration)
+    assert result["found"] is True
 
 
 def test_manifest_and_subtitle_size_limits_are_enforced(tmp_path, repo, monkeypatch):

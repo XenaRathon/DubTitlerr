@@ -24,6 +24,9 @@ test('an exact shared subtitle shows its source and review status and downloads 
   await expect(match).toContainText('unreviewed');
   await expect(match).toContainText('Neon Harbor - S01E01');
   await expect(match).toContainText('Season 01');
+  const episodeBase = 'subtitles/Neon Harbor/Season 01/Neon Harbor - S01E01';
+  await expect(match).toContainText(`${episodeBase}.ass.xz`);
+  await expect(match).toContainText(`${episodeBase}.srt`);
   await expect(page.getByRole('button', { name: 'Download .ass (signs and songs)' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Download .srt (dialogue only)' })).toBeVisible();
   await expectNoAxeViolations(page);
