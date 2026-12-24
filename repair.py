@@ -1415,6 +1415,41 @@ def queue_proposal(stem, queued, original, proposed, **fields):
     return "queued"
 
 
+def _reopen_unmatched_removals(stem, unmatched_removals):
+    """Reopen the review queue entry a Remove line verdict resolved when the rebuilt card no
+    longer matches that removal, so the line is held and shown as a decision again.
+
+    A removal verdict resolves the (original, proposed) queue entry when the reviewer saves
+    it. If re-transcribe/reflow shifts the card outside the removal's window, the removal
+    stops applying; without this the resolved entry would make queue_proposal() treat the
+    pair as settled and the line would ship unreviewed with nothing left in the inbox."""
+    queued = unresolved.items(stem)
+    reopened = 0
+    for removal in unmatched_removals:
+        if not isinstance(removal, dict):
+            continue
+        orig = removal.get("orig", "")
+        proposed = removal.get("proposed", "")
+        if not orig or not proposed:
+            continue
+        matches = [
+            i
+            for i, e in enumerate(queued)
+            if decisions.key(e.get("original_text", "")) == orig and decisions.key(e.get("proposed_text", "")) == proposed
+        ]
+        if not matches or any(not queued[i].get("resolved") for i in matches):
+            continue
+        index = matches[-1]
+        if not unresolved.reopen(stem, index):
+            continue
+        queued[index]["resolved"] = False
+        queued[index].pop("accepted", None)
+        queued[index].pop("note", None)
+        queued[index]["reopened"] = int(queued[index].get("reopened") or 0) + 1
+        reopened += 1
+    return reopened
+
+
 def _process_episode(conf_path):
     stem = conf_path[: -len(CONF_SUFFIX)]
     srt = stem + SRT_SUFFIX
@@ -1461,6 +1496,9 @@ def _process_episode(conf_path):
     removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, conf)
     removed_flags = [i in removed_cards for i in range(len(conf))]
     if unmatched_removals:
+        reopened = _reopen_unmatched_removals(stem, unmatched_removals)
+        if reopened:
+            log(f"  REOPENED {reopened} queue entry(ies) for unmatched Remove line verdict(s) in {os.path.basename(stem)}.")
         for removal in unmatched_removals:
             log(
                 f"  WARNING {os.path.basename(stem)}: saved Remove line at {removal.get('line_start')}s matched no card;"
