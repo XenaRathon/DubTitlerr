@@ -377,6 +377,18 @@ def test_max_output_tokens_for_seconds_is_bounded_by_chunk_length():
     assert m.max_output_tokens_for_seconds(None) <= m.MAX_OUTPUT_TOKENS
 
 
+def test_output_token_cap_pins_the_safety_factor_and_margin():
+    m = _mod()
+    assert m.CHUNK_OUTPUT_TOKEN_SAFETY_FACTOR == 2.0
+    assert m.CHUNK_OUTPUT_TOKEN_MARGIN == 256
+    assert m.MIN_OUTPUT_TOKENS == 512
+    assert m.MAX_OUTPUT_TOKENS == 8192
+    assert m.max_output_tokens_for_seconds(420.0) == 2706
+    assert m.max_output_tokens_for_seconds(600.0) == 3756
+    assert m.max_output_tokens_for_seconds(0.5) == 512
+    assert m.max_output_tokens_for_seconds(None) == 8192
+
+
 def test_each_chunk_request_is_capped_by_its_own_duration(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
     wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
@@ -800,6 +812,71 @@ def test_a_word_in_reply_text_missing_from_timed_words_is_refused_not_dropped(tm
 
     message = str(raised.value).lower()
     assert "missing" in message and "timed words" in message
+
+
+@pytest.mark.parametrize(
+    "text,word_texts",
+    [
+        ("Hello, world!", ["Hello", "world"]),
+        ("Hello, world!", ["HELLO", "WORLD"]),
+        ("Don\u2019t stop.", ["Dont", "stop"]),
+        ("Wait... what?", ["Wait", "what"]),
+        ("well-known", ["well", "known"]),
+        ("$1,000, 50%.", ["1,000", "50"]),
+        ("Wait\u2026 \u266a okay?", ["Wait", "okay"]),
+        ("Line one.\nLine two!", ["Line", "one", "Line", "two"]),
+    ],
+)
+def test_punctuation_and_casing_differences_between_text_and_words_are_accepted(tmp_path, monkeypatch, text, word_texts):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [(word, 0.1 + i * 0.1, 0.15 + i * 0.1) for i, word in enumerate(word_texts)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert [[w.word for w in segment.words] for segment in result.segments] == [word_texts]
+
+
+@pytest.mark.parametrize(
+    "text,word_texts",
+    [
+        ("[laughs] Okay.", ["Okay."]),
+        ("[music] [applause] Hello.", ["Hello"]),
+        ("Okay. [laughs]", ["Okay"]),
+        ("(laughs) Okay.", ["Okay"]),
+        ("{sighs} Fine.", ["Fine"]),
+    ],
+)
+def test_bracketed_non_speech_tags_in_reply_text_are_ignored(tmp_path, monkeypatch, text, word_texts):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [(word, 0.1 + i * 0.1, 0.15 + i * 0.1) for i, word in enumerate(word_texts)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert result.segments[0].text == text
+    assert [w.word for w in result.segments[0].words] == word_texts
+
+
+@pytest.mark.parametrize(
+    "text,word_texts",
+    [
+        ("Caf\u00e9.", ["Cafe\u0301"]),
+        ("Cafe\u0301.", ["Caf\u00e9"]),
+        ("Ame\u0301lie and E\u0301cole.", ["Am\u00e9lie", "and", "École"]),
+    ],
+)
+def test_nfc_normalised_text_and_words_are_not_refused_for_unicode_composition(tmp_path, monkeypatch, text, word_texts):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [(word, 0.1 + i * 0.1, 0.15 + i * 0.1) for i, word in enumerate(word_texts)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    result = provider.run(_request(wav, duration_seconds=1.0))
+
+    assert [[w.word for w in segment.words] for segment in result.segments] == [word_texts]
 
 
 def test_duration_value_requires_finite_non_negative_numbers():
