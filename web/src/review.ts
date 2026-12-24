@@ -37,3 +37,11 @@ export function changedWordCount(original: string, proposed: string) {
     .filter((p) => p.removed)
     .reduce((n, p) => n + (p.value.match(/[\p{L}\p{N}]+/gu)?.length ?? 0), 0);
 }
+
+/** The first staged correction with no visible text, i.e. the row that blocks a save. */
+export function blockingCorrection<T extends { id: string }>(
+  rows: T[],
+  drafts: Record<string, { verdict: string; text: string }>,
+): T | undefined {
+  return rows.find((row) => drafts[row.id]?.verdict === 'correct' && blank(drafts[row.id].text));
+}
