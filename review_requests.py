@@ -487,6 +487,8 @@ def create(
                                 and existing.get("episode_re") == clean["episode_re"]
                                 and existing.get("episode_path") == clean["episode_path"]
                                 and existing.get("force") == clean.get("force")
+                                and existing.get("video_size") == clean.get("video_size")
+                                and existing.get("video_mtime_ns") == clean.get("video_mtime_ns")
                             ):
                                 return 409, {
                                     "error": "identical request already pending",
@@ -644,7 +646,8 @@ def queue_rebuild(
     folder (merge_pass.sh -> request_scope), so a sibling sidecar is never touched; the
     episode filter keeps the generate loop on the same episode (which has a loose .srt, so
     generate.py skips it as already-srt). Returns what create() returns: 201 with a new id,
-    or 409 with existing_id when an identical pending request already covers this episode.
+    or 409 with existing_id when an identical pending request (same episode scope and
+    recorded video identity) already covers this episode.
     """
     season, episode_re = _episode_filter_from_stem(stem)
     aroot = anime_root or os.environ.get("ANIME_ROOT", ANIME_ROOT)
@@ -796,7 +799,9 @@ def _identity_string(data: dict) -> str:
     return ""
 
 
-def _scope_entries(requests_dir: str | None = None, days: int = 7) -> list[tuple[str, str, str]]:
+def _scope_entries(
+    requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False
+) -> list[tuple[str, str, str]]:
     """(kind, value, identity): identity is the recorded "size mtime_ns" for an exact target.
 
     The identity lets the merge pass tell a release replaced after Apply queued the rebuild,
@@ -853,7 +858,8 @@ def _scope_entries(requests_dir: str | None = None, days: int = 7) -> list[tuple
                 current = identities.get(target)
                 if current is None or rank > (current[0], current[1]):
                     identities[target] = (rank[0], rank[1], _identity_string(data))
-    targets = {target for target in targets if target.split("/", 1)[0] not in shows}
+    if not include_superseded:
+        targets = {target for target in targets if target.split("/", 1)[0] not in shows}
     return [("show", show, "") for show in sorted(shows)] + [
         ("episode", target, identities.get(target, (0, "", ""))[2]) for target in sorted(targets)
     ]
@@ -871,9 +877,16 @@ def request_scope(requests_dir: str | None = None, days: int = 7) -> list[tuple[
     return [(kind, value) for kind, value, _identity in _scope_entries(requests_dir, days)]
 
 
-def request_scope_details(requests_dir: str | None = None, days: int = 7) -> list[tuple[str, str, str]]:
-    """Like request_scope, plus each exact target's recorded "size mtime_ns" ("" for a show)."""
-    return _scope_entries(requests_dir, days)
+def request_scope_details(
+    requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False
+) -> list[tuple[str, str, str]]:
+    """Like request_scope, plus each exact target's recorded "size mtime_ns" ("" for a show).
+
+    With ``include_superseded`` an exact target stays in the result even when a whole-show
+    request also covers its show, so callers that guard queued episodes can still read the
+    identity that Apply recorded for that episode.
+    """
+    return _scope_entries(requests_dir, days, include_superseded=include_superseded)
 
 
 def next_pending(dir: str | None = None) -> str | None:
@@ -1363,7 +1376,7 @@ def main() -> None:
         print(
             "Usage: review_requests.py next [DIR]|unpack JSON|start PATH|requeue PATH|"
             "finish PATH ok|fail [reason]|recover [DIR]|prune [DIR] [DAYS]|"
-            "shows [DIR] [DAYS]|scope [DIR] [DAYS]|window-open [FILE]|write-effective-env [FILE]",
+            "shows [DIR] [DAYS]|scope [DIR] [DAYS]|guard [DIR] [DAYS]|window-open [FILE]|write-effective-env [FILE]",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1475,6 +1488,14 @@ def main() -> None:
         days = int(args[2]) if len(args) > 2 else 7
         for kind, value, identity in request_scope_details(args[1] if len(args) > 1 else None, days=days):
             print(f"{kind}\t{value}\t{identity}")
+
+    elif cmd == "guard":
+        days = int(args[2]) if len(args) > 2 else 7
+        for kind, value, identity in request_scope_details(
+            args[1] if len(args) > 1 else None, days=days, include_superseded=True
+        ):
+            if kind == "episode":
+                print(f"{value}\t{identity}")
 
     elif cmd == "window-open":
         sfile = args[1] if len(args) > 1 else None

@@ -155,10 +155,14 @@ command -v library_sweep_enabled >/dev/null 2>&1 || library_sweep_enabled() { re
 # (review_requests.py refuses path parts), and a folder that does not exist is dropped. No qualifying show: the pass does nothing.
 set -- .
 _exact_targets=""
+_guarded_targets=""
 _exact_identities=""
 # Read the request scope on every pass, not only with LIBRARY_SWEEP off: an Apply-queued
 # episode must be re-checked against its recorded video identity even during a default sweep.
 _req_scope=$(python3 "$APP/review_requests.py" scope "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_scope=""
+# A whole-show request supersedes its exact targets for listing, but those queued episodes
+# still need their recorded identity: read every exact target separately for the guard.
+_guard_scope=$(python3 "$APP/review_requests.py" guard "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _guard_scope=""
 if ! library_sweep_enabled; then
 	set --
 fi
@@ -176,12 +180,23 @@ while IFS='	' read -r _kind _value _identity; do
 		[ -n "$_show" ] && [ -d "./$_show" ] || continue
 		_exact_targets="${_exact_targets}./${_value}
 "
+		_guarded_targets="${_guarded_targets}./${_value}
+"
 		_exact_identities="${_exact_identities}./${_value}	${_identity}
 "
 		;;
 	esac
 done <<EOF
 $_req_scope
+EOF
+while IFS='	' read -r _value _identity; do
+	[ -n "$_value" ] || continue
+	_guarded_targets="${_guarded_targets}./${_value}
+"
+	_exact_identities="${_exact_identities}./${_value}	${_identity}
+"
+done <<EOF
+$_guard_scope
 EOF
 if ! library_sweep_enabled && [ "$#" -eq 0 ] && [ -z "$_exact_targets" ]; then
 	echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
@@ -307,9 +322,9 @@ EOF
 # a library-sweep folder walk. The replaced-video guard is scoped to those; a sweep's own
 # stems keep their existing behaviour.
 is_exact_target() {
-	[ -n "$_exact_targets" ] || return 1
+	[ -n "$_guarded_targets" ] || return 1
 	case "
-$_exact_targets" in
+$_guarded_targets" in
 	*"
 $1
 "*) return 0 ;;

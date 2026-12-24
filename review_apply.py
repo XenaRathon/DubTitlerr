@@ -150,8 +150,10 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
     neither the generate loop nor an unqueued merge pass finds them. It writes only run
     requests (review_requests.queue_rebuild); no subtitle, video or stamp is touched. An
     episode whose loose .srt does not belong to the current video (waiting_state
-    "video-newer" or "no-video") is reported in ``stale`` and never queued. ``root`` is the
-    library root that ANIME_ROOT and MERGE_ROOTS name.
+    "video-newer", "no-video" or "replaced") is reported in ``stale`` and never queued. When
+    a run request already recorded the earlier video's identity, that identity catches a
+    replacement with an older or equal mtime too. ``root`` is the library root that
+    ANIME_ROOT and MERGE_ROOTS name.
     """
     res = {
         "waiting": 0,
@@ -162,18 +164,26 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
         "stale": [],
         "errors": [],
     }
+    recorded: dict[str, tuple[str, str]] = {}
+    for kind, value, identity in review_requests.request_scope_details(requests_dir, include_superseded=True):
+        if kind != "episode" or not identity:
+            continue
+        parts = identity.split()
+        if len(parts) == 2:
+            recorded[value] = (parts[0], parts[1])
     stems = []
     for dp, _dns, fs in os.walk(root):
         stems += [os.path.join(dp, f[: -len(SRT_SUFFIX)]) for f in fs if f.endswith(SRT_SUFFIX)]
     for stem in sorted(stems):
-        state = waiting_state(stem)
+        rel = os.path.relpath(stem, root).replace(os.sep, "/")
+        expected = recorded.get(rel)
+        state = waiting_state(stem, *expected) if expected else waiting_state(stem)
         if state != "waiting":
             res["skipped"][state] = res["skipped"].get(state, 0) + 1
-            if state in ("video-newer", "no-video"):
+            if state in ("video-newer", "no-video", "replaced"):
                 res["stale"].append({"stem": os.path.relpath(stem, root), "reason": state})
             continue
         res["waiting"] += 1
-        rel = os.path.relpath(stem, root)
         if not apply:
             res["would_queue"].append(rel)
             continue

@@ -1795,6 +1795,6 @@ def test_request_scope_details_can_keep_exact_targets_covered_by_a_show_request(
 
     assert review_requests.request_scope_details(str(rdir)) == [("show", "Frieren", "")]
     assert review_requests.request_scope_details(str(rdir), include_superseded=True) == [
-        ("show", "Frieren"),
+        ("show", "Frieren", ""),
         ("episode", "Frieren/Season 1/Frieren - S01E05", f"{st.st_size} {st.st_mtime_ns}"),
     ]
