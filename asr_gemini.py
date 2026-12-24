@@ -308,15 +308,20 @@ def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], st
     return words, part_text
 
 
+def _response_parts(document: dict) -> list:
+    parts = []
+    for candidate in document.get("candidates") or []:
+        if not isinstance(candidate, dict):
+            continue
+        content = candidate.get("content") or {}
+        if isinstance(content, dict):
+            parts.extend(content.get("parts") or [])
+    return parts
+
+
 def _parse_response(document: dict, offset: float) -> _ParsedChunk:
     unfinished = _finish_reason(document)
-    candidates = document.get("candidates") or []
-    parts = []
-    for candidate in candidates:
-        if isinstance(candidate, dict):
-            content = candidate.get("content") or {}
-            if isinstance(content, dict):
-                parts.extend(content.get("parts") or [])
+    parts = _response_parts(document)
     segments: list[asr_result.ASRSegment] = []
     texts: list[str] = []
     untimed = False
