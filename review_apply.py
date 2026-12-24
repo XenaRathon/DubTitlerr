@@ -301,7 +301,7 @@ def main(argv=None):
         summary = {k: v for k, v in out.items() if k not in ("would_queue", "stale", "errors")}
         summary |= {"stale": len(out["stale"]), "errors": len(out["errors"]), "written": a.apply}
         log(json.dumps(summary))
-        return 0
+        return 1 if out["errors"] else 0
     if not a.target:
         ap.error("a target episode or directory is required (or use --pickup-waiting ROOT)")
 

@@ -952,7 +952,8 @@ def _show_of(stem: str) -> str | None:
 def _queue_rebuild(stem: str) -> dict:
     """Queue a run request so the merge pass rebuilds the episode Apply just re-opened.
 
-    merge_pass.sh with LIBRARY_SWEEP=false scans only show folders that have a request.
+    merge_pass.sh with LIBRARY_SWEEP=false scans only the exact episode stem the request
+    names (or a whole show for a historical show-only request).
     Returns queued true only when a request for this episode was created, or an identical
     one was already pending (409); otherwise queued false with queue_error. The request is
     validated against ANIME_ROOT, because gen_loop.sh refuses a show folder missing there.

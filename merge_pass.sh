@@ -149,24 +149,107 @@ command -v stop_requested >/dev/null 2>&1 || stop_requested() { return 1; }
 command -v library_sweep_enabled >/dev/null 2>&1 || library_sweep_enabled() { return 0; }
 
 # SCAN_DIRS ("$@" below): where the pass looks. The whole library by default. With LIBRARY_SWEEP off, only the show folders that
-# have a run request (pending, running, or done within the 7-day prune window), so nothing spends repair tokens unqueued.
-# A show name from a request file is a plain folder name (review_requests.py refuses path parts), and a folder that does
-# not exist is dropped. No qualifying show: the pass does nothing.
+# have a run request (pending, running, or done within the 7-day prune window), so nothing spends repair tokens unqueued;
+# a request that names an exact episode stem (episode_path, set by Apply) is scanned as that one stem instead of its whole
+# show folder, so sibling episodes are never touched. A show name from a request file is a plain folder name
+# (review_requests.py refuses path parts), and a folder that does not exist is dropped. No qualifying show: the pass does nothing.
 set -- .
+_exact_targets=""
 if ! library_sweep_enabled; then
 	set --
-	_req_shows=$(python3 "$APP/review_requests.py" shows "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_shows=""
-	while IFS= read -r _show; do
-		[ -n "$_show" ] && [ -d "./$_show" ] && set -- "$@" "./$_show"
+	_req_scope=$(python3 "$APP/review_requests.py" scope "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_scope=""
+	while IFS='	' read -r _kind _value; do
+		[ -n "$_kind" ] || continue
+		case "$_kind" in
+		show)
+			[ -n "$_value" ] && [ -d "./$_value" ] && set -- "$@" "./$_value"
+			;;
+		episode)
+			[ -n "$_value" ] || continue
+			_show="${_value%%/*}"
+			[ -n "$_show" ] && [ -d "./$_show" ] || continue
+			_exact_targets="${_exact_targets}./${_value}
+"
+			;;
+		esac
 	done <<EOF
-$_req_shows
+$_req_scope
 EOF
-	if [ "$#" -eq 0 ]; then
+	if [ "$#" -eq 0 ] && [ -z "$_exact_targets" ]; then
 		echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
 		run_status idle
 		exit 0
 	fi
 fi
+
+# Scope file lists for the pass: whole show roots in "$@" (or "." for a sweep) plus exact
+# episode stems from requests that named one. An exact stem is never turned into a folder
+# walk, so a sibling episode's loose sidecar is not touched by a queued Apply rebuild.
+list_sidecars() {
+	if [ "$#" -gt 0 ]; then
+		find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \)
+	fi
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		for _suffix in ".eng.dubtitles.srt" ".eng.dubtitles.ass"; do
+			[ -f "$_target$_suffix" ] && printf '%s\n' "$_target$_suffix"
+		done
+	done <<EOF
+$_exact_targets
+EOF
+}
+
+list_done() {
+	if [ "$#" -gt 0 ]; then
+		find "$@" -type f -name "*.dubtitles.done"
+	fi
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		[ -f "$_target.dubtitles.done" ] && printf '%s\n' "$_target.dubtitles.done"
+	done <<EOF
+$_exact_targets
+EOF
+}
+
+list_stages_nul() {
+	if [ "$#" -gt 0 ]; then
+		find "$@" -type f -name "*.dubtitles.stages.json" -print0
+	fi
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		[ -f "$_target.dubtitles.stages.json" ] && printf '%s\0' "$_target.dubtitles.stages.json"
+	done <<EOF
+$_exact_targets
+EOF
+}
+
+run_prune() {
+	if [ "$#" -gt 0 ]; then
+		python3 "$APP/mux.py" --prune-backups "$@" </dev/null
+		return $?
+	fi
+	set --
+	_seen=""
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		_showdir="./${_target#./}"
+		_showdir="${_showdir%%/*}"
+		[ -d "$_showdir" ] || continue
+		case "$_seen" in
+		*"
+$_showdir
+"*) ;;
+		*)
+			_seen="${_seen}
+${_showdir}"
+			set -- "$@" "$_showdir"
+			;;
+		esac
+	done <<EOF
+$_exact_targets
+EOF
+	python3 "$APP/mux.py" --prune-backups "$@" </dev/null
+}
 PATTERN=$(extras_grep_pattern "$APP/data/extras.txt" 2>/dev/null || echo '(Behind The Scenes|Deleted Scenes|Featurettes|Interviews|Scenes|Shorts|Trailers|Other|Extras)')
 
 # Prints the outcome of a stage that failed, nothing if it passed. Fails CLOSED: if the
@@ -191,7 +274,7 @@ delivery_state() {
 # pass's roots, one log line each. A failure here must not stop the pass.
 # Also the only check of MUX_BACKUP_DAYS and MUX_BACKUP_MIN_FREE_PCT in the pass: a bad value makes mux.py exit 78 (not 2,
 # which argparse uses for a usage error), which stops the pass here, before any stage. It logs the effective values once.
-python3 "$APP/mux.py" --prune-backups "$@" </dev/null
+run_prune "$@"
 _prune_rc=$?
 if [ "$_prune_rc" -eq 78 ]; then
 	echo "FATAL: configuration error — bad MUX_BACKUP_DAYS or MUX_BACKUP_MIN_FREE_PCT. Nothing assembled, nothing delivered."
@@ -200,9 +283,9 @@ elif [ "$_prune_rc" -ne 0 ]; then
 	echo "WARNING: backup pruning failed (rc=$_prune_rc); continuing"
 fi
 
-before=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
+before=$(list_done "$@" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
-find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \) |
+list_sidecars "$@" |
 	grep -ivE "/$PATTERN/" |
 	sed -E 's/\.eng\.dubtitles\.(srt|ass)$//' | sort -u | while IFS= read -r stem; do
 	# window closed (container_run.sh got SIGTERM): start no new stem. This loop is a pipe
@@ -293,7 +376,7 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		}
 	done
 done
-after=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
+after=$(list_done "$@" | wc -l)
 
 if [ "$after" -gt "$before" ] && [ -n "${PLEX_TOKEN:-}" ]; then
 	echo "muxed $((after - before)) new episode(s) -> refreshing Plex"
@@ -304,7 +387,7 @@ fi
 # counter incremented inside it survives past `done` -- the COMPLETE/
 # INCOMPLETE decision is computed here, after the loop exits, by a fresh scan
 # of every stage sidecar under ROOT rather than from any loop-local state.
-scan_out=$(find "$@" -type f -name "*.dubtitles.stages.json" -print0 |
+scan_out=$(list_stages_nul "$@" |
 	xargs -0 -r python3 -c "
 import common, sys
 n = 0
