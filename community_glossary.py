@@ -16,6 +16,7 @@ import posixpath
 import re
 import time
 import unicodedata
+from collections import Counter
 
 import glossary
 import glossary_verify
@@ -413,14 +414,84 @@ def _local_protected_words(local: dict) -> list[tuple[str, str]]:
     return out
 
 
-def _name_skip_reason(name, target, protected, baseline, token_fixes):
+def _name_guard_candidates(shared, protected, local_names, token_fixes):
+    """Map each shared name to the local words whose correction it could possibly change.
+
+    The full guard asks ``glossary._fix_token`` for every protected word against every shared
+    name, which is quadratic in a large glossary and scans the growing name list each time.
+    This prefilter keeps the exact same check but only for words that can reach a name tier
+    (token fixes, already-correct local names, short tokens, apostrophes and English words are
+    inert) and only for shared names that can match by exact name, fuzzy edit distance or
+    Metaphone. A shared name with no candidates is mapped to an empty list."""
+    shared_names = []
+    seen = set()
+    raw_names = shared.get("names") if isinstance(shared, dict) else None
+    if isinstance(raw_names, list):
+        for raw in raw_names:
+            if not isinstance(raw, str):
+                continue
+            clean = unicodedata.normalize("NFC", raw.strip())
+            if clean and clean not in seen:
+                seen.add(clean)
+                shared_names.append(clean)
+    candidates = {name: [] for name in shared_names}
+    if not shared_names or not protected:
+        return candidates
+    local_lower = {name.lower() for name in local_names}
+    name_counters = [Counter(name) for name in shared_names]
+    by_len = {}
+    by_lower = {}
+    by_code = {}
+    jellyfish = glossary.jellyfish
+    for index, name in enumerate(shared_names):
+        by_len.setdefault(len(name), []).append(index)
+        by_lower.setdefault(name.lower(), []).append(index)
+        if jellyfish is not None:
+            code = jellyfish.metaphone(name)
+            if code:
+                by_code.setdefault(code, []).append(index)
+    for word, category in protected:
+        match = glossary._TOKEN_RE.match(word)
+        if not match:
+            continue
+        _pre, core, _post = match.groups()
+        low = core.lower()
+        if low in token_fixes or glossary._fix_possessive(word, token_fixes) is not None:
+            continue
+        if low in local_lower:
+            continue
+        if len(core) < glossary.MIN_FUZZY_LEN or "'" in core or glossary.is_english(low):
+            continue
+        found = set(by_lower.get(low, ()))
+        if jellyfish is not None:
+            code = jellyfish.metaphone(low)
+            if len(code) >= glossary.MIN_PHONETIC_CODE_LEN:
+                found.update(by_code.get(code, ()))
+        title = core.title()
+        title_chars = Counter(title)
+        title_len = len(title)
+        cutoff = glossary.fuzzy_cutoff(len(core))
+        for name_len, indexes in by_len.items():
+            if 2 * min(title_len, name_len) / (title_len + name_len) < cutoff:
+                continue
+            required = cutoff * (title_len + name_len) / 2
+            for index in indexes:
+                overlap = sum((title_chars & name_counters[index]).values())
+                if overlap + 1e-9 >= required:
+                    found.add(index)
+        for index in found:
+            candidates[shared_names[index]].append((word, category))
+    return candidates
+
+
+def _name_skip_reason(name, target, candidates, baseline_for, token_fixes):
     """Why adding this shared name would change a word of a local name, phrase or fix value."""
     merged_names = [item for item in [*target, name] if isinstance(item, str)]
-    for word, category in protected:
-        before = baseline[word]
+    for word, category in candidates:
+        before = baseline_for(word)
         after = glossary._fix_token(word, merged_names, token_fixes)
         if after != before:
-            return f"would change the local {category} word {word!r} to {after[0]!r}"
+            return f"would change the local {category} word {before[0]!r} to {after[0]!r}"
     return None
 
 
@@ -540,7 +611,14 @@ def merge_into(local, shared, *, selected_hard_fixes=None):
     local_names = (
         [name for name in local.get("names", []) if isinstance(name, str)] if isinstance(local.get("names"), list) else []
     )
-    baseline = {word: glossary._fix_token(word, local_names, token_fixes) for word, _category in protected}
+    candidates_by_name = _name_guard_candidates(shared, protected, local_names, token_fixes)
+    baseline_cache = {}
+
+    def baseline_for(word):
+        if word not in baseline_cache:
+            baseline_cache[word] = glossary._fix_token(word, local_names, token_fixes)
+        return baseline_cache[word]
+
     _merge_unique_list(
         merged,
         shared,
@@ -548,7 +626,9 @@ def merge_into(local, shared, *, selected_hard_fixes=None):
         added,
         skipped,
         skip_empty=True,
-        skip_reason=lambda name, target: _name_skip_reason(name, target, protected, baseline, token_fixes),
+        skip_reason=lambda name, target: _name_skip_reason(
+            name, target, candidates_by_name.get(name, protected), baseline_for, token_fixes
+        ),
         skipped_reasons=skipped_reasons,
     )
     _merge_unique_list(merged, shared, "phrases", added, skipped, skip_empty=True)
@@ -983,10 +1063,14 @@ def _entry_match_names(entry):
         if not isinstance(value, str) or not value.strip():
             continue
         cleaned = _TVDB_TAG.sub("", value).strip()
-        names.add(_norm_match_text(cleaned))
+        normalized = _norm_match_text(cleaned)
+        if normalized:
+            names.add(normalized)
         match = re.search(r"\((\d{4})\)\s*$", cleaned)
         if match:
-            names.add(_norm_match_text(cleaned[: match.start()]))
+            normalized = _norm_match_text(cleaned[: match.start()])
+            if normalized:
+                names.add(normalized)
     return names
 
 
@@ -1006,7 +1090,8 @@ def matching_entries(show, index):
             if local_tvdb == entry_tvdb:
                 matches.append(entry)
             continue
-        if local_title not in _entry_match_names(entry) and local_full not in _entry_match_names(entry):
+        names = _entry_match_names(entry)
+        if not ((local_title and local_title in names) or (local_full and local_full in names)):
             continue
         entry_year = entry.get("year")
         if isinstance(entry_year, bool) or not isinstance(entry_year, int):
