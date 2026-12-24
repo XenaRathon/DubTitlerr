@@ -22,3 +22,25 @@ Read `/home/xena/work/code/.team/roles/coder.md` and the repo AGENTS.md. Videos 
 ## Evidence
 
 ## Result
+
+Outcome: video lookup is case-insensitive through `common.find_video`, which returns the actual on-disk path. Videos named `.MKV`, `.Mp4` or other mixed-case extensions are found by the merge pass, publish gate, subtitle exporters and orphan re-key tool, and mux mode on an upper-case MKV leaves exactly one `.mkv` carrying the track.
+
+1. **What changed.**
+   - `common.py`: `find_video` keeps the lowercase fast path, then scans the episode directory for an exact stem plus any `VIDEO_EXTS` suffix ignoring extension case, returning the actual filename in deterministic `VIDEO_EXTS` order.
+   - `merge_pass.sh`: replaced the lowercase `mkv mp4 m4v` loop with `common.find_video`, passing the real path (including upper-case extension) to `mux.py`.
+   - `publish_gate.py`, `tools/export_subtitles.py`, `tools/export_reviewed.py`: replaced their local extension loops and duplicate `VIDEO_EXTS`/`find_video` definitions with the shared `common.find_video` helper.
+   - `tools/reclaim_orphans.py`: scans videos with `fn.lower().endswith(common.VIDEO_EXTS)` and uses `common.find_video` for the "video still exists" check.
+   - `tests/test_common.py`, `tests/test_merge_pass.py`, `tests/test_publish_gate.py`, `tests/test_export_subtitles.py`, `tests/test_export_reviewed.py`, `tests/test_reclaim_orphans.py`: added upper-case extension coverage for lookup, merge pass invocation, mux-mode single-video delivery, gate probing, export/completed_episodes, reviewed manifest duration and orphan matching; the merge-pass stub now parses upper-case video paths and requires the mux path to exist.
+   - `changelog.d/uppercase-ext.md`: Fixed entry.
+   - Commits: `8b4669e` tests first; `eb614bd` fix + changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before implementation: targeted new tests -> `10 failed, 1 passed` (common lookup three extensions, merge-pass upper-case mux invocation, gate `.MKV`/`.Mp4` probing, export/completed_episodes, reviewed manifest duration, orphan existing-video and orphan re-key checks; the direct mux-mode `.MKV` guard passed as a pre-existing-behaviour check).
+   - Targeted after fix: `pytest tests/test_common.py tests/test_merge_pass.py tests/test_publish_gate.py tests/test_export_subtitles.py tests/test_export_reviewed.py tests/test_reclaim_orphans.py -o addopts="" -q --disable-warnings` -> `305 passed in 29.28s`, exit 0; `ruff check` and `ruff format --check` on the changed Python files passed.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6954 passed, 1 skipped, 3 warnings in 424.96s`, exit 0.
+   - Gate: `git diff --name-only origin/main | PATH=<venv>/bin:$PATH procoder check --paths-from -` -> `14 clean, 0 unformatted, 0 unchecked, 0 out of scope, 221 hygiene finding(s) (0 blocking)`, exit 0.
+   - Criterion 1 proof: `test_find_video_matches_video_extensions_case_insensitively[.MKV|.Mp4|.m4V]`, `test_merge_pass_muxes_a_video_with_an_upper_case_extension`, `test_video_duration_probes_an_upper_case_extension`, `test_completed_episodes_and_export_episode_handle_an_upper_case_extension`, `test_qualifying_episode_finds_an_upper_case_video_for_its_duration`, and the orphan tests cover lookup, delivery, gate probing and publication; direct `mux.process` on `.MKV` returns `muxed` and stamps it.
+   - Criterion 2 proof: `test_mux_mode_on_an_upper_case_video_leaves_one_muxed_video` runs `mux.process("ep.MKV", apply=True)` with `OUTPUT_MODE=mux`, asserts the only video left is `ep.mkv` with the muxed bytes, and asserts the `.dubtitles.done` stamp validates against it. `test_find_video_does_not_match_a_different_base_name` guards against matching a neighbouring episode.
+
+3. **Escalations.**
+   - `review_status.py::_find_video` (outside `Owns`) still loops `common.VIDEO_EXTS` directly, so the status view may not see an upper-case-extension video by this lookup even though delivery, stamping and publishing work; left untouched as outside this task's paths.
