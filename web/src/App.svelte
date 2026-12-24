@@ -1006,7 +1006,11 @@
                       <div class="subtitle-match-line">
                         <span
                           class="badge"
-                          data-tone={subtitleLookup.match.status === 'reviewed' ? 'ok' : 'warn'}
+                          data-tone={subtitleLookup.match.status === 'reviewed'
+                            ? 'ok'
+                            : subtitleLookup.match.status === 'partially_reviewed'
+                              ? 'info'
+                              : 'warn'}
                         >
                           {subtitleLookup.match.status}
                         </span>

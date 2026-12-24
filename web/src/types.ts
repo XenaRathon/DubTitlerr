@@ -61,7 +61,7 @@ export interface SubtitleMatch {
   episode_title: string;
   duration_seconds: number;
   duration_delta_seconds: number;
-  status: 'reviewed' | 'unreviewed';
+  status: 'reviewed' | 'partially_reviewed' | 'unreviewed';
   sha256: string;
   source: {
     repo: string;
@@ -93,7 +93,7 @@ export interface SubtitleDownloadResult {
   bytes: number;
   origin: 'shared';
   source: SubtitleMatch['source'];
-  status: 'reviewed' | 'unreviewed';
+  status: 'reviewed' | 'partially_reviewed' | 'unreviewed';
   duration_seconds: number;
   duration_delta_seconds: number;
   verified: string[];
