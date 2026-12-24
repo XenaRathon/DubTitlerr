@@ -133,6 +133,7 @@ criteria 1/3 met; not met: 1 (F1 (review_server.py:878, decisions.py:217): remov
 
 48dc212 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-remove-line/reviewer-48dc212.json
 criteria 3/3 met
+
 1. [F1] `decisions.py:185` — nit: If a reviewer intentionally removes both of two identical lines sitting inside the same 0.25s window (e.g. 10.0 and 10.1), len(candidates) == 2 leaves both removals unmatched rather than removing both (safe and conservative; surfaces as needing a decision again).
 2. [F2] `` — info: Checks: git-ro HEAD equals 48dc2125e46db640508d128eaf266dd45f231a7c; criteria_sha256 matches 9e9fecf3... (duplicate Result heading resolved, close-gate --criteria-hash exits 0); git-ro status clean; test-first commit a611cab verified test-only (tests/test_review_remove_line.py, +126/-5); targeted Python suite passed (534 passed in 3.72s across 8 modules); all 7 attack probes verified clean. Full Python suite, web checks, Playwright, and procoder check from Result were not re-run in this sandbox.
 
@@ -188,3 +189,15 @@ Outcome: replaced the 2 s tolerant removal matching with the exact-line design f
 
 - No new out-of-scope changes; web files were not changed this round.
 - Matching uses normalised text (punctuation-insensitive via `_tolerant_removal_text`), but only within 0.25 s and only for a unique candidate; larger shifts or ambiguity surface the removal rather than guessing.
+
+### Critic fix (round 5)
+
+Outcome: fixed critic REJECT `fd1c10a` (`critic-fd1c10a.json`). A `Remove line` verdict that no longer matches after a rebuild now reopens its resolved review queue entry, so the line is held for review and shown as a decision again; removal matching also ignores apostrophe differences.
+
+- **S1 — unmatched removal reopens its queue entry.** `repair.py` adds `_reopen_unmatched_removals(stem, unmatched_removals)`, called from `_process_episode` before the unmatched-removal warnings. For each unmatched removal it finds the queue entry with the same `(decisions.key(original_text), decisions.key(proposed_text))` pair that is already resolved, reopens it through `unresolved.reopen()` (clearing `accepted`/`note` and incrementing `reopened`), and logs the reopened count. `queue_proposal()` then sees the pair as open rather than settled, and `review_server.handle_episode` returns the reopened entry (with its current card starts), so the review page presents the decision again and `mux.held_for_review` holds the episode.
+- **N1 — apostrophe-insensitive matching.** Added `test_a_removal_tolerant_match_ignores_an_apostrophe_change` confirming `don't go` matches `dont go` for removal matching.
+- `changelog.d/review-remove-line.md` now states the unmatched removal reopens its queue entry so the line is held and shown in the inbox.
+- **Test-first:** failing tests committed alone in `3e19e2d`; RED run on `tests/test_review_remove_line.py` was `1 failed, 34 passed` (`assert 0 == 1` on `unresolved.pending(stem)` after `repair.process`, while the N1 regression guard passed). Implementation committed in `af988bd` (2 files: `repair.py`, `changelog.d/review-remove-line.md`). No push.
+- **Targeted tests after fix:** `tests/test_review_remove_line.py tests/test_repair.py tests/test_review_apply.py tests/test_review_server.py tests/test_decisions.py` → `504 passed in 3.56s`.
+- **Full Python suite:** `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` → exit 0 (1 skipped).
+- **Gate:** `git diff --name-only $(git merge-base HEAD origin/main)..HEAD | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` with temporary root `node_modules -> web/node_modules` symlink (removed afterwards) → `13 clean, 0 unformatted, 0 unchecked, 2 out of scope, 51 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/remline5-gate-own.txt`). The 2 out-of-scope files are pre-existing branch files outside this round's `Owns:`; `origin/main` advanced past this branch so the gate is scoped to the branch's merge-base.
