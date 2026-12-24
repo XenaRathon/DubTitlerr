@@ -93,12 +93,14 @@ Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each i
 `export` accepts `--kind`, `prune` accepts `--force`, and `--json` prints a machine-readable
 result). Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
 until the pipeline reads the store it still reads the sidecar files that import moves out of the
-tree, and removing `.done` stamps can start re-transcription. The apply commands also refuse to
-start while an unexpired row in `episode_leases` is held, then hold a migration lease row in
-`episode_leases` for every affected episode for the whole apply and renew it before each file, so
-a lease-aware pipeline writer is refused for the entire run rather than racing a one-time check;
-if another owner replaces the lease mid-run the command stops and leaves the remaining files and
-rows in place. Import commits each row before unlinking its legacy file, verifies the file's
+tree, and removing `.done` stamps can start re-transcription. The apply commands refuse to
+start if any affected episode has an unexpired row in `episode_leases`, then take each episode's
+migration lease row only when the loop reaches that episode, renew and re-check its token
+immediately before the destructive action (unlink, export write or prune delete), and release it
+when the episode is done; a long run across episodes therefore does not fail when the lease TTL
+passes. If another owner holds or replaces an episode's lease mid-run, that episode is skipped
+and reported, the rest complete, and the command exits non-zero. Import commits each row before
+unlinking its legacy file, verifies the file's
 inode, size and mtime and re-reads its current bytes to confirm the imported payload before
 unlinking, imports dependencies first with `.dubtitles.done` last, resumes after a crash, stops on
 a conflict with a newer or different file, and never touches deliverables, mux backups, recovery

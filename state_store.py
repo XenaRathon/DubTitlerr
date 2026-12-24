@@ -981,12 +981,19 @@ def _unlink_verified(path, st, expected_data):
         raise StateStoreError(f"could not remove imported legacy state file {path}: {e}") from e
 
 
-def _refuse_active_leases(conn, target, action):
+class MigrationLeaseLost(StateStoreError):
+    """This run no longer owns the migration lease for an episode."""
+
+
+def _refuse_active_leases(conn, target, action, relpaths=None):
     now = time.time()
     rows = conn.execute(
         "SELECT relpath, owner FROM episode_leases WHERE expires_at IS NULL OR expires_at > ? ORDER BY relpath",
         (now,),
     ).fetchall()
+    if relpaths is not None:
+        affected = {canonical_relpath(relpath) for relpath in relpaths}
+        rows = [row for row in rows if row["relpath"] in affected]
     if not rows:
         return
     owners = sorted({row["owner"] for row in rows if row["owner"]})
@@ -997,55 +1004,94 @@ def _refuse_active_leases(conn, target, action):
     )
 
 
-def _acquire_migration_leases(conn, target, relpaths, action):
-    """Acquire a migration lease for every affected episode for the whole apply.
+def _acquire_episode_lease(conn, relpath):
+    """Take one episode's migration lease when its loop reaches it.
 
-    The row lives in ``episode_leases`` with an expiry renewed before each file, so a pipeline
-    lease acquisition conflicts for the entire migration instead of racing a one-time check.
-    """
-    token = uuid.uuid4().hex
+    Returns ``(token, None)`` when acquired, or ``(None, reason)`` when another active lease
+    is held, so the caller can skip that episode and carry on with the rest."""
+    key = canonical_relpath(relpath)
     now = time.time()
-    keys = sorted({canonical_relpath(relpath) for relpath in relpaths})
     with transaction(conn):
-        _refuse_active_leases(conn, target, action)
-        for key in keys:
+        row = conn.execute(
+            "SELECT owner, expires_at FROM episode_leases WHERE relpath=?",
+            (key,),
+        ).fetchone()
+        if row is not None and (row["expires_at"] is None or row["expires_at"] > now):
+            owner = row["owner"] or "another worker"
+            return None, f"episode is leased by {owner}"
+        if row is not None:
             conn.execute(
                 "DELETE FROM episode_leases WHERE relpath=? AND expires_at IS NOT NULL AND expires_at <= ?",
                 (key, now),
             )
-            _touch_episode(conn, key, now)
-            conn.execute(
-                "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
-                (key, MIGRATION_LEASE_OWNER, token, now, now, now + MIGRATION_LEASE_TTL),
-            )
-    return token
+        _touch_episode(conn, key, now)
+        token = uuid.uuid4().hex
+        conn.execute(
+            "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
+            (key, MIGRATION_LEASE_OWNER, token, now, now, now + MIGRATION_LEASE_TTL),
+        )
+    return token, None
 
 
 def _verify_migration_lease(conn, relpath, token):
-    """Confirm this migration still owns the episode lease and renew it before touching files."""
+    """Confirm this run still owns the episode lease and renew it before touching files.
+
+    Expiry alone is not a takeover: if no other owner replaced the row, renewing our own token
+    lets an episode whose files take longer than the TTL finish. A changed token or owner is a
+    takeover and raises ``MigrationLeaseLost``."""
     key = canonical_relpath(relpath)
     now = time.time()
-    row = conn.execute(
-        "SELECT owner, token, expires_at FROM episode_leases WHERE relpath=?",
-        (key,),
-    ).fetchone()
-    if row is None or row["token"] != token or row["owner"] != MIGRATION_LEASE_OWNER:
-        raise StateStoreError(f"migration lease for {key} was lost or replaced; leaving legacy files in place")
-    if row["expires_at"] is not None and row["expires_at"] <= now:
-        raise StateStoreError(f"migration lease for {key} expired; leaving legacy files in place")
-    with transaction(conn):
-        conn.execute(
-            "UPDATE episode_leases SET renewed_at=?, expires_at=? WHERE relpath=? AND token=?",
-            (now, now + MIGRATION_LEASE_TTL, key, token),
+
+    def check_and_renew():
+        row = conn.execute(
+            "SELECT owner, token FROM episode_leases WHERE relpath=?",
+            (key,),
+        ).fetchone()
+        if row is None or row["token"] != token or row["owner"] != MIGRATION_LEASE_OWNER:
+            raise MigrationLeaseLost(f"migration lease for {key} was lost or replaced")
+        cur = conn.execute(
+            "UPDATE episode_leases SET renewed_at=?, expires_at=? WHERE relpath=? AND token=? AND owner=?",
+            (now, now + MIGRATION_LEASE_TTL, key, token, MIGRATION_LEASE_OWNER),
         )
+        if cur.rowcount != 1:
+            raise MigrationLeaseLost(f"migration lease for {key} was lost or replaced")
 
-
-def _release_migration_leases(conn, token):
-    try:
+    if conn.in_transaction:
+        check_and_renew()
+    else:
         with transaction(conn):
-            conn.execute("DELETE FROM episode_leases WHERE token=? AND owner=?", (token, MIGRATION_LEASE_OWNER))
+            check_and_renew()
+
+
+def _release_migration_lease(conn, relpath, token):
+    if token is None:
+        return
+    key = canonical_relpath(relpath)
+    try:
+        if conn.in_transaction:
+            conn.execute(
+                "DELETE FROM episode_leases WHERE relpath=? AND token=? AND owner=?",
+                (key, token, MIGRATION_LEASE_OWNER),
+            )
+            return
+        with transaction(conn):
+            conn.execute(
+                "DELETE FROM episode_leases WHERE relpath=? AND token=? AND owner=?",
+                (key, token, MIGRATION_LEASE_OWNER),
+            )
     except sqlite3.Error:
         pass
+
+
+def _record_lease_skip(result, relpath, reason, *, key="path"):
+    display = _safe_display(relpath)
+    result["skipped"].append({key: display, "reason": reason})
+    result["lease_skips"].append({"relpath": display, "reason": reason})
+
+
+def _report_lease_skips(result):
+    for entry in result.get("lease_skips", []):
+        print(f"state_store: skipped leased episode {entry['relpath']}: {entry['reason']}", file=sys.stderr)
 
 
 def import_library(root, *, db=None, apply=False):
@@ -1068,61 +1114,91 @@ def import_library(root, *, db=None, apply=False):
         "conflicts": [],
         "errors": [],
         "skipped": skipped,
+        "lease_skips": [],
         "files": [],
     }
     conn = connect(target, environ=os.environ) if apply else _open_readonly(target)
-    lease_token = None
     try:
-        if apply:
-            lease_token = _acquire_migration_leases(conn, target, [entry["relpath"] for entry in entries], "import")
-        elif conn is not None:
-            _refuse_active_leases(conn, target, "import")
-        for entry in entries:
-            path = entry["path"]
-            try:
-                data, st = _read_legacy(path)
-            except StateStoreError as e:
-                if apply:
-                    raise
-                result["errors"].append({"path": entry["relfile"], "reason": str(e)})
-                continue
+        affected = [entry["relpath"] for entry in entries]
+        if apply or conn is not None:
+            _refuse_active_leases(conn, target, "import", affected)
+        index = 0
+        while index < len(entries):
+            relpath = entries[index]["relpath"]
+            end = index + 1
+            while end < len(entries) and entries[end]["relpath"] == relpath:
+                end += 1
+            episode_entries = entries[index:end]
+            index = end
+            token = None
             if apply:
-                _verify_migration_lease(conn, entry["relpath"], lease_token)
-            row = get_artifact(conn, entry["relpath"], entry["kind"], entry["slot"]) if conn is not None else None
-            if row is not None:
-                matches, reason = _row_matches_file(row, data, st)
-                if not matches:
-                    conflict = {"path": entry["relfile"], "reason": reason}
-                    if apply:
-                        raise StateStoreError(
-                            f"import conflict for {entry['relfile']}: {reason}; existing row kept, file left in place"
-                        )
-                    result["conflicts"].append(conflict)
+                token, blocker = _acquire_episode_lease(conn, relpath)
+                if token is None:
+                    _record_lease_skip(result, relpath, blocker, key="path")
                     continue
-                if apply:
-                    _unlink_verified(path, st, data)
-                    result["removed"] += 1
-                result["already"] += 1
-                result["files"].append(
-                    {"path": entry["relfile"], "kind": entry["kind"], "slot": entry["slot"], "action": "already"}
-                )
-                continue
-            if apply:
-                meta = _import_meta(entry, st, data)
-                put_artifact(conn, entry["relpath"], entry["kind"], data, meta=meta, slot=entry["slot"])
-                result["imported"] += 1
-                _verify_migration_lease(conn, entry["relpath"], lease_token)
-                _unlink_verified(path, st, data)
-                result["removed"] += 1
-                action = "imported"
-            else:
-                result["would_import"] += 1
-                action = "would-import"
-            result["files"].append({"path": entry["relfile"], "kind": entry["kind"], "slot": entry["slot"], "action": action})
+            try:
+                for entry in episode_entries:
+                    if apply:
+                        try:
+                            _verify_migration_lease(conn, entry["relpath"], token)
+                        except MigrationLeaseLost as e:
+                            _record_lease_skip(result, relpath, str(e), key="path")
+                            break
+                    path = entry["path"]
+                    try:
+                        data, st = _read_legacy(path)
+                    except StateStoreError as e:
+                        if apply:
+                            raise
+                        result["errors"].append({"path": entry["relfile"], "reason": str(e)})
+                        continue
+                    row = get_artifact(conn, entry["relpath"], entry["kind"], entry["slot"]) if conn is not None else None
+                    if row is not None:
+                        matches, reason = _row_matches_file(row, data, st)
+                        if not matches:
+                            conflict = {"path": entry["relfile"], "reason": reason}
+                            if apply:
+                                raise StateStoreError(
+                                    f"import conflict for {entry['relfile']}: {reason}; existing row kept, file left in place"
+                                )
+                            result["conflicts"].append(conflict)
+                            continue
+                        if apply:
+                            try:
+                                _verify_migration_lease(conn, entry["relpath"], token)
+                            except MigrationLeaseLost as e:
+                                _record_lease_skip(result, relpath, str(e), key="path")
+                                break
+                            _unlink_verified(path, st, data)
+                            result["removed"] += 1
+                        result["already"] += 1
+                        result["files"].append(
+                            {"path": entry["relfile"], "kind": entry["kind"], "slot": entry["slot"], "action": "already"}
+                        )
+                        continue
+                    if apply:
+                        meta = _import_meta(entry, st, data)
+                        put_artifact(conn, entry["relpath"], entry["kind"], data, meta=meta, slot=entry["slot"])
+                        result["imported"] += 1
+                        try:
+                            _verify_migration_lease(conn, entry["relpath"], token)
+                        except MigrationLeaseLost as e:
+                            _record_lease_skip(result, relpath, str(e), key="path")
+                            break
+                        _unlink_verified(path, st, data)
+                        result["removed"] += 1
+                        action = "imported"
+                    else:
+                        result["would_import"] += 1
+                        action = "would-import"
+                    result["files"].append(
+                        {"path": entry["relfile"], "kind": entry["kind"], "slot": entry["slot"], "action": action}
+                    )
+            finally:
+                if token is not None:
+                    _release_migration_lease(conn, relpath, token)
     finally:
         if conn is not None:
-            if lease_token is not None:
-                _release_migration_leases(conn, lease_token)
             conn.close()
     return result
 
@@ -1240,6 +1316,7 @@ def export_library(root, *, db=None, apply=False, kind=None):
         "would_write": 0,
         "mismatched": 0,
         "skipped": [],
+        "lease_skips": [],
         "files": [],
     }
     if apply:
@@ -1251,7 +1328,6 @@ def export_library(root, *, db=None, apply=False, kind=None):
     if conn is None:
         return result
     parent_restores = {}
-    lease_token = None
     try:
         if kind is None:
             raw_rows = conn.execute("SELECT relpath, kind, slot, payload, meta, updated_at FROM artifacts").fetchall()
@@ -1262,54 +1338,82 @@ def export_library(root, *, db=None, apply=False, kind=None):
         rows = [_row(row) for row in raw_rows]
         rows.sort(key=lambda row: (row["relpath"], _entry_rank(row), row["kind"], row["slot"]))
         result["rows"] = len(rows)
-        if apply:
-            lease_token = _acquire_migration_leases(conn, target, [row["relpath"] for row in rows], "export")
-        else:
-            _refuse_active_leases(conn, target, "export")
-        for row in rows:
+        affected = [row["relpath"] for row in rows]
+        if apply or conn is not None:
+            _refuse_active_leases(conn, target, "export", affected)
+        index = 0
+        while index < len(rows):
+            relpath = rows[index]["relpath"]
+            end = index + 1
+            while end < len(rows) and rows[end]["relpath"] == relpath:
+                end += 1
+            episode_rows = rows[index:end]
+            index = end
+            token = None
             if apply:
-                _verify_migration_lease(conn, row["relpath"], lease_token)
-            rel_out, problem = _legacy_export_relpath(row)
-            if problem is not None:
-                meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
-                result["skipped"].append({"path": _safe_display(meta.get("legacy_path") or row["relpath"]), "reason": problem})
-                continue
+                token, blocker = _acquire_episode_lease(conn, relpath)
+                if token is None:
+                    _record_lease_skip(result, relpath, blocker, key="path")
+                    continue
             try:
-                dest = _resolve_exact_path(root, rel_out)
-            except InvalidRelpath as e:
-                result["skipped"].append({"path": _safe_display(rel_out), "reason": str(e)})
-                continue
-            meta = row["meta"]
-            parent_mtime_ns = meta.get("parent_mtime_ns")
-            if isinstance(parent_mtime_ns, int) and not isinstance(parent_mtime_ns, bool):
-                parent_atime_ns = meta.get("parent_atime_ns")
-                if not isinstance(parent_atime_ns, int) or isinstance(parent_atime_ns, bool):
-                    parent_atime_ns = parent_mtime_ns
-                parent_dir = os.path.dirname(dest)
-                previous = parent_restores.get(parent_dir)
-                if previous is None or parent_mtime_ns < previous[1]:
-                    parent_restores[parent_dir] = (parent_atime_ns, parent_mtime_ns)
-            state = _export_file_state(dest, row["payload"], meta)
-            if state == "current":
-                result["current"] += 1
-                action = "current"
-            elif apply:
-                _write_export_file(dest, row["payload"], meta)
-                result["written"] += 1
-                action = "written"
-            else:
-                result["would_write"] += 1
-                if state == "different":
-                    result["mismatched"] += 1
-                action = state
-            result["files"].append(
-                {
-                    "path": rel_out,
-                    "kind": row["kind"],
-                    "slot": row["slot"],
-                    "action": action,
-                }
-            )
+                for row in episode_rows:
+                    if apply:
+                        try:
+                            _verify_migration_lease(conn, row["relpath"], token)
+                        except MigrationLeaseLost as e:
+                            _record_lease_skip(result, relpath, str(e), key="path")
+                            break
+                    rel_out, problem = _legacy_export_relpath(row)
+                    if problem is not None:
+                        meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+                        result["skipped"].append(
+                            {"path": _safe_display(meta.get("legacy_path") or row["relpath"]), "reason": problem}
+                        )
+                        continue
+                    try:
+                        dest = _resolve_exact_path(root, rel_out)
+                    except InvalidRelpath as e:
+                        result["skipped"].append({"path": _safe_display(rel_out), "reason": str(e)})
+                        continue
+                    meta = row["meta"]
+                    parent_mtime_ns = meta.get("parent_mtime_ns")
+                    if isinstance(parent_mtime_ns, int) and not isinstance(parent_mtime_ns, bool):
+                        parent_atime_ns = meta.get("parent_atime_ns")
+                        if not isinstance(parent_atime_ns, int) or isinstance(parent_atime_ns, bool):
+                            parent_atime_ns = parent_mtime_ns
+                        parent_dir = os.path.dirname(dest)
+                        previous = parent_restores.get(parent_dir)
+                        if previous is None or parent_mtime_ns < previous[1]:
+                            parent_restores[parent_dir] = (parent_atime_ns, parent_mtime_ns)
+                    state = _export_file_state(dest, row["payload"], meta)
+                    if state == "current":
+                        result["current"] += 1
+                        action = "current"
+                    elif apply:
+                        try:
+                            _verify_migration_lease(conn, row["relpath"], token)
+                        except MigrationLeaseLost as e:
+                            _record_lease_skip(result, relpath, str(e), key="path")
+                            break
+                        _write_export_file(dest, row["payload"], meta)
+                        result["written"] += 1
+                        action = "written"
+                    else:
+                        result["would_write"] += 1
+                        if state == "different":
+                            result["mismatched"] += 1
+                        action = state
+                    result["files"].append(
+                        {
+                            "path": rel_out,
+                            "kind": row["kind"],
+                            "slot": row["slot"],
+                            "action": action,
+                        }
+                    )
+            finally:
+                if token is not None:
+                    _release_migration_lease(conn, relpath, token)
         if apply:
             for parent_dir, (atime_ns, mtime_ns) in parent_restores.items():
                 try:
@@ -1318,9 +1422,8 @@ def export_library(root, *, db=None, apply=False, kind=None):
                 except OSError:
                     pass
     finally:
-        if lease_token is not None:
-            _release_migration_leases(conn, lease_token)
-        conn.close()
+        if conn is not None:
+            conn.close()
     return result
 
 
@@ -1417,6 +1520,7 @@ def prune(root, *, db=None, apply=False, force=False):
         "kept": 0,
         "candidates": [],
         "skipped": [],
+        "lease_skips": [],
         "removed": 0,
     }
     if apply:
@@ -1427,14 +1531,11 @@ def prune(root, *, db=None, apply=False, force=False):
         conn = _open_readonly(target)
     if conn is None:
         return result
-    lease_token = None
     try:
         episodes = [row[0] for row in conn.execute("SELECT relpath FROM episodes ORDER BY relpath").fetchall()]
         result["episodes"] = len(episodes)
-        if apply:
-            lease_token = _acquire_migration_leases(conn, target, episodes, "prune")
-        else:
-            _refuse_active_leases(conn, target, "prune")
+        if apply or conn is not None:
+            _refuse_active_leases(conn, target, "prune", episodes)
         candidates = []
         skipped = []
         for relpath in episodes:
@@ -1461,19 +1562,23 @@ def prune(root, *, db=None, apply=False, force=False):
                     "more than 10% (library missing or unmounted?); pass --force to override"
                 )
         if apply and candidates:
-            with transaction(conn):
-                for relpath in candidates:
-                    row = conn.execute("SELECT token FROM episode_leases WHERE relpath=?", (relpath,)).fetchone()
-                    if row is None or row["token"] != lease_token:
-                        raise StateStoreError(
-                            f"migration lease for {relpath} was lost or replaced; leaving episode rows in place"
-                        )
-                    conn.execute("DELETE FROM episodes WHERE relpath=?", (relpath,))
-            result["removed"] = len(candidates)
+            for relpath in candidates:
+                token, blocker = _acquire_episode_lease(conn, relpath)
+                if token is None:
+                    _record_lease_skip(result, relpath, blocker, key="relpath")
+                    continue
+                try:
+                    with transaction(conn):
+                        _verify_migration_lease(conn, relpath, token)
+                        conn.execute("DELETE FROM episodes WHERE relpath=?", (relpath,))
+                    result["removed"] += 1
+                except MigrationLeaseLost as e:
+                    _record_lease_skip(result, relpath, str(e), key="relpath")
+                finally:
+                    _release_migration_lease(conn, relpath, token)
+            result["kept"] = len(episodes) - result["removed"]
     finally:
         if conn is not None:
-            if lease_token is not None:
-                _release_migration_leases(conn, lease_token)
             conn.close()
     return result
 
@@ -1532,7 +1637,10 @@ def _print_prune(result):
         f"prune: {result['episodes']} episode(s), {result['kept']} kept, "
         f"{len(result['candidates'])} candidate(s), {len(result['skipped'])} skipped ({mode})"
     )
+    skipped_paths = {entry["relpath"] for entry in result["skipped"]}
     for relpath in result["candidates"]:
+        if relpath in skipped_paths:
+            continue
         print(f"  {'REMOVED' if result['apply'] else 'WOULD REMOVE'} {relpath}")
     for entry in result["skipped"]:
         print(f"  SKIPPED {entry['relpath']}: {entry['reason']}")
@@ -1596,25 +1704,28 @@ def main(argv=None):
             return 0
         if args.command == "import":
             result = import_library(args.root, db=args.db, apply=args.apply)
+            _report_lease_skips(result)
             if args.json:
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_import(result)
-            return 1 if result["conflicts"] or result["errors"] else 0
+            return 1 if result["conflicts"] or result["errors"] or result["lease_skips"] else 0
         if args.command == "export":
             result = export_library(args.root, db=args.db, apply=args.apply, kind=args.kind)
+            _report_lease_skips(result)
             if args.json:
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_export(result)
-            return 1 if result["skipped"] or (not args.apply and result["mismatched"]) else 0
+            return 1 if result["skipped"] or result["lease_skips"] or (not args.apply and result["mismatched"]) else 0
         if args.command == "prune":
             result = prune(args.root, db=args.db, apply=args.apply, force=args.force)
+            _report_lease_skips(result)
             if args.json:
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_prune(result)
-            return 0
+            return 1 if result["lease_skips"] else 0
     except (StateStoreError, UnicodeError, sqlite3.Error) as e:
         print(f"state_store: error: {_safe_display(str(e))}", file=sys.stderr)
         return 1
