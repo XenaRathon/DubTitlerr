@@ -1,6 +1,6 @@
 # fix(asr): Gemini billing gaps and a silently dropped word
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: single
@@ -19,11 +19,23 @@ Test first: failing tests in their own commit, then fix. Gate: module tests and 
 
 ## Acceptance criteria
 
-- [ ] Output tokens per chunk are capped to what the chunk length can need, so one bad reply cannot overshoot the limit by more than cents.
-- [ ] Costs of already billed chunks are recorded when a later chunk fails with a network error or timeout.
-- [ ] A word present in the reply text but missing from the timed words is not silently lost.
+- [x] Output tokens per chunk are capped to what the chunk length can need, so one bad reply cannot overshoot the limit by more than cents.
+- [x] Costs of already billed chunks are recorded when a later chunk fails with a network error or timeout.
+- [x] A word present in the reply text but missing from the timed words is not silently lost.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d0bb172bedaf0d2d31302df37646b97fb35df453e22281a78bf44044192a76f9 -->
+
+Head: fec3911db4a9f013e0cc07a487be3ce004849729
+Criteria sha256: 6312138e633cc337fbfb90da5bc133df9456cb75c8eabaedd6310dbb2a578a3c
+
+- reviewer: code-reviewer; review_sha fec3911db4a9f013e0cc07a487be3ce004849729; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-asr-gemini-billing-gaps/reviewer-fec3911.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI: none (stacked branch; CI runs on the Gemini PR that carries it)
+<!-- close-gate:end -->
 
 ## Result
 
@@ -51,10 +63,12 @@ Test first: failing tests in their own commit, then fix. Gate: module tests and 
 
 4ce7eb9 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-asr-gemini-billing-gaps/reviewer-4ce7eb9.json
 criteria 3/3 met
+
 1. [N1] `asr_gemini.py:368` — nit: The _word_fingerprint mismatch check runs before `if unfinished is not None:` (line 368). If a MAX_TOKENS loop truncates mid-word so the trailing text word is missing from words[], the raised ASRProviderError reports 'reply text has words missing from the timed words' instead of the 'repetition loop: ... (finishReason MAX_TOKENS, ...)' diagnostic (verified by probe). Refusal and billing are unaffected because both raise ASRProviderError with billed_cost attached; running the check after `if unfinished is not None:` would keep the sharper diagnostic.
 2. [I1] `` — info: Checks: git-ro HEAD equals 4ce7eb92a87b978a8602ecb42d717f4c6ed7e838; criteria_sha256 matches 6312138e...; git-ro status clean; diff feat/asr-gemini...HEAD touches 4 files (+163/-4), all within Owns, with Conventional Commits; test-first commit 3d881d6 verified test-only (tests/test_asr_gemini.py). All 3 fixes confirmed to fail against feat/asr-gemini:asr_gemini.py (262144 cap, silent 'shoot' drop, bare OSError dropping billed_cost). Targeted pytest passed (103 passed across gemini/provider/spend/failure). No live API calls made and no key read. Full suite and procoder check were not re-run in this sandbox.
 
 4ce7eb9 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-asr-gemini-billing-gaps/reviewer-4ce7eb9.json
 criteria 3/3 met
+
 1. [N1] `asr_gemini.py:368` — nit: The _word_fingerprint mismatch check runs before `if unfinished is not None:` (line 368). If a MAX_TOKENS loop truncates mid-word so the trailing text word is missing from words[], the raised ASRProviderError reports 'reply text has words missing from the timed words' instead of the 'repetition loop: ... (finishReason MAX_TOKENS, ...)' diagnostic (verified by probe). Refusal and billing are unaffected because both raise ASRProviderError with billed_cost attached; running the check after `if unfinished is not None:` would keep the sharper diagnostic.
 2. [I1] `` — info: Checks: git-ro HEAD equals 4ce7eb92a87b978a8602ecb42d717f4c6ed7e838; criteria_sha256 matches 6312138e...; git-ro status clean; diff feat/asr-gemini...HEAD touches 4 files (+163/-4), all within Owns, with Conventional Commits; test-first commit 3d881d6 verified test-only (tests/test_asr_gemini.py). All 3 fixes confirmed to fail against feat/asr-gemini:asr_gemini.py (262144 cap, silent 'shoot' drop, bare OSError dropping billed_cost). Targeted pytest passed (103 passed across gemini/provider/spend/failure). No live API calls made and no key read. Full suite and procoder check were not re-run in this sandbox.
