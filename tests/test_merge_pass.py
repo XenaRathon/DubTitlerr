@@ -570,3 +570,48 @@ def test_sweep_off_processes_an_applied_episode_when_apply_queued_its_rebuild(tm
     assert "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
     assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
     assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
+
+
+def test_sweep_off_rebuilds_only_the_queued_episode_and_leaves_a_stale_sibling_untouched(tmp_path, monkeypatch):
+    """A rebuild queued by Apply acts on that exact stem. A sibling holding an old-release
+    loose .srt beside a newer video (no stamp, no .ass) must never be repaired, signed or muxed."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    target = folder / "Show - S01E05"
+    sibling = folder / "Show - S01E01"
+    for stem in (target, sibling):
+        (folder / (stem.name + ".mkv")).write_text("")
+        (folder / (stem.name + ".dubtitles.conf.json")).write_text(
+            json.dumps([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}])
+        )
+        (folder / (stem.name + ".eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:02,000\nOLD\n\n")
+    sibling_srt = sibling.parent / (sibling.name + ".eng.dubtitles.srt")
+    sibling_video = sibling.parent / (sibling.name + ".mkv")
+    os.utime(sibling_srt, (1000, 1000))
+    os.utime(sibling_video, (2000, 2000))
+    sibling_before = sibling_srt.read_bytes()
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [str(target)])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    applied = rs.handle_apply(str(target))
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == ["repair Show - S01E05", "signs Show - S01E05", "mux Show - S01E05"], (calls, res.stdout, res.stderr)
+    assert sibling_srt.read_bytes() == sibling_before
+    assert not (sibling.parent / (sibling.name + ".eng.dubtitles.ass")).exists()
+    assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr

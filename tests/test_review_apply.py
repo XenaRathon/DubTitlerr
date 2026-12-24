@@ -502,3 +502,18 @@ def test_pickup_cli_writes_the_request(tmp_path, monkeypatch):
     review_apply.main(["--pickup-waiting", str(root), "--apply"])
 
     assert len(list(rdir.glob("*.json"))) == 1
+
+
+def test_pickup_cli_exits_nonzero_when_an_episode_cannot_be_queued(tmp_path, monkeypatch, capsys):
+    root, _ = _waiting(tmp_path)
+    loose = root / "Loose - S01E01"
+    (root / "Loose - S01E01.mkv").write_text("")
+    (root / "Loose - S01E01.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    os.utime(root / "Loose - S01E01.mkv", (1000, 1000))
+    os.utime(root / "Loose - S01E01.eng.dubtitles.srt", (2000, 2000))
+    monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
+
+    rc = review_apply.main(["--pickup-waiting", str(root), "--apply"])
+
+    assert rc != 0
+    assert "ERROR" in capsys.readouterr().out

@@ -1465,3 +1465,94 @@ def test_queue_rebuild_handles_a_specials_episode_and_multi_episode_names(tmp_pa
     assert re.search(special["generate_only_re"], "Frieren - S00E03.mkv")
     assert not re.search(special["generate_only_re"], "Frieren - S01E03.mkv")
     assert double["season"] == 1 and double["episode_re"] == r"(?:[Ee]0*(?:1|2))(?!\d)"
+
+
+def _episode_root(tmp_path, show="Frieren", season="Season 1"):
+    root = tmp_path / "anime"
+    folder = root / show / season
+    folder.mkdir(parents=True, exist_ok=True)
+    return root, folder
+
+
+def test_queue_rebuild_targets_the_exact_episode_path(tmp_path):
+    """The request names the exact stem under the show folder so the merge pass does not
+    walk sibling episodes, and scope reports that one target rather than the show folder."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    stem = str(folder / "Frieren - S01E05 - Title")
+
+    status, resp = review_requests.queue_rebuild(stem, "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["episode_path"] == "Season 1/Frieren - S01E05 - Title"
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05 - Title")]
+
+
+def test_request_scope_keeps_whole_show_requests_when_no_exact_episode_is_given(tmp_path):
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+    review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
+
+    assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]
+
+
+@pytest.mark.parametrize(
+    "name,season,wanted,unwanted",
+    [
+        ("Show - S01E05 - Code01", 1, ["Show - S01E05 - Code01.mkv"], ["Show - S01E01 - Code01.mkv"]),
+        ("Show - S01E05 - Episode2", 1, ["Show - S01E05 - Episode2.mkv"], ["Show - S01E02 - Episode2.mkv"]),
+        ("Show - S01E05 - Title [E12]", 1, ["Show - S01E05 - Title [E12].mkv"], ["Show - S01E12 - Title [E12].mkv"]),
+        ("Boss01e02 - S02E05", 2, ["Boss01e02 - S02E05.mkv"], ["Boss01e02 - S01E02.mkv"]),
+        ("Show - S01E05 - Title [E1234567]", 1, ["Show - S01E05 - Title [E1234567].mkv"], ["Show - S01E05 - Title [E1234567].mkv"]),
+    ],
+)
+def test_queue_rebuild_parses_only_the_anchored_episode_code(tmp_path, name, season, wanted, unwanted):
+    """Title and tag text after the episode code must not widen the episode filter."""
+    root, folder = _episode_root(tmp_path, show="Show")
+    rdir = tmp_path / "requests" / name.replace("/", "_")
+    status, resp = review_requests.queue_rebuild(str(folder / name), "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["season"] == season
+    rx = re.compile(doc["generate_only_re"])
+    for good in wanted:
+        assert rx.search(good), (doc, good)
+    for bad in unwanted:
+        if bad != wanted[0]:
+            assert not rx.search(bad), (doc, bad)
+
+
+def test_queue_rebuild_accepts_an_episode_title_with_an_overlong_e_tag(tmp_path):
+    root, folder = _episode_root(tmp_path, show="Show")
+    rdir = tmp_path / "requests"
+    status, resp = review_requests.queue_rebuild(
+        str(folder / "Show - S01E05 - Title [E1234567]"), "Show", anime_root=str(root), requests_dir=str(rdir)
+    )
+    assert status == 201 and resp.get("id")
+
+
+@pytest.mark.parametrize("name", ["Show - S01E01E02", "Show - S01E01-E02"])
+def test_queue_rebuild_consumes_contiguous_multi_episode_tokens(tmp_path, name):
+    root, folder = _episode_root(tmp_path, show="Show")
+    rdir = tmp_path / "requests" / name.replace(" ", "_")
+    status, resp = review_requests.queue_rebuild(str(folder / name), "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["season"] == 1 and doc["episode_re"] == r"(?:[Ee]0*(?:1|2))(?!\d)"
+
+
+def test_a_request_episode_path_must_stay_inside_the_show_folder(tmp_path):
+    root = tmp_path / "anime"
+    (root / "Show").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+    with pytest.raises(Refused):
+        review_requests.create(
+            {"show": "Show", "episode_path": "../Other/Show - S01E05"}, anime_root=str(root), requests_dir=str(rdir)
+        )
+    with pytest.raises(Refused):
+        review_requests.queue_rebuild(
+            str(root / "Other" / "Show - S01E05"), "Show", anime_root=str(root), requests_dir=str(rdir)
+        )
+    assert not list(rdir.glob("*.json")) if rdir.exists() else True
