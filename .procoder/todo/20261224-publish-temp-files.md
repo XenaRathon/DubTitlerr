@@ -13,7 +13,7 @@ Checkout: worktree /home/xena/work/code/DubTitlerr-exkill2, branch `fix/publish-
 
 ## Description
 
-Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, and the rejection `/home/xena/work/code/.team/reviews/20261223-export-temp-ass/critic-retro.json` (both cases, reproduced there). The publish step must not commit any temp file: guard right before `git add`, whatever failed earlier, including the README's atomic-write temp name. Do not delete anything that is not one of our temp files. Test first with scratch git repos. Full gate (venv /home/xena/work/code/DubTitlerr/.venv), one `## Result` heading, leave `## Evidence` empty, Conventional Commits, don't push, then `touch /home/xena/work/code/.team/notes/publish-temp.done`.
+Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, and the rejection `/home/xena/work/code/.team/reviews/20261223-export-temp-ass/critic-retro.json` (both cases, reproduced there). The publish step must not commit any temp file: guard right before `git add`, whatever failed earlier, including the README's atomic-write temp name. Do not delete anything that is not one of our temp files. Test first with scratch git repos. Full gate (venv /home/xena/work/code/DubTitlerr/.venv), one `## Result` heading, leave the evidence section empty, Conventional Commits, don't push, then `touch /home/xena/work/code/.team/notes/publish-temp.done`.
 
 ## Acceptance criteria
 
