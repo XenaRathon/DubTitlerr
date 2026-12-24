@@ -645,6 +645,16 @@ def test_review_status_surfaces_unmatched_removals(tmp_path):
 
     (tmp_path / "ep_status").mkdir(parents=True, exist_ok=True)
     stem = _muxed(tmp_path / "ep_status", "ep", [{"start": 0.0, "end": 2.0, "text": "sing along"}])
+    with open(stem + STAMP, "w", encoding="utf-8") as f:
+        json.dump(
+            {
+                "muxed": True,
+                "version": 1,
+                "text_version": common.TEXT_VERSION,
+                "transcribe_version": common.TRANSCRIBE_VERSION,
+            },
+            f,
+        )
     with open(stem + ".dubtitles.repair-summary.json", "w", encoding="utf-8") as f:
         json.dump({"model": "test-m", "removals_unmatched": 2, "removed": 0}, f)
 

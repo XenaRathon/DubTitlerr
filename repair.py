@@ -1458,9 +1458,18 @@ def _process_episode(conf_path):
     # runs repair.py against the full conf.json before signs and mux, so a renderer that
     # ignored removals would put every removed card straight back into the shipped srt.
     removals = decisions.removals_for(store, stem)
-    removed_flags = [
-        any(decisions.removal_matches_card(r, c.get("text", ""), c.get("start"), c.get("end")) for r in removals) for c in conf
-    ]
+    removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, conf)
+    removed_flags = [i in removed_cards for i in range(len(conf))]
+    if unmatched_removals:
+        for removal in unmatched_removals:
+            log(
+                f"  WARNING {os.path.basename(stem)}: saved Remove line at {removal.get('line_start')}s matched no card;"
+                " it is not applied and needs a decision again."
+            )
+        log(
+            f"  WARNING {len(unmatched_removals)} saved Remove line verdict(s) matched no card in"
+            f" {os.path.basename(stem)}; the removed line(s) may have changed."
+        )
     if conf and all(removed_flags):
         log(f"  REFUSED {os.path.basename(stem)}: every card is marked Remove line; refusing to write an empty subtitle.")
         write_stage(stem, "repair", "refused", "all-cards-removed")
@@ -1481,7 +1490,7 @@ def _process_episode(conf_path):
     # [F-2, F8] The queue's history is consulted by STATE, not by presence (see queue_proposal): a pair settles a line only when a
     # human resolved it or it is still pending. A pair the queue merely superseded is reopened if the model proposes it again.
     targets = [(i, c) for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)]
-    if not targets and not any(removed_flags):
+    if not conf or (not targets and not any(removed_flags) and not unmatched_removals):
         return "clean"  # nothing to repair (e.g. S15E01)
     ivals = dialogue_intervals(video) if targets else []
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
@@ -1889,6 +1898,10 @@ def _process_episode(conf_path):
     summary = {
         "targets": len(targets),
         "removed": sum(1 for flag in removed_flags if flag),
+        "removals_unmatched": len(unmatched_removals),
+        "removals_unmatched_lines": [
+            {"line_start": r.get("line_start"), "reason": r.get("reason", "")} for r in unmatched_removals
+        ],
         "repaired": fixed,
         "skipped_no_ref": skipped_no_ref,
         "llm_empty": llm_empty,

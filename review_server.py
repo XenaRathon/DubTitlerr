@@ -582,11 +582,33 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     # Settled elsewhere. Decided once on the episode it first appeared in, a shared line is
     # not a question here -- the same rule mux.held_for_review has applied since [S-6].
     seen = len(wanted)
-    wanted = unresolved.undecided(wanted, _store_for(ep, {}))
+    store = _store_for(ep, {})
+    wanted = unresolved.undecided(wanted, store)
     wanted = _dedupe_identical(wanted)
     starts = unresolved.card_starts(ep)
     context = unresolved.card_context(ep)
     entries = [_decorate(ep, e, items.index(e), starts, context) for e in wanted]
+    removals = decisions.removals_for(store, ep)
+    if removals:
+        for row in entries:
+            row_starts = row.get("starts")
+            if not row_starts:
+                continue
+            relevant = [
+                r
+                for r in removals
+                if r.get("orig") == decisions.key(row.get("original_text", ""))
+                and r.get("proposed") == decisions.key(row.get("proposed_text", ""))
+            ]
+            if not relevant:
+                continue
+            cards = [{"text": row.get("original_text", ""), "start": s} for s in row_starts]
+            removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
+            if removed_idx and len(removed_idx) < len(row_starts):
+                keep = [i for i in range(len(row_starts)) if i not in removed_idx]
+                row["starts"] = [row_starts[i] for i in keep]
+                if isinstance(row.get("context"), list) and len(row["context"]) == len(row_starts):
+                    row["context"] = [row["context"][i] for i in keep]
     # Sorted for the READER only: index still addresses the jsonl row, so a verdict posted
     # from the page lands on the same entry whatever order it was displayed in.
     entries.sort(key=_triage_key)
@@ -745,6 +767,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
         # pointed at a test directory) after this module loads unless it is passed through.
         ddir = decisions.DECISIONS_DIR
         updates: list = []
+        saved_count = 0
         with decisions.locked(show, ddir):
             store = decisions.load(show, ddir)
             for d in verdicts if isinstance(verdicts, list) else []:
@@ -836,7 +859,20 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     if stored is None:
                         errors.append({"index": index, "error": "the removal could not be stored; the entry stays pending"})
                         continue
-                    updates.append((index, False, note))
+                    saved_count += 1
+                    starts = unresolved.card_starts(ep).get(decisions.key(orig), [])
+                    remaining = []
+                    if starts:
+                        cards = [{"text": orig, "start": s} for s in starts]
+                        relevant = [
+                            r
+                            for r in decisions.removals_for(store, ep)
+                            if r.get("orig") == decisions.key(orig) and r.get("proposed") == decisions.key(prop)
+                        ]
+                        removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
+                        remaining = [s for i, s in enumerate(starts) if i not in removed_idx]
+                    if not remaining:
+                        updates.append((index, False, note))
                     continue
                 store = decisions.record(store, orig, prop, verdict, text=text, note=note, episode=ep)
                 stored = decisions.lookup(store, orig, prop)
@@ -844,8 +880,9 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     # Counted as saved only once the verdict is in the store (record() refuses an unusable pair or verdict).
                     errors.append({"index": index, "error": "the verdict could not be stored; the entry stays pending"})
                     continue
+                saved_count += 1
                 updates.append((index, stored.get("verdict") != "reject", note))
-            if not updates:
+            if not saved_count:
                 return {"saved": 0, "show": show, "errors": errors, "queue_cleared": False}
             if not decisions.save(store, show, ddir):
                 # Reported as NOT saved rather than swallowed: a review that silently
@@ -856,10 +893,10 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
         # The verdicts are durable from here. The queue flags are a SECOND file and the two
         # cannot be made atomic across them -- but the report can be honest. The gate is
         # unaffected either way: mux trusts the durable verdict, not this flag.
-        cleared = unresolved.resolve_many(ep, updates)
+        cleared = unresolved.resolve_many(ep, updates) if updates else False
         forget(ep)
-    out = {"saved": len(updates), "show": show, "errors": errors, "queue_cleared": bool(cleared)}
-    if not cleared:
+    out = {"saved": saved_count, "show": show, "errors": errors, "queue_cleared": bool(cleared)}
+    if updates and not cleared:
         out["warning"] = "verdicts saved, but the queue could not be cleared — they will still be listed"
     return out
 

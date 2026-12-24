@@ -68,7 +68,9 @@ test('a refused save explains at the Save button and brings the blocking line in
   await expect(page.getByRole('status')).toContainText('2 choices saved');
 });
 
-test('a server refusal explains at the Save button and brings the blocked line into view', async ({ page }) => {
+test('a server refusal explains at the Save button and brings the blocked line into view', async ({
+  page,
+}) => {
   await openNeonEpisode(page);
   await page.getByLabel('Search review lines').fill('factory');
   await page.getByRole('button', { name: /Remove line/ }).click();

@@ -68,19 +68,26 @@ def _stem_metadata(stem: str) -> tuple[str, str, str]:
     return show, season, episode
 
 
-def _read_repair_summary(stem: str) -> str | None:
+def _read_repair_summary(stem: str) -> tuple[str | None, int]:
     """Open .dubtitles.repair-summary.json directly without duplicate exists() calls, where repair wrote it
-    (common.repair_summary_path: under OUTPUT_ROOT when that is set)."""
+    (common.repair_summary_path: under OUTPUT_ROOT when that is set). Returns (model, removals_unmatched)."""
     path = common.repair_summary_path(stem)
     try:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
             if isinstance(data, dict):
                 model = data.get("model")
-                return str(model) if model is not None else None
+                unmatched = data.get("removals_unmatched", 0)
+                if isinstance(unmatched, bool):
+                    unmatched = 0
+                try:
+                    unmatched = int(unmatched)
+                except (TypeError, ValueError):
+                    unmatched = 0
+                return (str(model) if model is not None else None), max(0, unmatched)
     except (OSError, ValueError, TypeError):
         pass
-    return None
+    return None, 0
 
 
 def _pending_count(stem: str, open_entries, stores: dict) -> int:
@@ -192,10 +199,11 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
     stages = {k: v for k, v in stages_raw.items() if isinstance(v, dict)} if isinstance(stages_raw, dict) else {}
 
     # 4. Repair summary (.dubtitles.repair-summary.json) - open directly
-    repair_model = _read_repair_summary(stem)
+    repair_model, removals_unmatched = _read_repair_summary(stem)
 
-    # 5. Pending review count via open_entries (no disk queue read)
-    pending_count = _pending_count(stem, open_entries, stores)
+    # 5. Pending review count via open_entries (no disk queue read); unmatched removals
+    # still need a decision, so they count as pending-review work too.
+    pending_count = _pending_count(stem, open_entries, stores) + removals_unmatched
 
     # common.failed_stage decides. It re-reads the sidecar, so it is skipped when there are no well-formed records (it
     # would answer None).
@@ -243,6 +251,7 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
         "repair_model": repair_model,
         "text_version": text_version,
         "pending_review_count": pending_count,
+        "removals_unmatched": removals_unmatched,
         "updated_at": updated_at,
     }
 
@@ -263,6 +272,7 @@ def _inspect_episode_safe(stem: str, open_entries, stores: dict) -> dict:
             "repair_model": None,
             "text_version": None,
             "pending_review_count": 0,
+            "removals_unmatched": 0,
             "updated_at": None,
         }
 

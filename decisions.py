@@ -37,6 +37,9 @@ import unicodedata
 VERDICTS = ("accept", "reject", "correct", "force", "remove")
 REMOVE_VERDICT = "remove"
 REMOVE_REASONS = ("lyrics", "unintelligible", "not_speech")
+# A reflow can move a line's clock by a noticeable amount; beyond this it may be a different
+# line with the same text, so the removal is surfaced as unmatched instead of guessing.
+REMOVAL_TIME_SHIFT = 2.0
 
 DECISIONS_DIR = os.environ.get("DECISIONS_DIR", "/config/decisions")
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
@@ -133,6 +136,75 @@ def removal_matches_card(removal: dict, text: str, start=None, end=None) -> bool
         if new_end is None or abs(old_end - new_end) > 0.001:
             return False
     return True
+
+
+def _tolerant_removal_text(text) -> str:
+    """Punctuation-insensitive key used only for matching a stored removal to a card.
+
+    Punctuation restoration and reflow can change ``.`/``!``/quotes or curly apostrophes without
+    changing the words. Different words stay different: this key never drops letters/digits."""
+    folded = key(text)
+    out = []
+    for ch in folded:
+        if ch == "'":
+            continue
+        if unicodedata.category(ch).startswith("P"):
+            out.append(" ")
+        else:
+            out.append(ch)
+    return " ".join("".join(out).split())
+
+
+def match_removals_to_cards(removals: list, cards: list) -> tuple[set, list]:
+    """Resolve this episode's removals to card indices. Returns ``(removed_indices, unmatched)``.
+
+    Exact (key + 1 ms start) matches rank first. A removal may still find its own line when a
+    re-transcribe/reflow shifted the time or punctuation changed: same words (punctuation
+    folded) and the nearest start win, so an identical-text line elsewhere is never deleted
+    just because it comes first. Each removal matches at most one card and each card at most
+    one removal. A removal with no matching words in the episode is returned in ``unmatched``
+    so callers can surface it instead of silently dropping it (never match a different line)."""
+    card_list = [c for c in cards if isinstance(c, dict)]
+    edges = []
+    for ri, removal in enumerate(removals):
+        if not isinstance(removal, dict):
+            continue
+        old_start = _optional_number(removal.get("line_start"))
+        if old_start is None:
+            continue
+        old_end = _optional_number(removal.get("line_end"))
+        orig = key(removal.get("orig", ""))
+        tolerant = _tolerant_removal_text(orig)
+        if not orig:
+            continue
+        for ci, card in enumerate(card_list):
+            text = card.get("text", "")
+            exact = key(text) == orig
+            tolerant_match = bool(tolerant) and tolerant == _tolerant_removal_text(text)
+            if not exact and not tolerant_match:
+                continue
+            new_start = _optional_number(card.get("start"))
+            if new_start is None:
+                continue
+            new_end = _optional_number(card.get("end"))
+            time_exact = abs(old_start - new_start) <= 0.001
+            if not time_exact and abs(old_start - new_start) > REMOVAL_TIME_SHIFT:
+                continue
+            if old_end is not None and new_end is not None:
+                end_diff = abs(old_end - new_end)
+            else:
+                end_diff = 0.0 if old_end is None else float("inf")
+            score = (0 if time_exact else 1, 0 if exact else 1, abs(old_start - new_start), end_diff, ci)
+            edges.append((score, ri, ci))
+    matched_removals: set = set()
+    removed_cards: set = set()
+    for _score, ri, ci in sorted(edges, key=lambda item: item[0]):
+        if ri in matched_removals or ci in removed_cards:
+            continue
+        matched_removals.add(ri)
+        removed_cards.add(ci)
+    unmatched = [removal for ri, removal in enumerate(removals) if isinstance(removal, dict) and ri not in matched_removals]
+    return removed_cards, unmatched
 
 
 def _same_line(entry: dict, line_start) -> bool:

@@ -476,6 +476,8 @@
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     });
     if (drafts[row.id]?.verdict === 'correct') correction?.focus({ preventScroll: true });
+    else if (drafts[row.id]?.verdict === 'remove')
+      document.getElementById('remove-reason')?.focus({ preventScroll: true });
   }
   async function save() {
     if (!staged || saving || loading) return;
@@ -516,7 +518,26 @@
       const live = new Set((view === 'shared' ? shared : entries).map((e) => e.id));
       for (const id of Object.keys(drafts)) if (!live.has(id)) delete drafts[id];
       message = `${result.saved} choice${result.saved === 1 ? '' : 's'} saved. ${result.warning ?? 'Apply is a separate step; media was not rewritten.'}`;
-      if (result.errors?.length) error = result.errors.map((e) => e.error).join(' · ');
+      const serverErrors = result.errors ?? [];
+      if (serverErrors.length) {
+        const blockedRow = serverErrors
+          .map((err) =>
+            rows.find(
+              (r) =>
+                (err.id !== undefined && r.id === err.id) ||
+                (err.index !== undefined && 'index' in r && r.index === err.index),
+            ),
+          )
+          .find((r) => r !== undefined);
+        const reasons = serverErrors.map((e) => e.error).join(' · ');
+        if (blockedRow) {
+          error = '';
+          saveError = reasons;
+          await revealBlockingLine(blockedRow);
+        } else {
+          error = reasons;
+        }
+      }
       stopAudio();
       await loadIndex();
     } catch (exc) {
@@ -557,10 +578,11 @@
     saving = true;
     error = '';
     try {
-      const result = await api<{ changed: number }>('/api/apply', { stem: selected.stem });
-      message = result.changed
+      const result = await api<{ changed: number; warning?: string }>('/api/apply', { stem: selected.stem });
+      const summary = result.changed
         ? `${result.changed} matching card(s); subtitles rebuilt and remux queued.`
         : 'No matching saved decisions to apply.';
+      message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);
     } finally {

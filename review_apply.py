@@ -115,23 +115,14 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
     # which degrades every card to the proportional fallback, same as it always has.
     words_doc = read_words(stem)
     removals = decisions.removals_for(store, stem)
-    used_removals: set = set()
+    removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, rows)
     out_rows, texts, changed, removed = [], [], 0, 0
-    for c in rows:
+    for index, c in enumerate(rows):
         orig = (c or {}).get("text", "")
         start, end = float(c.get("start", 0)), float(c.get("end", 0))
-        # A Remove line verdict is scoped to this episode and this line occurrence. It drops
-        # the card entirely; every other card keeps its text and timing. Compare the line's
-        # start (when recorded) so identical text on another line or episode is untouched.
-        removed_here = False
-        for ri, removal in enumerate(removals):
-            if ri in used_removals:
-                continue
-            if decisions.removal_matches_card(removal, orig, start, end):
-                used_removals.add(ri)
-                removed_here = True
-                break
-        if removed_here:
+        # A Remove line verdict is scoped to this episode and one line occurrence; matching
+        # tolerates shifted times / punctuation changes on that line but never a different line.
+        if index in removed_cards:
             removed += 1
             changed += 1
             continue
@@ -161,8 +152,13 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
 
     res["cards"] = len(rows)
     res["changed"] = changed
-    if removed:
-        res["removed"] = removed
+    res["removed"] = removed
+    res["removals_unmatched"] = len(unmatched_removals)
+    if unmatched_removals:
+        res["warning"] = (
+            f"{len(unmatched_removals)} saved line removal(s) matched no card in this episode;"
+            " the line may have changed and needs a decision again"
+        )
     if rows and not out_rows:
         # A zero-byte .srt is not a deliverable: signs/mux expect dialogue cues, and an empty
         # sidecar makes the episode look successfully assembled with nothing in it. Refuse

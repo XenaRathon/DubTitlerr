@@ -49,6 +49,7 @@
     repair_model: string | null;
     text_version: number | null;
     pending_review_count: number;
+    removals_unmatched?: number;
     updated_at: number | null;
   }
 
@@ -302,7 +303,13 @@
               <td data-label="Last outcome">{ep.last_outcome}</td>
               <td data-label="Repair model">{ep.repair_model ?? '—'}</td>
               <td class="num" data-label="Text version">{ep.text_version ?? '—'}</td>
-              <td class="num" data-label="Pending review">{ep.pending_review_count}</td>
+              <td class="num" data-label="Pending review">
+                {ep.pending_review_count}{#if (ep.removals_unmatched ?? 0) > 0}<small
+                    class="unmatched-removals"
+                  >
+                    {ep.removals_unmatched} unmatched removal{ep.removals_unmatched === 1 ? '' : 's'}
+                  </small>{/if}
+              </td>
               <td data-label="Updated" title={formatTime(ep.updated_at)}>{formatAgo(ep.updated_at)}</td>
             </tr>
           {:else}
@@ -374,6 +381,11 @@
   }
   .num {
     text-align: right;
+  }
+  .unmatched-removals {
+    display: block;
+    color: var(--bad);
+    font-weight: 600;
   }
   .stage-strip {
     display: inline-flex;
