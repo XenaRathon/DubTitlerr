@@ -41,9 +41,11 @@ import base64
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import urllib.error
 import urllib.request
 import wave
@@ -337,8 +339,13 @@ def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], st
     return words, part_text, untimed
 
 
+_NON_SPEECH_TAG_RE = re.compile(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}|<[^>]*>", re.DOTALL)
+
+
 def _word_fingerprint(text: str) -> str:
-    """Case- and punctuation-insensitive letters so punctuation-only differences are not gaps."""
+    """NFC-normalised, case- and punctuation-insensitive letters, ignoring bracketed tags."""
+    text = unicodedata.normalize("NFC", text)
+    text = _NON_SPEECH_TAG_RE.sub(" ", text)
     return "".join(ch for ch in text.casefold() if ch.isalnum())
 
 
