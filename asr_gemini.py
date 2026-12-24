@@ -232,16 +232,20 @@ def find_repetition(text: str) -> tuple[str, int] | None:
 
 def _duration_value(value) -> float | None:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    if isinstance(value, str):
+        number = float(value)
+    elif isinstance(value, str):
         text = value.strip()
         if text.endswith("s"):
             text = text[:-1]
         try:
-            return float(text)
+            number = float(text)
         except ValueError:
             return None
-    return None
+    else:
+        return None
+    if not math.isfinite(number) or number < 0:
+        return None
+    return number
 
 
 def _usage_cost_usd(document: dict) -> float | None:
@@ -285,12 +289,14 @@ def _loop_message(document: dict, loop: tuple[str, int], reason: str) -> str:
     return f"repetition loop: {short} repeated {count} times (finishReason {reason}, {token_text} output tokens)"
 
 
-def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], str]:
+def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], str, bool]:
     tx = part.get("audioTranscription") or part.get("audio_transcription") or {}
     if not isinstance(tx, dict):
         tx = {}
-    raw_words = tx.get("words") or []
+    raw_words_value = tx.get("words")
+    raw_words = raw_words_value if isinstance(raw_words_value, list) else []
     words: list[asr_result.ASRWord] = []
+    untimed = False
     for raw in raw_words:
         if not isinstance(raw, dict):
             continue
@@ -299,23 +305,26 @@ def _parse_part(part: dict, offset: float) -> tuple[list[asr_result.ASRWord], st
             continue
         start = _duration_value(raw.get("startOffset", raw.get("start_offset")))
         end = _duration_value(raw.get("endOffset", raw.get("end_offset")))
-        if start is None or end is None:
+        if start is None or end is None or end < start:
+            untimed = True
             continue
         words.append(asr_result.ASRWord(word=word, start=start + offset, end=end + offset, prob=None))
     part_text = str(part.get("text") or tx.get("text") or "").strip()
     if not part_text:
         part_text = " ".join(str(w.get("word", "")).strip() for w in raw_words if isinstance(w, dict)).strip()
-    return words, part_text
+    return words, part_text, untimed
 
 
 def _response_parts(document: dict) -> list:
-    parts = []
+    parts: list = []
     for candidate in document.get("candidates") or []:
         if not isinstance(candidate, dict):
             continue
         content = candidate.get("content") or {}
         if isinstance(content, dict):
-            parts.extend(content.get("parts") or [])
+            raw_parts = content.get("parts")
+            if isinstance(raw_parts, list):
+                parts.extend(raw_parts)
     return parts
 
 
@@ -328,7 +337,7 @@ def _parse_response(document: dict, offset: float) -> _ParsedChunk:
     for part in parts:
         if not isinstance(part, dict):
             continue
-        words, part_text = _parse_part(part, offset)
+        words, part_text, part_untimed = _parse_part(part, offset)
         if part_text:
             texts.append(part_text)
         if words:
@@ -342,6 +351,8 @@ def _parse_response(document: dict, offset: float) -> _ParsedChunk:
                 )
             )
         elif part_text:
+            part_untimed = True
+        if part_untimed:
             untimed = True
     loop_text = "\n".join(texts)
     if unfinished is not None:
@@ -364,11 +375,10 @@ def _safe_error_message(raw: bytes, key: str) -> str:
     except (ValueError, UnicodeError):
         pass
     if not message:
-        message = raw.decode("utf-8", "replace")[:200] if raw else "empty response"
-    message = message[:300]
+        message = raw.decode("utf-8", "replace") if raw else "empty response"
     if key:
         message = message.replace(key, "[redacted]")
-    return message
+    return message[:300]
 
 
 def _quietest_cut_frame(
