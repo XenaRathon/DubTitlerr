@@ -1,6 +1,6 @@
 # fix(review): remove a subtitle line, and show why a save was refused
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: full
@@ -28,11 +28,38 @@ Lead: Owns also covers repair.py (and merge_pass.sh if needed) for the blocker i
 
 ## Acceptance criteria
 
-- [ ] A line marked Remove is absent from the rebuilt subtitles, every other card is unchanged, and undoing it restores the line.
-- [ ] Removal never affects the same text in another line or episode.
-- [ ] A refused save shows its reason at the Save button and leads to the blocking line, with staged choices kept, covered by a browser test.
+- [x] A line marked Remove is absent from the rebuilt subtitles, every other card is unchanged, and undoing it restores the line.
+- [x] Removal never affects the same text in another line or episode.
+- [x] A refused save shows its reason at the Save button and leads to the blocking line, with staged choices kept, covered by a browser test.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=3d02026da8d0957a5c666f3409a53f6658e80c838b2c1dc32657fe3db4f164eb -->
+
+Head: 66a523d04e0c6dc72b7ef3ff5c2506bc10cc5f4d
+Criteria sha256: 9e9fecf37a3af8d89959531c280167e8a796ac7d924d896d09e1a6df570f3be8
+
+- reviewer: code-reviewer; review_sha 2912d9166379711e49d1212c2a50b11c4204dd3d; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-review-remove-line/reviewer-2912d91.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha a9b1581817bc7408e21619c2b279a5f30b21f823; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-review-remove-line/critic-a9b1581.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597700507/job/159478440214 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597700507/job/159478440705 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597700507/job/159478440631 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159478636498                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597702833/job/159478443032 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597702833/job/159478443118 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597702833/job/159478443039 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597702833/job/159478442819 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597702833/job/159478443159 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51597702833/job/159478443268 |
+
+<!-- close-gate:end -->
 
 ## Review
 
@@ -113,6 +140,7 @@ criteria 3/3 met
 
 2912d91 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-remove-line/reviewer-2912d91.json
 criteria 3/3 met
+
 1. [F1] `` — info: Checks: git-ro HEAD equals 2912d9166379711e49d1212c2a50b11c4204dd3d; criteria_sha256 matches 9e9fecf3...; git-ro status clean; commit 0b8df10 verified test-only (tests/test_review_remove_line.py, +83 lines); both POST /api/decide shapes verified in review_server.py:1221-1235 to route through handle_decide_batch() with line_start forwarded and validated (True, '5.0', [5.0], nan, inf refused); targeted Python suite passed (580 passed in 3.90s across 9 modules including test_unresolved.py). Full suite, Playwright, and procoder check were not re-run in this sandbox.
 
 ## Result
