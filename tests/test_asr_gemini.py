@@ -683,6 +683,104 @@ def test_an_empty_reply_where_the_audio_has_speech_is_refused_but_silence_is_all
     assert result.segments == []
 
 
+def test_a_short_tail_is_folded_into_the_previous_chunk_within_the_model_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    # 599.25 s first chunk + an exact 29.0 s tail; the tail is <= SHORT_TAIL_S and fits with it.
+    wav = _write_wav(tmp_path / "long.wav", seconds=628.25, rate=100, quiet_s=(599.0, 600.0))
+    m = _mod()
+    out = tmp_path / "chunks"
+    out.mkdir()
+    chunks = m.chunk_wav(str(wav), str(out))
+
+    assert m.CHUNK_MODEL_LIMIT_S == 900.0
+    assert m.SHORT_TAIL_S == 30.0
+    assert m.TINY_TAIL_S == m.SHORT_TAIL_S
+    assert len(chunks) == 1, "a tail of at most 30 s must ride with the previous chunk"
+    assert chunks[0][0] == 0.0
+    assert m._wav_duration_seconds(chunks[0][1]) == pytest.approx(628.25, abs=0.1)
+
+    transport = FakeTransport(_timed_doc("Hi.", [("Hi.", 0.1, 0.2)]))
+    provider = _gemini(transport)
+    result = provider.run(_request(wav, duration_seconds=628.25))
+
+    assert result.segments[0].text == "Hi."
+    assert len(transport.calls) == 1
+
+
+def test_a_29_second_trailing_chunk_with_an_empty_reply_completes_logs_the_gap_and_keeps_the_billed_cost(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    # 599.25 s + an exact 29.0 s tail. Lower the fold ceiling so this boundary case cannot
+    # fold (as when the previous chunk is near the model limit) and must go out alone.
+    wav = _write_wav(tmp_path / "long.wav", seconds=628.25, rate=100, quiet_s=(599.0, 600.0))
+    m = _mod()
+    monkeypatch.setattr(m, "CHUNK_MODEL_LIMIT_S", 600.0)
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        _empty_doc(),
+    )
+    provider = _gemini(transport)
+
+    result = provider.run(_request(wav, duration_seconds=628.25))
+
+    assert [segment.text for segment in result.segments] == ["One."]
+    assert len(transport.calls) == 2
+    out = capsys.readouterr().out
+    assert "empty transcript" in out and "trailing" in out and "29.0s" in out
+    expected = (8000 * 1.25 + 800 * 7.50 + 16000 * 1.25 + 1600 * 7.50) / 1_000_000.0
+    assert result.cost_usd == pytest.approx(expected, abs=1e-9)
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(expected, abs=1e-9)
+
+
+def test_a_31_second_trailing_chunk_with_an_empty_reply_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    # 599.25 s + an exact 31.0 s tail: one second over the short-tail limit, so it is not
+    # folded and its empty speech reply must fail the episode.
+    wav = _write_wav(tmp_path / "long.wav", seconds=630.25, rate=100, quiet_s=(599.0, 600.0))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        _empty_doc(),
+    )
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="empty transcript"):
+        provider.run(_request(wav, duration_seconds=630.25))
+
+    assert len(transport.calls) == 2
+
+
+def test_a_400_second_trailing_chunk_with_an_empty_reply_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    # 599.25 s + an exact 400.0 s final chunk: a normal trailing chunk, never accepted empty.
+    wav = _write_wav(tmp_path / "long.wav", seconds=999.25, rate=100, quiet_s=(599.0, 600.0))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        _empty_doc(),
+    )
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="empty transcript"):
+        provider.run(_request(wav, duration_seconds=999.25))
+
+    assert len(transport.calls) == 2
+
+
+def test_an_empty_reply_for_a_normal_chunk_with_speech_is_still_refused_even_on_a_multi_chunk_episode(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=860.0, rate=100, quiet_s=(420.0, 422.0))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)]),
+        _empty_doc(),
+    )
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="empty transcript"):
+        provider.run(_request(wav, duration_seconds=860.0))
+
+    assert len(transport.calls) == 2
+
+
 def test_a_key_crossing_the_error_truncation_boundary_is_redacted_before_truncation(tmp_path, monkeypatch):
     key = "BOUNDARY_MARKER_NOT_A_KEY"
     monkeypatch.setenv("ASR_API_KEY_ENV", "BOUNDARY_KEY")
