@@ -129,8 +129,8 @@ criteria 2/3 met; not met: 2 (F1 (reflow.py:474): the critic's two exact repros 
 - Full suite `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0.
 - Scratch verification against origin/main: 9,996 random in-range cases with `audio_duration` matched origin/main output except the documented exact-audio-end zero-duration boundary; 20,000 sorted out-of-range-tail trials with feasible prefixes produced no raise and satisfied all output invariants.
 - `ruff check reflow.py tests/test_reflow.py tests/test_reflow_properties.py` -> `All checks passed!`; `procoder format` clean on all changed files.
-- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> GATE_EVIDENCE_PLACEHOLDER
-- Commits: `9706fd6` (failing tests), `4928728` (`20261223-words-past-audio-end: merge squeezed clamped tail cards until the tail fits`); no push, no AI trailers.
+- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 84 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/tail-gate2.txt`)
+- Commits: `9706fd6` (failing tests), `4928728` (`20261223-words-past-audio-end: merge squeezed clamped tail cards until the tail fits`), `dde66b7` (merge `origin/main` to keep the branch current for the gate scope); no push, no AI trailers.
 
 ### Escalations
 
