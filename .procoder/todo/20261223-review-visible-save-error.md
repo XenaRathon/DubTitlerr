@@ -1,6 +1,6 @@
 # fix(review): show why a save was refused and lead to the blocking line
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: single
@@ -22,12 +22,38 @@ Test first: failing tests in their own commit, then the fix. Gate: web unit and 
 
 ## Acceptance criteria
 
-- [ ] A refused save shows the reason next to Save and leads to the blocking line, on phone width too.
-- [ ] Both client-side and server-side refusals are shown.
-- [ ] No staged choice is lost by a refused save.
-- [ ] No Remove line behaviour is included.
+- [x] A refused save shows the reason next to Save and leads to the blocking line, on phone width too.
+- [x] Both client-side and server-side refusals are shown.
+- [x] No staged choice is lost by a refused save.
+- [x] No Remove line behaviour is included.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=73a08b63ad0951ad72bde5e1347b91e5489377ed5bd1219957bb0271990942b4 -->
+
+Head: 051eae531f319a3d1e6d1ce3aa9c50a8db48e021
+Criteria sha256: 3b7b3e746901a8120ed87c10a8e88d4297a5a33c9798ae898c392b15ba31fd50
+
+- reviewer: code-reviewer; review_sha bc67d6c1750b0fe6a7863bdc09eab0331e13b620; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-review-visible-save-error/reviewer-bc67d6c.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494911988/job/159139426709 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494911988/job/159139426326 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494911988/job/159139426713 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159139789213                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494915776/job/159139431624 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494915776/job/159139431323 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494915776/job/159139431633 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494915776/job/159139431526 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494915776/job/159139431512 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51494915776/job/159139431634 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -59,12 +85,14 @@ Test first: failing tests in their own commit, then the fix. Gate: web unit and 
 
 bc67d6c reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-visible-save-error/reviewer-bc67d6c.json
 criteria 4/4 met
+
 1. [F1] `web/src/App.svelte:507` — nit: blockedRow is matched against pre-reload `rows`; if the server refused a row because it is stale and `loadEpisode()` removed it, revealBlockingLine() sets activeId to a row no longer in `entries`. Checking `live.has(r.id)` before choosing blockedRow (falling back to the general error banner) avoids activating a removed row.
 2. [F2] `web/src/App.svelte:504` — nit: When result.saved === 0 and result.errors is non-empty, the pre-existing `message` line still displays '0 choices saved. Apply is a separate step; media was not rewritten.' alongside the saveError alert.
 3. [F3] `` — info: Checks: git-ro HEAD equals bc67d6c1750b0fe6a7863bdc09eab0331e13b620; criteria_sha256 matches 3b7b3e74...; git-ro status clean; diff origin/main...HEAD stays inside Owns (7 files, Conventional Commits); test-first commit b341365 verified test-only (web/tests/browser/review-save-error.spec.ts, web/tests/review.test.mjs, +118/-1); web unit tests passed via review-run (PASS, exit 0); both phone screenshots visually inspected. Playwright (268 passed), svelte-check, format:check, npm run build, full Python suite, and procoder check from Result were not re-run in this sandbox.
 
 bc67d6c reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-visible-save-error/reviewer-bc67d6c.json
 criteria 4/4 met
+
 1. [F1] `web/src/App.svelte:507` — nit: blockedRow is matched against pre-reload `rows`; if the server refused a row because it is stale and `loadEpisode()` removed it, revealBlockingLine() sets activeId to a row no longer in `entries`. Checking `live.has(r.id)` before choosing blockedRow (falling back to the general error banner) avoids activating a removed row.
 2. [F2] `web/src/App.svelte:504` — nit: When result.saved === 0 and result.errors is non-empty, the pre-existing `message` line still displays '0 choices saved. Apply is a separate step; media was not rewritten.' alongside the saveError alert.
 3. [F3] `` — info: Checks: git-ro HEAD equals bc67d6c1750b0fe6a7863bdc09eab0331e13b620; criteria_sha256 matches 3b7b3e74...; git-ro status clean; diff origin/main...HEAD stays inside Owns (7 files, Conventional Commits); test-first commit b341365 verified test-only (web/tests/browser/review-save-error.spec.ts, web/tests/review.test.mjs, +118/-1); web unit tests passed via review-run (PASS, exit 0); both phone screenshots visually inspected. Playwright (268 passed), svelte-check, format:check, npm run build, full Python suite, and procoder check from Result were not re-run in this sandbox.
