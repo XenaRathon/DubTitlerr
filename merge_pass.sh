@@ -251,6 +251,8 @@ ${_showdir}"
 	done <<EOF
 $_exact_targets
 EOF
+	# Zero roots must never reach mux.py: it would fall back to MUX_ROOTS and prune the library.
+	[ "$#" -gt 0 ] || return 0
 	python3 "$APP/mux.py" --prune-backups "$@" </dev/null
 }
 PATTERN=$(extras_grep_pattern "$APP/data/extras.txt" 2>/dev/null || echo '(Behind The Scenes|Deleted Scenes|Featurettes|Interviews|Scenes|Shorts|Trailers|Other|Extras)')
