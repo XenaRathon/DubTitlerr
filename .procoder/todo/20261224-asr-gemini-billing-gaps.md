@@ -46,3 +46,15 @@ Test first: failing tests in their own commit, then fix. Gate: module tests and 
 ### Escalations
 
 - None. Branch `fix/asr-gemini-billing` is local-only and not pushed; no live Google API call was made and no key was read.
+
+## Review
+
+4ce7eb9 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-asr-gemini-billing-gaps/reviewer-4ce7eb9.json
+criteria 3/3 met
+1. [N1] `asr_gemini.py:368` — nit: The _word_fingerprint mismatch check runs before `if unfinished is not None:` (line 368). If a MAX_TOKENS loop truncates mid-word so the trailing text word is missing from words[], the raised ASRProviderError reports 'reply text has words missing from the timed words' instead of the 'repetition loop: ... (finishReason MAX_TOKENS, ...)' diagnostic (verified by probe). Refusal and billing are unaffected because both raise ASRProviderError with billed_cost attached; running the check after `if unfinished is not None:` would keep the sharper diagnostic.
+2. [I1] `` — info: Checks: git-ro HEAD equals 4ce7eb92a87b978a8602ecb42d717f4c6ed7e838; criteria_sha256 matches 6312138e...; git-ro status clean; diff feat/asr-gemini...HEAD touches 4 files (+163/-4), all within Owns, with Conventional Commits; test-first commit 3d881d6 verified test-only (tests/test_asr_gemini.py). All 3 fixes confirmed to fail against feat/asr-gemini:asr_gemini.py (262144 cap, silent 'shoot' drop, bare OSError dropping billed_cost). Targeted pytest passed (103 passed across gemini/provider/spend/failure). No live API calls made and no key read. Full suite and procoder check were not re-run in this sandbox.
+
+4ce7eb9 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-asr-gemini-billing-gaps/reviewer-4ce7eb9.json
+criteria 3/3 met
+1. [N1] `asr_gemini.py:368` — nit: The _word_fingerprint mismatch check runs before `if unfinished is not None:` (line 368). If a MAX_TOKENS loop truncates mid-word so the trailing text word is missing from words[], the raised ASRProviderError reports 'reply text has words missing from the timed words' instead of the 'repetition loop: ... (finishReason MAX_TOKENS, ...)' diagnostic (verified by probe). Refusal and billing are unaffected because both raise ASRProviderError with billed_cost attached; running the check after `if unfinished is not None:` would keep the sharper diagnostic.
+2. [I1] `` — info: Checks: git-ro HEAD equals 4ce7eb92a87b978a8602ecb42d717f4c6ed7e838; criteria_sha256 matches 6312138e...; git-ro status clean; diff feat/asr-gemini...HEAD touches 4 files (+163/-4), all within Owns, with Conventional Commits; test-first commit 3d881d6 verified test-only (tests/test_asr_gemini.py). All 3 fixes confirmed to fail against feat/asr-gemini:asr_gemini.py (262144 cap, silent 'shoot' drop, bare OSError dropping billed_cost). Targeted pytest passed (103 passed across gemini/provider/spend/failure). No live API calls made and no key read. Full suite and procoder check were not re-run in this sandbox.
