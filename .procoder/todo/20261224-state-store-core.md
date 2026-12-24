@@ -16,7 +16,7 @@ User decision (2026-12-23): fix rounds after rejections are pre-approved.
 
 Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, `/home/xena/.agents/skills/test-driven-development/SKILL.md` and `/home/xena/work/code/.team/research/state-store-design.md` (story 1 and the schema). Stdlib sqlite3, no new dependency. Nothing in the pipeline imports it yet: no behaviour change. Keys are library-root-relative (NFC, no absolute paths or `..`). WAL on local disk only; refuse network or FUSE filesystems with a clear error naming STATE_DB. Credit SaxxyToo/DubTitlerr (GPL-3.0) in the module docstring and changelog fragment.
 
-Test first. Gate: module tests, full suite once, `git diff --name-only origin/main | PATH=<venv>:$PATH procoder check --paths-from -` (venv /home/xena/work/code/DubTitlerr/.venv). One `## Result` heading, leave `## Evidence` empty, Conventional Commits, no AI trailers, don't push. Then `touch /home/xena/work/code/.team/notes/state-core.done`.
+Test first. Gate: module tests, full suite once, `git diff --name-only origin/main | PATH=<venv>:$PATH procoder check --paths-from -` (venv /home/xena/work/code/DubTitlerr/.venv). One `## Result` heading, leave the evidence section empty, Conventional Commits, no AI trailers, don't push. Then `touch /home/xena/work/code/.team/notes/state-core.done`.
 
 ## Acceptance criteria
 
