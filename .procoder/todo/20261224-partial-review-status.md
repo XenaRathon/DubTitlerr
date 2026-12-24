@@ -27,33 +27,31 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 ## Result
 
-Published manifest entries now say `"partially_reviewed"` when at least one stored human verdict applies to a line queued for that episode, and `"unreviewed"` when none does. Nothing writes `"reviewed"`, and a prior `"reviewed"` value is downgraded on recompute. The README table counts and displays partially reviewed episodes separately instead of promoting them to reviewed.
+Published manifest entries now mark an episode `"partially_reviewed"` whenever the episode contains a line a human has judged, whether queued, settled before queueing, or never opened. Nothing writes `"reviewed"`, prior `reviewed` downgrades on recompute, and the README counts only exact known statuses (`reviewed`, `partially_reviewed`). Round 2 fixes the critic's S1 and N1/N2 findings.
 
-### What changed
+1. **What changed.**
+   - Merged `origin/main` first (`6fe2675`); the branch no longer drags the old publisher-gaps diff.
+   - `tools/export_subtitles.py`: `episode_verdict_count` now applies show-wide verdicts by ORIGINAL line text through `decisions.for_orig` across both the episode's `conf.json` cards and queued lines, so a settled unqueued line and an episode never opened both count; episode-scoped removals still count only for the episode they name. Added `_episode_card_texts` and `_load_decision_store`: an existing unreadable/corrupt decision store still falls back to `{}` but now logs a stderr warning naming the file instead of silently publishing every episode as unreviewed. Updated the module docstring.
+   - `tools/render_readme_table.py`: `reviewed` counts only exact `"reviewed"`; unknown values (`Reviewed`, `complete`, `partially-reviewed`, etc.) count as unreviewed, while exact `partially_reviewed` remains separate.
+   - `changelog.d/partial-review-status.md`: describes the any-judged-line rule, exact README statuses and unreadable-store warning.
+   - Test-first commits: `6979f9c` (judged-card count, case/whitespace queue matching, removal scoping, README unknown-status test), `b56c7da` (unreadable decision store warning). Fix commit: `2fa2821`. Not pushed.
 
-- `tools/export_subtitles.py`: added `episode_verdict_count(stem, store)` as the single rule for "a verdict applies to this episode". A show-wide text-pair decision counts when it matches one of the episode's queued `original_text`/`proposed_text` pairs, so one verdict marks every episode holding that line; an episode-scoped removal counts only for its own episode. `plan_export` writes `partially_reviewed`/`unreviewed` and recomputes both new and unchanged entries, downgrading a prior `reviewed`. CLI help and summary counts updated.
-- `tools/render_readme_table.py`: counts `partially_reviewed` separately from complete `reviewed` and renders e.g. `2 of 5 partially reviewed` (or both counts when mixed).
-- `changelog.d/partial-review-status.md`: fixed note plus contract change for the new status value.
-- `docs/wiki/Home.md:145`: subtitles description now says unreviewed or partially reviewed machine output.
-- Tests: `tests/test_export_subtitles.py` covers the counting rule (show-wide pair across episodes, episode-scoped removal, non-matching pair), two queued lines both decided staying partially reviewed, prior `reviewed` downgrade on recompute, and unchanged recompute to `partially_reviewed`; `tests/test_render_readme_table.py` covers partial display and that it is not called reviewed.
+2. **Evidence.**
+   - Test-first failures before implementation: `6979f9c` tests gave 3 failed/2 passed (`episode_verdict_count` returned 0 where the judged card/different proposal should count 1; README rendered `4 of 6 reviewed` instead of `1 of 6 reviewed, 1 of 6 partially reviewed`). `b56c7da` failed with empty stderr before the warning existed.
+   - Module tests after the fix: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=short tests/test_export_subtitles.py tests/test_render_readme_table.py tests/test_review_status.py` -> `152 passed in 0.80s`.
+   - Full suite after merge and fix: `python -m pytest --disable-warnings --tb=short` -> `6942 passed, 1 skipped, 4 warnings in 338.04s (0:05:38)`.
+   - Gate after formatting the task file: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `7 clean, 0 unformatted, 0 unchecked, 0 out of scope, 100 hygiene finding(s) (0 blocking)`.
+   - Commits on `fix/partial-review-status`: `6fe2675` merge origin/main, `6979f9c` tests, `b56c7da` warning test, `2fa2821` fix.
 
-### Evidence
-
-- Test-first failing run before implementation: 4 failed, 1 passed (`test_an_unchanged_episode_recomputes_review_status_without_re_extracting` got `reviewed`; `test_episode_verdict_count_counts_show_wide_pairs_and_episode_removals` `AttributeError`; `test_an_episode_with_every_queued_line_decided_is_still_partially_reviewed` got `reviewed`; `test_partially_reviewed_status_is_displayed_as_partial_not_reviewed` missing partial wording). The prior-`reviewed`-downgrade test already passed pre-fix because old recompute returned `unreviewed` without a verdict.
-- Module tests after merge: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest tests/test_export_subtitles.py tests/test_render_readme_table.py tests/test_review_status.py` -> `147 passed in 1.50s`.
-- Full suite after merge: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=short` -> `6900 passed, 1 skipped, 2 warnings in 348.62s (0:05:48)`.
-- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `procoder gate: 9 clean, 1 unformatted, 0 unchecked, 0 out of scope, 92 hygiene finding(s) (0 blocking)`, exit 1 solely because of the out-of-scope unformatted `.procoder/todo/20261224-publisher-gaps.md` (see Escalations); all 9 owned/changed paths are clean.
-- Commits on `fix/partial-review-status` (not pushed): `56af9ce` tests, `4613882` fix, `28da56a` wiki docs, `eda4d34` merge of `origin/main`.
-
-### Escalations
-
-- Out-of-scope branch debt: `fix/partial-review-status` carries prior `fix/publisher-gaps` commits (`52e623f`, `d60758a`, `538c7c8`), so `git diff --name-only origin/main` includes `docs/wiki/Reference.md`, `changelog.d/publisher-gaps.md`, `.procoder/todo/20261224-publisher-gaps.md` and the publisher-gaps test/code changes. That pre-existing `.procoder/todo/20261224-publisher-gaps.md` is the one unformatted path making the gate exit 1. It is outside `Owns:` so I left it untouched; format it or base the task branch on `origin/main` without those commits.
-- Other branch `feat/subtitle-download` (not on this base, so untouched): its consumer must accept and display `partially_reviewed`: `subtitle_download.py:69` `STATUSES = ("reviewed", "unreviewed")` currently rejects such manifest entries at `~:402`; `web/src/types.ts:64,96` status unions, `web/src/App.svelte:1009` reviewed/warn tone and status display, and `web/tests/browser/subtitle-download.spec.ts` / `web/tests/fixture_server.py` need the new status too.
+3. **Escalations.**
+   - Other branch `feat/subtitle-download` (not present on this base): `subtitle_download.py` `STATUSES` and its web types/UI/tests still need to accept/display `partially_reviewed` before this merges with that branch.
+   - Out-of-scope critic I1 notes remain for the lead: the public subtitles README prose outside the table markers and dubtitlerr.com hard-coded `status: unreviewed` copy still say every episode is unreviewed; the publish service still does not set `OUTPUT_ROOT`.
 
 ## Review
 
 057bd6f reviewer @ reviewer: PASS, verdict file reviews/20261224-partial-review-status/reviewer-057bd6f.json
 criteria 2/2 met
+
 1. [N1] `tools/export_subtitles.py:780` — nit: If a library caller invokes plan_export(..., store=None) against an existing manifest entry whose status is 'reviewed', the unchanged fast path skips recompute and keeps 'reviewed'. CLI main() always passes store=decisions.load(...) (a dict), so this does not affect CLI runs.
 2. [N2] `tools/render_readme_table.py:75` — nit: The mixed branch when both reviewed > 0 and partially > 0 ('{reviewed} of {total} reviewed, {partially} of {total} partially reviewed') has no direct unit test, though the branch logic is straightforward.
 3. [I1] `tools/export_subtitles.py:812` — info: Retained entries (episodes missing from the current run whose published files still exist) keep prior verbatim, so a retained entry with legacy status 'reviewed' stays until re-exported or removed; main() prints the reviewed count only when non-zero. Checked git-ro grep across *.py, *.ts, *.svelte, *.astro: no other code keys on manifest status 'reviewed'/'unreviewed'/'partially_reviewed' on this base (glossary_acquire.py:1693 is unrelated). Note the cross-branch follow-up for feat/subtitle-download (subtitle_download.py, web/src/types.ts, web/src/App.svelte, browser test/fixture).
