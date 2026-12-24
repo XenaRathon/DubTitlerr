@@ -148,6 +148,28 @@ test('a slow older response never overwrites a newer one', async ({ page }) => {
   await expect(page.getByRole('cell', { name: 'STALE-ANSWER' })).toHaveCount(0);
 });
 
+test('a failed episode shows its reason on the dashboard', async ({ page }) => {
+  await page.route(/\/api\/status\?/, async (route) =>
+    route.fulfill(
+      json({
+        header: header(1, 1, 1),
+        episodes: [
+          {
+            ...episode('Failed Episode'),
+            stage: 'failed',
+            last_outcome: 'backend-unreachable',
+            failure_reason: 'hosted service busy: out of credit',
+          },
+        ],
+      }),
+    ),
+  );
+  await openSignedIn(page, '#/dashboard');
+  const row = rows(page).first();
+  await expect(row.getByText('Failed', { exact: true })).toBeVisible();
+  await expect(row.getByText('hosted service busy: out of credit')).toBeVisible();
+});
+
 test('the dashboard has no accessibility violations', async ({ page }) => {
   await openSignedIn(page, '#/dashboard');
   await expect(rows(page)).toHaveCount(4);
