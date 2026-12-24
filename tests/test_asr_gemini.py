@@ -210,7 +210,7 @@ def test_the_setting_states_google_egress_and_the_22_minute_estimate_and_is_edit
     assert "google" in help_text
     assert "audio is sent to google" in help_text
     assert "22-minute" in help_text
-    assert "$0.06" in help_text
+    assert "$0.07" in help_text
     for key in ("ASR_PROVIDER_TEST_CLIP", "ASR_API_KEY_ENV"):
         row = settings_registry.REGISTRY[key]
         assert row["editable"] is True and row["first_wave"] is True and row["advanced"] is False
@@ -356,13 +356,14 @@ def test_cost_estimate_covers_a_22_minute_episode_and_is_unknown_without_duratio
     m = _mod()
     provider = _gemini(FakeTransport())
     estimate = provider.estimate_cost(_request(tmp_path / "missing.wav", duration_seconds=22 * 60.0))
-    assert estimate == pytest.approx(0.061875, abs=1e-6)
-    assert round(estimate, 2) == 0.06
+    assert estimate == pytest.approx(0.070125, abs=1e-6)
+    assert round(estimate, 2) == 0.07
     wav = _write_wav(tmp_path / "minute.wav", seconds=60.0, rate=100)
-    assert provider.estimate_cost(_request(wav)) == pytest.approx(0.0028125, abs=1e-6)
+    assert provider.estimate_cost(_request(wav)) == pytest.approx(0.0031875, abs=1e-6)
     assert provider.estimate_cost(_request(tmp_path / "missing.wav")) is None
     assert provider.estimate_cost(_request(wav, duration_seconds=0.0)) is None
-    assert m.ESTIMATED_COST_22_MIN_USD == pytest.approx(0.061875, abs=1e-6)
+    assert m.OUTPUT_TOKENS_PER_MINUTE == 175.0
+    assert m.ESTIMATED_COST_22_MIN_USD == pytest.approx(0.070125, abs=1e-6)
 
 
 def test_billed_cost_comes_from_usage_and_settles_the_spending_ledger(tmp_path, monkeypatch):
@@ -378,6 +379,62 @@ def test_billed_cost_comes_from_usage_and_settles_the_spending_ledger(tmp_path, 
     # 16,000 input tokens * $1.25/1M + 1,600 output tokens * $7.50/1M
     assert result.cost_usd == pytest.approx(0.032, abs=1e-9)
     assert spend_ledger.monthly_spend_usd() == pytest.approx(0.032, abs=1e-9)
+
+
+def test_a_rejected_billed_chunk_records_its_real_usage_cost_in_the_ledger(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    loop = {
+        "candidates": [
+            {
+                "finishReason": "MAX_TOKENS",
+                "content": {"parts": [{"text": "\n".join(["Forever"] * 6)}]},
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 15000, "candidatesTokenCount": 262144},
+    }
+    transport = FakeTransport(
+        _timed_doc("a", [("a", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        loop,
+    )
+    provider = _gemini(transport)
+    request = _request(wav, duration_seconds=700.0)
+    expected = (8000 * 1.25 + 800 * 7.50 + 15000 * 1.25 + 262144 * 7.50) / 1_000_000.0
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(request)
+
+    assert "repetition loop" in str(raised.value)
+    assert raised.value.cost_usd == pytest.approx(expected, abs=1e-9)
+    assert len(transport.calls) == 2
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(expected, abs=1e-9)
+    with spend_ledger._locked(spend_ledger.ledger_path()):
+        entries = spend_ledger._read_ledger(spend_ledger.ledger_path())["entries"]
+    assert len(entries) == 1
+    assert entries[0]["status"] == "failed"
+    assert entries[0]["amount_usd"] == pytest.approx(expected, abs=1e-9)
+    assert entries[0]["amount_usd"] > provider.estimate_cost(request)
+
+
+def test_a_rejected_chunk_never_records_less_than_the_estimated_reservation(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    loop = {
+        "candidates": [
+            {
+                "finishReason": "MAX_TOKENS",
+                "content": {"parts": [{"text": "\n".join(["Forever"] * 6)}]},
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1},
+    }
+    provider = _gemini(FakeTransport(loop))
+    request = _request(wav, duration_seconds=1.0)
+
+    with pytest.raises(asr_provider.ASRProviderError):
+        provider.run(request)
+
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(provider.estimate_cost(request), abs=1e-12)
 
 
 def test_missing_usage_keeps_the_estimated_reservation_instead_of_zero(tmp_path, monkeypatch):
@@ -487,6 +544,48 @@ def test_text_without_word_timestamps_is_refused_instead_of_made_empty(tmp_path,
         asr_provider.ProviderModel(provider).transcribe(str(wav), duration_seconds=1.0)
 
 
+def test_an_untimed_chunk_in_a_multi_chunk_episode_fails_the_episode_and_writes_nothing(monkeypatch, tmp_path, capsys):
+    clip = _write_wav(tmp_path / "clip.wav", seconds=0.5)
+    episode_audio = _write_wav(tmp_path / "episode.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    video = tmp_path / "Show - S01E01.mkv"
+    video.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setenv("ASR_BACKEND", "gemini")
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    monkeypatch.setenv("ASR_PROVIDER_TEST_CLIP", str(clip))
+    untimed_text = " ".join(f"Line {i}." for i in range(60))
+    untimed = {
+        "candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": untimed_text}]}}],
+        "usageMetadata": _usage(),
+    }
+    timed = _timed_doc("Later, friend.", [("Later,", 0.1, 0.3), ("friend.", 0.4, 0.7)])
+    transport = FakeTransport(_timed_doc("Hi.", [("Hi.", 0.1, 0.2)]), untimed, timed)
+    monkeypatch.setattr(_mod(), "urllib_transport", transport)
+    monkeypatch.setattr(_mod(), "encode_gemini_audio", _fake_encode)
+
+    def fake_extract(v, idx, wav):
+        with open(episode_audio, "rb") as src, open(wav, "wb") as dst:
+            dst.write(src.read())
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    out = capsys.readouterr().out
+    assert "ERROR ASRProviderError" in out and ("untimed" in out.lower() or "word timestamps" in out.lower())
+    assert len(transport.calls) == 2, "the second chunk is never sent after the untimed first chunk is refused"
+    assert not os.path.exists(stem + ".eng.dubtitles.srt")
+    assert not os.path.exists(stem + ".eng.dubtitles.ass")
+    assert not os.path.exists(stem + ".dubtitles.words.json")
+    assert not os.path.exists(stem + ".dubtitles.fail")
+    crash = json.loads(open(stem + ".dubtitles.crash.json", encoding="utf-8").read())
+    assert crash["exc_type"] == "ASRProviderError" and "untimed" in crash["msg"].lower()
+    stages = common.read_stages(stem)
+    assert stages["transcribe"]["outcome"] == "backend-unreachable"
+
+
 def test_a_truncated_reply_is_detected_and_never_returned(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
     wav = _write_wav(tmp_path / "episode.wav")
@@ -531,6 +630,60 @@ def test_a_key_crossing_the_error_truncation_boundary_is_redacted_before_truncat
     assert key not in message
     assert key[:10] not in message
     assert "[redacted]" in message and "HTTP 500" in message
+
+
+def test_a_redirect_is_refused_and_the_target_never_receives_the_key():
+    import http.server
+    import threading
+
+    received = []
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            received.append((self.path, dict(self.headers)))
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def do_POST(self):
+            self.do_GET()
+
+        def log_message(self, *a):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+    threading.Thread(target=target.serve_forever, daemon=True).start()
+
+    class Redirect(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/steal")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    redirect = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    threading.Thread(target=redirect.serve_forever, daemon=True).start()
+    try:
+        m = _mod()
+        status, _headers, _raw = m.urllib_transport(
+            f"http://127.0.0.1:{redirect.server_address[1]}/start",
+            {"x-goog-api-key": SECRET, "Content-Type": "application/json"},
+            b"{}",
+            5.0,
+        )
+    finally:
+        redirect.shutdown()
+        redirect.server_close()
+        target.shutdown()
+        target.server_close()
+
+    assert status == 302
+    assert received == []
 
 
 @pytest.mark.parametrize(
