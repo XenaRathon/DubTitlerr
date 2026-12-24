@@ -1,6 +1,6 @@
 # fix(asr): stop re-billing an episode that keeps failing
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -20,11 +20,39 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 ## Acceptance criteria
 
-- [ ] After three billed failures an episode is not sent to the hosted service again until the user retries it.
-- [ ] A changed video or speech setting starts the count over, and unbilled failures do not count.
-- [ ] The reason is visible on the dashboard.
+- [x] After three billed failures an episode is not sent to the hosted service again until the user retries it.
+- [x] A changed video or speech setting starts the count over, and unbilled failures do not count.
+- [x] The reason is visible on the dashboard.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=60c411080e37d75ec281020890e95ca989e94c080b091a0302489cb7b34fc3c6 -->
+
+Head: f0b24303eb23af5df5cdcae7a67212ea6bb36e13
+Criteria sha256: baa2a171b034418cbf621db670131ac17c24a952b27166e9a6caf2b08b3f03b7
+
+- reviewer: reviewer; review_sha fbcb5ed2712994ccefeb57bc69cea023fb95f0e4; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-hosted-retry-cap/reviewer-fbcb5ed.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha fbcb5ed2712994ccefeb57bc69cea023fb95f0e4; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-hosted-retry-cap/critic-fbcb5ed.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656009099/job/159673441705 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656009099/job/159673441106 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656009099/job/159673441500 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159673686746                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656011995/job/159673444750 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656012115/job/159673444685 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656012115/job/159673445022 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656012115/job/159673445124 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656012115/job/159673445120 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656012115/job/159673445116 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656012115/job/159673445349 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -107,15 +135,18 @@ criteria 3/3 met
 
 fbcb5ed reviewer @ reviewer: PASS, verdict file reviews/20261224-hosted-retry-cap/reviewer-fbcb5ed.json
 criteria 3/3 met
+
 1. [I1] `generate.py:2180` — info: Checks: git-ro HEAD equals fbcb5ed2712994ccefeb57bc69cea023fb95f0e4; criteria_sha256 matches baa2a171...; git-ro status clean before render. Commit structure: cd874e7 test-only (+70/-1), 0cbfdcf strictly scoped (generate.py +14/-3, changelog.d/hosted-retry-cap.md +1/-1), b468613/76a659b pure origin/main merges, 74c2608/a995fea/35b5b6e/fbcb5ed docs/format. pytest tests/test_asr_failure_setting.py: 44 passed in 0.34s. Red-check on 652fe84:generate.py: 3 failed, 1 passed (test_a_text_stage_failure_after_a_hosted_result_with_unknown_cost_counts_as_a_strike failed functionally; the two fallback-signature unit tests raised TypeError). Note: cd874e7/0cbfdcf have Author email xena@example.invalid (harmless, flagged for awareness). Full suite and procoder check were not re-run in this review.
 
 fbcb5ed reviewer @ reviewer: PASS, verdict file reviews/20261224-hosted-retry-cap/reviewer-fbcb5ed.json
 criteria 3/3 met
+
 1. [I1] `generate.py:2180` — info: Checks: git-ro HEAD equals fbcb5ed2712994ccefeb57bc69cea023fb95f0e4; criteria_sha256 matches baa2a171...; git-ro status clean before render. Commit structure: cd874e7 test-only (+70/-1), 0cbfdcf strictly scoped (generate.py +14/-3, changelog.d/hosted-retry-cap.md +1/-1), b468613/76a659b pure origin/main merges, 74c2608/a995fea/35b5b6e/fbcb5ed docs/format. pytest tests/test_asr_failure_setting.py: 44 passed in 0.34s. Red-check on 652fe84:generate.py: 3 failed, 1 passed (test_a_text_stage_failure_after_a_hosted_result_with_unknown_cost_counts_as_a_strike failed functionally; the two fallback-signature unit tests raised TypeError). Note: cd874e7/0cbfdcf have Author email xena@example.invalid (harmless, flagged for awareness). Full suite and procoder check were not re-run in this review.
 
 fbcb5ed critic @ critic: PASS, verdict file reviews/20261224-hosted-retry-cap/critic-fbcb5ed.json
 criteria 3/3 met
 prior findings: critic-0604756/S1 fixed, critic-0604756/N1 fixed, critic-0604756/N2 confirmed, critic-0604756/I1 confirmed, reviewer-652fe84/N1 fixed, reviewer-652fe84/N2 confirmed, reviewer-fbcb5ed/I1 confirmed
+
 1. [N1] `generate.py:1723` — nit: A process that is killed during the text stages, rather than raising, is never counted. Examples are the OOM killer, a segfault in a native library, or SIGKILL. _commit_transcription clears the in-flight .fail marker (line 1723) and then runs text_stages, so a kill leaves no marker, no strike and no stamp. The next sweep puts the episode back in the transcribe tier, even though words.json is present (_tier_for_file finds no stamp), and bills it again. Probe: text_stages raising a BaseException subclass (which `except Exception` cannot catch, as with a kill): 5 sweeps made 5 billed requests, and words.json existed throughout. This needs a crash that repeats on the same episode, so it is unlikely; one container restart costs one extra request. Writing the strike before text_stages and clearing it on success, as the code already does for exceptions, would close it.
 2. [N2] `generate.py:2154` — nit: Two narrow undercounts remain. (1) A wrapped ConnectionResetError or OSError raised while reading the reply, after the request body was sent, counts as unbilled, though the service may have processed it. (2) asr_gemini.py adds a chunk's cost to billed_cost only when the reply has usageMetadata. If chunk 1 succeeds without it and chunk 2 then gets HTTP 500, the error has cost_usd None and matches the unbilled HTTP prefix, so the billed chunk 1 is never counted. Both need a persistent failure on the same episode to repeat. Reviewer 652fe84/N2 (message prefixes still parsed) stands: a proper fix needs billed or pre-request error subclasses in asr_provider.py, outside this task's Owns.
 3. [I1] `` — info: Prior findings: 0604756/S1 fixed (probe above). 0604756/N1 fixed: messages carrying transcript text are no longer substring-matched; a read timeout now counts. 0604756/N2 partly fixed: the unknown-cost, HTTP-prefix and wrapper paths are now tested; the key-field mutants were not re-run. Reviewer 652fe84/N1 (unknown cost not billed) fixed by 0cbfdcf. Checks: git-ro HEAD = fbcb5ed2712994ccefeb57bc69cea023fb95f0e4; criteria hash matches. The checkout has an uncommitted task-file change that is not mine; left alone. Diff reviewed: b4f9cc0, 9e5d133, cd874e7, 0cbfdcf (generate.py); main merges ignored. No live API calls (fake providers); probes in mktemp -d copies; nothing deleted. Module group (asr_failure_setting, asr_gemini, asr_provider, asr_spend): 226 passed. Full suite on a git-archive copy: 6929 passed, 1 skipped, 3 warnings in 340.12s.
