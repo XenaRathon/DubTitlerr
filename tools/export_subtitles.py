@@ -21,8 +21,10 @@ source, never the publisher's own `OUTPUT_MODE`: a `mux` stamp is read from the 
 video's own "Dubtitles"-titled subtitle stream (the track mux.py wrote INTO the file); a
 `sidecar` stamp is read from the delivered sidecar the stamp owns by name, size and mtime
 (a delivered `.ass` also gets the dialogue `.srt` from `.dubtitles.conf.json`; a delivered
-`.srt` is published as the `.srt` alone). A sidecar stamp whose file is missing or was
-rewritten by somebody else publishes nothing and never falls back to an older embedded
+`.srt` is published as the `.srt` alone). The sidecar is opened without following symlinks
+and the open file must still match the stamp's recorded size and mtime. A stamp that is
+missing or unreadable at export time, or a sidecar stamp whose file is missing, symlinked or
+was rewritten by somebody else, publishes nothing and never falls back to an older embedded
 track. The manifest records the published files and a hash of the subtitle bytes.
 """
 
@@ -426,6 +428,40 @@ def manifest_entry(
     }
 
 
+def _read_owned_sidecar(sidecar_path: str, stamp: dict, episode_title: str) -> bytes | None:
+    """Read the stamp-owned delivered sidecar without following a symlink. The open file
+    must still match the recorded size and mtime (fstat), closing the stat-to-open race;
+    None on any refusal so a foreign file is never published."""
+    try:
+        fd = os.open(sidecar_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        print(
+            f"export: {episode_title}: cannot read delivered sidecar: {exc}; keeping existing published files",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        st = os.fstat(fd)
+        if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
+            print(
+                f"export: {episode_title}: delivered sidecar no longer matches the stamp; keeping existing published files",
+                file=sys.stderr,
+            )
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read()
+    except OSError as exc:
+        print(
+            f"export: {episode_title}: cannot read delivered sidecar: {exc}; keeping existing published files",
+            file=sys.stderr,
+        )
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def export_episode(
     stem: str,
     out_root: str,
@@ -435,13 +471,16 @@ def export_episode(
     extractor=extract_ass,
     status: str = "unreviewed",
 ) -> dict | None:
-    """Export one episode's subtitles into `out_root/<show>/<season>/`. None when the
-    video has no TRACK_NAME stream to extract -- despite a valid completion stamp, that
-    means there is nothing here actually worth shipping.
+    """Export one episode's subtitles into `out_root/<show>/<season>/`. The stamp's recorded
+    mode decides the source: `mux` extracts the video's TRACK_NAME stream, `sidecar` reads
+    the owned delivered sidecar. A missing/unreadable stamp or unknown mode fails closed and
+    returns None rather than guessing at an embedded track. None also when there is no
+    subtitle stream/files to ship.
 
-    Writes the compressed `.ass.xz` and readable `.srt`, and returns the manifest entry
-    carrying their content hash and file records. Deciding whether that hash is NEW is the
-    caller's job (`plan_export`), because only the caller has the previous manifest."""
+    Writes the compressed `.ass.xz` and readable `.srt` (or `.srt` alone for a delivered
+    `.srt` sidecar), and returns the manifest entry carrying their content hash and file
+    records. Deciding whether that hash is NEW is the caller's job (`plan_export`), because
+    only the caller has the previous manifest."""
     video = find_video(stem)
     if video is None:
         return None
@@ -463,25 +502,19 @@ def export_episode(
         sidecar_path = paths[0]
         if not (sidecar_path.endswith(LEGACY_ASS_SUFFIX) or sidecar_path.endswith(SRT_SUFFIX)):
             return None
-        try:
-            with open(sidecar_path, "rb") as handle:
-                delivered_bytes = handle.read()
-        except OSError as exc:
-            print(
-                f"export: {episode_title}: cannot read delivered sidecar: {exc}; keeping existing published files",
-                file=sys.stderr,
-            )
+        delivered_bytes = _read_owned_sidecar(sidecar_path, stamp, episode_title)
+        if delivered_bytes is None:
             return None
         if sidecar_path.endswith(SRT_SUFFIX):
             delivered_srt_bytes = delivered_bytes
         else:
             sidecar_ass_bytes = delivered_bytes
-    elif isinstance(stamp, dict) and mode != "mux":
-        return None
-    else:
+    elif mode == "mux":
         index = stream_finder(video)
         if index is None:
             return None
+    else:
+        return None
 
     try:
         out_dir = _safe_join_under(out_root, show, season)
