@@ -1935,6 +1935,33 @@ def test_a_prior_reviewed_status_is_downgraded_on_recompute(tmp_path):
     assert stats["updated"] == 1 and stats["unchanged"] == 0
 
 
+def test_main_warns_when_the_decision_store_is_unreadable(tmp_path, capsys):
+    import tools.export_subtitles as es
+
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    (decisions_dir / "One Pace.json").write_text("{not json", encoding="utf-8")
+    code = es.main(
+        [
+            "--show",
+            "One Pace",
+            "--media-root",
+            str(tmp_path / "media"),
+            "--out",
+            str(tmp_path / "out"),
+            "--manifest",
+            str(tmp_path / "manifest.json"),
+            "--decisions-dir",
+            str(decisions_dir),
+        ]
+    )
+
+    reader = capsys.readouterr()
+    assert code == 0
+    assert "decision store" in reader.err.lower()
+    assert "unreadable" in reader.err.lower()
+
+
 def test_completed_episodes_accepts_a_mux_stamp_when_the_publisher_env_defaults_to_sidecar(tmp_path, monkeypatch):
     import tools.export_subtitles as es
 
