@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import stat
+import time
+import unicodedata
 
 import pytest
 
@@ -372,11 +374,13 @@ def test_interrupted_import_resumes_and_imports_done_last(tmp_path, monkeypatch,
 def test_prune_drops_only_episodes_whose_video_disappeared(tmp_path, capsys):
     root = tmp_path / "library"
     (root / "Show").mkdir(parents=True)
-    (root / "Show" / "Keep.mkv").write_bytes(b"video")
     db = tmp_path / "state.db"
     conn = state_store.connect(db)
     try:
-        state_store.put_artifact(conn, "Show/Keep", "words", b"keep")
+        for i in range(10):
+            name = "Keep" if i == 0 else f"Keep{i:02d}"
+            (root / "Show" / (name + ".mkv")).write_bytes(b"video")
+            state_store.put_artifact(conn, f"Show/{name}", "words", b"keep")
         state_store.put_artifact(conn, "Show/Gone", "words", b"gone")
     finally:
         conn.close()
@@ -519,3 +523,264 @@ def test_prune_apply_on_a_missing_state_db_exits_nonzero(tmp_path, capsys):
     assert "STATE_DB=" in err
     assert "not found" in err
     assert not db.exists()
+
+
+def test_nfd_show_and_episode_names_round_trip_byte_for_byte_and_prune_finds_the_video(tmp_path, capsys):
+    root = tmp_path / "library"
+    show = unicodedata.normalize("NFD", "Pokémon")
+    episode = unicodedata.normalize("NFD", "Pokémon - S01E01")
+    folder = root / show
+    folder.mkdir(parents=True)
+    video = folder / (episode + ".mkv")
+    video.write_bytes(b"video")
+    words = folder / (episode + ".dubtitles.words.json")
+    words.write_bytes(b'{"words": []}')
+    done = folder / (episode + ".dubtitles.done")
+    done.write_bytes(b"stamp")
+    base_ns = 1_700_000_000_000_000_000
+    for p, ns in ((words, base_ns), (done, base_ns + 1)):
+        os.chmod(p, 0o640)
+        os.utime(p, ns=(ns, ns))
+    db = tmp_path / "state.db"
+
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    assert not words.exists()
+    assert not done.exists()
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["candidates"] == []
+    assert out["kept"] == 1
+    assert state_store.main(["--db", str(db), "export", str(root), "--apply"]) == 0
+
+    assert words.exists()
+    assert done.exists()
+    assert words.read_bytes() == b'{"words": []}'
+    assert done.read_bytes() == b"stamp"
+    assert words.stat().st_mtime_ns == base_ns
+    assert done.stat().st_mtime_ns == base_ns + 1
+    assert [p.name for p in root.iterdir()] == [show]
+    assert not (root / unicodedata.normalize("NFC", show)).exists()
+
+
+def test_invalid_utf8_state_filename_is_skipped_and_reported_without_traceback(tmp_path, capsys):
+    root = tmp_path / "library"
+    folder = root / "Show"
+    folder.mkdir(parents=True)
+    valid = folder / "Ep01.dubtitles.words.json"
+    valid.write_bytes(b"ok")
+    invalid = os.path.join(os.fsencode(str(folder)), b"Ep\xff.dubtitles.done")
+    fd = os.open(invalid, os.O_WRONLY | os.O_CREAT, 0o640)
+    try:
+        os.write(fd, b"bad")
+    finally:
+        os.close(fd)
+    db = tmp_path / "state.db"
+
+    rc = state_store.main(["--db", str(db), "census", str(root), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["files"] == 1
+    assert len(out["skipped"]) == 1
+    assert "UTF-8" in out["skipped"][0]["reason"]
+
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply", "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["imported"] == 1
+    assert len(out["skipped"]) == 1
+    assert os.path.exists(invalid)
+    assert not valid.exists()
+
+
+def test_canonical_relpath_rejects_invalid_utf8():
+    with pytest.raises(state_store.InvalidRelpath, match="UTF-8"):
+        state_store.canonical_relpath("Show/Ep\udcff")
+
+
+def test_prune_apply_refuses_a_missing_or_unmounted_library_without_force(tmp_path, capsys):
+    root = tmp_path / "library"
+    folder = root / "Show"
+    folder.mkdir(parents=True)
+    video = folder / "Ep01.mkv"
+    video.write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Ep01", "words", b"state")
+    finally:
+        conn.close()
+    video.unlink()
+    folder.rmdir()
+
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--json"])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "refused" in err.lower()
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply"])
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "refused" in err.lower()
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Ep01", "words") is not None
+    finally:
+        conn.close()
+
+    assert state_store.main(["--db", str(db), "prune", str(root), "--apply", "--force"]) == 0
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Ep01", "words") is None
+    finally:
+        conn.close()
+
+
+def test_prune_refuses_when_more_than_ten_percent_of_episodes_would_be_removed(tmp_path, capsys):
+    root = tmp_path / "library"
+    (root / "Show").mkdir(parents=True)
+    (root / "Show" / "Ep00.mkv").write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Ep00", "words", b"keep")
+        state_store.put_artifact(conn, "Show/Ep01", "words", b"gone")
+    finally:
+        conn.close()
+
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply"])
+    err = capsys.readouterr().err
+
+    assert rc == 1
+    assert "refused" in err.lower()
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Ep01", "words") is not None
+    finally:
+        conn.close()
+
+
+def test_import_keeps_a_file_appended_in_place_between_read_and_unlink(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    target = str(state_paths["mux.log"])
+    real_read = state_store._read_legacy
+
+    def appending_read(path):
+        data, st = real_read(path)
+        if str(path) == target:
+            with open(path, "ab") as f:
+                f.write(b"appended\n")
+        return data, st
+
+    monkeypatch.setattr(state_store, "_read_legacy", appending_read)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+    err = capsys.readouterr().err
+
+    assert rc == 1
+    assert "changed" in err.lower()
+    assert state_paths["mux.log"].exists()
+    assert state_paths["mux.log"].read_bytes() == b"mux log line\nappended\n"
+    conn = state_store.connect(db)
+    try:
+        row = state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", "mux.log")
+        assert row["payload"] == b"mux log line\n"
+    finally:
+        conn.close()
+
+
+def test_import_keeps_a_file_replaced_between_read_and_unlink(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    target = str(state_paths["mux.log"])
+    real_read = state_store._read_legacy
+
+    def replacing_read(path):
+        data, st = real_read(path)
+        if str(path) == target:
+            replacement = state_paths["mux.log"].with_name(state_paths["mux.log"].name + ".new")
+            replacement.write_bytes(data)
+            os.replace(replacement, state_paths["mux.log"])
+        return data, st
+
+    monkeypatch.setattr(state_store, "_read_legacy", replacing_read)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+    err = capsys.readouterr().err
+
+    assert rc == 1
+    assert "changed" in err.lower()
+    assert state_paths["mux.log"].exists()
+    assert state_paths["mux.log"].read_bytes() == b"mux log line\n"
+
+
+def test_a_symlinked_state_file_is_skipped_not_read_or_removed(tmp_path, capsys):
+    root = tmp_path / "library"
+    folder = root / "Show"
+    folder.mkdir(parents=True)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "words.json"
+    target.write_bytes(b"outside")
+    link = folder / "Ep01.dubtitles.words.json"
+    link.symlink_to(target)
+    db = tmp_path / "state.db"
+
+    rc = state_store.main(["--db", str(db), "census", str(root), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["files"] == 0
+    assert out["skipped"] == [{"path": "Show/Ep01.dubtitles.words.json", "reason": "symlink"}]
+
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply", "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["imported"] == 0
+    assert len(out["skipped"]) == 1
+    assert link.is_symlink()
+    assert target.read_bytes() == b"outside"
+
+
+def test_census_reports_a_symlinked_show_folder_as_skipped(tmp_path, capsys):
+    root = tmp_path / "library"
+    real = root / "Real"
+    real.mkdir(parents=True)
+    (real / "Ep01.dubtitles.words.json").write_bytes(b"state")
+    (root / "Show").symlink_to(real, target_is_directory=True)
+    db = tmp_path / "state.db"
+
+    rc = state_store.main(["--db", str(db), "census", str(root), "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["files"] == 1
+    assert any(entry["path"] == "Show" and "symlink" in entry["reason"] for entry in out["skipped"])
+
+
+def test_apply_commands_refuse_while_a_pipeline_lease_is_held(tmp_path, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    key = "Show/Season 1/Show - S01E01"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, key, "words", b"state")
+        conn.execute(
+            "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
+            (key, "builder", "tok", 1.0, 1.0, time.time() + 3600),
+        )
+    finally:
+        conn.close()
+
+    for args in (
+        ["import", str(root), "--apply"],
+        ["export", str(root), "--apply"],
+        ["prune", str(root), "--apply"],
+    ):
+        rc = state_store.main(["--db", str(db), *args])
+        err = capsys.readouterr().err
+        assert rc == 1
+        assert "lease" in err.lower()
+    assert state_paths["words"].exists()
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, key, "words") is not None
+    finally:
+        conn.close()
