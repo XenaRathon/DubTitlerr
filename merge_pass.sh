@@ -274,6 +274,29 @@ delivery_state() {
 	python3 -c "import common,sys; print(common.delivery_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "gate-error"
 }
 
+# Whether a loose .srt beside the stem still belongs to the current video: review_apply's own
+# rule ("video-newer" when the video was replaced after the subtitle was written, "no-video"
+# when the video is gone). A queued Apply rebuild runs at the next window, possibly hours
+# later, so the identity is re-checked here, where the video is rewritten. An unreadable
+# state is "unknown" and does not skip: the delivery_state guard above still applies.
+waiting_state() {
+	python3 -c "import review_apply,sys; print(review_apply.waiting_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "unknown"
+}
+
+# True when this stem was named exactly by a request (an Apply rebuild), rather than found by
+# a library-sweep folder walk. The replaced-video guard is scoped to those; a sweep's own
+# stems keep their existing behaviour.
+is_exact_target() {
+	[ -n "$_exact_targets" ] || return 1
+	case "
+$_exact_targets" in
+	*"
+$1
+"*) return 0 ;;
+	esac
+	return 1
+}
+
 # Backups a mux left (.<video>.dubtitlerr-orig, see mux.py) expire after MUX_BACKUP_DAYS (default 14), or sooner when space
 # is short (MUX_BACKUP_MIN_FREE_PCT): pruned at the start of every pass, under this
 # pass's roots, one log line each. A failure here must not stop the pass.
@@ -318,6 +341,22 @@ list_sidecars "$@" |
 		continue
 		;;
 	esac
+	# The .srt beside the video may not belong to it: an Apply rebuild runs at the next window,
+	# possibly hours later. Never assemble an old subtitle onto a replaced (or vanished) release.
+	# Scoped to a request that named the stem exactly; a sweep's own stems keep their behaviour.
+	if is_exact_target "$stem"; then
+		_wstate=$(waiting_state "$stem")
+		case "$_wstate" in
+		video-newer)
+			echo "skip: $stem's video is newer than its .srt (replaced release)"
+			continue
+			;;
+		no-video)
+			echo "skip: $stem has a .srt but no video"
+			continue
+			;;
+		esac
+	fi
 	# An enforce refusal is keyed on the subtitle bytes and the gate settings; while it holds, skip assembly
 	# (no repair/signs re-run) and mux (no re-gate) until the subtitle, mode or a threshold changes.
 	if [ "${PUBLISH_GATE:-report}" = enforce ] && python3 -c "import publish_gate,sys; sys.exit(0 if publish_gate.refusal_holds(sys.argv[1]) else 1)" "$stem" </dev/null >/dev/null 2>&1; then

@@ -54,7 +54,8 @@ from common import MEDIA_GID, MEDIA_UID, SIDECAR_MODE, STAMP_SUFFIX, find_video,
 # unreadable card. Importing costs a module load and buys the guarantee. card_split is the
 # same guarantee for the split path: a correction split here and refused by repair.py's
 # next run (or vice versa) is the identical drift, one card_split.find_legal_split call.
-from repair import fits_card
+# Imported inside apply_episode(): waiting_state() is a pure filesystem check the merge pass
+# calls directly, and a module-level import would pull the whole repair pipeline in.
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
@@ -187,6 +188,8 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
     holds -- the proposal that was actually applied lives in the muxed track and is gone
     from disk. That is enough to decide ELIGIBILITY, and eligibility is all this decides:
     repair.py re-runs afterwards and applies the verdicts through the full pair key."""
+    from repair import fits_card
+
     res = {"stem": stem, "changed": 0}
     try:
         rows = json.load(open(stem + CONF_SUFFIX, encoding="utf-8"))

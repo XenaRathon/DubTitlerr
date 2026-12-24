@@ -1601,9 +1601,7 @@ def test_request_scope_drops_an_exact_target_under_a_whole_show_request(tmp_path
     scope reports the show once, not the show plus the episode."""
     root, folder = _episode_root(tmp_path)
     rdir = tmp_path / "requests"
-    review_requests.queue_rebuild(
-        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir)
-    )
+    review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir))
     review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
 
     assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]

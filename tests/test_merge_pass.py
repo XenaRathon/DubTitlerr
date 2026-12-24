@@ -664,7 +664,6 @@ def test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply(t
     os.utime(video, (replaced, replaced))
 
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
-
     assert calls == [], (calls, res.stdout, res.stderr)
     assert srt.read_bytes() == before
     assert not (folder / "Show - S01E05.eng.dubtitles.ass").exists()
