@@ -10,12 +10,13 @@ script reaches its own logic instead of exiting at the FATAL guard."""
 
 import json
 import os
-import pytest
 import shlex
 import shutil
 import stat
 import subprocess
 import sys
+
+import pytest
 
 import common
 
