@@ -10,9 +10,9 @@ unknown-cost request keeps the estimate, because a request that failed after upl
 still be billed. The setup test clip goes through the same reservation path.
 
 The limit is ``ASR_MONTHLY_LIMIT_USD``, editable in Settings (default $5.00; 0 turns it
-off). A provider that reports no estimate cannot be used while the limit is on, because
-the limit cannot be enforced for it; the refusal names the setting and tells the user to
-turn it off.
+off). A provider that reports no estimate, or a zero estimate, cannot be used while the
+limit is on, because the limit cannot be enforced for it and a zero reservation would
+never grow; the refusal names the setting and tells the user to turn it off.
 """
 
 from __future__ import annotations
@@ -165,28 +165,38 @@ def _reported_cost(value) -> float | None:
     return number if number is not None and number > 0 else None
 
 
+def _no_known_price_error(provider_name: str, limit: float) -> SpendLimitError:
+    return SpendLimitError(
+        f"ASR provider {provider_name!r} has no known price, so the monthly spending limit "
+        f"of ${limit:.2f} ({MONTHLY_LIMIT_ENV}) cannot enforce it; the limit cannot be enforced "
+        f"for a service with no known price; set {MONTHLY_LIMIT_ENV}=0 to turn the limit off before using it"
+    )
+
+
 def reserve(provider_name: str, estimate_usd, now: float | None = None, path: str | None = None) -> str | None:
     """Reserve one request's estimated cost or refuse it; returns the ledger entry id.
 
     Raises :class:`SpendLimitError` when the request would take the month's estimated
     spend over the limit, when the estimate is invalid, or when the limit is on and the
-    provider has no known price. A successful reservation is durable before returning, so
-    another loop or a restarted process sees it before this request is sent.
+    provider has no known price. A zero estimate is treated as no known price while the
+    limit is on, so it never writes a $0 reservation that would let spend grow unchecked;
+    with the limit off, an unknown or zero estimate returns None without writing a ledger
+    entry. A successful reservation is durable before returning, so another loop or a
+    restarted process sees it before this request is sent.
     """
     limit = monthly_limit_usd()
     target = ledger_path() if path is None else path
     moment = _now() if now is None else now
     if estimate_usd is None:
+        estimate = None
+    else:
+        estimate = _cost(estimate_usd)
+        if estimate is None:
+            raise SpendLimitError(f"ASR provider {provider_name!r} returned an invalid cost estimate {estimate_usd!r}")
+    if estimate is None or estimate == 0:
         if limit <= 0:
             return None
-        raise SpendLimitError(
-            f"ASR provider {provider_name!r} has no known price, so the monthly spending limit "
-            f"of ${limit:.2f} ({MONTHLY_LIMIT_ENV}) cannot enforce it; the limit cannot be enforced "
-            f"for a service with no known price; set {MONTHLY_LIMIT_ENV}=0 to turn the limit off before using it"
-        )
-    estimate = _cost(estimate_usd)
-    if estimate is None:
-        raise SpendLimitError(f"ASR provider {provider_name!r} returned an invalid cost estimate {estimate_usd!r}")
+        raise _no_known_price_error(provider_name, limit)
     month = current_month(moment)
     with _locked(target):
         ledger = _read_ledger(target)

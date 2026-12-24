@@ -16,8 +16,11 @@ The base class owns the policy every provider must obey:
   :mod:`spend_ledger` before every request: it reserves :meth:`ASRProvider.estimate_cost`
   under a durable lock and raises :class:`ASRSpendLimitError` for a request that would take
   the month's estimated spend over ``ASR_MONTHLY_LIMIT_USD`` (or a provider with no known
-  price while the limit is on); :meth:`ASRProvider.pre_request` remains the provider-specific
-  pre-request hook;
+  price or a zero estimate while the limit is on); :meth:`ASRProvider.pre_request` remains
+  the provider-specific pre-request hook;
+* providers must not retry inside :meth:`ASRProvider.transcribe`: every retry is a
+  separately billed request and must be routed through :meth:`ASRProvider.run` (``run()``)
+  so the spending ledger reserves each attempt;
 * :meth:`ASRProvider.check_word_timestamps` runs a short test clip at setup and refuses
   a service that returns no word timestamps, before any episode audio is sent;
 * any provider failure becomes one :class:`ASRProviderError`; the pipeline never falls
@@ -91,7 +94,16 @@ class ASRRequest:
 
 
 class ASRProvider(ABC):
-    """The single interface a hosted speech service implements to join the pipeline."""
+    """The single interface a hosted speech service implements to join the pipeline.
+
+    Provider contract:
+    * ``estimate_cost`` returns a positive finite USD estimate, or ``None`` when it cannot
+      price the request; never return ``0`` as a placeholder (a zero estimate is refused
+      like an unknown price while the monthly limit is on).
+    * ``transcribe`` must not retry internally: each retry is a separately billed request
+      and must be routed through ``run()`` so the spending ledger reserves it before it is
+      sent.
+    """
 
     name: str = ""
     #: Fixed environment variable NAME holding this provider's API key. When empty,
@@ -115,7 +127,11 @@ class ASRProvider(ABC):
         return value or None
 
     def estimate_cost(self, request: ASRRequest) -> float | None:
-        """Estimate one request's cost in USD; None when the provider cannot estimate it."""
+        """Estimate one request's cost in USD, or None when it cannot be priced.
+
+        Return a positive finite number, or ``None`` when the duration or rate is unknown.
+        Never return ``0`` as a placeholder: while the monthly limit is on, a zero estimate
+        is treated as unknown and the request is refused like a missing price."""
         return None
 
     def pre_request(self, request: ASRRequest) -> None:
@@ -129,7 +145,11 @@ class ASRProvider(ABC):
 
     @abstractmethod
     def transcribe(self, request: ASRRequest) -> asr_result.ASRResult:
-        """Transcribe one request and return the shared ASRResult shape with word timestamps."""
+        """Transcribe one request and return the shared ASRResult shape with word timestamps.
+
+        Do not retry inside this method: each attempt is a separately billed request and
+        must be routed through :meth:`ASRProvider.run` (``run()``) so the spending ledger
+        reserves it before it is sent."""
 
     def label(self) -> str:
         """The provider's display name for safe log and error messages."""
