@@ -398,13 +398,23 @@ def _response_parts(document: dict) -> list:
     return parts
 
 
-def _parse_response(document: dict, offset: float) -> _ParsedChunk:
-    unfinished = _finish_reason(document)
-    parts = _response_parts(document)
+def _parse_response(document: dict, offset: float, log_chunk=None) -> _ParsedChunk:
     segments: list[asr_result.ASRSegment] = []
     texts: list[str] = []
     ignored_tags: list[str] = []
+    timed_words = 0
     untimed = False
+
+    def emit_chunk_log() -> None:
+        if log_chunk is not None:
+            log_chunk(offset, timed_words, ignored_tags, document)
+
+    try:
+        unfinished = _finish_reason(document)
+    except asr_provider.ASRProviderError:
+        emit_chunk_log()
+        raise
+    parts = _response_parts(document)
     for part in parts:
         if not isinstance(part, dict):
             continue
@@ -412,6 +422,8 @@ def _parse_response(document: dict, offset: float) -> _ParsedChunk:
         ignored_tags.extend(_ignored_tags(part_text))
         if words and not part_untimed and part_text:
             if _word_fingerprint(part_text) != _word_fingerprint(" ".join(word.word for word in words)):
+                timed_words += len(words)
+                emit_chunk_log()
                 raise asr_provider.ASRProviderError(
                     "Gemini reply text has words missing from the timed words; refusing a partial transcript"
                 )
@@ -427,17 +439,21 @@ def _parse_response(document: dict, offset: float) -> _ParsedChunk:
                     words=words,
                 )
             )
+            timed_words += len(words)
         elif part_text:
             part_untimed = True
         if part_untimed:
             untimed = True
     loop_text = "\n".join(texts)
     if unfinished is not None:
+        emit_chunk_log()
         loop = find_repetition(loop_text)
         if loop is not None:
             raise asr_provider.ASRProviderError(_loop_message(document, loop, unfinished))
         raise asr_provider.ASRProviderError(f"Gemini finishReason {unfinished}: chunk is incomplete")
-    return _ParsedChunk(segments=segments, text=" ".join(texts).strip(), untimed=untimed, ignored_tags=ignored_tags)
+    parsed = _ParsedChunk(segments=segments, text=" ".join(texts).strip(), untimed=untimed, ignored_tags=ignored_tags)
+    emit_chunk_log()
+    return parsed
 
 
 def _safe_error_message(raw: bytes, key: str) -> str:
@@ -600,12 +616,25 @@ class GeminiProvider(asr_provider.ASRProvider):
             raise asr_provider.ASRProviderError(f"Gemini API error: {self._redact(message)}")
         return document, _usage_cost_usd(document)
 
-    def _log_chunk(self, offset: float, parsed: _ParsedChunk, document: dict) -> None:
-        timed_words = sum(len(segment.words) for segment in parsed.segments)
+    def _log_chunk(self, offset: float, timed_words: int, ignored_tags: list[str], document: dict) -> None:
         usage = ", ".join(_usage_numbers(document.get("usageMetadata"))) or "none"
-        tags = ", ".join(_short_tag(tag) for tag in parsed.ignored_tags) or "none"
+        tags = ", ".join(_short_tag(self._redact(tag)) for tag in ignored_tags) or "none"
         message = f"Gemini chunk at {offset:.1f}s: timed words={timed_words}; usageMetadata: {usage}; ignored tags: {tags}"
         print(self._redact(message), flush=True)
+
+    def _parse_and_log(self, document: dict, offset: float) -> _ParsedChunk:
+        logged = [False]
+
+        def log_chunk(chunk_offset: float, timed_words: int, ignored_tags: list[str], doc: dict) -> None:
+            logged[0] = True
+            self._log_chunk(chunk_offset, timed_words, ignored_tags, doc)
+
+        try:
+            return _parse_response(document, offset, log_chunk=log_chunk)
+        except asr_provider.ASRProviderError:
+            if not logged[0]:
+                self._log_chunk(offset, 0, [], document)
+            raise
 
     def transcribe(self, request: asr_provider.ASRRequest) -> asr_result.ASRResult:
         key = self.api_key()
@@ -622,8 +651,7 @@ class GeminiProvider(asr_provider.ASRProvider):
                     document, cost = self._post_chunk(chunk_path, key)
                     if cost is not None:
                         billed_cost += cost
-                    parsed = _parse_response(document, offset)
-                    self._log_chunk(offset, parsed, document)
+                    parsed = self._parse_and_log(document, offset)
                     if not parsed.segments and not parsed.text and _wav_has_speech(chunk_path):
                         raise asr_provider.ASRProviderError(
                             f"Gemini returned an empty transcript where the audio has speech (chunk at {offset:.1f}s)"
