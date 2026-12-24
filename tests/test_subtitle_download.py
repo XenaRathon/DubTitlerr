@@ -1,0 +1,707 @@
+"""Tests for downloading a ready-made subtitle from the public subtitles repository.
+
+All network traffic goes to a local fake HTTP server; there is no real network access here.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import http.server
+import json
+import lzma
+import threading
+import time
+from pathlib import Path
+
+import pytest
+import subtitle_download as sd
+
+import common
+import decisions
+import tools.export_subtitles as export_subtitles
+
+SHOW = "One Pace"
+SEASON = "Season 19"
+TITLE = "One Pace - S19E02 - The Big Showdown on the Judiciary Island!!"
+DURATION = 700.0
+ASS_TEXT = b"[Script Info]\nTitle: Test\n[Events]\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,Hello, world!\n"
+SRT_TEXT = b"1\n00:00:01,000 --> 00:00:03,000\nHello, world!\n"
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _compress(data: bytes) -> bytes:
+    return lzma.compress(data, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=6)
+
+
+def _manifest_entry(
+    *,
+    show=SHOW,
+    season=SEASON,
+    title=TITLE,
+    duration=DURATION,
+    ass=ASS_TEXT,
+    srt=SRT_TEXT,
+    status="unreviewed",
+    ass_path=None,
+    srt_path=None,
+    ass_sha=None,
+    ass_uncompressed_sha=None,
+    srt_sha=None,
+):
+    compressed = _compress(ass) if ass is not None else None
+    rel_ass = ass_path or f"subtitles/{show}/{season}/{title}.ass.xz"
+    rel_srt = srt_path or f"subtitles/{show}/{season}/{title}.srt"
+    files = {
+        "ass": (
+            {
+                "path": rel_ass,
+                "sha256": ass_sha or _sha(compressed),
+                "uncompressed_sha256": ass_uncompressed_sha or _sha(ass),
+            }
+            if ass is not None
+            else None
+        ),
+        "srt": {"path": rel_srt, "sha256": srt_sha or _sha(srt)} if srt is not None else None,
+    }
+    entry = {
+        "show": show,
+        "season": season,
+        "episode_title": title,
+        "duration_seconds": duration,
+        "status": status,
+        "sha256": "0" * 64,
+        "source": "1234:5678.0",
+        "files": files,
+    }
+    return entry, compressed, srt
+
+
+class _Repo:
+    """A local fake of raw.githubusercontent.com for one subtitles repository tree."""
+
+    def __init__(self):
+        self.files: dict[str, bytes] = {}
+        self.status: dict[str, int] = {}
+        self.redirects: dict[str, str] = {}
+        self.delays: dict[str, float] = {}
+        self.requests: list[str] = []
+        self.lock = threading.Lock()
+        repo = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                path = self.path.split("?", 1)[0]
+                with repo.lock:
+                    repo.requests.append(path)
+                    delay = repo.delays.get(path, 0.0)
+                    redirect = repo.redirects.get(path)
+                    code = repo.status.get(path)
+                    data = repo.files.get(path)
+                if delay:
+                    time.sleep(delay)
+                if redirect is not None:
+                    self.send_response(302)
+                    self.send_header("Location", redirect)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                if code is not None:
+                    body = b"upstream error\n"
+                    self.send_response(code)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                if data is None:
+                    body = b"not found\n"
+                    self.send_response(404)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                # Write in chunks so an oversized response still exercises the reader's cap.
+                for i in range(0, len(data), 16384):
+                    self.wfile.write(data[i : i + 16384])
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.server.server_address[1]}/"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=5)
+
+    def put_manifest(self, entries, name=f"manifest/{SHOW}.json"):
+        raw = json.dumps(entries, indent=2).encode("utf-8")
+        self.files["/" + name] = raw
+        return raw
+
+    def put(self, path, data):
+        self.files["/" + path] = data
+
+
+@pytest.fixture
+def repo():
+    r = _Repo()
+    yield r
+    r.close()
+
+
+def _episode(tmp_path, *, show=SHOW, season=SEASON, name=TITLE, duration=DURATION, make_conf=False):
+    folder = tmp_path / "media" / show / season
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = str(folder / name)
+    video = stem + ".mkv"
+    Path(video).write_bytes(b"not a real video")
+    if make_conf:
+        Path(stem + ".dubtitles.conf.json").write_text(
+            json.dumps([{"start": 1.0, "end": 3.0, "text": "Hello, world!"}]), encoding="utf-8"
+        )
+    return stem, duration
+
+
+def _serve(repo, entry=None, compressed=None, srt=None, *, manifest_extra=None):
+    entry, compressed, srt = entry or _manifest_entry()
+    entries = [entry] + (manifest_extra or [])
+    raw = repo.put_manifest(entries)
+    compressed = compressed or _compress(ASS_TEXT)
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    if entry["files"].get("srt") and srt is not None:
+        repo.put(entry["files"]["srt"]["path"], srt)
+    return raw, entry, compressed, srt
+
+
+# --- exact matching ---------------------------------------------------------------------------
+
+
+def test_exact_show_episode_release_and_runtime_offers_both_formats(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry(status="unreviewed")
+    raw = repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert result["found"] is True
+    match = result["match"]
+    assert match["show"] == SHOW
+    assert match["season"] == SEASON
+    assert match["episode_title"] == TITLE
+    assert match["status"] == "unreviewed"
+    assert match["source"]["repo"] == "XenaRathon/DubTitlerr-subtitles"
+    assert match["source"]["ref"] == "master"
+    assert match["source"]["manifest"] == f"manifest/{SHOW}.json"
+    assert match["source"]["manifest_sha256"] == _sha(raw)
+    assert match["duration_seconds"] == DURATION
+    assert match["duration_delta_seconds"] == 0.0
+    assert [f["format"] for f in match["formats"]] == ["ass", "srt"]
+    assert match["formats"][0]["compressed_sha256"] == _sha(compressed)
+    assert match["formats"][0]["uncompressed_sha256"] == _sha(ASS_TEXT)
+    assert match["formats"][1]["sha256"] == _sha(srt)
+    assert result["downloadable"] is True
+    assert result["blocked_reason"] == ""
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"show": "Other Show"},
+        {"season": "Season 20"},
+        {"title": "One Pace - S19E03 - A Different Release Title"},
+        {"duration": DURATION + 2.0},
+    ],
+)
+def test_only_an_exact_match_is_offered(tmp_path, repo, change):
+    kwargs = {k: v for k, v in change.items() if k != "title"}
+    title = change.get("title", TITLE)
+    entry, compressed, srt = _manifest_entry(title=title, **kwargs)
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    # The local episode keeps the ORIGINAL title, season and runtime; only the server differs.
+    local_show = SHOW if "show" not in change else "Other Show"
+    local_season = SEASON if "season" not in change else "Season 20"
+    stem, duration = _episode(tmp_path, show=local_show, season=local_season)
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert result["found"] is False
+    assert result["reason"]
+
+
+def test_a_running_time_difference_at_the_tolerance_boundary_is_exact_enough_but_over_is_not(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry(duration=DURATION)
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, _ = _episode(tmp_path)
+
+    assert sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION + 0.5)["found"] is True
+    over = sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION + 0.51)
+    assert over["found"] is False
+    assert "running time" in over["reason"].lower()
+
+
+def test_unknown_local_running_time_is_not_trusted(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, _ = _episode(tmp_path)
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: None)
+
+    assert result["found"] is False
+    assert "running time" in result["reason"].lower()
+
+
+def test_a_local_release_with_trailing_tags_matches_its_published_title(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path, name=TITLE + " [WEBRip-1080p x265]-Trix")
+
+    assert sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)["found"] is True
+
+
+def test_a_same_episode_code_with_a_different_release_title_is_not_offered(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry(title="One Pace - S19E02 - Another Title")
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert result["found"] is False
+    assert "release" in result["reason"].lower() or "title" in result["reason"].lower()
+
+
+def test_a_reviewed_entry_is_shown_with_its_status_and_source(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry(status="reviewed")
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    match = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)["match"]
+
+    assert match["status"] == "reviewed"
+    assert match["source"]["repo"] == "XenaRathon/DubTitlerr-subtitles"
+
+
+def test_srt_only_entry_offers_only_srt(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry(ass=None, srt=SRT_TEXT)
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert result["found"] is True
+    assert [f["format"] for f in result["match"]["formats"]] == ["srt"]
+
+
+def test_no_manifest_is_an_ordinary_no_match_not_a_download(tmp_path, repo):
+    stem, duration = _episode(tmp_path)
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert result["found"] is False
+    assert result.get("match") is None
+
+
+# --- never overwrite; failure leaves files untouched -------------------------------------------
+
+
+def test_an_existing_subtitle_is_never_overwritten(tmp_path, repo):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    existing = Path(stem + common.output_suffix() + ".srt")
+    existing.write_text("my existing subtitle\n", encoding="utf-8")
+    before = (existing.read_bytes(), existing.stat().st_mtime_ns)
+
+    lookup = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+    assert lookup["downloadable"] is False
+    assert "existing" in lookup["blocked_reason"].lower()
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert exc.value.status == 409
+    assert (existing.read_bytes(), existing.stat().st_mtime_ns) == before
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+
+
+def test_an_existing_other_players_subtitle_or_stamp_is_never_overwritten(tmp_path, repo):
+    _serve(repo)
+    for suffix, content in (
+        (".en.srt", "player subtitle\n"),
+        (".dubtitles.done", '{"size": 1, "mtime": 1, "muxed": true, "version": 12}\n'),
+    ):
+        stem, duration = _episode(tmp_path / suffix.strip("."))
+        path = Path(stem + suffix)
+        path.write_text(content, encoding="utf-8")
+        before = path.read_bytes()
+        with pytest.raises(sd.SubtitleDownloadError) as exc:
+            sd.download(stem, "ass", base_url=repo.base, probe=lambda video, d=duration: d)
+        assert exc.value.status == 409
+        assert path.read_bytes() == before
+        assert len(list(Path(stem).parent.glob(Path(stem).name + ".eng.dubtitles.*"))) == 0
+
+
+def test_a_human_reviewed_episode_is_never_overwritten(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    queue = Path(stem + ".dubtitles.unresolved.jsonl")
+    queue.write_text(
+        json.dumps(
+            {
+                "stage": "repair_applied",
+                "reason": "accepted",
+                "original_text": "Hello",
+                "proposed_text": "Hullo",
+                "resolved": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    before_queue = queue.read_bytes()
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 409
+    assert "review" in str(exc.value).lower()
+    assert queue.read_bytes() == before_queue
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+def test_a_recorded_line_removal_counts_as_human_review(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    ddir = tmp_path / "decisions"
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    decisions.record_removal({}, "Hello, world!", "Hello, world!", stem, line_start=1.0, reason="lyrics")
+    store = decisions.load(SHOW, str(ddir))
+    decisions.record_removal(store, "Hello, world!", "Hello, world!", stem, line_start=1.0, reason="lyrics")
+    assert decisions.save(store, SHOW, str(ddir))
+    before = (ddir / f"{SHOW}.json").read_bytes()
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 409 and "review" in str(exc.value).lower()
+    assert (ddir / f"{SHOW}.json").read_bytes() == before
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+def test_a_failed_hash_verification_leaves_every_file_untouched(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], b"corrupt bytes")
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+    video_before = Path(stem + ".mkv").read_bytes()
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 502
+    assert "hash" in str(exc.value).lower() or "sha256" in str(exc.value).lower()
+    assert Path(stem + ".mkv").read_bytes() == video_before
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_corrupt_decompressed_ass_is_refused_even_when_the_compressed_hash_matches(tmp_path, repo):
+    other = b"[Script Info]\nTitle: Wrong\n"
+    entry, compressed, srt = _manifest_entry(ass_uncompressed_sha=_sha(ASS_TEXT))
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], _compress(other))
+    # The compressed hash in the manifest matches the bytes we serve, but the unpacked hash does not.
+    entry["files"]["ass"]["sha256"] = _sha(_compress(other))
+    repo.put_manifest([entry])
+    stem, duration = _episode(tmp_path)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 502
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+def test_a_stamp_write_failure_rolls_back_the_new_subtitle(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+
+    def fail_stamp(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sd, "_write_stamp_exclusive", fail_stamp)
+    with pytest.raises(sd.SubtitleDownloadError):
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+    leftovers = [p.name for p in Path(stem).parent.iterdir() if p.name != Path(stem).name + ".mkv"]
+    assert leftovers == []
+
+
+# --- pipeline treatment and provenance ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["sidecar", "mux"])
+def test_downloaded_subtitle_is_stamped_as_shared_and_not_retranscribed(tmp_path, repo, monkeypatch, mode):
+    monkeypatch.setenv("OUTPUT_MODE", mode)
+    raw_manifest, entry, compressed, srt = _serve(repo)
+    stem, duration = _episode(tmp_path, make_conf=True)
+
+    result = sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    dest = Path(stem + common.output_suffix() + ".ass")
+    assert dest.read_bytes() == ASS_TEXT
+    assert result["filename"] == dest.name
+    assert result["origin"] == "shared"
+    stamp_path = Path(stem + common.STAMP_SUFFIX)
+    stamp = common.read_stamp(str(stamp_path))
+    assert stamp["origin"] == "shared"
+    assert stamp["shared"]["repo"] == "XenaRathon/DubTitlerr-subtitles"
+    assert stamp["shared"]["ref"] == "master"
+    assert stamp["shared"]["format"] == "ass"
+    assert stamp["shared"]["sha256"] == _sha(_compress(ASS_TEXT))
+    assert stamp["shared"]["uncompressed_sha256"] == _sha(ASS_TEXT)
+    assert stamp["shared"]["manifest_sha256"] == _sha(raw_manifest)
+    assert stamp["shared"]["offset_s"] == 0
+    assert stamp["shared"]["verified_at"] > 0
+    assert stamp["sidecar"] == dest.name
+    assert stamp["mode"] == mode
+    assert common.stamp_valid(stamp, stem + ".mkv") is True
+    assert common.delivery_state(stem) == "delivered"
+    # The generated conf.json is not touched: the download is not a repair.
+    assert json.loads(Path(stem + ".dubtitles.conf.json").read_text())[0]["text"] == "Hello, world!"
+
+
+def test_downloaded_srt_sidecar_is_stamped_and_its_bytes_are_exact(tmp_path, repo, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    result = sd.download(stem, "srt", base_url=repo.base, probe=lambda video: duration)
+
+    dest = Path(stem + common.output_suffix() + ".srt")
+    assert dest.read_bytes() == SRT_TEXT
+    assert result["format"] == "srt"
+    assert result["sha256"] == _sha(SRT_TEXT)
+    assert common.stamp_valid(common.read_stamp(stem + common.STAMP_SUFFIX), stem + ".mkv")
+
+
+def test_a_downloaded_subtitle_is_never_republished_as_own_work(tmp_path, repo, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    out_root = tmp_path / "published"
+    out_root.mkdir()
+
+    # No video track exists (and a downloaded episode cannot be muxed through the shell loop), so
+    # the publisher's exporter must add nothing for it.
+    entries, stats = export_subtitles.plan_export([stem], str(out_root), {}, stream_finder=lambda video: None)
+    assert entries == []
+    assert stats["new"] == stats["updated"] == 0
+    assert not (out_root / "subtitles").exists()
+
+
+def test_download_refuses_a_video_that_already_carries_a_dubtitles_track(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    monkeypatch.setattr(sd, "_dubtitles_track_index", lambda video: 2)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 409
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+# --- untrusted transport and manifest guards ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "../secret.ass.xz",
+        "subtitles/../../secret.ass.xz",
+        "subtitles/./season/file.ass.xz",
+        "subtitles/%2e%2e/secret.ass.xz",
+        "subtitles/%2E%2E/secret.ass.xz",
+        "subtitles/%252e%252e/secret.ass.xz",
+        "subtitles/%2e./secret.ass.xz",
+        "subtitles/..%2fsecret.ass.xz",
+        "/subtitles/abs.ass.xz",
+        "subtitles\\..\\secret.ass.xz",
+        "subtitles/season/file.ass.xz\x00",
+        "https://evil.example/file.ass.xz",
+    ],
+)
+def test_unsafe_manifest_paths_are_refused_before_any_request(tmp_path, repo, bad_path):
+    entry, compressed, srt = _manifest_entry(ass_path=bad_path)
+    repo.put_manifest([entry])
+    stem, duration = _episode(tmp_path)
+    before = sorted(str(p) for p in tmp_path.rglob("*"))
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+    # The manifest entry is unusable: look up may report no match or raise; either is fine as
+    # long as no file was requested and nothing was written.
+    if result.get("found"):
+        with pytest.raises(sd.SubtitleDownloadError):
+            sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert [r for r in repo.requests if "secret" in r or "file.ass.xz" in r] == []
+    assert sorted(str(p) for p in tmp_path.rglob("*")) == before
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "subtitles/../x.ass.xz",
+        "subtitles/%2e%2e/x.ass.xz",
+        "subtitles/%252e%252e/x.ass.xz",
+        "subtitles/./x.srt",
+        "/abs/x.srt",
+        "x.ass.xz",
+        "subtitles/x.ass",
+        "subtitles/x.srt?raw=1",
+    ],
+)
+def test_is_safe_relative_repo_path_rejects_dot_segments_and_non_manifest_files(bad):
+    assert sd.is_safe_relative_repo_path(bad) is False
+
+
+def test_safe_relative_repo_paths_are_accepted():
+    for path in (
+        "subtitles/One Pace/Season 19/One Pace - S19E02 - Title!!.ass.xz",
+        "subtitles/One Pace/Season 19/One Pace - S19E02 - Title!!.srt",
+    ):
+        assert sd.is_safe_relative_repo_path(path) is True
+
+
+def test_an_off_host_redirect_is_refused_and_writes_nothing(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    repo.redirects[f"/manifest/{SHOW}.json"] = f"http://localhost:{repo.server.server_address[1]}/manifest/{SHOW}.json"
+    stem, duration = _episode(tmp_path)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert "redirect" in str(exc.value).lower() or "host" in str(exc.value).lower()
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_redirect_on_the_same_host_is_followed(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry()
+    raw = repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    repo.files[f"/moved/{SHOW}.json"] = raw
+    repo.redirects[f"/manifest/{SHOW}.json"] = f"/moved/{SHOW}.json"
+    stem, duration = _episode(tmp_path)
+
+    assert sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)["found"] is True
+
+
+def test_manifest_and_subtitle_size_limits_are_enforced(tmp_path, repo, monkeypatch):
+    monkeypatch.setattr(sd, "MAX_MANIFEST_BYTES", 128)
+    repo.put_manifest([_manifest_entry()[0]])
+    stem, duration = _episode(tmp_path)
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+    assert "large" in str(exc.value).lower() or "size" in str(exc.value).lower() or "limit" in str(exc.value).lower()
+
+    monkeypatch.setattr(sd, "MAX_MANIFEST_BYTES", 1024 * 1024)
+    monkeypatch.setattr(sd, "MAX_COMPRESSED_BYTES", 16)
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    with pytest.raises(sd.SubtitleDownloadError):
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+def test_decompressed_subtitle_size_limit_is_enforced(tmp_path, repo, monkeypatch):
+    big = b"x" * 4096
+    entry, compressed, srt = _manifest_entry(ass=big)
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    stem, duration = _episode(tmp_path)
+    monkeypatch.setattr(sd, "MAX_SUBTITLE_BYTES", 1024)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert "large" in str(exc.value).lower() or "limit" in str(exc.value).lower() or "size" in str(exc.value).lower()
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_slow_upstream_times_out_without_writing_anything(tmp_path, repo, monkeypatch):
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    repo.delays[f"/manifest/{SHOW}.json"] = 0.6
+    monkeypatch.setattr(sd, "HTTP_TIMEOUT_S", 0.15)
+    stem, duration = _episode(tmp_path)
+
+    started = time.monotonic()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.55
+    assert "time" in str(exc.value).lower() or "timed" in str(exc.value).lower() or "reach" in str(exc.value).lower()
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_manifest_must_be_valid_utf8_json_with_expected_types(tmp_path, repo):
+    stem, duration = _episode(tmp_path)
+    for raw in (b"\xff\xfe", b"{not json", b"[]", b'{"entries": []}'):
+        repo.files[f"/manifest/{SHOW}.json"] = raw
+        with pytest.raises(sd.SubtitleDownloadError):
+            sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+
+def test_a_manifest_entry_with_bad_hashes_or_duration_is_refused(tmp_path, repo):
+    stem, duration = _episode(tmp_path)
+    for kwargs in (
+        {"ass_sha": "not-a-hash"},
+        {"ass_uncompressed_sha": "abc"},
+        {"duration": -1.0},
+        {"duration": True},
+    ):
+        entry, compressed, srt = _manifest_entry(**kwargs)
+        repo.put_manifest([entry])
+        repo.put(entry["files"]["ass"]["path"], compressed)
+        repo.put(entry["files"]["srt"]["path"], srt)
+        result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+        assert result["found"] is False, kwargs
