@@ -194,6 +194,50 @@ def db_path(environ=None):
     return os.path.join(env.get("CONFIG_DIR") or "/config", "state.db")
 
 
+def _safe_display(value):
+    """A printable/JSON-safe form of a path that may contain surrogateescaped bytes."""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "backslashreplace")
+    if not isinstance(value, str):
+        return str(value)
+    try:
+        value.encode("utf-8")
+        return value
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
+def _is_valid_utf8_text(value):
+    try:
+        value.encode("utf-8")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _validate_exact_relpath(value):
+    """Validate a library-relative POSIX path without normalising its Unicode spelling."""
+    if not isinstance(value, str):
+        raise InvalidRelpath("state key must be a string")
+    if not value:
+        raise InvalidRelpath("state key is empty")
+    if "\x00" in value:
+        raise InvalidRelpath("state key contains a NUL byte")
+    if "\\" in value:
+        raise InvalidRelpath(f"state key must be POSIX relative, not Windows-style: {_safe_display(value)!r}")
+    if not _is_valid_utf8_text(value):
+        raise InvalidRelpath(f"state path is not valid UTF-8: {_safe_display(value)!r}")
+    if value.startswith("/") or re.match(r"^[A-Za-z]:", value) or value.startswith("//"):
+        raise InvalidRelpath(f"state key must be relative to the library root: {_safe_display(value)!r}")
+    parts = value.split("/")
+    for part in parts:
+        if part in ("", ".", ".."):
+            raise InvalidRelpath(
+                f"state key must be a canonical relative path without {part or 'empty'} segments: {_safe_display(value)!r}"
+            )
+    return "/".join(parts)
+
+
 def canonical_relpath(value):
     """Validate and NFC-normalise a library-root-relative POSIX key."""
     if not isinstance(value, str):
@@ -203,15 +247,30 @@ def canonical_relpath(value):
     if "\x00" in value:
         raise InvalidRelpath("state key contains a NUL byte")
     if "\\" in value:
-        raise InvalidRelpath(f"state key must be POSIX relative, not Windows-style: {value!r}")
+        raise InvalidRelpath(f"state key must be POSIX relative, not Windows-style: {_safe_display(value)!r}")
+    if not _is_valid_utf8_text(value):
+        raise InvalidRelpath(f"state key is not valid UTF-8: {_safe_display(value)!r}")
     value = unicodedata.normalize("NFC", value)
     if value.startswith("/") or re.match(r"^[A-Za-z]:", value) or value.startswith("//"):
-        raise InvalidRelpath(f"state key must be relative to the library root: {value!r}")
+        raise InvalidRelpath(f"state key must be relative to the library root: {_safe_display(value)!r}")
     parts = value.split("/")
     for part in parts:
         if part in ("", ".", ".."):
-            raise InvalidRelpath(f"state key must be a canonical relative path without {part or 'empty'} segments: {value!r}")
+            raise InvalidRelpath(
+                f"state key must be a canonical relative path without {part or 'empty'} segments: {_safe_display(value)!r}"
+            )
     return "/".join(parts)
+
+
+def _ensure_contained(root_abs, dest, value):
+    real_root = os.path.realpath(root_abs)
+    real_dest = os.path.realpath(dest)
+    try:
+        inside = os.path.commonpath([real_root, real_dest]) == real_root
+    except ValueError:
+        inside = False
+    if not inside:
+        raise InvalidRelpath(f"state key escapes the library root through a symlink: {_safe_display(value)!r}")
 
 
 def resolve_path(root, value):
@@ -224,15 +283,19 @@ def resolve_path(root, value):
     root_abs = os.path.abspath(os.fspath(root))
     dest = os.path.normpath(os.path.join(root_abs, *key.split("/")))
     if os.path.commonpath([root_abs, dest]) != root_abs:
-        raise InvalidRelpath(f"state key escapes the library root: {value!r}")
-    real_root = os.path.realpath(root_abs)
-    real_dest = os.path.realpath(dest)
-    try:
-        inside = os.path.commonpath([real_root, real_dest]) == real_root
-    except ValueError:
-        inside = False
-    if not inside:
-        raise InvalidRelpath(f"state key escapes the library root through a symlink: {value!r}")
+        raise InvalidRelpath(f"state key escapes the library root: {_safe_display(value)!r}")
+    _ensure_contained(root_abs, dest, value)
+    return dest
+
+
+def _resolve_exact_path(root, value):
+    """Map an exact library-relative path under `root` without normalising its spelling."""
+    key = _validate_exact_relpath(value)
+    root_abs = os.path.abspath(os.fspath(root))
+    dest = os.path.normpath(os.path.join(root_abs, *key.split("/")))
+    if os.path.commonpath([root_abs, dest]) != root_abs:
+        raise InvalidRelpath(f"state key escapes the library root: {_safe_display(value)!r}")
+    _ensure_contained(root_abs, dest, value)
     return dest
 
 
@@ -709,13 +772,20 @@ def _scan_legacy(root):
     """Every moved state sidecar under root, sorted dependencies-first with done last.
 
     Deliverables, mux backups, recovery markers, foreign .bak/.tmp files and every other
-    name are ignored. Symlinked state files are skipped rather than followed outside root."""
+    name are ignored. Symlinked state files and symlinked directories are reported as skipped
+    rather than followed; names that are not valid UTF-8 are skipped and reported too."""
     root_abs = os.path.abspath(os.fspath(root))
     if not os.path.isdir(root_abs):
         raise StateStoreError(f"library root does not exist: {root}")
     entries = []
     skipped = []
-    for dirpath, _dirnames, filenames in os.walk(root_abs, followlinks=False):
+    for dirpath, dirnames, filenames in os.walk(root_abs, followlinks=False):
+        dirnames[:] = sorted(dirnames)
+        for dirname in dirnames:
+            full = os.path.join(dirpath, dirname)
+            if os.path.islink(full):
+                rel = os.path.relpath(full, root_abs).replace(os.sep, "/")
+                skipped.append({"path": _safe_display(rel), "reason": "symlinked directory"})
         for filename in sorted(filenames):
             classified = _classify_legacy_name(filename)
             if classified is None:
@@ -723,15 +793,34 @@ def _scan_legacy(root):
             path = os.path.join(dirpath, filename)
             relfile = os.path.relpath(path, root_abs).replace(os.sep, "/")
             if os.path.islink(path):
-                skipped.append({"path": relfile, "reason": "symlink"})
+                skipped.append({"path": _safe_display(relfile), "reason": "symlink"})
                 continue
             kind, slot, suffix = classified
             try:
                 key = canonical_relpath(relfile[: -len(suffix)])
             except InvalidRelpath as e:
-                skipped.append({"path": relfile, "reason": str(e)})
+                skipped.append({"path": _safe_display(relfile), "reason": str(e)})
                 continue
-            entries.append({"path": path, "relfile": relfile, "relpath": key, "kind": kind, "slot": slot, "suffix": suffix})
+            parent = os.path.dirname(path)
+            try:
+                pst = os.stat(parent)
+                parent_mtime_ns = pst.st_mtime_ns
+                parent_atime_ns = pst.st_atime_ns
+            except OSError:
+                parent_mtime_ns = None
+                parent_atime_ns = None
+            entries.append(
+                {
+                    "path": path,
+                    "relfile": relfile,
+                    "relpath": key,
+                    "kind": kind,
+                    "slot": slot,
+                    "suffix": suffix,
+                    "parent_mtime_ns": parent_mtime_ns,
+                    "parent_atime_ns": parent_atime_ns,
+                }
+            )
     entries.sort(key=lambda entry: (entry["relpath"], _entry_rank(entry), entry["kind"], entry["slot"]))
     return entries, skipped
 
@@ -809,17 +898,23 @@ def _read_legacy(path):
         os.close(fd)
 
 
-def _import_meta(relfile, st, data):
-    return {
-        "legacy_path": relfile,
+def _import_meta(entry, st, data):
+    meta = {
+        "legacy_path": entry["relfile"],
         "size": st.st_size,
         "mtime_ns": st.st_mtime_ns,
         "atime_ns": st.st_atime_ns,
         "mode": st.st_mode & 0o7777,
+        "uid": st.st_uid,
+        "gid": st.st_gid,
         "sha256": hashlib.sha256(data).hexdigest(),
         "source": "import",
         "imported_at": time.time(),
     }
+    if entry.get("parent_mtime_ns") is not None:
+        meta["parent_mtime_ns"] = entry["parent_mtime_ns"]
+        meta["parent_atime_ns"] = entry.get("parent_atime_ns", entry["parent_mtime_ns"])
+    return meta
 
 
 def _row_matches_file(row, data, st):
@@ -842,12 +937,32 @@ def _unlink_verified(path, st):
         return
     except OSError as e:
         raise StateStoreError(f"cannot inspect legacy state file {path}: {e}") from e
-    if (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino):
+    if (
+        (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino)
+        or current.st_size != st.st_size
+        or current.st_mtime_ns != st.st_mtime_ns
+    ):
         raise StateStoreError(f"legacy state file changed during import and was not removed: {path}")
     try:
         os.unlink(path)
     except OSError as e:
         raise StateStoreError(f"could not remove imported legacy state file {path}: {e}") from e
+
+
+def _refuse_active_leases(conn, target, action):
+    now = time.time()
+    rows = conn.execute(
+        "SELECT relpath, owner FROM episode_leases WHERE expires_at IS NULL OR expires_at > ? ORDER BY relpath",
+        (now,),
+    ).fetchall()
+    if not rows:
+        return
+    owners = sorted({row["owner"] for row in rows if row["owner"]})
+    owner_text = f" ({', '.join(owners)})" if owners else ""
+    raise StateStoreError(
+        f"STATE_DB={target} has {len(rows)} active episode lease(s){owner_text}; "
+        f"stop the pipeline or clear leases before {action}"
+    )
 
 
 def import_library(root, *, db=None, apply=False):
@@ -874,6 +989,8 @@ def import_library(root, *, db=None, apply=False):
     }
     conn = connect(target, environ=os.environ) if apply else _open_readonly(target)
     try:
+        if conn is not None:
+            _refuse_active_leases(conn, target, "import")
         for entry in entries:
             path = entry["path"]
             try:
@@ -903,7 +1020,7 @@ def import_library(root, *, db=None, apply=False):
                 )
                 continue
             if apply:
-                meta = _import_meta(entry["relfile"], st, data)
+                meta = _import_meta(entry, st, data)
                 put_artifact(conn, entry["relpath"], entry["kind"], data, meta=meta, slot=entry["slot"])
                 result["imported"] += 1
                 _unlink_verified(path, st)
@@ -956,6 +1073,25 @@ def _export_file_state(dest, payload, meta):
     return "current"
 
 
+def _legacy_export_relpath(row):
+    """(relative path, None) to write back, preferring the original legacy_path spelling."""
+    suffix = _artifact_suffix(row["kind"], row["slot"])
+    meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+    legacy = meta.get("legacy_path")
+    if isinstance(legacy, str) and legacy:
+        try:
+            _validate_exact_relpath(legacy)
+        except InvalidRelpath as e:
+            return None, f"invalid legacy_path in meta: {e}"
+        if legacy.endswith(suffix):
+            try:
+                if canonical_relpath(legacy[: -len(suffix)]) == row["relpath"]:
+                    return legacy, None
+            except InvalidRelpath:
+                pass
+    return row["relpath"] + suffix, None
+
+
 def _write_export_file(dest, payload, meta):
     parent = os.path.dirname(dest) or "."
     try:
@@ -966,6 +1102,13 @@ def _write_export_file(dest, payload, meta):
                 f.write(payload)
                 f.flush()
                 os.fsync(f.fileno())
+            uid = meta.get("uid")
+            gid = meta.get("gid")
+            if isinstance(uid, int) and not isinstance(uid, bool) and isinstance(gid, int) and not isinstance(gid, bool):
+                try:
+                    os.chown(tmp, uid, gid)
+                except OSError:
+                    pass
             mode = meta.get("mode")
             if not isinstance(mode, int) or isinstance(mode, bool):
                 mode = 0o644
@@ -1005,6 +1148,7 @@ def export_library(root, *, db=None, apply=False, kind=None):
         "current": 0,
         "would_write": 0,
         "mismatched": 0,
+        "skipped": [],
         "files": [],
     }
     if apply:
@@ -1015,7 +1159,9 @@ def export_library(root, *, db=None, apply=False, kind=None):
         conn = _open_readonly(target)
     if conn is None:
         return result
+    parent_restores = {}
     try:
+        _refuse_active_leases(conn, target, "export")
         if kind is None:
             raw_rows = conn.execute("SELECT relpath, kind, slot, payload, meta, updated_at FROM artifacts").fetchall()
         else:
@@ -1026,14 +1172,32 @@ def export_library(root, *, db=None, apply=False, kind=None):
         rows.sort(key=lambda row: (row["relpath"], _entry_rank(row), row["kind"], row["slot"]))
         result["rows"] = len(rows)
         for row in rows:
-            suffix = _artifact_suffix(row["kind"], row["slot"])
-            dest = resolve_path(root, row["relpath"] + suffix)
-            state = _export_file_state(dest, row["payload"], row["meta"])
+            rel_out, problem = _legacy_export_relpath(row)
+            if problem is not None:
+                meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
+                result["skipped"].append({"path": _safe_display(meta.get("legacy_path") or row["relpath"]), "reason": problem})
+                continue
+            try:
+                dest = _resolve_exact_path(root, rel_out)
+            except InvalidRelpath as e:
+                result["skipped"].append({"path": _safe_display(rel_out), "reason": str(e)})
+                continue
+            meta = row["meta"]
+            parent_mtime_ns = meta.get("parent_mtime_ns")
+            if isinstance(parent_mtime_ns, int) and not isinstance(parent_mtime_ns, bool):
+                parent_atime_ns = meta.get("parent_atime_ns")
+                if not isinstance(parent_atime_ns, int) or isinstance(parent_atime_ns, bool):
+                    parent_atime_ns = parent_mtime_ns
+                parent_dir = os.path.dirname(dest)
+                previous = parent_restores.get(parent_dir)
+                if previous is None or parent_mtime_ns < previous[1]:
+                    parent_restores[parent_dir] = (parent_atime_ns, parent_mtime_ns)
+            state = _export_file_state(dest, row["payload"], meta)
             if state == "current":
                 result["current"] += 1
                 action = "current"
             elif apply:
-                _write_export_file(dest, row["payload"], row["meta"])
+                _write_export_file(dest, row["payload"], meta)
                 result["written"] += 1
                 action = "written"
             else:
@@ -1043,34 +1207,97 @@ def export_library(root, *, db=None, apply=False, kind=None):
                 action = state
             result["files"].append(
                 {
-                    "path": os.path.relpath(dest, os.fspath(root)).replace(os.sep, "/"),
+                    "path": rel_out,
                     "kind": row["kind"],
                     "slot": row["slot"],
                     "action": action,
                 }
             )
+        if apply:
+            for parent_dir, (atime_ns, mtime_ns) in parent_restores.items():
+                try:
+                    if os.path.isdir(parent_dir):
+                        os.utime(parent_dir, ns=(atime_ns, mtime_ns))
+                except OSError:
+                    pass
     finally:
         conn.close()
     return result
 
 
+PRUNE_MAX_CANDIDATE_FRACTION = 0.10
+
+
+def _locate_nfc_dir(root_abs, parts):
+    """(directory path, skip_reason) for NFC components, matching on-disk NFD names."""
+    current = root_abs
+    for component in parts:
+        try:
+            entries = list(os.scandir(current))
+        except (FileNotFoundError, NotADirectoryError):
+            return None, None
+        except OSError as e:
+            return None, f"cannot scan parent directory: {e}"
+        matches = []
+        for entry in entries:
+            try:
+                name_nfc = unicodedata.normalize("NFC", entry.name)
+            except (TypeError, ValueError, UnicodeError):
+                continue
+            if name_nfc == component:
+                matches.append(entry)
+        if not matches:
+            return None, None
+        if len(matches) > 1:
+            return None, f"ambiguous directory name after NFC normalisation: {_safe_display(component)}"
+        entry = matches[0]
+        path = os.path.join(current, entry.name)
+        try:
+            _ensure_contained(root_abs, path, component)
+        except InvalidRelpath as e:
+            return None, str(e)
+        try:
+            if not entry.is_dir():
+                return None, None
+        except OSError as e:
+            return None, f"cannot inspect directory {_safe_display(path)}: {e}"
+        current = path
+    return current, None
+
+
 def _episode_video_state(root, relpath):
     """(present, skip_reason) for an episode's video, matching extensions case-insensitively.
 
-    A path that resolves outside the library root through a symlink is reported as skipped
-    instead of being treated as missing, so prune never deletes rows it cannot safely inspect."""
+    Paths are looked up component by component, comparing NFC-normalised names on both sides,
+    so NFD directories and file names on Linux are found. A path that resolves outside the
+    library root through a symlink is reported as skipped instead of being treated as missing,
+    so prune never deletes rows it cannot safely inspect."""
     try:
-        stem_path = resolve_path(root, relpath)
+        key = canonical_relpath(relpath)
     except InvalidRelpath as e:
         return False, str(e)
-    parent = os.path.dirname(stem_path)
-    base = os.path.basename(stem_path)
+    root_abs = os.path.abspath(os.fspath(root))
+    parts = key.split("/")
+    parent, reason = _locate_nfc_dir(root_abs, parts[:-1])
+    if reason is not None:
+        return False, reason
+    if parent is None:
+        return False, None
+    base = unicodedata.normalize("NFC", parts[-1])
     wanted = {base.casefold() + ext for ext in (".mkv", ".mp4", ".m4v")}
     try:
         with os.scandir(parent) as entries:
             for entry in entries:
-                if entry.name.casefold() in wanted and entry.is_file():
-                    return True, None
+                try:
+                    name_nfc = unicodedata.normalize("NFC", entry.name)
+                except (TypeError, ValueError, UnicodeError):
+                    continue
+                if name_nfc.casefold() in wanted:
+                    try:
+                        if entry.is_file():
+                            return True, None
+                    except OSError:
+                        continue
     except (FileNotFoundError, NotADirectoryError):
         return False, None
     except OSError as e:
@@ -1078,7 +1305,7 @@ def _episode_video_state(root, relpath):
     return False, None
 
 
-def prune(root, *, db=None, apply=False):
+def prune(root, *, db=None, apply=False, force=False):
     """Drop episodes whose media file no longer exists under root; dry-run by default."""
     target = os.fspath(db) if db is not None else db_path(os.environ)
     if not os.path.isdir(os.fspath(root)):
@@ -1102,6 +1329,7 @@ def prune(root, *, db=None, apply=False):
     if conn is None:
         return result
     try:
+        _refuse_active_leases(conn, target, "prune")
         episodes = [row[0] for row in conn.execute("SELECT relpath FROM episodes ORDER BY relpath").fetchall()]
         result["episodes"] = len(episodes)
         candidates = []
@@ -1109,13 +1337,26 @@ def prune(root, *, db=None, apply=False):
         for relpath in episodes:
             present, reason = _episode_video_state(root, relpath)
             if reason is not None:
-                skipped.append({"relpath": relpath, "reason": reason})
+                skipped.append({"relpath": _safe_display(relpath), "reason": reason})
                 continue
             if not present:
                 candidates.append(relpath)
         result["candidates"] = candidates
         result["skipped"] = skipped
         result["kept"] = len(episodes) - len(candidates)
+        present_count = len(episodes) - len(candidates) - len(skipped)
+        if not force and episodes and candidates:
+            if present_count == 0:
+                raise StateStoreError(
+                    f"prune refused: no episode video was found under {root} (library missing or unmounted?); "
+                    "pass --force to override"
+                )
+            fraction = len(candidates) / len(episodes)
+            if fraction > PRUNE_MAX_CANDIDATE_FRACTION:
+                raise StateStoreError(
+                    f"prune refused: {len(candidates)} of {len(episodes)} episodes ({fraction:.0%}) have no video, "
+                    "more than 10% (library missing or unmounted?); pass --force to override"
+                )
         if apply and candidates:
             with transaction(conn):
                 for relpath in candidates:
@@ -1144,6 +1385,8 @@ def _print_census(result):
             print(f"  {kind}: {counts['live']} live, {counts['parked']} parked")
     if result["skipped"]:
         print(f"  skipped: {len(result['skipped'])}")
+        for entry in result["skipped"]:
+            print(f"  SKIPPED {entry['path']}: {entry['reason']}")
 
 
 def _print_import(result):
@@ -1157,6 +1400,8 @@ def _print_import(result):
         print(f"  CONFLICT {conflict['path']}: {conflict['reason']}")
     for error in result["errors"]:
         print(f"  ERROR {error['path']}: {error['reason']}")
+    for entry in result["skipped"]:
+        print(f"  SKIPPED {entry['path']}: {entry['reason']}")
 
 
 def _print_export(result):
@@ -1166,6 +1411,8 @@ def _print_export(result):
         f"  written: {result['written']}, current: {result['current']}, "
         f"would_write: {result['would_write']}, mismatched: {result['mismatched']}"
     )
+    for entry in result.get("skipped", []):
+        print(f"  SKIPPED {entry['path']}: {entry['reason']}")
 
 
 def _print_prune(result):
@@ -1212,6 +1459,7 @@ def main(argv=None):
     prune_parser = sub.add_parser("prune", help="drop rows whose media file disappeared (dry run default)")
     prune_parser.add_argument("root")
     prune_parser.add_argument("--apply", action="store_true")
+    prune_parser.add_argument("--force", action="store_true", help="override the missing/unmounted library guard")
     prune_parser.add_argument("--json", action="store_true")
     add_db_option(prune_parser)
 
@@ -1250,14 +1498,14 @@ def main(argv=None):
                 _print_export(result)
             return 1 if (not args.apply and result["mismatched"]) else 0
         if args.command == "prune":
-            result = prune(args.root, db=args.db, apply=args.apply)
+            result = prune(args.root, db=args.db, apply=args.apply, force=args.force)
             if args.json:
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_prune(result)
             return 0
-    except StateStoreError as e:
-        print(f"state_store: error: {e}", file=sys.stderr)
+    except (StateStoreError, UnicodeError, sqlite3.Error) as e:
+        print(f"state_store: error: {_safe_display(str(e))}", file=sys.stderr)
         return 1
     return 2
 
