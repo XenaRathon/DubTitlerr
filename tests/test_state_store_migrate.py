@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 import stat
 
 import pytest
@@ -156,6 +157,33 @@ def test_a_refused_missing_table_database_is_not_switched_to_wal(tmp_path):
     with pytest.raises(state_store.StateStoreError, match="missing tables"):
         state_store.connect(path)
     assert path.read_bytes() == before
+    assert not (tmp_path / "state.db-wal").exists()
+
+
+def test_a_delete_mode_tail_page_corruption_is_refused_before_wal_switch(tmp_path):
+    path = tmp_path / "state.db"
+    conn = state_store.connect(path)
+    try:
+        for kind in ("words", "conf", "qc", "stages", "crash"):
+            state_store.put_artifact(conn, "Show/Ep01", kind, b"x" * 5000)
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    finally:
+        conn.close()
+    raw = sqlite3.connect(path)
+    try:
+        assert raw.execute("PRAGMA journal_mode=DELETE").fetchone()[0].lower() == "delete"
+    finally:
+        raw.close()
+    before = path.read_bytes()
+    assert before[18:20] == b"\x01\x01"
+    assert len(before) > 3 * 4096
+    corrupted = bytearray(before)
+    corrupted[3 * 4096 : 3 * 4096 + 500] = b"\x00" * 500
+    path.write_bytes(corrupted)
+
+    with pytest.raises(state_store.StateStoreError, match="STATE_DB=.*failed integrity quick_check"):
+        state_store.connect(path)
+    assert path.read_bytes()[18:20] == b"\x01\x01"
     assert not (tmp_path / "state.db-wal").exists()
 
 
@@ -371,3 +399,123 @@ def test_prune_drops_only_episodes_whose_video_disappeared(tmp_path, capsys):
         assert conn.execute("SELECT count(*) FROM episodes WHERE relpath='Show/Gone'").fetchone()[0] == 0
     finally:
         conn.close()
+
+
+def test_import_conflicts_on_same_size_same_mtime_different_payload(tmp_path, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    original = _snapshot([state_paths["words"]])[str(state_paths["words"])]
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    mutated = bytes([original[0][0] ^ 0x01]) + original[0][1:]
+    assert len(mutated) == len(original[0])
+    state_paths["words"].write_bytes(mutated)
+    os.chmod(state_paths["words"], original[2])
+    os.utime(state_paths["words"], ns=(original[1], original[1]))
+
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+
+    assert rc == 1
+    assert "conflict" in capsys.readouterr().err.lower()
+    assert state_paths["words"].exists()
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", "words")["payload"] == original[0]
+    finally:
+        conn.close()
+
+
+def test_import_payload_check_conflicts_when_checksum_meta_is_absent(tmp_path, capsys):
+    root = tmp_path / "library"
+    folder = root / "Show"
+    folder.mkdir(parents=True)
+    words = folder / "Ep01.dubtitles.words.json"
+    words.write_bytes(b"AAAA")
+    base_ns = 1_700_000_000_000_000_000
+    os.chmod(words, 0o640)
+    os.utime(words, ns=(base_ns, base_ns))
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Ep01", "words", b"AAAA", meta={"size": 4, "mtime_ns": base_ns, "mode": 0o640})
+    finally:
+        conn.close()
+    words.write_bytes(b"BBBB")
+    os.chmod(words, 0o640)
+    os.utime(words, ns=(base_ns, base_ns))
+
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply"])
+
+    assert rc == 1
+    assert "conflict" in capsys.readouterr().err.lower()
+    assert words.exists()
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Ep01", "words")["payload"] == b"AAAA"
+    finally:
+        conn.close()
+
+
+def test_prune_skips_an_episode_whose_path_leaves_the_root_through_a_symlink(tmp_path, capsys):
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "Ep01.mkv").write_bytes(b"video")
+    (root / "Show").symlink_to(outside, target_is_directory=True)
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Ep01", "words", b"state")
+    finally:
+        conn.close()
+
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply", "--json"])
+
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["candidates"] == []
+    assert out["removed"] == 0
+    assert [entry["relpath"] for entry in out["skipped"]] == ["Show/Ep01"]
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Ep01", "words") is not None
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("extension", [".MKV", ".MP4", ".M4V", ".Mkv"])
+def test_prune_keeps_an_episode_with_an_uppercase_video_extension(tmp_path, extension):
+    root = tmp_path / "library"
+    (root / "Show").mkdir(parents=True)
+    (root / "Show" / ("Ep01" + extension)).write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Ep01", "words", b"state")
+    finally:
+        conn.close()
+
+    result = state_store.prune(root, db=db, apply=True)
+
+    assert result["candidates"] == []
+    assert result["removed"] == 0
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Ep01", "words") is not None
+    finally:
+        conn.close()
+
+
+def test_prune_apply_on_a_missing_state_db_exits_nonzero(tmp_path, capsys):
+    root = tmp_path / "library"
+    root.mkdir()
+    db = tmp_path / "missing.db"
+
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply"])
+
+    err = capsys.readouterr().err
+    assert rc == 1
+    assert "STATE_DB=" in err
+    assert "not found" in err
+    assert not db.exists()
