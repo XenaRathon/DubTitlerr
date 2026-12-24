@@ -148,6 +148,10 @@ criteria 3/3 met
 
 1. [F1] `` — info: Checks: git-ro HEAD equals 05962a96374124d02e42946bb621f8d341d686d8; criteria_sha256 matches 9e9fecf3...; git-ro status clean; commit 51e4392 verified test-only (tests/test_review_remove_line.py, +78 lines); f928b73 edits only repair.py (+19/-4); targeted Python suite passed (541 passed in 3.79s across 8 modules). Guard probes confirmed: dropping decisions.lookup fails the reject test (AssertionError), and direct superseded probe returns reopened_with_guard=0 vs reopened_without_guard=1. Full suite, web checks, Playwright, and procoder check were not re-run in this sandbox.
 
+2912d91 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-remove-line/reviewer-2912d91.json
+criteria 3/3 met
+1. [F1] `` — info: Checks: git-ro HEAD equals 2912d9166379711e49d1212c2a50b11c4204dd3d; criteria_sha256 matches 9e9fecf3...; git-ro status clean; commit 0b8df10 verified test-only (tests/test_review_remove_line.py, +83 lines); both POST /api/decide shapes verified in review_server.py:1221-1235 to route through handle_decide_batch() with line_start forwarded and validated (True, '5.0', [5.0], nan, inf refused); targeted Python suite passed (580 passed in 3.90s across 9 modules including test_unresolved.py). Full suite, Playwright, and procoder check were not re-run in this sandbox.
+
 ## Result
 
 Outcome: fixed the four should-fix findings from critic review `d8e5442` (`critic-d8e5442.json`). Removing one occurrence of a repeated line no longer settles the other occurrences; a removal stays on its own line through apply and repair; a server refusal is explained at the Save button and brings the blocked line into view; and a removal follows a small reflow/retranscribe time shift or punctuation change, or is surfaced as unmatched instead of silently disappearing.
