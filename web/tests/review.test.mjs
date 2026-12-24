@@ -6,7 +6,9 @@ import {
   changedWordCount,
   diffParts,
   nextOpenIndex,
+  removeReasons,
   timecode,
+  verdictLabels,
 } from '../src/review.ts';
 
 test('diff preserves the exact original and proposed words including untrusted HTML', () => {
@@ -75,4 +77,16 @@ test('a blank correction identifies the row that blocks saving', () => {
     undefined,
   );
   assert.equal(blockingCorrection([], {}), undefined);
+});
+
+test('remove line has a verdict label and the optional reason choices', () => {
+  assert.equal(verdictLabels.remove, 'Remove line');
+  assert.deepEqual(
+    removeReasons.map((r) => r.value),
+    ['', 'lyrics', 'unintelligible', 'not_speech'],
+  );
+  assert.deepEqual(
+    removeReasons.map((r) => r.label),
+    ['No reason', 'Lyrics', 'Unintelligible', 'Not speech'],
+  );
 });

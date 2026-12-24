@@ -1,6 +1,6 @@
 # Spending limit and cost estimate for hosted services
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Epic: speech-model-choice-and-confidence
 Sprint: 016-gemini-usable-behind-a-spending-limit

@@ -30,9 +30,17 @@ import tempfile
 import time
 import unicodedata
 
-# The four outcomes a reviewer can reach. `force` admits a repair accept_repair refused;
-# it overrides the judgement gates but never fits_card, because card timing is immutable.
-VERDICTS = ("accept", "reject", "correct", "force")
+# The four show-wide text-pair outcomes plus `remove`, which is an episode-and-line-scoped
+# removal verdict stored separately so it never applies to the same text elsewhere.
+# `force` admits a repair accept_repair refused; it overrides the judgement gates but never
+# fits_card, because card timing is immutable.
+VERDICTS = ("accept", "reject", "correct", "force", "remove")
+REMOVE_VERDICT = "remove"
+REMOVE_REASONS = ("lyrics", "unintelligible", "not_speech")
+# A removal targets the exact line it was made on: normalised text and start within this
+# window, and only when that picks exactly one card. Anything else deletes nothing and is
+# surfaced as unmatched so the reviewer decides again instead of the code guessing.
+REMOVAL_START_TOLERANCE = 0.25
 
 DECISIONS_DIR = os.environ.get("DECISIONS_DIR", "/config/decisions")
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
@@ -69,9 +77,241 @@ def is_blank(text) -> bool:
     return not any(unicodedata.category(ch)[0] not in ("C", "Z") for ch in (text or ""))
 
 
-def record(store: dict, orig: str, proposed: str, verdict: str, text: str = "", note: str = "", promoted=None) -> dict:
+def _optional_number(value):
+    """A finite float for an optional line marker, else None. Never raises on client data."""
+    if value is None or value == "" or isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number == number and number not in (float("inf"), float("-inf")) else None
+
+
+def _episode_tail(episode) -> tuple:
+    """The season/episode suffix that identifies an episode inside one show's store.
+
+    Two seasons routinely share an episode filename (`Episode 01`), so a bare basename is
+    NOT an episode identity; the season directory is part of it. A moved library root still
+    matches because only the last two components are compared when present. Single-component
+    test stems compare as themselves."""
+    raw = str(episode or "").replace("\\", "/").rstrip("/")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts:
+        return ()
+    return tuple(parts[-2:]) if len(parts) >= 2 else (parts[0],)
+
+
+def _same_episode(left, right) -> bool:
+    """Whether two episode identities name one episode in the same season."""
+    a, b = _episode_tail(left), _episode_tail(right)
+    return bool(a) and a == b
+
+
+def removal_line_matches(entry: dict, line_start) -> bool:
+    """Whether a stored removal's line marker matches a requested line start.
+
+    Both sides must carry a finite time: a lineless audit entry must not be accepted as proof
+    that a timed removal was stored, and a removal without stored timing must not be applied
+    to an arbitrary card."""
+    old = _optional_number(entry.get("line_start")) if isinstance(entry, dict) else None
+    new = _optional_number(line_start)
+    return old is not None and new is not None and abs(old - new) <= 0.001
+
+
+def removal_matches_card(removal: dict, text: str, start=None, end=None) -> bool:
+    """Whether a removal audit entry targets this exact card occurrence.
+
+    The original text must match the store key, and the stored start time is REQUIRED: a
+    removal recorded without a time cannot safely pick one of possibly several identical
+    cards. When the removal also stores an end time, it must match too."""
+    if not isinstance(removal, dict) or removal.get("orig") != key(text):
+        return False
+    old_start = _optional_number(removal.get("line_start"))
+    new_start = _optional_number(start)
+    if old_start is None or new_start is None or abs(old_start - new_start) > 0.001:
+        return False
+    old_end = _optional_number(removal.get("line_end"))
+    if old_end is not None:
+        new_end = _optional_number(end)
+        if new_end is None or abs(old_end - new_end) > 0.001:
+            return False
+    return True
+
+
+def _tolerant_removal_text(text) -> str:
+    """Punctuation-insensitive key used only for matching a stored removal to a card.
+
+    Punctuation restoration and reflow can change ``.`/``!``/quotes or curly apostrophes without
+    changing the words. Different words stay different: this key never drops letters/digits."""
+    folded = key(text)
+    out = []
+    for ch in folded:
+        if ch == "'":
+            continue
+        if unicodedata.category(ch).startswith("P"):
+            out.append(" ")
+        else:
+            out.append(ch)
+    return " ".join("".join(out).split())
+
+
+def _removal_candidates(removal: dict, cards: list) -> list:
+    """Card indices whose normalised text and start are within the removal's exact window."""
+    old_start = _optional_number(removal.get("line_start"))
+    orig = _tolerant_removal_text(removal.get("orig", ""))
+    if old_start is None or not orig:
+        return []
+    out = []
+    for ci, card in enumerate(cards):
+        if not isinstance(card, dict):
+            continue
+        if _tolerant_removal_text(card.get("text", "")) != orig:
+            continue
+        start = _optional_number(card.get("start"))
+        if start is None or abs(old_start - start) > REMOVAL_START_TOLERANCE:
+            continue
+        out.append(ci)
+    return out
+
+
+def match_removals_to_cards(removals: list, cards: list) -> tuple[set, list]:
+    """Resolve this episode's removals to card indices. Returns ``(removed_indices, unmatched)``.
+
+    A removal applies only to its own line: normalised text equal and start within
+    ``REMOVAL_START_TOLERANCE`` (0.25 s), and exactly one card must satisfy both. No unique
+    match (zero cards, or two candidates in the window) deletes nothing and returns the
+    removal in ``unmatched`` so callers surface it as needing a decision again. Each card is
+    removed at most once; never guess across a larger shift or a repeated line."""
+    removed_cards: set = set()
+    unmatched: list = []
+    for removal in removals:
+        if not isinstance(removal, dict):
+            continue
+        candidates = _removal_candidates(removal, cards)
+        if len(candidates) == 1 and candidates[0] not in removed_cards:
+            removed_cards.add(candidates[0])
+        else:
+            unmatched.append(removal)
+    return removed_cards, unmatched
+
+
+def _same_line(entry: dict, line_start) -> bool:
+    """Whether a stored removal and a new one target the same line occurrence."""
+    old = _optional_number(entry.get("line_start"))
+    new = _optional_number(line_start)
+    if old is None or new is None:
+        return old is None and new is None
+    return abs(old - new) <= 0.001
+
+
+def record_removal(
+    store: dict,
+    orig: str,
+    proposed: str,
+    episode,
+    line_start=None,
+    line_end=None,
+    reason: str = "",
+    note: str = "",
+) -> dict:
+    """Record a Remove line verdict for ONE episode and line occurrence.
+
+    A removal is deliberately not the show-wide (orig, proposed) pair key: the same sung line
+    or repeated sentence in another episode (or another line) must keep its card. It lives in
+    its own ``removals`` audit list in the same show store, so older stores and every reader
+    of ``decisions`` keep working untouched. The optional reason/note and the line markers
+    are the audit trail; replacing the same episode + line + pair updates the entry rather
+    than appending a second verdict."""
+    o, p = key(orig), key(proposed)
+    ep = str(episode or "").strip()
+    reason = str(reason or "").strip()
+    if not o or not ep or (reason and reason not in REMOVE_REASONS):
+        return store
+    ls, le = _optional_number(line_start), _optional_number(line_end)
+    entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
+    if ls is not None:
+        entry["line_start"] = ls
+    if le is not None:
+        entry["line_end"] = le
+    if reason:
+        entry["reason"] = str(reason)
+    if note:
+        entry["note"] = str(note)
+    entries = store.setdefault("removals", [])
+    for i, e in enumerate(entries):
+        if (
+            isinstance(e, dict)
+            and e.get("orig") == o
+            and e.get("proposed") == p
+            and e.get("verdict") == REMOVE_VERDICT
+            and _same_episode(e.get("episode", ""), ep)
+            and _same_line(e, ls)
+        ):
+            entries[i] = entry
+            return store
+    entries.append(entry)
+    return store
+
+
+def removals_for(store: dict, episode) -> list:
+    """Every Remove line verdict recorded for this episode, oldest first."""
+    return [
+        e
+        for e in store.get("removals", [])
+        if isinstance(e, dict) and e.get("verdict") == REMOVE_VERDICT and _same_episode(e.get("episode", ""), episode)
+    ]
+
+
+def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
+    """A later verdict for the same pair replaces an earlier removal ONLY when it names an
+    explicit, matching episode (and, when given, the same line occurrence).
+
+    A show-wide or episode-less verdict (Shared lines, legacy record() call) is not an
+    episode decision and must never wipe some episode's removal. An episode verdict without
+    a line marker restores all occurrences of that pair in that episode; a timed verdict
+    restores only the matching line."""
+    entries = store.get("removals")
+    if not entries or not episode:
+        return
+    line = _optional_number(line_start)
+    if line_start is not None and line is None:
+        return
+    keep = []
+    for e in entries:
+        same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
+        if same and _same_episode(e.get("episode", ""), episode):
+            if line_start is None or _same_line(e, line):
+                continue
+        keep.append(e)
+    if keep:
+        store["removals"] = keep
+    else:
+        store.pop("removals", None)
+
+
+def record(
+    store: dict,
+    orig: str,
+    proposed: str,
+    verdict: str,
+    text: str = "",
+    note: str = "",
+    promoted=None,
+    *,
+    reason: str = "",
+    episode="",
+    line_start=None,
+    line_end=None,
+) -> dict:
     """Append one human verdict. Returns the SAME store, mutated -- callers hold it and
     hand it to save().
+
+    ``verdict == "remove"`` is delegated to :func:`record_removal`, which requires an
+    episode and stores in the separate ``removals`` audit list; it never becomes a show-wide
+    text pair. A normal verdict clears matching removals only when it carries an explicit
+    matching episode (and line marker when given), so a show-wide shared verdict leaves
+    episode removals alone; replacing a removal in its episode restores the line.
 
     Two verdicts are refused or rewritten here rather than downstream, so that lookup has
     exactly one spelling per outcome:
@@ -89,6 +329,8 @@ def record(store: dict, orig: str, proposed: str, verdict: str, text: str = "", 
     * a verdict outside VERDICTS is dropped. Stored verbatim, a typo matches no branch the
       consult tests, so the line falls through to accept_repair as though it were never
       reviewed while the store claims that it was."""
+    if verdict == REMOVE_VERDICT:
+        return record_removal(store, orig, proposed, episode, line_start=line_start, line_end=line_end, reason=reason, note=note)
     o, p = key(orig), key(proposed)
     if not o or not p:
         return store
@@ -139,8 +381,10 @@ def record(store: dict, orig: str, proposed: str, verdict: str, text: str = "", 
     for i, e in enumerate(entries):
         if e.get("orig") == o and e.get("proposed") == p:
             entries[i] = entry
+            _clear_removals(store, o, p, episode, line_start)
             return store
     entries.append(entry)
+    _clear_removals(store, o, p, episode, line_start)
     return store
 
 

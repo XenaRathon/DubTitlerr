@@ -1432,6 +1432,56 @@ def queue_proposal(stem, queued, original, proposed, **fields):
     return "queued"
 
 
+def _reopen_unmatched_removals(stem, unmatched_removals, store):
+    """Reopen the review queue entry a Remove line verdict resolved when the rebuilt card no
+    longer matches that removal, so the line is held and shown as a decision again.
+
+    A removal verdict resolves the (original, proposed) queue entry when the reviewer saves
+    it. If re-transcribe/reflow shifts the card outside the removal's window, the removal
+    stops applying; without this the resolved entry would make queue_proposal() treat the
+    pair as settled and the line would ship unreviewed with nothing left in the inbox.
+
+    Never reopen an entry a human already settled. The queue's resolved flag alone cannot
+    tell a removal-resolved entry from an accepted, rejected, corrected or superseded one,
+    so consult the decision store for a durable verdict on the pair, and also honour an
+    accepted queue flag or the superseded note. Only entries left resolved by the removal
+    itself are reopened."""
+    queued = unresolved.items(stem)
+    reopened = 0
+    for removal in unmatched_removals:
+        if not isinstance(removal, dict):
+            continue
+        orig = removal.get("orig", "")
+        proposed = removal.get("proposed", "")
+        if not orig or not proposed:
+            continue
+        matches = [
+            i
+            for i, e in enumerate(queued)
+            if decisions.key(e.get("original_text", "")) == orig and decisions.key(e.get("proposed_text", "")) == proposed
+        ]
+        if not matches or any(not queued[i].get("resolved") for i in matches):
+            continue
+        if decisions.lookup(store, orig, proposed) is not None:
+            continue
+        reopenable = [
+            i
+            for i in matches
+            if queued[i].get("accepted") is not True and not str(queued[i].get("note", "") or "").startswith(SUPERSEDED_NOTE)
+        ]
+        if not reopenable:
+            continue
+        index = reopenable[-1]
+        if not unresolved.reopen(stem, index):
+            continue
+        queued[index]["resolved"] = False
+        queued[index].pop("accepted", None)
+        queued[index].pop("note", None)
+        queued[index]["reopened"] = int(queued[index].get("reopened") or 0) + 1
+        reopened += 1
+    return reopened
+
+
 def _process_episode(conf_path):
     stem = conf_path[: -len(CONF_SUFFIX)]
     srt = stem + SRT_SUFFIX
@@ -1471,6 +1521,29 @@ def _process_episode(conf_path):
     # a file read, and the per-card path already pays a network round-trip per LLM call.
     # An absent or unreadable store is {} -- every install that has never reviewed anything.
     store, _ = decisions.decisions_for(video)
+    # Remove line verdicts are episode-and-line-scoped and must survive THIS rebuild: merge_pass
+    # runs repair.py against the full conf.json before signs and mux, so a renderer that
+    # ignored removals would put every removed card straight back into the shipped srt.
+    removals = decisions.removals_for(store, stem)
+    removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, conf)
+    removed_flags = [i in removed_cards for i in range(len(conf))]
+    if unmatched_removals:
+        reopened = _reopen_unmatched_removals(stem, unmatched_removals, store)
+        if reopened:
+            log(f"  REOPENED {reopened} queue entry(ies) for unmatched Remove line verdict(s) in {os.path.basename(stem)}.")
+        for removal in unmatched_removals:
+            log(
+                f"  WARNING {os.path.basename(stem)}: saved Remove line at {removal.get('line_start')}s matched no card;"
+                " it is not applied and needs a decision again."
+            )
+        log(
+            f"  WARNING {len(unmatched_removals)} saved Remove line verdict(s) matched no card in"
+            f" {os.path.basename(stem)}; the removed line(s) may have changed."
+        )
+    if conf and all(removed_flags):
+        log(f"  REFUSED {os.path.basename(stem)}: every card is marked Remove line; refusing to write an empty subtitle.")
+        write_stage(stem, "repair", "refused", "all-cards-removed")
+        return "refused"
     # Pairs this episode's queue ALREADY holds. merge_pass.sh re-runs repair on every sweep
     # while an srt exists, and an episode held by the [S-6] gate never loses its srt (mux
     # stops before removing sidecars, and dub_signs_merge writes no .ass for a dialogue-only
@@ -1486,10 +1559,10 @@ def _process_episode(conf_path):
     _queued = unresolved.items(stem)
     # [F-2, F8] The queue's history is consulted by STATE, not by presence (see queue_proposal): a pair settles a line only when a
     # human resolved it or it is still pending. A pair the queue merely superseded is reopened if the model proposes it again.
-    targets = [(i, c) for i, c in enumerate(conf) if is_target(c, gloss)]
-    if not targets:
+    targets = [(i, c) for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)]
+    if not conf or (not targets and not any(removed_flags) and not unmatched_removals):
         return "clean"  # nothing to repair (e.g. S15E01)
-    ivals = dialogue_intervals(video)
+    ivals = dialogue_intervals(video) if targets else []
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
     rec = qc.Recorder()  # S-6 liveness counters, merged into the summary below
     llm_empty = 0
@@ -1870,7 +1943,9 @@ def _process_episode(conf_path):
 
     def _render_srt(f):
         i = 0
-        for c in conf:
+        for index, c in enumerate(conf):
+            if removed_flags[index]:
+                continue
             # `_split` is set ONLY by the card_split path above and never written back to
             # conf.json -- it is a transient in-memory marker for this run's write, not a
             # durable card shape. Two cues here, one there; conf.json stays one row either
@@ -1892,6 +1967,11 @@ def _process_episode(conf_path):
     lat_values = [r["latency_ms"] for r in repaired_lines]
     summary = {
         "targets": len(targets),
+        "removed": sum(1 for flag in removed_flags if flag),
+        "removals_unmatched": len(unmatched_removals),
+        "removals_unmatched_lines": [
+            {"line_start": r.get("line_start"), "reason": r.get("reason", "")} for r in unmatched_removals
+        ],
         "repaired": fixed,
         "skipped_no_ref": skipped_no_ref,
         "llm_empty": llm_empty,

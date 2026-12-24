@@ -538,7 +538,7 @@ def _decorate(stem: str, e: dict, index: int, starts: dict, context: dict | None
     # routinely starts or ends mid-clause and cannot be judged on its own. Same key as
     # `starts`, one entry per occurrence, so context and seek target stay paired.
     d["context"] = (context or {}).get(decisions.key(e.get("original_text", "")), [])
-    d["offered"] = list(OFFERED.get((str(e.get("stage", "")), str(e.get("reason", ""))), DEFAULT_OFFERED))
+    d["offered"] = [*OFFERED.get((str(e.get("stage", "")), str(e.get("reason", ""))), DEFAULT_OFFERED), "remove"]
     # No reference means nothing downstream can repair this card again -- a bad force here
     # is permanent. Every S31 card is unanchored, so this is the common case, not an edge.
     d["permanent"] = not (e.get("reference") or "").strip()
@@ -584,11 +584,33 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     # Settled elsewhere. Decided once on the episode it first appeared in, a shared line is
     # not a question here -- the same rule mux.held_for_review has applied since [S-6].
     seen = len(wanted)
-    wanted = unresolved.undecided(wanted, _store_for(ep, {}))
+    store = _store_for(ep, {})
+    wanted = unresolved.undecided(wanted, store)
     wanted = _dedupe_identical(wanted)
     starts = unresolved.card_starts(ep)
     context = unresolved.card_context(ep)
     entries = [_decorate(ep, e, items.index(e), starts, context) for e in wanted]
+    removals = decisions.removals_for(store, ep)
+    if removals:
+        for row in entries:
+            row_starts = row.get("starts")
+            if not row_starts:
+                continue
+            relevant = [
+                r
+                for r in removals
+                if r.get("orig") == decisions.key(row.get("original_text", ""))
+                and r.get("proposed") == decisions.key(row.get("proposed_text", ""))
+            ]
+            if not relevant:
+                continue
+            cards = [{"text": row.get("original_text", ""), "start": s} for s in row_starts]
+            removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
+            if removed_idx and len(removed_idx) < len(row_starts):
+                keep = [i for i in range(len(row_starts)) if i not in removed_idx]
+                row["starts"] = [row_starts[i] for i in keep]
+                if isinstance(row.get("context"), list) and len(row["context"]) == len(row_starts):
+                    row["context"] = [row["context"][i] for i in keep]
     # Sorted for the READER only: index still addresses the jsonl row, so a verdict posted
     # from the page lands on the same entry whatever order it was displayed in.
     entries.sort(key=_triage_key)
@@ -747,8 +769,23 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
         # pointed at a test directory) after this module loads unless it is passed through.
         ddir = decisions.DECISIONS_DIR
         updates: list = []
+        saved_count = 0
         with decisions.locked(show, ddir):
             store = decisions.load(show, ddir)
+
+            def remaining_starts(store_now, orig_text, prop_text):
+                starts = unresolved.card_starts(ep).get(decisions.key(orig_text), [])
+                if not starts:
+                    return []
+                relevant = [
+                    r
+                    for r in decisions.removals_for(store_now, ep)
+                    if r.get("orig") == decisions.key(orig_text) and r.get("proposed") == decisions.key(prop_text)
+                ]
+                cards = [{"text": orig_text, "start": s} for s in starts]
+                removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
+                return [s for i, s in enumerate(starts) if i not in removed_idx]
+
             for d in verdicts if isinstance(verdicts, list) else []:
                 if not isinstance(d, dict):
                     errors.append({"index": None, "error": "not a verdict"})
@@ -770,24 +807,106 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     continue
                 # Enforced here, not merely rendered: a client is not a trust boundary, and
                 # `force` on an accepted entry would be an unlabelled bypass of the gate.
-                if verdict not in OFFERED.get((str(e.get("stage", "")), str(e.get("reason", ""))), DEFAULT_OFFERED):
+                offered = (
+                    *OFFERED.get((str(e.get("stage", "")), str(e.get("reason", ""))), DEFAULT_OFFERED),
+                    "remove",
+                )
+                if verdict not in offered:
                     errors.append({"index": index, "error": "verdict not offered for this entry"})
                     continue
-                text, note = str(d.get("text", "")), str(d.get("note", ""))
+                text, note, reason = str(d.get("text", "")), str(d.get("note", "")), str(d.get("reason") or "").strip()
                 if verdict == "correct" and decisions.is_blank(text):
                     # Named and left pending: decisions.record would drop it silently, and a queue entry resolved for a verdict
                     # that does not exist releases an opted-in review hold with no human decision behind it.
                     errors.append({"index": index, "error": "a correction needs text; the entry stays pending"})
                     continue
                 orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
-                store = decisions.record(store, orig, prop, verdict, text=text, note=note)
+                line_start = d.get("line_start")
+                if line_start is not None and (
+                    isinstance(line_start, bool) or not isinstance(line_start, (int, float)) or not math.isfinite(line_start)
+                ):
+                    errors.append({"index": index, "error": "line_start must be a number; the entry stays pending"})
+                    continue
+                if line_start is not None:
+                    line_start = float(line_start)
+                if verdict == "remove":
+                    if reason not in ("", *decisions.REMOVE_REASONS):
+                        errors.append(
+                            {
+                                "index": index,
+                                "error": "reason must be empty, lyrics, unintelligible, or not_speech; the entry stays pending",
+                            }
+                        )
+                        continue
+                    # Removal is one episode's one line, never the show-wide pair key. The
+                    # client sends the occurrence it picked; a scripted caller may omit it,
+                    # in which case the first card with this text not already removed is
+                    # the line addressed, so a second default Remove targets the twin.
+                    if line_start is None:
+                        starts = remaining_starts(store, orig, prop)
+                        line_start = starts[0] if starts else None
+                    if line_start is None:
+                        errors.append(
+                            {
+                                "index": index,
+                                "error": "a removal needs a line_start time and this entry has none; the entry stays pending",
+                            }
+                        )
+                        continue
+                    store = decisions.record(
+                        store,
+                        orig,
+                        prop,
+                        "remove",
+                        note=note,
+                        reason=reason,
+                        episode=ep,
+                        line_start=line_start,
+                    )
+                    stored = next(
+                        (
+                            r
+                            for r in decisions.removals_for(store, ep)
+                            if r.get("orig") == decisions.key(orig)
+                            and r.get("proposed") == decisions.key(prop)
+                            and decisions.removal_line_matches(r, line_start)
+                        ),
+                        None,
+                    )
+                    if stored is None:
+                        errors.append({"index": index, "error": "the removal could not be stored; the entry stays pending"})
+                        continue
+                    saved_count += 1
+                    if not remaining_starts(store, orig, prop):
+                        updates.append((index, False, note))
+                    continue
+                active_removals = [
+                    r
+                    for r in decisions.removals_for(store, ep)
+                    if r.get("orig") == decisions.key(orig) and r.get("proposed") == decisions.key(prop)
+                ]
+                # A verdict on a repeated line's twin must not clear another occurrence's
+                # removal. Without an explicit line_start, leave active removals intact; with
+                # one, decisions.record clears only a removal on that same line.
+                clear_episode = ep if (line_start is not None or not active_removals) else ""
+                store = decisions.record(
+                    store,
+                    orig,
+                    prop,
+                    verdict,
+                    text=text,
+                    note=note,
+                    episode=clear_episode,
+                    line_start=line_start,
+                )
                 stored = decisions.lookup(store, orig, prop)
                 if stored is None:
                     # Counted as saved only once the verdict is in the store (record() refuses an unusable pair or verdict).
                     errors.append({"index": index, "error": "the verdict could not be stored; the entry stays pending"})
                     continue
+                saved_count += 1
                 updates.append((index, stored.get("verdict") != "reject", note))
-            if not updates:
+            if not saved_count:
                 return {"saved": 0, "show": show, "errors": errors, "queue_cleared": False}
             if not decisions.save(store, show, ddir):
                 # Reported as NOT saved rather than swallowed: a review that silently
@@ -798,18 +917,21 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
         # The verdicts are durable from here. The queue flags are a SECOND file and the two
         # cannot be made atomic across them -- but the report can be honest. The gate is
         # unaffected either way: mux trusts the durable verdict, not this flag.
-        cleared = unresolved.resolve_many(ep, updates)
+        cleared = unresolved.resolve_many(ep, updates) if updates else False
         forget(ep)
-    out = {"saved": len(updates), "show": show, "errors": errors, "queue_cleared": bool(cleared)}
-    if not cleared:
+    out = {"saved": saved_count, "show": show, "errors": errors, "queue_cleared": bool(cleared)}
+    if updates and not cleared:
         out["warning"] = "verdicts saved, but the queue could not be cleared — they will still be listed"
     return out
 
 
-def handle_decide(stem: str, index: int, verdict: str, text: str = "", note: str = "") -> dict:
+def handle_decide(stem: str, index: int, verdict: str, text: str = "", note: str = "", reason: str = "", line_start=None) -> dict:
     """One verdict, as a batch of one. The --review CLI and the single-entry tests keep this
     shape; there is deliberately no second implementation of the two writes behind it."""
-    res = handle_decide_batch(stem, [{"index": index, "verdict": verdict, "text": text, "note": note}])
+    decision = {"index": index, "verdict": verdict, "text": text, "note": note, "reason": reason}
+    if line_start is not None:
+        decision["line_start"] = line_start
+    res = handle_decide_batch(stem, [decision])
     if res.get("error"):
         return {"error": res["error"]}
     if res.get("errors"):
@@ -1111,6 +1233,8 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
             str(body.get("verdict", "")),
             text=str(body.get("text", "")),
             note=str(body.get("note", "")),
+            reason=str(body.get("reason", "")),
+            line_start=body.get("line_start"),
         )
     if method == "GET" and path == "/api/shared":
         return 200, handle_shared()
