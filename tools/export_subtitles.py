@@ -112,6 +112,39 @@ def _safe_join_under(root: str, *parts: str) -> str:
     return candidate
 
 
+def is_stale_temp_name(name: str) -> bool:
+    """True for temp files this tool or the converter writes beside published files.
+
+    A hard kill (OOM, SIGKILL) can leave one behind; publish_subtitles.sh then runs
+    `git add -A`, so stale temps are swept before each export run instead of committed."""
+    return (
+        (name.startswith(".dubtitlerr-extract-") and name.endswith(".ass"))
+        or (name.startswith(".") and name.endswith(".tmp"))
+        or name.endswith(".ass.xz.tmp")
+    )
+
+
+def sweep_stale_temp_files(root: str) -> int:
+    """Remove leftover temp files under `root` (never following symlinks); return count."""
+    if not root or os.path.islink(root) or not os.path.isdir(root):
+        return 0
+    removed = 0
+    for current_root, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d != ".git" and not os.path.islink(os.path.join(current_root, d)))
+        for name in files:
+            if not is_stale_temp_name(name):
+                continue
+            path = os.path.join(current_root, name)
+            if os.path.islink(path):
+                continue
+            try:
+                os.remove(path)
+                removed += 1
+            except OSError:
+                pass
+    return removed
+
+
 def _write_temp_bytes(final_path: str, data: bytes) -> str:
     """Write `data` to a sibling temp file and return its path; clean up on failure."""
     directory = os.path.dirname(os.path.abspath(final_path)) or "."
@@ -416,7 +449,9 @@ def export_episode(
             return None
     finally:
         _remove_quietly(extract_path)
-    ass_text = ass_bytes.decode("utf-8", errors="replace")
+    # Match main's text-mode read: universal newlines normalised CRLF (and lone CR) to LF
+    # before content_hash, so published CRLF .ass files do not churn their manifest hash.
+    ass_text = ass_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
     compressed = compress_ass(ass_bytes)
     if len(compressed) > GITHUB_MAX_FILE_BYTES:
@@ -631,6 +666,7 @@ def main(argv=None):
         help="mark episodes whose every queued line has a verdict as status=reviewed",
     )
     args = parser.parse_args(argv)
+    sweep_stale_temp_files(args.out)
 
     import decisions  # local: only the reviewed-status path needs the store
 

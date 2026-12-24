@@ -25,7 +25,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tools.export_subtitles import GITHUB_MAX_FILE_BYTES, compress_ass, decompress_ass
+from tools.export_subtitles import GITHUB_MAX_FILE_BYTES, compress_ass, decompress_ass, sweep_stale_temp_files
 
 OLD_LAYOUT_LINE = "subtitles/<Show>/<Season>/<Episode>.ass   — the same dialogue, Advanced SubStation Alpha"
 NEW_LAYOUT_LINE = "subtitles/<Show>/<Season>/<Episode>.ass.xz — the same dialogue, Advanced SubStation Alpha, compressed with xz"
@@ -347,6 +347,7 @@ def convert_repo(repo: str) -> dict:
     """Convert the checkout at `repo` in place; safe to run twice."""
     errors = []
     converted = 0
+    sweep_stale_temp_files(repo)
     subtitles_root = os.path.join(repo, "subtitles")
     if os.path.islink(subtitles_root):
         errors.append(f"{subtitles_root}: subtitles root must not be a symlink")
