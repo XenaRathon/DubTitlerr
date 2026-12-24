@@ -147,6 +147,49 @@ def test_failed_round_trip_leaves_the_original_in_place(tmp_path, monkeypatch):
     assert not list(Path(str(stem)).parent.glob("*.tmp")), "no temp file left behind"
 
 
+def test_a_valid_xz_of_wrong_bytes_is_not_accepted_as_verified(tmp_path, monkeypatch):
+    """The compare against the original bytes is the data-loss guard. A compressor that
+    produces valid xz of the wrong bytes must be refused and leave the original in place."""
+    import tools.compress_subtitles as cs
+
+    repo, stem, _ass, _srt = _repo(tmp_path)
+    ass_path = Path(str(stem) + ".ass")
+    xz_path = Path(str(stem) + ".ass.xz")
+    monkeypatch.setattr(cs, "compress_ass", lambda data: lzma.compress(b"wrong subtitle bytes", format=lzma.FORMAT_XZ))
+
+    stats = cs.convert_repo(str(repo))
+
+    assert stats["errors"], "a round-trip mismatch must be reported"
+    assert stats["converted"] == 0
+    assert ass_path.exists(), "the original must not be removed when verification fails"
+    assert not xz_path.exists()
+    assert not list(Path(str(stem)).parent.glob("*.tmp"))
+
+
+def test_conversion_sweeps_stale_temp_files(tmp_path):
+    import tools.compress_subtitles as cs
+
+    repo, stem, ass, _srt = _repo(tmp_path)
+    season_dir = Path(str(stem)).parent
+    stale = [
+        season_dir / "Show - S01E01 - Title.ass.xz.tmp",
+        season_dir / ".Show - S01E01 - Title.ass.xz.abc.tmp",
+        repo / "manifest" / ".Show.json.abc.tmp",
+        repo / ".README.md.abc.tmp",
+    ]
+    for path in stale:
+        path.write_bytes(b"partial")
+
+    stats = cs.convert_repo(str(repo))
+
+    assert stats["errors"] == []
+    for path in stale:
+        assert not path.exists(), f"stale temp {path.name} should have been swept"
+    xz_path = Path(str(stem) + ".ass.xz")
+    assert xz_path.exists()
+    assert lzma.decompress(xz_path.read_bytes()) == ass
+
+
 def test_existing_matching_xz_is_verified_and_the_original_removed(tmp_path):
     import tools.compress_subtitles as cs
 
