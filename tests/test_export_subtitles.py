@@ -37,6 +37,10 @@ def _stem(tmp_path, show, season, episode, ext="mkv", video_bytes=b"x"):
 def _conf(stem, cards):
     with open(stem + EP_SUFFIX, "w") as f:
         json.dump(cards, f)
+    # A video with a dialogue conf is a completed mux unless a test deliberately supplies
+    # or removes its stamp; export_episode now requires a readable mux stamp to extract.
+    if os.path.exists(stem + ".mkv") and not os.path.exists(stem + common.STAMP_SUFFIX):
+        _stamp(stem, stem + ".mkv")
 
 
 def _stamp(stem, video):
@@ -1655,3 +1659,103 @@ def test_completed_episodes_accepts_a_mux_stamp_when_the_publisher_env_defaults_
     monkeypatch.setenv("OUTPUT_MODE", "sidecar")
 
     assert es.completed_episodes("One Pace", str(tmp_path)) == [ep]
+
+
+@pytest.mark.parametrize("damage", ["missing", "unreadable"])
+def test_export_episode_fails_closed_when_the_stamp_is_missing_or_unreadable(tmp_path, damage):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Sidecar delivered\n")
+    stamp_path = ep + common.STAMP_SUFFIX
+    if damage == "missing":
+        os.unlink(stamp_path)
+    else:
+        with open(stamp_path, "w", encoding="utf-8") as handle:
+            handle.write("{not valid json")
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a missing or unreadable stamp must fail closed, never extract the embedded track")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
+
+
+def test_a_symlinked_delivered_sidecar_is_never_published(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    outside = tmp_path / "outside.ass"
+    outside.write_bytes(b"[Script Info]\nTitle: Outside symlink target\n")
+    sidecar_path = ep + common.output_suffix() + ".ass"
+    os.symlink(outside, sidecar_path)
+    common.write_stamp(ep + common.STAMP_SUFFIX, ep + ".mkv", mode="sidecar", sidecar=os.path.basename(sidecar_path))
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("sidecar reading must never follow a symlink")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
+
+
+@pytest.mark.parametrize("change", ["size", "mtime"])
+def test_a_sidecar_replaced_between_the_ownership_stat_and_open_is_rejected(tmp_path, monkeypatch, change):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    sidecar_path = _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Ours\n")
+    recorded = os.stat(sidecar_path)
+    real_delivered = common.delivered_sidecar_paths
+
+    def raced_delivered(stem, stamp):
+        # Simulate a foreign writer replacing the owned sidecar after the ownership stat
+        # returned it and before export_episode opens it.
+        paths = real_delivered(stem, stamp)
+        for path in paths:
+            if os.path.samefile(path, sidecar_path):
+                if change == "size":
+                    with open(path, "wb") as handle:
+                        handle.write(b"FOREIGN REPLACEMENT WITH A DIFFERENT SIZE")
+                else:
+                    with open(path, "wb") as handle:
+                        handle.write(b"x" * recorded.st_size)
+                    os.utime(path, ns=(recorded.st_atime_ns, recorded.st_mtime_ns + 5_000_000_000))
+        return paths
+
+    monkeypatch.setattr(es, "delivered_sidecar_paths", raced_delivered)
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a foreign sidecar must never be published, even if swapped after the ownership stat")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
