@@ -83,13 +83,35 @@ python3 "$APP/tools/render_readme_table.py" \
 
 cd "$SUBS_REPO"
 
+# Guard right before staging: a killed show export or README write can leave one of our
+# temp files behind, and the publish step must never commit it. Remove only the names our
+# writers produce; unrelated files (including unrelated .tmp files) are left on disk.
+find . -path './.git' -prune -o -type f \( \
+	-name '.dubtitlerr-extract-*.ass' -o \
+	-name '*.ass.xz.tmp' -o \
+	-name '.*.ass.xz.*.tmp' -o \
+	-name '.*.srt.*.tmp' -o \
+	-name '.*.json.*.tmp' -o \
+	-name '.README.md.*.tmp' -o \
+	-name 'README.md.*.tmp' \
+	\) -exec rm -f -- {} +
+
 if [ -z "$(git status --porcelain)" ]; then
 	echo "publish: nothing changed — no commit"
 	exit 0
 fi
 
-git add -A
+# Defense in depth: never stage a temp file even if its name was not swept above.
+git add -A -- . \
+	':(exclude,glob)*.tmp' \
+	':(exclude,glob)**/*.tmp' \
+	':(exclude,glob)*.dubtitlerr-extract-*' \
+	':(exclude,glob)**/.dubtitlerr-extract-*'
 n=$(git diff --cached --name-only | wc -l)
+if [ "$n" -eq 0 ]; then
+	echo "publish: nothing changed — no commit"
+	exit 0
+fi
 if [ "${PUBLISH_APPLY:-}" != "1" ]; then
 	echo "publish: DRY RUN — $n file(s) would be committed and pushed"
 	git diff --cached --stat | tail -20

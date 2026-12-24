@@ -113,15 +113,21 @@ def _safe_join_under(root: str, *parts: str) -> str:
 
 
 def is_stale_temp_name(name: str) -> bool:
-    """True for temp files this tool or the converter writes beside published files.
+    """True only for temp files this exporter/README writers can leave in the publish tree.
 
     A hard kill (OOM, SIGKILL) can leave one behind; publish_subtitles.sh then runs
-    `git add -A`, so stale temps are swept before each export run instead of committed."""
-    return (
-        (name.startswith(".dubtitlerr-extract-") and name.endswith(".ass"))
-        or (name.startswith(".") and name.endswith(".tmp"))
-        or name.endswith(".ass.xz.tmp")
-    )
+    `git add -A`, so stale temps are swept before staging instead of committed. Unrelated
+    hidden or visible .tmp files are deliberately not matched."""
+    if name.startswith(".dubtitlerr-extract-") and name.endswith(".ass"):
+        return True
+    if name.endswith(".ass.xz.tmp"):
+        return True
+    if (name.startswith("README.md.") or name.startswith(".README.md.")) and name.endswith(".tmp"):
+        return True
+    if not (name.startswith(".") and name.endswith(".tmp")):
+        return False
+    inner = name[1:-4]
+    return any(marker in inner for marker in (".ass.xz.", ".srt.", ".json."))
 
 
 def sweep_stale_temp_files(root: str) -> int:
@@ -664,6 +670,7 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     sweep_stale_temp_files(args.out)
+    sweep_stale_temp_files(os.path.dirname(os.path.abspath(args.manifest)))
 
     import decisions  # local: only the reviewed-status path needs the store
 
