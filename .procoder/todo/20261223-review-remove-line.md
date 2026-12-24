@@ -246,3 +246,27 @@ Outcome: merged `origin/main` (`37fa745`, including the split visible-save-error
 - **Full browser suite:** `npx playwright test --reporter=line` → `274 passed (2.4m)`, exit 0 (`/tmp/remline6-playwright.log`), including both `review-remove-line` tests and both `review-save-error` tests on desktop and mobile.
 - **Python review tests:** `pytest -q tests/test_review*.py tests/test_decisions.py tests/test_repair.py` → `1314 passed, 1 failed in 43.36s`; the single failure is the pre-existing order-dependent `tests/test_review_server.py::test_an_unset_token_is_generated_persisted_0600_and_required`, which passes when run alone (`1 passed in 0.35s`). No merge-related Python failure.
 - **Gate:** `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` with temporary root `node_modules -> web/node_modules` symlink (removed afterwards) → `13 clean, 0 unformatted, 0 unchecked, 2 out of scope, 53 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/remline6-gate.txt`).
+
+### Result (critic 2282789 fix round)
+
+Outcome: fixed critic F1 and F2 from `critic-2282789.json`. The single-verdict `POST /api/decide` route forwards `line_start` and rejects non-numeric values instead of dropping them, and an omitted `line_start` skips occurrences already removed so repeated lines can be removed one at a time through the default path.
+
+### What changed
+
+- `review_server.py`: single-verdict `/api/decide` now passes `line_start=body.get("line_start")` to `handle_decide`; `handle_decide` forwards it to `handle_decide_batch`, whose existing validation refuses bool/non-number/non-finite values with `line_start must be a number; the entry stays pending`. Added a `remaining_starts(store_now, orig_text, prop_text)` helper inside `handle_decide_batch` that matches active removals for the pair against the episode's cards; an omitted `line_start` now picks the first start not already removed, and the post-record remaining check uses the same helper.
+- `tests/test_review_remove_line.py`: added `test_the_single_verdict_route_forwards_line_start_to_the_removal` (route remove at 5.0 stores 5.0 and apply removes the 5.0 card), parameterized `test_the_single_verdict_route_rejects_a_non_numeric_line_start` (`True`, `"5.0"`, `[5.0]`, `nan`, `inf` are refused and nothing is stored), and `test_omitting_line_start_removes_each_occurrence_once_then_clears_the_queue` (default remove records 0.0 then 5.0 and clears the queue). Added `_route_token` helper and isolated `review_server._GENERATED` so the token test is unaffected.
+- `changelog.d/review-remove-line.md`: documents the single-verdict `line_start` forwarding/validation and omitted-`line_start` occurrence skipping.
+
+### Evidence per criterion
+
+- **Single-verdict route forwards line_start and rejects malformed values:** tests-first commit `0b8df10` (test-only `tests/test_review_remove_line.py` +83) RED `7 failed, 40 deselected in 0.50s` (`/tmp/remline7-red.txt`) — valid 5.0 saved removal at 0.0; invalid values returned `saved: True`. Implementation commit `1c81aa9` made `tests/test_review_remove_line.py` green `47 passed in 0.39s` (`/tmp/remline7-green.txt`).
+- **Omitted line_start skips already removed occurrences:** the F2 test failed RED with `[0.0] == [0.0, 5.0]` before the helper fix and passes GREEN: first remove defaults to 0.0, second defaults to 5.0, removals are `[0.0, 5.0]`, queue resolves and inbox is empty.
+- **Token isolation and focused test run:** the new route test initially left `review_server._GENERATED` set; the first combined run failed `tests/test_review_server.py::test_an_unset_token_is_generated_persisted_0600_and_required` (full rerun would fail the same). Fixed in `1badc35` by monkeypatching `_GENERATED` to `None` in `_route_token`; `pytest tests/test_review_remove_line.py tests/test_review_server.py` → `169 passed in 0.30s` (`/tmp/remline7-targeted2.txt`).
+- **Full Python suite:** `python -m pytest -q` → `6625 passed, 1 skipped, 2 warnings in 325.54s` (`/tmp/remline7-full-suite2.txt`), exit 0. The 2 warnings are the pre-existing background-thread `IndexError` in `tests/test_repair_transport_retry.py:267`, unrelated to this change.
+- **Lint/format:** `ruff check review_server.py tests/test_review_remove_line.py` → `All checks passed!`; `procoder format` clean on changed files.
+- **Commits:** `0b8df10` tests-only failing tests; `1c81aa9` implementation (`review_server.py`, `changelog.d/review-remove-line.md`); `1badc35` route test token isolation; task Result committed separately. Not pushed.
+- **Gate:** `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` (with temporary root `node_modules -> web/node_modules` symlink, removed afterwards) → `13 clean, 0 unformatted, 0 unchecked, 2 out of scope, 55 hygiene finding(s) (0 blocking)`, exit 0 (`/tmp/remline7-gate.txt`).
+
+### Escalations / notes
+
+- None outside `Owns:`. The default-omitted `line_start` remains lenient (first unremoved occurrence) rather than requiring `line_start` when a line repeats, matching the critic's alternative.
