@@ -2767,7 +2767,7 @@ def test_backfill_sidecar_requires_finished_delivery_proof_and_lists_unfinished(
 def test_backfill_sidecar_with_a_finished_mux_stage_is_published(tmp_path):
     import tools.export_subtitles as es
 
-    ep = _no_stamp_episode(tmp_path)
+    _no_stamp_episode(tmp_path)
     rows = es.backfill_candidates("One Pace", str(tmp_path), {}, stream_probe=lambda video: [])
     assert len(rows) == 1 and rows[0]["status"] == "unreviewed"
     entries, stats = es.plan_backfill(rows, str(tmp_path / "out"), {}, store={}, probe=lambda video: 700.0)
