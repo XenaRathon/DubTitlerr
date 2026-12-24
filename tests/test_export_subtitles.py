@@ -16,6 +16,8 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 import common
 
 EP_SUFFIX = ".dubtitles.conf.json"
@@ -797,6 +799,146 @@ def _run_publish(subs, tmp_path, **extra_env):
         **extra_env,
     }
     return subprocess.run(["sh", script], env=env, capture_output=True, text=True)
+
+
+def _write_fake_publish_tool(tmp_path, name, paths=()):
+    tools = tmp_path / "tools"
+    tools.mkdir(exist_ok=True)
+    lines = ["import os", "import sys"]
+    for path in paths:
+        lines.append(f"p = {str(path)!r}")
+        lines.append("os.makedirs(os.path.dirname(p), exist_ok=True)")
+        lines.append("with open(p, 'wb') as handle:")
+        lines.append("    handle.write(b'partial temp')")
+    lines.append("raise SystemExit(9)")
+    (tools / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    (tmp_path / "media" / "Only Show").mkdir(parents=True)
+    season = subs / "subtitles" / "Only Show" / "Season 1"
+    season.mkdir(parents=True)
+    real = season / "Ep 1.srt"
+    real.write_text("1\n00:00:00,000 --> 00:00:01,000\nhello\n", encoding="utf-8")
+    temps = [
+        season / ".Ep 1.ass.xz.AbCd1234.tmp",
+        subs / "manifest" / ".Only Show.json.AbCd1234.tmp",
+        subs / "README.md.AbCd1234.tmp",
+    ]
+    _write_fake_publish_tool(tmp_path, "export_subtitles.py", temps)
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    committed = subprocess.run(
+        ["git", "-C", str(subs), "log", "-1", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "subtitles/Only Show/Season 1/Ep 1.srt" in committed
+    assert not any(name.endswith(".tmp") for name in committed), committed
+    assert all(not path.exists() for path in temps), [str(p) for p in temps if p.exists()]
+    remote_files = subprocess.run(
+        ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert not any(name.endswith(".tmp") for name in remote_files), remote_files
+
+
+def test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_files(tmp_path):
+    _bare, subs = _seeded_checkout(tmp_path)
+    unrelated = {
+        "keep.tmp": b"unrelated keep.tmp\n",
+        ".keep.tmp": b"unrelated hidden keep.tmp\n",
+        "docs/notes.txt": b"unrelated notes\n",
+    }
+    for rel, data in unrelated.items():
+        path = subs / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    subprocess.run(["git", "-C", str(subs), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(subs), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed unrelated"],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
+    head_before = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    season = subs / "subtitles" / "Only Show" / "Season 1"
+    season.mkdir(parents=True)
+    temps = [
+        season / ".Show - S01E01.ass.xz.AbCd1234.tmp",
+        subs / "manifest" / ".Only Show.json.AbCd1234.tmp",
+        subs / "README.md.AbCd1234.tmp",
+        subs / ".README.md.AbCd1234.tmp",
+        subs / "README.md.DeadBeef.tmp",
+    ]
+    _write_fake_publish_tool(tmp_path, "render_readme_table.py", [subs / "README.md.FakeTemp.tmp"])
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "nothing changed" in proc.stdout, proc.stdout
+    head_after = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert head_after == head_before
+    for path in [*temps, subs / "README.md.FakeTemp.tmp"]:
+        assert not path.exists(), f"our temp {path.name} must be removed"
+        assert (
+            not subprocess.run(
+                ["git", "-C", str(subs), "ls-files", "--error-unmatch", str(path.relative_to(subs))],
+                capture_output=True,
+            ).returncode
+            == 0
+        ), f"our temp {path.name} must not be tracked"
+    for rel, data in unrelated.items():
+        path = subs / rel
+        assert path.exists(), f"unrelated file {rel} must not be deleted"
+        assert path.read_bytes() == data, f"unrelated file {rel} must be untouched"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        ".dubtitlerr-extract-abc123.ass",
+        ".Ep 1.ass.xz.AbCd1234.tmp",
+        ".Ep 1.srt.AbCd1234.tmp",
+        ".Only Show.json.AbCd1234.tmp",
+        ".README.md.AbCd1234.tmp",
+        "README.md.AbCd1234.tmp",
+        "Ep 1.ass.xz.tmp",
+    ],
+)
+def test_is_stale_temp_name_matches_our_temp_files(name):
+    import tools.export_subtitles as es
+
+    assert es.is_stale_temp_name(name)
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Ep 1.ass.xz",
+        "Ep 1.srt",
+        "Only Show.json",
+        "README.md",
+        "notes.tmp",
+        ".keep.tmp",
+        ".hidden.tmp",
+        "keep.ass.xz.tmp.keep",
+        "keep.json.backup",
+    ],
+)
+def test_is_stale_temp_name_leaves_unrelated_files_alone(name):
+    import tools.export_subtitles as es
+
+    assert not es.is_stale_temp_name(name)
 
 
 def test_publish_commits_and_pushes_with_a_token_supplied(tmp_path):
