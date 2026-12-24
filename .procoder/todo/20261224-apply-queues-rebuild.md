@@ -155,10 +155,10 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
    - Focused modules: `test_review_requests.py test_review_apply.py test_review_server.py test_merge_pass.py test_merge_pass_runtime_env.py test_merge_pass_app_dir.py` -> exit 0 (296 tests).
    - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0 (6978 tests collected, 0 failed).
    - `ruff format --check` / `ruff check` clean on `review_requests.py` and the test file.
-   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 151 hygiene finding(s) (0 blocking)`.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 152 hygiene finding(s) (0 blocking)`.
 
 3. Escalations
-   - None.
+   - The gate's test step runs the full suite. A pre-existing flaky test from origin/main (`tests/test_asr_gemini.py::test_a_redirect_is_refused_and_the_target_never_receives_the_key`) failed once during this round and passed on re-run; it is unrelated to this change and does not touch the reviewed files.
 
 ## Review
 
