@@ -1451,6 +1451,16 @@ def _write_sidecar(ep, suffix=".ass", content=b"[Script Info]\nTitle: Sidecar\n"
     return path
 
 
+def _mark_stamp_shared(ep):
+    """A downloaded-subtitle stamp: valid for the builder, but not this install's own work."""
+    path = ep + common.STAMP_SUFFIX
+    with open(path, encoding="utf-8") as handle:
+        doc = json.load(handle)
+    doc["origin"] = "shared"
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(doc, handle)
+
+
 def test_completed_episodes_accepts_a_sidecar_stamp_independently_of_the_publisher_mode(tmp_path):
     import tools.export_subtitles as es
 
@@ -1759,3 +1769,76 @@ def test_a_sidecar_replaced_between_the_ownership_stat_and_open_is_rejected(tmp_
 
     assert entry is None
     assert not (out_root / "One Pace").exists()
+
+
+def test_completed_episodes_skips_a_stamp_whose_origin_is_shared(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Downloaded from public repo\n")
+    _mark_stamp_shared(ep)
+
+    assert es.completed_episodes("One Pace", str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("mode", ["mux", "sidecar"])
+def test_export_episode_refuses_a_shared_origin_stamp(tmp_path, mode):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    if mode == "sidecar":
+        _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Downloaded from public repo\n")
+    _mark_stamp_shared(ep)
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a shared-origin stamp must never be exported as this install's own work")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
+
+
+def test_a_shared_stamp_never_matches_a_prior_manifest_as_unchanged(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Downloaded from public repo\n")
+    own_source = es.source_fingerprint(ep)
+    assert own_source is not None
+    _mark_stamp_shared(ep)
+    out_root = tmp_path / "out"
+    prior = {
+        "show": "One Pace",
+        "season": "Season 31",
+        "episode_title": "One Pace - S31E01",
+        "status": "reviewed",
+        "sha256": "prior-own-work",
+        "source": own_source,
+    }
+
+    def explode(*a, **k):
+        raise AssertionError("a shared-origin stamp must not be exported or matched as unchanged own work")
+
+    entries, stats = es.plan_export(
+        [ep],
+        str(out_root),
+        {es.entry_key("One Pace", "Season 31", "One Pace - S31E01"): prior},
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entries == []
+    assert stats["skipped"] == 1
+    assert stats["unchanged"] == 0
