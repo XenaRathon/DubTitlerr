@@ -73,14 +73,20 @@ FFMPEG_TIMEOUT = 1800
 CHUNK_MIN_S = 420.0
 CHUNK_MAX_S = 600.0
 CHUNK_GAP_S = 0.5
-# gemini-transcribe-1 accepts up to 15 min with diarization; fold a tiny tail (at most
-# SHORT_TAIL_S) into the previous chunk while that merged request stays within the limit.
+# gemini-transcribe-1 accepts up to 15 min with diarization; fold a last chunk of at most
+# FOLD_TAIL_S into the previous one while the merged request stays within the limit.
 CHUNK_MODEL_LIMIT_S = 900.0
 # Only a truly short final piece (at most 30 s) may return an empty transcript when it
-# cannot be folded; a short tail is folded into the previous chunk whenever that fits so
-# it is never sent alone.
+# cannot be folded. This is the empty-reply accept limit, not the fold limit.
 SHORT_TAIL_S = 30.0
-TINY_TAIL_S = SHORT_TAIL_S
+# A last chunk up to this long folds into the previous chunk whenever the merged request
+# stays within CHUNK_MODEL_LIMIT_S, so it is never sent alone. Kept separate from
+# SHORT_TAIL_S: the empty-reply accept limit stays at 30 s.
+FOLD_TAIL_S = 300.0
+# A final chunk whose last timed word ends this many seconds (or more) before the chunk's
+# audio ends, while the remainder still carries speech, likely dropped its tail. Warn; the
+# episode still completes because the earlier words are valid.
+TAIL_TRUNCATION_WARN_S = 10.0
 
 # Gemini API paid-tier list prices read 2026-12-23:
 # input audio $1.25/1M tokens ($0.0019/min), output text $7.50/1M tokens ($0.0013/min).
@@ -119,18 +125,28 @@ def _wav_duration_seconds(path: str) -> float | None:
     return frames / rate if rate > 0 else None
 
 
-def _wav_has_speech(path: str) -> bool:
-    """True when the PCM audio carries a signal above a quiet noise floor.
+def _wav_has_speech(path: str, start_s: float = 0.0, end_s: float | None = None) -> bool:
+    """True when the PCM audio in [start_s, end_s) carries a signal above a quiet noise floor.
 
-    An unreadable chunk is treated as speech so an empty reply is refused rather than
-    silently accepted."""
+    ``end_s=None`` reads to the end. An unreadable chunk is treated as speech so an empty
+    reply is refused rather than silently accepted."""
     try:
         with wave.open(path, "rb") as wav:
+            rate = wav.getframerate() or 1
+            total = wav.getnframes()
             width = wav.getsampwidth()
-            while True:
-                raw = wav.readframes(16000)
+            channels = wav.getnchannels() or 1
+            first = max(0, min(total, int(round(start_s * rate))))
+            last = total if end_s is None else max(first, min(total, int(round(end_s * rate))))
+            if last <= first:
+                return False
+            wav.setpos(first)
+            remaining = last - first
+            while remaining > 0:
+                raw = wav.readframes(min(16000, remaining))
                 if not raw:
                     return False
+                remaining -= len(raw) // (width * channels)
                 if width == 2:
                     samples = array.array("h")
                     samples.frombytes(raw[: len(raw) // 2 * 2])
@@ -140,8 +156,37 @@ def _wav_has_speech(path: str) -> bool:
                         return True
                 elif any(byte not in (0, 128) for byte in raw):
                     return True
+            return False
     except (OSError, EOFError, wave.Error):
         return True
+
+
+def _last_word_end(segments) -> float | None:
+    """The absolute end time of the final timed word, or None when there is none."""
+    for segment in reversed(segments):
+        for word in reversed(segment.words):
+            if isinstance(word.end, (int, float)) and not isinstance(word.end, bool):
+                return float(word.end)
+    return None
+
+
+def _warn_if_tail_dropped(chunk_path: str, offset: float, parsed: _ParsedChunk) -> None:
+    """Warn when the last chunk's words stop well before its audio while speech remains."""
+    last_word_end = _last_word_end(parsed.segments)
+    chunk_seconds = _wav_duration_seconds(chunk_path)
+    if last_word_end is None or chunk_seconds is None:
+        return
+    relative_end = last_word_end - offset
+    gap = chunk_seconds - relative_end
+    if gap < TAIL_TRUNCATION_WARN_S:
+        return
+    if not _wav_has_speech(chunk_path, relative_end):
+        return
+    print(
+        f"Gemini transcription of the last chunk ends at {relative_end:.1f}s but the chunk runs to "
+        f"{chunk_seconds:.1f}s and the remaining {gap:.1f}s has speech; the tail may be missing",
+        flush=True,
+    )
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -645,7 +690,7 @@ def _silence_chunk_wav(wav_path: str, chunk_s: float, out_dir: str, min_s: float
                 if end <= start:
                     end = min(nframes, start + max_frames)
             tail_seconds = (end - start) / rate
-            if is_tail and index > 0 and tail_seconds <= TINY_TAIL_S:
+            if is_tail and index > 0 and tail_seconds <= FOLD_TAIL_S:
                 prev_start_frame = int(round(chunks[-1][0] * rate))
                 combined_seconds = (end - prev_start_frame) / rate
                 if combined_seconds <= CHUNK_MODEL_LIMIT_S:
@@ -824,6 +869,8 @@ class GeminiProvider(asr_provider.ASRProvider):
                         segments.append(asr_result.ASRSegment(start=offset, end=offset, text=parsed.text))
                     else:
                         segments.extend(parsed.segments)
+                    if chunk_index == len(chunks) - 1:
+                        _warn_if_tail_dropped(chunk_path, offset, parsed)
                     if cost is None:
                         cost_known = False
                     else:
