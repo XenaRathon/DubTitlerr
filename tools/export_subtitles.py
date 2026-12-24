@@ -14,13 +14,21 @@ that passes is exported with `"status": "unreviewed"` in its manifest entry, and
 repository README says so up front. Decision 11 is untouched; export_reviewed.py's stricter
 manifest remains the tool for a future reviewed release.
 
-Per episode: the dialogue-only `.srt` (regenerated from `.dubtitles.conf.json`, since
-mux.py deletes the loose srt/ass sidecars on a successful mux) and the merged `.ass`
-(extracted from the muxed video's own "Dubtitles"-titled subtitle stream -- the sidecar
-mux.py wrote INTO the file, not a copy that can drift from it). The `.ass` is stored
-compressed as `.ass.xz` (stdlib lzma, deterministic) so the repository stays under
-GitHub's size limits; the `.srt` stays readable plain text. The manifest records both
-files and a hash of the uncompressed `.ass`.
+Per episode: the dialogue-only `.srt` and the merged `.ass` (stored compressed as
+`.ass.xz`, stdlib lzma, deterministic, so the repository stays under GitHub's size
+limits; the `.srt` stays readable plain text). The stamp's recorded delivery mode picks the
+source, never the publisher's own `OUTPUT_MODE`: a `mux` stamp is read from the muxed
+video's own "Dubtitles"-titled subtitle stream (the track mux.py wrote INTO the file); a
+`sidecar` stamp is read from the delivered sidecar the stamp owns by name, size and mtime
+(a delivered `.ass` also gets the dialogue `.srt` from `.dubtitles.conf.json`; a delivered
+`.srt` is published as the `.srt` alone). The sidecar is opened without following symlinks
+and the open file must still match the stamp's recorded size and mtime. A stamp that is
+missing or unreadable at export time, or a sidecar stamp whose file is missing, symlinked or
+was rewritten by somebody else, publishes nothing and never falls back to an older embedded
+track. A stamp carrying any `origin` field (for example `origin: "shared"` from the public
+subtitle download) belongs to somebody else's delivery and is skipped too, never exported as
+this install's own work. The manifest records the published files and a hash of the subtitle
+bytes.
 """
 
 from __future__ import annotations
@@ -39,7 +47,18 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import reflow
 import unresolved
-from common import STAMP_SUFFIX, TRACK_NAME, out_path, read_stamp, stamp_valid, ts_srt
+from common import (
+    GRANDFATHER_VERSION,
+    STAMP_SUFFIX,
+    TEXT_VERSION,
+    TRACK_NAME,
+    TRANSCRIBE_VERSION,
+    delivered_sidecar_paths,
+    out_path,
+    read_stamp,
+    stamp_mode,
+    ts_srt,
+)
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
@@ -179,11 +198,44 @@ def show_for(stem: str) -> str:
     return os.path.basename(os.path.dirname(os.path.dirname(stem)))
 
 
+def _stamp_is_shared(stamp: dict | None) -> bool:
+    """True for any stamp carrying an `origin` field (a downloaded or foreign subtitle);
+    failing closed on every origin spelling/source keeps it from publishing as our own."""
+    return isinstance(stamp, dict) and "origin" in stamp
+
+
+def _stamp_is_exportable(stamp: dict | None, video: str) -> bool:
+    """True when the stamp describes this exact video, records a delivery mode this exporter
+    understands, carries no foreign origin, and is current in both build tiers -- independent
+    of the publisher's own OUTPUT_MODE. The stamp's mode is what was actually delivered; the
+    publisher env says only what the builder would do next, and the publisher service does
+    not set it."""
+    if not isinstance(stamp, dict) or not stamp.get("muxed") or _stamp_is_shared(stamp):
+        return False
+    try:
+        st = os.stat(video)
+    except OSError:
+        return False
+    if stamp.get("size") != st.st_size or abs(stamp.get("mtime", 0) - st.st_mtime) >= 1.0:
+        return False
+    if stamp_mode(stamp) not in ("mux", "sidecar"):
+        return False
+    for key, current in (("transcribe_version", TRANSCRIBE_VERSION), ("text_version", TEXT_VERSION)):
+        raw = stamp.get(key, stamp.get("version", GRANDFATHER_VERSION))
+        try:
+            if int(raw) < current:
+                return False
+        except (TypeError, ValueError):
+            return False
+    return True
+
+
 def completed_episodes(show: str, media_root: str) -> list:
-    """Every stem in `show` whose muxed video currently matches a valid `.dubtitles.done`
-    stamp. ONE `os.walk` of media_root -- review_server measures this walk at 297s for 989
-    episodes over a network mount, so a second pass would double a five-minute operation to
-    produce nothing new (same reasoning as export_reviewed.py's own single-walk test)."""
+    """Every stem in `show` whose stamp describes the current video, is current in both build
+    tiers and records a delivery mode (mux or sidecar). ONE `os.walk` of media_root --
+    review_server measures this walk at 297s for 989 episodes over a network mount, so a
+    second pass would double a five-minute operation to produce nothing new (same reasoning
+    as export_reviewed.py's own single-walk test)."""
     stems = []
     for root, _dirs, files in os.walk(media_root):
         for filename in files:
@@ -195,7 +247,7 @@ def completed_episodes(show: str, media_root: str) -> list:
             video = find_video(stem)
             if video is None:
                 continue
-            if not stamp_valid(read_stamp(stem + STAMP_SUFFIX), video):
+            if not _stamp_is_exportable(read_stamp(stem + STAMP_SUFFIX), video):
                 continue
             stems.append(stem)
     stems.sort()
@@ -339,7 +391,7 @@ def content_hash(ass_text: str | None, srt: str | None) -> str:
 
 
 def source_fingerprint(stem: str) -> str | None:
-    """The muxed video's identity per its own stamp, as a cheap "might have changed" filter.
+    """The delivered subtitle's identity per its own stamp, as a cheap "might have changed" filter.
 
     Not authoritative -- see `content_hash`. Its only job is to let a periodic sweep skip
     the ffprobe+ffmpeg extraction for an episode whose video has not been re-muxed since the
@@ -347,10 +399,19 @@ def source_fingerprint(stem: str) -> str | None:
     construction: a changed fingerprint means "re-extract and let the hash decide", never
     "republish"."""
     stamp = read_stamp(stem + STAMP_SUFFIX)
-    if not isinstance(stamp, dict):
+    if not isinstance(stamp, dict) or _stamp_is_shared(stamp):
         return None
     size, mtime = stamp.get("size"), stamp.get("mtime")
-    return None if size is None or mtime is None else f"{size}:{mtime}"
+    if size is None or mtime is None:
+        return None
+    base = f"{size}:{mtime}"
+    if stamp_mode(stamp) == "sidecar":
+        name = stamp.get("sidecar")
+        sidecar_size, sidecar_mtime = stamp.get("sidecar_size"), stamp.get("sidecar_mtime")
+        if not isinstance(name, str) or not name or sidecar_size is None or sidecar_mtime is None:
+            return None
+        return f"{base}:sidecar:{name}:{sidecar_size}:{sidecar_mtime}"
+    return base
 
 
 def manifest_entry(
@@ -377,6 +438,40 @@ def manifest_entry(
     }
 
 
+def _read_owned_sidecar(sidecar_path: str, stamp: dict, episode_title: str) -> bytes | None:
+    """Read the stamp-owned delivered sidecar without following a symlink. The open file
+    must still match the recorded size and mtime (fstat), closing the stat-to-open race;
+    None on any refusal so a foreign file is never published."""
+    try:
+        fd = os.open(sidecar_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        print(
+            f"export: {episode_title}: cannot read delivered sidecar: {exc}; keeping existing published files",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        st = os.fstat(fd)
+        if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
+            print(
+                f"export: {episode_title}: delivered sidecar no longer matches the stamp; keeping existing published files",
+                file=sys.stderr,
+            )
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read()
+    except OSError as exc:
+        print(
+            f"export: {episode_title}: cannot read delivered sidecar: {exc}; keeping existing published files",
+            file=sys.stderr,
+        )
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def export_episode(
     stem: str,
     out_root: str,
@@ -386,13 +481,16 @@ def export_episode(
     extractor=extract_ass,
     status: str = "unreviewed",
 ) -> dict | None:
-    """Export one episode's subtitles into `out_root/<show>/<season>/`. None when the
-    video has no TRACK_NAME stream to extract -- despite a valid completion stamp, that
-    means there is nothing here actually worth shipping.
+    """Export one episode's subtitles into `out_root/<show>/<season>/`. The stamp's recorded
+    mode decides the source: `mux` extracts the video's TRACK_NAME stream, `sidecar` reads
+    the owned delivered sidecar. A missing/unreadable stamp or unknown mode fails closed and
+    returns None rather than guessing at an embedded track. None also when there is no
+    subtitle stream/files to ship.
 
-    Writes the compressed `.ass.xz` and readable `.srt`, and returns the manifest entry
-    carrying their content hash and file records. Deciding whether that hash is NEW is the
-    caller's job (`plan_export`), because only the caller has the previous manifest."""
+    Writes the compressed `.ass.xz` and readable `.srt` (or `.srt` alone for a delivered
+    `.srt` sidecar), and returns the manifest entry carrying their content hash and file
+    records. Deciding whether that hash is NEW is the caller's job (`plan_export`), because
+    only the caller has the previous manifest."""
     video = find_video(stem)
     if video is None:
         return None
@@ -403,8 +501,33 @@ def export_episode(
         print(f"export: {episode_title}: refusing unsafe published path components", file=sys.stderr)
         return None
 
-    index = stream_finder(video)
-    if index is None:
+    stamp = read_stamp(stem + STAMP_SUFFIX)
+    if not _stamp_is_exportable(stamp, video):
+        if _stamp_is_shared(stamp):
+            print(f"export: {episode_title}: refusing stamp with an origin field", file=sys.stderr)
+        return None
+    mode = stamp_mode(stamp)
+    sidecar_path = None
+    delivered_srt_bytes = None
+    if mode == "sidecar":
+        paths = delivered_sidecar_paths(stem, stamp)
+        if not paths:
+            return None
+        sidecar_path = paths[0]
+        if not (sidecar_path.endswith(LEGACY_ASS_SUFFIX) or sidecar_path.endswith(SRT_SUFFIX)):
+            return None
+        delivered_bytes = _read_owned_sidecar(sidecar_path, stamp, episode_title)
+        if delivered_bytes is None:
+            return None
+        if sidecar_path.endswith(SRT_SUFFIX):
+            delivered_srt_bytes = delivered_bytes
+        else:
+            sidecar_ass_bytes = delivered_bytes
+    elif mode == "mux":
+        index = stream_finder(video)
+        if index is None:
+            return None
+    else:
         return None
 
     try:
@@ -421,52 +544,62 @@ def export_episode(
         print(f"export: {episode_title}: refusing output path: {exc}", file=sys.stderr)
         return None
 
-    # Extract in a private directory in the OS temp area, never inside out_dir: a hard kill
-    # mid-extraction must leave nothing in the published checkout that publish_subtitles.sh's
-    # git add -A could commit. The final .ass.xz/.srt are written atomically below.
-    try:
-        extract_dir = tempfile.TemporaryDirectory(prefix="dubtitlerr-extract-", ignore_cleanup_errors=True)
-    except OSError as exc:
-        print(f"export: {episode_title}: cannot prepare extraction temp directory: {exc}", file=sys.stderr)
-        return None
-    extract_path = os.path.join(extract_dir.name, "extract.ass")
-    try:
-        try:
-            extracted = extractor(video, index, extract_path)
-        except Exception as exc:
+    if sidecar_path is not None and sidecar_path.endswith(SRT_SUFFIX):
+        ass_bytes = None
+        ass_text = None
+        compressed = None
+        srt_bytes = delivered_srt_bytes
+        srt_hash_text = srt_bytes.decode("utf-8", errors="replace") if srt_bytes is not None else None
+    else:
+        if sidecar_path is not None:
+            ass_bytes = sidecar_ass_bytes
+        else:
+            # Extract in a private directory in the OS temp area, never inside out_dir: a hard kill
+            # mid-extraction must leave nothing in the published checkout that publish_subtitles.sh's
+            # git add -A could commit. The final .ass.xz/.srt are written atomically below.
+            try:
+                extract_dir = tempfile.TemporaryDirectory(prefix="dubtitlerr-extract-", ignore_cleanup_errors=True)
+            except OSError as exc:
+                print(f"export: {episode_title}: cannot prepare extraction temp directory: {exc}", file=sys.stderr)
+                return None
+            extract_path = os.path.join(extract_dir.name, "extract.ass")
+            try:
+                try:
+                    extracted = extractor(video, index, extract_path)
+                except Exception as exc:
+                    print(
+                        f"export: {episode_title}: extraction failed: {exc}; keeping existing published files",
+                        file=sys.stderr,
+                    )
+                    return None
+                if not extracted:
+                    return None
+                try:
+                    with open(extract_path, "rb") as f:
+                        ass_bytes = f.read()
+                except OSError as exc:
+                    print(
+                        f"export: {episode_title}: cannot read extracted .ass: {exc}; keeping existing published files",
+                        file=sys.stderr,
+                    )
+                    return None
+            finally:
+                extract_dir.cleanup()
+        # Match main's text-mode read: universal newlines normalised CRLF (and lone CR) to LF
+        # before content_hash, so published CRLF .ass files do not churn their manifest hash.
+        ass_text = ass_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+
+        compressed = compress_ass(ass_bytes)
+        if len(compressed) > GITHUB_MAX_FILE_BYTES:
             print(
-                f"export: {episode_title}: extraction failed: {exc}; keeping existing published files",
+                f"export: {episode_title}: compressed .ass ({len(compressed)} bytes) exceeds GitHub's "
+                f"{GITHUB_MAX_FILE_BYTES} byte limit; skipping",
                 file=sys.stderr,
             )
             return None
-        if not extracted:
-            return None
-        try:
-            with open(extract_path, "rb") as f:
-                ass_bytes = f.read()
-        except OSError as exc:
-            print(
-                f"export: {episode_title}: cannot read extracted .ass: {exc}; keeping existing published files",
-                file=sys.stderr,
-            )
-            return None
-    finally:
-        extract_dir.cleanup()
-    # Match main's text-mode read: universal newlines normalised CRLF (and lone CR) to LF
-    # before content_hash, so published CRLF .ass files do not churn their manifest hash.
-    ass_text = ass_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
 
-    compressed = compress_ass(ass_bytes)
-    if len(compressed) > GITHUB_MAX_FILE_BYTES:
-        print(
-            f"export: {episode_title}: compressed .ass ({len(compressed)} bytes) exceeds GitHub's "
-            f"{GITHUB_MAX_FILE_BYTES} byte limit; skipping",
-            file=sys.stderr,
-        )
-        return None
-
-    srt = dialogue_srt(stem)
-    srt_bytes = srt.encode("utf-8") if srt is not None else None
+        srt_hash_text = dialogue_srt(stem)
+        srt_bytes = srt_hash_text.encode("utf-8") if srt_hash_text is not None else None
     if srt_bytes is not None and len(srt_bytes) > GITHUB_MAX_FILE_BYTES:
         print(
             f"export: {episode_title}: .srt ({len(srt_bytes)} bytes) exceeds GitHub's "
@@ -479,7 +612,8 @@ def export_episode(
     temp_srt = None
     try:
         try:
-            temp_xz = _write_temp_bytes(ass_xz_path, compressed)
+            if compressed is not None:
+                temp_xz = _write_temp_bytes(ass_xz_path, compressed)
             if srt_bytes is not None:
                 temp_srt = _write_temp_bytes(srt_path, srt_bytes)
         except OSError as exc:
@@ -489,8 +623,9 @@ def export_episode(
             )
             return None
         try:
-            os.replace(temp_xz, ass_xz_path)
-            temp_xz = None
+            if temp_xz is not None:
+                os.replace(temp_xz, ass_xz_path)
+                temp_xz = None
             if temp_srt is not None:
                 os.replace(temp_srt, srt_path)
                 temp_srt = None
@@ -506,14 +641,20 @@ def export_episode(
         if temp_srt is not None:
             _remove_quietly(temp_srt)
     _remove_quietly(legacy_ass_path)
+    if compressed is None:
+        _remove_quietly(ass_xz_path)
 
     rel_base = f"subtitles/{show}/{season}/{episode_title}"
     files = {
-        "ass": {
-            "path": rel_base + ASS_SUFFIX,
-            "sha256": _sha256_bytes(compressed),
-            "uncompressed_sha256": _sha256_bytes(ass_bytes),
-        },
+        "ass": (
+            {
+                "path": rel_base + ASS_SUFFIX,
+                "sha256": _sha256_bytes(compressed),
+                "uncompressed_sha256": _sha256_bytes(ass_bytes),
+            }
+            if compressed is not None
+            else None
+        ),
         "srt": ({"path": rel_base + SRT_SUFFIX, "sha256": _sha256_bytes(srt_bytes)} if srt_bytes is not None else None),
     }
     return manifest_entry(
@@ -523,7 +664,7 @@ def export_episode(
         episode_title,
         probe(video),
         status=status,
-        sha256=content_hash(ass_text, srt),
+        sha256=content_hash(ass_text, srt_hash_text),
         source=source_fingerprint(stem),
         files=files,
     )
@@ -583,7 +724,9 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
 
     `rederived` means the video WAS re-muxed but the published bytes came out identical --
     the case a TEXT_VERSION bump creates for every show it does not actually affect. Those
-    keep their existing files and produce no repository churn."""
+    keep their existing files and produce no repository churn. Review status is recomputed
+    from the decision store even when `source` is unchanged; a status-only change rewrites
+    the manifest entry and counts as `updated`."""
     entries, stats = (
         [],
         {
@@ -613,6 +756,14 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
             continue
         prior = published.get(key)
         if prior and prior.get("source") and prior["source"] == source_fingerprint(stem):
+            status = prior.get("status", "unreviewed")
+            if store is not None:
+                recomputed = "reviewed" if is_reviewed(stem, store) else "unreviewed"
+                if recomputed != status:
+                    entries.append(dict(prior, status=recomputed))
+                    published_once.add(key)
+                    stats["updated"] += 1
+                    continue
             entries.append(prior)
             published_once.add(key)
             stats["unchanged"] += 1
