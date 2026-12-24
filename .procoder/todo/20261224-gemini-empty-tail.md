@@ -26,3 +26,23 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 ## Evidence
 
 ## Result
+
+### What changed
+
+- `asr_gemini.py` — a tiny final chunk (<= 120 s) is folded into the previous chunk while the merged request stays at or under `CHUNK_MODEL_LIMIT_S` (900 s, Gemini's 15-minute diarization limit), logging the fold; a final trailing chunk shorter than the normal 420 s chunk minimum may return an empty transcript and is then logged and accepted with its billed usage still recorded, while an empty reply for any normal speech chunk is still refused.
+- `tests/test_asr_gemini.py` — three tests: tiny last chunk folded into the previous chunk with one request; short trailing chunk with an empty reply completes, logs the gap, and records billed cost in the result and ledger; normal multi-chunk episode with an empty speech chunk still raises.
+- `changelog.d/gemini-empty-tail.md` — changelog fragment under `### Fixed`.
+
+### Evidence
+
+- **Test first (before the fix):** `PATH="../DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_asr_gemini.py -k 'tiny_last_chunk or short_trailing_chunk or normal_chunk_with_speech'` -> `2 failed, 1 passed` (fold test failed on missing `CHUNK_MODEL_LIMIT_S`; short-tail test failed with `Gemini returned an empty transcript where the audio has speech (chunk at 500.2s)`; normal-chunk refusal already passed).
+- **Short empty trailing piece completes and gap is logged, with billed cost kept:** `tests/test_asr_gemini.py::test_a_short_trailing_chunk_with_an_empty_reply_completes_logs_the_gap_and_keeps_the_billed_cost` passes; output contains `Gemini returned an empty transcript at 500.2s for the short trailing chunk` and result/ledger cost equals `$0.032`.
+- **Empty reply for a normal chunk with speech is still refused:** `tests/test_asr_gemini.py::test_an_empty_reply_for_a_normal_chunk_with_speech_is_still_refused_even_on_a_multi_chunk_episode` and existing `test_an_empty_reply_where_the_audio_has_speech_is_refused_but_silence_is_allowed` pass.
+- **Module tests:** `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest tests/test_asr_gemini.py --disable-warnings -q --tb=no` -> exit 0 (77 tests collected).
+- **Full suite:** `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=no` -> exit 0, `6800 passed, 1 skipped, 2 warnings`.
+- **Gate:** `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 52 hygiene finding(s) (0 blocking)`.
+- **Commit:** `4149b07 fix(asr): fold or accept a short empty Gemini tail`; no push, no AI trailers.
+
+### Escalations
+
+- None.
