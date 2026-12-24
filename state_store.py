@@ -439,14 +439,16 @@ def connect(path=None, *, environ=None):
             raise StateStoreError(
                 f"STATE_DB={target} uses schema version {version}; this build supports version {SCHEMA_VERSION}"
             )
-        # Verify an existing schema before enabling WAL so a refused open does not modify
-        # the file's journal mode. A new database is created and verified after the switch.
+        # Verify an existing schema and its pages before enabling WAL so a refused open does
+        # not modify the file's journal mode. A new database is created and verified after the switch.
         if version == SCHEMA_VERSION:
             _verify_schema(conn, target)
-        _enable_wal(conn, target)
-        if version == 0:
+            _check_integrity(conn, target)
+            _enable_wal(conn, target)
+        else:
+            _enable_wal(conn, target)
             _create_or_verify_schema(conn, target)
-        _check_integrity(conn, target)
+            _check_integrity(conn, target)
     except StateStoreError:
         if "conn" in locals():
             conn.close()
@@ -1052,6 +1054,30 @@ def export_library(root, *, db=None, apply=False, kind=None):
     return result
 
 
+def _episode_video_state(root, relpath):
+    """(present, skip_reason) for an episode's video, matching extensions case-insensitively.
+
+    A path that resolves outside the library root through a symlink is reported as skipped
+    instead of being treated as missing, so prune never deletes rows it cannot safely inspect."""
+    try:
+        stem_path = resolve_path(root, relpath)
+    except InvalidRelpath as e:
+        return False, str(e)
+    parent = os.path.dirname(stem_path)
+    base = os.path.basename(stem_path)
+    wanted = {base.casefold() + ext for ext in (".mkv", ".mp4", ".m4v")}
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                if entry.name.casefold() in wanted and entry.is_file():
+                    return True, None
+    except (FileNotFoundError, NotADirectoryError):
+        return False, None
+    except OSError as e:
+        return False, f"cannot scan parent directory: {e}"
+    return False, None
+
+
 def prune(root, *, db=None, apply=False):
     """Drop episodes whose media file no longer exists under root; dry-run by default."""
     target = os.fspath(db) if db is not None else db_path(os.environ)
@@ -1064,11 +1090,12 @@ def prune(root, *, db=None, apply=False):
         "episodes": 0,
         "kept": 0,
         "candidates": [],
+        "skipped": [],
         "removed": 0,
     }
     if apply:
         if target != ":memory:" and not os.path.exists(target):
-            return result
+            raise StateStoreError(f"STATE_DB={target} not found")
         conn = connect(target, environ=os.environ)
     else:
         conn = _open_readonly(target)
@@ -1078,19 +1105,16 @@ def prune(root, *, db=None, apply=False):
         episodes = [row[0] for row in conn.execute("SELECT relpath FROM episodes ORDER BY relpath").fetchall()]
         result["episodes"] = len(episodes)
         candidates = []
+        skipped = []
         for relpath in episodes:
-            present = False
-            for ext in (".mkv", ".mp4", ".m4v"):
-                try:
-                    path = resolve_path(root, relpath + ext)
-                except InvalidRelpath:
-                    continue
-                if os.path.exists(path):
-                    present = True
-                    break
+            present, reason = _episode_video_state(root, relpath)
+            if reason is not None:
+                skipped.append({"relpath": relpath, "reason": reason})
+                continue
             if not present:
                 candidates.append(relpath)
         result["candidates"] = candidates
+        result["skipped"] = skipped
         result["kept"] = len(episodes) - len(candidates)
         if apply and candidates:
             with transaction(conn):
@@ -1146,9 +1170,14 @@ def _print_export(result):
 
 def _print_prune(result):
     mode = "apply" if result["apply"] else "dry run"
-    print(f"prune: {result['episodes']} episode(s), {result['kept']} kept, {len(result['candidates'])} candidate(s) ({mode})")
+    print(
+        f"prune: {result['episodes']} episode(s), {result['kept']} kept, "
+        f"{len(result['candidates'])} candidate(s), {len(result['skipped'])} skipped ({mode})"
+    )
     for relpath in result["candidates"]:
         print(f"  {'REMOVED' if result['apply'] else 'WOULD REMOVE'} {relpath}")
+    for entry in result["skipped"]:
+        print(f"  SKIPPED {entry['relpath']}: {entry['reason']}")
 
 
 def main(argv=None):
