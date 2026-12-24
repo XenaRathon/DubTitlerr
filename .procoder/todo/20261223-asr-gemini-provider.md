@@ -1,6 +1,6 @@
 # feat(asr): Gemini as an opt-in hosted speech model
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: full
@@ -24,12 +24,40 @@ Lead (2026-12-24): Owns also covers spend_ledger.py (needed so billed-then-rejec
 
 ## Acceptance criteria
 
-- [ ] Gemini can be selected in Settings with a key and produces subtitles through the normal pipeline.
-- [ ] The setting states that audio is sent to Google and shows an estimated cost per 22-minute episode.
-- [ ] Looped or truncated replies are detected and handled by the failure setting, never silently written.
-- [ ] It is not the default for anyone who has not chosen it.
+- [x] Gemini can be selected in Settings with a key and produces subtitles through the normal pipeline.
+- [x] The setting states that audio is sent to Google and shows an estimated cost per 22-minute episode.
+- [x] Looped or truncated replies are detected and handled by the failure setting, never silently written.
+- [x] It is not the default for anyone who has not chosen it.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=7ac183703d99e2afccd0f3f283d6696d69ae920326ffb26b3f7ab80a0697426e -->
+
+Head: 10c70d6915df703567662ed8bb01702f472dff2e
+Criteria sha256: 4b84df471bc51490b471183ee259ec10d5d641b00fcc6a51f3239e5f8767dc68
+
+- reviewer: code-reviewer; review_sha 53a03cf0030e5f516a96b50f76f18b9be466d2d2; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-gemini-provider/reviewer-53a03cf.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha 606c38642335892680868e41ffaa3191523973e1; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-gemini-provider/critic-606c386.json; findings: 0 blocker, 0 should-fix, 2 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592176651/job/159459985426 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592176651/job/159459985450 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592176651/job/159459985180 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159460377603                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592180377/job/159459989866 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592180760/job/159459993077 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592180760/job/159459992366 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592180760/job/159459992670 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592180760/job/159459992763 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592180760/job/159459992883 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51592180760/job/159459992674 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -142,11 +170,13 @@ criteria 4/4 met
 
 53a03cf reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-gemini-provider/reviewer-53a03cf.json
 criteria 4/4 met
+
 1. [I1] `` — info: Checks: git-ro HEAD equals 53a03cf0030e5f516a96b50f76f18b9be466d2d2; criteria_sha256 matches 4b84df47...; git-ro status clean; test-first commit 4385725 verified test-only (tests/test_asr_gemini.py +38). All 4 new cases confirmed to wrongly pass on 1152e01:asr_gemini.py and raise on 53a03cf; short single-line tags still ignored. tests/test_asr_gemini.py passed (65 passed). No live API calls made and no key read.
 
 606c386 critic @ critic: PASS, verdict file reviews/20261223-asr-gemini-provider/critic-606c386.json
 criteria 4/4 met
 prior findings: critic-6e436a6/S1 fixed, critic-6e436a6/N1 fixed, critic-6e436a6/N2 fixed, reviewer-1152e01/N1 fixed, reviewer-1152e01/I1 confirmed, reviewer-53a03cf/I1 confirmed
+
 1. [N1] `asr_gemini.py:342` — nit: Tag stripping hides a real missing word if the reply puts speech in a short bracket pair. Each of these is accepted, with the bracketed words absent from words[], so they never reach a card: 'Dont [shoot] him' with words [Dont, him]; 'He said (I'll be back) okay' with words [He, said, okay]; 'Run <get down> now'; 'Go {left} now'; a 24-character aside; '(I) (am) (your) (father) Luke' with words [Luke] (any number of tags). Outside brackets a missing word is still refused, a 25-character span is refused, and the multiline stray bracket is refused. This is a deliberate trade-off against refusing every episode with a [laughs] tag. Whether Gemini brackets spoken words (asides, uncertain speech) is not documented, so the residual risk is unlikely but silent. Cheap tightening, per the workspace 'Visible defaults' rule: log each stripped tag that has no matching timed word, and/or strip only a known non-speech vocabulary (laughs, music, applause, inaudible, sighs, crosstalk, ...). The first live smoke run would show which tags Gemini actually emits.
 2. [N2] `asr_gemini.py:343` — nit: The angle-bracket alternative is untested: removing '|<{_TAG_BODY}>' from _NON_SPEECH_TAG_RE passes all 65 gemini tests. Its loss would only cause extra refusals, not hidden words.
 3. [I1] `asr_gemini.py:63` — info: Carried from critic 6e436a6 N1, now partly addressed: the cap safety factor is pinned (factor 1.0 fails a test). Whether word-timing entries count toward candidatesTokenCount still needs one supervised live run, together with N1's tag question.
