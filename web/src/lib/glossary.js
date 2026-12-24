@@ -136,6 +136,19 @@ export function previewAddedSummary(preview) {
 }
 
 /**
+ * Exact list of skipped entries with their reasons, shown before applying a community glossary.
+ * @param {{ skipped_reasons?: Array<{ field?: string, key?: string, reason?: string }> } | null} preview
+ * @returns {string[]}
+ */
+export function previewSkippedSummary(preview) {
+  const reasons = preview?.skipped_reasons ?? [];
+  return reasons.map((item) => {
+    const key = item?.key ? ` ${item.key}` : '';
+    return `Skipped: ${item?.field ?? 'entry'}${key} — ${item?.reason ?? ''}`;
+  });
+}
+
+/**
  * Label for one index entry in the community glossary picker.
  * @param {{ id?: string, slug?: string, title?: string, year?: number }} entry
  * @param {boolean} matched

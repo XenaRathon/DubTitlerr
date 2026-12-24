@@ -9,6 +9,7 @@
     filterTerms,
     isDirty,
     previewAddedSummary,
+    previewSkippedSummary,
     sortTerms,
     validateTerm,
   } from '../lib/glossary.js';
@@ -56,6 +57,7 @@
       arc_waived?: string[];
       fields?: Record<string, unknown>;
     };
+    skipped_reasons?: Array<{ field: string; key?: string; reason: string }>;
     conflicts: Array<{ field: string; key?: string; local: unknown; shared: unknown }>;
     rejected: Array<{ field: string; reason: string }>;
     changed: boolean;
@@ -71,6 +73,7 @@
   let communityLoading = $state(false);
   let communityBusy = $state(false);
   const communityAddedLines = $derived(communityPreview ? previewAddedSummary(communityPreview) : []);
+  const communitySkippedLines = $derived(communityPreview ? previewSkippedSummary(communityPreview) : []);
   let tab = $state<Key>('names');
   let query = $state('');
   let status = $state('');
@@ -522,10 +525,16 @@
               {:else}
                 <p class="page-sub">Nothing new to add.</p>
               {/if}
+              {#if communitySkippedLines.length > 0}
+                <h3>Skipped (not added)</h3>
+                <ul>
+                  {#each communitySkippedLines as line (line)}<li>{line}</li>{/each}
+                </ul>
+              {/if}
               {#if Object.keys(communityPreview.added.hard_fixes ?? {}).length > 0}
                 <p class="page-sub">
-                  Shared hard fixes are applied longest-phrase first and can take precedence over shorter
-                  local fixes for matching text.
+                  Shared hard fixes are applied longest-phrase first. Any that would change a local entry or
+                  an ordinary English word are skipped above.
                 </p>
               {/if}
               {#if communityPreview.conflicts.length > 0}

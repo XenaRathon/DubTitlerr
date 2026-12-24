@@ -369,7 +369,66 @@ def _merge_unique_list(merged, shared, field, added, skipped, *, skip_empty):
         merged[field] = target
 
 
-def _merge_unique_map(merged, shared, field, added, skipped, conflicts):
+def _fold_clean(value) -> str:
+    return _fold(unicodedata.normalize("NFC", str(value).strip()))
+
+
+def _word_contains(haystack: str, needle: str) -> bool:
+    if not needle:
+        return False
+    return re.search(r"(?<!\w)" + re.escape(needle) + r"(?!\w)", haystack) is not None
+
+
+def _local_fix_safety(local: dict) -> tuple[set[str], set[str], set[str], set[str]]:
+    names, phrases, fix_keys, fix_values = set(), set(), set(), set()
+    raw_names = local.get("names")
+    if isinstance(raw_names, list):
+        names = {_fold_clean(item) for item in raw_names if isinstance(item, str) and item.strip()}
+    raw_phrases = local.get("phrases")
+    if isinstance(raw_phrases, list):
+        phrases = {_fold_clean(item) for item in raw_phrases if isinstance(item, str) and item.strip()}
+    raw_fixes = local.get("hard_fixes")
+    if isinstance(raw_fixes, dict):
+        for raw_key, raw_value in raw_fixes.items():
+            if isinstance(raw_key, str) and raw_key.strip():
+                fix_keys.add(_fold_clean(raw_key))
+            if isinstance(raw_value, str) and raw_value.strip():
+                fix_values.add(_fold_clean(raw_value))
+    return names, phrases, fix_keys, fix_values
+
+
+def _hard_fix_skip_reason(key: str, local_sets: tuple[set[str], set[str], set[str], set[str]]) -> str | None:
+    """Why adding this shared hard fix would change an existing local entry or ordinary English word."""
+    names, phrases, fix_keys, fix_values = local_sets
+    folded = _fold(key)
+    if folded in names:
+        return "matches a local name"
+    if folded in phrases:
+        return "matches a local phrase"
+    if folded in fix_values:
+        return "matches a local hard-fix value"
+    is_phrase = any(char.isspace() for char in key)
+    if not is_phrase and glossary.is_ordinary_word(key):
+        return "ordinary single English word"
+    entries = [
+        (kind, text) for kind, texts in (("name", names), ("phrase", phrases), ("hard-fix value", fix_values)) for text in texts
+    ]
+    if is_phrase:
+        if any(local_key != folded and _word_contains(folded, local_key) for local_key in fix_keys):
+            return "phrase contains a local hard-fix key"
+        if any(_word_contains(folded, text) for _kind, text in entries):
+            return "phrase contains a local name, phrase or hard-fix value"
+        for kind, text in entries:
+            if _word_contains(text, folded):
+                return f"would change a local {kind}"
+    else:
+        for kind, text in entries:
+            if _word_contains(text, folded):
+                return f"would change a local {kind}"
+    return None
+
+
+def _merge_unique_map(merged, shared, field, added, skipped, conflicts, *, skip_reason=None, skipped_reasons=None):
     incoming, target = _merge_target(merged, shared, field, dict, skipped)
     if incoming is None:
         return
@@ -390,6 +449,13 @@ def _merge_unique_map(merged, shared, field, added, skipped, conflicts):
             else:
                 conflicts.append({"field": field, "key": key, "local": local_raw, "shared": value})
             continue
+        if skip_reason is not None:
+            reason = skip_reason(key)
+            if reason:
+                skipped[field].append(key)
+                if skipped_reasons is not None:
+                    skipped_reasons.append({"field": field, "key": key, "reason": reason})
+                continue
         target[key] = value
         by_fold[folded] = key
         added[field][key] = value
@@ -427,13 +493,24 @@ def merge_into(local, shared):
     added = {"names": [], "phrases": [], "hard_fixes": {}, "arc_aliases": {}, "arc_waived": [], "fields": {}}
     skipped = {"names": [], "phrases": [], "hard_fixes": [], "arc_aliases": [], "arc_waived": [], "fields": []}
     conflicts = []
+    skipped_reasons = []
+    hard_fix_sets = _local_fix_safety(local)
     _merge_unique_list(merged, shared, "names", added, skipped, skip_empty=True)
     _merge_unique_list(merged, shared, "phrases", added, skipped, skip_empty=True)
-    _merge_unique_map(merged, shared, "hard_fixes", added, skipped, conflicts)
+    _merge_unique_map(
+        merged,
+        shared,
+        "hard_fixes",
+        added,
+        skipped,
+        conflicts,
+        skip_reason=lambda key: _hard_fix_skip_reason(key, hard_fix_sets),
+        skipped_reasons=skipped_reasons,
+    )
     _merge_scalars(merged, shared, added, skipped, conflicts)
     _merge_unique_map(merged, shared, "arc_aliases", added, skipped, conflicts)
     _merge_unique_list(merged, shared, "arc_waived", added, skipped, skip_empty=False)
-    return merged, {"added": added, "skipped": skipped, "conflicts": conflicts}
+    return merged, {"added": added, "skipped": skipped, "skipped_reasons": skipped_reasons, "conflicts": conflicts}
 
 
 def _shareable_names(names, curated, verified):
@@ -612,12 +689,27 @@ def _fetch(url, limit):
                 raise CommunityError(f"download too large (max {limit} bytes)")
         chunks = []
         total = 0
+        read1 = getattr(response, "read1", None)
+        reader = read1 if callable(read1) else response.read
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        sock = getattr(raw, "_sock", None)
         while True:
-            if time.monotonic() > deadline:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 raise CommunityError("offline, nothing changed: download timed out")
+            if sock is not None:
+                try:
+                    sock.settimeout(min(FETCH_CONNECT_TIMEOUT, remaining))
+                except OSError:
+                    sock = None
             try:
-                chunk = response.read(min(8192, limit - total + 1))
-            except (OSError, TimeoutError) as exc:
+                # read1 returns as soon as one byte is available, so a slow drip cannot hide behind a large read.
+                chunk = reader(min(8192, limit - total + 1))
+            except TimeoutError:
+                raise CommunityError("offline, nothing changed: download timed out") from None
+            except OSError as exc:
+                if time.monotonic() >= deadline:
+                    raise CommunityError("offline, nothing changed: download timed out") from None
                 raise CommunityError(f"offline, nothing changed: {exc}") from None
             if not chunk:
                 break
@@ -914,6 +1006,7 @@ def _preview(entry, local, shared, rejected, local_version):
         "source": _source_meta(entry),
         "added": report["added"],
         "skipped": report["skipped"],
+        "skipped_reasons": report.get("skipped_reasons", []),
         "conflicts": report["conflicts"],
         "rejected": rejected,
         "changed": _report_changed(report),
@@ -1023,6 +1116,7 @@ def _apply_shared(show, entry, shared, rejected, expected, operator):
         "source": _source_meta(entry),
         "added": report["added"],
         "skipped": report["skipped"],
+        "skipped_reasons": report.get("skipped_reasons", []),
         "conflicts": report["conflicts"],
         "rejected": rejected,
         "reapply_hint": _report_changed(report),
