@@ -64,6 +64,17 @@ Implemented the hosted retry cap in `generate.py` with regression tests in `test
 - Full suite `python -m pytest -q` — exit 0 (`/tmp/retry2-full.log`; only pre-existing `test_repair_transport_retry.py` thread warning).
 - Gate: `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` — exit 0: `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 37 hygiene finding(s) (0 blocking)` (`/tmp/retry2-gate2.txt`).
 
+### Round 3 fixes (critic 0604756)
+
+- **S1 (a failure after a billed transcription must still count):** `_commit_transcription` no longer deletes `<stem>.dubtitles.crash.json` before the text tier; it clears it only after `text_stages` returns, and a `text_stages` failure on a result that reports a positive `cost_usd` is marked (`HOSTED_BILLED_COMMIT_ATTR`). `_record_episode_failure` counts a marked failure as a strike and writes the transcribe stage detail, so after three the episode is capped and the dashboard shows the reason. `_record_hosted_failure_retry_state` now delegates to a shared `_bump_hosted_retry_state`.
+- **N1 (classify from type/field, not the whole message):** `_hosted_failure_billed` no longer scans the message for marker substrings. It uses the error type (`ASRSpendLimitError`), the `cost_usd` field, the provider layer's structured transport wrapper `ASR provider '<label>' request failed (<ExcType>)` (URLError/HTTPError/Connection*/SSLError/gaierror/OSError are unbilled; a timeout is not, because a read timeout after send may be billed), and a provider's own pre-request prefix anchored to the start of the message (Gemini non-200, encode failure, inline cap, missing key, missing audio). A transcript line or tag later in the message can no longer match.
+- **N2 (tests):** added coverage for a same-size replacement video (mtime), a changed `WHISPER_BEAM_SIZE` and `ASR_API_KEY_ENV`, the HTTP non-200 and missing-key refusals, the spend-limit exemption, `_preflight_video`'s cap, the repetition-loop/tag/timeout classification, and a `text_stages` crash after a billed transcription.
+- Test-first commit: `b4f9cc0` (`test(asr): cover post-billing failures and type-based strike classification`); RED: `test_a_text_stage_failure_after_a_billed_transcription_counts_as_a_strike`, `test_a_repetition_loop_message_that_mentions_a_limit_is_still_billed`, `test_a_word_check_tag_is_not_treated_as_an_unbilled_marker` and `test_a_read_timeout_after_send_counts_as_a_possible_bill` failed.
+- Fix commit: `9e5d133` (`fix(asr): count post-billing failures and classify strikes by type`); merge `694d039` (origin/main).
+- Evidence: `tests/test_asr_failure_setting.py` 40 passed; targeted modules (`test_asr_failure_setting`, `test_asr_provider`, `test_asr_spend`, `test_asr_gemini`, `test_review_status`, `test_review_status_route`, `test_generate`, `test_generate_batch`) exit 0; `ruff format --check` and `ruff check` clean on `generate.py` and the test file.
+- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 48 hygiene finding(s) (0 blocking)`; the one unformatted path is this task file before it was formatted.
+- Full suite in this sandbox: 85 failures, all pre-existing environment failures (subprocesses use a `python3` without `pysubs2`/ffmpeg) in `test_merge_pass*`, `test_sidecar_output`, `test_run_status`, `test_mux*`, `test_healthz_heartbeat`, `test_gen_loop_gpu_config` and `test_render_readme_table`; the same failures reproduce on `2e667df` (before this change), and none are in the changed files.
+
 ## Review
 
 bc68092 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-hosted-retry-cap/reviewer-bc68092.json
@@ -76,5 +87,6 @@ criteria 2/3 met; not met: 2 (Video and speech-setting changes reset the count a
 
 0604756 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-hosted-retry-cap/reviewer-0604756.json
 criteria 3/3 met
+
 1. [I1] `generate.py:2043` — info: Round 1 S1 and N1 resolved: _registered_provider_model() handles ASRProvider instances, classes, and bare factories (matching before/after WMODEL loads), and _record_episode_failure() writes .dubtitles.crash.json via common.write_json_atomic().
 2. [I2] `tests/test_asr_failure_setting.py:669` — info: Checks: git-ro HEAD equals 0604756c0b3bf7dc3f9c8eef6b77d9070cdaa879; criteria_sha256 matches baa2a171...; git-ro status clean; test-first commit 7d05a41 verified test-only (+100); fix commit 1d06721 strictly scoped (asr_gemini.py came purely from origin/main merge b08da61). pytest tests/test_asr_failure_setting.py passed 24/24 (0.30s). Verified the 3 in-process round 2 tests fail on bc68092:generate.py (the 4th spawns a fresh subprocess importing the worktree generate.py).
