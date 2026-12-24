@@ -135,3 +135,9 @@ criteria 2/3 met; not met: 2 (F1 (reflow.py:474): the critic's two exact repros 
 ### Escalations
 
 - None. Reviewer 5565d41 F1 and F2 nit are addressed; no production files outside `Owns:` changed.
+
+8dfd248 reviewer @ code-reviewer: PASS, verdict file reviews/20261223-words-past-audio-end/reviewer-8dfd248.json
+criteria 3/3 met
+1. [F1] `reflow.py:867` — nit: reflow() calls _fit_tail_groups_to_audio() and then calls time_cards(..., tail_clamped=tail_clamped), which calls _fit_tail_groups_to_audio() a second time. Harmless because the second call is idempotent on already-fitted groups, just redundant.
+2. [F2] `reflow.py:475` — info: Card-limit breach report from the 20,000-trial random out-of-range tail attack (69,286 total cards, MAX_DUR=7.0, MAX_CHARS=84, MAX_CPS=17.0, MIN_DUR=0.83): over_dur=0; over_card_chars=3,507 (max 219 chars when up to 6 long trailing phrases are crammed into the tail); over_cps=36,324 (max 175,000.0 cps on synthetic hi=0.05s; 80.6 cps on the 10.0s single-tail repro); under_min_dur=31,003 (recorded as audio_truncated_tail / unfixable: True). These breaches are unavoidable when preserving every word inside [0, audio_duration] without dropping text.
+3. [F3] `` — info: Checks: git-ro HEAD equals 8dfd2485cedc55e17122902c0c6a77aa0436f2b6; criteria_sha256 matches 65ee362c...; git-ro status clean; diff origin/main...HEAD stays inside Owns (5 files); round-3 F2 nit fixed (reflow.py:400 clamps degenerate end against limit); test-first commit 9706fd6 verified test-only (tests/test_reflow.py, tests/test_reflow_properties.py); test_reflow.py + test_reflow_properties.py passed (348 passed). Full suite and procoder check from Result were not re-run in this sandbox.
