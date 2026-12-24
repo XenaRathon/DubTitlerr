@@ -1433,3 +1433,225 @@ def test_write_manifest_failure_keeps_the_previous_manifest(tmp_path, monkeypatc
 
     assert manifest.read_text(encoding="utf-8") == '["previously-published"]\n'
     assert [p.name for p in tmp_path.iterdir()] == ["manifest.json"]
+
+
+# --- sidecar deliveries and review status (#258) ---------------------------------------
+
+
+def _write_sidecar(ep, suffix=".ass", content=b"[Script Info]\nTitle: Sidecar\n"):
+    """A delivered sidecar plus the mode=sidecar stamp that owns it (size+mtime recorded)."""
+    path = ep + common.output_suffix() + suffix
+    with open(path, "wb") as f:
+        f.write(content)
+    common.write_stamp(ep + common.STAMP_SUFFIX, ep + ".mkv", mode="sidecar", sidecar=os.path.basename(path))
+    return path
+
+
+def test_completed_episodes_accepts_a_sidecar_stamp_independently_of_the_publisher_mode(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Sidecar delivered\n")
+
+    assert es.completed_episodes("One Pace", str(tmp_path)) == [ep]
+
+
+def test_export_episode_publishes_a_sidecar_episode_from_its_delivered_sidecar(tmp_path):
+    import lzma
+
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    sidecar_text = "[Script Info]\nTitle: From sidecar\n"
+    _write_sidecar(ep, ".ass", sidecar_text.encode("utf-8"))
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a delivered sidecar must be published, not the embedded track")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is not None
+    out_ass = out_root / "One Pace" / "Season 31" / "One Pace - S31E01.ass.xz"
+    assert lzma.decompress(out_ass.read_bytes()) == sidecar_text.encode("utf-8")
+    assert (out_root / "One Pace" / "Season 31" / "One Pace - S31E01.srt").exists()
+    assert entry["files"]["ass"]["path"].endswith(".ass.xz")
+
+
+def test_a_stale_embedded_track_is_never_published_over_a_newer_sidecar(tmp_path):
+    import lzma
+
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    newer = "[Script Info]\nTitle: NEWER SIDECAR\n"
+    _write_sidecar(ep, ".ass", newer.encode("utf-8"))
+    out_root = tmp_path / "out"
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: STALE EMBEDDED TRACK\n"),
+    )
+
+    assert entry is not None
+    out_ass = out_root / "One Pace" / "Season 31" / "One Pace - S31E01.ass.xz"
+    assert lzma.decompress(out_ass.read_bytes()).decode("utf-8") == newer
+
+
+@pytest.mark.parametrize("damage", ["deleted", "rewritten"])
+def test_a_sidecar_stamp_whose_sidecar_is_not_ours_never_falls_back_to_the_embedded_track(tmp_path, damage):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    sidecar = _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Ours\n")
+    if damage == "deleted":
+        os.remove(sidecar)
+    else:
+        with open(sidecar, "wb") as f:
+            f.write(b"[Script Info]\nTitle: Rewritten by someone else\n")
+        os.utime(sidecar, (os.path.getmtime(sidecar) + 10, os.path.getmtime(sidecar) + 10))
+    out_root = tmp_path / "out"
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: STALE EMBEDDED TRACK\n"),
+    )
+
+    assert entry is None
+    assert not (out_root / "One Pace").exists()
+
+
+def test_export_episode_publishes_a_delivered_srt_sidecar_without_inventing_an_ass(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "conf text that differs"}])
+    srt_text = "1\n00:00:00,000 --> 00:00:02,000\nfrom the delivered sidecar\n"
+    _write_sidecar(ep, ".srt", srt_text.encode("utf-8"))
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a delivered .srt sidecar must not call the embedded-track path")
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is not None
+    season_dir = out_root / "One Pace" / "Season 31"
+    assert (season_dir / "One Pace - S31E01.srt").read_text(encoding="utf-8") == srt_text
+    assert not (season_dir / "One Pace - S31E01.ass.xz").exists()
+    assert entry["files"]["ass"] is None
+    assert entry["files"]["srt"]["path"].endswith(".srt")
+
+
+def test_a_sidecar_correction_republishes_the_episode(tmp_path):
+    import lzma
+
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    sidecar = _write_sidecar(ep, ".ass", b"[Script Info]\nTitle: Before correction\n")
+    out_root = tmp_path / "out"
+
+    def explode(*a, **k):
+        raise AssertionError("a sidecar episode must come from its delivered sidecar")
+
+    first, _ = es.plan_export(
+        [ep],
+        str(out_root),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+    key = es.entry_key(first[0]["show"], first[0]["season"], first[0]["episode_title"])
+    published = {key: first[0]}
+
+    corrected = b"[Script Info]\nTitle: After correction, longer than before\n"
+    with open(sidecar, "wb") as f:
+        f.write(corrected)
+    mtime = os.path.getmtime(sidecar) + 30
+    os.utime(sidecar, (mtime, mtime))
+    common.write_stamp(ep + common.STAMP_SUFFIX, ep + ".mkv", mode="sidecar", sidecar=os.path.basename(sidecar))
+
+    entries, stats = es.plan_export(
+        [ep],
+        str(out_root),
+        published,
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert stats["updated"] == 1 and stats["unchanged"] == 0
+    assert entries[0]["sha256"] != first[0]["sha256"]
+    out_ass = out_root / "One Pace" / "Season 31" / "One Pace - S31E01.ass.xz"
+    assert lzma.decompress(out_ass.read_bytes()) == corrected
+
+
+def test_an_unchanged_episode_recomputes_review_status_without_re_extracting(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _stamp(ep, ep + ".mkv")
+    out_root = tmp_path / "out"
+    first, _ = es.plan_export(
+        [ep],
+        str(out_root),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        store={},
+    )
+    assert first[0]["status"] == "unreviewed"
+    key = es.entry_key(first[0]["show"], first[0]["season"], first[0]["episode_title"])
+    published = {key: first[0]}
+
+    unresolved.record(ep, "repair", "rejected_guard", original_text="old line", proposed_text="new line")
+    store = decisions.record({}, "old line", "new line", "reject")
+
+    def explode(*a, **k):
+        raise AssertionError("the subtitle is unchanged; it must not be re-extracted")
+
+    entries, stats = es.plan_export([ep], str(out_root), published, store=store, stream_finder=explode)
+
+    assert entries[0]["status"] == "reviewed"
+    assert stats["updated"] == 1 and stats["unchanged"] == 0
+
+
+def test_completed_episodes_accepts_a_mux_stamp_when_the_publisher_env_defaults_to_sidecar(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _stamp(ep, ep + ".mkv")
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+
+    assert es.completed_episodes("One Pace", str(tmp_path)) == [ep]
