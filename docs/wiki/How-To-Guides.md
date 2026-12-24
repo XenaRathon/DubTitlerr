@@ -830,30 +830,40 @@ exact copy of an episode does not need to be transcribed again.
    episode title. The file is written beside the video as `<stem><OUTPUT_SUFFIX>.ass` or `.srt` (default
    `<stem>.eng.dubtitles.ass`), together with the normal `.dubtitles.done` stamp.
 
-**What is matched:** show folder, season folder, the release title taken from the episode file name, and running
-time within 0.5 seconds. Every field must match exactly. Near matches and retiming are story #222.
+**What is matched:** show folder, season folder, the release title taken from the episode file name, the release tags
+at the end of the file name, and running time within 0.5 seconds. Every field must match exactly. A manifest entry
+that names a release (`release_name`, or `release`) must match your file's release tags. When the manifest entry names
+no release, an episode with only one local encode is offered on title and running time; if the same folder has several
+encodes of that episode with different release tags, neither is offered and the page says why instead of guessing.
+Near matches and retiming are story #222.
 
-**What is refused:** an existing subtitle file for the episode, an existing stamp, a video that already carries a
-Dubtitles track, or an episode with human review evidence (a resolved unresolved entry, a recorded line removal, or a
-reviewed card, including a `conf.json` stored under `OUTPUT_ROOT`). A failed download leaves the files untouched. The
-download uses a fixed host and a fixed repository path, refuses dot segments in paths or redirect targets (raw or
-percent-encoded), refuses redirects off that host or outside that repository path, and enforces byte,
-decompressed-size and time limits.
+**What is refused:** an existing subtitle file for the episode (including `.sup`, and any `Subs/` folder beside the
+video), an existing stamp, a video that already carries a Dubtitles track, or an episode with human review evidence (a
+resolved unresolved entry, a recorded line removal, or a reviewed card, including a `conf.json` stored under
+`OUTPUT_ROOT`). A failed download leaves the files untouched. The download uses a fixed host and a fixed repository
+path, refuses dot segments in paths or redirect targets (raw or percent-encoded), refuses redirects off that host or
+outside that repository path, and enforces byte, decompressed-size and wall-clock time limits on the whole response
+including a slow-drip body.
 
 **What is verified:** the compressed `.ass.xz` sha256, the unpacked `.ass` sha256, or the `.srt` sha256 from the
 manifest, plus the size limits and the fixed-origin and dot-segment rules. The stamp records the manifest, entry,
 source and file hashes under `shared`, and `origin: "shared"`.
 
 **What is not verified:** the manifest's `duration_seconds` comes from the publishing host's video and is trusted as
-given; the manifest's `source` is a size-and-mtime stamp from the publisher's install and is never used to compare
-your video; the subtitle text itself is not checked against your audio (retiming and text fit are #222); the manifest
-comes from a moving branch, not a pinned commit (its content hash is recorded); and the `reviewed`/`unreviewed`
-status is the publisher's label, not a check by this install.
+given. The manifest can prove which published entry it names, its declared release name when it has one, the hashes of
+the files it publishes, its review label, and a running time within 0.5 seconds; it cannot prove that a release name it
+does not record matches your encode (the current manifests carry no release field, so a single encode without a
+manifest release is matched on show, episode title, and running time only), that the entry comes from the same source
+file as your video, or that the subtitle text fits your audio (retiming and text fit are #222). The manifest's `source`
+is a size-and-mtime stamp from the publisher's install and is never used to compare your video; the manifest comes from
+a moving branch, not a pinned commit (its content hash is recorded); and the `reviewed`/`unreviewed` status is the
+publisher's label, not a check by this install.
 
-**In the pipeline:** the stamp is a valid `.dubtitles.done` for `OUTPUT_MODE` and the current tier versions, so
-`generate.py` and the merge pass treat the episode as delivered and do not transcribe it again. The downloaded file
-stays a sidecar and is never embedded, so the publish exporter finds no Dubtitles track to publish as your own work.
-Changing `OUTPUT_MODE` or bumping a tier version later makes the stamp stale, as it does for our own deliveries.
+**In the pipeline:** the stamp is a valid `.dubtitles.done` for this exact video (size and mtime) and carries
+`origin: "shared"`, so `generate.py` and the merge pass treat the episode as delivered and do not transcribe it again.
+A later `TRANSCRIBE_VERSION` or `TEXT_VERSION` bump or an `OUTPUT_MODE` switch does not re-transcribe a downloaded
+subtitle over. Replacing the video still makes the stamp stale, as for our own deliveries. The downloaded file stays a
+sidecar and is never embedded, so the publish exporter finds no Dubtitles track to publish as your own work.
 
 ---
 

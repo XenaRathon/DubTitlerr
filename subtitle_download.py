@@ -4,9 +4,12 @@
 The public repository (`XenaRathon/DubTitlerr-subtitles`, branch `master`) publishes a
 per-show manifest and usually an `.ass.xz` + `.srt` pair per episode; an entry's
 `files.ass` may be `null` for `.srt`-only entries. This module only offers an entry whose
-show, season, episode code, release title and running time match the local episode
-exactly; near matches wait for the retiming story (#222). A `null` `.ass` offers only the
-published `.srt` and never derives an `.ass.xz` path from the title.
+show, season, episode code, release title, release tags and running time match the local
+episode exactly; near matches wait for the retiming story (#222). A `null` `.ass` offers
+only the published `.srt` and never derives an `.ass.xz` path from the title. When the
+manifest names a release (`release_name` or `release`) it must match the local file's
+trailing release tags; when it does not, two local encodes of one episode with different
+release tags are refused rather than offered the same entry twice.
 
 Security boundaries:
 
@@ -65,7 +68,7 @@ HTTP_TIMEOUT_S = 15.0
 DURATION_TOLERANCE_S = 0.5
 STATUSES = ("reviewed", "unreviewed")
 _VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
-_SUBTITLE_EXTS = (".ass", ".srt", ".ssa", ".vtt", ".sub", ".idx")
+_SUBTITLE_EXTS = (".ass", ".srt", ".ssa", ".vtt", ".sub", ".idx", ".sup")
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
 _EPISODE_CODE_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}E\d{1,4}(?![A-Za-z0-9])", re.IGNORECASE)
 _LOCK = threading.Lock()
@@ -109,6 +112,43 @@ def _local_show(stem: str) -> str:
 
 def _local_season(stem: str) -> str:
     return _norm(os.path.basename(os.path.dirname(stem)))
+
+
+def _release_name(stem_or_basename: str) -> str:
+    """The trailing release tags left after published_title() stripped the episode title."""
+    base = os.path.basename(stem_or_basename)
+    raw = _norm(base)
+    title = _norm(published_title(base))
+    if raw.startswith(title):
+        return raw[len(title) :].strip()
+    return ""
+
+
+def _release_key(value: str | None) -> str:
+    """Compare release tags without case, bracket punctuation or extra whitespace."""
+    text = _norm(value or "").casefold()
+    text = re.sub(r"[\[\]]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _local_release_keys(stem: str, title: str) -> set[str]:
+    """Release-tag keys of every local video encode whose published title is this episode's."""
+    parent = os.path.dirname(stem) or "."
+    keys = set()
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        names = []
+    for name in names:
+        base, ext = os.path.splitext(name)
+        if ext.lower() not in _VIDEO_EXTS:
+            continue
+        if _norm(published_title(base)) != title:
+            continue
+        keys.add(_release_key(_release_name(base)))
+    if not keys:
+        keys.add(_release_key(_release_name(os.path.basename(stem))))
+    return keys
 
 
 def _find_video(stem: str) -> str | None:
@@ -260,10 +300,18 @@ def _fetch(url: str, *, base_url: str | None, max_bytes: int, timeout: float | N
                         f"upstream response is too large ({declared_n} bytes; limit {max_bytes})", status=502
                     )
             data = bytearray()
+            read = getattr(response, "read1", response.read)
             while True:
-                if time.monotonic() > deadline:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
-                chunk = response.read(65536)
+                sock = getattr(getattr(getattr(response, "fp", None), "raw", None), "_sock", None)
+                if sock is not None:
+                    try:
+                        sock.settimeout(max(0.001, remaining))
+                    except OSError:
+                        pass
+                chunk = read(4096)
                 if not chunk:
                     break
                 data.extend(chunk)
@@ -366,17 +414,33 @@ def _validate_entry(entry) -> dict | None:
     formats = [record for record in (ass, srt) if record is not None]
     if not formats:
         return None
+    release_name = _entry_release(entry)
+    if release_name is False:
+        return None
     source = entry.get("source")
     return {
         "show": _norm(show),
         "season": _norm(season),
         "episode_title": _norm(title),
+        "release_name": release_name,
         "duration_seconds": duration,
         "status": status,
         "sha256": entry.get("sha256") if isinstance(entry.get("sha256"), str) else "",
         "source_stamp": source if isinstance(source, str) else None,
         "formats": formats,
     }
+
+
+def _entry_release(entry: dict) -> str | bool | None:
+    """The manifest entry's release name, None when absent, False when malformed."""
+    for key in ("release_name", "release", "release_title"):
+        if key not in entry or entry[key] is None:
+            continue
+        value = entry[key]
+        if not isinstance(value, str) or not value.strip():
+            return False
+        return _norm(value).strip()
+    return None
 
 
 def _load_manifest(raw: bytes, *, show: str) -> list[dict]:
@@ -407,10 +471,13 @@ def _existing_subtitle(stem: str) -> str | None:
     except OSError:
         return None
     for name in names:
+        full = os.path.join(parent, name)
+        if name.casefold() == "subs" and os.path.isdir(full):
+            return full
         if not name.startswith(base + "."):
             continue
         if os.path.splitext(name)[1].lower() in _SUBTITLE_EXTS:
-            return os.path.join(parent, name)
+            return full
     return None
 
 
@@ -453,13 +520,15 @@ def _blocked_reason(stem: str, show: str, video: str | None) -> str:
     return _human_review_reason(stem, show)
 
 
-def _no_match(stem: str, show: str, season: str, title: str, local_duration, reason: str, match=None) -> dict:
+def _no_match(
+    stem: str, show: str, season: str, title: str, local_duration, reason: str, match=None, release_name: str = ""
+) -> dict:
     return {
         "found": False,
         "stem": stem,
         "show": show,
         "season": season,
-        "local": {"episode_title": title, "duration_seconds": local_duration},
+        "local": {"episode_title": title, "release_name": release_name or None, "duration_seconds": local_duration},
         "reason": reason,
         "match": match,
         "downloadable": False,
@@ -472,27 +541,55 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
     stem = str(stem)
     show = _local_show(stem)
     season = _local_season(stem)
-    title = _norm(published_title(os.path.basename(stem)))
+    base_name = os.path.basename(stem)
+    title = _norm(published_title(base_name))
+    local_release = _release_name(base_name)
     video = _find_video(stem)
     probe_fn = probe_duration_seconds if probe is None else probe
     local_duration = probe_fn(video) if video is not None else None
     if video is None:
-        return _no_match(stem, show, season, title, local_duration, "The video file for this episode was not found.")
+        return _no_match(
+            stem,
+            show,
+            season,
+            title,
+            local_duration,
+            "The video file for this episode was not found.",
+            release_name=local_release,
+        )
     if local_duration is None:
         return _no_match(
-            stem, show, season, title, local_duration, "The episode's running time could not be read, so it cannot be matched."
+            stem,
+            show,
+            season,
+            title,
+            local_duration,
+            "The episode's running time could not be read, so it cannot be matched.",
+            release_name=local_release,
         )
     if not show:
-        return _no_match(stem, show, season, title, local_duration, "The show folder could not be determined.")
+        return _no_match(
+            stem, show, season, title, local_duration, "The show folder could not be determined.", release_name=local_release
+        )
     url = _manifest_url(show, base_url)
     try:
         raw = _fetch(url, base_url=base_url, max_bytes=MAX_MANIFEST_BYTES)
     except SubtitleDownloadError as exc:
         if exc.status == 404:
-            return _no_match(stem, show, season, title, local_duration, f"No published manifest was found for {show}.")
+            return _no_match(
+                stem,
+                show,
+                season,
+                title,
+                local_duration,
+                f"No published manifest was found for {show}.",
+                release_name=local_release,
+            )
         raise
     entries = _load_manifest(raw, show=show)
     local_code = _episode_code(title)
+    local_release_key = _release_key(local_release)
+    local_release_keys = _local_release_keys(stem, title)
     exact = []
     near_reason = ""
     for entry in entries:
@@ -509,6 +606,20 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
         if entry["episode_title"] != title:
             near_reason = near_reason or "The release title does not match."
             continue
+        if entry["release_name"] is not None:
+            if _release_key(entry["release_name"]) != local_release_key:
+                near_reason = near_reason or (
+                    f"The release name does not match (published entry is for {entry['release_name']!r}, "
+                    f"your file is {local_release or 'untagged'!r})."
+                )
+                continue
+        elif len(local_release_keys) > 1:
+            tags = ", ".join(sorted(key or "untagged" for key in local_release_keys))
+            near_reason = near_reason or (
+                f"The manifest entry does not name a release and this episode has {len(local_release_keys)} local encodes "
+                f"with different release tags ({tags}); refusing to guess."
+            )
+            continue
         delta = abs(float(entry["duration_seconds"]) - float(local_duration))
         if delta > DURATION_TOLERANCE_S + 1e-9:
             near_reason = (
@@ -519,7 +630,7 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
         exact.append((entry, delta))
     if not exact:
         reason = near_reason or "The published manifest has no exact match for this episode."
-        return _no_match(stem, show, season, title, local_duration, reason)
+        return _no_match(stem, show, season, title, local_duration, reason, release_name=local_release)
     if len(exact) > 1:
         return _no_match(
             stem,
@@ -528,6 +639,7 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
             title,
             local_duration,
             "More than one published manifest entry matches this episode exactly; refusing an ambiguous match.",
+            release_name=local_release,
         )
     entry, delta = exact[0]
     blocked = _blocked_reason(stem, show, video)
@@ -538,6 +650,7 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
         "show": entry["show"],
         "season": entry["season"],
         "episode_title": entry["episode_title"],
+        "release_name": entry["release_name"],
         "duration_seconds": entry["duration_seconds"],
         "duration_delta_seconds": round(delta, 6),
         "status": entry["status"],
@@ -556,7 +669,7 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
         "stem": stem,
         "show": show,
         "season": season,
-        "local": {"episode_title": title, "duration_seconds": local_duration},
+        "local": {"episode_title": title, "release_name": local_release or None, "duration_seconds": local_duration},
         "match": match,
         "downloadable": not blocked,
         "blocked_reason": blocked,
