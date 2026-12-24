@@ -1,6 +1,6 @@
 # fix(asr): log what Gemini's word check ignores, and token counts
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -17,10 +17,37 @@ Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, `/home/xena/.agents/skills
 
 ## Acceptance criteria
 
-- [ ] A run logs every ignored tag and each chunk's token counts with its timed word count.
-- [ ] The angle-bracket alternative has a test or is removed.
+- [x] A run logs every ignored tag and each chunk's token counts with its timed word count.
+- [x] The angle-bracket alternative has a test or is removed.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=8295eb05dbd2df5923989645a4f7ddf914c08bdf8c0a2e51fdc54b46aeed0985 -->
+
+Head: 5ac9274c2820b3b4f18efe4ff07b0666e04f2c51
+Criteria sha256: be774180db74602b0c6fe84c234e9d5440c9b69e73e0262b5ef0ea73dd91fc7f
+
+- reviewer: code-reviewer; review_sha 06fbd422edd308d14c6b7a8056848bef0ced749d; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-asr-gemini-skip-logging/reviewer-06fbd42.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha fdcf5bbb90e1e88d593e97c601d0464ac4bb79ea; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-asr-gemini-skip-logging/critic-fdcf5bb.json; findings: 0 blocker, 0 should-fix, 2 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337273/job/159493926745 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337273/job/159493926884 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337273/job/159493926362 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159494269397                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337161/job/159494056380 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337161/job/159494057006 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337161/job/159494056969 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337161/job/159494056885 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337161/job/159494057003 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51602337161/job/159494056774 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -58,19 +85,23 @@ criteria 1/2 met; not met: 1 (Normal parsed chunks log timed words, nested numer
 
 06fbd42 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-asr-gemini-skip-logging/reviewer-06fbd42.json
 criteria 2/2 met
+
 1. [I1] `` — info: Checks: git-ro HEAD equals 06fbd422edd308d14c6b7a8056848bef0ced749d; criteria_sha256 matches be774180...; git-ro status clean; test-first commit 2368fde verified test-only (tests/test_asr_gemini.py +68). Confirmed all 4 new cases fail against 2471d82:asr_gemini.py (23/24-char key prefix leaked; MAX_TOKENS and missing-word refusals logged nothing) and pass on 06fbd42 (including no-candidates logging). tests/test_asr_gemini.py passed (74 passed). No live API calls made and no key read.
 
 06fbd42 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-asr-gemini-skip-logging/reviewer-06fbd42.json
 criteria 2/2 met
+
 1. [I1] `` — info: Checks: git-ro HEAD equals 06fbd422edd308d14c6b7a8056848bef0ced749d; criteria_sha256 matches be774180...; git-ro status clean; test-first commit 2368fde verified test-only (tests/test_asr_gemini.py +68). Confirmed all 4 new cases fail against 2471d82:asr_gemini.py (23/24-char key prefix leaked; MAX_TOKENS and missing-word refusals logged nothing) and pass on 06fbd42 (including no-candidates logging). tests/test_asr_gemini.py passed (74 passed). No live API calls made and no key read.
 
 06fbd42 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-asr-gemini-skip-logging/reviewer-06fbd42.json
 criteria 2/2 met
+
 1. [I1] `` — info: Checks: git-ro HEAD equals 06fbd422edd308d14c6b7a8056848bef0ced749d; criteria_sha256 matches be774180...; git-ro status clean; test-first commit 2368fde verified test-only (tests/test_asr_gemini.py +68). Confirmed all 4 new cases fail against 2471d82:asr_gemini.py (23/24-char key prefix leaked; MAX_TOKENS and missing-word refusals logged nothing) and pass on 06fbd42 (including no-candidates logging). tests/test_asr_gemini.py passed (74 passed). No live API calls made and no key read.
 
 fdcf5bb critic @ critic: PASS, verdict file reviews/20261224-asr-gemini-skip-logging/critic-fdcf5bb.json
 criteria 2/2 met
 prior findings: reviewer-2471d82/S1 fixed, reviewer-2471d82/S2 fixed, reviewer-2471d82/I1 confirmed, reviewer-06fbd42/I1 confirmed
+
 1. [N1] `asr_gemini.py:623` — nit: The chunk log can raise and change behaviour. _log_chunk's print is not guarded, so an encode error inside it turns a good, billed chunk into a failure. A refused chunk's reason changes too. Probes through GeminiProvider.run(). A lone surrogate in a tag ('[\ud800] Okay.') on a normal UTF-8 pipe gives 'Gemini request failed after an earlier billed chunk (UnicodeEncodeError)'. A '[♪ música ♪]' tag with stdout forced to ASCII (PYTHONIOENCODING=ascii, or LANG=C with locale coercion and UTF-8 mode turned off) fails the same way. With LANG unset (the container default) Python switches to UTF-8 and the music tag logs fine. generate.py already logs file names that can be non-ASCII (for example generate.py:564), so a non-ASCII stdout would break elsewhere first, and a lone surrogate needs a malformed Google reply. Still, the brief asks that logging cannot raise. Wrapping the print in try/except (OSError, UnicodeError, ValueError), or printing an ascii()/backslashreplace form, would make that hold.
 2. [N2] `tests/test_asr_gemini.py:1` — nit: The no-candidates chunk log has no test. Removing both the emit in _parse_response's finish-reason except and the fallback log in _parse_and_log passes all 74 gemini tests. The reviewer checked it by probe only. The final self._redact(message) in _log_chunk is also unpinned (removing it passes), but it is redundant: tags are already redacted before shortening, and the other fields are numbers and field names.
 3. [I1] `asr_gemini.py:621` — info: Key leak checks. Dummy keys of 20, 23, 24, 25, 26 and 39 characters, placed as a tag, inside a looped reply and inside a word-mismatch reply: no 6-character or longer fragment of the key reached any log line or error. Redaction now runs before shortening (truncate-then-redact fails 2 tests, so reviewer 2471d82 S1 is fixed). A key of 25 or more characters cannot sit wholly inside a tag (tag body is 1-24 characters), so a tag can hold only a fragment. Redaction matches the full key, so a fragment that the reply itself contains is printed: a 24-character prefix of a 39-character key inside a tag logged 20 characters, and a key fragment used as a usageMetadata field name logged 30. That needs Google's transcript or usage object to contain the key, which travels only in the request header and is never in the audio. The HTTP error path still redacts before cutting at 300 characters (key at offset 290: no fragment).
