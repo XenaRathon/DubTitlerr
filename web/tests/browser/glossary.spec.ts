@@ -366,6 +366,7 @@ test('community glossaries: preview shows exactly what would be added before any
               fields: {},
             },
             skipped: { names: [], phrases: [], hard_fixes: [], arc_aliases: [], arc_waived: [], fields: [] },
+            skipped_reasons: [{ field: 'hard_fixes', key: 'the', reason: 'ordinary single English word' }],
             conflicts: [{ field: 'hard_fixes', key: 'zoro', local: 'Roronoa Zoro', shared: 'Wrong' }],
             rejected: [{ field: 'verified', reason: 'not a shareable key' }],
             changed: true,
@@ -403,6 +404,8 @@ test('community glossaries: preview shows exactly what would be added before any
   await expect(page.getByText('Fix: luffy → Monkey D. Luffy')).toBeVisible();
   await expect(page.getByText(/hard_fixes.*zoro/i)).toBeVisible();
   await expect(page.getByText(/verified/i)).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Skipped (not added)' })).toBeVisible();
+  await expect(page.getByText('Skipped: hard_fixes the — ordinary single English word')).toBeVisible();
   expect(applyPosts).toBe(0);
 });
 
@@ -625,6 +628,7 @@ test('previews and applies a real community glossary download from the fixture s
   await expect(page.getByText('Phrase: Gear Two')).toBeVisible();
   await expect(page.getByText('Fix: luffy → Monkey D. Luffy')).toBeVisible();
   await expect(page.getByText(/Rejected: verified/i)).toBeVisible();
+  await expect(page.getByText('Skipped: hard_fixes the — ordinary single English word')).toBeVisible();
   await expect(page.getByText(/Shared hard fixes are applied longest-phrase first/i)).toBeVisible();
   await page.getByRole('button', { name: 'Download / update' }).click();
   await expect(page.getByText(/Downloaded\. Added only the new entries/)).toBeVisible();

@@ -223,6 +223,24 @@ test('community preview summary lists every added kind exactly', async () => {
   assert.deepEqual(previewAddedSummary(null), []);
 });
 
+test('community skipped summary lists unsafe hard fixes with the reason', async () => {
+  const { previewSkippedSummary } = await import('../src/lib/glossary.js');
+  assert.deepEqual(
+    previewSkippedSummary({
+      skipped_reasons: [
+        { field: 'hard_fixes', key: 'luffy', reason: 'matches a local name' },
+        { field: 'hard_fixes', key: 'the', reason: 'ordinary single English word' },
+      ],
+    }),
+    [
+      'Skipped: hard_fixes luffy — matches a local name',
+      'Skipped: hard_fixes the — ordinary single English word',
+    ],
+  );
+  assert.deepEqual(previewSkippedSummary({ skipped_reasons: [] }), []);
+  assert.deepEqual(previewSkippedSummary(null), []);
+});
+
 test('community entry labels show title, year and whether it matches', async () => {
   const { communityEntryLabel } = await import('../src/lib/glossary.js');
   assert.equal(

@@ -156,7 +156,7 @@ def main():
                 "show": "Neon Harbor",
                 "names": ["Nami"],
                 "phrases": ["Gear Two"],
-                "hard_fixes": {"luffy": "Monkey D. Luffy"},
+                "hard_fixes": {"luffy": "Monkey D. Luffy", "the": "teh"},
                 "verified": ["Nami"],
                 "unknown_shared": "drop",
             },

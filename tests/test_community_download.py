@@ -6,6 +6,7 @@ No real network: every test serves its own index and entry bytes from a loopback
 import hashlib
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
@@ -250,6 +251,48 @@ def test_fetch_reports_http_and_offline_errors_cleanly(server):
         cg.fetch_index()
 
 
+def test_fetch_timeout_bounds_a_slow_drip_reply(monkeypatch):
+    stop = threading.Event()
+
+    class Drip(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            for _ in range(14):
+                if stop.is_set():
+                    return
+                try:
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                except OSError:
+                    return
+                stop.wait(0.05)
+
+        def log_message(self, *args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Drip)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    monkeypatch.setattr(cg, "INDEX_URL", base + "/index.json")
+    monkeypatch.setattr(cg, "RAW_BASE_URL", base + "/")
+    monkeypatch.setattr(cg, "FETCH_TIMEOUT", 0.25)
+    monkeypatch.setattr(cg, "FETCH_CONNECT_TIMEOUT", 0.15)
+    started = time.monotonic()
+    try:
+        with pytest.raises(ValueError, match="timed out"):
+            cg.fetch_index()
+        elapsed = time.monotonic() - started
+    finally:
+        stop.set()
+        httpd.shutdown()
+        httpd.server_close()
+        thread.join(timeout=5)
+    assert elapsed < 0.5, elapsed
+
+
 @pytest.mark.parametrize(
     "doc, match",
     [
@@ -363,17 +406,55 @@ def test_preview_lists_exact_additions_conflicts_and_rejected_fields_without_wri
     assert preview["source"]["sha256"] == entry["sha256"]
     assert preview["added"]["names"] == ["Nami", "Chopper"]
     assert preview["added"]["phrases"] == ["Gear Two"]
-    assert preview["added"]["hard_fixes"] == {"Luffy": "Monkey D. Luffy"}
+    assert preview["added"]["hard_fixes"] == {}
     assert preview["added"]["arc_aliases"] == {"A": "Alpha"}
     assert preview["added"]["arc_waived"] == ["S1"]
     assert preview["added"]["fields"] == {}
     assert preview["changed"] is True and preview["update_available"] is True
+    assert preview["skipped"]["hard_fixes"] == ["sanji", "Luffy"]
+    assert any(
+        r["field"] == "hard_fixes" and r["key"] == "Luffy" and "name" in r["reason"].lower() for r in preview["skipped_reasons"]
+    )
     assert any(c["field"] == "hard_fixes" and c["key"] == "zoro" and c["local"] == "Roronoa Zoro" for c in preview["conflicts"])
     rejected_fields = {r["field"] for r in preview["rejected"]}
     assert {"verified", "flagged", "unknown_shared"} <= rejected_fields
     assert p.read_bytes() == before
     assert [f for f in gdir.iterdir() if ".bak-" in f.name] == []
     assert [f for f in gdir.iterdir() if f.name.startswith(".glossary-")] == []
+
+
+def test_preview_reports_unsafe_hard_fixes_as_skipped_with_reasons(server, gdir):
+    local = _local_data()
+    local["phrases"] = ["Gear Five"]
+    local["hard_fixes"] = {"gomu gomu": "Gum Gum"}
+    p = _put_local(gdir, local)
+    before = p.read_bytes()
+    raw_bytes = _raw(
+        {
+            "show": SHOW,
+            "names": ["Luffy"],
+            "phrases": ["Gear Five"],
+            "hard_fixes": {
+                "luffy": "Monkey",
+                "the": "teh",
+                "gomu gomu no": "Rubber",
+                "xyzzy": "Plugh",
+            },
+        }
+    )
+    entry = _entry(raw_bytes=raw_bytes)
+    _serve_entry(server, entry, raw_bytes)
+    status, payload = cg.handle("GET", "/api/community/glossaries", {"show": SHOW, "entry": ENTRY_ID})
+    assert status == 200, payload
+    preview = payload["preview"]
+    assert preview["added"]["hard_fixes"] == {"xyzzy": "Plugh"}
+    assert preview["skipped"]["hard_fixes"] == ["luffy", "the", "gomu gomu no"]
+    reasons = {(r["field"], r["key"]): r["reason"].lower() for r in preview["skipped_reasons"]}
+    assert "name" in reasons[("hard_fixes", "luffy")]
+    assert "ordinary" in reasons[("hard_fixes", "the")]
+    assert "local" in reasons[("hard_fixes", "gomu gomu no")]
+    assert p.read_bytes() == before
+    assert [f for f in gdir.iterdir() if ".bak-" in f.name] == []
 
 
 def test_listing_without_show_returns_the_index_and_requires_no_local_file(server, gdir):
@@ -411,7 +492,7 @@ def test_apply_adds_only_preserves_local_fixes_and_review_state_and_writes_one_a
     disk = json.loads(p.read_text(encoding="utf-8"))
     assert disk["names"] == before["names"] + ["Nami", "Chopper"]
     assert disk["phrases"] == before["phrases"] + ["Gear Two"]
-    assert disk["hard_fixes"] == {"zoro": "Roronoa Zoro", "sanji": "Vinsmoke Sanji", "Luffy": "Monkey D. Luffy"}
+    assert disk["hard_fixes"] == {"zoro": "Roronoa Zoro", "sanji": "Vinsmoke Sanji"}
     for key in ("verified", "flagged", "known", "acquired", "_curated", "unanchored_repair", "arc_tags", "unknown_key"):
         assert disk[key] == before[key], key
     assert disk["show"] == SHOW and disk["wiki"] == "https://local.fandom.com"
