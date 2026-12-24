@@ -11,8 +11,9 @@ This tool gates on completion instead: a valid `.dubtitles.done` stamp (common.s
 that matches the episode's current video is the same claim mux.py itself relies on to skip
 a re-mux -- "this episode's dubtitle track is the one actually in the file". Every episode
 that passes is exported with `"status": "unreviewed"` in its manifest entry, or
-`"partially_reviewed"` when at least one human verdict applies to a line queued for it;
-nothing is marked complete `"reviewed"` yet, because unflagged lines may still need fixes.
+`"partially_reviewed"` when at least one human verdict names a line the episode contains
+(queued, settled before queueing, or never opened); nothing is marked complete `"reviewed"`
+yet, because unflagged lines may still need fixes.
 The repository README says so up front. Decision 11 is untouched; export_reviewed.py's
 stricter manifest remains the tool for a future reviewed release.
 
@@ -692,34 +693,41 @@ def read_manifest(path: str) -> dict:
     return out
 
 
-def episode_verdict_count(stem: str, store: dict) -> int:
-    """How many stored human verdicts apply to one episode.
+def _episode_card_texts(stem: str) -> list:
+    """The original dialogue lines in this episode's conf.json, or [] when it is unreadable."""
+    try:
+        with open(out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:
+            cards = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(cards, list):
+        return []
+    return [
+        card["text"] for card in cards if isinstance(card, dict) and isinstance(card.get("text"), str) and card["text"].strip()
+    ]
 
-    A show-wide text-pair decision counts when it matches a line queued for this episode
-    (`original_text`, `proposed_text`), and an episode-scoped removal counts when it names
-    this episode and matches a queued line. One show-wide verdict can therefore mark
-    several episodes. Kept as the single rule for this question so it can change (for
-    example, to only episodes the reviewer worked on) without touching the export path."""
+
+def episode_verdict_count(stem: str, store: dict) -> int:
+    """How many lines a human has judged in this episode.
+
+    ANY episode containing a line she ruled on counts: a show-wide verdict applies by
+    ORIGINAL text (`decisions.for_orig`) to every card in the episode's conf.json and every
+    queued line, so it counts even when the verdict settled the line before any queue entry
+    existed, or when she never opened that episode. An episode-scoped removal counts only
+    for the episode it names. Kept as the single rule for this question so it can change
+    without touching the export path."""
     if not isinstance(store, dict):
         return 0
-    queue = unresolved.items(stem)
-    if not queue:
-        return 0
-    decided = {(entry.get("orig"), entry.get("proposed")) for entry in store.get("decisions", []) if isinstance(entry, dict)}
-    removed = {
-        (entry.get("orig"), entry.get("proposed")) for entry in decisions.removals_for(store, stem) if isinstance(entry, dict)
-    }
-    count = 0
-    for entry in queue:
-        if not isinstance(entry, dict):
-            continue
-        pair = (
-            decisions.key(str(entry.get("original_text", ""))),
-            decisions.key(str(entry.get("proposed_text", ""))),
-        )
-        if pair in decided or pair in removed:
-            count += 1
-    return count
+    texts = _episode_card_texts(stem)
+    texts.extend(
+        text
+        for entry in unresolved.items(stem)
+        if isinstance(entry, dict)
+        for text in [entry.get("original_text")]
+        if isinstance(text, str) and text.strip()
+    )
+    judged_lines = {decisions.key(text) for text in texts if decisions.for_orig(store, text)}
+    return len(judged_lines) + len(decisions.removals_for(store, stem))
 
 
 def _published_files_exist(out_root: str, entry: dict) -> bool:
@@ -818,6 +826,33 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
     return entries, stats
 
 
+def _load_decision_store(show: str, decisions_dir: str) -> dict:
+    """Load the show's verdict store; say why when an existing file is unreadable.
+
+    `decisions.load` deliberately falls back to {} for unreadable or corrupt stores. That
+    fallback is right for not failing the run, but silent: every partially_reviewed episode
+    would publish as unreviewed with nothing explaining the drop. Keep the fallback and log
+    the reason instead."""
+    path = decisions.path_for(show, decisions_dir)
+    reason = None
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        reason = str(exc)
+    else:
+        if not isinstance(doc, dict):
+            reason = "not a JSON object"
+    if reason is not None:
+        print(
+            f"warning: decision store {path} is unreadable ({reason}); every episode will publish as unreviewed",
+            file=sys.stderr,
+        )
+    return decisions.load(show, decisions_dir)
+
+
 def write_manifest(path: str, entries: list) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     data = (json.dumps(entries, indent=2) + "\n").encode("utf-8")
@@ -846,7 +881,7 @@ def main(argv=None):
 
     stems = completed_episodes(args.show, args.media_root)
     published = read_manifest(args.manifest)
-    store = decisions.load(args.show, args.decisions_dir)
+    store = _load_decision_store(args.show, args.decisions_dir)
     entries, stats = plan_export(stems, args.out, published, store=store)
     # A manifest file's EXISTENCE is the claim "this show is published". Creating one for a
     # show that exported nothing makes that claim falsely -- and the publish script runs
