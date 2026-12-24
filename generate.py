@@ -61,6 +61,7 @@ import time
 
 from faster_whisper import WhisperModel
 
+import asr_provider
 import asr_result
 import common
 import glossary
@@ -122,6 +123,7 @@ COMPUTE = os.environ.get("COMPUTE_TYPE", "int8")
 ASR_DEVICE = os.environ.get("ASR_DEVICE", "cuda")
 MODEL_DIR = os.environ.get("MODEL_DIR", "/subgen/models")
 AUDIOCPP_BACKENDS = ("audiocpp", "audio.cpp", "cohere")
+LOCAL_FASTER_WHISPER_BACKENDS = ("faster-whisper", "whisper")
 AUDIOCPP_DEFAULT_MODEL = "cohere-transcribe-2.gguf"
 AUDIOCPP_BATCH_DEFAULT = 4
 AUDIOCPP_BATCH_MAX = 64
@@ -146,9 +148,35 @@ def _asr_backend() -> str:
     return os.environ.get("ASR_BACKEND", "").strip().lower()
 
 
+def _provider_name() -> str | None:
+    """The selected hosted ASR provider name, or None for the built-in local backends.
+
+    An unregistered or mistyped non-empty value raises ASRProviderError instead of
+    silently falling back to local faster-whisper."""
+    backend = _asr_backend()
+    if not backend or backend in AUDIOCPP_BACKENDS or backend in LOCAL_FASTER_WHISPER_BACKENDS:
+        return None
+    if asr_provider.is_registered(backend):
+        return asr_provider.normalize_provider_name(backend)
+    raise asr_provider.ASRProviderError(
+        f"unknown ASR_BACKEND {backend!r}: unregistered or mistyped backend; it is not a built-in local "
+        "backend (faster-whisper, whisper, audiocpp, audio.cpp, cohere) and no hosted ASR provider is "
+        "registered under that name; refusing to fall back to faster-whisper"
+    )
+
+
 def _backend_name() -> str:
     """Canonical backend name for logs and decoder identity."""
-    return "audiocpp" if _asr_backend() in AUDIOCPP_BACKENDS else "faster-whisper"
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        return "audiocpp"
+    provider = _provider_name()
+    return provider if provider else "faster-whisper"
+
+
+def _model_identity_value() -> str:
+    """The model label stored in decoder identity, words.json and lastrun.json."""
+    provider = _provider_name()
+    return f"provider:{provider}" if provider else MODEL
 
 
 def _audiocpp_model_path() -> tuple[str, str]:
@@ -216,7 +244,7 @@ def decoder_identity() -> dict:
     decoder's transcript. Old faster-whisper words.json files lack ``backend`` and are
     treated by common.read_words as unknown-field, not as a mismatch, so they stay valid."""
     ident = {
-        "model": MODEL,
+        "model": _model_identity_value(),
         "initial_prompt": INITIAL_PROMPT,
         "compute_type": COMPUTE,
         "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
@@ -266,6 +294,8 @@ def _note_words_stats(rec):
 def _model_version() -> str:
     """The selected ASR backend's version, for the lastrun.json audit trail. faster-whisper's is read from the
     already-imported module (real or the tests' stub); audio.cpp's module is imported lazily only when selected."""
+    if _provider_name():
+        return "provider"
     if _asr_backend() in AUDIOCPP_BACKENDS:
         import asr_audiocpp
 
@@ -274,8 +304,95 @@ def _model_version() -> str:
     return getattr(fw, "__version__", "unknown") if fw is not None else "unknown"
 
 
+PROVIDER_CHECK_CACHE_FILE = ".asr_provider_check.json"
+
+
+def _provider_check_cache_path() -> str:
+    """The provider test-clip pass cache lives under CONFIG_DIR, not GLOSSARY_DIR.
+
+    GLOSSARY_DIR's *.json files are listed as glossaries by the review server; a cache
+    file there would appear as a fake show. CONFIG_DIR is the shared config volume."""
+    config_dir = os.environ.get("CONFIG_DIR", "/config").strip() or "/config"
+    return os.path.join(config_dir, PROVIDER_CHECK_CACHE_FILE)
+
+
+def _provider_check_key(provider_name: str, clip_path: str) -> str | None:
+    """Cache key: provider, test-clip content hash, and the decoder identity.
+
+    The per-show initial prompt is deliberately excluded: the clip check runs with the
+    provider's default request, so including a show's glossary prompt would miss the cache
+    for every show in every sweep."""
+    try:
+        digest = hashlib.sha256()
+        with open(clip_path, "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                digest.update(chunk)
+    except OSError:
+        return None
+    identity = {k: v for k, v in decoder_identity().items() if k != "initial_prompt"}
+    return json.dumps(
+        {"provider": provider_name, "clip_sha256": digest.hexdigest(), "identity": identity},
+        sort_keys=True,
+    )
+
+
+def _read_provider_check_cache() -> set:
+    try:
+        with open(_provider_check_cache_path(), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return set()
+    passed = doc.get("passed") if isinstance(doc, dict) else None
+    if not isinstance(passed, list):
+        return set()
+    return {key for key in passed if isinstance(key, str)}
+
+
+def _write_provider_check_cache(passed: set) -> None:
+    path = _provider_check_cache_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        common.write_json_atomic(path, {"passed": sorted(passed)}, indent=2, trailing_newline=True)
+    except OSError as e:
+        log("provider check cache write failed:", e)
+
+
+def _invalidate_provider_check_cache(provider_name: str | None = None, clip_path: str | None = None) -> None:
+    """Drop the cached test-clip pass for the current provider/clip/identity."""
+    if provider_name is None:
+        try:
+            provider_name = _provider_name()
+        except asr_provider.ASRProviderError:
+            provider_name = None
+    if not provider_name:
+        return
+    if clip_path is None:
+        clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
+    cache_key = _provider_check_key(provider_name, clip_path)
+    if not cache_key:
+        return
+    passed = _read_provider_check_cache()
+    if cache_key in passed:
+        passed.discard(cache_key)
+        _write_provider_check_cache(passed)
+
+
 def _load_model():
-    """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected."""
+    """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected,
+    or a registered hosted provider's adapter after its test clip proves it returns word timestamps."""
+    provider_name = _provider_name()
+    if provider_name:
+        provider = asr_provider.create_provider(provider_name)
+        clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
+        cache_key = _provider_check_key(provider_name, clip_path)
+        passed = _read_provider_check_cache() if cache_key else set()
+        if cache_key and cache_key in passed:
+            return asr_provider.ProviderModel(provider)
+        provider.check_word_timestamps(clip_path)
+        if cache_key:
+            passed.add(cache_key)
+            _write_provider_check_cache(passed)
+        return asr_provider.ProviderModel(provider)
     if _asr_backend() in AUDIOCPP_BACKENDS:
         import asr_audiocpp
 
@@ -636,7 +753,7 @@ def write_words(
     doc = {
         "schema_version": WORDS_SCHEMA_VERSION,
         "transcribe_version": TRANSCRIBE_VERSION,
-        "model": MODEL,
+        "model": identity.get("model", MODEL),
         "initial_prompt": initial_prompt,
         "compute_type": COMPUTE,
         "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
@@ -1310,22 +1427,43 @@ def _segs_to_words(segs):
     return words, segments
 
 
-def _transcribe_wav(wav):
+def _transcribe_wav(wav, duration_seconds=None):
     """Run the configured ASR model over one extracted WAV and return real segments."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
-    segs, _info = WMODEL.transcribe(
-        wav,
-        language="en",
-        task="transcribe",
-        beam_size=beam_size,
-        best_of=beam_size,
-        word_timestamps=True,
-        vad_filter=False,
-        condition_on_previous_text=False,
-        no_speech_threshold=0.9,
-        log_prob_threshold=-2.0,  # max coverage: VAD was removing
-        initial_prompt=INITIAL_PROMPT,
-    )  # music-masked dialogue (the 18-20min
+    try:
+        if duration_seconds is None or not isinstance(WMODEL, asr_provider.ProviderModel):
+            raw = WMODEL.transcribe(
+                wav,
+                language="en",
+                task="transcribe",
+                beam_size=beam_size,
+                best_of=beam_size,
+                word_timestamps=True,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.9,
+                log_prob_threshold=-2.0,  # max coverage: VAD was removing
+                initial_prompt=INITIAL_PROMPT,
+            )
+        else:
+            raw = WMODEL.transcribe(
+                wav,
+                language="en",
+                task="transcribe",
+                beam_size=beam_size,
+                best_of=beam_size,
+                word_timestamps=True,
+                vad_filter=False,
+                condition_on_previous_text=False,
+                no_speech_threshold=0.9,
+                log_prob_threshold=-2.0,  # max coverage: VAD was removing
+                initial_prompt=INITIAL_PROMPT,
+                duration_seconds=duration_seconds,
+            )
+    except asr_provider.ASRWordTimestampsError:
+        _invalidate_provider_check_cache()
+        raise
+    # music-masked dialogue (the 18-20min
     # Buster Call scene) before whisper saw it -> big gaps. VAD off + loose thresholds keep it;
     # B1 + the LLM repair clean the resulting silence/music hallucinations (tuning deferred).
     # condition_on_previous_text=False is now also FORCED BY VRAM, not only by the
@@ -1346,7 +1484,11 @@ def _transcribe_wav(wav):
     # initial_prompt still biases names; C1 correction + the LLM repair restore cross-line context.
     # (hallucination_silence_threshold also removed — it skipped real speech.)
     # Consume the (lazy) generator while the wav still exists, then adapt it to the
-    # shared ASRResult shape (unknown confidence stays None).
+    # shared ASRResult shape (unknown confidence stays None). A hosted provider adapter
+    # already returns an ASRResult directly.
+    if isinstance(raw, asr_result.ASRResult):
+        return raw
+    segs, _info = raw
     return _coerce_asr_result(list(segs))
 
 
@@ -1439,7 +1581,7 @@ def process(video):
             open(fail, "w").close()  # mark in-flight (a segfault here leaves the
         except OSError:
             pass  # marker, so a resume skips this poison file)
-        segs = _transcribe_wav(wav)
+        segs = _transcribe_wav(wav, duration_seconds=audio_duration)
     return _commit_transcription(video, stem, idx, fail, segs, audio_duration)
 
 
@@ -1493,9 +1635,9 @@ def _commit_batch_item(item, segs, results):
 
 
 def _transcribe_one_batch_item(item, results):
-    video, _stem, _idx, _fail, wav, _audio_duration = item
+    video, _stem, _idx, _fail, wav, audio_duration = item
     try:
-        segs = _transcribe_wav(wav)
+        segs = _transcribe_wav(wav, duration_seconds=audio_duration)
     except RuntimeError:
         raise
     except Exception as e:
@@ -1579,7 +1721,7 @@ def build_lastrun(show, elapsed_s, episodes_total, transcribed, totals, census, 
         "words_missing": words_totals.get("words_missing", 0),
         "words_version_mismatch": words_totals.get("words_version_mismatch", 0),
         "words_reused": words_totals.get("words_reused", 0),
-        "model": MODEL,
+        "model": _model_identity_value(),
         "model_version": _model_version(),
         "glossary_version": _glossary_version(),
     }
@@ -1778,6 +1920,11 @@ def main():
         files = ordering.order_files(files, ordering.read_start(os.environ.get("SHOW_NAME", "")))
     else:
         files = args
+    try:
+        provider_name = _provider_name()
+    except asr_provider.ASRProviderError as e:
+        log(f"FATAL: {e}")
+        sys.exit(2)
     load_glossary()
 
     # Cheap pre-filter (stat only, no ffprobe/model): drop files already done so a perpetual
@@ -1819,8 +1966,10 @@ def main():
             sys.exit(2)
         batch_source = "env AUDIOCPP_BATCH_SIZE" if os.environ.get("AUDIOCPP_BATCH_SIZE", "").strip() else "default"
         log(f"asr batch size={batch_size} source={batch_source}")
+    elif provider_name:
+        log(f"asr backend={provider_name} model={_model_identity_value()} source=registered provider")
     log(
-        f"model={MODEL} compute={COMPUTE} require_eng={os.environ.get('REQUIRE_ENG', '1')} "
+        f"model={_model_identity_value()} compute={COMPUTE} require_eng={os.environ.get('REQUIRE_ENG', '1')} "
         f"files={len(files)} todo={len(todo)} "
         f"transcribe={len(transcribe_todo)} text={len(text_todo)} "
         f"transcribe_stale={census['transcribe_stale']} text_stale={census['text_stale']}"
@@ -1835,7 +1984,11 @@ def main():
         # the loops below break on their first check; do not pay the load for nothing
         log("stop requested: not loading the model")
     elif transcribe_todo:
-        globals()["WMODEL"] = _load_model()
+        try:
+            globals()["WMODEL"] = _load_model()
+        except asr_provider.ASRProviderError as e:
+            log(f"FATAL: {e}")
+            sys.exit(2)
     else:
         log("text-tier work only — skipping the model load")
     t0 = time.monotonic()  # V2 C1: per-show run summary
@@ -1871,6 +2024,16 @@ def main():
                     for k in totals:
                         totals[k] += _LAST_STATS.get(k, 0)
             except Exception as e:
+                if isinstance(e, asr_provider.ASRWordTimestampsError):
+                    # A cached clip pass hid a provider that stopped returning timed words:
+                    # drop the pass and stop the show instead of re-billing episodes.
+                    _invalidate_provider_check_cache()
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
+                    log(f"FATAL: {e}")
+                    sys.exit(2)
                 log("  ERROR", type(e).__name__, e)
                 # V2 C15: gate on the exception TYPE, not a substring match on "cuda" in the
                 # message/stacktrace. faster-whisper/ctranslate2 raise RuntimeError for real

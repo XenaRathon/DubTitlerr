@@ -49,14 +49,28 @@ class ASRSegment:
 
 @dataclass
 class ASRResult:
-    """A transcription result with a required, explicit confidence provenance."""
+    """A transcription result with a required, explicit confidence provenance.
+
+    ``cost_usd`` is the optional per-request cost reported by a hosted provider; local
+    backends leave it ``None``.
+    """
 
     segments: list[ASRSegment]
     confidence_source: ConfidenceSource
+    cost_usd: float | None = None
 
     def __post_init__(self) -> None:
         if self.confidence_source not in CONFIDENCE_SOURCES:
             raise ValueError(f"confidence_source must be one of {', '.join(CONFIDENCE_SOURCES)}; got {self.confidence_source!r}")
+
+
+def has_word_timestamps(result: ASRResult) -> bool:
+    """True when the result carries at least one timed word with non-empty text."""
+    return any(
+        word.word.strip() and word.start is not None and word.end is not None
+        for segment in result.segments
+        for word in segment.words
+    )
 
 
 def _get(obj, name, default=None):
