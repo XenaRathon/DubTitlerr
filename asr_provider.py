@@ -12,9 +12,15 @@ The base class owns the policy every provider must obey:
 
 * the API key is read from the environment variable *named* by ``api_key_env`` (or the
   ``ASR_API_KEY_ENV`` setting), never stored on the provider or put in a message;
-* :meth:`ASRProvider.pre_request` is the pre-request hook where the monthly spending
-  limit can refuse a request before it is sent; :meth:`ASRProvider.estimate_cost` is
-  its optional estimate hook;
+* :meth:`ASRProvider.run` enforces the monthly spending limit through
+  :mod:`spend_ledger` before every request: it reserves :meth:`ASRProvider.estimate_cost`
+  under a durable lock and raises :class:`ASRSpendLimitError` for a request that would take
+  the month's estimated spend over ``ASR_MONTHLY_LIMIT_USD`` (or a provider with no known
+  price or a zero estimate while the limit is on); :meth:`ASRProvider.pre_request` remains
+  the provider-specific pre-request hook;
+* providers must not retry inside :meth:`ASRProvider.transcribe`: every retry is a
+  separately billed request and must be routed through :meth:`ASRProvider.run` (``run()``)
+  so the spending ledger reserves each attempt;
 * :meth:`ASRProvider.check_word_timestamps` runs a short test clip at setup and refuses
   a service that returns no word timestamps, before any episode audio is sent;
 * any provider failure becomes one :class:`ASRProviderError`; the pipeline never falls
@@ -31,6 +37,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import asr_result
+import spend_ledger
 
 PROVIDER_NAME_RE = re.compile(r"[a-z0-9][a-z0-9._-]{0,63}")
 _RESERVED_NAMES = frozenset(("audiocpp", "audio.cpp", "cohere", "faster-whisper", "whisper"))
@@ -49,6 +56,15 @@ class ASRWordTimestampsError(ASRProviderError):
 
     This is a setup failure: the pipeline stops the show and drops any cached
     test-clip pass instead of re-billing episode audio on every sweep.
+    """
+
+
+class ASRSpendLimitError(ASRProviderError):
+    """The monthly spending limit refused a request before it was sent.
+
+    The generate loop stops the whole sweep on this error (clearing the in-flight
+    marker without recording a failed episode), because cheaper later episodes
+    could otherwise still spend while the limit is already reached.
     """
 
 
@@ -78,7 +94,16 @@ class ASRRequest:
 
 
 class ASRProvider(ABC):
-    """The single interface a hosted speech service implements to join the pipeline."""
+    """The single interface a hosted speech service implements to join the pipeline.
+
+    Provider contract:
+    * ``estimate_cost`` returns a positive finite USD estimate, or ``None`` when it cannot
+      price the request; never return ``0`` as a placeholder (a zero estimate is refused
+      like an unknown price while the monthly limit is on).
+    * ``transcribe`` must not retry internally: each retry is a separately billed request
+      and must be routed through ``run()`` so the spending ledger reserves it before it is
+      sent.
+    """
 
     name: str = ""
     #: Fixed environment variable NAME holding this provider's API key. When empty,
@@ -102,20 +127,29 @@ class ASRProvider(ABC):
         return value or None
 
     def estimate_cost(self, request: ASRRequest) -> float | None:
-        """Estimate one request's cost in USD; None when the provider cannot estimate it."""
+        """Estimate one request's cost in USD, or None when it cannot be priced.
+
+        Return a positive finite number, or ``None`` when the duration or rate is unknown.
+        Never return ``0`` as a placeholder: while the monthly limit is on, a zero estimate
+        is treated as unknown and the request is refused like a missing price."""
         return None
 
     def pre_request(self, request: ASRRequest) -> None:
-        """Pre-request hook (spending limit lives here in a later story).
+        """Provider-specific pre-request hook.
 
         Called before every :meth:`transcribe`. Raising :class:`ASRProviderError`
-        refuses the request before it is sent.
-        """
+        refuses the request before it is sent. The monthly spending limit itself is
+        enforced by :meth:`run` after this hook and before ``transcribe``, so it cannot
+        be bypassed by a provider that overrides this method."""
         return None
 
     @abstractmethod
     def transcribe(self, request: ASRRequest) -> asr_result.ASRResult:
-        """Transcribe one request and return the shared ASRResult shape with word timestamps."""
+        """Transcribe one request and return the shared ASRResult shape with word timestamps.
+
+        Do not retry inside this method: each attempt is a separately billed request and
+        must be routed through :meth:`ASRProvider.run` (``run()``) so the spending ledger
+        reserves it before it is sent."""
 
     def label(self) -> str:
         """The provider's display name for safe log and error messages."""
@@ -133,19 +167,54 @@ class ASRProvider(ABC):
                 text = text.replace(secret, "[redacted]")
         return text
 
+    def _settle_quietly(self, reservation, *, cost_usd=None, failed: bool = False) -> None:
+        """Settle a reservation without letting a ledger write failure lose a billed result.
+
+        The reservation is already durable on disk at its estimated cost; if updating it
+        fails after the call, warn and keep that estimate rather than raising and making
+        the caller re-send (and double-bill) the request."""
+        if not reservation:
+            return
+        try:
+            spend_ledger.settle(reservation, cost_usd=cost_usd, failed=failed)
+        except (spend_ledger.SpendLimitError, OSError) as exc:
+            print(
+                f"WARNING: could not update the ASR spending ledger for {self.label()!r}; "
+                f"the reserved estimate stays recorded: {self._redact(str(exc))}",
+                flush=True,
+            )
+
     def run(self, request: ASRRequest) -> asr_result.ASRResult:
-        """Invoke one provider request with the shared pre-checks and typed error boundary."""
+        """Invoke one provider request with the shared spending ledger, pre-checks and typed error boundary.
+
+        The reservation is durable before the request is sent and kept when the request
+        fails, covering retries, possibly-billed failures and the setup test clip. A
+        refund/actual-cost update that cannot be written is warned about and leaves the
+        reservation in place instead of dropping the already-billed result. Providers
+        must report ``ASRResult.cost_usd=None`` (not ``0.0``) when the actual cost is
+        unknown; zero and non-numeric values keep the estimated reservation."""
+        reservation = None
         try:
             self.pre_request(request)
+            reservation = spend_ledger.reserve(self.label(), self.estimate_cost(request))
             result = self.transcribe(request)
+        except spend_ledger.SpendLimitError as exc:
+            raise ASRSpendLimitError(self._redact(str(exc))) from None
+        except ASRSpendLimitError as exc:
+            self._settle_quietly(reservation, failed=True)
+            raise ASRSpendLimitError(self._redact(str(exc))) from None
         except ASRProviderError as exc:
+            self._settle_quietly(reservation, failed=True)
             raise ASRProviderError(self._redact(str(exc))) from None
         except Exception as exc:  # noqa: BLE001 - every provider failure becomes one typed error
+            self._settle_quietly(reservation, failed=True)
             # Never include the underlying message: an HTTP/client exception can echo a
             # key or request URL. Only the exception class name is safe diagnostics.
             raise ASRProviderError(self._redact(f"ASR provider {self.label()!r} request failed ({type(exc).__name__})")) from None
         if not isinstance(result, asr_result.ASRResult):
+            self._settle_quietly(reservation, failed=True)
             raise ASRProviderError(f"ASR provider {self.label()!r} returned an invalid result (expected ASRResult)")
+        self._settle_quietly(reservation, cost_usd=result.cost_usd)
         return result
 
     def check_word_timestamps(self, clip_path: str, duration_seconds: float | None = None) -> None:

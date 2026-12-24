@@ -111,8 +111,12 @@ def register_provider():
 
 @pytest.fixture(autouse=True)
 def _isolated_provider_check_cache(monkeypatch, tmp_path):
-    """The provider test-clip pass cache lives under CONFIG_DIR; isolate it per test."""
+    """The provider test-clip pass cache lives under CONFIG_DIR; isolate it per test.
+
+    These seam tests use stub providers with no known price; the spending limit has its own
+    tests in test_asr_spend.py, so turn the limit off here."""
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0")
     monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "glossaries"))
 
 

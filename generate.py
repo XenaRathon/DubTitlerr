@@ -70,6 +70,7 @@ import ordering
 import punctuation
 import qc
 import reflow
+import spend_ledger
 from common import (
     STAMP_SUFFIX,
     TRANSCRIBE_VERSION,
@@ -377,12 +378,57 @@ def _invalidate_provider_check_cache(provider_name: str | None = None, clip_path
         _write_provider_check_cache(passed)
 
 
-def _load_model():
+def _log_asr_sweep_estimate(provider, videos) -> None:
+    """Log the sweep's estimated hosted spend and how many episodes fit under the monthly limit."""
+    estimates = []
+    for video in videos:
+        try:
+            duration = media_duration(str(video))
+        except Exception:  # noqa: BLE001 - an unreadable file means unknown duration, never a crash before the sweep
+            duration = None
+        try:
+            estimates.append(provider.estimate_cost(asr_provider.ASRRequest(audio_path=str(video), duration_seconds=duration)))
+        except Exception:  # noqa: BLE001 - an estimation failure means unknown price, not a crash before the sweep
+            estimates.append(None)
+    report = spend_ledger.estimate_sweep(estimates)
+    label = provider.label()
+    episodes = report["episodes"]
+    limit = report["limit_usd"]
+    spent = report["spent_usd"]
+    if not report["known_price"]:
+        if report["limit_enabled"]:
+            log(
+                f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost unknown; "
+                f"spent ${spent:.2f} of ${limit:.2f} limit; provider {label!r} has no known price so the "
+                f"monthly spending limit cannot enforce it; the limit cannot be enforced for this service — "
+                f"set {spend_ledger.MONTHLY_LIMIT_ENV}=0 to turn the limit off; 0 of {episodes} episodes fit under the limit"
+            )
+        else:
+            log(
+                f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost unknown; "
+                f"monthly spending limit is off; all {episodes} episode(s) fit"
+            )
+        return
+    total = report["estimated_cost_usd"]
+    if not report["limit_enabled"]:
+        log(
+            f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost ${total:.2f}; "
+            f"monthly spending limit is off; all {episodes} episode(s) fit"
+        )
+        return
+    log(
+        f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost ${total:.2f}; "
+        f"spent ${spent:.2f} of ${limit:.2f} limit; {report['fits']} of {episodes} episodes fit under the limit"
+    )
+
+
+def _load_model(provider=None):
     """Build the selected backend's model: faster-whisper by default, asr_audiocpp.AudioCppModel when selected,
     or a registered hosted provider's adapter after its test clip proves it returns word timestamps."""
     provider_name = _provider_name()
     if provider_name:
-        provider = asr_provider.create_provider(provider_name)
+        if provider is None:
+            provider = asr_provider.create_provider(provider_name)
         clip_path = os.environ.get("ASR_PROVIDER_TEST_CLIP", "").strip()
         cache_key = _provider_check_key(provider_name, clip_path)
         passed = _read_provider_check_cache() if cache_key else set()
@@ -1638,7 +1684,7 @@ def _transcribe_one_batch_item(item, results):
     video, _stem, _idx, _fail, wav, audio_duration = item
     try:
         segs = _transcribe_wav(wav, duration_seconds=audio_duration)
-    except RuntimeError:
+    except (RuntimeError, asr_provider.ASRSpendLimitError):
         raise
     except Exception as e:
         log("  ERROR", type(e).__name__, e)
@@ -1667,7 +1713,7 @@ def process_batch(videos, *, prepared=None):
             return results
         try:
             batch_out = list(_transcribe_batch_wavs([item[4] for item in ready]))
-        except RuntimeError:
+        except (RuntimeError, asr_provider.ASRSpendLimitError):
             raise
         except Exception as e:
             for _video, _stem, _idx, fail, _wav, _duration in ready:
@@ -1875,6 +1921,16 @@ def _batch_transcribe(videos, batch_size, sweep):
                 _run_status(v, sweep)
             try:
                 results = process_batch(batch, prepared=prepared)
+            except asr_provider.ASRSpendLimitError as e:
+                _cleanup_prepared(next_future)
+                next_future = None
+                for v in batch:
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
+                log(f"FATAL: {e}")
+                sys.exit(2)
             except Exception as e:
                 _cleanup_prepared(next_future)
                 next_future = None
@@ -1980,12 +2036,20 @@ def main():
     # The model is loaded ONLY when something actually needs the decoder. A text-only
     # sweep otherwise paid a ~40s GPU model load to perform zero transcription, which
     # would have made the cheap tier quietly not cheap.
+    provider = None
+    if provider_name and transcribe_todo:
+        try:
+            provider = asr_provider.create_provider(provider_name)
+            _log_asr_sweep_estimate(provider, transcribe_todo)
+        except (asr_provider.ASRProviderError, spend_ledger.SpendLimitError) as e:
+            log(f"FATAL: {e}")
+            sys.exit(2)
     if transcribe_todo and common.stop_requested():
         # the loops below break on their first check; do not pay the load for nothing
         log("stop requested: not loading the model")
     elif transcribe_todo:
         try:
-            globals()["WMODEL"] = _load_model()
+            globals()["WMODEL"] = _load_model(provider) if provider is not None else _load_model()
         except asr_provider.ASRProviderError as e:
             log(f"FATAL: {e}")
             sys.exit(2)
@@ -2024,6 +2088,16 @@ def main():
                     for k in totals:
                         totals[k] += _LAST_STATS.get(k, 0)
             except Exception as e:
+                if isinstance(e, asr_provider.ASRSpendLimitError):
+                    # The monthly limit is reached: stop the sweep so later cheaper
+                    # episodes cannot still spend, remove the in-flight marker and do not
+                    # record a failed episode or crash file.
+                    try:
+                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                    except OSError:
+                        pass
+                    log(f"FATAL: {e}")
+                    sys.exit(2)
                 if isinstance(e, asr_provider.ASRWordTimestampsError):
                     # A cached clip pass hid a provider that stopped returning timed words:
                     # drop the pass and stop the show instead of re-billing episodes.
