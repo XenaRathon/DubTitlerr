@@ -1,6 +1,6 @@
 # fix(asr): a short empty Gemini tail must not fail the episode
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -20,10 +20,37 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 ## Acceptance criteria
 
-- [ ] An episode with a short trailing piece that returns nothing still completes, and the gap is logged.
-- [ ] An empty reply for a normal chunk with speech is still refused.
+- [x] An episode with a short trailing piece that returns nothing still completes, and the gap is logged.
+- [x] An empty reply for a normal chunk with speech is still refused.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=a95979f78ec1a896b6d05bfaf44344d7339780ff6705d46fffbbcb331758f83c -->
+
+Head: b6ade0ab60269c8ae813c62434e591daa8026982
+Criteria sha256: 144160909d40add337142a878e6e7b24861eb83e89e94fb9067a61909953ec75
+
+- reviewer: code-reviewer; review_sha cb39d7dac73c440651b69e9daa83d531925284b0; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-gemini-empty-tail/reviewer-cb39d7d.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha cb39d7dac73c440651b69e9daa83d531925284b0; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-gemini-empty-tail/critic-cb39d7d.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643792907/job/159632677434 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643792907/job/159632677098 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643792907/job/159632677531 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159632960967                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643797535/job/159632686631 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643797535/job/159632686566 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643797535/job/159632686195 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643797535/job/159632686601 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643797535/job/159632686684 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51643797535/job/159632686742 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -80,15 +107,18 @@ criteria 1/2 met; not met: 2 (SHORT_TAIL_S = CHUNK_MIN_S = 420.0 (7 minutes) acc
 
 cb39d7d reviewer @ code-reviewer: PASS, verdict file reviews/20261224-gemini-empty-tail/reviewer-cb39d7d.json
 criteria 2/2 met
+
 1. [I1] `asr_gemini.py:82` — info: Checks: git-ro HEAD equals cb39d7dac73c440651b69e9daa83d531925284b0; criteria_sha256 matches 14416090...; git-ro status clean; test-first commit a35a89f verified test-only; fix commit bc07ef8 touches only asr_gemini.py and changelog.d/gemini-empty-tail.md (bracketed-speech changes came purely from origin/main merge 75ed085). pytest tests/test_asr_gemini.py passed 103/103 (1.55s). Verified against 89676c4:asr_gemini.py: 3 failed, 2 passed, 98 deselected (the 2 passes are the 29 s acceptance test under the old 420 s cap and the existing normal-chunk refusal test).
 
 cb39d7d reviewer @ code-reviewer: PASS, verdict file reviews/20261224-gemini-empty-tail/reviewer-cb39d7d.json
 criteria 2/2 met
+
 1. [I1] `asr_gemini.py:82` — info: Checks: git-ro HEAD equals cb39d7dac73c440651b69e9daa83d531925284b0; criteria_sha256 matches 14416090...; git-ro status clean; test-first commit a35a89f verified test-only; fix commit bc07ef8 touches only asr_gemini.py and changelog.d/gemini-empty-tail.md (bracketed-speech changes came purely from origin/main merge 75ed085). pytest tests/test_asr_gemini.py passed 103/103 (1.55s). Verified against 89676c4:asr_gemini.py: 3 failed, 2 passed, 98 deselected (the 2 passes are the 29 s acceptance test under the old 420 s cap and the existing normal-chunk refusal test).
 
 cb39d7d critic @ critic: PASS, verdict file reviews/20261224-gemini-empty-tail/critic-cb39d7d.json
 criteria 2/2 met
 prior findings: reviewer-89676c4/B1 fixed, reviewer-89676c4/I1 confirmed, reviewer-89676c4/I2 confirmed, reviewer-cb39d7d/I1 confirmed
+
 1. [N1] `asr_gemini.py:612` — nit: The fold threshold is tied to the accept threshold (TINY_TAIL_S = SHORT_TAIL_S = 30 s). Tails between 30 s and roughly 300 s are still sent alone, although folding them would keep the request within CHUNK_MODEL_LIMIT_S: a previous chunk is at most 600 s, against a 900 s limit. Probe: 640 s audio gave chunks [598.2, 41.8]. If Gemini returns nothing for a 31-60 s tail of credits music or a preview, the speech check refuses it, and the whole already-billed episode fails and is billed again on every sweep. That is the failure #263 describes, one size up. Folding any tail while the combined length is 900 s or less, and keeping the 30 s bound only for accepting an empty reply, would remove most lone tails without hiding any speech.
 2. [N2] `asr_gemini.py:762` — nit: With the production constants, the accept-empty-short-tail branch cannot be reached through chunk_wav. A tail of 30 s or less always folds, because 600 + 30 is below 900. The tests reach it only by lowering CHUNK_MODEL_LIMIT_S. Its 'last chunk only' condition is also untested: removing `chunk_index == len(chunks) - 1` passes all 103 tests. That is harmless today, since non-tail chunks are 420-600 s. A one-frame offset in the fold (prev_start_frame + 1) also passes; only whole-second losses are caught. My byte-equality probe shows the code is exact today. Consider asserting the folded chunk's frames equal the source slice.
 3. [I1] `` — info: Checks: git-ro HEAD = cb39d7dac73c440651b69e9daa83d531925284b0; criteria hash matches. The checkout has an uncommitted task-file change that is not mine; left alone. Billing: the tail cost is added before parsing, and a folded tail is sent once, inside the previous chunk; neither lost nor doubled. Reviewer 89676c4 B1 (the 420 s acceptance) is fixed: the threshold is 30 s, and 31 s and 400 s final chunks are refused. No live API call; probes in mktemp -d copies at 2 kHz; nothing deleted. Full suite on a git-archive copy: 6826 passed, 1 skipped, 1 warning in 351.84s.
