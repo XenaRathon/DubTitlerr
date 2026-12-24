@@ -863,6 +863,44 @@ def test_bracketed_non_speech_tags_in_reply_text_are_ignored(tmp_path, monkeypat
 @pytest.mark.parametrize(
     "text,word_texts",
     [
+        ("Dont [unclosed\nshoot him\n] okay", ["Dont", "okay"]),
+        ("Okay [laughs\nstill talking\n] fine", ["Okay", "fine"]),
+    ],
+)
+def test_bracketed_tags_do_not_span_lines_and_hide_missing_words(tmp_path, monkeypatch, text, word_texts):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [(word, 0.1 + i * 0.1, 0.15 + i * 0.1) for i, word in enumerate(word_texts)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "missing" in str(raised.value).lower() and "timed words" in str(raised.value).lower()
+
+
+@pytest.mark.parametrize(
+    "text,word_texts",
+    [
+        ("Dont [unclosed [laughs] shoot him", ["Dont", "shoot", "him"]),
+        ("Dont [this is definitely not a short tag with real words] okay", ["Dont", "okay"]),
+    ],
+)
+def test_a_stray_bracket_does_not_swallow_real_words(tmp_path, monkeypatch, text, word_texts):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    words = [(word, 0.1 + i * 0.1, 0.15 + i * 0.1) for i, word in enumerate(word_texts)]
+    provider = _gemini(FakeTransport(_timed_doc(text, words)))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    assert "missing" in str(raised.value).lower() and "timed words" in str(raised.value).lower()
+
+
+@pytest.mark.parametrize(
+    "text,word_texts",
+    [
         ("Caf\u00e9.", ["Cafe\u0301"]),
         ("Cafe\u0301.", ["Caf\u00e9"]),
         ("Ame\u0301lie and E\u0301cole.", ["Am\u00e9lie", "and", "École"]),
