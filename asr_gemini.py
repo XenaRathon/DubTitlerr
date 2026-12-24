@@ -22,8 +22,8 @@ Request shape and limits (docs read 2026-12-23):
     preferred, with MP3 96 kbps and 64 kbps fallbacks for the inline cap.
   * https://ai.google.dev/gemini-api/docs/pricing -- paid tier $1.25 per 1M input audio
     tokens ($0.0019/min) and $7.50 per 1M output text tokens ($0.0013/min). The estimate
-    assumes 25 audio tokens/second (1,500/min) and 125 output tokens/min, giving about
-    $0.0028125/min and $0.06 for a 22-minute episode. The free tier is not used as the
+    assumes 25 audio tokens/second (1,500/min) and 175 output text tokens/min, giving about
+    $0.0031875/min and $0.07 for a 22-minute episode. The free tier is not used as the
     estimate because Google may use unpaid data to improve its products
     (https://ai.google.dev/gemini-api/docs/logs-policy).
   * Chunks follow the second bake-off run's 420-600 s silence-cut window
@@ -70,7 +70,7 @@ CHUNK_GAP_S = 0.5
 INPUT_USD_PER_MILLION_TOKENS = 1.25
 OUTPUT_USD_PER_MILLION_TOKENS = 7.50
 AUDIO_INPUT_TOKENS_PER_SECOND = 25.0
-OUTPUT_TOKENS_PER_MINUTE = 125.0
+OUTPUT_TOKENS_PER_MINUTE = 175.0
 PRICE_PER_MINUTE_USD = (
     AUDIO_INPUT_TOKENS_PER_SECOND * 60.0 * INPUT_USD_PER_MILLION_TOKENS / 1_000_000.0
     + OUTPUT_TOKENS_PER_MINUTE * OUTPUT_USD_PER_MILLION_TOKENS / 1_000_000.0
@@ -529,30 +529,43 @@ class GeminiProvider(asr_provider.ASRProvider):
             raise asr_provider.ASRProviderError(f"ASR provider {self.label()!r} has no API key")
         segments: list[asr_result.ASRSegment] = []
         total_cost = 0.0
+        billed_cost = 0.0
         cost_known = True
         with tempfile.TemporaryDirectory(prefix="gemini-chunks-") as work_dir:
             chunks = chunk_wav(request.audio_path, work_dir)
-            for offset, chunk_path in chunks:
-                document, cost = self._post_chunk(chunk_path, key)
-                parsed = _parse_response(document, offset)
-                if not parsed.segments and not parsed.text and _wav_has_speech(chunk_path):
-                    raise asr_provider.ASRProviderError(
-                        f"Gemini returned an empty transcript where the audio has speech (chunk at {offset:.1f}s)"
-                    )
-                if parsed.untimed and parsed.segments:
-                    raise asr_provider.ASRProviderError(
-                        "Gemini returned untimed text alongside timed words; refusing a partial transcript"
-                    )
-                if parsed.untimed:
-                    # Keep the text on the result so ProviderModel/check_word_timestamps
-                    # refuses it as missing word timestamps instead of writing an empty episode.
-                    segments.append(asr_result.ASRSegment(start=offset, end=offset, text=parsed.text))
-                else:
-                    segments.extend(parsed.segments)
-                if cost is None:
-                    cost_known = False
-                else:
-                    total_cost += cost
+            try:
+                for offset, chunk_path in chunks:
+                    document, cost = self._post_chunk(chunk_path, key)
+                    if cost is not None:
+                        billed_cost += cost
+                    parsed = _parse_response(document, offset)
+                    if not parsed.segments and not parsed.text and _wav_has_speech(chunk_path):
+                        raise asr_provider.ASRProviderError(
+                            f"Gemini returned an empty transcript where the audio has speech (chunk at {offset:.1f}s)"
+                        )
+                    if parsed.untimed and parsed.segments:
+                        raise asr_provider.ASRProviderError(
+                            "Gemini returned untimed text alongside timed words; refusing a partial transcript"
+                        )
+                    if parsed.untimed and len(chunks) > 1:
+                        raise asr_provider.ASRProviderError(
+                            "Gemini returned an untimed chunk in a multi-chunk episode; refusing the whole episode "
+                            "because word timestamps are required"
+                        )
+                    if parsed.untimed:
+                        # Keep the text on the result so ProviderModel/check_word_timestamps
+                        # refuses it as missing word timestamps instead of writing an empty episode.
+                        segments.append(asr_result.ASRSegment(start=offset, end=offset, text=parsed.text))
+                    else:
+                        segments.extend(parsed.segments)
+                    if cost is None:
+                        cost_known = False
+                    else:
+                        total_cost += cost
+            except asr_provider.ASRProviderError as exc:
+                if billed_cost > 0:
+                    exc.cost_usd = max(getattr(exc, "cost_usd", None) or 0.0, billed_cost)
+                raise
         return asr_result.ASRResult(
             segments=segments,
             confidence_source="none",

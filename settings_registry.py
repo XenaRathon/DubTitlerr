@@ -384,7 +384,7 @@ _wave(
     "ASR_BACKEND",
     "transcription",
     "ASR backend",
-    "Speech-to-text backend: empty (the default) uses faster-whisper; audiocpp, audio.cpp or cohere uses the experimental audio.cpp backend (not the tested default); gemini uses Google's hosted Gemini speech model (gemini-transcribe-1): the episode audio is sent to Google and costs about $0.06 per 22-minute episode at paid-tier list price (the monthly hosted ASR limit applies); a registered hosted provider name selects that provider.",
+    "Speech-to-text backend: empty (the default) uses faster-whisper; audiocpp, audio.cpp or cohere uses the experimental audio.cpp backend (not the tested default); gemini uses Google's hosted Gemini speech model (gemini-transcribe-1): the episode audio is sent to Google and costs about $0.07 per 22-minute episode at paid-tier list price (the monthly hosted ASR limit applies); a registered hosted provider name selects that provider.",
     "string",
     "",
     "gen",

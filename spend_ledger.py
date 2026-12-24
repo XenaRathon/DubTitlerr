@@ -225,16 +225,18 @@ def reserve(provider_name: str, estimate_usd, now: float | None = None, path: st
 def settle(reservation_id: str | None, cost_usd=None, failed: bool = False, path: str | None = None) -> None:
     """Record the outcome of a reserved request.
 
-    On failure keep the estimate (a failed request that may be billed still counts). On
-    success replace it with the provider's reported ``cost_usd`` only when that is a
-    positive finite int/float; providers must return ``None`` (not ``0.0``) when the
-    actual cost is unknown, and zero, non-numeric and invalid values keep the estimate so
-    a reservation is never erased or under-counted.
+    On failure keep the estimate when no billed cost is known (a failed request that may
+    be billed still counts), and raise the recorded amount to the provider's reported
+    ``cost_usd`` when that is larger than the estimate. On success replace it with the
+    provider's reported ``cost_usd`` only when that is a positive finite int/float;
+    providers must return ``None`` (not ``0.0``) when the actual cost is unknown, and
+    zero, non-numeric and invalid values keep the estimate so a reservation is never
+    erased or under-counted.
     """
     if not reservation_id:
         return
     target = ledger_path() if path is None else path
-    actual = None if failed else _reported_cost(cost_usd)
+    actual = _reported_cost(cost_usd)
     with _locked(target):
         ledger = _read_ledger(target)
         for entry in ledger.get("entries", []):
@@ -242,6 +244,8 @@ def settle(reservation_id: str | None, cost_usd=None, failed: bool = False, path
                 continue
             if failed:
                 entry["status"] = "failed"
+                if actual is not None and actual > _amount(entry):
+                    entry["amount_usd"] = actual
             elif actual is None:
                 entry["status"] = "charged"
             else:

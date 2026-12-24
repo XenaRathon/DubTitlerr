@@ -299,7 +299,7 @@ loading. Ask for a real completion instead, as above.
 **Problem:** you want Google's Gemini speech model to transcribe episodes instead of local Whisper.
 
 **Where your audio goes.** Setting `ASR_BACKEND` to `gemini` sends each episode's English dub audio to
-Google's Gemini API (`gemini-transcribe-1`). Paid-tier list price is about **$0.06 per 22-minute
+Google's Gemini API (`gemini-transcribe-1`). Paid-tier list price is about **$0.07 per 22-minute
 episode** (input audio plus output text tokens; see [Gemini API pricing](https://ai.google.dev/gemini-api/docs/pricing)).
 The free tier exists, but Google may use unpaid data to improve its products, so the estimate uses the
 paid tier. The `ASR_BACKEND` row in Settings > Transcription states both the Google egress and the
