@@ -86,6 +86,28 @@ class SubtitleDownloadError(Exception):
             self.status = status
 
 
+def _contained(root: str, path: str) -> str:
+    """Resolve `path` with realpath and require it to stay strictly inside `root`.
+
+    Every local filesystem path in this module goes through here. Dot segments are refused
+    lexically so traversal cannot even rewrite an in-tree spelling, then realpath resolves
+    symlinks and the result must start with the realpath of the allowed root plus os.sep --
+    the containment guard CodeQL's py/path-injection query recognises. Returns the resolved
+    path so callers use the checked value, never the tainted original."""
+    if not isinstance(path, str) or not path:
+        raise SubtitleDownloadError("refusing an empty local path", status=400)
+    if any(part in (".", "..") for part in path.replace("\\", "/").split("/")):
+        raise SubtitleDownloadError("refusing a local path with dot segments", status=400)
+    try:
+        real_root = os.path.realpath(root)
+        real_path = os.path.realpath(path)
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise SubtitleDownloadError(f"refusing an invalid local path: {exc}", status=400) from exc
+    if not real_path.startswith(real_root + os.sep):
+        raise SubtitleDownloadError("refusing a local path outside the media root", status=400)
+    return real_path
+
+
 def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -133,7 +155,8 @@ def _release_key(value: str | None) -> str:
 
 def _local_release_keys(stem: str, title: str) -> set[str]:
     """Release-tag keys of every local video encode whose published title is this episode's."""
-    parent = os.path.dirname(stem) or "."
+    safe_stem = _contained(common.MEDIA_ROOT, stem)
+    parent = os.path.dirname(safe_stem)
     keys = set()
     try:
         names = os.listdir(parent)
@@ -153,7 +176,7 @@ def _local_release_keys(stem: str, title: str) -> set[str]:
 
 def _find_video(stem: str) -> str | None:
     for ext in _VIDEO_EXTS:
-        path = stem + ext
+        path = _contained(common.MEDIA_ROOT, stem + ext)
         if os.path.isfile(path):
             return path
     return None
@@ -464,20 +487,23 @@ def _load_manifest(raw: bytes, *, show: str) -> list[dict]:
 
 
 def _existing_subtitle(stem: str) -> str | None:
-    parent = os.path.dirname(stem) or "."
-    base = os.path.basename(stem)
+    safe_stem = _contained(common.MEDIA_ROOT, stem)
+    parent = os.path.dirname(safe_stem)
+    base = os.path.basename(safe_stem)
     try:
         names = sorted(os.listdir(parent))
     except OSError:
         return None
     for name in names:
-        full = os.path.join(parent, name)
-        if name.casefold() == "subs" and os.path.isdir(full):
-            return full
+        if name.casefold() == "subs":
+            full = _contained(common.MEDIA_ROOT, os.path.join(parent, name))
+            if os.path.isdir(full):
+                return full
+            continue
         if not name.startswith(base + "."):
             continue
         if os.path.splitext(name)[1].lower() in _SUBTITLE_EXTS:
-            return full
+            return _contained(common.MEDIA_ROOT, os.path.join(parent, name))
     return None
 
 
@@ -488,14 +514,19 @@ def _dubtitles_track_index(video: str):
 
 
 def _human_review_reason(stem: str, show: str) -> str:
+    stem = _contained(common.MEDIA_ROOT, stem)
     for entry in unresolved.items(stem):
         if isinstance(entry, dict) and entry.get("resolved"):
             return "A human review is recorded for this episode; refusing to overwrite it."
     store = decisions.load(show, decisions.DECISIONS_DIR)
     if decisions.removals_for(store, stem):
         return "A human review is recorded for this episode; refusing to overwrite it."
+    conf_path = _contained(
+        common.out_path(common.MEDIA_ROOT),
+        common.out_path(stem + ".dubtitles.conf.json"),
+    )
     try:
-        with open(common.out_path(stem + ".dubtitles.conf.json"), encoding="utf-8") as handle:
+        with open(conf_path, encoding="utf-8") as handle:
             cards = json.load(handle)
     except (OSError, ValueError):
         cards = []
@@ -513,10 +544,13 @@ def _blocked_reason(stem: str, show: str, video: str | None) -> str:
     existing = _existing_subtitle(stem)
     if existing is not None:
         return f"An existing subtitle ({os.path.basename(existing)}) is already beside this video; refusing to overwrite it."
-    if os.path.exists(stem + common.STAMP_SUFFIX):
+    stamp_path = _contained(common.MEDIA_ROOT, stem + common.STAMP_SUFFIX)
+    if os.path.exists(stamp_path):
         return "An existing subtitle stamp is already recorded for this video; refusing to overwrite it."
-    if video is not None and _dubtitles_track_index(video) is not None:
-        return "The video already carries an embedded Dubtitles track; refusing to overwrite it."
+    if video is not None:
+        video = _contained(common.MEDIA_ROOT, video)
+        if _dubtitles_track_index(video) is not None:
+            return "The video already carries an embedded Dubtitles track; refusing to overwrite it."
     return _human_review_reason(stem, show)
 
 
@@ -538,7 +572,7 @@ def _no_match(
 
 def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
     """Look up an exact shared subtitle match for one local episode stem."""
-    stem = str(stem)
+    stem = _contained(common.MEDIA_ROOT, str(stem))
     show = _local_show(stem)
     season = _local_season(stem)
     base_name = os.path.basename(stem)
@@ -677,11 +711,16 @@ def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
 
 
 def _write_no_overwrite(dest: str, data: bytes, *, mode: int | None = None) -> None:
-    directory = os.path.dirname(os.path.abspath(dest)) or "."
+    dest = _contained(common.MEDIA_ROOT, dest)
+    directory = os.path.dirname(dest)
     os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(dest)}.", suffix=".tmp")
+    fd, raw_tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(dest)}.", suffix=".tmp")
+    tmp = None
     try:
-        with os.fdopen(fd, "wb") as handle:
+        tmp = _contained(common.MEDIA_ROOT, raw_tmp)
+        handle = os.fdopen(fd, "wb")
+        fd = -1
+        with handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
@@ -697,15 +736,24 @@ def _write_no_overwrite(dest: str, data: bytes, *, mode: int | None = None) -> N
                 "An existing subtitle or stamp is already beside this video; refusing to overwrite it.", status=409
             ) from exc
     finally:
+        if fd != -1:
+            os.close(fd)
+        cleanup = tmp if tmp is not None else raw_tmp
         try:
-            os.unlink(tmp)
-        except OSError:
+            os.unlink(_contained(common.MEDIA_ROOT, cleanup))
+        except (OSError, SubtitleDownloadError):
             pass
 
 
 def _write_stamp_exclusive(stem: str, video: str, dest: str, provenance: dict) -> None:
-    directory = os.path.dirname(stem) or "."
-    tmp_stamp = os.path.join(directory, f".{os.path.basename(stem)}.shared-stamp.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    stem = _contained(common.MEDIA_ROOT, stem)
+    video = _contained(common.MEDIA_ROOT, video)
+    dest = _contained(common.MEDIA_ROOT, dest)
+    directory = os.path.dirname(stem)
+    tmp_stamp = _contained(
+        common.MEDIA_ROOT,
+        os.path.join(directory, f".{os.path.basename(stem)}.shared-stamp.{os.getpid()}.{secrets.token_hex(4)}.tmp"),
+    )
     try:
         mode = common.output_mode()
         common.write_stamp(tmp_stamp, video, mode=mode, sidecar=os.path.basename(dest))
@@ -737,7 +785,7 @@ def _write_stamp_exclusive(stem: str, video: str, dest: str, provenance: dict) -
 
 def download(stem: str, fmt: str = "", *, base_url: str | None = None, probe=None) -> dict:
     """Download, verify and deliver one exact-match shared subtitle beside the video."""
-    stem = str(stem)
+    stem = _contained(common.MEDIA_ROOT, str(stem))
     wanted = (fmt or "").strip().lower() if isinstance(fmt, str) else ""
     if wanted not in ("", "ass", "srt"):
         raise SubtitleDownloadError("format must be empty, ass or srt", status=400)
@@ -780,7 +828,7 @@ def download(stem: str, fmt: str = "", *, base_url: str | None = None, probe=Non
             suffix = common.output_suffix()
         except ValueError as exc:
             raise SubtitleDownloadError(str(exc), status=400) from exc
-        dest = stem + suffix + ext
+        dest = _contained(common.MEDIA_ROOT, stem + suffix + ext)
         video = _find_video(stem)
         if video is None:
             raise SubtitleDownloadError("The video file for this episode was not found.", status=404)

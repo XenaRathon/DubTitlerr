@@ -864,6 +864,8 @@ publisher's label, not a check by this install.
 A later `TRANSCRIBE_VERSION` or `TEXT_VERSION` bump or an `OUTPUT_MODE` switch does not re-transcribe a downloaded
 subtitle over. Replacing the video still makes the stamp stale, as for our own deliveries. The downloaded file stays a
 sidecar and is never embedded, so the publish exporter finds no Dubtitles track to publish as your own work.
+To replace a downloaded subtitle with this install's own transcription, delete the downloaded sidecar **and** its
+`.dubtitles.done` stamp; deleting the sidecar alone leaves the shared stamp valid, so the episode is not transcribed.
 
 ---
 
