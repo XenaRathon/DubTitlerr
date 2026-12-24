@@ -208,7 +208,7 @@ def _mount_fstype_from_text(mountinfo, path):
         fstype = right_fields[0]
         prefix = mount_point.rstrip("/") or "/"
         if target == prefix or target.startswith(prefix if prefix == "/" else prefix + "/"):
-            if best is None or len(prefix) > len(best[0]):
+            if best is None or len(prefix) >= len(best[0]):
                 best = (prefix, fstype)
     return best[1] if best else None
 
@@ -241,7 +241,7 @@ def is_network_or_fuse_fstype(fstype):
 
 
 def _check_local_filesystem(path):
-    if path == ":memory:" or path.startswith("file:"):
+    if path == ":memory:":
         return
     fstype = _filesystem_type(path)
     if is_network_or_fuse_fstype(fstype):
@@ -249,6 +249,25 @@ def _check_local_filesystem(path):
             f"STATE_DB={path} is on a {fstype} filesystem; the state store must live on a local disk "
             "(SQLite WAL needs local locks, fsync and shared memory)"
         )
+
+
+def _is_busy_error(exc):
+    code = getattr(exc, "sqlite_errorcode", None)
+    if code in (getattr(sqlite3, "SQLITE_BUSY", 5), getattr(sqlite3, "SQLITE_LOCKED", 6)):
+        return True
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
+
+
+def _retry_busy(call, attempts=100, delay=0.05):
+    """Retry a short transient SQLITE_BUSY/LOCKED operation (bounded, e.g. initial WAL switch)."""
+    for attempt in range(attempts):
+        try:
+            return call()
+        except sqlite3.OperationalError as e:
+            if not _is_busy_error(e) or attempt == attempts - 1:
+                raise
+            time.sleep(delay)
 
 
 @contextlib.contextmanager
@@ -294,12 +313,54 @@ def _verify_schema(conn, target):
             raise StateStoreError(f"STATE_DB={target} table {table} is missing columns: {', '.join(sorted(missing_columns))}")
 
 
+def _schema_object_count(conn):
+    return conn.execute("SELECT count(*) FROM sqlite_master WHERE type IN ('table','index','view','trigger')").fetchone()[0]
+
+
+def _precheck_version_zero(conn, target):
+    """Inside a write lock, refuse an unversioned database with objects; return the current version."""
+    with transaction(conn):
+        current = conn.execute("PRAGMA user_version").fetchone()[0]
+        if current == 0 and _schema_object_count(conn):
+            raise StateStoreError(f"STATE_DB={target} has schema objects but user_version=0; refusing an unversioned database")
+    return current
+
+
+def _enable_wal(conn, target):
+    if target == ":memory:":
+        return
+    mode = _retry_busy(lambda: conn.execute("PRAGMA journal_mode=WAL").fetchone()[0])
+    if str(mode).lower() != "wal":
+        raise StateStoreError(f"STATE_DB={target} could not enable WAL (got {mode!r}); use a local disk")
+
+
+def _create_or_verify_schema(conn, target):
+    """Re-check version inside BEGIN IMMEDIATE so simultaneous first connects cannot race CREATE TABLE."""
+    with transaction(conn):
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            if _schema_object_count(conn):
+                raise StateStoreError(
+                    f"STATE_DB={target} has schema objects but user_version=0; refusing an unversioned database"
+                )
+            for statement in _SCHEMA:
+                conn.execute(statement)
+            conn.execute("PRAGMA user_version=1")  # keep in sync with SCHEMA_VERSION
+        elif version != SCHEMA_VERSION:
+            raise StateStoreError(
+                f"STATE_DB={target} uses schema version {version}; this build supports version {SCHEMA_VERSION}"
+            )
+    _verify_schema(conn, target)
+
+
 def connect(path=None, *, environ=None):
     """Open the store, checking the filesystem, schema version and corruption fail-closed."""
     target = os.fspath(path) if path is not None else db_path(environ)
     try:
-        if target != ":memory:" and not target.startswith("file:"):
+        if target != ":memory:":
             _check_local_filesystem(target)
+            if target.startswith("file:"):
+                raise StateStoreError(f"STATE_DB={target} uses a file: URI; pass a filesystem path instead")
             parent = os.path.dirname(os.path.abspath(target))
             if parent:
                 os.makedirs(parent, exist_ok=True)
@@ -313,31 +374,15 @@ def connect(path=None, *, environ=None):
         conn.execute("PRAGMA busy_timeout=30000")  # keep in sync with BUSY_TIMEOUT_MS
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA synchronous=FULL")
-        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        version = _retry_busy(lambda: conn.execute("PRAGMA user_version").fetchone()[0])
         if version == 0:
-            existing = conn.execute(
-                "SELECT count(*) FROM sqlite_master WHERE type IN ('table','index','view','trigger')"
-            ).fetchone()[0]
-            if existing:
-                raise StateStoreError(
-                    f"STATE_DB={target} has schema objects but user_version=0; refusing an unversioned database"
-                )
-            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
-            if str(mode).lower() != "wal":
-                raise StateStoreError(f"STATE_DB={target} could not enable WAL (got {mode!r}); use a local disk")
-            with transaction(conn):
-                for statement in _SCHEMA:
-                    conn.execute(statement)
-                conn.execute("PRAGMA user_version=1")  # keep in sync with SCHEMA_VERSION
-        elif version != SCHEMA_VERSION:
+            version = _precheck_version_zero(conn, target)
+        if version not in (0, SCHEMA_VERSION):
             raise StateStoreError(
                 f"STATE_DB={target} uses schema version {version}; this build supports version {SCHEMA_VERSION}"
             )
-        else:
-            mode = conn.execute("PRAGMA journal_mode=WAL").fetchone()[0]
-            if str(mode).lower() != "wal":
-                raise StateStoreError(f"STATE_DB={target} could not enable WAL (got {mode!r}); use a local disk")
-            _verify_schema(conn, target)
+        _enable_wal(conn, target)
+        _create_or_verify_schema(conn, target)
     except StateStoreError:
         if "conn" in locals():
             conn.close()
@@ -544,6 +589,7 @@ def backup(conn, destination):
         raise StateStoreError(f"refusing to back up STATE_DB onto itself: {dest}")
     if source and os.path.exists(dest) and os.path.samefile(dest, source):
         raise StateStoreError(f"refusing to back up STATE_DB onto itself: {dest}")
+    created = not os.path.exists(dest)
     try:
         parent = os.path.dirname(os.path.abspath(dest))
         if parent:
@@ -557,8 +603,18 @@ def backup(conn, destination):
         finally:
             dst.close()
     except StateStoreError:
+        if created:
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
         raise
     except sqlite3.Error as e:
+        if created:
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
         raise StateStoreError(f"backup of STATE_DB to {dest} failed: {e}") from e
     return dest
 
