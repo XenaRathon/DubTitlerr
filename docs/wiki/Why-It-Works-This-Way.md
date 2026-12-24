@@ -209,7 +209,7 @@ So when an episode is described as reviewed, the claim is precisely:
 
 > Every line the pipeline flagged as uncertain has been read and judged by a human.
 
-It is **not** a claim that the episode was proofread. The lines the pipeline was confident
+The published subtitles never claim that much: an episode with any judged line is listed as partially reviewed. It is **not** a claim that the episode was proofread. The lines the pipeline was confident
 about were never shown to anyone, and some of them are wrong.
 
 This distinction is why verdicts are stored the way they are.
