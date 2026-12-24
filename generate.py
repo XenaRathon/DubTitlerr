@@ -1541,6 +1541,8 @@ def _preflight_video(video):
         return "already-srt"  # generated, awaiting (a retry of) assemble
     if os.path.exists(fail):  # a previous attempt hard-crashed on this
         return "skip-prior-crash"  # file -> skip it (rm the .fail to retry)
+    if _hosted_retry_capped(stem, video):
+        return "hosted-retry-capped"  # three billed failures -> rm the crash record to retry
     idx = eng_audio_index(video)
     if idx is None:
         return "no-eng-dub"  # sub-only release (or no audio) -> skip
@@ -2018,29 +2020,187 @@ def _run_status(video, sweep):
         )
 
 
+HOSTED_RETRY_LIMIT = 3
+HOSTED_RETRY_CRASH_SUFFIX = ".dubtitles.crash.json"
+
+
+def _read_hosted_retry_record(stem):
+    """The crash sidecar, which also holds the hosted retry count and its key."""
+    try:
+        with open(common.out_path(stem + HOSTED_RETRY_CRASH_SUFFIX), encoding="utf-8") as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _hosted_provider_model(provider_name):
+    model = ""
+    provider = getattr(WMODEL, "provider", None)
+    if isinstance(provider, asr_provider.ASRProvider):
+        name = (getattr(provider, "name", "") or "").strip().lower()
+        if not name or name == provider_name:
+            value = getattr(provider, "model", None)
+            if isinstance(value, str) and value.strip():
+                model = value.strip()
+    if provider_name == "gemini":
+        try:
+            import asr_gemini
+
+            module_model = getattr(asr_gemini, "MODEL", "")
+            if isinstance(module_model, str) and module_model.strip() and module_model.strip() != model:
+                return f"{model}|{module_model.strip()}" if model else module_model.strip()
+        except Exception:  # noqa: BLE001 - a provider import/attribute failure must not break failure recording
+            pass
+    return model
+
+
+def _hosted_retry_key(video):
+    """Identity of one hosted attempt: the video and the speech settings that produced it.
+
+    A changed video or changed speech settings changes this key, so the failure count
+    starts over instead of carrying a stale cap onto a new attempt."""
+    try:
+        provider_name = _provider_name()
+    except asr_provider.ASRProviderError:
+        return None
+    if not provider_name:
+        return None
+    try:
+        st = os.stat(video)
+    except OSError:
+        return None
+    settings = {
+        "provider": provider_name,
+        "provider_model": _hosted_provider_model(provider_name),
+        "model": MODEL,
+        "initial_prompt": INITIAL_PROMPT,
+        "audio_filter": AUDIO_FILTER,
+        "whisper_audio_filter_env": os.environ.get("WHISPER_AUDIO_FILTER"),
+        "compute_type": COMPUTE,
+        "beam_size": os.environ.get("WHISPER_BEAM_SIZE", "7"),
+        "api_key_env": os.environ.get("ASR_API_KEY_ENV", "").strip(),
+    }
+    identity = {"video_size": int(st.st_size), "video_mtime_ns": int(st.st_mtime_ns), "speech": settings}
+    return hashlib.sha256(json.dumps(identity, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _hosted_retry_count(record, key):
+    if not isinstance(record, dict) or key is None or record.get("retry_key") != key:
+        return 0
+    count = record.get("consecutive_failures")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        return 0
+    return count
+
+
+def _hosted_retry_capped(stem, video):
+    """True after HOSTED_RETRY_LIMIT billed failures of the same video and speech settings."""
+    key = _hosted_retry_key(video)
+    if key is None:
+        return False
+    return _hosted_retry_count(_read_hosted_retry_record(stem), key) >= HOSTED_RETRY_LIMIT
+
+
+def _hosted_failure_billed(e):
+    """Whether a hosted failure may have billed and therefore counts as a strike.
+
+    Spending-limit refusals happen before the request is sent, and setup/transport
+    failures (no key, unreachable service, refused connection) bill nothing. A failure
+    that reports its billed cost, or a provider error that is not one of those
+    pre-request/transport paths, counts so a permanently refused episode is capped."""
+    if isinstance(e, asr_provider.ASRSpendLimitError):
+        return False
+    if not isinstance(e, asr_provider.ASRProviderError):
+        return False
+    reported = getattr(e, "cost_usd", None)
+    if isinstance(reported, (int, float)) and not isinstance(reported, bool):
+        if math.isfinite(reported) and reported > 0:
+            return True
+    msg = str(e).lower()
+    unbilled = (
+        "request failed (urlerror)",
+        "request failed (httperror)",
+        "request failed (oserror)",
+        "request failed (timeouterror)",
+        "request failed (connectionerror)",
+        "request failed (connectionreseterror)",
+        "request failed (connectionrefusederror)",
+        "request failed (connectionabortederror)",
+        "request failed (sslerror)",
+        "request failed (gaierror)",
+        "request failed (http ",  # Gemini's non-200 HTTP reply, before any chunk was billed
+        "unreachable",
+        "connection refused",
+        "timed out",
+        "timeout",
+        "temporary failure in name resolution",
+        "no route to host",
+        "name or service not known",
+        "needs an api key",
+        "has no api key",
+        "audio file not found",
+        "audio encode failed",
+        "inline cap",
+        "spending limit",
+        "limit reached",
+    )
+    return not any(marker in msg for marker in unbilled)
+
+
+def _record_hosted_failure_retry_state(stem, video, e, msg):
+    """Count this failure when it billed; return crash fields and the dashboard detail.
+
+    Deleting the crash record clears the count and lets the next sweep retry the
+    episode, because the count and key live in that record."""
+    key = _hosted_retry_key(video)
+    if key is None:
+        return {}, msg
+    record = _read_hosted_retry_record(stem)
+    count = _hosted_retry_count(record, key)
+    if _hosted_failure_billed(e):
+        count += 1
+    if count >= HOSTED_RETRY_LIMIT:
+        detail = (
+            f"Hosted speech failed {count} times in a row; paused until retried. "
+            f"Delete {os.path.basename(stem)}{HOSTED_RETRY_CRASH_SUFFIX} to retry. Last error: {msg}"
+        )
+    else:
+        detail = msg
+    return {"consecutive_failures": count, "retry_key": key}, detail
+
+
 def _record_episode_failure(video, e):
     """Non-GPU failure path shared by the single and batch loops: clear the in-flight
     marker so the next sweep retries the episode and persist the crash record and a
-    failed transcribe stage record so the dashboard shows the episode and its reason."""
+    failed transcribe stage record so the dashboard shows the episode and its reason.
+
+    Hosted-provider failures also count billed strikes; after three the episode stays
+    paused (with the reason naming the crash record to delete) until the user retries."""
     stem = os.path.splitext(video)[0]
     try:
         os.remove(stem + ".dubtitles.fail")
     except OSError:
         pass
     msg = str(e)
+    extra = {}
+    detail = msg
     if isinstance(e, asr_provider.ASRProviderError):
         try:
             hosted = _provider_name() is not None
         except asr_provider.ASRProviderError:
             hosted = False
         if hosted:
+            extra, detail = _record_hosted_failure_retry_state(stem, video, e, msg)
             try:
-                common.write_stage(stem, "transcribe", "backend-unreachable", msg)
+                common.write_stage(stem, "transcribe", "backend-unreachable", detail)
             except (OSError, ValueError):
                 pass
     try:
-        with open(out_for(stem + ".dubtitles.crash.json"), "w") as f:
-            json.dump({"path": video, "exc_type": type(e).__name__, "msg": msg, "time": time.time()}, f)
+        doc = {"path": video, "exc_type": type(e).__name__, "msg": msg, "time": time.time()}
+        doc.update(extra)
+        with open(out_for(stem + HOSTED_RETRY_CRASH_SUFFIX), "w") as f:
+            json.dump(doc, f)
     except OSError:
         pass
 
@@ -2179,6 +2339,8 @@ def main():
             return False  # muxed at the current version -> done
         if os.path.exists(stem + ".dubtitles.fail"):
             return False  # poison marker wins
+        if _hosted_retry_capped(stem, v):
+            return False  # three billed hosted failures -> wait until the crash record is deleted
         # Superseded output: its leftover sidecars are stale, so the checks below must not
         # read them as "done" -- process() discards them and re-transcribes.
         if superseded_stamp(stamp, v):
