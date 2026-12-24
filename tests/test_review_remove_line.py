@@ -517,6 +517,7 @@ def test_removing_one_occurrence_keeps_the_queue_open_for_identical_occurrences(
 def _route_token(tmp_path, monkeypatch):
     monkeypatch.delenv("REVIEW_TOKEN", raising=False)
     monkeypatch.setattr(review_server, "TOKEN_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "_GENERATED", None)
     return review_server.resolve_token(str(tmp_path))
 
 
