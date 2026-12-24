@@ -766,7 +766,7 @@ def _open_readonly(target):
     try:
         conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=BUSY_TIMEOUT_MS / 1000)
         conn.row_factory = sqlite3.Row
-        conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+        conn.execute("PRAGMA busy_timeout=30000")  # keep in sync with BUSY_TIMEOUT_MS
         rows = conn.execute("PRAGMA quick_check").fetchall()
         values = [row[0] for row in rows]
         if values != ["ok"]:
