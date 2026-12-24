@@ -351,42 +351,65 @@ NON_SPEECH_TAGS = frozenset(
         "background music",
         "background noise",
         "beep",
+        "birds chirping",
         "breathing",
         "cheering",
         "cheers",
+        "clapping",
+        "clears throat",
         "chuckle",
         "chuckles",
-        "clears throat",
         "cough",
         "coughs",
         "crosstalk",
+        "crying",
         "door closes",
         "door opens",
         "door slam",
         "door slams",
+        "dramatic music",
+        "explosion",
         "footsteps",
+        "foreign language",
         "gasp",
         "gasps",
         "groan",
         "groans",
+        "grunts",
+        "gunshot",
+        "humming",
         "inaudible",
+        "indistinct chatter",
+        "laughing",
         "laughter",
         "laughter and applause",
         "laughs",
+        "laughs nervously",
         "music",
+        "music continues",
+        "music ends",
         "music playing",
         "musica",
         "música",
         "noise",
+        "panting",
         "phone ringing",
+        "screams",
+        "screaming",
         "sigh",
         "sighs",
+        "sighs heavily",
         "silence",
         "snickers",
+        "sniffles",
+        "sobbing",
         "soft music",
+        "speaking japanese",
         "static",
+        "thunder",
         "unintelligible",
         "upbeat music",
+        "whispering",
     }
 )
 
@@ -408,6 +431,15 @@ def _ignored_tags(text: str) -> list[str]:
     """Listed non-speech tags that the word check strips from ``text``."""
     normalised = unicodedata.normalize("NFC", text)
     return [match.group(0) for match in _BRACKET_TAG_RE.finditer(normalised) if _is_non_speech_tag(match.group(0))]
+
+
+def _unlisted_tag(text: str) -> str | None:
+    """The first bracketed span that is not a listed non-speech tag."""
+    normalised = unicodedata.normalize("NFC", text)
+    for match in _BRACKET_TAG_RE.finditer(normalised):
+        if not _is_non_speech_tag(match.group(0)):
+            return match.group(0)
+    return None
 
 
 def _short_tag(tag: str, limit: int = TAG_LOG_LIMIT) -> str:
@@ -460,7 +492,7 @@ def _response_parts(document: dict) -> list:
     return parts
 
 
-def _parse_response(document: dict, offset: float, log_chunk=None) -> _ParsedChunk:
+def _parse_response(document: dict, offset: float, log_chunk=None, redact=None) -> _ParsedChunk:
     segments: list[asr_result.ASRSegment] = []
     texts: list[str] = []
     ignored_tags: list[str] = []
@@ -486,9 +518,13 @@ def _parse_response(document: dict, offset: float, log_chunk=None) -> _ParsedChu
             if _word_fingerprint(part_text) != _word_fingerprint(" ".join(word.word for word in words)):
                 timed_words += len(words)
                 emit_chunk_log()
-                raise asr_provider.ASRProviderError(
-                    "Gemini reply text has words missing from the timed words; refusing a partial transcript"
-                )
+                message = "Gemini reply text has words missing from the timed words"
+                tag = _unlisted_tag(part_text)
+                if tag is not None:
+                    safe_tag = redact(tag) if redact is not None else tag
+                    message += f" (offending tag {_short_tag(safe_tag)})"
+                message += "; refusing a partial transcript"
+                raise asr_provider.ASRProviderError(message)
         if part_text:
             texts.append(part_text)
         if words:
@@ -705,7 +741,7 @@ class GeminiProvider(asr_provider.ASRProvider):
             self._log_chunk(chunk_offset, timed_words, ignored_tags, doc)
 
         try:
-            return _parse_response(document, offset, log_chunk=log_chunk)
+            return _parse_response(document, offset, log_chunk=log_chunk, redact=self._redact)
         except asr_provider.ASRProviderError:
             if not logged[0]:
                 self._log_chunk(offset, 0, [], document)
