@@ -27,10 +27,13 @@ import tempfile
 import time
 import unicodedata
 import urllib.parse
+import uuid
 
 SCHEMA_VERSION = 1
 BUSY_TIMEOUT_MS = 30000
 STATE_DB_ENV = "STATE_DB"
+MIGRATION_LEASE_OWNER = "state-migrate"
+MIGRATION_LEASE_TTL = 300.0
 
 # The twelve per-episode sidecar kinds this store owns. Deliverables, mux recovery markers and
 # foreign backups/temp files deliberately stay in the media tree and are not valid kinds here.
@@ -930,7 +933,36 @@ def _row_matches_file(row, data, st):
     return True, None
 
 
-def _unlink_verified(path, st):
+def _unlink_verified(path, st, expected_data):
+    """Remove a legacy file only if its identity, metadata and current bytes still match the import."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise StateStoreError(f"cannot inspect legacy state file {path}: {e}") from e
+    try:
+        current = os.fstat(fd)
+        if (
+            (current.st_dev, current.st_ino) != (st.st_dev, st.st_ino)
+            or current.st_size != st.st_size
+            or current.st_mtime_ns != st.st_mtime_ns
+        ):
+            raise StateStoreError(f"legacy state file changed during import and was not removed: {path}")
+        remaining = len(expected_data) + 1
+        chunks = []
+        while remaining > 0:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        current_bytes = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if current_bytes != expected_data:
+        raise StateStoreError(f"legacy state file changed during import and was not removed: {path}")
     try:
         current = os.lstat(path)
     except FileNotFoundError:
@@ -965,6 +997,57 @@ def _refuse_active_leases(conn, target, action):
     )
 
 
+def _acquire_migration_leases(conn, target, relpaths, action):
+    """Acquire a migration lease for every affected episode for the whole apply.
+
+    The row lives in ``episode_leases`` with an expiry renewed before each file, so a pipeline
+    lease acquisition conflicts for the entire migration instead of racing a one-time check.
+    """
+    token = uuid.uuid4().hex
+    now = time.time()
+    keys = sorted({canonical_relpath(relpath) for relpath in relpaths})
+    with transaction(conn):
+        _refuse_active_leases(conn, target, action)
+        for key in keys:
+            conn.execute(
+                "DELETE FROM episode_leases WHERE relpath=? AND expires_at IS NOT NULL AND expires_at <= ?",
+                (key, now),
+            )
+            _touch_episode(conn, key, now)
+            conn.execute(
+                "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
+                (key, MIGRATION_LEASE_OWNER, token, now, now, now + MIGRATION_LEASE_TTL),
+            )
+    return token
+
+
+def _verify_migration_lease(conn, relpath, token):
+    """Confirm this migration still owns the episode lease and renew it before touching files."""
+    key = canonical_relpath(relpath)
+    now = time.time()
+    row = conn.execute(
+        "SELECT owner, token, expires_at FROM episode_leases WHERE relpath=?",
+        (key,),
+    ).fetchone()
+    if row is None or row["token"] != token or row["owner"] != MIGRATION_LEASE_OWNER:
+        raise StateStoreError(f"migration lease for {key} was lost or replaced; leaving legacy files in place")
+    if row["expires_at"] is not None and row["expires_at"] <= now:
+        raise StateStoreError(f"migration lease for {key} expired; leaving legacy files in place")
+    with transaction(conn):
+        conn.execute(
+            "UPDATE episode_leases SET renewed_at=?, expires_at=? WHERE relpath=? AND token=?",
+            (now, now + MIGRATION_LEASE_TTL, key, token),
+        )
+
+
+def _release_migration_leases(conn, token):
+    try:
+        with transaction(conn):
+            conn.execute("DELETE FROM episode_leases WHERE token=? AND owner=?", (token, MIGRATION_LEASE_OWNER))
+    except sqlite3.Error:
+        pass
+
+
 def import_library(root, *, db=None, apply=False):
     """Import legacy sidecars into STATE_DB, commit each row, then unlink its file.
 
@@ -988,8 +1071,11 @@ def import_library(root, *, db=None, apply=False):
         "files": [],
     }
     conn = connect(target, environ=os.environ) if apply else _open_readonly(target)
+    lease_token = None
     try:
-        if conn is not None:
+        if apply:
+            lease_token = _acquire_migration_leases(conn, target, [entry["relpath"] for entry in entries], "import")
+        elif conn is not None:
             _refuse_active_leases(conn, target, "import")
         for entry in entries:
             path = entry["path"]
@@ -1000,6 +1086,8 @@ def import_library(root, *, db=None, apply=False):
                     raise
                 result["errors"].append({"path": entry["relfile"], "reason": str(e)})
                 continue
+            if apply:
+                _verify_migration_lease(conn, entry["relpath"], lease_token)
             row = get_artifact(conn, entry["relpath"], entry["kind"], entry["slot"]) if conn is not None else None
             if row is not None:
                 matches, reason = _row_matches_file(row, data, st)
@@ -1012,7 +1100,7 @@ def import_library(root, *, db=None, apply=False):
                     result["conflicts"].append(conflict)
                     continue
                 if apply:
-                    _unlink_verified(path, st)
+                    _unlink_verified(path, st, data)
                     result["removed"] += 1
                 result["already"] += 1
                 result["files"].append(
@@ -1023,7 +1111,8 @@ def import_library(root, *, db=None, apply=False):
                 meta = _import_meta(entry, st, data)
                 put_artifact(conn, entry["relpath"], entry["kind"], data, meta=meta, slot=entry["slot"])
                 result["imported"] += 1
-                _unlink_verified(path, st)
+                _verify_migration_lease(conn, entry["relpath"], lease_token)
+                _unlink_verified(path, st, data)
                 result["removed"] += 1
                 action = "imported"
             else:
@@ -1032,6 +1121,8 @@ def import_library(root, *, db=None, apply=False):
             result["files"].append({"path": entry["relfile"], "kind": entry["kind"], "slot": entry["slot"], "action": action})
     finally:
         if conn is not None:
+            if lease_token is not None:
+                _release_migration_leases(conn, lease_token)
             conn.close()
     return result
 
@@ -1160,8 +1251,8 @@ def export_library(root, *, db=None, apply=False, kind=None):
     if conn is None:
         return result
     parent_restores = {}
+    lease_token = None
     try:
-        _refuse_active_leases(conn, target, "export")
         if kind is None:
             raw_rows = conn.execute("SELECT relpath, kind, slot, payload, meta, updated_at FROM artifacts").fetchall()
         else:
@@ -1171,7 +1262,13 @@ def export_library(root, *, db=None, apply=False, kind=None):
         rows = [_row(row) for row in raw_rows]
         rows.sort(key=lambda row: (row["relpath"], _entry_rank(row), row["kind"], row["slot"]))
         result["rows"] = len(rows)
+        if apply:
+            lease_token = _acquire_migration_leases(conn, target, [row["relpath"] for row in rows], "export")
+        else:
+            _refuse_active_leases(conn, target, "export")
         for row in rows:
+            if apply:
+                _verify_migration_lease(conn, row["relpath"], lease_token)
             rel_out, problem = _legacy_export_relpath(row)
             if problem is not None:
                 meta = row.get("meta") if isinstance(row.get("meta"), dict) else {}
@@ -1221,6 +1318,8 @@ def export_library(root, *, db=None, apply=False, kind=None):
                 except OSError:
                     pass
     finally:
+        if lease_token is not None:
+            _release_migration_leases(conn, lease_token)
         conn.close()
     return result
 
@@ -1328,10 +1427,14 @@ def prune(root, *, db=None, apply=False, force=False):
         conn = _open_readonly(target)
     if conn is None:
         return result
+    lease_token = None
     try:
-        _refuse_active_leases(conn, target, "prune")
         episodes = [row[0] for row in conn.execute("SELECT relpath FROM episodes ORDER BY relpath").fetchall()]
         result["episodes"] = len(episodes)
+        if apply:
+            lease_token = _acquire_migration_leases(conn, target, episodes, "prune")
+        else:
+            _refuse_active_leases(conn, target, "prune")
         candidates = []
         skipped = []
         for relpath in episodes:
@@ -1360,10 +1463,18 @@ def prune(root, *, db=None, apply=False, force=False):
         if apply and candidates:
             with transaction(conn):
                 for relpath in candidates:
+                    row = conn.execute("SELECT token FROM episode_leases WHERE relpath=?", (relpath,)).fetchone()
+                    if row is None or row["token"] != lease_token:
+                        raise StateStoreError(
+                            f"migration lease for {relpath} was lost or replaced; leaving episode rows in place"
+                        )
                     conn.execute("DELETE FROM episodes WHERE relpath=?", (relpath,))
             result["removed"] = len(candidates)
     finally:
-        conn.close()
+        if conn is not None:
+            if lease_token is not None:
+                _release_migration_leases(conn, lease_token)
+            conn.close()
     return result
 
 
@@ -1496,7 +1607,7 @@ def main(argv=None):
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_export(result)
-            return 1 if (not args.apply and result["mismatched"]) else 0
+            return 1 if result["skipped"] or (not args.apply and result["mismatched"]) else 0
         if args.command == "prune":
             result = prune(args.root, db=args.db, apply=args.apply, force=args.force)
             if args.json:

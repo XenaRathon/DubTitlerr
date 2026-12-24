@@ -863,7 +863,8 @@ def test_import_aborts_and_keeps_the_file_if_an_external_lease_replaces_its_migr
                 with state_store.transaction(conn):
                     conn.execute("DELETE FROM episode_leases WHERE relpath=?", (key,))
                     conn.execute(
-                        "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) VALUES(?,?,?,?,?,?)",
+                        "INSERT INTO episode_leases(relpath, owner, token, acquired_at, renewed_at, expires_at) "
+                        "VALUES(?,?,?,?,?,?)",
                         (key, "builder", "external", time.time(), time.time(), time.time() + 3600),
                     )
             finally:
