@@ -807,7 +807,7 @@ def _scope_entries(requests_dir: str | None = None, days: int = 7) -> list[tuple
     cutoff = time.time() - max(1, int(days)) * 86400
     shows = set()
     targets = set()
-    identities: dict[str, str] = {}
+    identities: dict[str, tuple[int, str, str]] = {}
     for d in (rdir, os.path.join(rdir, "done")):
         try:
             entries = list(os.scandir(d))
@@ -844,10 +844,18 @@ def _scope_entries(requests_dir: str | None = None, days: int = 7) -> list[tuple
             if episode_path is not None:
                 target = f"{show}/{episode_path}"
                 targets.add(target)
-                identities[target] = _identity_string(data)
+                # A pending/running request (in rdir) beats a completed one in done/, and the
+                # newest request wins within the same source. A finished request must never
+                # overwrite a newer pending Apply's identity, whatever the scan order.
+                created = data.get("created_at")
+                recency = created if isinstance(created, str) else ""
+                rank = (2 if d == rdir else 1, recency)
+                current = identities.get(target)
+                if current is None or rank > (current[0], current[1]):
+                    identities[target] = (rank[0], rank[1], _identity_string(data))
     targets = {target for target in targets if target.split("/", 1)[0] not in shows}
     return [("show", show, "") for show in sorted(shows)] + [
-        ("episode", target, identities.get(target, "")) for target in sorted(targets)
+        ("episode", target, identities.get(target, (0, "", ""))[2]) for target in sorted(targets)
     ]
 
 

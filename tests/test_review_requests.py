@@ -1631,9 +1631,7 @@ def test_request_scope_prefers_a_pending_identity_over_a_done_one(tmp_path, pend
     _write_request(rdir / "pending.json", identity=(200, 999), created_at=pending_at)
     _write_request(rdir / "done" / "finished.json", identity=(100, 111), created_at=done_at)
 
-    assert review_requests.request_scope_details(str(rdir)) == [
-        ("episode", "Frieren/Season 1/Frieren - S01E05", "200 999")
-    ]
+    assert review_requests.request_scope_details(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05", "200 999")]
 
 
 def test_request_scope_uses_the_newest_done_identity_when_no_pending_one_exists(tmp_path):
@@ -1642,9 +1640,7 @@ def test_request_scope_uses_the_newest_done_identity_when_no_pending_one_exists(
     _write_request(rdir / "done" / "old.json", identity=(100, 111), created_at="2026-12-24T09:00:00.000000Z")
     _write_request(rdir / "done" / "new.json", identity=(300, 777), created_at="2026-12-24T12:00:00.000000Z")
 
-    assert review_requests.request_scope_details(str(rdir)) == [
-        ("episode", "Frieren/Season 1/Frieren - S01E05", "300 777")
-    ]
+    assert review_requests.request_scope_details(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05", "300 777")]
 
 
 def test_queue_rebuild_records_the_video_identity_for_the_merge_pass(tmp_path):
