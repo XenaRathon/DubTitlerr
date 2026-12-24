@@ -520,6 +520,54 @@ def create(
         os.close(lock_fd)
 
 
+def _episode_filter_from_stem(stem: str) -> tuple[int | None, str]:
+    """(season, episode_re) scoped to the episode a stem's filename names, from its SxxEyy.
+
+    Refuses a filename with no SxxEyy: a show-only or season-only request would let the
+    generate loop select other episodes too, and a rebuild is for one episode. Specials
+    (S00) carry no season (validate rejects 0) but anchor the season in episode_re, as the
+    webhook helpers do.
+    """
+    name = os.path.basename(stem)
+    match = re.search(r"[Ss](\d+)[Ee](\d+)", name)
+    if not match or len(match.group(1)) > 6 or len(match.group(2)) > 6:
+        raise Refused(400, "cannot scope a rebuild request to this episode: filename has no usable SxxEyy")
+    if not (match.group(1).isascii() and match.group(1).isdigit() and match.group(2).isascii() and match.group(2).isdigit()):
+        raise Refused(400, "cannot scope a rebuild request to this episode: filename has no usable SxxEyy")
+    season = int(match.group(1))
+    episodes = [int(match.group(2))]
+    for chunk in re.findall(r"[Ee](\d+)", name[match.end() :]):
+        if len(chunk) > 6 or not (chunk.isascii() and chunk.isdigit()):
+            raise Refused(400, "cannot scope a rebuild request to this episode: filename has no usable SxxEyy")
+        episodes.append(int(chunk))
+    inner = "|".join(str(number) for number in episodes)
+    if season == 0:
+        return None, f"(?:[Ss]0*0[Ee]0*(?:{inner}))" + r"(?!\d)"
+    return season, f"(?:[Ee]0*(?:{inner}))" + r"(?!\d)"
+
+
+def queue_rebuild(
+    stem: str,
+    show: str,
+    anime_root: str | None = None,
+    requests_dir: str | None = None,
+    now: datetime.datetime | float | None = None,
+) -> tuple[int, dict]:
+    """Create a run request whose rebuild is scoped to the episode ``stem`` names.
+
+    With LIBRARY_SWEEP=false the merge pass scans only show folders that have a request
+    pending, running, or done within the last 7 days (merge_pass.sh -> request_shows). A
+    request for this one episode makes the merge pass visit the show and find the sidecar
+    that review_apply left behind; its episode filter keeps the generate loop on the same
+    episode (which has a loose .srt, so generate.py skips it as already-srt). Returns what
+    create() returns: 201 with a new id, or 409 with existing_id when an identical pending
+    request already covers this episode.
+    """
+    season, episode_re = _episode_filter_from_stem(stem)
+    body = {"show": show, "season": season, "episode_re": episode_re}
+    return create(body, anime_root=anime_root, requests_dir=requests_dir, now=now)
+
+
 def list_requests(requests_dir: str | None = None, now: Any = None) -> list[dict]:
     """List requests across requests_dir, done/, and failed/.
 

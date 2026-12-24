@@ -290,9 +290,7 @@ def test_a_failed_stage_scan_never_prints_complete(tmp_path, monkeypatch):
     common.write_stage(stem, "repair", "ok")
     _fake_bin(tmp_path, "ffmpeg")
     wrapper = tmp_path / "fakebin" / "python3"
-    wrapper.write_text(
-        f'#!/bin/sh\ncase "$2" in *failed_stage*) exit 1 ;;\nesac\nexec {shlex.quote(sys.executable)} "$@"\n'
-    )
+    wrapper.write_text(f'#!/bin/sh\ncase "$2" in *failed_stage*) exit 1 ;;\nesac\nexec {shlex.quote(sys.executable)} "$@"\n')
     wrapper.chmod(wrapper.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
     res = _run(tmp_path, root)
     assert "MERGE PASS COMPLETE" not in res.stdout, res.stdout + res.stderr
@@ -536,3 +534,39 @@ def test_sweep_on_still_merges_every_show(tmp_path):
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "true", "REQUESTS_DIR": str(rdir)})
     assert (root / "Requested" / "ep01.eng.dubtitles.ass").exists()
     assert (root / "Second" / "ep01.eng.dubtitles.ass").exists()
+
+
+def test_sweep_off_processes_an_applied_episode_when_apply_queued_its_rebuild(tmp_path, monkeypatch):
+    """End-to-end: Apply creates the run request; with LIBRARY_SWEEP=false the merge pass
+    scans only shows with a request, finds the re-opened sidecar and rebuilds the episode."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    stem = str(folder / "Show - S01E05")
+    (folder / "Show - S01E05.mkv").write_text("")
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    applied = rs.handle_apply(stem)
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+    assert not os.path.exists(stem + ".dubtitles.done")
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls, (calls, applied, res.stdout, res.stderr)
+    assert "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr

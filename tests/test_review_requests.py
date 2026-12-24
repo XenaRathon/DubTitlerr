@@ -1411,3 +1411,57 @@ def test_review_requests_imports_without_pysubs2():
     code = "import sys; sys.modules['pysubs2'] = None; import review_requests as r; print(r.next_pending)"
     out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_queue_rebuild_scopes_a_request_to_the_episode_in_the_filename(tmp_path):
+    """A rebuild request must name the one episode so LIBRARY_SWEEP=false merges its show
+    without selecting other episodes for generation."""
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+
+    status, resp = review_requests.queue_rebuild(
+        "/media/Anime Library/Frieren/Season 1/Frieren - S01E05 - Title",
+        "Frieren",
+        anime_root=str(root),
+        requests_dir=str(rdir),
+    )
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["show"] == "Frieren" and doc["season"] == 1
+    assert doc["episode_re"] == r"(?:[Ee]0*(?:5))(?!\d)"
+    rx = re.compile(doc["generate_only_re"])
+    assert rx.search("Frieren - S01E05 - Title.mkv")
+    assert not rx.search("Frieren - S01E06 - Title.mkv")
+    assert not rx.search("Frieren - S02E05 - Title.mkv")
+
+
+def test_queue_rebuild_refuses_a_filename_with_no_episode_token(tmp_path):
+    """Without an episode token the request would name the whole show; refuse rather than
+    let the generate loop touch other episodes."""
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+
+    with pytest.raises(Refused) as exc:
+        review_requests.queue_rebuild("/x/Frieren/finale", "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    assert exc.value.status == 400
+    assert not rdir.exists()
+
+
+def test_queue_rebuild_handles_a_specials_episode_and_multi_episode_names(tmp_path):
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+
+    review_requests.queue_rebuild("/x/Frieren/Frieren - S00E03.mkv", "Frieren", anime_root=str(root), requests_dir=str(rdir))
+    review_requests.queue_rebuild("/x/Frieren/Frieren - S01E01E02.mkv", "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    docs = sorted((json.loads(p.read_text()) for p in rdir.glob("*.json")), key=lambda d: d["season"] or 0)
+    special, double = docs
+    assert special["season"] is None and special["episode_re"] == r"(?:[Ss]0*0[Ee]0*(?:3))(?!\d)"
+    assert re.search(special["generate_only_re"], "Frieren - S00E03.mkv")
+    assert not re.search(special["generate_only_re"], "Frieren - S01E03.mkv")
+    assert double["season"] == 1 and double["episode_re"] == r"(?:[Ee]0*(?:1|2))(?!\d)"

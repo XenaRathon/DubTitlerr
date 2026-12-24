@@ -940,14 +940,51 @@ def handle_decide(stem: str, index: int, verdict: str, text: str = "", note: str
     return out
 
 
+def _show_of(stem: str) -> str | None:
+    """The show folder this episode sits in: first path component under the matching MERGE_ROOTS root."""
+    for root in ROOTS:
+        show = review_webhooks.resolve_show(stem, root)
+        if show:
+            return show
+    return None
+
+
+def _queue_rebuild(stem: str) -> dict:
+    """Queue a run request so the merge pass rebuilds the episode Apply just re-opened.
+
+    merge_pass.sh with LIBRARY_SWEEP=false scans only show folders that have a request.
+    Returns queued true only when a request for this episode was created, or an identical
+    one was already pending (409); otherwise queued false with queue_error. The request is
+    validated against ANIME_ROOT, because gen_loop.sh refuses a show folder missing there.
+    """
+    show = _show_of(stem)
+    if not show:
+        return {"queued": False, "queue_error": "episode is not inside a show folder under MERGE_ROOTS"}
+    try:
+        status, payload = review_requests.queue_rebuild(stem, show, anime_root=_anime_root())
+    except review_requests.Refused as e:
+        return {"queued": False, "queue_error": e.error}
+    except OSError:
+        return {"queued": False, "queue_error": "the requests folder could not be written"}
+    if status in (200, 201) and payload.get("id"):
+        return {"queued": True, "request_id": payload["id"]}
+    if status == 409 and payload.get("existing_id"):
+        return {"queued": True, "request_id": payload["existing_id"], "already_queued": True}
+    return {"queued": False, "queue_error": str(payload.get("error") or "the run request was refused")}
+
+
 def handle_apply(stem: str) -> dict:
-    """Push this episode's stored decisions into the video, via [S-5]."""
+    """Push this episode's stored decisions into the video, via [S-5], then queue its rebuild."""
     ep = _resolve(stem)
     if ep is None:
         return {"error": "unknown episode"}
     store, _ = decisions.decisions_for(ep)
     forget(ep)  # apply_episode drops the stamp and rewrites sidecars; the cached queue is stale
-    return review_apply.apply_episode(ep, store, apply=True)
+    res = review_apply.apply_episode(ep, store, apply=True)
+    if res.get("error") or not res.get("changed"):
+        return res
+    res.update(_queue_rebuild(ep))
+    return res
 
 
 # --- HTTP ----------------------------------------------------------------------------
@@ -1652,7 +1689,8 @@ def render_page(stem: str = "") -> str:
         "const ap=document.getElementById('apply');"
         "if(ap){ap.addEventListener('click',async()=>{ap.disabled=true;"
         "const r=await post('/api/apply',{stem:STEM});"
-        "alert(r.error?r.error:(r.changed?('re-opened: '+r.changed+' card(s) changed'):"
+        "alert(r.error?r.error:(r.changed?('re-opened: '+r.changed+' card(s) changed; '+("
+        "r.queued?'rebuild queued':'rebuild NOT queued'+(r.queue_error?' ('+r.queue_error+')':''))):"
         "'nothing to apply for this episode'));ap.disabled=false})}"
         # Hiding is right -- the refusal backlog is work the owner explicitly deferred -- but
         # hiding it SILENTLY would make thousands of real items invisible to anyone who did

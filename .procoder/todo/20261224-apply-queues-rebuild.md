@@ -29,3 +29,29 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 ## Evidence
 
 ## Result
+
+1. What changed
+   - `review_requests.py`: `queue_rebuild()` creates a run request scoped to the episode from its `SxxEyy` filename (specials S00 and multi-episode names handled); a filename with no usable `SxxEyy` is refused instead of queueing the whole show.
+   - `review_server.py`: `handle_apply()` queues a rebuild request for the episode's show after a successful Apply and returns `queued: true` with `request_id`, or `queued: false` with `queue_error`. The old review page's alert uses `r.queued` so it says "rebuild queued" only when one was queued; a 409 identical pending request counts as queued.
+   - `review_apply.py`: `waiting_state()` and `queue_waiting()` back `review_apply.py --pickup-waiting ROOT [--apply]`. It queues already-applied waiting episodes (loose `.eng.dubtitles.srt`, no stamp, no `.ass`) and writes only run requests; it skips a loose `.srt` whose video is missing (`no-video`) or newer than the subtitle (`video-newer`). `apply_episode()` also refuses to rewrite a loose `.srt` older than its video.
+   - `web/src/review.ts`, `web/src/App.svelte`: `applySummary()` reports "remux queued" only when the response has `queued: true`; otherwise it says the rebuild was not queued and gives `queue_error`.
+   - `changelog.d/apply-queues-rebuild.md` and one line in `docs/wiki/Why-It-Works-This-Way.md`.
+
+2. Behaviour with LIBRARY_SWEEP=false, MERGE_WINDOW and MERGE_ROOTS
+   - `LIBRARY_SWEEP=false`: `merge_pass.sh` scans only shows with a request pending, running, or done in the last 7 days (`request_shows`). The new request names the show and the episode (`generate_only_re`), so the merge pass visits the show and processes the re-opened sidecar. An end-to-end test calls `handle_apply` and then the real `merge_pass.sh` with `LIBRARY_SWEEP=false`; repair, signs and mux all run for that episode.
+   - `MERGE_WINDOW`: `container_run.sh` skips merge sweeps outside the window; the request stays in the queue and the show is merged when the window opens. A done request is listed for 7 days, so a merge window shut longer than 7 days after the request finished could outlive it.
+   - `MERGE_ROOTS`: `_show_of()` takes the first path component under the matching `MERGE_ROOTS` root (the folder `merge_pass.sh` scans). The request is validated against `ANIME_ROOT` (what `gen_loop.sh` checks), so if the roots differ and the show is not under `ANIME_ROOT`, the result is `queued: false` with `queue_error` instead of queueing a request `gen_loop.sh` will fail.
+   - When `gen_loop.sh` drains the request it runs `prep_show` and `generate.py`; `generate.py` skips the episode as `already-srt` with the default `SKIP_IF_SRT=1`. If `SKIP_IF_SRT=0`, that request would re-transcribe it; this change does not alter that setting.
+
+3. Already-applied waiting episodes
+   - Proposed and implemented as the `review_apply.py --pickup-waiting ROOT --apply` command. It only walks for loose `.eng.dubtitles.srt` stems and writes run-request JSON files through `review_requests.queue_rebuild()`; it never edits a subtitle, video, stamp or `.ass`.
+   - It skips a loose `.srt` that does not belong to the current video: video missing or video newer than the `.srt` (replaced by another release) is reported under `stale` and never queued. A waiting episode whose text happens to match its current video may be rebuilt again (the user pressed Apply); that is expected and acceptable.
+
+4. Evidence
+   - Test-first: the new tests failed before the code (`queue_rebuild` missing, `--pickup-waiting` unrecognised, `KeyError: queued`, old page message missing `r.queued`, web `applySummary` import failed).
+   - Focused modules: `PATH=<venv>:$PATH python -m pytest tests/test_review_requests.py tests/test_review_server.py tests/test_review_apply.py tests/test_review_apply_role.py tests/test_review_routes_requests.py tests/test_merge_pass.py -q` — all passed.
+   - Full suite: `PATH=<venv>:$PATH python -m pytest -q` — exit 0 (100% dots; only existing thread-exception warnings).
+   - Web: `cd web && npm test` — 125 passed, 2 skipped (127 tests); `npm run check` — 0 errors, 0 warnings; `npm run format:check` — clean.
+   - `ruff format --check` and `ruff check` on the changed Python files — clean.
+   - `procoder check --paths-from -` — RESULT_PLACEHOLDER
+   - Browser Playwright tests were not run: `web/node_modules` is a symlink to the main checkout and `npm run build` fails there on a missing `@fontsource/space-grotesk/500.css`, which is unrelated to this change.

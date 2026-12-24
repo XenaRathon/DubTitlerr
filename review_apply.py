@@ -44,7 +44,9 @@ import tempfile
 import card_split
 import decisions
 import reflow
-from common import MEDIA_GID, MEDIA_UID, SIDECAR_MODE, STAMP_SUFFIX, log, read_words, ts_srt
+import review_requests
+import review_webhooks
+from common import MEDIA_GID, MEDIA_UID, SIDECAR_MODE, STAMP_SUFFIX, find_video, log, read_words, ts_srt
 
 # The SAME fits_card repair.py applies, imported rather than reimplemented. Two writers of
 # the shipped srt that disagreed about C1 would mean a `correct` refused on a re-run and
@@ -91,6 +93,90 @@ def _write_srt(path: str, rows: list, texts: list) -> None:
         os.chown(path, MEDIA_UID, MEDIA_GID)
     except OSError:
         pass  # non-root, or a filesystem without it
+
+
+def waiting_state(stem: str) -> str:
+    """Whether an already-applied episode is waiting for delivery, or why it is not.
+
+    "waiting": a loose .srt, no completion stamp, no .ass, and its video is present and not
+    newer than the subtitle. "not-waiting" means no loose .srt. "stamped" is delivered,
+    "has-ass" is assembled (merge_pass uses the .ass rather than the .srt). "no-video" and
+    "video-newer" mean the loose .srt does not demonstrably belong to the current video: its
+    video is gone, or the video was replaced after the subtitle was written -- never apply
+    that old subtitle to the new release.
+    """
+    srt = stem + SRT_SUFFIX
+    if not os.path.exists(srt):
+        return "not-waiting"
+    if os.path.exists(stem + STAMP_SUFFIX):
+        return "stamped"
+    if os.path.exists(stem + ASS_SUFFIX):
+        return "has-ass"
+    video = find_video(stem)
+    if video is None:
+        return "no-video"
+    try:
+        if os.path.getmtime(video) > os.path.getmtime(srt):
+            return "video-newer"
+    except OSError:
+        return "no-video"
+    return "waiting"
+
+
+def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = None) -> dict:
+    """Queue a rebuild for every already-applied episode waiting under ``root``.
+
+    Dry-run unless ``apply``. This is the pick-up for episodes whose Apply ran before Apply
+    queued its own rebuild: they hold a loose .eng.dubtitles.srt, no stamp and no .ass, so
+    neither the generate loop nor an unqueued merge pass finds them. It writes only run
+    requests (review_requests.queue_rebuild); no subtitle, video or stamp is touched. An
+    episode whose loose .srt does not belong to the current video (waiting_state
+    "video-newer" or "no-video") is reported in ``stale`` and never queued. ``root`` is the
+    library root that ANIME_ROOT and MERGE_ROOTS name.
+    """
+    res = {
+        "waiting": 0,
+        "queued": 0,
+        "already": 0,
+        "would_queue": [],
+        "skipped": {},
+        "stale": [],
+        "errors": [],
+    }
+    stems = []
+    for dp, _dns, fs in os.walk(root):
+        stems += [os.path.join(dp, f[: -len(SRT_SUFFIX)]) for f in fs if f.endswith(SRT_SUFFIX)]
+    for stem in sorted(stems):
+        state = waiting_state(stem)
+        if state != "waiting":
+            res["skipped"][state] = res["skipped"].get(state, 0) + 1
+            if state in ("video-newer", "no-video"):
+                res["stale"].append({"stem": os.path.relpath(stem, root), "reason": state})
+            continue
+        res["waiting"] += 1
+        rel = os.path.relpath(stem, root)
+        if not apply:
+            res["would_queue"].append(rel)
+            continue
+        show = review_webhooks.resolve_show(stem, root)
+        if not show:
+            res["errors"].append({"stem": rel, "error": "not inside a show folder"})
+            continue
+        try:
+            status, payload = review_requests.queue_rebuild(stem, show, anime_root=root, requests_dir=requests_dir)
+        except review_requests.Refused as e:
+            res["errors"].append({"stem": rel, "error": e.error})
+            continue
+        except OSError:
+            res["errors"].append({"stem": rel, "error": "the requests folder could not be written"})
+            continue
+        if status in (200, 201) and payload.get("id"):
+            res["queued"] += 1
+        elif status == 409 and payload.get("existing_id"):
+            res["already"] += 1
+        else:
+            res["errors"].append({"stem": rel, "error": str(payload.get("error") or "the run request was refused")})
+    return res
 
 
 def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
@@ -167,6 +253,9 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
         return res
     if not changed or not apply:
         return res
+    if waiting_state(stem) == "video-newer":
+        res["error"] = "the loose subtitle is older than the video; refusing to apply an old subtitle to a new release"
+        return res
 
     _write_srt(stem + SRT_SUFFIX, out_rows, texts)
     # The stale .ass must go, or mux embeds it and ignores the srt just written -- and
@@ -189,9 +278,32 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Apply stored human repair decisions to already-generated episodes.")
-    ap.add_argument("target", help="an episode stem, or a directory to sweep")
+    ap.add_argument("target", nargs="?", help="an episode stem, or a directory to sweep")
     ap.add_argument("--apply", action="store_true", help="write changes (default: dry run)")
+    ap.add_argument(
+        "--pickup-waiting",
+        metavar="ROOT",
+        help=(
+            "queue a rebuild for each already-applied episode waiting under ROOT "
+            "(loose .srt, no stamp, no .ass); use --apply to write the requests"
+        ),
+    )
     a = ap.parse_args(argv)
+
+    if a.pickup_waiting:
+        out = queue_waiting(a.pickup_waiting, apply=a.apply)
+        for rel in out["would_queue"]:
+            log(f"  PLAN {rel}")
+        for item in out["stale"]:
+            log(f"  SKIP {item['stem']}: {item['reason']}")
+        for item in out["errors"]:
+            log(f"  ERROR {item['stem']}: {item['error']}")
+        summary = {k: v for k, v in out.items() if k not in ("would_queue", "stale", "errors")}
+        summary |= {"stale": len(out["stale"]), "errors": len(out["errors"]), "written": a.apply}
+        log(json.dumps(summary))
+        return 0
+    if not a.target:
+        ap.error("a target episode or directory is required (or use --pickup-waiting ROOT)")
 
     stems = [a.target] if os.path.exists(a.target + CONF_SUFFIX) else _walk(a.target)
     # Resolved PER EPISODE, cached per show. Resolving once from the first episode found is
