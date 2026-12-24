@@ -142,6 +142,24 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 3. Escalations
    - None.
 
+### Round 7 fix (reviewer 9a8aa4b S1)
+
+1. What changed
+   - `review_requests.py`: `_scope_entries` no longer overwrites `identities[target]` in scan order. It ranks each request — a pending/running request (in `requests/`) beats a completed one (in `done/`), and within the same source the newest `created_at` wins — and keeps the best. A finished request can no longer overwrite a newer pending Apply's identity, so a re-Apply after a replacement is no longer silently skipped by an older done request.
+   - `tests/test_review_requests.py`: `test_request_scope_prefers_a_pending_identity_over_a_done_one` (parametrized both orders: pending newer, and done newer) and `test_request_scope_uses_the_newest_done_identity_when_no_pending_one_exists`.
+   - `changelog.d/apply-queues-rebuild.md`: noted the precedence.
+
+2. Evidence
+   - Test-first commit `69dd939`: all three tests failed (the pending+done case returned the done identity `100 111`; the newest-done case returned whichever scandir order came last).
+   - Fix commit `2679ba9`.
+   - Focused modules: `test_review_requests.py test_review_apply.py test_review_server.py test_merge_pass.py test_merge_pass_runtime_env.py test_merge_pass_app_dir.py` -> exit 0 (296 tests).
+   - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0 (6978 tests collected, 0 failed).
+   - `ruff format --check` / `ruff check` clean on `review_requests.py` and the test file.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 151 hygiene finding(s) (0 blocking)`.
+
+3. Escalations
+   - None.
+
 ## Review
 
 39fe370 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-39fe370.json
@@ -182,4 +200,5 @@ criteria 3/3 met
 
 9a8aa4b reviewer @ code-coder2 (acting reviewer): REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-9a8aa4b.json
 criteria 2/3 met; not met: 1 (The basic Apply -> queue -> merge pass path still works and the focused tests pass, but a newly queued Apply rebuild is silently skipped when a completed request for the same episode is still in requests/done within 7 days and the video was replaced: _scope_entries overwrites the pending request's recorded video identity with the done request's older identity (see S1).)
+
 1. [S1] `review_requests.py:847` — should-fix: _scope_entries writes identities[target] for every scanned request across both requests/ and requests/done/ in arbitrary scandir order, with done scanned last. A completed request for the same episode therefore overwrites a newer pending request's identity. Concrete state: Apply episode A at 10:00 (request moves to done/ with video identity 100 111); video A is replaced (identity 200 999); user applies A again, creating a pending request with 200 999; scope scans rdir then done and returns ('episode', 'Show/Season 1/Show - S01E05', '100 111') (verified with request_scope_details probe). merge_pass.sh passes 100 111 to waiting_state, which returns 'replaced' against the current 200 999 video and skips the newly queued rebuild, so the Apply fix never reaches the video until the old done request ages out (7 days). Prefer pending/running identities over done identities (and newest request when several done entries match) instead of overwriting; add a pending+done different-identity test.
