@@ -764,3 +764,144 @@ def test_the_crash_record_is_written_with_write_json_atomic(monkeypatch, tmp_pat
     doc = json.loads(open(crash_path).read())
     assert doc["msg"] == "hosted reply refused"
     assert doc["consecutive_failures"] == 1
+
+
+# --- Round 3: a failure after a billed transcription, and type/field classification -------
+
+
+def test_a_text_stage_failure_after_a_billed_transcription_counts_as_a_strike(monkeypatch, tmp_path, hosted, capsys):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(_HostedProvider(clip_path=str(clip)))  # succeeds, billed at cost_usd=0.01
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+
+    def boom(*args, **kwargs):
+        raise ValueError("text stage exploded")
+
+    monkeypatch.setattr(generate, "text_stages", boom)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    crash_path = stem + ".dubtitles.crash.json"
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(3):
+        generate.main()
+
+    assert len(_episode_requests(provider, clip)) == 3
+    crash = json.loads(open(crash_path).read())
+    assert crash["consecutive_failures"] == 3
+    detail = common.read_stages(stem)["transcribe"]["detail"]
+    assert "paused until retried" in detail.lower()
+    assert "text stage exploded" in detail
+
+    generate.main()
+    assert len(_episode_requests(provider, clip)) == 3, "a capped episode must not be re-billed"
+
+
+def test_a_repetition_loop_message_that_mentions_a_limit_is_still_billed():
+    e = asr_provider.ASRProviderError("Gemini repeated a line: Time is up, the limit reached!")
+    assert generate._hosted_failure_billed(e) is True
+
+
+def test_a_word_check_tag_is_not_treated_as_an_unbilled_marker():
+    e = asr_provider.ASRProviderError("Gemini returned untimed text alongside timed words; tag [timeout]")
+    assert generate._hosted_failure_billed(e) is True
+
+
+def test_a_read_timeout_after_send_counts_as_a_possible_bill():
+    e = asr_provider.ASRProviderError("ASR provider 'gemini' request failed (TimeoutError)")
+    assert generate._hosted_failure_billed(e) is True
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Gemini API request failed (HTTP 503): overloaded",
+        "ASR provider 'gemini' has no API key",
+        "ASR provider 'gemini' audio file not found",
+        "Gemini mp3 audio encode failed: no ffmpeg",
+        "Gemini chunk request (2000000 bytes) exceeds the 1048576 byte inline cap",
+    ],
+)
+def test_a_pre_request_refusal_is_not_a_strike(message):
+    assert generate._hosted_failure_billed(asr_provider.ASRProviderError(message)) is False
+
+
+def test_a_spending_limit_error_is_never_a_strike():
+    assert generate._hosted_failure_billed(asr_provider.ASRSpendLimitError("monthly limit reached")) is False
+
+
+def test_a_non_provider_error_is_never_a_strike():
+    assert generate._hosted_failure_billed(ValueError("bad audio")) is False
+
+
+def test_a_same_size_replacement_video_starts_the_count_over(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(
+        _HostedProvider(
+            clip_path=str(clip),
+            fail_episode=asr_provider.ASRProviderError("hosted reply refused", cost_usd=0.02),
+        )
+    )
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(3):
+        generate.main()
+    assert len(_episode_requests(provider, clip)) == 3
+
+    st = video.stat()
+    os.utime(video, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))  # same size, new mtime
+    generate.main()
+
+    assert len(_episode_requests(provider, clip)) == 4
+    crash = json.loads(open(stem + ".dubtitles.crash.json").read())
+    assert crash["consecutive_failures"] == 1
+
+
+@pytest.mark.parametrize("change", ["beam_size", "api_key_env"])
+def test_a_changed_retry_setting_starts_the_count_over(monkeypatch, tmp_path, hosted, change):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(
+        _HostedProvider(
+            clip_path=str(clip),
+            fail_episode=asr_provider.ASRProviderError("hosted reply refused", cost_usd=0.02),
+        )
+    )
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(3):
+        generate.main()
+    assert len(_episode_requests(provider, clip)) == 3
+
+    if change == "beam_size":
+        monkeypatch.setenv("WHISPER_BEAM_SIZE", "5")
+    else:
+        monkeypatch.setenv("ASR_API_KEY_ENV", "OTHER_ASR_KEY")
+    generate.main()
+
+    assert len(_episode_requests(provider, clip)) == 4
+    crash = json.loads(open(stem + ".dubtitles.crash.json").read())
+    assert crash["consecutive_failures"] == 1
+
+
+def test_preflight_video_reports_a_capped_episode(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    hosted(
+        _HostedProvider(
+            clip_path=str(clip),
+            fail_episode=asr_provider.ASRProviderError("hosted reply refused", cost_usd=0.02),
+        )
+    )
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    video = _episode(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(3):
+        generate.main()
+
+    assert generate._preflight_video(str(video)) == "hosted-retry-capped"
