@@ -319,3 +319,14 @@ def create_provider(name: str) -> ASRProvider:
 def get_provider(name: str) -> ASRProvider:
     """Alias for :func:`create_provider`, for callers reading by name."""
     return create_provider(name)
+
+
+def _builtin_gemini_provider() -> ASRProvider:
+    """Lazy factory for the built-in Gemini provider (keeps asr_provider stdlib-only at import)."""
+    import asr_gemini
+
+    return asr_gemini.GeminiProvider()
+
+
+# Register the built-in hosted provider after the public helpers above exist.
+register_provider("gemini", _builtin_gemini_provider)
