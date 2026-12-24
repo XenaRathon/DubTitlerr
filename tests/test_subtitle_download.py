@@ -19,6 +19,7 @@ import pytest
 
 import common
 import decisions
+import review_server as rs
 import subtitle_download as sd
 import tools.export_subtitles as export_subtitles
 
@@ -176,14 +177,16 @@ def repo():
 
 
 @pytest.fixture(autouse=True)
-def _media_root(tmp_path, monkeypatch):
-    """Tests lay episodes under <tmp_path>/media, mirroring the library nested under MEDIA_ROOT."""
-    monkeypatch.setattr(common, "MEDIA_ROOT", str(tmp_path))
+def _library_root(tmp_path, monkeypatch):
+    """Tests lay episodes under <tmp_path>/media, the configured MERGE_ROOTS library root."""
+    monkeypatch.delenv("MERGE_ROOTS", raising=False)
+    monkeypatch.setattr(rs, "ROOTS", [str(tmp_path / "media")])
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(tmp_path / "media"))
     monkeypatch.setattr(common, "OUTPUT_ROOT", "")
 
 
-def _episode(tmp_path, *, show=SHOW, season=SEASON, name=TITLE, duration=DURATION, make_conf=False):
-    folder = tmp_path / "media" / show / season
+def _episode(tmp_path, *, show=SHOW, season=SEASON, name=TITLE, duration=DURATION, make_conf=False, parent=None):
+    folder = (Path(parent) if parent is not None else tmp_path / "media") / show / season
     folder.mkdir(parents=True, exist_ok=True)
     stem = str(folder / name)
     video = stem + ".mkv"
@@ -434,7 +437,7 @@ def test_an_existing_other_players_subtitle_or_stamp_is_never_overwritten(tmp_pa
         (".en.srt", "player subtitle\n"),
         (".dubtitles.done", '{"size": 1, "mtime": 1, "muxed": true, "version": 12}\n'),
     ):
-        stem, duration = _episode(tmp_path / suffix.strip("."))
+        stem, duration = _episode(tmp_path, parent=tmp_path / "media" / suffix.strip("."))
         path = Path(stem + suffix)
         path.write_text(content, encoding="utf-8")
         before = path.read_bytes()
@@ -980,7 +983,8 @@ def test_a_stamp_that_appears_during_the_fetch_is_not_overwritten(tmp_path, repo
 
 
 def test_write_no_overwrite_refuses_an_existing_destination_without_replacing_it(tmp_path):
-    dest = tmp_path / "episode.ass"
+    dest = tmp_path / "media" / "episode.ass"
+    dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(b"existing subtitle bytes")
 
     with pytest.raises(sd.SubtitleDownloadError) as exc:
@@ -1169,4 +1173,112 @@ def test_output_root_conf_symlink_escape_is_refused(tmp_path, repo, monkeypatch)
         sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION)
 
     assert exc.value.status == 400
-    assert "outside" in str(exc.value).lower() or "path" in str(exc.value).lower()
+    assert "output root" in str(exc.value).lower()
+    assert "library root" not in str(exc.value).lower()
+
+
+# --- configured library roots and output root containment -------------------------------------
+
+
+def test_default_config_checks_the_configured_library_root_not_media_root(repo, monkeypatch):
+    monkeypatch.delenv("MERGE_ROOTS", raising=False)
+    monkeypatch.setattr(rs, "ROOTS", ["/data/Media/Anime Library"])
+    monkeypatch.setattr(common, "MEDIA_ROOT", "/media")
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    stem = "/data/Media/Anime Library/One Pace/Season 19/" + TITLE
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION)
+
+    assert result["found"] is False
+    assert "video file" in result["reason"].lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup("/media/One Pace/Season 19/" + TITLE, base_url=repo.base, probe=lambda video: DURATION)
+    assert exc.value.status == 400
+    assert "library root" in str(exc.value).lower()
+    assert "media root" not in str(exc.value).lower()
+
+
+@pytest.mark.parametrize("action", ["lookup", "download"])
+def test_merge_roots_outside_media_root_are_served(tmp_path, repo, monkeypatch, action):
+    _serve(repo)
+    library = tmp_path / "library"
+    other = tmp_path / "another-library"
+    other.mkdir()
+    stem, duration = _episode(tmp_path, parent=library)
+    monkeypatch.setattr(rs, "ROOTS", [str(other), str(library)])
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(tmp_path / "unrelated-media"))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+
+    if action == "lookup":
+        result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+        assert result["found"] is True
+        assert result["downloadable"] is True
+    else:
+        result = sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+        assert result["ok"] is True
+        assert Path(stem + common.output_suffix() + ".ass").exists()
+
+
+@pytest.mark.parametrize("review_source", ["conf_decision", "resolved_queue"])
+def test_symlinked_library_root_with_output_root_reads_review_evidence(tmp_path, repo, monkeypatch, review_source):
+    _serve(repo)
+    real_media = tmp_path / "real_media"
+    real_media.mkdir()
+    link_media = tmp_path / "link_media"
+    link_media.symlink_to(real_media, target_is_directory=True)
+    library = link_media / "Anime Library"
+    stem, duration = _episode(tmp_path, parent=library)
+    out_root = tmp_path / "out"
+    ddir = tmp_path / "decisions"
+    ddir.mkdir()
+    monkeypatch.setattr(rs, "ROOTS", [str(library)])
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(link_media))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(out_root))
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    if review_source == "conf_decision":
+        conf_path = Path(common.out_path(stem + ".dubtitles.conf.json"))
+        assert conf_path.is_relative_to(out_root)
+        conf_path.parent.mkdir(parents=True, exist_ok=True)
+        conf_path.write_text(json.dumps([{"start": 1.0, "end": 3.0, "text": "Hello, world!"}]), encoding="utf-8")
+        store = decisions.record({}, "Hello, world!", "Hello, worlds!", "reject")
+        assert decisions.save(store, SHOW, str(ddir))
+    else:
+        queue_path = Path(common.out_for(stem + ".dubtitles.unresolved.jsonl"))
+        assert queue_path.is_relative_to(out_root)
+        queue_path.parent.mkdir(parents=True, exist_ok=True)
+        queue_path.write_text(json.dumps({"resolved": True, "original_text": "Hello"}) + "\n", encoding="utf-8")
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert result["found"] is True
+    assert result["downloadable"] is False
+    assert "human review" in result["blocked_reason"].lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert exc.value.status == 409
+    assert "human review" in str(exc.value).lower()
+
+
+def test_symlinked_library_root_with_output_root_lookup_and_download_work(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    real_media = tmp_path / "real_media"
+    real_media.mkdir()
+    link_media = tmp_path / "link_media"
+    link_media.symlink_to(real_media, target_is_directory=True)
+    library = link_media / "Anime Library"
+    stem, duration = _episode(tmp_path, parent=library)
+    out_root = tmp_path / "out"
+    ddir = tmp_path / "decisions"
+    ddir.mkdir()
+    monkeypatch.setattr(rs, "ROOTS", [str(library)])
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(link_media))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(out_root))
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+    assert result["found"] is True
+    assert result["downloadable"] is True
+    downloaded = sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert downloaded["ok"] is True
+    assert Path(stem + common.output_suffix() + ".ass").exists()
