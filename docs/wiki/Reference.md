@@ -617,6 +617,26 @@ It flags a name in `names` for one of two reasons, and says which: verify gave i
 
 ---
 
+## Subtitle publisher
+
+`tools/export_subtitles.py` (run by `tools/publish_subtitles.sh`) takes each episode's source
+from its `.dubtitles.done` stamp, not from the publisher's own `OUTPUT_MODE`:
+
+- `mode: mux` publishes the merged `.ass` extracted from the video's own `Dubtitles` track
+  plus the dialogue `.srt` rebuilt from `.dubtitles.conf.json`.
+- `mode: sidecar` publishes the delivered sidecar the stamp owns (recorded name, size and
+  mtime). A delivered `.ass` also gets the rebuilt dialogue `.srt`; a delivered `.srt` is
+  published as the `.srt` alone with `files.ass` null. A missing, replaced or foreign sidecar
+  publishes nothing and never falls back to an older embedded track.
+
+A stamp is eligible only when it describes the current video and is current in both build
+tiers; stale stamps (a tier behind, or a video changed since the stamp) and unstamped episodes
+are skipped. Manifest entries whose published files still exist are retained even when the
+episode is skipped now. Review `status` is recomputed from the decision store even when the
+subtitle bytes did not change (a status-only change updates the manifest entry), and the
+`source` fingerprint includes the delivered sidecar's recorded identity so a correction
+republishes.
+
 ## Decision store
 
 `$DECISIONS_DIR/<Show folder name>.json`. One store per show, intended to be committed to
