@@ -391,14 +391,14 @@ def test_output_token_cap_pins_the_safety_factor_and_margin():
 
 def test_each_chunk_request_is_capped_by_its_own_duration(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
-    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    wav = _write_wav(tmp_path / "long.wav", seconds=850.0, rate=100, quiet_s=(500.0, 501.0))
     transport = FakeTransport(
         _timed_doc("a", [("a", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
         _timed_doc("b", [("b", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
     )
     provider = _gemini(transport)
 
-    provider.run(_request(wav, duration_seconds=700.0))
+    provider.run(_request(wav, duration_seconds=850.0))
 
     caps = [call["json"]["generationConfig"]["maxOutputTokens"] for call in transport.calls]
     assert len(caps) == 2
@@ -423,7 +423,7 @@ def test_billed_cost_comes_from_usage_and_settles_the_spending_ledger(tmp_path, 
 
 def test_a_rejected_billed_chunk_records_its_real_usage_cost_in_the_ledger(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
-    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    wav = _write_wav(tmp_path / "long.wav", seconds=850.0, rate=100, quiet_s=(500.0, 501.0))
     loop = {
         "candidates": [
             {
@@ -438,7 +438,7 @@ def test_a_rejected_billed_chunk_records_its_real_usage_cost_in_the_ledger(tmp_p
         loop,
     )
     provider = _gemini(transport)
-    request = _request(wav, duration_seconds=700.0)
+    request = _request(wav, duration_seconds=850.0)
     expected = (8000 * 1.25 + 800 * 7.50 + 15000 * 1.25 + 262144 * 7.50) / 1_000_000.0
 
     with pytest.raises(asr_provider.ASRProviderError) as raised:
@@ -480,13 +480,13 @@ def test_a_rejected_chunk_never_records_less_than_the_estimated_reservation(tmp_
 @pytest.mark.parametrize("failure", [OSError("connection reset"), TimeoutError("timed out")])
 def test_costs_of_earlier_billed_chunks_are_recorded_when_a_later_chunk_fails(tmp_path, monkeypatch, failure):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
-    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    wav = _write_wav(tmp_path / "long.wav", seconds=850.0, rate=100, quiet_s=(500.0, 501.0))
     transport = FakeTransport(
         _timed_doc("a", [("a", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 100000}),
         failure,
     )
     provider = _gemini(transport)
-    request = _request(wav, duration_seconds=700.0)
+    request = _request(wav, duration_seconds=850.0)
     billed = (8000 * 1.25 + 100000 * 7.50) / 1_000_000.0
 
     with pytest.raises(asr_provider.ASRProviderError) as raised:
@@ -533,14 +533,14 @@ def test_the_monthly_limit_refuses_a_gemini_request_before_it_is_sent(tmp_path, 
 
 def test_short_chunks_are_cut_in_quiet_audio_and_word_offsets_merge(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
-    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    wav = _write_wav(tmp_path / "long.wav", seconds=850.0, rate=100, quiet_s=(500.0, 501.0))
     transport = FakeTransport(
         _timed_doc("a", [("a", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
         _timed_doc("b", [("b", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
     )
     provider = _gemini(transport)
 
-    result = provider.run(_request(wav, duration_seconds=700.0))
+    result = provider.run(_request(wav, duration_seconds=850.0))
 
     m = _mod()
     assert (m.CHUNK_MIN_S, m.CHUNK_MAX_S) == (420.0, 600.0)
@@ -614,7 +614,7 @@ def test_text_without_word_timestamps_is_refused_instead_of_made_empty(tmp_path,
 
 def test_an_untimed_chunk_in_a_multi_chunk_episode_fails_the_episode_and_writes_nothing(monkeypatch, tmp_path, capsys):
     clip = _write_wav(tmp_path / "clip.wav", seconds=0.5)
-    episode_audio = _write_wav(tmp_path / "episode.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    episode_audio = _write_wav(tmp_path / "episode.wav", seconds=850.0, rate=100, quiet_s=(500.0, 501.0))
     video = tmp_path / "Show - S01E01.mkv"
     video.write_bytes(b"x" * 1000)
     stem = os.path.splitext(str(video))[0]
@@ -694,7 +694,7 @@ def test_a_short_tail_is_folded_into_the_previous_chunk_within_the_model_limit(t
 
     assert m.CHUNK_MODEL_LIMIT_S == 900.0
     assert m.SHORT_TAIL_S == 30.0
-    assert m.TINY_TAIL_S == m.SHORT_TAIL_S
+    assert m.FOLD_TAIL_S == 300.0
     assert len(chunks) == 1, "a tail of at most 30 s must ride with the previous chunk"
     assert chunks[0][0] == 0.0
     assert m._wav_duration_seconds(chunks[0][1]) == pytest.approx(628.25, abs=0.1)
@@ -733,21 +733,24 @@ def test_a_29_second_trailing_chunk_with_an_empty_reply_completes_logs_the_gap_a
     assert spend_ledger.monthly_spend_usd() == pytest.approx(expected, abs=1e-9)
 
 
-def test_a_31_second_trailing_chunk_with_an_empty_reply_is_refused(tmp_path, monkeypatch):
+def test_a_31_second_trailing_chunk_is_folded_into_the_previous_chunk(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
-    # 599.25 s + an exact 31.0 s tail: one second over the short-tail limit, so it is not
-    # folded and its empty speech reply must fail the episode.
+    # 599.25 s + a ~30.5 s tail: over the 30 s empty-reply limit but within the 300 s fold
+    # limit, so it rides with the previous chunk and is never sent alone.
     wav = _write_wav(tmp_path / "long.wav", seconds=630.25, rate=100, quiet_s=(599.0, 600.0))
-    transport = FakeTransport(
-        _timed_doc("One.", [("One.", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
-        _empty_doc(),
-    )
+    m = _mod()
+    out = tmp_path / "chunks"
+    out.mkdir()
+    chunks = m.chunk_wav(str(wav), str(out))
+    assert len(chunks) == 1, "a 31 s tail folds under the 300 s fold limit"
+    assert m._wav_duration_seconds(chunks[0][1]) == pytest.approx(630.25, abs=0.1)
+
+    transport = FakeTransport(_timed_doc("One.", [("One.", 0.1, 0.2)]))
     provider = _gemini(transport)
+    result = provider.run(_request(wav, duration_seconds=630.25))
 
-    with pytest.raises(asr_provider.ASRProviderError, match="empty transcript"):
-        provider.run(_request(wav, duration_seconds=630.25))
-
-    assert len(transport.calls) == 2
+    assert result.segments[0].text == "One."
+    assert len(transport.calls) == 1
 
 
 def test_a_400_second_trailing_chunk_with_an_empty_reply_is_refused(tmp_path, monkeypatch):
@@ -1303,7 +1306,7 @@ def test_a_chunk_logs_ignored_tags_and_usage_counts_next_to_its_timed_word_count
 
 def test_each_chunk_logs_its_own_usage_and_timed_word_count(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
-    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    wav = _write_wav(tmp_path / "long.wav", seconds=850.0, rate=100, quiet_s=(500.0, 501.0))
     transport = FakeTransport(
         _timed_doc("One.", [("One.", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
         _timed_doc(
@@ -1314,7 +1317,7 @@ def test_each_chunk_logs_its_own_usage_and_timed_word_count(tmp_path, monkeypatc
     )
     provider = _gemini(transport)
 
-    provider.run(_request(wav, duration_seconds=700.0))
+    provider.run(_request(wav, duration_seconds=850.0))
 
     lines = [line for line in capsys.readouterr().out.splitlines() if "Gemini chunk at" in line]
     assert len(lines) == 2
@@ -1538,3 +1541,72 @@ def test_the_fallback_setting_handles_a_bad_gemini_reply_and_never_writes_it(mon
     assert words["fallback"]["used"] is True
     assert words["fallback"]["provider"] == "gemini"
     assert needle in words["fallback"]["reason"]
+
+
+# --- #263: fold a short last chunk, and warn when the tail is dropped ----------------------
+
+
+def test_a_93_second_tail_after_a_600_second_chunk_is_folded_with_correct_offsets(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    # Live case #263: a ~600 s chunk plus a 93.8 s ending-song tail. The tail folds into the
+    # previous chunk (693.8 s <= CHUNK_MODEL_LIMIT_S), so it is never sent alone.
+    total = 693.8
+    wav = _write_wav(tmp_path / "long.wav", seconds=total, rate=100, quiet_s=(599.0, 600.5))
+    m = _mod()
+    out = tmp_path / "chunks"
+    out.mkdir()
+    chunks = m.chunk_wav(str(wav), str(out))
+
+    assert len(chunks) == 1, "a 93.8 s tail must ride with the previous chunk"
+    assert chunks[0][0] == 0.0
+    assert m._wav_duration_seconds(chunks[0][1]) == pytest.approx(total, abs=0.5)
+
+    transport = FakeTransport(_timed_doc("Song.", [("Song.", 1.0, 2.0)]))
+    provider = _gemini(transport)
+    result = provider.run(_request(wav, duration_seconds=total))
+
+    assert len(transport.calls) == 1
+    assert result.segments[0].text == "Song."
+    assert result.segments[0].words[0].start == pytest.approx(1.0, abs=0.01)
+
+
+def test_a_301_second_trailing_chunk_is_not_folded_and_its_empty_reply_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    # A ~301 s tail is over the 300 s fold limit, so it is sent alone even though the combined
+    # request would fit under the model limit, and its empty speech reply is refused.
+    wav = _write_wav(tmp_path / "long.wav", seconds=801.0, rate=100, quiet_s=(499.0, 500.5))
+    transport = FakeTransport(
+        _timed_doc("One.", [("One.", 0.1, 0.2)]),
+        _empty_doc(),
+    )
+    provider = _gemini(transport)
+
+    with pytest.raises(asr_provider.ASRProviderError, match="empty transcript"):
+        provider.run(_request(wav, duration_seconds=801.0))
+
+    assert len(transport.calls) == 2
+
+
+def test_a_last_chunk_whose_words_stop_early_with_speech_after_warns_and_completes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav", seconds=60.0)
+    transport = FakeTransport(_timed_doc("One.", [("One.", 1.0, 2.0)]))
+    provider = _gemini(transport)
+
+    result = provider.run(_request(wav, duration_seconds=60.0))
+
+    out = capsys.readouterr().out
+    assert "ends at 2.0s" in out and "runs to 60.0s" in out and "58.0s" in out
+    assert result.segments[0].text == "One."
+
+
+def test_a_last_chunk_with_silence_after_its_words_does_not_warn(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav", seconds=60.0, quiet_s=(2.0, 60.0))
+    transport = FakeTransport(_timed_doc("One.", [("One.", 1.0, 2.0)]))
+    provider = _gemini(transport)
+
+    result = provider.run(_request(wav, duration_seconds=60.0))
+
+    assert "ends at" not in capsys.readouterr().out
+    assert result.segments[0].text == "One."
