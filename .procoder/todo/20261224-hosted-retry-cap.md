@@ -75,6 +75,12 @@ Implemented the hosted retry cap in `generate.py` with regression tests in `test
 - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> `4 clean, 1 unformatted, 0 unchecked, 0 out of scope, 48 hygiene finding(s) (0 blocking)`; the one unformatted path is this task file before it was formatted.
 - Full suite in this sandbox: 85 failures, all pre-existing environment failures (subprocesses use a `python3` without `pysubs2`/ffmpeg) in `test_merge_pass*`, `test_sidecar_output`, `test_run_status`, `test_mux*`, `test_healthz_heartbeat`, `test_gen_loop_gpu_config` and `test_render_readme_table`; the same failures reproduce on `2e667df` (before this change), and none are in the changed files.
 
+### Round 4 fix (reviewer 652fe84 N1)
+
+- **N1 (unknown hosted cost counts as billed):** `_result_billed(result, fallback=None)` now treats `cost_usd=None` as billed when the episode did not fall back to local transcription and a hosted provider is configured (`_provider_name() is not None`); an explicit `0.0` (or non-positive/non-finite cost) stays unbilled, and a local or fallback result with unknown cost stays unbilled. `_commit_transcription` passes `fallback` through, so a `text_stages` failure after a hosted transcript whose provider reported no usage (`cost_usd=None`, e.g. missing `usageMetadata`) still sets `HOSTED_BILLED_COMMIT_ATTR` and counts as a strike.
+- Test-first commit `cd874e7` (`test(asr): count an unknown hosted cost after a text-stage failure`): RED `3 failed, 1 passed` (unknown-cost text-stage failure, `_result_billed(..., fallback=None)` for hosted, and local unknown-cost failed; explicit `0.0` guard passed). Fix commit `0cbfdcf` (`fix(asr): count an unknown hosted cost as billed`); merge `b468613` (`origin/main` PR #268) to keep the gate diff scoped to this task. Changelog updated in `changelog.d/hosted-retry-cap.md`.
+- Evidence: `tests/test_asr_failure_setting.py` -> `44 passed in 1.91s`; targeted modules (`test_asr_failure_setting`, `test_asr_provider`, `test_asr_spend`, `test_asr_gemini`, `test_review_status`, `test_review_status_route`, `test_generate`, `test_generate_batch`) after merge -> `392 passed in 3.79s` (exit 0); `ruff check generate.py tests/test_asr_failure_setting.py` -> `All checks passed!`; full suite after merge -> `6890 passed, 1 skipped, 5 warnings in 345.10s (0:05:45)` (exit 0).
+
 ## Review
 
 bc68092 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-hosted-retry-cap/reviewer-bc68092.json
