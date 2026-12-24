@@ -1,3 +1,3 @@
 ### Fixed
 
-- **Export temp file is never published.** Extraction always writes to a hidden `.dubtitlerr-extract-*.ass` temp file, so a hard kill mid-extraction leaves no partial `<Episode>.ass` at the published path; the next run's sweep removes any leftover temp before the publisher commits.
+- **Export temp file is never published.** Extraction uses a private temporary directory in the OS temp area, outside the output checkout, so a hard kill mid-extraction leaves no new file at all in the published tree for `publish_subtitles.sh` to commit; final `.ass.xz`/`.srt` writes stay atomic and older leftover temps are still swept on the next run.
