@@ -814,6 +814,47 @@ Each manifest entry lists both files under `files`: `files.ass` has the `path`, 
 
 ---
 
+## Download a ready-made subtitle from the review page
+
+**Problem:** the public repository `XenaRathon/DubTitlerr-subtitles` already publishes subtitles for some shows, so an
+exact copy of an episode does not need to be transcribed again.
+
+**To check an episode:**
+
+1. Open the episode on the review page and choose **Find shared subtitle** under the episode's title.
+2. The page shows the matching entry: the repository and branch, the manifest path, show, season, release title,
+   running time and its difference from your file, the manifest's review status (`reviewed` or `unreviewed`), and
+   the published paths. A near match is not offered; the page says why (for example, the running time differs).
+3. An **admin** account can choose **Download .ass (signs and songs)** or **Download .srt (dialogue only)**. An
+   entry whose manifest has `files.ass: null` offers only the `.srt` button; no `.ass.xz` path is built from the
+   episode title. The file is written beside the video as `<stem><OUTPUT_SUFFIX>.ass` or `.srt` (default
+   `<stem>.eng.dubtitles.ass`), together with the normal `.dubtitles.done` stamp.
+
+**What is matched:** show folder, season folder, the release title taken from the episode file name, and running
+time within 0.5 seconds. Every field must match exactly. Near matches and retiming are story #222.
+
+**What is refused:** an existing subtitle file for the episode, an existing stamp, a video that already carries a
+Dubtitles track, or an episode with human review evidence (a resolved unresolved entry, a recorded line removal, or a
+reviewed card). A failed download leaves the files untouched. The download uses a fixed host, refuses dot segments in
+paths (raw or percent-encoded) and redirects off that host, and enforces byte, decompressed-size and time limits.
+
+**What is verified:** the compressed `.ass.xz` sha256, the unpacked `.ass` sha256, or the `.srt` sha256 from the
+manifest, plus the size limits and the fixed-origin and dot-segment rules. The stamp records the manifest, entry,
+source and file hashes under `shared`, and `origin: "shared"`.
+
+**What is not verified:** the manifest's `duration_seconds` comes from the publishing host's video and is trusted as
+given; the manifest's `source` is a size-and-mtime stamp from the publisher's install and is never used to compare
+your video; the subtitle text itself is not checked against your audio (retiming and text fit are #222); the manifest
+comes from a moving branch, not a pinned commit (its content hash is recorded); and the `reviewed`/`unreviewed`
+status is the publisher's label, not a check by this install.
+
+**In the pipeline:** the stamp is a valid `.dubtitles.done` for `OUTPUT_MODE` and the current tier versions, so
+`generate.py` and the merge pass treat the episode as delivered and do not transcribe it again. The downloaded file
+stays a sidecar and is never embedded, so the publish exporter finds no Dubtitles track to publish as your own work.
+Changing `OUTPUT_MODE` or bumping a tier version later makes the stamp stale, as it does for our own deliveries.
+
+---
+
 ## Compare speech models (developer tools)
 
 **Problem:** you want to try another speech model on your own episodes before you change `WHISPER_MODEL`. These tools are for people working on DubTitlerr or testing models. A normal install never runs them, and they need their own virtual environment (see `docs/asr-bakeoff/README.md` in the repository).

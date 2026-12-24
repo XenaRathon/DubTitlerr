@@ -1,10 +1,10 @@
 """Routes for ready-made subtitle lookup and download: role, CSRF, stem and error handling."""
 
 import pytest
-import subtitle_download
 
 import review_auth
 import review_server as rs
+import subtitle_download
 
 pytestmark = pytest.mark.real_accounts
 

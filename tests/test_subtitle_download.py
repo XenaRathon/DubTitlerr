@@ -9,15 +9,17 @@ import hashlib
 import http.server
 import json
 import lzma
+import os
 import threading
 import time
+import urllib.parse
 from pathlib import Path
 
 import pytest
-import subtitle_download as sd
 
 import common
 import decisions
+import subtitle_download as sd
 import tools.export_subtitles as export_subtitles
 
 SHOW = "One Pace"
@@ -93,7 +95,7 @@ class _Repo:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                path = self.path.split("?", 1)[0]
+                path = urllib.parse.unquote(self.path.split("?", 1)[0])
                 with repo.lock:
                     repo.requests.append(path)
                     delay = repo.delays.get(path, 0.0)
@@ -232,7 +234,7 @@ def test_only_an_exact_match_is_offered(tmp_path, repo, change):
     repo.put(entry["files"]["srt"]["path"], srt)
     # The local episode keeps the ORIGINAL title, season and runtime; only the server differs.
     local_show = SHOW if "show" not in change else "Other Show"
-    local_season = SEASON if "season" not in change else "Season 20"
+    local_season = SEASON
     stem, duration = _episode(tmp_path, show=local_show, season=local_season)
 
     result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
@@ -305,6 +307,7 @@ def test_a_reviewed_entry_is_shown_with_its_status_and_source(tmp_path, repo):
 
 def test_srt_only_entry_offers_only_srt(tmp_path, repo):
     entry, compressed, srt = _manifest_entry(ass=None, srt=SRT_TEXT)
+    assert entry["files"]["ass"] is None
     repo.put_manifest([entry])
     repo.put(entry["files"]["srt"]["path"], srt)
     stem, duration = _episode(tmp_path)
@@ -313,6 +316,47 @@ def test_srt_only_entry_offers_only_srt(tmp_path, repo):
 
     assert result["found"] is True
     assert [f["format"] for f in result["match"]["formats"]] == ["srt"]
+    assert result["match"]["formats"][0]["path"] == entry["files"]["srt"]["path"]
+
+
+def test_a_null_ass_entry_downloads_only_srt_and_never_asks_for_an_ass_file(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry(ass=None, srt=SRT_TEXT)
+    assert entry["files"]["ass"] is None
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    got = sd.download(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert got["format"] == "srt"
+    assert got["filename"] == os.path.basename(stem) + common.output_suffix() + ".srt"
+    assert Path(stem + common.output_suffix() + ".srt").read_bytes() == srt
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+    assert repo.requests == [
+        f"/manifest/{SHOW}.json",
+        "/" + entry["files"]["srt"]["path"],
+    ]
+    assert not any(request.endswith(".ass.xz") for request in repo.requests)
+    stamp = common.read_stamp(stem + common.STAMP_SUFFIX)
+    assert stamp["origin"] == "shared"
+    assert stamp["shared"]["format"] == "srt"
+    assert stamp["shared"]["path"] == entry["files"]["srt"]["path"]
+
+
+def test_asking_for_ass_on_a_null_ass_entry_is_refused_without_writing(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry(ass=None, srt=SRT_TEXT)
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+    before = sorted(path.name for path in Path(stem).parent.iterdir())
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, fmt="ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 404
+    assert "no ass file" in str(exc.value)
+    assert sorted(path.name for path in Path(stem).parent.iterdir()) == before
+    assert not any(request.endswith(".ass.xz") for request in repo.requests)
 
 
 def test_no_manifest_is_an_ordinary_no_match_not_a_download(tmp_path, repo):
@@ -685,7 +729,7 @@ def test_a_slow_upstream_times_out_without_writing_anything(tmp_path, repo, monk
 
 def test_manifest_must_be_valid_utf8_json_with_expected_types(tmp_path, repo):
     stem, duration = _episode(tmp_path)
-    for raw in (b"\xff\xfe", b"{not json", b"[]", b'{"entries": []}'):
+    for raw in (b"\xff\xfe", b"{not json", b'"string"', b'{"entries": []}'):
         repo.files[f"/manifest/{SHOW}.json"] = raw
         with pytest.raises(sd.SubtitleDownloadError):
             sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)

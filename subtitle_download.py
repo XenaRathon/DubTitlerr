@@ -1,0 +1,707 @@
+#!/usr/bin/env python3
+"""Download a ready-made subtitle from the public DubTitlerr subtitles repository.
+
+The public repository (`XenaRathon/DubTitlerr-subtitles`, branch `master`) publishes a
+per-show manifest and usually an `.ass.xz` + `.srt` pair per episode; an entry's
+`files.ass` may be `null` for `.srt`-only entries. This module only offers an entry whose
+show, season, episode code, release title and running time match the local episode
+exactly; near matches wait for the retiming story (#222). A `null` `.ass` offers only the
+published `.srt` and never derives an `.ass.xz` path from the title.
+
+Security boundaries:
+
+* The upstream host is fixed (`raw.githubusercontent.com` by default). Request URLs are
+  built only from that base plus validated manifest paths; dot segments are refused both
+  raw and percent-encoded, including double-encoded forms.
+* Redirects off the fixed origin are refused before any request to the new target.
+* Every request has a wall-clock timeout and a byte ceiling; `.ass.xz` also has a
+  decompressed-size ceiling so a small compressed file cannot expand without bound.
+* File hashes from the manifest are verified (compressed AND unpacked ASS, and SRT)
+  before anything is written. A failed download writes nothing and removes any partial
+  temp; an existing subtitle, stamp, embedded Dubtitles track or human-reviewed episode
+  is refused without being overwritten.
+
+The delivery is a sidecar beside the video with the normal `OUTPUT_SUFFIX` name plus a
+`.dubtitles.done` stamp carrying `"origin": "shared"` and its provenance. The stamp is
+valid for `common.stamp_valid`, so `generate.py` and `merge_pass.sh` skip the episode
+instead of re-transcribing or re-muxing over it. The sidecar is never embedded by this
+module, so `tools/export_subtitles.py` finds no Dubtitles track to republish; the
+`origin` field is also recorded for the explicit export guard tracked separately.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import lzma
+import math
+import os
+import re
+import secrets
+import tempfile
+import threading
+import time
+import unicodedata
+import urllib.error
+import urllib.parse
+import urllib.request
+
+import common
+import decisions
+import unresolved
+from tools.export_subtitles import probe_duration_seconds, published_title
+
+REPO = "XenaRathon/DubTitlerr-subtitles"
+REPO_REF = "master"
+HOST = "raw.githubusercontent.com"
+BASE_URL = f"https://{HOST}/{REPO}/{REPO_REF}/"
+
+# The public manifests currently run to about half a megabyte (One Pace has 499 entries).
+MAX_MANIFEST_BYTES = 8 * 1024 * 1024
+MAX_COMPRESSED_BYTES = 16 * 1024 * 1024
+MAX_SUBTITLE_BYTES = 32 * 1024 * 1024
+MAX_SRT_BYTES = 16 * 1024 * 1024
+HTTP_TIMEOUT_S = 15.0
+DURATION_TOLERANCE_S = 0.5
+STATUSES = ("reviewed", "unreviewed")
+_VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
+_SUBTITLE_EXTS = (".ass", ".srt", ".ssa", ".vtt", ".sub", ".idx")
+_SHA_RE = re.compile(r"[0-9a-f]{64}")
+_EPISODE_CODE_RE = re.compile(r"(?<![A-Za-z0-9])S\d{1,3}E\d{1,4}(?![A-Za-z0-9])", re.IGNORECASE)
+_LOCK = threading.Lock()
+
+
+class SubtitleDownloadError(Exception):
+    """A refusal or upstream failure with the HTTP status the review route should return."""
+
+    status = 502
+
+    def __init__(self, message: str, status: int | None = None):
+        super().__init__(message)
+        self.message = message
+        if status is not None:
+            self.status = status
+
+
+def _sha256(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _norm(value) -> str:
+    return unicodedata.normalize("NFC", value) if isinstance(value, str) else ""
+
+
+def _safe_show(show: str) -> str:
+    show = _norm(show)
+    if (
+        not show
+        or show in (".", "..")
+        or any(char in show for char in ("/", "\\", "\x00"))
+        or any(ord(char) < 0x20 or ord(char) == 0x7F for char in show)
+    ):
+        raise SubtitleDownloadError("refusing an unsafe show folder name", status=400)
+    return show
+
+
+def _local_show(stem: str) -> str:
+    return _norm(os.path.basename(os.path.dirname(os.path.dirname(stem))))
+
+
+def _local_season(stem: str) -> str:
+    return _norm(os.path.basename(os.path.dirname(stem)))
+
+
+def _find_video(stem: str) -> str | None:
+    for ext in _VIDEO_EXTS:
+        path = stem + ext
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _episode_code(title: str) -> str | None:
+    matches = _EPISODE_CODE_RE.findall(title or "")
+    return matches[0].upper() if len(matches) == 1 else None
+
+
+def _unquote_all(value: str, rounds: int = 4) -> str:
+    out = value
+    for _ in range(rounds):
+        decoded = urllib.parse.unquote(out)
+        if decoded == out:
+            break
+        out = decoded
+    return out
+
+
+def _unsafe_path_text(path: str) -> bool:
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        return True
+    return any(part in (".", "..") for part in path.replace("\\", "/").split("/"))
+
+
+def is_safe_relative_repo_path(path) -> bool:
+    """True only for a manifest path this module is willing to request.
+
+    It must be a relative `subtitles/...` path ending in `.ass.xz` or `.srt`, with no
+    backslash, query, fragment, NUL/control, or `.`/`..` segment at any decoding depth."""
+    if not isinstance(path, str) or not path or path.startswith("/"):
+        return False
+    if any(char in path for char in ("\\", "?", "#", "\x00")):
+        return False
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+        return False
+    if not path.startswith("subtitles/"):
+        return False
+    if not (path.endswith(".ass.xz") or path.endswith(".srt")):
+        return False
+    decoded = _unquote_all(path)
+    if _unsafe_path_text(decoded) or not decoded.startswith("subtitles/"):
+        return False
+    parts = decoded.split("/")
+    if any(not part for part in parts):
+        return False
+    if not (decoded.endswith(".ass.xz") or decoded.endswith(".srt")):
+        return False
+    return True
+
+
+def _origin(url: str) -> tuple[str, str, int]:
+    split = urllib.parse.urlsplit(url)
+    if split.username or split.password:
+        raise SubtitleDownloadError("refusing an upstream URL with credentials", status=502)
+    if split.scheme not in ("https", "http") or not split.hostname:
+        raise SubtitleDownloadError("refusing an unsupported upstream URL", status=502)
+    try:
+        port = split.port or (443 if split.scheme == "https" else 80)
+    except ValueError as exc:
+        raise SubtitleDownloadError("refusing an upstream URL with an invalid port", status=502) from exc
+    return (split.scheme, split.hostname.lower(), port)
+
+
+def _same_origin(url: str, origin: tuple[str, str, int]) -> bool:
+    try:
+        return _origin(url) == origin
+    except SubtitleDownloadError:
+        return False
+
+
+def _base_url(base_url: str | None) -> str:
+    value = BASE_URL if base_url is None else base_url
+    if not isinstance(value, str) or not value.endswith("/"):
+        raise SubtitleDownloadError("the subtitles repository base URL is invalid", status=502)
+    _origin(value)  # validation only
+    return value
+
+
+def _repo_url(base_url: str | None, relative: str) -> str:
+    base = _base_url(base_url)
+    if _unsafe_path_text(relative) or _unsafe_path_text(_unquote_all(relative)):
+        raise SubtitleDownloadError("refusing a repository path with dot segments", status=502)
+    if relative.startswith("/") or "\\" in relative or "?" in relative or "#" in relative:
+        raise SubtitleDownloadError("refusing an unsafe repository path", status=502)
+    encoded = "/".join(urllib.parse.quote(part, safe="") for part in relative.split("/"))
+    return base + encoded
+
+
+def _manifest_url(show: str, base_url: str | None) -> str:
+    return _repo_url(base_url, f"manifest/{_safe_show(show)}.json")
+
+
+class _RedirectGuard(urllib.request.HTTPRedirectHandler):
+    def __init__(self, origin):
+        super().__init__()
+        self.origin = origin
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        if not _same_origin(target, self.origin):
+            raise urllib.error.URLError("redirect off the fixed host refused")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _fetch(url: str, *, base_url: str | None, max_bytes: int, timeout: float | None = None) -> bytes:
+    base = _base_url(base_url)
+    origin = _origin(base)
+    if not _same_origin(url, origin):
+        raise SubtitleDownloadError("refusing a URL outside the fixed subtitles host", status=502)
+    split = urllib.parse.urlsplit(url)
+    if _unsafe_path_text(split.path) or _unsafe_path_text(_unquote_all(split.path)):
+        raise SubtitleDownloadError("refusing a URL with dot segments", status=502)
+    limit_s = HTTP_TIMEOUT_S if timeout is None else timeout
+    deadline = time.monotonic() + limit_s
+    request = urllib.request.Request(url, headers={"User-Agent": "DubTitlerr-subtitle-download", "Accept": "*/*"}, method="GET")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RedirectGuard(origin))
+    try:
+        with opener.open(request, timeout=limit_s) as response:
+            declared = response.headers.get("Content-Length")
+            if declared is not None:
+                try:
+                    declared_n = int(declared)
+                except (TypeError, ValueError):
+                    declared_n = None
+                if declared_n is not None and declared_n > max_bytes:
+                    raise SubtitleDownloadError(
+                        f"upstream response is too large ({declared_n} bytes; limit {max_bytes})", status=502
+                    )
+            data = bytearray()
+            while True:
+                if time.monotonic() > deadline:
+                    raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
+                chunk = response.read(65536)
+                if not chunk:
+                    break
+                data.extend(chunk)
+                if len(data) > max_bytes:
+                    raise SubtitleDownloadError(f"upstream response is too large (limit {max_bytes} bytes)", status=502)
+            if time.monotonic() > deadline:
+                raise SubtitleDownloadError("the subtitles repository request timed out", status=502)
+            return bytes(data)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise SubtitleDownloadError("the published subtitle file was not found (404)", status=404) from exc
+        raise SubtitleDownloadError(f"the subtitles repository answered HTTP {exc.code}", status=502) from exc
+    except SubtitleDownloadError:
+        raise
+    except (TimeoutError, urllib.error.URLError, OSError) as exc:
+        reason = str(getattr(exc, "reason", exc))
+        lowered = reason.lower()
+        if "redirect" in lowered:
+            raise SubtitleDownloadError("redirect off the fixed host refused", status=502) from exc
+        if isinstance(exc, TimeoutError) or "timed out" in lowered or "timeout" in lowered:
+            raise SubtitleDownloadError("the subtitles repository request timed out", status=502) from exc
+        raise SubtitleDownloadError("could not reach the subtitles repository", status=502) from exc
+
+
+def _decompress_xz(raw: bytes, max_bytes: int) -> bytes:
+    decompressor = lzma.LZMADecompressor(format=lzma.FORMAT_XZ)
+    try:
+        out = decompressor.decompress(raw, max_length=max_bytes + 1)
+    except lzma.LZMAError as exc:
+        raise SubtitleDownloadError("the compressed subtitle is corrupt or not XZ", status=502) from exc
+    if len(out) > max_bytes:
+        raise SubtitleDownloadError(f"the subtitle is too large after decompression (limit {max_bytes} bytes)", status=502)
+    if not decompressor.eof:
+        raise SubtitleDownloadError("the compressed subtitle is truncated or has trailing data", status=502)
+    if decompressor.unused_data:
+        raise SubtitleDownloadError("the compressed subtitle has unexpected trailing bytes", status=502)
+    return out
+
+
+def _json_constant(token: str):
+    raise ValueError(f"invalid JSON constant {token}")
+
+
+def _hashes(value) -> bool:
+    return isinstance(value, str) and bool(_SHA_RE.fullmatch(value))
+
+
+def _validate_file_record(value, *, kind: str) -> dict | None:
+    if not isinstance(value, dict):
+        return None
+    path = value.get("path")
+    if not is_safe_relative_repo_path(path):
+        return None
+    if kind == "ass" and not path.endswith(".ass.xz"):
+        return None
+    if kind == "srt" and not path.endswith(".srt"):
+        return None
+    sha = value.get("sha256")
+    if not _hashes(sha):
+        return None
+    out = {"format": kind, "path": path, "sha256": sha}
+    if kind == "ass":
+        uncompressed = value.get("uncompressed_sha256")
+        if not _hashes(uncompressed):
+            return None
+        out["compressed_sha256"] = sha
+        out["uncompressed_sha256"] = uncompressed
+        out["label"] = "ASS with signs and songs"
+    else:
+        out["label"] = "SRT dialogue only"
+    return out
+
+
+def _validate_entry(entry) -> dict | None:
+    if not isinstance(entry, dict):
+        return None
+    show, season, title = entry.get("show"), entry.get("season"), entry.get("episode_title")
+    if not all(isinstance(part, str) and part.strip() for part in (show, season, title)):
+        return None
+    if any(any(char in part for char in ("/", "\\", "\x00")) for part in (show, season, title)):
+        return None
+    duration = entry.get("duration_seconds")
+    if isinstance(duration, bool) or not isinstance(duration, (int, float)):
+        return None
+    duration = float(duration)
+    if not math.isfinite(duration) or duration <= 0:
+        return None
+    status = entry.get("status")
+    if status not in STATUSES:
+        return None
+    files = entry.get("files")
+    if not isinstance(files, dict):
+        return None
+    ass = None if files.get("ass") is None else _validate_file_record(files.get("ass"), kind="ass")
+    srt = None if files.get("srt") is None else _validate_file_record(files.get("srt"), kind="srt")
+    if files.get("ass") is not None and ass is None:
+        return None
+    if files.get("srt") is not None and srt is None:
+        return None
+    formats = [record for record in (ass, srt) if record is not None]
+    if not formats:
+        return None
+    source = entry.get("source")
+    return {
+        "show": _norm(show),
+        "season": _norm(season),
+        "episode_title": _norm(title),
+        "duration_seconds": duration,
+        "status": status,
+        "sha256": entry.get("sha256") if isinstance(entry.get("sha256"), str) else "",
+        "source_stamp": source if isinstance(source, str) else None,
+        "formats": formats,
+    }
+
+
+def _load_manifest(raw: bytes, *, show: str) -> list[dict]:
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SubtitleDownloadError("the published manifest is not valid UTF-8", status=502) from exc
+    try:
+        doc = json.loads(text, parse_constant=_json_constant)
+    except (ValueError, RecursionError) as exc:
+        raise SubtitleDownloadError("the published manifest is not valid JSON", status=502) from exc
+    if not isinstance(doc, list):
+        raise SubtitleDownloadError("the published manifest is not a list of episodes", status=502)
+    manifest_show = _safe_show(show)
+    out = []
+    for entry in doc:
+        clean = _validate_entry(entry)
+        if clean is not None and clean["show"] == manifest_show:
+            out.append(clean)
+    return out
+
+
+def _existing_subtitle(stem: str) -> str | None:
+    parent = os.path.dirname(stem) or "."
+    base = os.path.basename(stem)
+    try:
+        names = sorted(os.listdir(parent))
+    except OSError:
+        return None
+    for name in names:
+        if not name.startswith(base + "."):
+            continue
+        if os.path.splitext(name)[1].lower() in _SUBTITLE_EXTS:
+            return os.path.join(parent, name)
+    return None
+
+
+def _dubtitles_track_index(video: str):
+    from tools.export_subtitles import dubtitles_stream_index
+
+    return dubtitles_stream_index(video)
+
+
+def _human_review_reason(stem: str, show: str) -> str:
+    for entry in unresolved.items(stem):
+        if isinstance(entry, dict) and entry.get("resolved"):
+            return "A human review is recorded for this episode; refusing to overwrite it."
+    store = decisions.load(show, decisions.DECISIONS_DIR)
+    if decisions.removals_for(store, stem):
+        return "A human review is recorded for this episode; refusing to overwrite it."
+    try:
+        with open(stem + ".dubtitles.conf.json", encoding="utf-8") as handle:
+            cards = json.load(handle)
+    except (OSError, ValueError):
+        cards = []
+    if isinstance(cards, list):
+        for card in cards:
+            if not isinstance(card, dict):
+                continue
+            text = card.get("text", "")
+            if isinstance(text, str) and text and decisions.for_orig(store, text):
+                return "A human review is recorded for this episode; refusing to overwrite it."
+    return ""
+
+
+def _blocked_reason(stem: str, show: str, video: str | None) -> str:
+    existing = _existing_subtitle(stem)
+    if existing is not None:
+        return f"An existing subtitle ({os.path.basename(existing)}) is already beside this video; refusing to overwrite it."
+    if os.path.exists(stem + common.STAMP_SUFFIX):
+        return "An existing subtitle stamp is already recorded for this video; refusing to overwrite it."
+    if video is not None and _dubtitles_track_index(video) is not None:
+        return "The video already carries an embedded Dubtitles track; refusing to overwrite it."
+    return _human_review_reason(stem, show)
+
+
+def _no_match(stem: str, show: str, season: str, title: str, local_duration, reason: str, match=None) -> dict:
+    return {
+        "found": False,
+        "stem": stem,
+        "show": show,
+        "season": season,
+        "local": {"episode_title": title, "duration_seconds": local_duration},
+        "reason": reason,
+        "match": match,
+        "downloadable": False,
+        "blocked_reason": "",
+    }
+
+
+def lookup(stem: str, *, base_url: str | None = None, probe=None) -> dict:
+    """Look up an exact shared subtitle match for one local episode stem."""
+    stem = str(stem)
+    show = _local_show(stem)
+    season = _local_season(stem)
+    title = _norm(published_title(os.path.basename(stem)))
+    video = _find_video(stem)
+    probe_fn = probe_duration_seconds if probe is None else probe
+    local_duration = probe_fn(video) if video is not None else None
+    if video is None:
+        return _no_match(stem, show, season, title, local_duration, "The video file for this episode was not found.")
+    if local_duration is None:
+        return _no_match(
+            stem, show, season, title, local_duration, "The episode's running time could not be read, so it cannot be matched."
+        )
+    if not show:
+        return _no_match(stem, show, season, title, local_duration, "The show folder could not be determined.")
+    url = _manifest_url(show, base_url)
+    try:
+        raw = _fetch(url, base_url=base_url, max_bytes=MAX_MANIFEST_BYTES)
+    except SubtitleDownloadError as exc:
+        if exc.status == 404:
+            return _no_match(stem, show, season, title, local_duration, f"No published manifest was found for {show}.")
+        raise
+    entries = _load_manifest(raw, show=show)
+    local_code = _episode_code(title)
+    exact = []
+    near_reason = ""
+    for entry in entries:
+        entry_code = _episode_code(entry["episode_title"])
+        if entry["show"] != show:
+            near_reason = near_reason or f"The published manifest entry is for another show ({entry['show']})."
+            continue
+        if entry["season"] != season:
+            near_reason = near_reason or f"The season does not match ({entry['season']} vs {season})."
+            continue
+        if not local_code or not entry_code or local_code != entry_code:
+            near_reason = near_reason or "The episode number does not match."
+            continue
+        if entry["episode_title"] != title:
+            near_reason = near_reason or "The release title does not match."
+            continue
+        delta = abs(float(entry["duration_seconds"]) - float(local_duration))
+        if delta > DURATION_TOLERANCE_S + 1e-9:
+            near_reason = (
+                f"The running time differs by {delta:.1f} s (the published subtitle is {entry['duration_seconds']:.1f} s);"
+                " near matches wait for retiming."
+            )
+            continue
+        exact.append((entry, delta))
+    if not exact:
+        reason = near_reason or "The published manifest has no exact match for this episode."
+        return _no_match(stem, show, season, title, local_duration, reason)
+    if len(exact) > 1:
+        return _no_match(
+            stem,
+            show,
+            season,
+            title,
+            local_duration,
+            "More than one published manifest entry matches this episode exactly; refusing an ambiguous match.",
+        )
+    entry, delta = exact[0]
+    blocked = _blocked_reason(stem, show, video)
+    manifest_sha = _sha256(raw)
+    manifest_rel = f"manifest/{show}.json"
+    formats = [dict(record) for record in entry["formats"]]
+    match = {
+        "show": entry["show"],
+        "season": entry["season"],
+        "episode_title": entry["episode_title"],
+        "duration_seconds": entry["duration_seconds"],
+        "duration_delta_seconds": round(delta, 6),
+        "status": entry["status"],
+        "sha256": entry["sha256"],
+        "source": {
+            "repo": REPO,
+            "ref": REPO_REF,
+            "manifest": manifest_rel,
+            "manifest_sha256": manifest_sha,
+            "source_stamp": entry["source_stamp"],
+        },
+        "formats": formats,
+    }
+    return {
+        "found": True,
+        "stem": stem,
+        "show": show,
+        "season": season,
+        "local": {"episode_title": title, "duration_seconds": local_duration},
+        "match": match,
+        "downloadable": not blocked,
+        "blocked_reason": blocked,
+    }
+
+
+def _write_no_overwrite(dest: str, data: bytes, *, mode: int | None = None) -> None:
+    directory = os.path.dirname(os.path.abspath(dest)) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=f".{os.path.basename(dest)}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+        if mode is not None:
+            try:
+                os.chmod(tmp, mode)
+            except OSError:
+                pass
+        try:
+            os.link(tmp, dest)
+        except FileExistsError as exc:
+            raise SubtitleDownloadError(
+                "An existing subtitle or stamp is already beside this video; refusing to overwrite it.", status=409
+            ) from exc
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _write_stamp_exclusive(stem: str, video: str, dest: str, provenance: dict) -> None:
+    directory = os.path.dirname(stem) or "."
+    tmp_stamp = os.path.join(directory, f".{os.path.basename(stem)}.shared-stamp.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    try:
+        mode = common.output_mode()
+        common.write_stamp(tmp_stamp, video, mode=mode, sidecar=os.path.basename(dest))
+        with open(tmp_stamp, encoding="utf-8") as handle:
+            doc = json.load(handle)
+        doc["origin"] = "shared"
+        doc["shared"] = {
+            "repo": REPO,
+            "ref": REPO_REF,
+            "manifest": provenance["manifest"],
+            "manifest_sha256": provenance["manifest_sha256"],
+            "entry": provenance["entry"],
+            "format": provenance["format"],
+            "path": provenance["path"],
+            "sha256": provenance["sha256"],
+            "uncompressed_sha256": provenance.get("uncompressed_sha256"),
+            "source_stamp": provenance.get("source_stamp"),
+            "offset_s": 0,
+            "verified_at": time.time(),
+        }
+        raw = json.dumps(doc, indent=2).encode("utf-8") + b"\n"
+        _write_no_overwrite(stem + common.STAMP_SUFFIX, raw, mode=0o644)
+    finally:
+        try:
+            os.unlink(tmp_stamp)
+        except OSError:
+            pass
+
+
+def download(stem: str, fmt: str = "", *, base_url: str | None = None, probe=None) -> dict:
+    """Download, verify and deliver one exact-match shared subtitle beside the video."""
+    stem = str(stem)
+    wanted = (fmt or "").strip().lower() if isinstance(fmt, str) else ""
+    if wanted not in ("", "ass", "srt"):
+        raise SubtitleDownloadError("format must be empty, ass or srt", status=400)
+    with _LOCK:
+        found = lookup(stem, base_url=base_url, probe=probe)
+        if not found["found"]:
+            raise SubtitleDownloadError(found["reason"], status=404)
+        if found["blocked_reason"]:
+            raise SubtitleDownloadError(found["blocked_reason"], status=409)
+        match = found["match"]
+        formats = {record["format"]: record for record in match["formats"]}
+        chosen = wanted or ("ass" if "ass" in formats else "srt")
+        if chosen not in formats:
+            raise SubtitleDownloadError(f"the published entry has no {chosen} file", status=404)
+        record = formats[chosen]
+        url = _repo_url(base_url, record["path"])
+        if chosen == "ass":
+            raw = _fetch(url, base_url=base_url, max_bytes=MAX_COMPRESSED_BYTES)
+            compressed_sha = _sha256(raw)
+            if compressed_sha != record["compressed_sha256"]:
+                raise SubtitleDownloadError(
+                    "the downloaded .ass.xz sha256 does not match the manifest; refusing the file", status=502
+                )
+            data = _decompress_xz(raw, MAX_SUBTITLE_BYTES)
+            uncompressed_sha = _sha256(data)
+            if uncompressed_sha != record["uncompressed_sha256"]:
+                raise SubtitleDownloadError("the unpacked .ass sha256 does not match the manifest; refusing the file", status=502)
+            ext = ".ass"
+            written_sha = compressed_sha
+        else:
+            data = _fetch(url, base_url=base_url, max_bytes=MAX_SRT_BYTES)
+            written_sha = _sha256(data)
+            if written_sha != record["sha256"]:
+                raise SubtitleDownloadError(
+                    "the downloaded .srt sha256 does not match the manifest; refusing the file", status=502
+                )
+            uncompressed_sha = None
+            ext = ".srt"
+        try:
+            suffix = common.output_suffix()
+        except ValueError as exc:
+            raise SubtitleDownloadError(str(exc), status=400) from exc
+        dest = stem + suffix + ext
+        video = _find_video(stem)
+        if video is None:
+            raise SubtitleDownloadError("The video file for this episode was not found.", status=404)
+        blocked = _blocked_reason(stem, found["show"], video)
+        if blocked:
+            raise SubtitleDownloadError(blocked, status=409)
+        provenance = {
+            "manifest": match["source"]["manifest"],
+            "manifest_sha256": match["source"]["manifest_sha256"],
+            "entry": f"{match['show']}/{match['season']}/{match['episode_title']}",
+            "format": chosen,
+            "path": record["path"],
+            "sha256": written_sha,
+            "uncompressed_sha256": uncompressed_sha,
+            "source_stamp": match["source"].get("source_stamp"),
+        }
+        _write_no_overwrite(dest, data, mode=common.SIDECAR_MODE)
+        try:
+            _write_stamp_exclusive(stem, video, dest, provenance)
+        except Exception as exc:
+            try:
+                os.unlink(dest)
+            except OSError:
+                pass
+            if isinstance(exc, SubtitleDownloadError):
+                raise
+            raise SubtitleDownloadError(
+                "could not record the shared subtitle stamp; the downloaded subtitle was rolled back", status=500
+            ) from exc
+        common.log(
+            f"subtitle download: {os.path.basename(stem)} <- {REPO}@{REPO_REF} {record['path']} "
+            f"(format={chosen}, status={match['status']}, sha256={written_sha[:12]})"
+        )
+        return {
+            "ok": True,
+            "stem": stem,
+            "format": chosen,
+            "filename": os.path.basename(dest),
+            "sha256": written_sha,
+            "uncompressed_sha256": uncompressed_sha,
+            "bytes": len(data),
+            "origin": "shared",
+            "source": match["source"],
+            "status": match["status"],
+            "duration_seconds": match["duration_seconds"],
+            "duration_delta_seconds": match["duration_delta_seconds"],
+            "verified": [
+                "sha256 of the downloaded file matches the manifest",
+                "unpacked .ass sha256 matches the manifest" if chosen == "ass" else "srt sha256 matches the manifest",
+                "running time is within 0.5 s",
+            ],
+        }
