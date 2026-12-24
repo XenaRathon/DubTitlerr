@@ -73,13 +73,14 @@ FFMPEG_TIMEOUT = 1800
 CHUNK_MIN_S = 420.0
 CHUNK_MAX_S = 600.0
 CHUNK_GAP_S = 0.5
-# gemini-transcribe-1 accepts up to 15 min with diarization; fold only a tiny tail
-# into the previous chunk while that merged request stays within the limit.
+# gemini-transcribe-1 accepts up to 15 min with diarization; fold a tiny tail (at most
+# SHORT_TAIL_S) into the previous chunk while that merged request stays within the limit.
 CHUNK_MODEL_LIMIT_S = 900.0
-TINY_TAIL_S = 120.0
-# A final chunk shorter than the normal 420 s minimum is a short trailing piece; an
-# empty reply there is accepted and logged instead of failing the whole episode.
-SHORT_TAIL_S = CHUNK_MIN_S
+# Only a truly short final piece (at most 30 s) may return an empty transcript when it
+# cannot be folded; a short tail is folded into the previous chunk whenever that fits so
+# it is never sent alone.
+SHORT_TAIL_S = 30.0
+TINY_TAIL_S = SHORT_TAIL_S
 
 # Gemini API paid-tier list prices read 2026-12-23:
 # input audio $1.25/1M tokens ($0.0019/min), output text $7.50/1M tokens ($0.0013/min).
@@ -685,7 +686,7 @@ class GeminiProvider(asr_provider.ASRProvider):
                             len(chunks) > 1
                             and chunk_index == len(chunks) - 1
                             and chunk_seconds is not None
-                            and chunk_seconds < SHORT_TAIL_S
+                            and chunk_seconds <= SHORT_TAIL_S
                         )
                         if is_short_tail:
                             print(
