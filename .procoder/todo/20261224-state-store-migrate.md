@@ -44,3 +44,5 @@ Implemented the state-store migration CLI in `state_store.py` (commits `a4d3b79`
 - `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q`: exit 0 (`/tmp/state-migrate-full2.log`; only the pre-existing `tests/test_repair_transport_retry.py:267` thread `IndexError` warning).
 - `ruff format --check` and `ruff check state_store.py tests/test_state_store_migrate.py`: clean.
 - `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`: exit 0, `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 20 hygiene finding(s) (0 blocking)` (`/tmp/state-migrate-gate-final.txt`).
+
+## Review
