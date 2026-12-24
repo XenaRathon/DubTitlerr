@@ -1777,7 +1777,94 @@ def test_an_unchanged_episode_recomputes_review_status_without_re_extracting(tmp
 
     entries, stats = es.plan_export([ep], str(out_root), published, store=store, stream_finder=explode)
 
-    assert entries[0]["status"] == "reviewed"
+    assert entries[0]["status"] == "partially_reviewed"
+    assert stats["updated"] == 1 and stats["unchanged"] == 0
+
+
+def test_episode_verdict_count_counts_show_wide_pairs_and_episode_removals(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    first = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    second = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    other = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E03")
+    for stem in (first, second):
+        unresolved.record(stem, "repair", "rejected_guard", original_text="old line", proposed_text="new line")
+    unresolved.record(first, "repair", "rejected_guard", original_text="second line", proposed_text="second fix")
+    unresolved.record(other, "repair", "rejected_guard", original_text="other line", proposed_text="other fix")
+
+    store = {}
+    assert es.episode_verdict_count(first, store) == 0
+    assert es.episode_verdict_count(other, store) == 0
+
+    decisions.record(store, "old line", "new line", "reject")
+    assert es.episode_verdict_count(first, store) == 1
+    assert es.episode_verdict_count(second, store) == 1, "one show-wide verdict marks every episode holding the line"
+    assert es.episode_verdict_count(other, store) == 0
+
+    decisions.record(store, "second line", "second fix", "remove", episode=first)
+    assert es.episode_verdict_count(first, store) == 2
+    assert es.episode_verdict_count(second, store) == 1, "a removal is scoped to its own episode"
+
+    decisions.record(store, "other line", "different proposal", "reject")
+    assert es.episode_verdict_count(other, store) == 0, "a verdict on a different text pair does not apply"
+
+
+def test_an_episode_with_every_queued_line_decided_is_still_partially_reviewed(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+    import unresolved
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _stamp(ep, ep + ".mkv")
+    unresolved.record(ep, "repair", "rejected_guard", original_text="line one", proposed_text="fix one")
+    unresolved.record(ep, "repair", "rejected_guard", original_text="line two", proposed_text="fix two")
+    store = decisions.record({}, "line one", "fix one", "reject")
+    with decisions.locked("One Pace", str(tmp_path / "decisions")):
+        decisions.record(store, "line two", "fix two", "accept")
+    out_root = tmp_path / "out"
+
+    entries, _ = es.plan_export(
+        [ep],
+        str(out_root),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        store=store,
+    )
+
+    assert entries[0]["status"] == "partially_reviewed"
+    assert entries[0]["status"] != "reviewed"
+
+
+def test_a_prior_reviewed_status_is_downgraded_on_recompute(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    _stamp(ep, ep + ".mkv")
+    out_root = tmp_path / "out"
+    first, _ = es.plan_export(
+        [ep],
+        str(out_root),
+        {},
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        store={},
+    )
+    key = es.entry_key(first[0]["show"], first[0]["season"], first[0]["episode_title"])
+    published = {key: dict(first[0], status="reviewed")}
+
+    def explode(*a, **k):
+        raise AssertionError("the subtitle is unchanged; it must not be re-extracted")
+
+    entries, stats = es.plan_export([ep], str(out_root), published, store={}, stream_finder=explode)
+
+    assert entries[0]["status"] == "unreviewed"
     assert stats["updated"] == 1 and stats["unchanged"] == 0
 
 
