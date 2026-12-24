@@ -10,7 +10,14 @@ export const verdictLabels = {
   reject: 'Keep original',
   correct: 'Write correction',
   force: 'Override guard',
+  remove: 'Remove line',
 };
+export const removeReasons = [
+  { value: '', label: 'No reason' },
+  { value: 'lyrics', label: 'Lyrics' },
+  { value: 'unintelligible', label: 'Unintelligible' },
+  { value: 'not_speech', label: 'Not speech' },
+];
 export function timecode(seconds: number) {
   const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const mm = Math.floor(s / 60) % 60;

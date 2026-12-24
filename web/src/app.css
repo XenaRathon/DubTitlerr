@@ -999,6 +999,11 @@ audio {
   color: var(--muted);
   margin: 16px 0 6px;
 }
+#remove-reason {
+  width: 100%;
+  min-height: 38px;
+  font-size: 13px;
+}
 textarea {
   width: 100%;
   resize: vertical;

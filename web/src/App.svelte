@@ -42,6 +42,7 @@
     changedWordCount,
     diffParts,
     nextOpenIndex,
+    removeReasons,
     riskLabels,
     timecode,
     verdictLabels,
@@ -423,20 +424,33 @@
   function choose(verdict: Verdict) {
     if (!current || saving || !current.offered.includes(verdict)) return;
     saveError = '';
-    drafts[current.id] = {
+    const previous = drafts[current.id];
+    const nextDraft: Draft = {
       verdict,
-      text: drafts[current.id]?.text ?? current.proposed_text ?? '',
-      note: drafts[current.id]?.note ?? '',
+      text: previous?.text ?? current.proposed_text ?? '',
+      note: previous?.note ?? '',
+      ...(verdict === 'remove'
+        ? {
+            reason: previous?.reason ?? '',
+            ...('starts' in current && current.starts.length
+              ? { line_start: current.starts[occurrence] ?? current.starts[0] }
+              : {}),
+          }
+        : {}),
     };
+    drafts[current.id] = nextDraft;
     if (verdict === 'correct') void tick().then(() => correction?.focus());
-    else {
+    else if (verdict === 'remove') {
+      // Stay on the line so the optional reason and note stay next to the choice.
+      void tick().then(() => document.getElementById('remove-reason')?.focus());
+    } else {
       // Triage flow: a staged verdict moves on to the next line with no choice yet. Stays put at the end.
       const ids = visible.map((e) => e.id);
       const next = nextOpenIndex(ids, (id) => !!drafts[id], activeIndex);
       if (next !== activeIndex) activate(ids[next]);
     }
   }
-  function editDraft(field: 'text' | 'note', value: string) {
+  function editDraft(field: 'text' | 'note' | 'reason', value: string) {
     if (current && drafts[current.id]) {
       drafts[current.id][field] = value;
       saveError = '';
@@ -462,6 +476,8 @@
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     });
     if (drafts[row.id]?.verdict === 'correct') correction?.focus({ preventScroll: true });
+    else if (drafts[row.id]?.verdict === 'remove')
+      document.getElementById('remove-reason')?.focus({ preventScroll: true });
   }
   async function save() {
     if (!staged || saving || loading) return;
@@ -562,10 +578,11 @@
     saving = true;
     error = '';
     try {
-      const result = await api<{ changed: number }>('/api/apply', { stem: selected.stem });
-      message = result.changed
+      const result = await api<{ changed: number; warning?: string }>('/api/apply', { stem: selected.stem });
+      const summary = result.changed
         ? `${result.changed} matching card(s); subtitles rebuilt and remux queued.`
         : 'No matching saved decisions to apply.';
+      message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);
     } finally {
@@ -640,6 +657,7 @@
     if (key === 'a') choose('accept');
     if (key === 'r') choose('reject');
     if (key === 'c') choose('correct');
+    if (key === 'd') choose('remove');
     if (key === 'escape') clearChoice();
     if (key === ' ') {
       e.preventDefault();
@@ -976,6 +994,14 @@
                             onchange={(e) => {
                               stopAudio();
                               occurrence = Number(e.currentTarget.value);
+                              if (
+                                current &&
+                                drafts[current.id]?.verdict === 'remove' &&
+                                'starts' in current
+                              ) {
+                                const start = current.starts[occurrence] ?? current.starts[0];
+                                if (start !== undefined) drafts[current.id].line_start = start;
+                              }
                             }}
                           >
                             {#each current.starts as start, i}<option value={i}>
@@ -1065,7 +1091,9 @@
                             size={17}
                           />{:else if verdict === 'reject'}<ShieldCheck
                             size={17}
-                          />{:else if verdict === 'force'}<LockKeyhole size={17} />{:else}<ClipboardCheck
+                          />{:else if verdict === 'force'}<LockKeyhole
+                            size={17}
+                          />{:else if verdict === 'remove'}<X size={17} />{:else}<ClipboardCheck
                             size={17}
                           />{/if}{verdictLabels[verdict]}<kbd>
                           {verdict === 'accept'
@@ -1074,7 +1102,9 @@
                               ? 'R'
                               : verdict === 'correct'
                                 ? 'C'
-                                : '!'}
+                                : verdict === 'remove'
+                                  ? 'D'
+                                  : '!'}
                         </kbd>
                       </button>{/each}
                   </div>
@@ -1088,6 +1118,18 @@
                       rows="3"
                       disabled={saving}
                       placeholder="Write what the dub actually says…"></textarea>{/if}
+                  {#if draft?.verdict === 'remove'}<label class="correction-label" for="remove-reason">
+                      Reason for removing
+                    </label><select
+                      id="remove-reason"
+                      value={draft.reason ?? ''}
+                      onchange={(e) => editDraft('reason', e.currentTarget.value)}
+                      disabled={saving}
+                    >
+                      {#each removeReasons as option (option.value)}<option value={option.value}>
+                          {option.label}
+                        </option>{/each}
+                    </select>{/if}
                   {#if draft}<div class="draft-tools">
                       {#if view === 'inbox'}<input
                           aria-label="Review note"
@@ -1178,7 +1220,7 @@
       </button>
     </div>
     <p>Shortcuts work outside form controls. Choices are staged, never auto-saved.</p>
-    {#each [['J / ↓', 'Next line'], ['K / ↑', 'Previous line'], ['A', 'Keep repair (when offered)'], ['R', 'Keep original'], ['C', 'Write correction'], ['Space', 'Play / pause dub preview'], ['Escape', 'Clear current choice'], ['Ctrl / ⌘ S', 'Save staged choices']] as item (item[0])}<div
+    {#each [['J / ↓', 'Next line'], ['K / ↑', 'Previous line'], ['A', 'Keep repair (when offered)'], ['R', 'Keep original'], ['C', 'Write correction'], ['D', 'Remove line'], ['Space', 'Play / pause dub preview'], ['Escape', 'Clear current choice'], ['Ctrl / ⌘ S', 'Save staged choices']] as item (item[0])}<div
         class="shortcut-row"
       >
         <span>{item[1]}</span><kbd>{item[0]}</kbd>

@@ -1,4 +1,4 @@
-export type Verdict = 'accept' | 'reject' | 'correct' | 'force';
+export type Verdict = 'accept' | 'reject' | 'correct' | 'force' | 'remove';
 export type Risk = 'words' | 'substitution' | 'punctuation';
 export interface Episode {
   stem: string;
@@ -37,6 +37,8 @@ export interface Draft {
   verdict: Verdict;
   text: string;
   note: string;
+  reason?: string;
+  line_start?: number;
 }
 export interface SaveResult {
   saved: number;
