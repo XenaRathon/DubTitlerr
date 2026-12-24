@@ -6,7 +6,7 @@ Type: code
 Review: full
 Route: none
 Story: #255 part 1 (sprint 017)
-Assigned: coder
+Assigned: coder3 (code-coder3)
 Reason: data store that will hold every episode's state.
 Owns: state_store.py, tests/test_state_store*.py, docs/wiki (one short section), changelog.d/, Dockerfiles only if the new module needs a COPY line, this file (Result only)
 Checkout: worktree /home/xena/work/code/DubTitlerr-state, branch `feat/state-store-core`
