@@ -514,6 +514,89 @@ def test_removing_one_occurrence_keeps_the_queue_open_for_identical_occurrences(
     assert review_server.handle_episode(stem)["entries"] == []
 
 
+def _route_token(tmp_path, monkeypatch):
+    monkeypatch.delenv("REVIEW_TOKEN", raising=False)
+    monkeypatch.setattr(review_server, "TOKEN_DIR", str(tmp_path))
+    return review_server.resolve_token(str(tmp_path))
+
+
+def test_the_single_verdict_route_forwards_line_start_to_the_removal(tmp_path, monkeypatch):
+    """Critic F1: POST /api/decide with the single-verdict shape must forward line_start to
+    handle_decide; asking to remove the 5.0 twin must not remove the 0.0 occurrence."""
+    stem, decisions_dir = _duplicate_episode_server(tmp_path, monkeypatch)
+    entry = review_server.handle_episode(stem)["entries"][0]
+    assert entry["starts"] == [0.0, 5.0]
+    tok = _route_token(tmp_path, monkeypatch)
+
+    status, payload = review_server.route(
+        "POST",
+        "/api/decide",
+        {"stem": stem, "index": entry["index"], "verdict": "remove", "reason": "lyrics", "line_start": 5.0},
+        tok,
+    )
+
+    assert status == 200 and payload.get("saved") is True, payload
+    store = decisions.load("Show", str(decisions_dir))
+    assert [r["line_start"] for r in decisions.removals_for(store, stem)] == [5.0]
+    applied = review_apply.apply_episode(stem, store, apply=True)
+    assert applied["removed"] == 1
+    assert _cues(stem + SRT) == [
+        ("00:00:00,000 --> 00:00:02,000", "garbled line here"),
+        ("00:00:02,000 --> 00:00:04,000", "keep this line"),
+    ]
+
+
+@pytest.mark.parametrize("bad_line_start", [True, "5.0", [5.0], float("nan"), float("inf")])
+def test_the_single_verdict_route_rejects_a_non_numeric_line_start(tmp_path, monkeypatch, bad_line_start):
+    """Critic F1: a malformed line_start must be refused with an error, not silently
+    dropped so the default occurrence is removed instead."""
+    stem, decisions_dir = _duplicate_episode_server(tmp_path, monkeypatch)
+    entry = review_server.handle_episode(stem)["entries"][0]
+    tok = _route_token(tmp_path, monkeypatch)
+
+    status, payload = review_server.route(
+        "POST",
+        "/api/decide",
+        {"stem": stem, "index": entry["index"], "verdict": "remove", "reason": "lyrics", "line_start": bad_line_start},
+        tok,
+    )
+
+    assert status == 200, payload
+    assert "line_start" in (payload.get("error") or "").lower(), payload
+    assert decisions.removals_for(decisions.load("Show", str(decisions_dir)), stem) == []
+    assert unresolved.items(stem)[0]["resolved"] is False
+
+
+def test_omitting_line_start_removes_each_occurrence_once_then_clears_the_queue(tmp_path, monkeypatch):
+    """Critic F2: with no line_start, the default must skip occurrences already removed;
+    the second Remove on the remaining twin must record 5.0, not re-record 0.0 forever."""
+    stem, decisions_dir = _duplicate_episode_server(tmp_path, monkeypatch)
+    entry = review_server.handle_episode(stem)["entries"][0]
+    assert entry["starts"] == [0.0, 5.0]
+
+    res = review_server.handle_decide_batch(
+        stem,
+        [{"index": entry["index"], "id": entry["id"], "verdict": "remove", "reason": "lyrics"}],
+    )
+    assert res["saved"] == 1 and not res["errors"]
+    store = decisions.load("Show", str(decisions_dir))
+    assert [r["line_start"] for r in decisions.removals_for(store, stem)] == [0.0]
+    assert unresolved.items(stem)[0]["resolved"] is False
+
+    remaining = review_server.handle_episode(stem)["entries"]
+    assert remaining and remaining[0]["starts"] == [5.0]
+    res2 = review_server.handle_decide_batch(
+        stem,
+        [{"index": remaining[0]["index"], "id": remaining[0]["id"], "verdict": "remove", "reason": "lyrics"}],
+    )
+
+    assert res2["saved"] == 1 and not res2["errors"]
+    store = decisions.load("Show", str(decisions_dir))
+    assert [r["line_start"] for r in decisions.removals_for(store, stem)] == [0.0, 5.0]
+    assert unresolved.items(stem)[0]["resolved"] is True
+    assert review_server.handle_episode(stem)["entries"] == []
+
+
 def _repair_patch(monkeypatch, stem, store, llm_text="garbled line here"):
     calls = []
 
