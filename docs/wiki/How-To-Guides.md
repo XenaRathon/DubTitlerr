@@ -326,15 +326,16 @@ off) is enforced before each request, and `ASR_FALLBACK_TO_LOCAL` optionally sen
 faster-whisper when Gemini fails instead of leaving it for a later sweep.
 
 **3. Run a sweep.** Gemini is never selected unless you choose it; with `ASR_BACKEND` empty the local
-default is unchanged. Each episode is cut into 420-600 s silence-cut chunks, encoded as FLAC (MP3
-96/64 kbps fallback when the 20 MB inline cap requires it) and sent without a custom word list (a word
-list disables word timestamps), preserving punctuation and returning word timestamps. Billed cost is
+default is unchanged. Each episode is cut into silence-cut chunks of roughly 7 to 10 minutes (the last
+piece, if it is 5 minutes or less, joins the chunk before it when the two fit Gemini's 15-minute limit),
+sent as FLAC audio (MP3 when the request would be too large) without a custom word list (a word list
+disables word timestamps), preserving punctuation and returning word timestamps. Billed cost is
 reported from the API's token usage to the monthly ledger. A looped reply (`finishReason` other than
 `STOP` with a line repeated 6+ times), a truncated reply (`finishReason` other than `STOP`) or an empty
 reply where the audio has speech is refused and handled by the failure setting, never written silently. The one exception is a last audio piece of 30 seconds or less that cannot be folded into the one before it: if Gemini returns an empty transcript for it, the episode completes and the log says so.
 **Switching to Gemini does not redo finished episodes.** An episode that already has a `.dubtitles.done` stamp is skipped, because the stamp records versions, size and modification time but not the backend. To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present (a leftover `.srt` is enough to skip it while `SKIP_IF_SRT` is at its default of `1`), as in [Redo an episode from scratch](#redo-an-episode-from-scratch).
 
-**If Gemini fails.** By default the episode gets no subtitle, keeps a failed `transcribe` record, is tried again on the next sweep, and its reason shows in the **Reason** column of the Status page (`failure_reason` in `/api/status`). Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper for it instead; after the first hosted failure in a run, the rest of that run goes to the fallback too, and a fallback transcript is judged as local. When the monthly limit is reached the sweep stops with a `FATAL` log line and records no failed episode.
+**If Gemini fails.** By default the episode gets no subtitle, is tried again on the next sweep, and its reason shows in the **Reason** column of the Status page (`failure_reason` in `/api/status`). A reply with no word timestamps, after the test clip has passed, is the exception: it drops the saved clip pass and stops the show, so check the clip before you try again. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper for it instead; with it on, the rest of that run goes to the fallback too, and a fallback transcript is judged as local. With it off, reaching the monthly limit stops the sweep with a `FATAL` log line and records no failed episode; with it on, the episode goes to local faster-whisper.
 
 **Known issues in 0.5.0.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. Review **Apply** writes the corrected subtitle but does not queue the video rebuild, although the page says it does ([#261](https://github.com/XenaRathon/DubTitlerr/issues/261)).
 
