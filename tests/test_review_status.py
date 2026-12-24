@@ -514,3 +514,20 @@ def test_a_stamp_stale_only_by_mtime_shows_as_stale(tmp_path, monkeypatch):
     stem, video = _delivered_episode(tmp_path)
     os.utime(video, (1_700_000_005, 1_700_000_005))  # past common._stamp_matches_file's 1 s tolerance
     assert _stage(stem) == "stale"
+
+
+def test_a_shared_download_shows_as_delivered_under_mux_and_after_a_version_bump(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    stem, _video = _delivered_episode(tmp_path)
+    stamp_path = stem + common.STAMP_SUFFIX
+    with open(stamp_path) as f:
+        stamp = json.load(f)
+    stamp.update({"mode": "sidecar", "origin": "shared"})
+    with open(stamp_path, "w") as f:
+        json.dump(stamp, f)
+
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert _stage(stem) == "muxed"
+    monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
+    monkeypatch.setattr(common, "TRANSCRIBE_VERSION", common.TRANSCRIBE_VERSION + 1)
+    assert _stage(stem) == "muxed"
