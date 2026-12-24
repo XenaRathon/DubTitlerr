@@ -54,3 +54,17 @@ Test first: failing tests in their own commit, then the fix. Gate: web unit and 
 
 - No Remove line behavior is present in this branch's diff; the only source changes are the save-error guidance, sticky save bar/layout, helper, changelog, and tests.
 - No escalation items outside `Owns:`.
+
+## Review
+
+bc67d6c reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-visible-save-error/reviewer-bc67d6c.json
+criteria 4/4 met
+1. [F1] `web/src/App.svelte:507` — nit: blockedRow is matched against pre-reload `rows`; if the server refused a row because it is stale and `loadEpisode()` removed it, revealBlockingLine() sets activeId to a row no longer in `entries`. Checking `live.has(r.id)` before choosing blockedRow (falling back to the general error banner) avoids activating a removed row.
+2. [F2] `web/src/App.svelte:504` — nit: When result.saved === 0 and result.errors is non-empty, the pre-existing `message` line still displays '0 choices saved. Apply is a separate step; media was not rewritten.' alongside the saveError alert.
+3. [F3] `` — info: Checks: git-ro HEAD equals bc67d6c1750b0fe6a7863bdc09eab0331e13b620; criteria_sha256 matches 3b7b3e74...; git-ro status clean; diff origin/main...HEAD stays inside Owns (7 files, Conventional Commits); test-first commit b341365 verified test-only (web/tests/browser/review-save-error.spec.ts, web/tests/review.test.mjs, +118/-1); web unit tests passed via review-run (PASS, exit 0); both phone screenshots visually inspected. Playwright (268 passed), svelte-check, format:check, npm run build, full Python suite, and procoder check from Result were not re-run in this sandbox.
+
+bc67d6c reviewer @ code-reviewer: PASS, verdict file reviews/20261223-review-visible-save-error/reviewer-bc67d6c.json
+criteria 4/4 met
+1. [F1] `web/src/App.svelte:507` — nit: blockedRow is matched against pre-reload `rows`; if the server refused a row because it is stale and `loadEpisode()` removed it, revealBlockingLine() sets activeId to a row no longer in `entries`. Checking `live.has(r.id)` before choosing blockedRow (falling back to the general error banner) avoids activating a removed row.
+2. [F2] `web/src/App.svelte:504` — nit: When result.saved === 0 and result.errors is non-empty, the pre-existing `message` line still displays '0 choices saved. Apply is a separate step; media was not rewritten.' alongside the saveError alert.
+3. [F3] `` — info: Checks: git-ro HEAD equals bc67d6c1750b0fe6a7863bdc09eab0331e13b620; criteria_sha256 matches 3b7b3e74...; git-ro status clean; diff origin/main...HEAD stays inside Owns (7 files, Conventional Commits); test-first commit b341365 verified test-only (web/tests/browser/review-save-error.spec.ts, web/tests/review.test.mjs, +118/-1); web unit tests passed via review-run (PASS, exit 0); both phone screenshots visually inspected. Playwright (268 passed), svelte-check, format:check, npm run build, full Python suite, and procoder check from Result were not re-run in this sandbox.
