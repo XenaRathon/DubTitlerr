@@ -1,0 +1,308 @@
+"""Story #205: monthly spending limit and cost estimate for hosted speech services.
+
+Only a fake provider runs here: no network, no GPU, no real service. The ledger lives under
+a per-test CONFIG_DIR so no test touches /config.
+"""
+
+import calendar
+import os
+import sys
+import threading
+import time
+import types
+
+import pytest
+
+if "faster_whisper" not in sys.modules:
+    _fake_whisper = types.ModuleType("faster_whisper")
+
+    class _UnusedWhisperModel:
+        def __init__(self, *a, **kw):
+            raise AssertionError("WhisperModel must not be instantiated by these tests")
+
+    _fake_whisper.WhisperModel = _UnusedWhisperModel
+    sys.modules["faster_whisper"] = _fake_whisper
+
+import asr_provider  # noqa: E402
+import asr_result  # noqa: E402
+import generate  # noqa: E402
+import settings_registry  # noqa: E402
+
+
+def _word_result(cost_usd=None):
+    return asr_result.ASRResult(
+        segments=[
+            asr_result.ASRSegment(
+                start=0.0,
+                end=1.0,
+                text="hello.",
+                words=[asr_result.ASRWord(word="hello.", start=0.0, end=1.0, prob=None)],
+            )
+        ],
+        confidence_source="none",
+        cost_usd=cost_usd,
+    )
+
+
+class PricedProvider(asr_provider.ASRProvider):
+    name = "priced"
+
+    def __init__(self, *, estimate=1.0, cost_usd=None, fail=False, delay=0.0):
+        self.estimate = estimate
+        self.cost_usd = cost_usd
+        self.fail = fail
+        self.delay = delay
+        self.calls = []
+
+    def estimate_cost(self, request):
+        return self.estimate
+
+    def transcribe(self, request):
+        self.calls.append(request.audio_path)
+        if self.delay:
+            time.sleep(self.delay)
+        if self.fail and request.audio_path != "clip.wav":
+            raise RuntimeError("network broke after upload")
+        return _word_result(self.cost_usd)
+
+
+class UnknownPriceProvider(asr_provider.ASRProvider):
+    name = "unknown"
+
+    def __init__(self):
+        self.calls = []
+
+    def transcribe(self, request):
+        self.calls.append(request.audio_path)
+        return _word_result()
+
+
+@pytest.fixture(autouse=True)
+def _isolated_spend_environment(monkeypatch, tmp_path):
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path / "config"))
+    monkeypatch.delenv("ASR_MONTHLY_LIMIT_USD", raising=False)
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+
+
+def test_monthly_limit_setting_defaults_to_five_and_is_editable():
+    entry = settings_registry.REGISTRY["ASR_MONTHLY_LIMIT_USD"]
+    assert entry["category"] == "transcription"
+    assert entry["type"] == "float"
+    assert entry["default"] == 5.0
+    assert entry["editable"] is True and entry["first_wave"] is True
+    assert entry["scope"] == ["gen"] and entry["applies"] == "next_show"
+    assert entry["min"] == 0
+    assert "0" in entry["help"] and "off" in entry["help"].lower()
+    assert settings_registry.validate("ASR_MONTHLY_LIMIT_USD", 0) == 0.0
+    assert settings_registry.validate("ASR_MONTHLY_LIMIT_USD", 12.5) == 12.5
+    with pytest.raises(settings_registry.Invalid):
+        settings_registry.validate("ASR_MONTHLY_LIMIT_USD", -1)
+
+
+def test_monthly_limit_can_be_changed_or_turned_off_through_settings_api(monkeypatch, tmp_path):
+    import review_auth
+    import settings_api
+    import settings_store
+
+    monkeypatch.setattr(review_auth, "auth_on", lambda: True)
+    monkeypatch.setattr(review_auth, "setup_required", lambda: False)
+    env = {"CONFIG_DIR": str(tmp_path / "cfg"), "EFFECTIVE_ENV_FILE": str(tmp_path / "eff.env")}
+    assert settings_api.handle("GET", "/api/settings", environ=env)[1]["values"]["ASR_MONTHLY_LIMIT_USD"]["value"] == 5.0
+    revision = settings_store.load(env).rev
+    status, payload = settings_api.handle(
+        "PUT",
+        "/api/settings",
+        {"values": {"ASR_MONTHLY_LIMIT_USD": 0}, "revision": revision},
+        environ=env,
+    )
+    assert status == 200 and payload["changed"] == ["ASR_MONTHLY_LIMIT_USD"]
+    assert settings_api.handle("GET", "/api/settings", environ=env)[1]["values"]["ASR_MONTHLY_LIMIT_USD"]["value"] == 0.0
+
+
+def test_requests_stop_at_the_monthly_limit_and_the_ledger_survives_restart(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "2.0")
+    provider = PricedProvider(estimate=1.0)
+    model = asr_provider.ProviderModel(provider)
+    model.transcribe("a.wav")
+    model.transcribe("b.wav")
+    assert provider.calls == ["a.wav", "b.wav"]
+    assert spend_ledger.monthly_spend_usd() == 2.0
+
+    with pytest.raises(asr_provider.ASRProviderError) as refused:
+        model.transcribe("c.wav")
+    message = str(refused.value).lower()
+    assert "limit" in message and "2.00" in message
+    assert provider.calls == ["a.wav", "b.wav"], "no request is sent over the limit"
+
+    # Restart: a brand-new provider/model reading the same ledger still refuses.
+    restarted_provider = PricedProvider(estimate=1.0)
+    restarted_model = asr_provider.ProviderModel(restarted_provider)
+    with pytest.raises(asr_provider.ASRProviderError):
+        restarted_model.transcribe("d.wav")
+    assert restarted_provider.calls == []
+    assert spend_ledger.monthly_spend_usd() == 2.0
+
+
+def test_the_monthly_limit_rolls_over_to_a_new_month(monkeypatch):
+    import spend_ledger
+
+    january = calendar.timegm((2026, 1, 15, 12, 0, 0, 0, 0, 0))
+    february = calendar.timegm((2026, 2, 15, 12, 0, 0, 0, 0, 0))
+    monkeypatch.setattr(spend_ledger, "_now", lambda: january)
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    provider = PricedProvider(estimate=1.0)
+    model = asr_provider.ProviderModel(provider)
+    model.transcribe("jan.wav")
+    with pytest.raises(asr_provider.ASRProviderError):
+        model.transcribe("jan2.wav")
+    assert spend_ledger.monthly_spend_usd() == 1.0
+
+    monkeypatch.setattr(spend_ledger, "_now", lambda: february)
+    february_provider = PricedProvider(estimate=1.0)
+    asr_provider.ProviderModel(february_provider).transcribe("feb.wav")
+    assert february_provider.calls == ["feb.wav"]
+    assert spend_ledger.monthly_spend_usd() == 1.0
+    assert spend_ledger.monthly_spend_usd(now=january) == 1.0
+
+
+def test_concurrent_loops_cannot_spend_past_the_limit(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    provider = PricedProvider(estimate=1.0, delay=0.15)
+    model = asr_provider.ProviderModel(provider)
+    barrier = threading.Barrier(4)
+    succeeded, refused = [], []
+
+    def run(name):
+        barrier.wait(timeout=5)
+        try:
+            model.transcribe(name)
+            succeeded.append(name)
+        except asr_provider.ASRProviderError as exc:
+            refused.append(str(exc))
+
+    threads = [threading.Thread(target=run, args=(f"{i}.wav",)) for i in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert len(succeeded) == 1 and len(refused) == 3
+    assert len(provider.calls) == 1
+    assert spend_ledger.monthly_spend_usd() == 1.0
+
+
+def test_failed_requests_and_the_setup_clip_count_toward_the_limit(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "2.0")
+    provider = PricedProvider(estimate=1.0, fail=True)
+    clip = os.path.join(os.getcwd(), "clip.wav")
+    provider.check_word_timestamps(clip, duration_seconds=1.0)
+    assert spend_ledger.monthly_spend_usd() == 1.0, "the setup test clip was billed"
+
+    with pytest.raises(asr_provider.ASRProviderError) as failed:
+        provider.run(asr_provider.ASRRequest(audio_path="episode.wav"))
+    assert "request failed" in str(failed.value)
+    assert spend_ledger.monthly_spend_usd() == 2.0, "a failed request that may be billed still counts"
+
+    calls_before = list(provider.calls)
+    with pytest.raises(asr_provider.ASRProviderError, match="limit"):
+        provider.run(asr_provider.ASRRequest(audio_path="episode2.wav"))
+    assert provider.calls == calls_before, "the retry was refused before any request was sent"
+
+
+def test_a_successful_result_replaces_the_reservation_with_its_reported_cost(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "5.0")
+    provider = PricedProvider(estimate=0.5, cost_usd=0.01)
+    asr_provider.ProviderModel(provider).transcribe("episode.wav")
+    assert provider.calls == ["episode.wav"]
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(0.01)
+
+
+def test_a_service_with_no_known_price_requires_the_limit_to_be_turned_off(monkeypatch):
+    provider = UnknownPriceProvider()
+    model = asr_provider.ProviderModel(provider)
+    with pytest.raises(asr_provider.ASRProviderError) as refused:
+        model.transcribe("episode.wav")
+    message = str(refused.value)
+    lowered = message.lower()
+    assert "no known price" in lowered
+    assert "cannot enforce" in lowered
+    assert "ASR_MONTHLY_LIMIT_USD" in message
+    assert "0" in message and "turn" in lowered
+    assert provider.calls == []
+
+    with pytest.raises(asr_provider.ASRProviderError):
+        provider.check_word_timestamps("clip.wav", duration_seconds=1.0)
+    assert provider.calls == [], "the setup clip is refused before it is sent too"
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0")
+    allowed = UnknownPriceProvider()
+    asr_provider.ProviderModel(allowed).transcribe("episode.wav")
+    assert allowed.calls == ["episode.wav"]
+
+
+def test_before_a_sweep_the_log_shows_estimated_cost_and_how_many_episodes_fit(monkeypatch, capsys):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+    provider = PricedProvider(estimate=0.25)
+    generate._log_asr_sweep_estimate(provider, [f"/media/ep{i}.mkv" for i in range(1, 6)])
+    out = capsys.readouterr().out
+    assert "estimated cost $1.25" in out
+    assert "4 of 5 episodes fit under the limit" in out
+    assert "spent $0.00 of $1.00" in out
+
+    asr_provider.ProviderModel(PricedProvider(estimate=0.5)).transcribe("spent.wav")
+    generate._log_asr_sweep_estimate(provider, ["/media/a.mkv", "/media/b.mkv", "/media/c.mkv"])
+    out = capsys.readouterr().out
+    assert "estimated cost $0.75" in out
+    assert "spent $0.50 of $1.00" in out
+    assert "2 of 3 episodes fit under the limit" in out
+    assert spend_ledger.monthly_spend_usd() == 0.5
+
+
+def test_before_a_sweep_the_log_says_when_the_limit_cannot_be_enforced(capsys):
+    generate._log_asr_sweep_estimate(UnknownPriceProvider(), ["/media/a.mkv", "/media/b.mkv"])
+    out = capsys.readouterr().out
+    assert "no known price" in out.lower()
+    assert "cannot enforce" in out.lower()
+    assert "ASR_MONTHLY_LIMIT_USD" in out and "0" in out
+    assert "estimated cost unknown" in out.lower()
+
+
+def test_local_backends_never_use_the_spend_ledger(monkeypatch):
+    import spend_ledger
+
+    class FakeWhisper:
+        def __init__(self, *a, **kw):
+            self.args = (a, kw)
+
+    monkeypatch.setattr(generate, "WhisperModel", FakeWhisper)
+    monkeypatch.delenv("ASR_BACKEND", raising=False)
+    model = generate._load_model()
+    assert isinstance(model, FakeWhisper)
+    assert spend_ledger.monthly_spend_usd() == 0.0
+    assert not os.path.exists(spend_ledger.ledger_path())
+
+
+def test_audio_cpp_backend_never_uses_the_spend_ledger(monkeypatch):
+    import spend_ledger
+
+    class FakeAudioCpp:
+        def __init__(self, *a, **kw):
+            self.args = (a, kw)
+
+    fake = types.ModuleType("asr_audiocpp")
+    fake.AudioCppModel = FakeAudioCpp
+    monkeypatch.setitem(sys.modules, "asr_audiocpp", fake)
+    monkeypatch.setenv("ASR_BACKEND", "audio.cpp")
+    model = generate._load_model()
+    assert isinstance(model, FakeAudioCpp)
+    assert spend_ledger.monthly_spend_usd() == 0.0
+    assert not os.path.exists(spend_ledger.ledger_path())
