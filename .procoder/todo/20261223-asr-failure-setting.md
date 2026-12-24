@@ -53,9 +53,28 @@ Test first: failing tests in their own commit, then implement. Gate: module test
 
 - None. Branch is local-only and not pushed (as instructed). Parent-branch files (`Dockerfile.builder`, `spend_ledger.py`, `asr_provider.py`, `tests/test_asr_spend.py`, etc.) are untouched here.
 
+### Round 2 — critic-9832db2 fixes
+
+All four should-fix findings addressed. Test-first commit `0d8064d` (RED: 3 new tests failed — 4 hosted episode requests instead of 1, fallback words identity provider-owned, local failure wrote a `transcribe` stage record; S4 regression tests pass on the correct code and fail on the setting-check mutants); implementation commit `91f7341`.
+
+- **S1 — stop sending to a failing provider for the rest of the run.** `_transcribe_with_fallback` now switches `WMODEL` to `_FallbackLocalModel` after the first hosted `ASRProviderError` (no word timestamps, auth/out of credit, spending limit, ...), so later episodes in the run use the local model and the provider is not billed again. `test_an_untimed_provider_is_not_billed_for_later_episodes_with_fallback_on` (4 episodes, cached clip pass) passes: 1 hosted episode request, 4 local transcriptions, all 4 episodes carry fallback metadata and clean stages. RED before fix: 4 hosted episode requests.
+- **S2 — local identity on fallback transcripts.** `write_words` now writes `model` = local `WHISPER_MODEL` (`large-v3-turbo`) and `backend` = `faster-whisper` for fallback output, keeping the hosted provider/reason under `fallback`; `_commit_transcription` uses the fallback backend for its stage metadata. `test_fallback_setting_transcribes_with_local_turbo_and_records_it` asserts `words["model"] == "large-v3-turbo"`, `words["backend"] == "faster-whisper"`, `common.read_words(stem, expect=generate.decoder_identity()) is None` under the hosted backend and not `None` under the local backend. RED before fix: model was `provider:failtest`.
+- **S3 — local backend failure records unchanged.** `_record_episode_failure` writes the `transcribe` stage record only for a hosted provider `ASRProviderError`; local faster-whisper/audio.cpp failures still write only `crash.json` and clear `.fail` as before. `test_a_local_backend_failure_writes_no_transcribe_stage_record` passes: crash record present, no `transcribe` stage, `failed_stage(stem) is None`. RED before fix: `transcribe` stage with `backend-unreachable`.
+- **S4 — both setting checks tested.** `test_a_provider_creation_failure_with_the_setting_off_is_fatal_and_never_uses_local` covers main's setup fallback setting check; `test_a_batch_spend_limit_with_the_setting_off_still_raises` covers `process_batch`'s spend-limit branch. Verified both kill the named mutants with temporary edits (reverted): `if _fallback_to_local_enabled():` -> `if True:` fails the provider-creation test (rc 1); `if not _hosted_fallback_enabled():` -> `if False:` fails the batch spend-limit test (rc 1).
+
+**Escalation (S2, user's call):** should a fallback episode be re-transcribed by the hosted service once it recovers, or keep the local transcript? Current fix writes the local identity, so a delivered valid stamp still skips, while a later words-cache rebuild (text-tier/version change) under the hosted backend sees a mismatch and re-transcribes through the hosted provider (falling back local again if it still fails).
+
+### Round 2 verification
+
+- Targeted Python suite: `468 passed in 18.71s` (new tests + providers/spend/audiocpp/generate/batch/bake-off/review status/settings/sidecar).
+- Full Python suite: `python -m pytest -q` exit 0 (`/tmp/fail-full-suite2.txt`).
+- `ruff check generate.py tests/test_asr_failure_setting.py` and `ruff format --check` clean.
+- Gate on this task's changed files (temporary root `node_modules -> web/node_modules` symlink for prettier, removed afterwards): `9 clean, 0 unformatted, 0 unchecked, 1 out of scope, 72 hygiene finding(s) (0 blocking)`, exit 0.
+
 ## Review
 
 795f9ca reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-failure-setting/reviewer-795f9ca.json
 criteria 4/4 met
+
 1. [F1] `generate.py:2235` — nit: When ASR_FALLBACK_TO_LOCAL=1 and the provider fails during setup (sweep estimate or test clip), main() wraps the local model in _FallbackLocalModel for the whole show run (retries the hosted provider on the next sweep). Reasonable to avoid hammering an outage per episode; noting for clarity.
 2. [F2] `` — info: Checks: git-ro HEAD equals 795f9ca6e0f30f859ce0c734ed8d548a21992021; criteria_sha256 matches b42fe717...; git-ro status clean; merge commit f24b5ab has no conflict hunks (git-ro show --cc empty); diff f24b5ab..HEAD stays inside Owns (10 files); test-first commit 94463e4 verified test-only (+405/-1); targeted Python suite passed (300 passed in 3.68s across 9 modules); web unit tests passed via review-run (PASS, exit 0). All 5 live attack probes (ATK1-ATK5) passed. Note: stacked parent branch feat/asr-spending-limit still carries the 1 unformatted file reported in Result until rebased/merged after #205. Full Python suite, Playwright (270 passed), svelte-check, and procoder check were not re-run in this sandbox.
