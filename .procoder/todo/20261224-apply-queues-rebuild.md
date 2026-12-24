@@ -58,6 +58,26 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
    - `ruff format --check` and `ruff check` on the changed Python files — clean.
    - Gate: `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` — exit 0: 13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 147 hygiene finding(s) (0 blocking) (`/tmp/applyq-gate3.txt`).
 
+### Round 3 fix (rejection e1464bc)
+
+1. What changed
+   - `merge_pass.sh`: `run_prune()` now derives the show folder from the exact target as `./<show>` (first path component after stripping the leading `./`) and skips `.`/`./`, so a queued episode prunes only its show folder, never the library root. The per-episode repair, signs and mux calls remain on the exact episode stem.
+   - `review_requests.py`: `_episode_relpath_from_stem()` anchors on the show folder under `anime_root` (passed by `queue_rebuild()`), keeping a subfolder named like the show in `episode_path`; the fallback takes the first show-named component instead of the last.
+   - `tests/test_merge_pass.py`: new test records every path each step is called with for a queued episode: `--prune-backups ./Show`, repair `<target>.dubtitles.conf.json`, signs `<target>.eng.dubtitles.srt`, mux `--apply <target>.mkv`; sibling and other-show sidecars are untouched and no sibling `.ass`, `.done` or `.stages.json` appears.
+   - `tests/test_review_requests.py`: new test queues an episode under `Show/Season 1/Show/` and asserts `episode_path` is `Season 1/Show/Ep - S01E05` and scope is `Show/Season 1/Show/Ep - S01E05`.
+   - `changelog.d/apply-queues-rebuild.md`: noted show-scoped pruning and the nested show-name subfolder.
+
+2. Evidence
+   - Test-first commit `212a167` added the two failing tests alone. Before the fix, `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q --disable-warnings --tb=short tests/test_merge_pass.py::test_sweep_off_a_queued_episode_keeps_every_step_path_within_its_episode_or_show tests/test_review_requests.py::test_queue_rebuild_keeps_a_subfolder_named_like_the_show_in_the_episode_path` -> `2 failed`: prune received `['--prune-backups', '.']` instead of `['--prune-backups', './Show']`, and `episode_path` was `Ep - S01E05` instead of `Season 1/Show/Ep - S01E05`.
+   - Fix commit `645c7db`: the same two tests pass; the scoping test confirms every recorded invocation is `mux --prune-backups ./Show`, `repair ./Show/Season 1/Show - S01E05.dubtitles.conf.json`, `signs ./Show/Season 1/Show - S01E05.eng.dubtitles.srt`, `mux --apply ./Show/Season 1/Show - S01E05.mkv`, with sibling and other-show files unchanged.
+   - Focused modules: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q --disable-warnings --tb=short tests/test_merge_pass.py tests/test_review_requests.py tests/test_review_apply.py tests/test_review_server.py tests/test_review_routes_requests.py tests/test_merge_pass_runtime_env.py tests/test_merge_pass_app_dir.py` -> exit 0 (289 tests).
+   - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest --disable-warnings --tb=no` -> exit 0, `6826 passed, 1 skipped, 2 warnings`.
+   - Web: `cd web && npm test -- --run` -> exit 0, `127 passed, 0 failed`.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> see below.
+
+3. Escalations
+   - None.
+
 ## Review
 
 39fe370 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-39fe370.json
