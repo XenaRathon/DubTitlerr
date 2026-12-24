@@ -629,6 +629,48 @@ def test_sweep_off_rebuilds_only_the_queued_episode_and_leaves_a_stale_sibling_u
     assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
 
 
+def test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply(tmp_path, monkeypatch):
+    """Apply queues the rebuild, but a replaced release must never receive the old .srt: the
+    merge pass runs hours later, so it re-checks the video identity where it rewrites."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    stem = str(folder / "Show - S01E05")
+    video = folder / "Show - S01E05.mkv"
+    video.write_text("")
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    applied = rs.handle_apply(stem)
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    before = srt.read_bytes()
+    # Sonarr replaces the release between Apply and the merge window.
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert srt.read_bytes() == before
+    assert not (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
+
+
 @pytest.mark.parametrize("exact_targets", ["", "./Gone/Season 1/Gone - S01E01\n"])
 def test_run_prune_with_no_collected_targets_does_nothing_and_never_falls_back_to_mux_roots(tmp_path, exact_targets):
     """A race that removes every queued show folder leaves run_prune with zero target roots:

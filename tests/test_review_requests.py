@@ -1576,3 +1576,34 @@ def test_a_request_episode_path_must_stay_inside_the_show_folder(tmp_path):
     with pytest.raises(Refused):
         review_requests.queue_rebuild(str(root / "Other" / "Show - S01E05"), "Show", anime_root=str(root), requests_dir=str(rdir))
     assert not list(rdir.glob("*.json")) if rdir.exists() else True
+
+
+def test_dedup_distinguishes_the_same_episode_code_in_another_encode(tmp_path):
+    """A second encode of the same SxxEyy is a different target: it must not be answered
+    409 already_queued for the first encode's path, or the page would claim its own stem
+    is queued while it is never rebuilt."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    first = str(folder / "Frieren - S01E05")
+    second = str(folder / "Frieren - S01E05 - Alternate Encode")
+
+    status1, resp1 = review_requests.queue_rebuild(first, "Frieren", anime_root=str(root), requests_dir=str(rdir))
+    assert status1 == 201 and resp1.get("id")
+    status2, resp2 = review_requests.queue_rebuild(second, "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
+    paths = {json.loads(p.read_text())["episode_path"] for p in rdir.glob("*.json")}
+    assert paths == {"Season 1/Frieren - S01E05", "Season 1/Frieren - S01E05 - Alternate Encode"}
+
+
+def test_request_scope_drops_an_exact_target_under_a_whole_show_request(tmp_path):
+    """A whole-show request already covers every episode, so its exact entries are redundant:
+    scope reports the show once, not the show plus the episode."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir)
+    )
+    review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
+
+    assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]
