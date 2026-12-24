@@ -897,6 +897,67 @@ def test_time_cards_direct_short_card_before_out_of_range_tail_does_not_raise():
     assert times[1][0] - times[0][1] >= reflow.MIN_GAP - reflow.EPS
 
 
+def _assert_cards_cover_words_in_order(cards, words, audio_duration):
+    assert cards
+    assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["start"] >= -reflow.EPS
+        assert c["end"] <= audio_duration + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] > prev["start"]
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
+@pytest.mark.parametrize(
+    ("words", "audio_duration"),
+    [
+        (
+            [
+                mkword("Hi.", 7.994, 8.734, seg=0),
+                mkword("Yes.", 9.876, 9.958, seg=1),
+                mkword("Tail.", 10.3, 10.6, seg=2),
+            ],
+            10.0,
+        ),
+        (
+            [
+                mkword("Hi.", 1.686, 1.774, seg=0),
+                mkword("More.", 2.084, 2.495, seg=1),
+                mkword("Tail.", 2.657, 3.120, seg=2),
+                mkword("End.", 3.222, 3.614, seg=3),
+            ],
+            2.0,
+        ),
+    ],
+)
+def test_reflow_squeezed_clamped_tail_merges_trailing_cards_instead_of_raising(words, audio_duration):
+    """Reviewer 5565d41 F1: when less than MIN_GAP remains per trailing card, the clamped
+    tail must be merged into the preceding cards until the timing fits inside the audio."""
+    segments = _segments_from_words(words)
+    cards = reflow.reflow(words, segments, audio_duration=audio_duration)
+    _assert_cards_cover_words_in_order(cards, words, audio_duration)
+    assert len(cards) < len(words)
+
+
+def test_time_cards_direct_squeezed_tail_merges_trailing_groups():
+    groups = [
+        [mkword("Hi.", 7.994, 8.734, seg=0)],
+        [mkword("Yes.", 9.876, 9.958, seg=1)],
+        [mkword("Tail.", 10.3, 10.6, seg=2)],
+    ]
+    before = [[dict(w) for w in g] for g in groups]
+    times, _records = reflow.time_cards(groups, audio_duration=10.0)
+    assert groups == before, "time_cards() must not mutate caller groups while merging"
+    assert len(times) < len(groups)
+    assert times[0][0] < times[0][1]
+    for (start, end), (nxt_start, _nxt_end) in zip(times, times[1:], strict=False):
+        assert start < end
+        assert end <= 10.0 + reflow.EPS
+        assert nxt_start - end >= reflow.MIN_GAP - reflow.EPS
+    assert times[-1][1] <= 10.0 + reflow.EPS
+
+
 def test_reflow_in_range_words_with_audio_duration_are_byte_identical():
     words = [mkword("Oh.", 0.0, 0.10, seg=0), mkword("A much longer line here.", 0.15, 3.0, seg=0)]
     segments = [{"start": 0.0, "end": 3.0, "no_speech_prob": 0.1}]

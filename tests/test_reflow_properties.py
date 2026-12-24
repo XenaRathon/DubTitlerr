@@ -314,3 +314,105 @@ def test_single_zero_length_word_still_yields_a_readable_card():
     assert len(cards) == 1
     assert cards[0]["start"] == 4.0
     assert cards[0]["end"] - cards[0]["start"] >= reflow.MIN_DUR - reflow.EPS
+
+
+# --- Random out-of-range tails: clamped tail cards merge until the tail fits ---
+
+
+def _random_out_of_range_tail_case(rng):
+    hi = round(rng.uniform(0.8, 10.0), 3)
+    words = []
+    segments = []
+    t = 0.0
+    n_prefix = rng.randint(0, 4)
+    for _i in range(n_prefix):
+        if t >= hi:
+            break
+        start = round(min(t + rng.choice([0.0, 0.05, 0.2, 0.5]), hi), 3)
+        end = round(min(start + rng.choice([0.0, 0.05, 0.2, 0.5]), hi), 3)
+        words.append(
+            {
+                "text": rng.choice(["Hi.", "Yes.", "More.", "A longer sentence."]),
+                "start": start,
+                "end": end,
+                "prob": 0.9,
+                "seg": len(segments),
+            }
+        )
+        segments.append({"start": start, "end": end, "no_speech_prob": 0.1})
+        t = end + rng.choice([0.0, 0.1, 0.3, 0.8])
+    n_tail = rng.randint(1, 3)
+    tail_start = hi + rng.choice([0.0, 0.001, 0.05, 0.4, 1.2])
+    for j in range(n_tail):
+        start = round(tail_start + j * rng.choice([0.0, 0.1, 0.5]), 3)
+        end = round(start + rng.choice([0.0, 0.0, 0.2, 0.6]), 3)
+        words.append(
+            {
+                "text": rng.choice(["Tail.", "End.", "Wait", "last words here."]),
+                "start": start,
+                "end": end,
+                "prob": 0.9,
+                "seg": len(segments),
+            }
+        )
+        segments.append({"start": start, "end": end, "no_speech_prob": 0.1})
+    return words, segments, hi
+
+
+def test_random_out_of_range_tails_do_not_raise_and_keep_cards_ordered_inside_audio():
+    checked = 0
+    for seed in range(200):
+        rng = random.Random(seed)
+        words, segments, hi = _random_out_of_range_tail_case(rng)
+        prefix = [w for w in words if w["start"] < hi - reflow.EPS]
+        if prefix:
+            try:
+                reflow.reflow(prefix, segments, audio_duration=hi)
+            except reflow.CascadeInfeasible:
+                continue  # genuine in-range dense cascade: allowed to raise as before
+        checked += 1
+        cards = reflow.reflow(words, segments, audio_duration=hi)
+        assert cards
+        assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()], seed
+        for c in cards:
+            assert c["start"] < c["end"], seed
+            assert c["start"] >= -reflow.EPS, seed
+            assert c["end"] <= hi + reflow.EPS, seed
+        for prev, nxt in zip(cards, cards[1:], strict=False):
+            assert nxt["start"] > prev["start"], seed
+            assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS, seed
+    assert checked >= 50
+
+
+def test_random_in_range_inputs_with_audio_duration_match_unbounded_output():
+    compared = 0
+    for seed in range(120):
+        rng = random.Random(seed)
+        words = []
+        segments = []
+        t = 0.0
+        for _ in range(rng.randint(1, 4)):
+            start = round(t + rng.choice([0.0, 0.1, 0.3, 0.7]), 3)
+            end = round(start + rng.choice([0.1, 0.3, 0.8]), 3)
+            words.append(
+                {
+                    "text": rng.choice(["Hi.", "Yes.", "More.", "A longer sentence."]),
+                    "start": start,
+                    "end": end,
+                    "prob": 0.9,
+                    "seg": len(segments),
+                }
+            )
+            segments.append({"start": start, "end": end, "no_speech_prob": 0.1})
+            t = end + rng.choice([0.1, 0.3, 0.8])
+        if not words:
+            continue
+        hi = round(max(w["end"] for w in words) + rng.uniform(2.0, 4.0), 3)
+        try:
+            bounded = reflow.reflow(words, segments, audio_duration=hi)
+        except reflow.CascadeInfeasible:
+            continue
+        unbounded = reflow.reflow(words, segments)
+        assert bounded == unbounded, seed
+        compared += 1
+    assert compared >= 30
