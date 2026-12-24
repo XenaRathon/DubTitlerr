@@ -131,13 +131,13 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 
 2. Evidence
    - Test-first commit `328dcdc`: the three new merge_pass tests failed (the pass called repair/signs/mux on the replaced episode) and `test_queue_rebuild_records_the_video_identity_for_the_merge_pass` failed with `KeyError: 'video_size'`. The legacy-request tests pass on the current code (guards).
-   - Fix commit `857092a`, formatter `5124dda`, merge `6a8705e` (origin/main).
+   - Fix commit `857092a`, formatter `5124dda`, merges `6a8705e` and `c909853` (origin/main).
    - Focused modules: `test_merge_pass.py test_merge_pass_runtime_env.py test_merge_pass_app_dir.py test_review_requests.py test_review_apply.py test_review_apply_role.py test_review_server.py test_review_routes_requests.py` -> exit 0 (302 tests).
-   - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0 (6942 tests collected, 0 failed).
+   - Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0 (6975 tests collected, 0 failed).
    - Web: `cd web && npm test` -> 127 passed, 0 failed.
    - `ruff format --check` / `ruff check` clean on the changed Python files; `procoder format merge_pass.sh` clean; `sh -n merge_pass.sh` clean.
-   - Merged `origin/main` (`6a8705e`) before the final gate.
-   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 148 hygiene finding(s) (0 blocking)`.
+   - Merged `origin/main` (`6a8705e`, then `c909853` as main advanced) before the final gate.
+   - Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 1 out of scope, 151 hygiene finding(s) (0 blocking)`.
 
 3. Escalations
    - None.
