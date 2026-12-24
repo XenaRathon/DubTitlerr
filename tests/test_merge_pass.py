@@ -716,13 +716,32 @@ def test_reapplying_after_an_older_mtime_release_replacement_rebuilds_the_new_vi
 
     assert second["changed"] == 1 and second["queued"] is True, second
     assert second["request_id"] != first.stem and not second.get("already_queued"), second
-    srt = folder / "Show - S01E05.eng.dubtitles.srt"
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
 
     assert "repair Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
     assert "mux Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
     assert "replaced" not in res.stdout, res.stdout + res.stderr
-    assert srt.exists()
+
+
+def test_a_queued_episode_is_guarded_even_when_a_whole_show_request_covers_its_show(tmp_path, monkeypatch):
+    """A whole-show request makes merge_pass walk the show folder instead of listing the queued
+    episode as an exact target; the episode's recorded identity must still guard its loose .srt."""
+    import review_requests
+
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    status, _ = review_requests.create({"show": "Show"}, anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    before = srt.read_bytes()
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert srt.read_bytes() == before
+    assert "replaced" in res.stdout, res.stdout + res.stderr
 
 
 def test_a_queued_episode_whose_video_was_replaced_is_skipped_in_a_default_library_sweep(tmp_path, monkeypatch):

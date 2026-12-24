@@ -482,6 +482,29 @@ def test_pickup_skips_a_loose_srt_that_belongs_to_an_old_release(tmp_path, monke
     assert not rdir.exists() or not list(rdir.glob("*.json"))
 
 
+def test_pickup_skips_a_loose_srt_after_an_older_mtime_replacement_when_a_request_recorded_the_old_video(tmp_path, monkeypatch):
+    """Mtime alone cannot see a release replaced with an older mtime. The identity recorded
+    by the earlier queued rebuild can, so pick-up must report it stale and queue nothing."""
+    import review_requests
+
+    root, stem = _waiting(tmp_path)
+    rdir = tmp_path / "requests"
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    status, _ = review_requests.queue_rebuild(stem, "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201
+    video = stem + ".mkv"
+    with open(video, "w") as f:
+        f.write("a different release")
+    older = os.path.getmtime(stem + SRT) - 3600
+    os.utime(video, (older, older))
+
+    res = review_apply.queue_waiting(str(root), apply=True)
+
+    assert res["waiting"] == 0 and res["queued"] == 0, res
+    assert res["stale"] == [{"stem": "Show/Season 1/Show - S01E05", "reason": "replaced"}], res
+    assert len(list(rdir.glob("*.json"))) == 1, "the old request is kept; no new request is queued"
+
+
 def test_pickup_skips_stamped_and_ass_episodes(tmp_path, monkeypatch):
     root, _ = _waiting(tmp_path, "Delivered - S01E01", stamp=True)
     _waiting(tmp_path, "Signs - S01E02", ass=True)

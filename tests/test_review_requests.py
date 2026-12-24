@@ -1727,9 +1727,11 @@ def test_dedup_compares_both_video_identity_fields(tmp_path, changed_field):
     assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
 
 
-def test_dedup_does_not_let_a_pending_request_without_an_identity_absorb_one_with_it(tmp_path):
-    """A request queued while the video was missing carries no identity; once the video is
-    present, a fresh Apply must record that identity rather than dedup onto the old request."""
+@pytest.mark.parametrize("legacy_shape", ["missing", "null"])
+def test_dedup_does_not_let_a_pending_request_without_an_identity_absorb_one_with_it(tmp_path, legacy_shape):
+    """A request queued while the video was missing (or before the identity was recorded)
+    carries no identity; once the video is present, a fresh Apply must record that identity
+    rather than dedup onto the old request."""
     root, folder = _episode_root(tmp_path)
     rdir = tmp_path / "requests"
     first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
@@ -1738,6 +1740,12 @@ def test_dedup_does_not_let_a_pending_request_without_an_identity_absorb_one_wit
         str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
     )
     assert status1 == 201 and resp1.get("id")
+    if legacy_shape == "missing":
+        doc_path = rdir / f"{resp1['id']}.json"
+        doc = json.loads(doc_path.read_text())
+        doc.pop("video_size", None)
+        doc.pop("video_mtime_ns", None)
+        doc_path.write_text(json.dumps(doc))
     video = folder / "Frieren - S01E05.mkv"
     video.write_bytes(b"now present")
     os.utime(video, ns=(1_300_000_000_000_000_000, 1_300_000_000_000_000_000))
@@ -1771,3 +1779,22 @@ def test_repeat_queue_rebuild_for_the_same_video_still_dedups(tmp_path):
     assert status1 == 201 and resp1.get("id")
     assert status2 == 409 and resp2.get("existing_id") == resp1["id"]
     assert len(list(rdir.glob("*.json"))) == 1
+
+
+def test_request_scope_details_can_keep_exact_targets_covered_by_a_show_request(tmp_path):
+    """The merge pass still needs an exact target's recorded identity when a whole-show request
+    also covers its show: include_superseded keeps that target for the identity guard while the
+    default scope still reports the show once."""
+    root, folder = _episode_root(tmp_path)
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"release")
+    rdir = tmp_path / "requests"
+    review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir))
+    review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
+    st = video.stat()
+
+    assert review_requests.request_scope_details(str(rdir)) == [("show", "Frieren", "")]
+    assert review_requests.request_scope_details(str(rdir), include_superseded=True) == [
+        ("show", "Frieren"),
+        ("episode", "Frieren/Season 1/Frieren - S01E05", f"{st.st_size} {st.st_mtime_ns}"),
+    ]
