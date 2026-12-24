@@ -87,6 +87,34 @@ Outcome: closes the critic REJECT on `c532617`. A downloaded shared subtitle is 
    - Cross-PR #258: the `origin == "shared"` skip in `tools/export_subtitles.py` still belongs to the sibling `DubTitlerr-pub` branch task; until it merges, the downloaded sidecar is protected here by never being embedded, but the exporter guard must land before both branches are on main.
    - Advisory gate items (non-blocking): missing test docstrings and existing complexity C901 findings.
 
+
+### Round 4 (CodeQL)
+
+Outcome: the CodeQL `py/path-injection` alerts in `subtitle_download.py` are closed by one containment helper, not by suppression comments or workflow changes. Every local filesystem path in the module now resolves through `_contained(root, path)`, which rejects empty paths and dot segments, computes `os.path.realpath`, and requires the result to start with `realpath(root) + os.sep` before returning the checked path. Traversal, absolute paths and symlink escapes are refused with HTTP 400 on lookup, download and direct writes, including an `OUTPUT_ROOT` `conf.json` symlink escape. Also accepted and displayed the publisher's new `partially_reviewed` manifest status in the API module, web types and match card, with Python and browser coverage; the wiki now says replacing a downloaded subtitle requires deleting the sidecar and its `.dubtitles.done` stamp.
+
+1. **What changed.**
+   - `subtitle_download.py`: added `_contained` and routed the flagged paths through it in `_local_release_keys`, `_find_video`, `_existing_subtitle`, `_human_review_reason` (including the `common.out_path(stem + ".dubtitles.conf.json")` read under the output root), `_blocked_reason`, `lookup`, `download`, `_write_no_overwrite` and `_write_stamp_exclusive` (stems, video, sidecar destination, temporary sidecar and temporary stamp). `STATUSES` now accepts `("reviewed", "partially_reviewed", "unreviewed")`.
+   - `tests/test_subtitle_download.py`: 82 tests (was 71). Added an autouse `_media_root` fixture that places the library under `MEDIA_ROOT`, 10 containment tests (four path kinds -- in-root traversal, escaping traversal, absolute outside root and symlink escape -- for both lookup and download; direct `_write_no_overwrite` outside the root and through a symlink; `OUTPUT_ROOT` `conf.json` symlink escape), and a `partially_reviewed` test asserting lookup and download return the status.
+   - `web/src/types.ts`: `SubtitleMatch.status` and `SubtitleDownloadResult.status` accept `partially_reviewed`.
+   - `web/src/App.svelte`: the match badge displays the status and uses `ok` for `reviewed`, `info` for `partially_reviewed`, `warn` for `unreviewed`.
+   - `web/tests/fixture_server.py`: sets `MEDIA_ROOT` for the fixture library and serves the Paper Moon S02E03 entry with `partially_reviewed`.
+   - `web/tests/browser/subtitle-download.spec.ts`: the `.srt`-only test asserts `partially_reviewed` is displayed.
+   - `docs/wiki/How-To-Guides.md`: added the line that replacing a downloaded subtitle requires deleting the sidecar and its `.dubtitles.done` stamp.
+   - Commits: `407b0f5` containment tests first; `a659889` containment fix, fixture root and wiki line; `a7fde71` `partially_reviewed` tests first; `356709e` status acceptance, web types and match card; branch not pushed; no CodeQL suppression comments.
+
+2. **Evidence.**
+   - Red phase before implementation: `pytest tests/test_subtitle_download.py -q` -> 10 failed, 58 passed (four path kinds for lookup and download, direct write outside the root/through symlink, output-root conf symlink); `pytest tests/test_subtitle_download.py::test_a_partially_reviewed_entry_is_accepted_and_shown_with_its_status -q` -> 1 failed (`partially_reviewed` not in `STATUSES`); Playwright `subtitle-download.spec.ts -g "an srt-only entry offers only the srt download" --project=desktop` -> 1 failed because the manifest entry was rejected and no match card appeared.
+   - Targeted after all fixes: `PATH=<venv>/bin:$PATH pytest -o addopts="" -q --disable-warnings tests/test_subtitle_download.py tests/test_subtitle_routes.py` -> `90 passed in 37.74s` (82 module + 8 route), exit 0.
+   - Web after fix: `npm run format:check` clean; `npm run check` -> 0 errors, 0 warnings; `npm test` -> 126 pass, 0 fail; `npm run build` built; Playwright `subtitle-download.spec.ts` -> `6 passed (12.6s)` (desktop and mobile), exit 0.
+   - Full Python suite after final changes: `PATH=<venv>/bin:$PATH pytest -q --disable-warnings` -> exit 0; 6912 tests collected, progress reached 100% with 6911 passed dots, 1 skipped `s`, 0 failures.
+   - Gate: `VENV="$(cd ../DubTitlerr/.venv && pwd)" && PATH="$VENV/bin:$PATH" procoder check --paths-from <(git diff --name-only origin/main)` -> `13 clean, 1 unformatted, 9 unchecked, 2 out of scope, 198 hygiene finding(s) (0 blocking)`, exit 1. The unformatted file is this task file's lead-written `## Review` trail missing blank lines before findings (outside Result-only scope); unchecked items are advisory (upstream task/changelog files from `origin/main` absent in this worktree and root prettier plugin resolution for web files); no blocking findings.
+   - Containment proof: every flagged path (parent listing, video probe, existing sidecar scan, stamp existence, conf read, manifest stem, write destination, temp file, temp stamp) is passed through `_contained` or derived from its returned resolved path; the helper rejects dot segments lexically and requires the realpath prefix check.
+   - `partially_reviewed` proof: Python test exercises both lookup and download; the fixture-backed browser test verifies the status text in the match card on desktop and mobile while axe checks still pass.
+
+3. **Escalations.**
+   - Advisory gate items (non-blocking): the task file's lead-written Review trail is reported unformatted by `procoder check` (Result-only scope), upstream task/changelog files from `origin/main` are absent from this branch worktree, and root `procoder check` cannot resolve the web prettier plugin though the repo's `web` format:check passes.
+   - No CodeQL suppressions or workflow changes were made; `subtitle_download.py` containment assumes the configured media/output roots are the only allowed filesystem roots for subtitle operations.
+
 ## Review
 
 83b6cb9 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-subtitle-download/reviewer-83b6cb9.json
