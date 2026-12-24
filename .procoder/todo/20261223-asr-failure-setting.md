@@ -1,6 +1,6 @@
 # feat(asr): choose what happens when a hosted service fails mid-run
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-23
 Type: code
 Review: full
@@ -22,12 +22,39 @@ Test first: failing tests in their own commit, then implement. Gate: module test
 
 ## Acceptance criteria
 
-- [ ] By default a failed episode gets no subtitle, is retried on a later sweep and its reason is visible.
-- [ ] With the fallback setting on, the episode is transcribed with local turbo and records that it was.
-- [ ] A different model is never used without the setting being on.
-- [ ] Local backend behaviour is unchanged.
+- [x] By default a failed episode gets no subtitle, is retried on a later sweep and its reason is visible.
+- [x] With the fallback setting on, the episode is transcribed with local turbo and records that it was.
+- [x] A different model is never used without the setting being on.
+- [x] Local backend behaviour is unchanged.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=4e2d6af986365f5b273b7e8d3f59a5d075db102ba140fae1c7668462edfb1261 -->
+
+Head: 27eaf22e332f653d1056e59d9caa8145c5ee88c4
+Criteria sha256: b42fe71704889744732c043444652c627df61958d1b0907ecf3aee1024dfa2b3
+
+- reviewer: code-reviewer; review_sha 5a129ae400016b1c783e2e94fd27cdaede811e16; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-failure-setting/reviewer-5a129ae.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha d29666884cc02fb8eec8f68114b2b7566b6c3af8; verdict PASS; file /home/xena/work/code/.team/reviews/20261223-asr-failure-setting/critic-d296668.json; findings: 0 blocker, 0 should-fix, 0 nit, 3 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577547141/job/159411212697 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577547141/job/159411212247 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577547141/job/159411212659 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159411475223                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577545657/job/159411202986 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577545657/job/159411202432 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577545657/job/159411202762 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577545657/job/159411202897 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577545657/job/159411203086 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51577545657/job/159411203041 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -81,12 +108,14 @@ criteria 4/4 met
 
 5a129ae reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-failure-setting/reviewer-5a129ae.json
 criteria 4/4 met
+
 1. [F1] `generate.py:881` — nit: Because fallback words.json carries the local faster-whisper identity, SKIP_IF_SRT=1 skips re-billing/re-work, whereas SKIP_IF_SRT=0 or a TEXT_VERSION bump will see an identity mismatch against the hosted provider and re-transcribe. Matches the critic's user escalation on whether recovered hosted services should replace fallback transcripts.
 2. [F2] `` — info: Checks: git-ro HEAD equals 5a129ae400016b1c783e2e94fd27cdaede811e16; criteria_sha256 matches b42fe717...; git-ro status clean; diff 9832db2..HEAD touches only 4 Owns files with Conventional Commits; test-first commit 0d8064d verified test-only (+130/-2); targeted Python suite passed (304 passed in 3.63s across 9 modules). Mutation probes confirmed both S4 guards are caught (MUT_MAIN_SETUP_GUARD: Failed; MUT_BATCH_LIMIT_GUARD: Failed). Full suite and procoder check were not re-run in this sandbox.
 
 d296668 critic @ critic: PASS, verdict file reviews/20261223-asr-failure-setting/critic-d296668.json
 criteria 4/4 met
 prior findings: S1 fixed, S2 fixed, S3 fixed, S4 fixed, F1 confirmed, F2 confirmed
+
 1. [I1] `generate.py:1686` — info: Re-billing fixed. After the first hosted failure in a run, WMODEL switches to the local fallback. Probe with an untimed provider and 4 episodes: setting on = 1 billed episode request, then 4 local transcripts (was 4 billed); setting off = 1 request, exit 2. Removing the switch fails 1 test. A transient error such as 'busy' now also sends the rest of that run local; with the setting opted in, that is the expected trade.
 2. [I2] `generate.py:881` — info: Confirms reviewer 5a129ae F1, and answers the round-1 escalation in practice. After recovery, a fallback episode keeps its local transcript (my probe: 0 hosted requests on sweeps 2 and 3). It is retried on the hosted service only when something forces a re-transcribe (SKIP_IF_SRT=0 or a transcribe version bump), and then at most one billed attempt per run. If the user wants fallback episodes redone by the hosted service on recovery, that is a follow-up story.
 3. [I3] `generate.py:2036` — info: Equivalent mutants: forcing the hosted check in _record_episode_failure (local backends never raise ASRProviderError; a mistyped backend exits earlier), and taking the commit backend from the provider (write_words now takes backend from the fallback identity). The new commits are Conventional Commits.
