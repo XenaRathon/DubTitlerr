@@ -97,6 +97,41 @@ criteria 3/3 met
 
 5565d41 reviewer @ code-reviewer: REJECT, verdict file reviews/20261223-words-past-audio-end/reviewer-5565d41.json
 criteria 2/3 met; not met: 2 (F1 (reflow.py:474): the critic's two exact repros now pass without dropping or reordering words, and non-raising outputs stay inside audio_duration with MIN_GAP. However, when clamping puts an out-of-range tail word within < MIN_GAP (0.083s) of the previous card's start, _truncate_tail_cards() cannot separate them, _fallback_times_valid() returns False, and CascadeInfeasible is re-raised — crashing episodes whose in-range prefix alone succeeds (559/10000 random trials with a single tail word; 1553/10000 with 1-3 tail words).)
+
 1. [F1] `reflow.py:474` — should-fix: Clamped out-of-range tails still raise CascadeInfeasible when less than MIN_GAP (0.083s) remains per trailing card. Because _truncate_tail_cards() keeps every group at its clamped start, any squeezed pair with st[j+1] - st[j] < MIN_GAP fails _fallback_times_valid() and re-raises CascadeInfeasible. Reproduced on valid prefixes where reflow(prefix, ..., audio_duration=hi) succeeds alone: (a) single tail word — [('Hi.', 7.994, 8.734), ('Yes.', 9.876, 9.958), ('Tail.', 10.3, 10.6)] at audio_duration=10.0s raises CascadeInfeasible('card 2: 0.831s of a 0.831s forward steal does not fit before the end of the audio (10.0s)') (559/10000 random trials with 1 tail word); (b) multi-word tail — [('Hi.', 1.686, 1.774), ('More.', 2.084, 2.495), ('Tail.', 2.657, 3.120), ('End.', 3.222, 3.614)] at audio_duration=2.0s spreads 3 tail words over 0.226s (0.0753s each < 0.083s) and raises CascadeInfeasible('card 1: 0.825s of a 0.825s forward steal does not fit before the end of the audio (2.0s)') (1553/10000 random trials with 1-3 tail words). Fix: when tail_clamped is True and _fallback_times_valid() fails, merge squeezed trailing groups into the preceding card (or move squeezed starts earlier inside the available tail space) before timing, keeping all words in order, positive durations, MIN_GAP spacing, and ends <= audio_duration.
 2. [F2] `reflow.py:381` — nit: In _truncate_tail_cards(), `if end <= start + EPS: end = min(audio_duration, start + MIN_GAP)` does not clamp against st[j + 1] (only caught downstream when _fallback_times_valid() rejects the overlap and re-raises).
 3. [F3] `` — info: Checks: git-ro HEAD equals 5565d412a5694c5e079e87698b3a1508dfa8d326; criteria_sha256 matches 65ee362c...; git-ro status clean; diff origin/main...HEAD touches only the 4 Owns files; test-first commit 7909d6c verified test-only (tests/test_reflow.py). Both critic F1 repros verified fixed (small: [('Hi.', 4.7, 4.717), ('Tail.', 4.8, 5.0)]; larger: [('Yes.', 0.05, 0.217), ('Hi.', 0.3, 0.617), ('A longer sentence.', 0.7, 1.617), ('More words here.', 1.7, 2.0)]). EPS is 1e-6 so start >= hi - EPS will not false-trigger on normal in-range cascades. In-range dense cascade still raises as expected. test_reflow.py + test_reflow_properties.py passed (343 passed). Full suite and procoder check from Result were not re-run in this sandbox.
+
+### Review fix (round 4: merge squeezed clamped tail cards)
+
+- **Approach changed from `_truncate_tail_cards`-only fallback to merging trailing cards until the clamped tail is feasible** (`reflow.py`):
+  - `_tail_clamp_record` factors the unfixable tail record used by all short-card paths.
+  - `_truncate_tail_cards` now also clamps a degenerate fallback end against the next-card `limit` (reviewer 5565d41 F2 nit), not just `audio_duration`.
+  - `_time_cards_once` holds the existing timing/cascade logic for already-clamped groups.
+  - `_merge_trailing_group` merges the last card into its predecessor, creating new lists so caller-owned groups are never mutated.
+  - `_fit_tail_groups_to_audio` retries `_time_cards_once` and, whenever a clamped tail still raises or fails `_fallback_times_valid` (positive durations, `MIN_GAP` gaps, ends inside the media), merges the last card into the previous one and retries. Every iteration reduces the group count by one, so it terminates at one card at worst; every word stays in order and no earlier in-range card is touched until the tail cannot fit without it.
+  - `_repair_single_tail_times` guarantees the final surviving tail card is positive and inside `[0, audio_duration]` and records it as unfixable when short.
+  - `time_cards()` applies the merge only when a word starts at/past the audio end (`tail_clamped`, positive duration), and documents that direct callers can receive fewer timings than input groups for a squeezed clamped tail. `reflow()` uses the same fitted groups before assembling cards/source windows so merged text keeps every word in order.
+  - In-range inputs keep the existing path byte-for-byte; genuine in-range dense cascades still raise `CascadeInfeasible` (existing tests `test_infeasible_cascade_raises_rather_than_emitting_junk`, `test_reflow_threads_audio_duration_into_the_cascade`, `test_a_successful_steal_records_only_what_it_can_measure` remain green).
+- **Tests (failing tests committed first in `9706fd6`):**
+  - `tests/test_reflow.py`: `test_reflow_squeezed_clamped_tail_merges_trailing_cards_instead_of_raising` with both reviewer-5565d41 F1 repros (single tail word at 10.0s and multi-word tail at 2.0s), and `test_time_cards_direct_squeezed_tail_merges_trailing_groups` asserting no caller-group mutation, fewer timings, and valid spacing/ends.
+  - `tests/test_reflow_properties.py`: `test_random_out_of_range_tails_do_not_raise_and_keep_cards_ordered_inside_audio` (200 seeded random out-of-range tails: no raise, every word preserved in order, non-empty cards with `start < end`, non-negative starts, ends `<= audio_duration + EPS`, strictly ordered starts and `MIN_GAP` gaps) and `test_random_in_range_inputs_with_audio_duration_match_unbounded_output` (in-range parity).
+
+**Failing run before the fix:** test-only commit `9706fd6` (`20261223-words-past-audio-end: failing tests for squeezed tail merging`):
+
+- `python -m pytest -q tests/test_reflow.py -k 'squeezed_clamped_tail or direct_squeezed_tail'` -> `3 failed` (`CascadeInfeasible` card 2 at 10.0s, card 1 at 2.0s, and direct `time_cards` card 2 at 10.0s).
+- `python -m pytest -q tests/test_reflow_properties.py -k 'random_out_of_range or random_in_range'` -> `1 failed, 1 passed` (property failed with `CascadeInfeasible` card 4 at 2.989s).
+
+**Evidence after the fix:**
+
+- `python -m pytest -q tests/test_reflow.py tests/test_reflow_properties.py` -> `348 passed`.
+- `python -m pytest -q tests/test_reflow.py tests/test_reflow_properties.py tests/test_generate.py` -> `464 passed`.
+- Full suite `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0.
+- Scratch verification against origin/main: 9,996 random in-range cases with `audio_duration` matched origin/main output except the documented exact-audio-end zero-duration boundary; 20,000 sorted out-of-range-tail trials with feasible prefixes produced no raise and satisfied all output invariants.
+- `ruff check reflow.py tests/test_reflow.py tests/test_reflow_properties.py` -> `All checks passed!`; `procoder format` clean on all changed files.
+- Gate: `git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -` -> GATE_EVIDENCE_PLACEHOLDER
+- Commits: `9706fd6` (failing tests), `4928728` (`20261223-words-past-audio-end: merge squeezed clamped tail cards until the tail fits`); no push, no AI trailers.
+
+### Escalations
+
+- None. Reviewer 5565d41 F1 and F2 nit are addressed; no production files outside `Owns:` changed.
