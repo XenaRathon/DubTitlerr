@@ -332,7 +332,7 @@ sent as FLAC audio (MP3 when the request would be too large) without a custom wo
 disables word timestamps), preserving punctuation and returning word timestamps. Billed cost is
 reported from the API's token usage to the monthly ledger. A looped reply (`finishReason` other than
 `STOP` with a line repeated 6+ times), a truncated reply (`finishReason` other than `STOP`) or an empty
-reply where the audio has speech is refused and handled by the failure setting, never written silently. The one exception is a last audio piece of 30 seconds or less that cannot be folded into the one before it: if Gemini returns an empty transcript for it, the episode completes and the log says so.
+reply where the audio has speech is refused and handled by the failure setting, never written silently. The one exception is a last audio piece of 30 seconds or less that follows an earlier chunk but cannot be folded into it: if Gemini returns an empty transcript for it, the episode completes and the log says so.
 **Switching to Gemini does not redo finished episodes.** An episode that already has a `.dubtitles.done` stamp is skipped, because the stamp records versions, size and modification time but not the backend. To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present (a leftover `.srt` is enough to skip it while `SKIP_IF_SRT` is at its default of `1`), as in [Redo an episode from scratch](#redo-an-episode-from-scratch).
 
 **If Gemini fails.** A failed call writes no subtitle and the log says why. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper instead; a fallback transcript is judged as local. A request that would take the month over the limit is refused and the log says why.
@@ -794,7 +794,7 @@ Community glossaries live in their own repository with a pull-request path for c
 
 ## Read or convert the published subtitles
 
-**Problem:** since 0.4.8 the subtitle publisher stores each episode's `.ass` file compressed as `<Episode>.ass.xz`, so you either need to read one, or you run the publisher and your checkout still holds plain `.ass` files. The `.srt` files stay plain text.
+**Problem:** since 0.4.8 the subtitle publisher stores each episode's `.ass` file compressed as `<Episode>.ass.xz` (an episode delivered as a sidecar `.srt` has no `.ass` and publishes the `.srt` alone), so you either need to read one, or you run the publisher and your checkout still holds plain `.ass` files. The `.srt` files stay plain text.
 
 **To read a compressed file** (anyone who downloads from the subtitles repository), unpack it next to itself and use the result in your player or muxing tool:
 
@@ -803,7 +803,7 @@ xz -dk "Episode.ass.xz"                  # writes Episode.ass and keeps the .xz
 xz -dc "Episode.ass.xz" > "Episode.ass"  # or send the unpacked file anywhere
 ```
 
-Each manifest entry lists both files under `files`: `files.ass` has the `path`, the `sha256` of the compressed `.ass.xz` and the `uncompressed_sha256` of the unpacked `.ass`; `files.srt` has its `path` and `sha256`.
+A manifest entry for a mux or `.ass` sidecar delivery lists both files under `files`: `files.ass` has the `path`, the `sha256` of the compressed `.ass.xz` and the `uncompressed_sha256` of the unpacked `.ass`; `files.srt` has its `path` and `sha256`. For a sidecar `.srt` delivery `files.ass` is `null` and only `files.srt` is present.
 
 **To convert an existing checkout** (only if you run the publish unit; a normal install never does):
 

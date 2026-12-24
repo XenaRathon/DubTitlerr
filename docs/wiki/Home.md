@@ -84,12 +84,13 @@ the default output changed from muxing to a sidecar file.
 
 ## What's new in 0.5.0
 
-0.5.0 adds Gemini as an optional hosted speech service. Nothing changes unless you turn it on, and output and stamps are unchanged. If you run the subtitle publisher and are coming from 0.4.7 or earlier, convert your checkout first ([how to](How-To-Guides.md#read-or-convert-the-published-subtitles)).
+0.5.0 adds Gemini as an optional hosted speech service. Speech recognition stays on local faster-whisper unless you turn it on, and existing subtitles and stamps are unchanged. The subtitle publisher does change, see the last item. If you run the subtitle publisher and are coming from 0.4.7 or earlier, convert your checkout first ([how to](How-To-Guides.md#read-or-convert-the-published-subtitles)).
 
 - **Gemini speech recognition, opt-in.** Set **ASR backend** to `gemini` in Settings > Transcription with a key and a short test clip. **Your episode audio is sent to Google**, about $0.07 per 22-minute episode at the paid-tier list price ([how to](How-To-Guides.md#use-gemini-as-the-speech-model)).
 - **A monthly spending limit** of $5.00 by default (`ASR_MONTHLY_LIMIT_USD`, `0` turns it off). A request that would pass it, or whose price is unknown, is refused and the log says why.
 - **Failures are your choice.** A failed hosted call writes no subtitle and the log says why. `ASR_FALLBACK_TO_LOCAL=1` uses local faster-whisper instead.
 - **Switching backend does not redo finished episodes.** To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present (the leftover `.srt` counts while `SKIP_IF_SRT` is at its default of `1`; [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)).
+- **Subtitle publisher.** It now publishes episodes delivered as sidecars (a sidecar `.srt` goes out alone) and lists an episode as partially reviewed when any line has been judged.
 - **Review: Remove line**, with an optional reason, drops one line from one episode. It has no undo in the review page yet.
 - **Known issues.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. Review **Apply** writes the corrected subtitle but does not queue the video rebuild, although the page says it does ([#261](https://github.com/XenaRathon/DubTitlerr/issues/261)).
 
