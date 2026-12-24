@@ -45,4 +45,34 @@ Implemented the state-store migration CLI in `state_store.py` (commits `a4d3b79`
 - `ruff format --check` and `ruff check state_store.py tests/test_state_store_migrate.py`: clean.
 - `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`: exit 0, `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 20 hygiene finding(s) (0 blocking)` (`/tmp/state-migrate-gate-final.txt`).
 
+### Round 2 fixes
+
+Fixed the reviewer findings from `reviewer-ccda942.json` (commits `9ec32b9` tests first, `d74451d` implementation, `841a587` docs/changelog, `ed25b30` merge of `origin/main`).
+
+- S1: `prune` now matches video extensions case-insensitively in the episode's parent directory and skips/reports paths that resolve outside the library root (`InvalidRelpath`) instead of treating them as missing and deleting their rows.
+- S2: `connect` now runs `_check_integrity` before `_enable_wal` on an existing schema version 1 database, so a refused corrupt database keeps its original journal mode.
+- N1: added same-size, same-mtime, different-bytes conflict tests, including one with no checksum metadata so the direct payload comparison is exercised.
+- N2: `prune --apply` on a missing `STATE_DB` now exits 1 naming `STATE_DB` as not found, matching `export --apply`.
+- N3: added a DELETE-mode tail-data-page corruption test that requires `quick_check` to surface the error and asserts the on-disk journal mode stays DELETE with no `-wal` file.
+
+#### Round 2 Evidence
+
+- Failing tests committed first at `9ec32b9`; before the fix they failed on prune candidates/rows, the missing-database exit code, and the WAL switch after corruption.
+- `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q tests/test_state_store.py tests/test_state_store_migrate.py`: 65 passed (after merge of `origin/main`).
+- `PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" python -m pytest -q`: exit 0 (`/tmp/state-migrate2-full.log`; only the pre-existing `tests/test_repair_transport_retry.py:267` thread `IndexError` warning).
+- `ruff format --check` and `ruff check state_store.py tests/test_state_store_migrate.py`: clean.
+
+- `git diff --name-only origin/main | PATH="$HOME/work/code/DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`: exit 0, `5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 26 hygiene finding(s) (0 blocking)` (`/tmp/state-migrate2-gate.txt`).
+
 ## Review
+
+ccda942 reviewer @ reviewer: REJECT, verdict file reviews/20261224-state-store-migrate/reviewer-ccda942.json
+criteria 3/3 met
+
+1. [S1] `state_store.py:1079` — should-fix: prune() treats both InvalidRelpath (symlink resolving outside root) and case-variant video extensions (e.g. .MKV, .MP4, .M4V) as missing videos and deletes their DB rows on --apply. Verified in mktemp -d probes: (1) with root/Show symlinked to outside/ containing Ep01.mkv, resolve_path raises InvalidRelpath, prune() continues with present=False, and returns candidates=['Show/Ep01']; (2) with Show/Ep01.MKV (which generate.py:2156 recognizes via fn.lower().endswith(VIDEO_EXTS)), checking only lowercase ('.mkv', '.mp4', '.m4v') on Linux returns candidates=['Show/Ep01']. Either case causes irreversible row deletion (and re-transcription) under prune --apply. Skip/report InvalidRelpath entries instead of pruning them, and match video extensions case-insensitively inside the parent directory (or check case-folded directory entries).
+2. [S2] `state_store.py:438` — should-fix: connect() runs _enable_wal() before _check_integrity() on an existing schema version 1 database. Verified in a mktemp -d probe: a DELETE-mode user_version=1 DB with valid schema tables and a zeroed 500-byte tail data page raises StateStoreError from quick_check, but its on-disk journal_mode is mutated from DELETE to 'wal' before the error is raised. Run _check_integrity(conn, target) before _enable_wal(conn, target) when version == SCHEMA_VERSION so a refused corrupt database is not modified.
+3. [N1] `state_store.py:831` — nit: The conflict test (tests/test_state_store_migrate.py:284) changes payload, size and mtime_ns together, so the drop_conflict_check mutant removing 'if row["payload"] != data:' still passes all 11 tests. Add a same-size, same-mtime, different-bytes conflict case so payload comparison is covered directly.
+4. [N2] `state_store.py:1066` — nit: prune --apply on a missing STATE_DB silently exits 0 with removed=0, whereas export --apply exits 1 with 'STATE_DB=... not found'. Verified via CLI subprocess.
+5. [N3] `tests/test_state_store_migrate.py:130` — nit: In test_a_page_corrupt_database_is_refused_at_connect_naming_state_db, mutating page 2 triggers SQLite's own DatabaseError even when _check_integrity's quick_check assertion is disabled (drop_corrupt_quick_check mutant passed 11/11). Adding a DELETE-mode tail-data-page corruption test verifies both quick_check surfacing and that journal_mode stays DELETE (see S2).
+6. [I1] `state_store.py:1155` — info: Checks: git-ro HEAD equals ccda942fe30fce6ded511b30e21083a4aed1f38e; criteria_sha256 matches fd356b2b...; git-ro status clean before render. Off-by-default verified via git-ro grep state_store -- '_.py' '_.sh' (only state_store.py and tests/test_state_store*.py). common.VIDEO_EXTS == ('.mkv', '.mp4', '.m4v'). Tests: test_state_store.py + test_state_store_migrate.py 56/56 (0.77s). CLI subprocess checks: export dry-run mismatch exits 1 with mismatched=1. Mutants against HEAD: drop_mtime_restore, drop_mode_restore, done_first failed 1 test each; drop_conflict_check and drop_corrupt_quick_check passed 11/11 (N1, N3). Full suite and procoder check were not re-run in this review.
+
