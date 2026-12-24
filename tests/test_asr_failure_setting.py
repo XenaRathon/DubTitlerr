@@ -618,9 +618,7 @@ def test_a_spending_limit_refusal_is_not_a_strike(monkeypatch, tmp_path, hosted)
     video = _episode(tmp_path)
     stem = os.path.splitext(str(video))[0]
 
-    generate._record_episode_failure(
-        str(video), asr_provider.ASRSpendLimitError("monthly ASR spending limit reached")
-    )
+    generate._record_episode_failure(str(video), asr_provider.ASRSpendLimitError("monthly ASR spending limit reached"))
 
     crash = json.loads(open(stem + ".dubtitles.crash.json").read())
     assert crash["consecutive_failures"] == 0
@@ -655,9 +653,7 @@ def test_local_failures_are_never_capped(monkeypatch, tmp_path):
 
 def test_a_failed_request_that_may_have_billed_still_counts_as_a_strike(monkeypatch, tmp_path, hosted):
     clip = tmp_path / "clip.wav"
-    provider = hosted(
-        _HostedProvider(clip_path=str(clip), fail_episode=RuntimeError("connection reset after upload"))
-    )
+    provider = hosted(_HostedProvider(clip_path=str(clip), fail_episode=RuntimeError("connection reset after upload")))
     monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
     video = _episode(tmp_path)
     stem = os.path.splitext(str(video))[0]
