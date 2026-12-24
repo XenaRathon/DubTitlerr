@@ -218,7 +218,7 @@ def test_status_cost_bound(tmp_path, monkeypatch):
         return orig_open(path, *args, **kwargs)
 
     def wrapped_exists(path, *args, **kwargs):
-        track(path)
+        # os.path.exists calls os.stat, which wrapped_stat already tracks: counting both would double each probe.
         return orig_exists(path, *args, **kwargs)
 
     def wrapped_getmtime(path, *args, **kwargs):
@@ -253,7 +253,8 @@ def test_status_cost_bound(tmp_path, monkeypatch):
 
     # An episode whose stamp is otherwise current and carries size+mtime is compared against its video (stale_tiers):
     # spec.md allows 5 reads plus up to 4 for that lookup (three extension probes, then the stat). The video is the last
-    # extension probed, the worst case, and the stamp is the one mux writes for it.
+    # extension probed, the worst case, and the stamp is the one mux writes for it. common.find_video adds one directory
+    # listing only when no lower-case spelling exists (the mixed-case lookup).
     probed = _create_episode(tmp_path, "ShowA", "S02", "E01")
     video = probed + common.VIDEO_EXTS[-1]
     with orig_open(video, "wb") as f:

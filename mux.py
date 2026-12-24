@@ -1208,9 +1208,16 @@ def process(orig, apply):
         try:
             if os.path.abspath(orig) != os.path.abspath(final) and os.path.exists(orig):
                 try:
-                    os.remove(orig)  # mp4->mkv: drop the OLD library link (partner survives)
-                except OSError as e:
-                    log(f"  WARNING: muxed and stamped, but removing {os.path.basename(orig)} failed ({e})")
+                    same = os.path.samefile(orig, final)
+                except FileNotFoundError:
+                    same = False  # no final beside orig: the old unlink path still applies
+                except OSError:
+                    same = True  # cannot prove they differ: never risk deleting the freshly muxed video
+                if not same:
+                    try:
+                        os.remove(orig)  # mp4->mkv: drop the OLD library link (partner survives)
+                    except OSError as e:
+                        log(f"  WARNING: muxed and stamped, but removing {os.path.basename(orig)} failed ({e})")
             # ASS_SUFFIX + ".part": left by a SIGKILL during dub_signs_merge's install
             _remove_old_deliveries(stem, previous)
             _drop_backup_if_not_retained(orig)
