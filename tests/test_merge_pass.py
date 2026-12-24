@@ -156,11 +156,21 @@ def test_apostrophe_stem_records_real_crash_fallback(tmp_path, monkeypatch):
 _REPO = os.path.dirname(MERGE_PASS)
 
 _STUB = """\
-import os, sys
+import json, os, sys
 sys.path.insert(0, {repo!r})
 import common
 common.OUTPUT_ROOT = ""
 name = {name!r}
+if os.environ.get("ARGS_LOG"):
+    with open(os.environ["ARGS_LOG"], "a") as f:
+        f.write(name + "\\t" + json.dumps(sys.argv[1:]) + "\\n")
+if name == "mux" and "--prune-backups" in sys.argv:
+    roots = sys.argv[sys.argv.index("--prune-backups") + 1 :]
+    if os.environ.get("PRUNE_CALLLOG"):
+        with open(os.environ["PRUNE_CALLLOG"], "a") as f:
+            for root in roots:
+                f.write(root + "\\n")
+    sys.exit(0)
 arg = sys.argv[-1]
 for suffix in (".dubtitles.conf.json", ".eng.dubtitles.srt", ".mkv", ".mp4"):
     if arg.endswith(suffix):
@@ -615,3 +625,62 @@ def test_sweep_off_rebuilds_only_the_queued_episode_and_leaves_a_stale_sibling_u
     assert not (sibling.parent / (sibling.name + ".eng.dubtitles.ass")).exists()
     assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
     assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
+
+
+def test_sweep_off_a_queued_episode_keeps_every_step_path_within_its_episode_or_show(tmp_path, monkeypatch):
+    """LIBRARY_SWEEP=false with one exact episode request: repair, signs, mux and backup pruning
+    must all receive only paths inside that episode or its show, never the library root or a sibling."""
+    import review_requests
+
+    root = tmp_path / "library"
+    target = root / "Show" / "Season 1" / "Show - S01E05"
+    sibling = root / "Show" / "Season 1" / "Show - S01E01"
+    other = root / "Other" / "Season 1" / "Other - S01E01"
+    for stem in (target, sibling, other):
+        stem.parent.mkdir(parents=True, exist_ok=True)
+        (stem.parent / (stem.name + ".mkv")).write_text("video")
+        (stem.parent / (stem.name + ".dubtitles.conf.json")).write_text("[]")
+        (stem.parent / (stem.name + ".eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:02,000\nOLD\n\n")
+    sibling_before = (sibling.parent / (sibling.name + ".eng.dubtitles.srt")).read_bytes()
+    other_before = (other.parent / (other.name + ".eng.dubtitles.srt")).read_bytes()
+
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    status, payload = review_requests.queue_rebuild(str(target), "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201 and payload.get("id"), payload
+
+    (tmp_path / "calls.log").write_text("")
+    args_log = tmp_path / "args.log"
+    prune_log = tmp_path / "prune.log"
+    res, calls = _gated_run(
+        tmp_path,
+        root,
+        extra_env={
+            "LIBRARY_SWEEP": "false",
+            "REQUESTS_DIR": str(rdir),
+            "ARGS_LOG": str(args_log),
+            "PRUNE_CALLLOG": str(prune_log),
+        },
+    )
+
+    assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
+    invocations = []
+    for line in args_log.read_text().splitlines():
+        name, _, raw_args = line.partition("\t")
+        invocations.append((name, json.loads(raw_args)))
+    target_rel = "./Show/Season 1/Show - S01E05"
+    assert invocations == [
+        ("mux", ["--prune-backups", "./Show"]),
+        ("repair", [target_rel + ".dubtitles.conf.json"]),
+        ("signs", [target_rel + ".eng.dubtitles.srt"]),
+        ("mux", ["--apply", target_rel + ".mkv"]),
+    ], invocations
+    assert prune_log.read_text().splitlines() == ["./Show"]
+    assert calls == ["repair Show - S01E05", "signs Show - S01E05", "mux Show - S01E05"], calls
+    assert (sibling.parent / (sibling.name + ".eng.dubtitles.srt")).read_bytes() == sibling_before
+    assert (other.parent / (other.name + ".eng.dubtitles.srt")).read_bytes() == other_before
+    for untouched in (sibling, other):
+        assert not (untouched.parent / (untouched.name + ".eng.dubtitles.ass")).exists()
+        assert not (untouched.parent / (untouched.name + ".dubtitles.done")).exists()
+        assert not (untouched.parent / (untouched.name + ".dubtitles.stages.json")).exists()

@@ -1489,6 +1489,23 @@ def test_queue_rebuild_targets_the_exact_episode_path(tmp_path):
     assert review_requests.request_scope(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05 - Title")]
 
 
+def test_queue_rebuild_keeps_a_subfolder_named_like_the_show_in_the_episode_path(tmp_path):
+    """The show folder is the one under the anime root, so a subfolder sharing its name stays in
+    the relative episode path instead of being mistaken for the show root."""
+    root = tmp_path / "anime"
+    folder = root / "Show" / "Season 1" / "Show"
+    folder.mkdir(parents=True)
+    rdir = tmp_path / "requests"
+    stem = str(folder / "Ep - S01E05")
+
+    status, resp = review_requests.queue_rebuild(stem, "Show", anime_root=str(root), requests_dir=str(rdir))
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["episode_path"] == "Season 1/Show/Ep - S01E05"
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Show/Season 1/Show/Ep - S01E05")]
+
+
 def test_request_scope_keeps_whole_show_requests_when_no_exact_episode_is_given(tmp_path):
     root = tmp_path / "anime"
     (root / "Frieren").mkdir(parents=True)
