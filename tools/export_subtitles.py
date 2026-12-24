@@ -25,7 +25,9 @@ video's own "Dubtitles"-titled subtitle stream (the track mux.py wrote INTO the 
 and the open file must still match the stamp's recorded size and mtime. A stamp that is
 missing or unreadable at export time, or a sidecar stamp whose file is missing, symlinked or
 was rewritten by somebody else, publishes nothing and never falls back to an older embedded
-track. The manifest records the published files and a hash of the subtitle bytes.
+track. A stamp recording `origin: "shared"` is a subtitle downloaded from the public repo and
+is skipped too, never exported as this install's own work. The manifest records the published
+files and a hash of the subtitle bytes.
 """
 
 from __future__ import annotations
@@ -195,12 +197,18 @@ def show_for(stem: str) -> str:
     return os.path.basename(os.path.dirname(os.path.dirname(stem)))
 
 
+def _stamp_is_shared(stamp: dict | None) -> bool:
+    """True for a stamp recording a subtitle downloaded from the public repo; never ours."""
+    return isinstance(stamp, dict) and stamp.get("origin") == "shared"
+
+
 def _stamp_is_exportable(stamp: dict | None, video: str) -> bool:
     """True when the stamp describes this exact video, records a delivery mode this exporter
-    understands, and is current in both build tiers -- independent of the publisher's own
-    OUTPUT_MODE. The stamp's mode is what was actually delivered; the publisher env says only
-    what the builder would do next, and the publisher service does not set it."""
-    if not isinstance(stamp, dict) or not stamp.get("muxed"):
+    understands, is not shared-origin, and is current in both build tiers -- independent of
+    the publisher's own OUTPUT_MODE. The stamp's mode is what was actually delivered; the
+    publisher env says only what the builder would do next, and the publisher service does
+    not set it."""
+    if not isinstance(stamp, dict) or not stamp.get("muxed") or _stamp_is_shared(stamp):
         return False
     try:
         st = os.stat(video)
@@ -389,7 +397,7 @@ def source_fingerprint(stem: str) -> str | None:
     construction: a changed fingerprint means "re-extract and let the hash decide", never
     "republish"."""
     stamp = read_stamp(stem + STAMP_SUFFIX)
-    if not isinstance(stamp, dict):
+    if not isinstance(stamp, dict) or _stamp_is_shared(stamp):
         return None
     size, mtime = stamp.get("size"), stamp.get("mtime")
     if size is None or mtime is None:
@@ -492,6 +500,9 @@ def export_episode(
         return None
 
     stamp = read_stamp(stem + STAMP_SUFFIX)
+    if _stamp_is_shared(stamp):
+        print(f"export: {episode_title}: refusing shared-origin stamp", file=sys.stderr)
+        return None
     mode = stamp_mode(stamp) if isinstance(stamp, dict) else None
     sidecar_path = None
     delivered_srt_bytes = None

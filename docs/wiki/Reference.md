@@ -643,9 +643,11 @@ from its `.dubtitles.done` stamp, not from the publisher's own `OUTPUT_MODE`:
 
 A stamp is eligible only when it describes the current video and is current in both build
 tiers; stale stamps (a tier behind, or a video changed since the stamp) and unstamped episodes
-are skipped. At export time a stamp that is missing, unreadable or records an unknown mode
-also fails closed instead of extracting the embedded track; a sidecar is opened without
-following symlinks and its open file must still match the stamp's recorded size and mtime.
+are skipped. A stamp recording `origin: "shared"` (a subtitle downloaded from the public repo)
+is skipped too and never exported as this install's own work. At export time a stamp that is
+missing, unreadable or records an unknown mode also fails closed instead of extracting the
+embedded track; a sidecar is opened without following symlinks and its open file must still
+match the stamp's recorded size and mtime.
 Manifest entries whose published files still exist are retained even when the episode is
 skipped now. Review `status` is recomputed from the decision store even when the subtitle
 bytes did not change (a status-only change updates the manifest entry), and the `source`
