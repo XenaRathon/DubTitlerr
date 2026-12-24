@@ -1,6 +1,6 @@
 # ci: review-ui no longer hangs installing ffmpeg
 
-Status: open
+Status: closed 2026-12-24
 Created: 2026-12-24
 Type: code
 Review: full
@@ -17,10 +17,37 @@ Read `~/work/code/.team/roles/coder.md`, `AGENTS.md`, issue #267. The review-ui 
 
 ## Acceptance criteria
 
-- [ ] A stalled package install is cut off and retried well inside the job timeout.
-- [ ] The job still has a working ffmpeg for the browser tests.
+- [x] A stalled package install is cut off and retried well inside the job timeout.
+- [x] The job still has a working ffmpeg for the browser tests.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=0a735a3d1e41a9df9d0f87178ea9112c5c49ede74e0c436d4c6955eb258e3861 -->
+
+Head: 9b6f372fb1a6a96fa655dacb71bb5d08562851bd
+Criteria sha256: 757b227831a8ce5ffb31c0c9f5d13cbcb2242094d59420b75ed77516815d0da2
+
+- reviewer: reviewer; review_sha ad2fb26325d25caea913709333c19789044d7c49; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-ci-ffmpeg-stall/reviewer-ad2fb26.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: critic; review_sha 6b454af6ceb21828786c9e18b58187e60250a07c; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-ci-ffmpeg-stall/critic-6b454af.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656269341/job/159674300866 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656269341/job/159674301484 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656269341/job/159674301172 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159674602017                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656271608/job/159674302283 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656271608/job/159674302629 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656271608/job/159674302667 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656271608/job/159674302963 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656271608/job/159674302651 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51656271608/job/159674302627 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -53,19 +80,23 @@ criteria 1/2 met; not met: 1 (The timing math fits (3 x ~130s = 6m30s < 7m step 
 
 ad2fb26 reviewer @ reviewer: PASS, verdict file reviews/20261224-ci-ffmpeg-stall/reviewer-ad2fb26.json
 criteria 2/2 met
+
 1. [I1] `.github/workflows/ci.yml:71` — info: Checks: git-ro HEAD equals ad2fb26325d25caea913709333c19789044d7c49; criteria_sha256 matches 757b2278...; git-ro status clean before render. Round 1 S1, S2, and N1 resolved. Commit 073fad4 touches only the review-ui ffmpeg step (+13/-14); ad2fb26 updates only the task file. actionlint .github/workflows/ci.yml exited 0; yaml.safe_load confirmed job timeout-minutes=15 and step timeout-minutes=8; bash -n on the extracted run block exited 0. Top-level permissions and all action SHA pins are untouched. Note: the && short-circuits cleanly if update fails, leaving 35s of headroom inside the 8m step cap (7m25s worst case).
 
 ad2fb26 reviewer @ reviewer: PASS, verdict file reviews/20261224-ci-ffmpeg-stall/reviewer-ad2fb26.json
 criteria 2/2 met
+
 1. [I1] `.github/workflows/ci.yml:71` — info: Checks: git-ro HEAD equals ad2fb26325d25caea913709333c19789044d7c49; criteria_sha256 matches 757b2278...; git-ro status clean before render. Round 1 S1, S2, and N1 resolved. Commit 073fad4 touches only the review-ui ffmpeg step (+13/-14); ad2fb26 updates only the task file. actionlint .github/workflows/ci.yml exited 0; yaml.safe_load confirmed job timeout-minutes=15 and step timeout-minutes=8; bash -n on the extracted run block exited 0. Top-level permissions and all action SHA pins are untouched. Note: the && short-circuits cleanly if update fails, leaving 35s of headroom inside the 8m step cap (7m25s worst case).
 
 ad2fb26 reviewer @ reviewer: PASS, verdict file reviews/20261224-ci-ffmpeg-stall/reviewer-ad2fb26.json
 criteria 2/2 met
+
 1. [I1] `.github/workflows/ci.yml:71` — info: Checks: git-ro HEAD equals ad2fb26325d25caea913709333c19789044d7c49; criteria_sha256 matches 757b2278...; git-ro status clean before render. Round 1 S1, S2, and N1 resolved. Commit 073fad4 touches only the review-ui ffmpeg step (+13/-14); ad2fb26 updates only the task file. actionlint .github/workflows/ci.yml exited 0; yaml.safe_load confirmed job timeout-minutes=15 and step timeout-minutes=8; bash -n on the extracted run block exited 0. Top-level permissions and all action SHA pins are untouched. Note: the && short-circuits cleanly if update fails, leaving 35s of headroom inside the 8m step cap (7m25s worst case).
 
 6b454af critic @ critic: PASS, verdict file reviews/20261224-ci-ffmpeg-stall/critic-6b454af.json
 criteria 2/2 met
 prior findings: reviewer-23bb6c7/S1 fixed, reviewer-23bb6c7/S2 fixed, reviewer-23bb6c7/N1 fixed, reviewer-23bb6c7/I1 confirmed, reviewer-ad2fb26/I1 confirmed
+
 1. [N1] `.github/workflows/ci.yml:93` — nit: Two paths pass the step with an ffmpeg that does not run. Simulation: the fake install wrote ffmpeg and ffprobe stubs that exit 127 ('error while loading shared libraries'), and the step exited 0. `ffmpeg -version | head -n 1` runs without pipefail, so head's exit status wins. The early skip ('already available') also only checks that the names exist. The browser tests would then fail with a clearer error, so CI still goes red, just later. `ffmpeg -version >/dev/null && ffprobe -version >/dev/null` as the check (in both places) would catch it here.
 2. [N2] `.github/workflows/ci.yml:91` — nit: Lock contention fails rather than waits. On a fresh runner, apt-daily or unattended-upgrades can hold the dpkg lock for a minute or two. apt-get fails at once ('Could not get lock'), the retry comes 5 s later, and the step fails in about 5 s (simulated). That is safe, but flaky. `-o DPkg::Lock::Timeout=60` on the install would wait within the existing budget. Also, `dpkg --configure -a` is capped at 15 s. After a kill mid-unpack, configuring ffmpeg's libraries can take longer, and the second attempt then fails with 'dpkg was interrupted'. It fails rather than hangs.
 3. [I1] `` — info: Scope: only the review-ui ffmpeg step changed. The diff from origin/main to 6b454af in ci.yml has no changed `uses:` or `permissions` lines, so action pins and permissions are unchanged. The workflow is the same as at ad2fb26, which the reviewer passed (git diff ad2fb26 6b454af -- .github/ is empty). actionlint .github/workflows/ci.yml exits 0, and bash -n on the extracted run block exits 0. Reviewer-23bb6c7 findings S1, S2 and N1 are fixed (the cleanup and sleep now run only between attempts). Checks: git-ro HEAD = 6b454af6ceb21828786c9e18b58187e60250a07c; criteria hash matches. Simulation used fake sudo, apt-get and dpkg on a PATH without the host's ffmpeg, in a mktemp -d folder: no real apt, no root, no network, nothing deleted. Full test suite not run: a workflow-only change.
