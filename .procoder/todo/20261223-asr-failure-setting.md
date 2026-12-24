@@ -52,3 +52,10 @@ Test first: failing tests in their own commit, then implement. Gate: module test
 ### Escalations
 
 - None. Branch is local-only and not pushed (as instructed). Parent-branch files (`Dockerfile.builder`, `spend_ledger.py`, `asr_provider.py`, `tests/test_asr_spend.py`, etc.) are untouched here.
+
+## Review
+
+795f9ca reviewer @ code-reviewer: PASS, verdict file reviews/20261223-asr-failure-setting/reviewer-795f9ca.json
+criteria 4/4 met
+1. [F1] `generate.py:2235` — nit: When ASR_FALLBACK_TO_LOCAL=1 and the provider fails during setup (sweep estimate or test clip), main() wraps the local model in _FallbackLocalModel for the whole show run (retries the hosted provider on the next sweep). Reasonable to avoid hammering an outage per episode; noting for clarity.
+2. [F2] `` — info: Checks: git-ro HEAD equals 795f9ca6e0f30f859ce0c734ed8d548a21992021; criteria_sha256 matches b42fe717...; git-ro status clean; merge commit f24b5ab has no conflict hunks (git-ro show --cc empty); diff f24b5ab..HEAD stays inside Owns (10 files); test-first commit 94463e4 verified test-only (+405/-1); targeted Python suite passed (300 passed in 3.68s across 9 modules); web unit tests passed via review-run (PASS, exit 0). All 5 live attack probes (ATK1-ATK5) passed. Note: stacked parent branch feat/asr-spending-limit still carries the 1 unformatted file reported in Result until rebased/merged after #205. Full Python suite, Playwright (270 passed), svelte-check, and procoder check were not re-run in this sandbox.
