@@ -10,8 +10,10 @@ import http.server
 import json
 import lzma
 import os
+import stat
 import threading
 import time
+import unicodedata
 import urllib.parse
 from pathlib import Path
 
@@ -91,6 +93,7 @@ class _Repo:
         self.redirects: dict[str, str] = {}
         self.delays: dict[str, float] = {}
         self.drips: dict[str, tuple[bytes, float]] = {}
+        self.raw_responses: dict[str, tuple[bytes, float]] = {}
         self.requests: list[str] = []
         self.lock = threading.Lock()
         repo = self
@@ -102,11 +105,27 @@ class _Repo:
                     repo.requests.append(path)
                     delay = repo.delays.get(path, 0.0)
                     drip = repo.drips.get(path)
+                    raw_response = repo.raw_responses.get(path)
                     redirect = repo.redirects.get(path)
                     code = repo.status.get(path)
                     data = repo.files.get(path)
                 if delay:
                     time.sleep(delay)
+                if raw_response is not None:
+                    body, interval = raw_response
+                    try:
+                        if interval <= 0:
+                            self.wfile.write(body)
+                            self.wfile.flush()
+                        else:
+                            for byte in body:
+                                time.sleep(interval)
+                                self.wfile.write(bytes((byte,)))
+                                self.wfile.flush()
+                    except OSError:
+                        pass
+                    self.close_connection = True
+                    return
                 if drip is not None:
                     body, interval = drip
                     self.send_response(200)
@@ -1282,3 +1301,154 @@ def test_symlinked_library_root_with_output_root_lookup_and_download_work(tmp_pa
 
     assert downloaded["ok"] is True
     assert Path(stem + common.output_suffix() + ".ass").exists()
+
+
+# --- round 6: mode/ownership, NFD review store, atomic publication and transport errors ---------
+
+
+def test_downloaded_sidecar_and_stamp_use_sidecar_mode_and_video_ownership(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    video = Path(stem + ".mkv")
+    real_chown = os.chown
+    chowns = []
+
+    def record_chown(path, uid, gid):
+        try:
+            ino = os.stat(path).st_ino
+        except OSError:
+            ino = None
+        chowns.append((ino, uid, gid))
+        return real_chown(path, uid, gid)
+
+    monkeypatch.setattr(sd.os, "chown", record_chown)
+    sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    dest = Path(stem + common.output_suffix() + ".ass")
+    stamp = Path(stem + common.STAMP_SUFFIX)
+    assert stat.S_IMODE(dest.stat().st_mode) == common.SIDECAR_MODE
+    assert stat.S_IMODE(stamp.stat().st_mode) == common.SIDECAR_MODE
+    vst = video.stat()
+    dest_chown = (dest.stat().st_ino, vst.st_uid, vst.st_gid)
+    stamp_chown = (stamp.stat().st_ino, vst.st_uid, vst.st_gid)
+    assert dest_chown in chowns
+    assert stamp_chown in chowns
+
+
+@pytest.mark.parametrize("evidence", ["conf_decision", "removal"])
+def test_human_review_is_found_under_an_nfd_show_folder(tmp_path, repo, monkeypatch, evidence):
+    nfd_show = "Cafe\u0301 Show"
+    nfc_show = unicodedata.normalize("NFC", nfd_show)
+    assert nfd_show != nfc_show
+    entry, compressed, srt = _manifest_entry(show=nfc_show)
+    repo.put_manifest([entry], name=f"manifest/{nfc_show}.json")
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path, show=nfd_show, make_conf=(evidence == "conf_decision"))
+    ddir = tmp_path / "decisions"
+    ddir.mkdir()
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    if evidence == "conf_decision":
+        store = decisions.record({}, "Hello, world!", "Hello, worlds!", "reject")
+    else:
+        store = decisions.record_removal({}, "Hello, world!", "Hello, world!", stem, line_start=1.0, reason="lyrics")
+    assert decisions.save(store, nfd_show, str(ddir))
+
+    lookup = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert lookup["found"] is True
+    assert lookup["downloadable"] is False
+    assert "human review" in lookup["blocked_reason"].lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert exc.value.status == 409 and "human review" in str(exc.value).lower()
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+def test_a_sidecar_is_not_visible_under_its_final_name_until_the_stamp_exists(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    dest = Path(stem + common.output_suffix() + ".ass")
+    stamp = Path(stem + common.STAMP_SUFFIX)
+    real_stamp = sd._write_stamp_exclusive
+    seen = {}
+
+    def checking_stamp(*args, **kwargs):
+        seen["dest_before"] = dest.exists()
+        seen["stamp_before"] = stamp.exists()
+        result = real_stamp(*args, **kwargs)
+        seen["dest_after"] = dest.exists()
+        seen["stamp_after"] = stamp.exists()
+        return result
+
+    monkeypatch.setattr(sd, "_write_stamp_exclusive", checking_stamp)
+    sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert seen == {"dest_before": False, "stamp_before": False, "dest_after": False, "stamp_after": True}
+    assert dest.exists() and stamp.exists()
+    assert common.read_stamp(str(stamp))["origin"] == "shared"
+    leftovers = sorted(p.name for p in Path(stem).parent.iterdir())
+    assert leftovers == sorted([Path(stem + ".mkv").name, dest.name, stamp.name])
+
+
+def test_a_sidecar_publish_failure_removes_the_stamp_it_just_wrote(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    dest = Path(stem + common.output_suffix() + ".ass")
+    stamp = Path(stem + common.STAMP_SUFFIX)
+
+    def fail_publish(*args, **kwargs):
+        raise sd.SubtitleDownloadError("simulated sidecar publish failure", status=500)
+
+    monkeypatch.setattr(sd, "_publish_staged_no_overwrite", fail_publish)
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 500
+    assert not stamp.exists()
+    assert not dest.exists()
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_slow_drip_header_response_is_bounded_by_the_deadline(tmp_path, repo, monkeypatch):
+    stem, duration = _episode(tmp_path)
+    raw = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nX-Slow: " + b"x" * 30 + b"\r\n\r\n{}"
+    repo.raw_responses[f"/manifest/{SHOW}.json"] = (raw, 0.04)
+    monkeypatch.setattr(sd, "HTTP_TIMEOUT_S", 0.25)
+
+    started = time.monotonic()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+    elapsed = time.monotonic() - started
+
+    assert "timed out" in str(exc.value).lower()
+    assert elapsed < 1.0, f"a slow header drip held the request for {elapsed:.2f} s"
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_malformed_http_status_line_is_a_download_error(tmp_path, repo):
+    stem, duration = _episode(tmp_path)
+    repo.raw_responses[f"/manifest/{SHOW}.json"] = (b"NOT-HTTP\r\n\r\n", 0.0)
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 502
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_sidecar_write_oserror_is_a_download_error_and_leaves_no_files(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+
+    def fail_fsync(fd):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sd.os, "fsync", fail_fsync)
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 500
+    assert "write" in str(exc.value).lower() or "disk" in str(exc.value).lower()
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
