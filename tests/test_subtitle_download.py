@@ -89,6 +89,7 @@ class _Repo:
         self.status: dict[str, int] = {}
         self.redirects: dict[str, str] = {}
         self.delays: dict[str, float] = {}
+        self.drips: dict[str, tuple[bytes, float]] = {}
         self.requests: list[str] = []
         self.lock = threading.Lock()
         repo = self
@@ -99,11 +100,25 @@ class _Repo:
                 with repo.lock:
                     repo.requests.append(path)
                     delay = repo.delays.get(path, 0.0)
+                    drip = repo.drips.get(path)
                     redirect = repo.redirects.get(path)
                     code = repo.status.get(path)
                     data = repo.files.get(path)
                 if delay:
                     time.sleep(delay)
+                if drip is not None:
+                    body, interval = drip
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    try:
+                        for byte in body:
+                            time.sleep(interval)
+                            self.wfile.write(bytes((byte,)))
+                            self.wfile.flush()
+                    except OSError:
+                        pass
+                    return
                 if redirect is not None:
                     self.send_response(302)
                     self.send_header("Location", redirect)
@@ -827,3 +842,212 @@ def test_a_manifest_entry_with_bad_hashes_or_duration_is_refused(tmp_path, repo)
         repo.put(entry["files"]["srt"]["path"], srt)
         result = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
         assert result["found"] is False, kwargs
+
+
+# --- round 3: release matching, race guards, fetch bound and existing subtitles -----------------
+
+
+def test_two_local_encodes_with_different_release_tags_are_not_both_offered_without_a_manifest_release(
+    tmp_path, repo
+):
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    first, _ = _episode(tmp_path, name=TITLE + " [JA+EN] [1080p]")
+    second, _ = _episode(tmp_path, name=TITLE + " [WEB 720p]")
+
+    one = sd.lookup(first, base_url=repo.base, probe=lambda video: DURATION)
+    two = sd.lookup(second, base_url=repo.base, probe=lambda video: DURATION)
+
+    assert one["found"] is False and two["found"] is False
+    assert "release" in one["reason"].lower() and "release" in two["reason"].lower()
+
+
+@pytest.mark.parametrize("field", ["release_name", "release"])
+def test_a_manifest_release_name_selects_only_the_matching_local_encode(tmp_path, repo, field):
+    entry, compressed, srt = _manifest_entry()
+    entry[field] = "[WEB 720p]"
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    other, _ = _episode(tmp_path, name=TITLE + " [JA+EN] [1080p]")
+    chosen, _ = _episode(tmp_path, name=TITLE + " [WEB 720p]")
+
+    rejected = sd.lookup(other, base_url=repo.base, probe=lambda video: DURATION)
+    accepted = sd.lookup(chosen, base_url=repo.base, probe=lambda video: DURATION)
+
+    assert rejected["found"] is False and "release" in rejected["reason"].lower()
+    assert accepted["found"] is True
+    assert accepted["match"]["release_name"] == "[WEB 720p]"
+
+
+def test_a_manifest_release_name_mismatch_refuses_a_single_local_encode(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry()
+    entry["release_name"] = "[BluRay 1080p]"
+    repo.put_manifest([entry])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, _ = _episode(tmp_path, name=TITLE + " [WEB 720p]")
+
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION)
+
+    assert result["found"] is False
+    assert "release" in result["reason"].lower()
+
+
+def test_multiple_exact_manifest_entries_are_refused_as_ambiguous(tmp_path, repo):
+    entry, compressed, srt = _manifest_entry()
+    repo.put_manifest([entry, dict(entry)])
+    repo.put(entry["files"]["ass"]["path"], compressed)
+    repo.put(entry["files"]["srt"]["path"], srt)
+    stem, duration = _episode(tmp_path)
+
+    lookup = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert lookup["found"] is False
+    assert "ambiguous" in lookup["reason"].lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert exc.value.status == 404 and "ambiguous" in str(exc.value).lower()
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def _after_subtitle_fetch(monkeypatch, action):
+    real_fetch = sd._fetch
+
+    def wrapped(url, **kwargs):
+        data = real_fetch(url, **kwargs)
+        if "/subtitles/" in url:
+            action()
+        return data
+
+    monkeypatch.setattr(sd, "_fetch", wrapped)
+
+
+def test_a_subtitle_that_appears_during_the_fetch_is_not_overwritten(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    dest = Path(stem + common.output_suffix() + ".ass")
+    existing = b"[Script Info]\nTitle: written by a human\n"
+    _after_subtitle_fetch(monkeypatch, lambda: dest.write_bytes(existing))
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 409
+    assert "existing subtitle" in str(exc.value).lower()
+    assert dest.name in str(exc.value), "the refusal must come from the pre-write existing-subtitle check"
+    assert dest.read_bytes() == existing
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+def test_a_stamp_that_appears_during_the_fetch_is_not_overwritten(tmp_path, repo, monkeypatch):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    stamp_path = Path(stem + common.STAMP_SUFFIX)
+    existing = b'{"origin": "previous download"}\n'
+    _after_subtitle_fetch(monkeypatch, lambda: stamp_path.write_bytes(existing))
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+
+    assert exc.value.status == 409
+    assert "stamp is already recorded" in str(exc.value).lower()
+    assert stamp_path.read_bytes() == existing
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+
+
+def test_write_no_overwrite_refuses_an_existing_destination_without_replacing_it(tmp_path):
+    dest = tmp_path / "episode.ass"
+    dest.write_bytes(b"existing subtitle bytes")
+
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd._write_no_overwrite(str(dest), b"new subtitle bytes")
+
+    assert exc.value.status == 409
+    assert dest.read_bytes() == b"existing subtitle bytes"
+
+
+@pytest.mark.parametrize("kind", ["sup", "subs"])
+def test_sup_files_and_subs_folders_count_as_existing_subtitles(tmp_path, repo, kind):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    if kind == "sup":
+        existing = Path(stem + ".sup")
+        existing.write_bytes(b"PGSSUB")
+    else:
+        folder = Path(stem).parent / "Subs"
+        folder.mkdir()
+        existing = folder / (Path(stem).name + ".sup")
+        existing.write_bytes(b"PGSSUB")
+
+    lookup = sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+
+    assert lookup["found"] is True
+    assert lookup["downloadable"] is False
+    assert "existing subtitle" in lookup["blocked_reason"].lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    assert exc.value.status == 409 and "existing subtitle" in str(exc.value).lower()
+    assert existing.read_bytes() == b"PGSSUB"
+    assert not Path(stem + common.output_suffix() + ".ass").exists()
+    assert not Path(stem + common.STAMP_SUFFIX).exists()
+
+
+def test_a_slow_drip_response_is_bounded_by_the_deadline(tmp_path, repo, monkeypatch):
+    stem, duration = _episode(tmp_path)
+    repo.drips[f"/manifest/{SHOW}.json"] = (b"x" * 20, 0.06)  # 1.2 s if drained
+    monkeypatch.setattr(sd, "HTTP_TIMEOUT_S", 0.25)
+
+    started = time.monotonic()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.lookup(stem, base_url=repo.base, probe=lambda video: duration)
+    elapsed = time.monotonic() - started
+
+    assert "timed out" in str(exc.value).lower()
+    assert elapsed < 0.8, f"a slow drip held the request for {elapsed:.2f} s"
+    assert list(Path(stem).parent.iterdir()) == [Path(stem + ".mkv")]
+
+
+def test_a_shared_download_stays_delivered_across_version_bumps_and_mode_switches(tmp_path, repo, monkeypatch):
+    import generate
+
+    monkeypatch.setenv("OUTPUT_MODE", "sidecar")
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    video = stem + ".mkv"
+    sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    stamp = common.read_stamp(stem + common.STAMP_SUFFIX)
+    assert generate._preflight_video(video) == "already-muxed"
+
+    monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
+    assert common.stale_tiers(stamp, video) == set()
+    assert common.stamp_valid(stamp, video) is True
+    assert common.delivery_state(stem) == "delivered"
+    assert generate._preflight_video(video) == "already-muxed"
+
+    monkeypatch.setattr(common, "TRANSCRIBE_VERSION", common.TRANSCRIBE_VERSION + 1)
+    assert common.stale_tiers(stamp, video) == set()
+    assert common.stamp_valid(stamp, video) is True
+    assert generate._preflight_video(video) == "already-muxed"
+
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    assert common.stale_tiers(stamp, video) == set()
+    assert common.stamp_valid(stamp, video) is True
+    assert common.delivery_state(stem) == "delivered"
+    assert generate._preflight_video(video) == "already-muxed"
+
+
+def test_a_shared_download_goes_stale_once_the_video_is_replaced(tmp_path, repo):
+    _serve(repo)
+    stem, duration = _episode(tmp_path)
+    video = stem + ".mkv"
+    sd.download(stem, "ass", base_url=repo.base, probe=lambda video: duration)
+    stamp = common.read_stamp(stem + common.STAMP_SUFFIX)
+
+    Path(video).write_bytes(b"a different, longer replacement video")
+
+    assert common.stale_tiers(stamp, video) == {"transcribe", "text"}
+    assert common.stamp_valid(stamp, video) is False
+    assert common.superseded_stamp(stamp, video) is True
