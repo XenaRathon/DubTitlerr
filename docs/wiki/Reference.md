@@ -641,9 +641,11 @@ from its `.dubtitles.done` stamp, not from the publisher's own `OUTPUT_MODE`:
   published as the `.srt` alone with `files.ass` null. A missing, replaced or foreign sidecar
   publishes nothing and never falls back to an older embedded track.
 
-A stamp is eligible only when it describes the current video and is current in both build
-tiers; stale stamps (a tier behind, or a video changed since the stamp) and unstamped episodes
-are skipped. A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
+A stamp is eligible when it describes the current video, records a delivery mode, and is
+current in both build tiers. A stamp behind **only** the text tier is still eligible when a
+human verdict changed one of that episode's lines (a rejection keeps the original text and
+does not qualify; a stamp behind the transcribe tier, a changed video, or an absent stamp is
+skipped). A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
 downloaded from the public repo) is skipped too and never exported as this install's own work.
 At export time a stamp that is
 missing, unreadable or records an unknown mode also fails closed instead of extracting the
@@ -653,6 +655,22 @@ Manifest entries whose published files still exist are retained even when the ep
 skipped now. Review `status` is recomputed from the decision store even when the subtitle
 bytes did not change (a status-only change updates the manifest entry), and the `source`
 fingerprint includes the delivered sidecar's recorded identity so a correction republishes.
+
+### One-time backfill
+
+`tools/export_subtitles.py --backfill-list` (or `tools/publish_subtitles.sh --backfill` with
+`PUBLISH_APPLY` unset) lists every unstamped episode that carries our own
+sidecar (`<stem><OUTPUT_SUFFIX>.ass`/`.srt`) or an embedded subtitle track titled
+`Dubtitles`: one `show | episode | why | status` row per candidate. It changes nothing on
+disk or in git. A real run (`--backfill`, or `tools/publish_subtitles.sh --backfill` with
+`PUBLISH_APPLY=1`) exports and pushes only those own subtitles; every entry published this way is
+marked
+`partially_reviewed` or `unreviewed`, never `reviewed`, and existing manifest entries whose
+files exist are retained. Subtitles downloaded from elsewhere (shared `origin` stamps) and
+episodes with a `.dubtitles.done` record stay skipped; an embedded subtitle track whose
+title cannot show it is ours is skipped and listed with status `skipped`. The scheduled
+publish unit invokes `tools/publish_subtitles.sh` with no `--backfill` argument, so it never
+runs the backfill.
 
 ## Decision store
 
