@@ -517,7 +517,7 @@ def test_an_empty_reply_where_the_audio_has_speech_is_refused_but_silence_is_all
 
 
 def test_a_key_crossing_the_error_truncation_boundary_is_redacted_before_truncation(tmp_path, monkeypatch):
-    key = "sk-boundary-0123456789-xyz"
+    key = "BOUNDARY_MARKER_NOT_A_KEY"
     monkeypatch.setenv("ASR_API_KEY_ENV", "BOUNDARY_KEY")
     monkeypatch.setenv("BOUNDARY_KEY", key)
     wav = _write_wav(tmp_path / "episode.wav")
