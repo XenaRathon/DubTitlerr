@@ -6,7 +6,7 @@ Type: code
 Review: full
 Route: none
 Issue: https://github.com/XenaRathon/DubTitlerr/issues/263
-Assigned: coder (Freebuff)
+Assigned: coder4 (code-coder4)
 Reason: the new hosted provider loses whole, already billed episodes.
 Owns: asr_gemini.py, tests/, changelog.d/, this file (Result only)
 Checkout: worktree /home/xena/work/code/DubTitlerr-tail2, branch `fix/gemini-empty-tail`
