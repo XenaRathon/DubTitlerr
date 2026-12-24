@@ -1018,11 +1018,11 @@
                         {timecode(subtitleLookup.match.duration_seconds)} (difference
                         {subtitleLookup.match.duration_delta_seconds.toFixed(1)} s)
                       </p>
-                      {#if subtitleLookup.match.formats[0]}
+                      {#each subtitleLookup.match.formats as format (format.format)}
                         <p class="subtitle-path">
-                          <code>{subtitleLookup.match.formats[0].path}</code>
+                          <code>{format.path}</code>
                         </p>
-                      {/if}
+                      {/each}
                       {#if subtitleLookup.downloadable}
                         <div class="subtitle-actions">
                           {#each subtitleLookup.match.formats as format (format.format)}

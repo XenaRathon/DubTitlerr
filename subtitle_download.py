@@ -209,20 +209,35 @@ def _manifest_url(show: str, base_url: str | None) -> str:
 
 
 class _RedirectGuard(urllib.request.HTTPRedirectHandler):
-    def __init__(self, origin):
+    def __init__(self, origin, base_path):
         super().__init__()
         self.origin = origin
+        self.base_path = base_path
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         target = urllib.parse.urljoin(req.full_url, newurl)
         if not _same_origin(target, self.origin):
             raise urllib.error.URLError("redirect off the fixed host refused")
+        target_path = urllib.parse.urlsplit(target).path
+        raw_path = None
+        if headers is not None:
+            location = headers.get("Location")
+            if isinstance(location, str):
+                raw_path = urllib.parse.urlsplit(location).path
+        for path in (target_path, raw_path):
+            if path is None:
+                continue
+            if _unsafe_path_text(path) or _unsafe_path_text(_unquote_all(path)):
+                raise urllib.error.URLError("redirect to a dot-segment path refused")
+        if not target_path.startswith(self.base_path) or not _unquote_all(target_path).startswith(self.base_path):
+            raise urllib.error.URLError("redirect outside the fixed subtitles repository refused")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def _fetch(url: str, *, base_url: str | None, max_bytes: int, timeout: float | None = None) -> bytes:
     base = _base_url(base_url)
     origin = _origin(base)
+    base_path = urllib.parse.urlsplit(base).path
     if not _same_origin(url, origin):
         raise SubtitleDownloadError("refusing a URL outside the fixed subtitles host", status=502)
     split = urllib.parse.urlsplit(url)
@@ -231,7 +246,7 @@ def _fetch(url: str, *, base_url: str | None, max_bytes: int, timeout: float | N
     limit_s = HTTP_TIMEOUT_S if timeout is None else timeout
     deadline = time.monotonic() + limit_s
     request = urllib.request.Request(url, headers={"User-Agent": "DubTitlerr-subtitle-download", "Accept": "*/*"}, method="GET")
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RedirectGuard(origin))
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _RedirectGuard(origin, base_path))
     try:
         with opener.open(request, timeout=limit_s) as response:
             declared = response.headers.get("Content-Length")
@@ -267,7 +282,7 @@ def _fetch(url: str, *, base_url: str | None, max_bytes: int, timeout: float | N
         reason = str(getattr(exc, "reason", exc))
         lowered = reason.lower()
         if "redirect" in lowered:
-            raise SubtitleDownloadError("redirect off the fixed host refused", status=502) from exc
+            raise SubtitleDownloadError(reason or "redirect off the fixed host refused", status=502) from exc
         if isinstance(exc, TimeoutError) or "timed out" in lowered or "timeout" in lowered:
             raise SubtitleDownloadError("the subtitles repository request timed out", status=502) from exc
         raise SubtitleDownloadError("could not reach the subtitles repository", status=502) from exc
@@ -413,7 +428,7 @@ def _human_review_reason(stem: str, show: str) -> str:
     if decisions.removals_for(store, stem):
         return "A human review is recorded for this episode; refusing to overwrite it."
     try:
-        with open(stem + ".dubtitles.conf.json", encoding="utf-8") as handle:
+        with open(common.out_path(stem + ".dubtitles.conf.json"), encoding="utf-8") as handle:
             cards = json.load(handle)
     except (OSError, ValueError):
         cards = []

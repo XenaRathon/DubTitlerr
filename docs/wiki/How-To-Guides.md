@@ -835,8 +835,10 @@ time within 0.5 seconds. Every field must match exactly. Near matches and retimi
 
 **What is refused:** an existing subtitle file for the episode, an existing stamp, a video that already carries a
 Dubtitles track, or an episode with human review evidence (a resolved unresolved entry, a recorded line removal, or a
-reviewed card). A failed download leaves the files untouched. The download uses a fixed host, refuses dot segments in
-paths (raw or percent-encoded) and redirects off that host, and enforces byte, decompressed-size and time limits.
+reviewed card, including a `conf.json` stored under `OUTPUT_ROOT`). A failed download leaves the files untouched. The
+download uses a fixed host and a fixed repository path, refuses dot segments in paths or redirect targets (raw or
+percent-encoded), refuses redirects off that host or outside that repository path, and enforces byte,
+decompressed-size and time limits.
 
 **What is verified:** the compressed `.ass.xz` sha256, the unpacked `.ass` sha256, or the `.srt` sha256 from the
 manifest, plus the size limits and the fixed-origin and dot-segment rules. The stamp records the manifest, entry,
