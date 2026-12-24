@@ -34,7 +34,7 @@ Lead: Owns also covers repair.py (and merge_pass.sh if needed) for the blocker i
 
 ## Evidence
 
-## Result (before review 73943ae)
+### Result (before review 73943ae)
 
 Outcome: implemented a `Remove line` verdict scoped to one episode and line occurrence, with its reason and note in the audit trail, and made a refused review save explain itself next to Save and lead to the blocking line with staged choices kept.
 
@@ -89,7 +89,7 @@ criteria 3/3 met
 1. [F1] `repair.py:1461` — nit: repair.py builds removed_flags with any(removal_matches_card(...)) instead of consuming each removal once with a used_removals set like review_apply.py. This only differs if two distinct rows in conf.json share the exact same text and start/end within 1ms (unlikely in real ASR output).
 2. [F2] `` — info: Checks: git-ro HEAD equals ddc51629d1bab8387ef354624272cf9f2997a41a; criteria_sha256 matches 9e9fecf3...; git-ro status clean; diff origin/main...HEAD stays inside expanded Owns (13 files, including repair.py); test-first commit c3d9a6f verified test-only (tests/test_review_remove_line.py, +222 lines). Round-1 F1 (blocker), F2, F3, F4 (reason validation, missing line_start refusal, removal_line_matches), and F5 (all-cards-removed refusal in both review_apply.py and repair.py) all verified fixed. Targeted suite passed (502 passed in 3.77s across test_review_remove_line.py, test_decisions.py, test_review_server.py, test_review_apply.py, test_review_apply_role.py, test_review_blank_correction.py, test_repair.py). merge_pass.sh:261 confirmed to pass the repaired .eng.dubtitles.srt to dub_signs_merge.py and stop on stage_failure repair. Full Python suite, web checks, Playwright, and procoder check from Result were not re-run in this sandbox.
 
-## Result
+### Result
 
 Outcome: fixed all five review findings from `reviewer-73943ae.json`: removals now survive the real repair render before mux, episode identity is season-safe, episode-less/show-wide verdicts no longer delete an episode's removal, removal reasons and missing line times are validated, and an episode whose every card is removed is refused instead of written/merged as an empty subtitle.
 
