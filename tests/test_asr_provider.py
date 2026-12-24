@@ -362,7 +362,8 @@ def test_provider_settings_are_registered_and_asr_backend_accepts_a_provider_nam
         assert entry["scope"] == ["gen"]
         assert entry["applies"] == "next_show"
         assert entry["type"] == "string"
-        assert entry["advanced"] is True
+        assert entry["editable"] is True and entry["first_wave"] is True
+        assert entry["advanced"] is False
     assert settings_registry.validate("ASR_BACKEND", "fake") == "fake"
     assert settings_registry.validate("ASR_BACKEND", "gemini") == "gemini"
     assert settings_registry.validate("ASR_BACKEND", "audio.cpp") == "audio.cpp"
@@ -371,7 +372,7 @@ def test_provider_settings_are_registered_and_asr_backend_accepts_a_provider_nam
     assert settings_registry.validate("ASR_API_KEY_ENV", "FAKE_ASR_KEY") == "FAKE_ASR_KEY"
 
 
-@pytest.mark.parametrize("backend", ["gemini", "gemni", "whisper.cpp", "something-else"])
+@pytest.mark.parametrize("backend", ["gemni", "whisper.cpp", "something-else"])
 def test_unregistered_or_mistyped_asr_backend_fails_clearly_and_never_falls_back(monkeypatch, backend):
     monkeypatch.setenv("ASR_BACKEND", backend)
     monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)

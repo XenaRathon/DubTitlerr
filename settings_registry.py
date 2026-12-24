@@ -380,20 +380,19 @@ _add(
 )
 
 # --- experimental audio.cpp ASR backend (ASR_BACKEND=audiocpp) --------------------------------------------------------------
-_add(
+_wave(
     "ASR_BACKEND",
     "transcription",
     "ASR backend",
-    "Speech-to-text backend: empty (the default) uses faster-whisper; audiocpp, audio.cpp or cohere uses the experimental audio.cpp backend (not the tested default); a registered hosted provider name selects that provider.",
+    "Speech-to-text backend: empty (the default) uses faster-whisper; audiocpp, audio.cpp or cohere uses the experimental audio.cpp backend (not the tested default); gemini uses Google's hosted Gemini speech model (gemini-transcribe-1): the episode audio is sent to Google and costs about $0.07 per 22-minute episode at paid-tier list price (the monthly hosted ASR limit applies); a registered hosted provider name selects that provider.",
     "string",
     "",
     "gen",
     "next_show",
-    advanced=True,
     pattern=r"(?:[a-z0-9][a-z0-9._-]{0,63})?",
-    pattern_help="must be empty (faster-whisper), audiocpp, audio.cpp, cohere, or a registered hosted ASR provider name",
+    pattern_help="must be empty (faster-whisper), audiocpp, audio.cpp, cohere, gemini, or a registered hosted ASR provider name",
 )
-_add(
+_wave(
     "ASR_PROVIDER_TEST_CLIP",
     "transcription",
     "Hosted ASR test clip path",
@@ -402,18 +401,16 @@ _add(
     "",
     "gen",
     "next_show",
-    advanced=True,
 )
-_add(
+_wave(
     "ASR_API_KEY_ENV",
     "transcription",
     "Hosted ASR API key variable",
-    "Name of the environment variable holding the selected hosted ASR provider's API key; leave empty when the provider needs none. The key value is read from that variable at request time and is never logged or written to subtitle, stamp or cache files.",
+    "Name of the environment variable holding the selected hosted ASR provider's API key; leave empty when the provider needs none (Gemini reads GEMINI_API_KEY when this is empty). The key value is read from that variable at request time and is never logged or written to subtitle, stamp or cache files.",
     "string",
     "",
     "gen",
     "next_show",
-    advanced=True,
     pattern=r"(?:[A-Za-z_][A-Za-z0-9_]*)?",
     pattern_help="must be an environment variable name",
 )

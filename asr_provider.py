@@ -47,8 +47,14 @@ class ASRProviderError(Exception):
     """The typed failure every hosted ASR provider raises or is wrapped in.
 
     The message is safe to log and persist: :meth:`ASRProvider.run` replaces any
-    occurrence of the provider's API key with ``[redacted]``.
+    occurrence of the provider's API key with ``[redacted]``. ``cost_usd`` carries
+    the known billed cost of a failed request when the provider can determine it,
+    so the spending ledger can record the real charge instead of only the estimate.
     """
+
+    def __init__(self, message="", *, cost_usd=None):
+        super().__init__(message)
+        self.cost_usd = cost_usd
 
 
 class ASRWordTimestampsError(ASRProviderError):
@@ -204,8 +210,9 @@ class ASRProvider(ABC):
             self._settle_quietly(reservation, failed=True)
             raise ASRSpendLimitError(self._redact(str(exc))) from None
         except ASRProviderError as exc:
-            self._settle_quietly(reservation, failed=True)
-            raise ASRProviderError(self._redact(str(exc))) from None
+            reported = getattr(exc, "cost_usd", None)
+            self._settle_quietly(reservation, cost_usd=reported, failed=True)
+            raise ASRProviderError(self._redact(str(exc)), cost_usd=reported) from None
         except Exception as exc:  # noqa: BLE001 - every provider failure becomes one typed error
             self._settle_quietly(reservation, failed=True)
             # Never include the underlying message: an HTTP/client exception can echo a
@@ -319,3 +326,14 @@ def create_provider(name: str) -> ASRProvider:
 def get_provider(name: str) -> ASRProvider:
     """Alias for :func:`create_provider`, for callers reading by name."""
     return create_provider(name)
+
+
+def _builtin_gemini_provider() -> ASRProvider:
+    """Lazy factory for the built-in Gemini provider (keeps asr_provider stdlib-only at import)."""
+    import asr_gemini
+
+    return asr_gemini.GeminiProvider()
+
+
+# Register the built-in hosted provider after the public helpers above exist.
+register_provider("gemini", _builtin_gemini_provider)

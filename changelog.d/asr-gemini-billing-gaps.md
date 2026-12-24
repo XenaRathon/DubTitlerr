@@ -1,0 +1,3 @@
+### Fixed
+
+- **Gemini billing gaps and dropped words.** Each Gemini chunk request caps `maxOutputTokens` to twice Google's 175 output tokens/min for that chunk's duration (between 512 and 8192 tokens) instead of 262144, so one looped reply can overshoot the monthly ASR limit by only cents. Billed usage from chunks already answered is recorded on the ledger when a later chunk fails with a network error or timeout, not just when the reply was rejected after parsing. A reply whose text contains words missing from the timed `words` list is refused as a partial transcript instead of silently dropping those words from the subtitle.
