@@ -1727,11 +1727,6 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
         common.clear_stage(stem, "transcribe")  # a successful (or fallback) transcription clears an earlier failure
     except (OSError, ValueError):
         pass
-    for crash_path in {common.out_path(stem + ".dubtitles.crash.json"), out_for(stem + ".dubtitles.crash.json")}:
-        try:
-            os.remove(crash_path)
-        except OSError:
-            pass
     # A0: restore sentence punctuation to the WORD LIST before anything splits it. This has
     # to happen here and not in repair.py: repair edits card text, but by then the cards are
     # already split and timed, so the text would read better while the boundaries stayed
@@ -1765,7 +1760,19 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     except Exception as e:
         rec.count("words_missing")
         log("words.json write failed (episode stays GPU-only):", stem, e)
-    return text_stages(stem, words, segments, audio_duration, rec, fail, **stage_kwargs)
+    try:
+        status = text_stages(stem, words, segments, audio_duration, rec, fail, **stage_kwargs)
+    except Exception as e:
+        # The hosted request already billed and these words are committed, so the next sweep
+        # would re-bill the whole episode: mark the failure so it counts as a strike.
+        if _result_billed(result):
+            try:
+                setattr(e, HOSTED_BILLED_COMMIT_ATTR, True)
+            except (AttributeError, TypeError):
+                pass
+        raise
+    _clear_hosted_retry_record(stem)
+    return status
 
 
 def process(video):
@@ -2132,13 +2139,57 @@ def _hosted_retry_capped(stem, video):
     return _hosted_retry_count(_read_hosted_retry_record(stem), key) >= HOSTED_RETRY_LIMIT
 
 
+# Set on an exception raised after a billed hosted transcription committed its words: the
+# episode would be re-billed on the next sweep, so the failure must count as a strike.
+HOSTED_BILLED_COMMIT_ATTR = "_dubtitles_billed_commit"
+
+# The provider layer wraps any non-provider exception from transcribe() as
+# ``ASR provider '<label>' request failed (<ExceptionClass>)``. Only that structured wrapper
+# and a provider's own fixed pre-request prefix are inspected: the rest of a message can
+# carry transcript text or tags, so it is never searched for markers.
+_REQUEST_FAILED_RE = re.compile(r"^asr provider .+? request failed \((?P<kind>[A-Za-z_][\w.]*)\)$", re.IGNORECASE)
+
+# Transport failures that cannot have delivered the request, so they bill nothing. A
+# timeout is deliberately absent: a read timeout after send may still be billed.
+_UNBILLED_TRANSPORT_KINDS = frozenset(
+    {
+        "URLError",
+        "HTTPError",
+        "ConnectionError",
+        "ConnectionResetError",
+        "ConnectionRefusedError",
+        "ConnectionAbortedError",
+        "SSLError",
+        "gaierror",
+        "OSError",
+    }
+)
+
+# A provider's own refusal raised before the request is sent (so it bills nothing),
+# anchored to the start of the message so a transcript line or tag later cannot match.
+_UNBILLED_PREFIX_RES = (
+    re.compile(r"^gemini api request failed \(http \d", re.IGNORECASE),  # non-200 reply before any chunk
+    re.compile(r"^gemini \S+ audio encode failed", re.IGNORECASE),  # local encode, no request sent
+    re.compile(r"^gemini chunk request .* inline cap", re.IGNORECASE),  # refused before sending
+    re.compile(r"^asr provider .+ has no api key$", re.IGNORECASE),  # config, no request sent
+    re.compile(r"^asr provider .+ needs an api key", re.IGNORECASE),  # config, no request sent
+    re.compile(r"^asr provider .+ audio file not found$", re.IGNORECASE),  # no request sent
+)
+
+
+def _result_billed(result):
+    """Whether a transcription result reports a billed cost (a hosted request that ran)."""
+    cost = getattr(result, "cost_usd", None)
+    return isinstance(cost, (int, float)) and not isinstance(cost, bool) and math.isfinite(cost) and cost > 0
+
+
 def _hosted_failure_billed(e):
     """Whether a hosted failure may have billed and therefore counts as a strike.
 
-    Spending-limit refusals happen before the request is sent, and setup/transport
-    failures (no key, unreachable service, refused connection) bill nothing. A failure
-    that reports its billed cost, or a provider error that is not one of those
-    pre-request/transport paths, counts so a permanently refused episode is capped."""
+    Decided from the error type and its ``cost_usd`` field, plus the provider layer's own
+    structured transport wrapper -- never by scanning the whole message, which can carry
+    transcript text or tags. Spending-limit refusals and pre-request failures bill nothing;
+    a read timeout after send is counted, because the request may still have been billed."""
     if isinstance(e, asr_provider.ASRSpendLimitError):
         return False
     if not isinstance(e, asr_provider.ASRProviderError):
@@ -2147,39 +2198,24 @@ def _hosted_failure_billed(e):
     if isinstance(reported, (int, float)) and not isinstance(reported, bool):
         if math.isfinite(reported) and reported > 0:
             return True
-    msg = str(e).lower()
-    unbilled = (
-        "request failed (urlerror)",
-        "request failed (httperror)",
-        "request failed (oserror)",
-        "request failed (timeouterror)",
-        "request failed (connectionerror)",
-        "request failed (connectionreseterror)",
-        "request failed (connectionrefusederror)",
-        "request failed (connectionabortederror)",
-        "request failed (sslerror)",
-        "request failed (gaierror)",
-        "request failed (http ",  # Gemini's non-200 HTTP reply, before any chunk was billed
-        "unreachable",
-        "connection refused",
-        "timed out",
-        "timeout",
-        "temporary failure in name resolution",
-        "no route to host",
-        "name or service not known",
-        "needs an api key",
-        "has no api key",
-        "audio file not found",
-        "audio encode failed",
-        "inline cap",
-        "spending limit",
-        "limit reached",
-    )
-    return not any(marker in msg for marker in unbilled)
+    msg = str(e)
+    wrapped = _REQUEST_FAILED_RE.match(msg)
+    if wrapped is not None:
+        return wrapped.group("kind") not in _UNBILLED_TRANSPORT_KINDS
+    return not any(pattern.match(msg) for pattern in _UNBILLED_PREFIX_RES)
 
 
-def _record_hosted_failure_retry_state(stem, video, e, msg):
-    """Count this failure when it billed; return crash fields and the dashboard detail.
+def _clear_hosted_retry_record(stem):
+    """Drop the crash sidecar that holds the hosted retry count: the episode committed."""
+    for crash_path in {common.out_path(stem + HOSTED_RETRY_CRASH_SUFFIX), out_for(stem + HOSTED_RETRY_CRASH_SUFFIX)}:
+        try:
+            os.remove(crash_path)
+        except OSError:
+            pass
+
+
+def _bump_hosted_retry_state(stem, video, msg, *, increment):
+    """The crash fields and dashboard detail for a hosted strike (or a preserved count).
 
     Deleting the crash record clears the count and lets the next sweep retry the
     episode, because the count and key live in that record."""
@@ -2187,9 +2223,7 @@ def _record_hosted_failure_retry_state(stem, video, e, msg):
     if key is None:
         return {}, msg
     record = _read_hosted_retry_record(stem)
-    count = _hosted_retry_count(record, key)
-    if _hosted_failure_billed(e):
-        count += 1
+    count = _hosted_retry_count(record, key) + (1 if increment else 0)
     if count >= HOSTED_RETRY_LIMIT:
         detail = (
             f"Hosted speech failed {count} times in a row; paused until retried. "
@@ -2198,6 +2232,10 @@ def _record_hosted_failure_retry_state(stem, video, e, msg):
     else:
         detail = msg
     return {"consecutive_failures": count, "retry_key": key}, detail
+
+
+def _record_hosted_failure_retry_state(stem, video, e, msg):
+    return _bump_hosted_retry_state(stem, video, msg, increment=_hosted_failure_billed(e))
 
 
 def _record_episode_failure(video, e):
@@ -2215,6 +2253,7 @@ def _record_episode_failure(video, e):
     msg = str(e)
     extra = {}
     detail = msg
+    stage_outcome = None
     if isinstance(e, asr_provider.ASRProviderError):
         try:
             hosted = _provider_name() is not None
@@ -2222,10 +2261,17 @@ def _record_episode_failure(video, e):
             hosted = False
         if hosted:
             extra, detail = _record_hosted_failure_retry_state(stem, video, e, msg)
-            try:
-                common.write_stage(stem, "transcribe", "backend-unreachable", detail)
-            except (OSError, ValueError):
-                pass
+            stage_outcome = "backend-unreachable"
+    elif getattr(e, HOSTED_BILLED_COMMIT_ATTR, False):
+        # A billed hosted transcription committed its words, then the text stage crashed;
+        # the next sweep would re-bill the whole episode, so this counts as a strike.
+        extra, detail = _bump_hosted_retry_state(stem, video, msg, increment=True)
+        stage_outcome = "crashed"
+    if stage_outcome is not None:
+        try:
+            common.write_stage(stem, "transcribe", stage_outcome, detail)
+        except (OSError, ValueError):
+            pass
     try:
         doc = {"path": video, "exc_type": type(e).__name__, "msg": msg, "time": time.time()}
         doc.update(extra)

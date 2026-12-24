@@ -817,6 +817,7 @@ def test_a_read_timeout_after_send_counts_as_a_possible_bill():
     [
         "Gemini API request failed (HTTP 503): overloaded",
         "ASR provider 'gemini' has no API key",
+        "ASR provider 'gemini' needs an API key: set the environment variable GEMINI_KEY",
         "ASR provider 'gemini' audio file not found",
         "Gemini mp3 audio encode failed: no ffmpeg",
         "Gemini chunk request (2000000 bytes) exceeds the 1048576 byte inline cap",
