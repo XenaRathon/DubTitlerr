@@ -306,7 +306,7 @@ def test_requests_send_no_word_list_and_preserve_punctuation(tmp_path, monkeypat
     assert "Authorization" not in call["headers"]
     assert SECRET not in call["url"]
     body = call["json"]
-    assert body["generationConfig"]["maxOutputTokens"] == 262144
+    assert 512 <= body["generationConfig"]["maxOutputTokens"] <= 8192
     assert body["generationConfig"]["audioTranscriptionConfig"] == {
         "mode": "VERBATIM",
         "languageCodes": ["en-US"],
@@ -364,6 +364,34 @@ def test_cost_estimate_covers_a_22_minute_episode_and_is_unknown_without_duratio
     assert provider.estimate_cost(_request(wav, duration_seconds=0.0)) is None
     assert m.OUTPUT_TOKENS_PER_MINUTE == 175.0
     assert m.ESTIMATED_COST_22_MIN_USD == pytest.approx(0.070125, abs=1e-6)
+
+
+def test_max_output_tokens_for_seconds_is_bounded_by_chunk_length():
+    m = _mod()
+    ten_minutes = m.max_output_tokens_for_seconds(600.0)
+    one_minute = m.max_output_tokens_for_seconds(60.0)
+    assert m.MAX_OUTPUT_TOKENS == 8192
+    assert 1750 <= ten_minutes <= m.MAX_OUTPUT_TOKENS
+    assert 175 <= one_minute < ten_minutes
+    assert ten_minutes * m.OUTPUT_USD_PER_MILLION_TOKENS / 1_000_000.0 <= 0.08
+    assert m.max_output_tokens_for_seconds(None) <= m.MAX_OUTPUT_TOKENS
+
+
+def test_each_chunk_request_is_capped_by_its_own_duration(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    transport = FakeTransport(
+        _timed_doc("a", [("a", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+        _timed_doc("b", [("b", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 800}),
+    )
+    provider = _gemini(transport)
+
+    provider.run(_request(wav, duration_seconds=700.0))
+
+    caps = [call["json"]["generationConfig"]["maxOutputTokens"] for call in transport.calls]
+    assert len(caps) == 2
+    assert all(0 < cap <= 8192 for cap in caps)
+    assert caps[1] < caps[0], "the shorter second chunk needs fewer output tokens than the first"
 
 
 def test_billed_cost_comes_from_usage_and_settles_the_spending_ledger(tmp_path, monkeypatch):
@@ -435,6 +463,33 @@ def test_a_rejected_chunk_never_records_less_than_the_estimated_reservation(tmp_
         provider.run(request)
 
     assert spend_ledger.monthly_spend_usd() == pytest.approx(provider.estimate_cost(request), abs=1e-12)
+
+
+@pytest.mark.parametrize("failure", [OSError("connection reset"), TimeoutError("timed out")])
+def test_costs_of_earlier_billed_chunks_are_recorded_when_a_later_chunk_fails(tmp_path, monkeypatch, failure):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=700.0, rate=100, quiet_s=(500.0, 501.0))
+    transport = FakeTransport(
+        _timed_doc("a", [("a", 0.1, 0.2)], usage={"promptTokenCount": 8000, "candidatesTokenCount": 100000}),
+        failure,
+    )
+    provider = _gemini(transport)
+    request = _request(wav, duration_seconds=700.0)
+    billed = (8000 * 1.25 + 100000 * 7.50) / 1_000_000.0
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(request)
+
+    assert "request failed" in str(raised.value).lower()
+    assert raised.value.cost_usd == pytest.approx(billed, abs=1e-9)
+    assert len(transport.calls) == 2
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(billed, abs=1e-9)
+    with spend_ledger._locked(spend_ledger.ledger_path()):
+        entries = spend_ledger._read_ledger(spend_ledger.ledger_path())["entries"]
+    assert len(entries) == 1
+    assert entries[0]["status"] == "failed"
+    assert entries[0]["amount_usd"] == pytest.approx(billed, abs=1e-9)
+    assert billed > provider.estimate_cost(request)
 
 
 def test_missing_usage_keeps_the_estimated_reservation_instead_of_zero(tmp_path, monkeypatch):
@@ -523,7 +578,8 @@ def test_a_repeated_line_on_a_stop_reply_is_kept_as_speech(tmp_path, monkeypatch
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
     wav = _write_wav(tmp_path / "episode.wav")
     lines = "\n".join(["Forever"] * 6)
-    transport = FakeTransport(_timed_doc(lines, [("Forever", 0.1, 0.2)], finish="STOP"))
+    words = [("Forever", 0.1 + i * 0.1, 0.15 + i * 0.1) for i in range(6)]
+    transport = FakeTransport(_timed_doc(lines, words, finish="STOP"))
     provider = _gemini(transport)
 
     result = provider.run(_request(wav, duration_seconds=1.0))
@@ -731,6 +787,19 @@ def test_a_word_with_invalid_offsets_is_refused_never_silently_dropped(tmp_path,
         provider.run(_request(wav, duration_seconds=1.0))
 
     assert "untimed" in str(raised.value).lower() or "word timestamps" in str(raised.value).lower()
+
+
+def test_a_word_in_reply_text_missing_from_timed_words_is_refused_not_dropped(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    doc = _timed_doc("Dont shoot him", [("Dont", 0.1, 0.3), ("him", 0.5, 0.7)])
+    provider = _gemini(FakeTransport(doc))
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(_request(wav, duration_seconds=1.0))
+
+    message = str(raised.value).lower()
+    assert "missing" in message and "timed words" in message
 
 
 def test_duration_value_requires_finite_non_negative_numbers():
