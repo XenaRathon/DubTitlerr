@@ -134,3 +134,43 @@ def test_known_stems_stores_the_walk_start_not_the_walk_end(tmp_path, monkeypatc
     assert filled_at == 100.0, "walk START, so cache_age_s covers the walk's own duration"
     assert expiry > 130.0
     assert stems_ == [str(media / "ep")]
+
+
+def test_a_failed_episode_exposes_its_reason_on_the_status_route(tok, tmp_path, monkeypatch):
+    media = tmp_path / "media" / "Show A" / "Season 1"
+    media.mkdir(parents=True)
+    stem = str(media / "Show A - S01E01")
+    (tmp_path / "media" / "Show A" / "Season 1" / "Show A - S01E01.mkv").write_bytes(b"x" * 1000)
+    (tmp_path / "media" / "Show A" / "Season 1" / "Show A - S01E01.dubtitles.stages.json").write_text(
+        '{"transcribe": {"outcome": "backend-unreachable", "detail": "hosted service busy: out of credit", "at": 100.0}}'
+    )
+    (tmp_path / "media" / "Show A" / "Season 1" / "Show A - S01E01.dubtitles.crash.json").write_text(
+        '{"path": "x", "exc_type": "ASRProviderError", "msg": "hosted service busy: out of credit", "time": 100.0}'
+    )
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (time.monotonic() + 600, [stem], time.monotonic()))
+
+    status, payload = review_server.route("GET", "/api/status", {}, tok)
+
+    assert status == 200
+    ep = payload["episodes"][0]
+    assert ep["stage"] == "failed"
+    assert ep["last_outcome"] == "backend-unreachable"
+    assert ep["failure_reason"] == "hosted service busy: out of credit"
+
+
+def test_a_failed_episode_falls_back_to_the_crash_record_when_the_stage_has_no_detail(tok, tmp_path, monkeypatch):
+    media = tmp_path / "media" / "Show A" / "Season 1"
+    media.mkdir(parents=True)
+    stem = str(media / "Show A - S01E01")
+    (tmp_path / "media" / "Show A" / "Season 1" / "Show A - S01E01.mkv").write_bytes(b"x" * 1000)
+    (tmp_path / "media" / "Show A" / "Season 1" / "Show A - S01E01.dubtitles.stages.json").write_text(
+        '{"transcribe": {"outcome": "backend-unreachable", "at": 100.0}}'
+    )
+    (tmp_path / "media" / "Show A" / "Season 1" / "Show A - S01E01.dubtitles.crash.json").write_text(
+        '{"path": "x", "exc_type": "ASRProviderError", "msg": "out of credit from crash record", "time": 100.0}'
+    )
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (time.monotonic() + 600, [stem], time.monotonic()))
+
+    _, payload = review_server.route("GET", "/api/status", {}, tok)
+
+    assert payload["episodes"][0]["failure_reason"] == "out of credit from crash record"
