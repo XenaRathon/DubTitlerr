@@ -643,9 +643,12 @@ from its `.dubtitles.done` stamp, not from the publisher's own `OUTPUT_MODE`:
 
 A stamp is eligible when it describes the current video, records a delivery mode, and is
 current in both build tiers. A stamp behind **only** the text tier is still eligible when a
-human verdict changed one of that episode's lines (a rejection keeps the original text and
-does not qualify; a stamp behind the transcribe tier, a changed video, or an absent stamp is
-skipped). A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
+human verdict changed one of that episode's lines and the delivered file actually carries
+that change: the verdict's recorded time is no later than the stamp's video `mtime` (or
+`sidecar_mtime` for sidecar deliveries), or the human wording appears in the delivered
+sidecar text. A rejection keeps the original text and does not qualify; a stamp behind the
+transcribe tier, a changed video, an absent stamp, or an episode with a `.dubtitles.fail`
+marker is skipped. A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
 downloaded from the public repo) is skipped too and never exported as this install's own work.
 At export time a stamp that is
 missing, unreadable or records an unknown mode also fails closed instead of extracting the
@@ -663,8 +666,12 @@ fingerprint includes the delivered sidecar's recorded identity so a correction r
 sidecar (`<stem><OUTPUT_SUFFIX>.ass`/`.srt`) or an embedded subtitle track titled
 `Dubtitles`: one `show | episode | why | status` row per candidate. It changes nothing on
 disk or in git. A real run (`--backfill`, or `tools/publish_subtitles.sh --backfill` with
-`PUBLISH_APPLY=1`) exports and pushes only those own subtitles; every entry published this way is
-marked
+`PUBLISH_APPLY=1`) exports and pushes only what is provably a finished DubTitlerr delivery:
+an embedded `Dubtitles` track in the video counts by itself; a sidecar requires no
+`.dubtitles.fail` marker, no failed or refused stage, a finished `mux: ok` stage record that is
+not older than the sidecar (a newer sidecar is a queued rebuild), and no pending unresolved
+queue entries. Anything else, including a `.dubtitles.fail` marker on any episode, is skipped
+and listed with its reason (status `skipped`). Every entry published this way is marked
 `partially_reviewed` or `unreviewed`, never `reviewed`, and existing manifest entries whose
 files exist are retained. Subtitles downloaded from elsewhere (shared `origin` stamps) and
 episodes with a `.dubtitles.done` record stay skipped; an embedded subtitle track whose
