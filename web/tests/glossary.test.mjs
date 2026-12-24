@@ -203,7 +203,7 @@ test('community preview summary lists every added kind exactly', async () => {
     added: {
       names: ['Nami', 'Chopper'],
       phrases: ['Gear Two'],
-      hard_fixes: { luffy: 'Monkey D. Luffy' },
+      hard_fixes: {},
       arc_aliases: { A: 'Alpha' },
       arc_waived: ['S1'],
       fields: { wiki: 'https://example.fandom.com', initial_prompt: 'Prompt' },
@@ -213,7 +213,6 @@ test('community preview summary lists every added kind exactly', async () => {
     'Name: Nami',
     'Name: Chopper',
     'Phrase: Gear Two',
-    'Fix: luffy → Monkey D. Luffy',
     'Arc alias: A → Alpha',
     'Arc waived: S1',
     'Field wiki: https://example.fandom.com',
@@ -223,18 +222,37 @@ test('community preview summary lists every added kind exactly', async () => {
   assert.deepEqual(previewAddedSummary(null), []);
 });
 
-test('community skipped summary lists unsafe hard fixes with the reason', async () => {
+test('community hard fix choices are listed separately for the user to tick', async () => {
+  const { previewHardFixChoices } = await import('../src/lib/glossary.js');
+  assert.deepEqual(
+    previewHardFixChoices({
+      available_hard_fixes: { luffy: 'Monkey D. Luffy', the: 'teh' },
+    }),
+    [
+      { key: 'luffy', value: 'Monkey D. Luffy', label: 'Fix: luffy → Monkey D. Luffy' },
+      { key: 'the', value: 'teh', label: 'Fix: the → teh' },
+    ],
+  );
+  assert.deepEqual(previewHardFixChoices({ available_hard_fixes: {} }), []);
+  assert.deepEqual(previewHardFixChoices(null), []);
+});
+
+test('community skipped summary lists skipped shared names with the reason', async () => {
   const { previewSkippedSummary } = await import('../src/lib/glossary.js');
   assert.deepEqual(
     previewSkippedSummary({
       skipped_reasons: [
-        { field: 'hard_fixes', key: 'luffy', reason: 'matches a local name' },
-        { field: 'hard_fixes', key: 'the', reason: 'ordinary single English word' },
+        {
+          field: 'names',
+          key: 'Sanjo',
+          reason: "would change the local hard-fix value word 'Sanji' to 'Sanjo'",
+        },
+        { field: 'names', key: 'Strow', reason: "would change the local phrase word 'Straw' to 'Strow'" },
       ],
     }),
     [
-      'Skipped: hard_fixes luffy — matches a local name',
-      'Skipped: hard_fixes the — ordinary single English word',
+      "Skipped: names Sanjo — would change the local hard-fix value word 'Sanji' to 'Sanjo'",
+      "Skipped: names Strow — would change the local phrase word 'Straw' to 'Strow'",
     ],
   );
   assert.deepEqual(previewSkippedSummary({ skipped_reasons: [] }), []);

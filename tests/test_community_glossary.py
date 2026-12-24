@@ -435,14 +435,13 @@ def test_merge_only_adds_keeps_local_order_unknown_keys_and_reports_conflicts():
     assert report["added"]["names"] == ["Nami", "Chopper"]
     assert report["added"]["phrases"] == ["Gear Two"]
     assert report["added"]["hard_fixes"] == {}
+    assert report["available_hard_fixes"] == {"Luffy": "Monkey D. Luffy"}
     assert report["added"]["arc_aliases"] == {"B": "Gamma"}
     assert report["added"]["arc_waived"] == ["S2"]
     assert report["skipped"]["names"] == ["luffy", "Zoro", "nami"]
     assert report["skipped"]["phrases"] == ["gear five"]
-    assert report["skipped"]["hard_fixes"] == ["sanji", "Luffy"]
-    assert any(
-        r["field"] == "hard_fixes" and r["key"] == "Luffy" and "name" in r["reason"].lower() for r in report["skipped_reasons"]
-    )
+    assert report["skipped"]["hard_fixes"] == ["sanji"]
+    assert report["skipped_reasons"] == []
     assert report["skipped"]["arc_aliases"] == []
     assert report["skipped"]["arc_waived"] == ["S1"]
     conflict_fields = {(c["field"], c.get("key")) for c in report["conflicts"]}
@@ -454,112 +453,91 @@ def test_merge_only_adds_keeps_local_order_unknown_keys_and_reports_conflicts():
     assert ("arc_aliases", "A") in conflict_fields
 
 
-def test_merge_skips_hard_fixes_that_would_change_local_entries_in_effect():
+def test_merge_lists_hard_fixes_as_choices_and_adds_only_selected():
     local = {
         "show": "Probe",
         "names": ["Zoro", "Luffy"],
         "phrases": ["Gear Five", "Monkey D. Luffy"],
-        "hard_fixes": {"gomu gomu": "Gum Gum", "rufy": "Ruffy", "pistol": "Monkey D. Luffy"},
+        "hard_fixes": {"gomu gomu": "Gum Gum", "zoro": "Roronoa Zoro"},
     }
     shared = {
         "show": "Probe",
         "names": [],
         "phrases": [],
         "hard_fixes": {
-            "zoro": "Zolo",
+            "zoro": "Different Zoro",
+            "gomu gomu": "Gum Gum",
             "luffy": "Monkey",
-            "gear five": "Gear 5",
-            "monkey d. luffy": "Manny",
-            "gum gum": "Gum",
             "the": "teh",
             "gomu gomu no": "Rubber",
+            "zoro's": "Zolo's",
             "rufy is": "Ruffy is",
-            "pistol whip": "Pistol Whip",
-            "gear": "Gear",
-            "monkey d": "Monkey",
-            "monkey": "Monkey",
-            "safe fix": "Safe Fix",
         },
     }
     before = copy.deepcopy(local)
     merged, report = cg.merge_into(local, shared)
     assert local == before
-    assert merged["hard_fixes"] == {**before["hard_fixes"], "safe fix": "Safe Fix", "rufy is": "Ruffy is"}
-    assert report["added"]["hard_fixes"] == {"safe fix": "Safe Fix", "rufy is": "Ruffy is"}
-    unsafe = (
-        "zoro",
-        "luffy",
-        "gear five",
-        "monkey d. luffy",
-        "gum gum",
-        "the",
-        "gomu gomu no",
-        "pistol whip",
-        "gear",
-        "monkey d",
-        "monkey",
-    )
-    for key in unsafe:
-        assert key in report["skipped"]["hard_fixes"], key
-        assert key not in merged["hard_fixes"], key
-    reasons = {(r["field"], r["key"]): r["reason"].lower() for r in report["skipped_reasons"]}
-    assert "name" in reasons[("hard_fixes", "zoro")]
-    assert "phrase" in reasons[("hard_fixes", "gear five")]
-    assert "hard-fix value" in reasons[("hard_fixes", "gum gum")]
-    assert "ordinary" in reasons[("hard_fixes", "the")]
-    assert "local" in reasons[("hard_fixes", "gomu gomu no")]
-    # Add-only in effect, not just in the file: the corrected line must be unchanged.
-    line = "Zoro and Luffy use the gomu gomu no pistol, rufy! Gear Five and Monkey D. Luffy."
-    assert glossary.correct(line, glossary.load_dict(merged)) == glossary.correct(line, glossary.load_dict(local))
+    assert merged["hard_fixes"] == before["hard_fixes"]
+    assert report["added"]["hard_fixes"] == {}
+    assert report["available_hard_fixes"] == {
+        "luffy": "Monkey",
+        "the": "teh",
+        "gomu gomu no": "Rubber",
+        "zoro's": "Zolo's",
+        "rufy is": "Ruffy is",
+    }
+    assert report["skipped"]["hard_fixes"] == ["gomu gomu"]
+    assert report["skipped_reasons"] == []
+    assert [c for c in report["conflicts"] if c["field"] == "hard_fixes"] == [
+        {"field": "hard_fixes", "key": "zoro", "local": "Roronoa Zoro", "shared": "Different Zoro"}
+    ]
+
+    chosen, chosen_report = cg.merge_into(local, shared, selected_hard_fixes=["the", "luffy", "zoro", "missing"])
+    assert chosen["hard_fixes"] == {**before["hard_fixes"], "luffy": "Monkey", "the": "teh"}
+    assert chosen_report["added"]["hard_fixes"] == {"luffy": "Monkey", "the": "teh"}
+    assert chosen_report["available_hard_fixes"] == {
+        "gomu gomu no": "Rubber",
+        "zoro's": "Zolo's",
+        "rufy is": "Ruffy is",
+    }
+    assert chosen_report["skipped"]["hard_fixes"] == ["gomu gomu"]
 
 
-def test_merge_skips_possessive_hyphenated_honorific_and_multi_word_keys_by_effect():
+def test_merge_skips_shared_names_that_would_change_local_words_and_shows_the_reason():
     local = {
         "show": "Probe",
-        "names": ["Zoro", "Luffy"],
-        "phrases": ["Gear Five"],
-        "hard_fixes": {"gomu gomu": "Gum Gum"},
+        "names": ["Zoro", "Nami"],
+        "phrases": ["Straw Hat"],
+        "hard_fixes": {"sanjy": "Sanji"},
     }
-    # (shared key, shared value, a line that contains the local entry in the form the key matches)
-    table = [
-        ("zoro's", "Zolo's", "Zoro's hat is here"),
-        ("luffy-kun", "Monkey", "Luffy-kun is here"),
-        ("luffy-sama", "Monkey", "Luffy-sama is here"),
-        ("monkey d. luffy", "Manny", "Monkey D. Luffy is here"),
-        ("gomu gomu no", "Rubber", "the gomu gomu no pistol"),
-    ]
-    shared = {"show": "Probe", "names": [], "phrases": [], "hard_fixes": {key: value for key, value, _ in table}}
-    merged, report = cg.merge_into(local, shared)
-    before = glossary.load_dict(local)
-    after = glossary.load_dict(merged)
-    for key, _value, line in table:
-        assert key in report["skipped"]["hard_fixes"], key
-        assert key not in merged["hard_fixes"], key
-        assert glossary.correct(line, before) == glossary.correct(line, after), key
-
-
-def test_merge_keeps_adding_legitimate_new_fixes_that_change_nothing_local():
-    local = {"show": "Probe", "names": ["Zoro", "Luffy"], "phrases": [], "hard_fixes": {}}
     shared = {
-        "hard_fixes": {
-            "zolo": "Zoro",
-            "loofy": "Luffy",
-            "kaelin": "Kaelin",
-            "ro ro no a": "Ro Ro No A",
-            "usopp": "Usopp",
-            "go mu go mu": "Gomu Gomu",
-        }
+        "show": "Probe",
+        "names": ["Sanjo", "Strow", "Chopper", "chopper"],
+        "phrases": ["Gear Two"],
+        "hard_fixes": {},
     }
+    before = copy.deepcopy(local)
     merged, report = cg.merge_into(local, shared)
-    assert merged["hard_fixes"] == shared["hard_fixes"]
-    assert report["added"]["hard_fixes"] == shared["hard_fixes"]
-    assert report["skipped"]["hard_fixes"] == []
+    assert local == before
+    assert merged["names"] == ["Zoro", "Nami", "Chopper"]
+    assert merged["phrases"] == ["Straw Hat", "Gear Two"]
+    assert report["added"]["names"] == ["Chopper"]
+    assert report["skipped"]["names"] == ["Sanjo", "Strow", "chopper"]
+    reasons = {(r["field"], r["key"]): r["reason"].lower() for r in report["skipped_reasons"]}
+    assert "hard-fix value" in reasons[("names", "Sanjo")]
+    assert "sanji" in reasons[("names", "Sanjo")] and "sanjo" in reasons[("names", "Sanjo")]
+    assert "phrase" in reasons[("names", "Strow")]
+    assert "straw" in reasons[("names", "Strow")] and "strow" in reasons[("names", "Strow")]
+    local_gloss = glossary.load_dict(local)
+    merged_gloss = glossary.load_dict(merged)
+    for line in ("Sanji cooks.", "Straw hat"):
+        assert glossary.correct(line, merged_gloss) == glossary.correct(line, local_gloss), line
 
 
 def test_merge_fills_empty_or_absent_scalars_and_containers():
     local = {"show": "", "names": [], "phrases": [], "hard_fixes": {}, "wiki": "", "wiki_scope": {}, "initial_prompt": ""}
     shared = valid_shared()
-    merged, report = cg.merge_into(local, shared)
+    merged, report = cg.merge_into(local, shared, selected_hard_fixes=["zoro"])
     assert merged["show"] == "Example Show"
     assert merged["wiki"] == "https://example.fandom.com"
     assert merged["wiki_scope"] == shared["wiki_scope"]
@@ -570,6 +548,8 @@ def test_merge_fills_empty_or_absent_scalars_and_containers():
     assert merged["arc_aliases"] == shared["arc_aliases"]
     assert merged["arc_waived"] == shared["arc_waived"]
     assert report["added"]["fields"]["show"] == "Example Show"
+    assert report["added"]["hard_fixes"] == shared["hard_fixes"]
+    assert report["available_hard_fixes"] == {}
     assert report["conflicts"] == []
 
 
@@ -623,7 +603,8 @@ def test_merge_curated_local_glossary_survives_a_disagreeing_download_exactly():
         elif value not in ("", None, [], {}):
             assert merged[key] == value
     assert merged["hard_fixes"][fix_key] == fix_value
-    assert merged["hard_fixes"]["a brand new fix"] == "A Brand New Fix"
+    assert "a brand new fix" not in merged["hard_fixes"]
+    assert report["available_hard_fixes"] == {"a brand new fix": "A Brand New Fix"}
     assert any(c["field"] == "hard_fixes" and c["local"] == fix_value and c["shared"] == "WRONG FIX" for c in report["conflicts"])
     assert "A Brand New Name" in merged["names"]
     assert "A New Brand Name" not in merged["names"]

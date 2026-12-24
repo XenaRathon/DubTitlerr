@@ -360,13 +360,27 @@ test('community glossaries: preview shows exactly what would be added before any
             added: {
               names: ['Nami'],
               phrases: ['Gear Two'],
-              hard_fixes: { luffy: 'Monkey D. Luffy' },
+              hard_fixes: {},
               arc_aliases: {},
               arc_waived: [],
               fields: {},
             },
-            skipped: { names: [], phrases: [], hard_fixes: [], arc_aliases: [], arc_waived: [], fields: [] },
-            skipped_reasons: [{ field: 'hard_fixes', key: 'the', reason: 'ordinary single English word' }],
+            available_hard_fixes: { luffy: 'Monkey D. Luffy', the: 'teh' },
+            skipped: {
+              names: ['Sanjo'],
+              phrases: [],
+              hard_fixes: [],
+              arc_aliases: [],
+              arc_waived: [],
+              fields: [],
+            },
+            skipped_reasons: [
+              {
+                field: 'names',
+                key: 'Sanjo',
+                reason: "would change the local hard-fix value word 'Sanji' to 'Sanjo'",
+              },
+            ],
             conflicts: [{ field: 'hard_fixes', key: 'zoro', local: 'Roronoa Zoro', shared: 'Wrong' }],
             rejected: [{ field: 'verified', reason: 'not a shareable key' }],
             changed: true,
@@ -401,11 +415,18 @@ test('community glossaries: preview shows exactly what would be added before any
   await page.getByRole('button', { name: 'Preview merge' }).click();
   await expect(page.getByText('Name: Nami')).toBeVisible();
   await expect(page.getByText('Phrase: Gear Two')).toBeVisible();
-  await expect(page.getByText('Fix: luffy → Monkey D. Luffy')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Shared hard fixes (tick to add)' })).toBeVisible();
+  await expect(page.getByText(/never added automatically/i)).toBeVisible();
+  const luffyFix = page.getByRole('checkbox', { name: 'Fix: luffy → Monkey D. Luffy' });
+  await expect(luffyFix).toBeVisible();
+  await expect(luffyFix).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Fix: the → teh' })).toBeVisible();
   await expect(page.getByText(/hard_fixes.*zoro/i)).toBeVisible();
   await expect(page.getByText(/verified/i)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'Skipped (not added)' })).toBeVisible();
-  await expect(page.getByText('Skipped: hard_fixes the — ordinary single English word')).toBeVisible();
+  await expect(
+    page.getByText("Skipped: names Sanjo — would change the local hard-fix value word 'Sanji' to 'Sanjo'"),
+  ).toBeVisible();
   expect(applyPosts).toBe(0);
 });
 
@@ -454,6 +475,7 @@ test('community glossaries: an admin applies the preview with expected_version',
               arc_waived: [],
               fields: {},
             },
+            available_hard_fixes: { luffy: 'Monkey D. Luffy', the: 'teh' },
             skipped: { names: [], phrases: [], hard_fixes: [], arc_aliases: [], arc_waived: [], fields: [] },
             conflicts: [],
             rejected: [],
@@ -485,6 +507,7 @@ test('community glossaries: an admin applies the preview with expected_version',
   });
   await openGlossary(page);
   await page.getByRole('button', { name: 'Preview merge' }).click();
+  await page.getByRole('checkbox', { name: 'Fix: luffy → Monkey D. Luffy' }).check();
   await page.getByRole('button', { name: 'Download / update' }).click();
   await expect(page.locator('.notice.success').first()).toBeVisible();
   expect(posted).toEqual({
@@ -492,6 +515,7 @@ test('community glossaries: an admin applies the preview with expected_version',
     entry: 'tvdb:42',
     expected_version: 'v1',
     expected_sha256: 'a'.repeat(64),
+    selected_hard_fixes: ['luffy'],
   });
 });
 
@@ -534,6 +558,7 @@ test('community glossaries: a remote content change refuses the apply with 409',
               arc_waived: [],
               fields: {},
             },
+            available_hard_fixes: {},
             skipped: { names: [], phrases: [], hard_fixes: [], arc_aliases: [], arc_waived: [], fields: [] },
             conflicts: [],
             rejected: [],
@@ -572,6 +597,7 @@ test('community glossaries: a remote content change refuses the apply with 409',
     entry: 'tvdb:42',
     expected_version: 'v1',
     expected_sha256: 'a'.repeat(64),
+    selected_hard_fixes: [],
   });
 });
 
@@ -626,11 +652,19 @@ test('previews and applies a real community glossary download from the fixture s
   await page.getByRole('button', { name: 'Preview merge' }).click();
   await expect(page.getByText('Name: Nami')).toBeVisible();
   await expect(page.getByText('Phrase: Gear Two')).toBeVisible();
-  await expect(page.getByText('Fix: luffy → Monkey D. Luffy')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Shared hard fixes (tick to add)' })).toBeVisible();
+  await expect(page.getByRole('checkbox', { name: 'Fix: luffy → Monkey D. Luffy' })).not.toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Fix: the → teh' })).not.toBeChecked();
   await expect(page.getByText(/Rejected: verified/i)).toBeVisible();
-  await expect(page.getByText('Skipped: hard_fixes the — ordinary single English word')).toBeVisible();
-  await expect(page.getByText(/Shared hard fixes are applied longest-phrase first/i)).toBeVisible();
+  await expect(page.getByText(/never added automatically/i)).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Fix: luffy → Monkey D. Luffy' }).check();
+  await page.getByRole('checkbox', { name: 'Fix: the → teh' }).check();
+  const applyRequest = page.waitForRequest(
+    (req) => req.url().includes('/api/community/glossaries/apply') && req.method() === 'POST',
+  );
   await page.getByRole('button', { name: 'Download / update' }).click();
+  const posted = (await applyRequest).postDataJSON() as { selected_hard_fixes?: string[] };
+  expect(posted.selected_hard_fixes?.slice().sort()).toEqual(['luffy', 'the']);
   await expect(page.getByText(/Downloaded\. Added only the new entries/)).toBeVisible();
   await expect(page.getByRole('cell', { name: 'Nami', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Preview merge' }).click();

@@ -407,14 +407,13 @@ def test_preview_lists_exact_additions_conflicts_and_rejected_fields_without_wri
     assert preview["added"]["names"] == ["Nami", "Chopper"]
     assert preview["added"]["phrases"] == ["Gear Two"]
     assert preview["added"]["hard_fixes"] == {}
+    assert preview["available_hard_fixes"] == {"Luffy": "Monkey D. Luffy"}
     assert preview["added"]["arc_aliases"] == {"A": "Alpha"}
     assert preview["added"]["arc_waived"] == ["S1"]
     assert preview["added"]["fields"] == {}
     assert preview["changed"] is True and preview["update_available"] is True
-    assert preview["skipped"]["hard_fixes"] == ["sanji", "Luffy"]
-    assert any(
-        r["field"] == "hard_fixes" and r["key"] == "Luffy" and "name" in r["reason"].lower() for r in preview["skipped_reasons"]
-    )
+    assert preview["skipped"]["hard_fixes"] == ["sanji"]
+    assert preview["skipped_reasons"] == []
     assert any(c["field"] == "hard_fixes" and c["key"] == "zoro" and c["local"] == "Roronoa Zoro" for c in preview["conflicts"])
     rejected_fields = {r["field"] for r in preview["rejected"]}
     assert {"verified", "flagged", "unknown_shared"} <= rejected_fields
@@ -423,8 +422,9 @@ def test_preview_lists_exact_additions_conflicts_and_rejected_fields_without_wri
     assert [f for f in gdir.iterdir() if f.name.startswith(".glossary-")] == []
 
 
-def test_preview_reports_unsafe_hard_fixes_as_skipped_with_reasons(server, gdir):
+def test_preview_lists_new_hard_fixes_as_opt_in_choices_without_writing(server, gdir):
     local = _local_data()
+    local["names"] = ["Luffy"]
     local["phrases"] = ["Gear Five"]
     local["hard_fixes"] = {"gomu gomu": "Gum Gum"}
     p = _put_local(gdir, local)
@@ -439,6 +439,8 @@ def test_preview_reports_unsafe_hard_fixes_as_skipped_with_reasons(server, gdir)
                 "the": "teh",
                 "gomu gomu no": "Rubber",
                 "xyzzy": "Plugh",
+                "gomu gomu": "Gum Gum",
+                "zoro's": "Zolo's",
             },
         }
     )
@@ -447,12 +449,50 @@ def test_preview_reports_unsafe_hard_fixes_as_skipped_with_reasons(server, gdir)
     status, payload = cg.handle("GET", "/api/community/glossaries", {"show": SHOW, "entry": ENTRY_ID})
     assert status == 200, payload
     preview = payload["preview"]
-    assert preview["added"]["hard_fixes"] == {"xyzzy": "Plugh"}
-    assert preview["skipped"]["hard_fixes"] == ["luffy", "the", "gomu gomu no"]
+    assert preview["added"]["hard_fixes"] == {}
+    assert preview["available_hard_fixes"] == {
+        "luffy": "Monkey",
+        "the": "teh",
+        "gomu gomu no": "Rubber",
+        "xyzzy": "Plugh",
+        "zoro's": "Zolo's",
+    }
+    assert preview["skipped"]["hard_fixes"] == ["gomu gomu"]
+    assert preview["skipped_reasons"] == []
+    assert preview["added"]["names"] == []
+    assert preview["added"]["phrases"] == []
+    assert p.read_bytes() == before
+    assert [f for f in gdir.iterdir() if ".bak-" in f.name] == []
+
+
+def test_preview_skips_shared_names_that_would_change_local_words_with_reasons(server, gdir):
+    local = _local_data()
+    local["names"] = ["Zoro", "Nami"]
+    local["phrases"] = ["Straw Hat"]
+    local["hard_fixes"] = {"sanjy": "Sanji"}
+    p = _put_local(gdir, local)
+    before = p.read_bytes()
+    raw_bytes = _raw(
+        {
+            "show": SHOW,
+            "names": ["Sanjo", "Strow", "Chopper"],
+            "phrases": ["Gear Two"],
+            "hard_fixes": {},
+        }
+    )
+    entry = _entry(raw_bytes=raw_bytes)
+    _serve_entry(server, entry, raw_bytes)
+    status, payload = cg.handle("GET", "/api/community/glossaries", {"show": SHOW, "entry": ENTRY_ID})
+    assert status == 200, payload
+    preview = payload["preview"]
+    assert preview["added"]["names"] == ["Chopper"]
+    assert preview["added"]["phrases"] == ["Gear Two"]
+    assert preview["skipped"]["names"] == ["Sanjo", "Strow"]
     reasons = {(r["field"], r["key"]): r["reason"].lower() for r in preview["skipped_reasons"]}
-    assert "name" in reasons[("hard_fixes", "luffy")]
-    assert "ordinary" in reasons[("hard_fixes", "the")]
-    assert "local" in reasons[("hard_fixes", "gomu gomu no")]
+    assert "hard-fix value" in reasons[("names", "Sanjo")]
+    assert "sanji" in reasons[("names", "Sanjo")] and "sanjo" in reasons[("names", "Sanjo")]
+    assert "phrase" in reasons[("names", "Strow")]
+    assert "straw" in reasons[("names", "Strow")] and "strow" in reasons[("names", "Strow")]
     assert p.read_bytes() == before
     assert [f for f in gdir.iterdir() if ".bak-" in f.name] == []
 
@@ -493,6 +533,8 @@ def test_apply_adds_only_preserves_local_fixes_and_review_state_and_writes_one_a
     assert disk["names"] == before["names"] + ["Nami", "Chopper"]
     assert disk["phrases"] == before["phrases"] + ["Gear Two"]
     assert disk["hard_fixes"] == {"zoro": "Roronoa Zoro", "sanji": "Vinsmoke Sanji"}
+    assert payload["added"]["hard_fixes"] == {}
+    assert payload["available_hard_fixes"] == {"Luffy": "Monkey D. Luffy"}
     for key in ("verified", "flagged", "known", "acquired", "_curated", "unanchored_repair", "arc_tags", "unknown_key"):
         assert disk[key] == before[key], key
     assert disk["show"] == SHOW and disk["wiki"] == "https://local.fandom.com"
@@ -518,6 +560,102 @@ def test_apply_adds_only_preserves_local_fixes_and_review_state_and_writes_one_a
     assert again[0] == 200 and again[1]["changed"] is False and again[1]["backup"] is None
     assert sorted(f.name for f in gdir.iterdir() if ".bak-" in f.name) == backups
     assert json.loads(p.read_text(encoding="utf-8")) == disk
+
+
+def test_apply_adds_only_selected_hard_fixes_and_preserves_local_conflicts(server, gdir, capsys):
+    local = _local_data()
+    local["names"] = ["Luffy", "Zoro"]
+    local["phrases"] = ["Gear Five"]
+    local["hard_fixes"] = {"zoro": "Roronoa Zoro", "sanji": "Vinsmoke Sanji"}
+    p = _put_local(gdir, local)
+    raw_bytes = _raw(
+        {
+            "show": SHOW,
+            "names": [],
+            "phrases": [],
+            "hard_fixes": {
+                "zoro": "WRONG FIX",
+                "sanji": "Vinsmoke Sanji",
+                "Luffy": "Monkey D. Luffy",
+                "the": "teh",
+            },
+        }
+    )
+    entry = _entry(raw_bytes=raw_bytes)
+    _serve_entry(server, entry, raw_bytes)
+    version = _version(p)
+
+    status, payload = cg.handle(
+        "POST",
+        "/api/community/glossaries/apply",
+        {
+            "show": SHOW,
+            "entry": ENTRY_ID,
+            "expected_version": version,
+            "expected_sha256": entry["sha256"],
+            "selected_hard_fixes": ["Luffy", "zoro", "ghost"],
+        },
+        operator="session:root",
+        role="admin",
+    )
+
+    assert status == 200, payload
+    assert payload["changed"] is True
+    assert payload["added"]["hard_fixes"] == {"Luffy": "Monkey D. Luffy"}
+    assert payload["available_hard_fixes"] == {"the": "teh"}
+    assert payload["skipped"]["hard_fixes"] == ["sanji"]
+    assert any(c["field"] == "hard_fixes" and c["key"] == "zoro" and c["local"] == "Roronoa Zoro" for c in payload["conflicts"])
+    disk = json.loads(p.read_text(encoding="utf-8"))
+    assert disk["hard_fixes"] == {"zoro": "Roronoa Zoro", "sanji": "Vinsmoke Sanji", "Luffy": "Monkey D. Luffy"}
+    assert "the" not in disk["hard_fixes"] and "ghost" not in disk["hard_fixes"]
+    assert p.read_bytes()
+
+    # The alias key hard_fixes (a list of selected keys) opts in the remaining choice.
+    status, again = cg.handle(
+        "POST",
+        "/api/community/glossaries/apply",
+        {
+            "show": SHOW,
+            "entry": ENTRY_ID,
+            "expected_version": payload["version"],
+            "expected_sha256": entry["sha256"],
+            "hard_fixes": ["the"],
+        },
+        operator="session:root",
+        role="admin",
+    )
+    assert status == 200, again
+    assert again["added"]["hard_fixes"] == {"the": "teh"}
+    assert again["available_hard_fixes"] == {}
+    disk = json.loads(p.read_text(encoding="utf-8"))
+    assert disk["hard_fixes"]["the"] == "teh"
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "glossary download:" in ln]
+    assert len(lines) == 2
+
+
+@pytest.mark.parametrize("bad_selection", ["luffy", ["luffy", None], 7])
+def test_apply_refuses_a_malformed_hard_fix_selection_without_writing(server, gdir, bad_selection):
+    raw_bytes = _raw(_shared_data())
+    entry = _entry(raw_bytes=raw_bytes)
+    _serve_entry(server, entry, raw_bytes)
+    p = _put_local(gdir)
+    before = p.read_bytes()
+    status, payload = cg.handle(
+        "POST",
+        "/api/community/glossaries/apply",
+        {
+            "show": SHOW,
+            "entry": ENTRY_ID,
+            "expected_version": _version(p),
+            "expected_sha256": entry["sha256"],
+            "selected_hard_fixes": bad_selection,
+        },
+        role="admin",
+    )
+    assert status == 400, payload
+    assert isinstance(payload.get("error"), str) and payload["error"]
+    assert p.read_bytes() == before
+    assert [f for f in gdir.iterdir() if ".bak-" in f.name] == []
 
 
 def test_apply_refuses_a_remote_content_change_since_preview(server, gdir):
