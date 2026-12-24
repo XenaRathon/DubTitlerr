@@ -1415,14 +1415,20 @@ def queue_proposal(stem, queued, original, proposed, **fields):
     return "queued"
 
 
-def _reopen_unmatched_removals(stem, unmatched_removals):
+def _reopen_unmatched_removals(stem, unmatched_removals, store):
     """Reopen the review queue entry a Remove line verdict resolved when the rebuilt card no
     longer matches that removal, so the line is held and shown as a decision again.
 
     A removal verdict resolves the (original, proposed) queue entry when the reviewer saves
     it. If re-transcribe/reflow shifts the card outside the removal's window, the removal
     stops applying; without this the resolved entry would make queue_proposal() treat the
-    pair as settled and the line would ship unreviewed with nothing left in the inbox."""
+    pair as settled and the line would ship unreviewed with nothing left in the inbox.
+
+    Never reopen an entry a human already settled. The queue's resolved flag alone cannot
+    tell a removal-resolved entry from an accepted, rejected, corrected or superseded one,
+    so consult the decision store for a durable verdict on the pair, and also honour an
+    accepted queue flag or the superseded note. Only entries left resolved by the removal
+    itself are reopened."""
     queued = unresolved.items(stem)
     reopened = 0
     for removal in unmatched_removals:
@@ -1439,7 +1445,16 @@ def _reopen_unmatched_removals(stem, unmatched_removals):
         ]
         if not matches or any(not queued[i].get("resolved") for i in matches):
             continue
-        index = matches[-1]
+        if decisions.lookup(store, orig, proposed) is not None:
+            continue
+        reopenable = [
+            i
+            for i in matches
+            if queued[i].get("accepted") is not True and not str(queued[i].get("note", "") or "").startswith(SUPERSEDED_NOTE)
+        ]
+        if not reopenable:
+            continue
+        index = reopenable[-1]
         if not unresolved.reopen(stem, index):
             continue
         queued[index]["resolved"] = False
@@ -1496,7 +1511,7 @@ def _process_episode(conf_path):
     removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, conf)
     removed_flags = [i in removed_cards for i in range(len(conf))]
     if unmatched_removals:
-        reopened = _reopen_unmatched_removals(stem, unmatched_removals)
+        reopened = _reopen_unmatched_removals(stem, unmatched_removals, store)
         if reopened:
             log(f"  REOPENED {reopened} queue entry(ies) for unmatched Remove line verdict(s) in {os.path.basename(stem)}.")
         for removal in unmatched_removals:
