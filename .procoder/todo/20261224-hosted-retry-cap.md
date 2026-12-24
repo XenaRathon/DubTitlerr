@@ -6,7 +6,7 @@ Type: code
 Review: full
 Route: none
 Issue: #264
-Assigned: coder (first free)
+Assigned: coder (code-coder)
 Reason: repeated billing of the user's money; must be in 0.5.0 (user decision 2026-12-24).
 Owns: generate.py, common.py, review_server.py and web/ only if needed to retry from the page, tests/, docs/wiki (one line), changelog.d/, this file (Result only)
 Checkout: worktree /home/xena/work/code/DubTitlerr-retry, branch `fix/hosted-retry-cap`
