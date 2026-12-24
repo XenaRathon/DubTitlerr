@@ -6,7 +6,7 @@ Type: code
 Review: full
 Route: none
 Story: #255 part 2 (sprint 017)
-Assigned: coder (first free)
+Assigned: coder2 (code-coder2)
 Reason: moves every episode's state; must be reversible.
 Owns: state_store.py (or a new CLI module), tests/, docs/wiki (one section), changelog.d/, Dockerfiles only if needed, this file (Result only)
 Checkout: worktree /home/xena/work/code/DubTitlerr-state2, branch `feat/state-store-migrate`
