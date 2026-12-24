@@ -849,7 +849,9 @@ def write_words(
     """Persist the word list so a TEXT-tier change can re-run without the GPU.
 
     ``fallback`` (optional) records that a hosted provider failed and the transcript came from the local
-    faster-whisper model; it is output metadata only and never part of the cache identity.
+    faster-whisper model. A fallback transcript carries the LOCAL model and backend identity, not the
+    hosted provider's, so the cache and QC judge it as the local model that actually produced it; the
+    fallback object keeps the original hosted provider and reason as metadata.
 
     Written at exactly one point: AFTER punctuation.restore() has mutated word["text"]
     in place, and BEFORE reflow splits anything. That is what makes a replay free of the
@@ -876,7 +878,13 @@ def write_words(
         inferred_missing = []
     if confidence_missing_fields is None:
         confidence_missing_fields = inferred_missing
-    identity = decoder_identity()
+    if fallback:
+        identity = {
+            "model": fallback.get("model") or MODEL,
+            "backend": fallback.get("backend") or "faster-whisper",
+        }
+    else:
+        identity = decoder_identity()
     doc = {
         "schema_version": WORDS_SCHEMA_VERSION,
         "transcribe_version": TRANSCRIBE_VERSION,
@@ -884,7 +892,7 @@ def write_words(
         "initial_prompt": initial_prompt,
         "compute_type": COMPUTE,
         "beam_size": int(os.environ.get("WHISPER_BEAM_SIZE", "7")),
-        "backend": backend or identity.get("backend", _backend_name()),
+        "backend": identity.get("backend") or backend or _backend_name(),
     }
     for key in ("audiocpp_model", "audiocpp_family"):
         if key in identity:
@@ -1669,9 +1677,13 @@ def _transcribe_with_fallback(wav, duration_seconds=None):
         info = _fallback_info(provider_name or "hosted", e)
         log(
             f"asr fallback: hosted provider {info['provider']!r} failed ({type(e).__name__}: {e}); "
-            f"transcribing with local faster-whisper model={MODEL}"
+            f"transcribing with local faster-whisper model={MODEL} for the rest of this run"
         )
         local = _load_local_fallback_model()
+        # A hosted failure (no word timestamps, auth/out-of-credit, spending limit, ...) is not an
+        # episode-specific hiccup: switch the run's model to local so later episodes are neither sent
+        # to the failing provider nor billed again. The wrapper carries the fallback record for them.
+        globals()["WMODEL"] = _FallbackLocalModel(local, info)
         return _transcribe_local_wav(local, wav), info
 
 
@@ -1703,7 +1715,7 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     result = _coerce_asr_result(segs)
     words, segments = _segs_to_words(result)
     missing_fields = asr_result.missing_confidence_fields(result)
-    backend = _backend_name()
+    backend = (fallback or {}).get("backend") or _backend_name()
     audio_duration = _apply_audio_start_offset(words, segments, audio_duration, audio_start_time(video, idx))
     try:
         os.remove(fail)  # transcription finished -> clear in-flight mark
@@ -2016,10 +2028,16 @@ def _record_episode_failure(video, e):
     except OSError:
         pass
     msg = str(e)
-    try:
-        common.write_stage(stem, "transcribe", "backend-unreachable", msg)
-    except (OSError, ValueError):
-        pass
+    if isinstance(e, asr_provider.ASRProviderError):
+        try:
+            hosted = _provider_name() is not None
+        except asr_provider.ASRProviderError:
+            hosted = False
+        if hosted:
+            try:
+                common.write_stage(stem, "transcribe", "backend-unreachable", msg)
+            except (OSError, ValueError):
+                pass
     try:
         with open(out_for(stem + ".dubtitles.crash.json"), "w") as f:
             json.dump({"path": video, "exc_type": type(e).__name__, "msg": msg, "time": time.time()}, f)
