@@ -1,6 +1,6 @@
 # Community glossary repo: download and upload from the app
 
-Status: roadmap, target v1.0.0 or a later 1.x release (user, 2026-10-15). Design not decided.
+Status: superseded 2026-12-23 by community-sharing (#218)
 
 ## Today
 
