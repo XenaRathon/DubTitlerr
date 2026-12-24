@@ -664,3 +664,103 @@ def test_a_failed_request_that_may_have_billed_still_counts_as_a_strike(monkeypa
 
     assert len(_episode_requests(provider, clip)) == 3
     assert json.loads(open(stem + ".dubtitles.crash.json").read())["consecutive_failures"] == 3
+
+
+def test_the_retry_key_matches_before_and_after_the_model_load_for_a_custom_provider(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(_HostedProvider(clip_path=str(clip)))
+    provider.model = "custom-v2"
+    video = _episode(tmp_path)
+    monkeypatch.setattr(generate, "WMODEL", None)
+    before = generate._hosted_retry_key(str(video))
+    monkeypatch.setattr(generate, "WMODEL", asr_provider.ProviderModel(provider))
+    after = generate._hosted_retry_key(str(video))
+
+    assert before is not None
+    assert before == after, "the retry key must not depend on whether WMODEL has been loaded"
+
+
+def test_the_retry_key_is_identical_in_a_fresh_process_for_a_second_provider(tmp_path):
+    import subprocess
+
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    video = _episode(tmp_path)
+    script = r"""
+import json, os, sys, types
+fake = types.ModuleType("faster_whisper")
+class _W:
+    def __init__(self, *a, **k):
+        raise AssertionError("no local model")
+fake.WhisperModel = _W
+sys.modules["faster_whisper"] = fake
+sys.path.insert(0, sys.argv[1])
+import asr_provider, generate
+class OtherProvider(asr_provider.ASRProvider):
+    name = "otherhosted"
+    model = "other-v3"
+    def transcribe(self, request):
+        raise AssertionError("not called")
+asr_provider.register_provider("otherhosted", OtherProvider())
+generate.WMODEL = None
+before = generate._hosted_retry_key(sys.argv[2])
+generate.WMODEL = asr_provider.ProviderModel(asr_provider.create_provider("otherhosted"))
+after = generate._hosted_retry_key(sys.argv[2])
+print(json.dumps({"before": before, "after": after}))
+"""
+    env = dict(os.environ)
+    env["ASR_BACKEND"] = "otherhosted"
+    env["CONFIG_DIR"] = str(tmp_path / "config")
+    out = subprocess.run([sys.executable, "-c", script, repo, str(video)], env=env, capture_output=True, text=True, check=True)
+    got = json.loads(out.stdout.strip().splitlines()[-1])
+    assert got["before"] is not None
+    assert got["before"] == got["after"], got
+
+
+def test_a_custom_provider_model_keeps_the_cap_without_wmodel_loaded(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(
+        _HostedProvider(
+            clip_path=str(clip),
+            fail_episode=asr_provider.ASRProviderError("hosted reply refused", cost_usd=0.02),
+        )
+    )
+    provider.model = "custom-v2"
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(3):
+        generate.main()
+    assert len(_episode_requests(provider, clip)) == 3
+
+    monkeypatch.setattr(generate, "WMODEL", None)
+    assert generate._hosted_retry_capped(stem, str(video)) is True, "a fresh sweep must see the cap before loading the model"
+    created = []
+    real_create = asr_provider.create_provider
+    monkeypatch.setattr(asr_provider, "create_provider", lambda name: created.append(name) or real_create(name))
+    generate.main()
+    assert created == [], "a capped episode must not create the provider or load the model"
+    assert len(_episode_requests(provider, clip)) == 3
+
+
+def test_the_crash_record_is_written_with_write_json_atomic(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    hosted(_HostedProvider(clip_path=str(clip)))
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    crash_path = stem + ".dubtitles.crash.json"
+    written = []
+    real_write = common.write_json_atomic
+
+    def spy(path, obj, **kwargs):
+        written.append(path)
+        return real_write(path, obj, **kwargs)
+
+    monkeypatch.setattr(common, "write_json_atomic", spy)
+    generate._record_episode_failure(str(video), asr_provider.ASRProviderError("hosted reply refused", cost_usd=0.02))
+
+    assert crash_path in written, written
+    doc = json.loads(open(crash_path).read())
+    assert doc["msg"] == "hosted reply refused"
+    assert doc["consecutive_failures"] == 1
