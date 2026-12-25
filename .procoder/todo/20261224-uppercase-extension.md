@@ -116,6 +116,29 @@ Outcome: fixes the two critic nits on `ebb2efc`. `common.find_video` no longer r
 3. **Escalations.**
    - None.
 
+### Result (round 5)
+
+Outcome: closes the CodeQL path-injection alerts in `common.find_video` by resolving and containing every path before it is touched, and logs the same warning when `samefile` fails because the final vanished. Non-web callers and symlinked libraries keep working, and escaping paths are refused.
+
+1. **What changed.**
+   - `common.py`: added `contain_under(root, path)` copied verbatim from `DubTitlerr-applyq/common.py` (realpath + prefix check, dot segments refused, returns the resolved path); `find_video` now validates the episode directory and every candidate with it (optional `root` for callers with an explicit library root), uses only contained paths in `os.path.exists`/`os.listdir`, and returns `None` for escaping paths while preserving the on-disk spelling for valid symlinks.
+   - `mux.py`: `samefile`'s `FileNotFoundError` branch now logs the same `WARNING` as the `OSError` branch (both file names and the error) and keeps `orig`.
+   - `tests/test_common.py`: added `contain_under` resolution/refusal tests and `find_video` tests for dot segments, a symlinked video escaping its directory, a symlinked library that must still work, and an explicit root.
+   - `tests/test_mux.py`: `test_samefile_file_not_found_without_final_keeps_orig` now asserts the warning names both files and the error.
+   - `changelog.d/uppercase-ext.md`: records containment and the vanished-final warning.
+   - Commits: `abda4bc` tests first; `5750c3f` fix + changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: the 7 targeted tests -> `6 failed, 1 passed` (`contain_under` missing, dot-segment and escaping-symlink paths returned a video, explicit-root keyword rejected, `FileNotFoundError` branch emitted no `WARNING`; the symlinked-library regression passed as a pre-existing-behaviour check).
+   - Targeted after fix: `pytest -o addopts="" -q --disable-warnings tests/test_common.py tests/test_mux.py tests/test_review_workspace_audio.py tests/test_export_subtitles.py tests/test_review_status.py tests/test_merge_pass.py tests/test_publish_gate.py tests/test_export_reviewed.py tests/test_reclaim_orphans.py` -> `444 passed in 25.99s`, exit 0; `ruff check` and `ruff format --check` clean on changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6970 passed, 1 skipped, 2 warnings in 345.01s`, exit 0.
+   - Helper parity: AST comparison of `contain_under` in `common.py` against `../DubTitlerr-applyq/common.py` -> `identical: True`.
+   - Gate (`git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 286 hygiene finding(s) (0 blocking)`.
+   - CodeQL itself is not installed in this sandbox (unverified); the three sink expressions now consume the resolved paths returned by `contain_under`.
+
+3. **Escalations.**
+   - None.
+
 ## Review
 
 c9694f6 critic @ critic: PASS, verdict file reviews/20261224-uppercase-extension/critic-c9694f6.json
