@@ -1419,6 +1419,27 @@ def test_process_post_stamp_cleanup_failure_still_records_ok(tmp_path, monkeypat
     assert common.failed_stage(stem) is None
 
 
+def test_samefile_file_not_found_without_final_keeps_orig(tmp_path, monkeypatch):
+    """samefile raising FileNotFoundError means the final could not be compared (here it is
+    absent after a no-op finalize): never remove orig without the final file existing."""
+    import common
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    v = tmp_path / "ep.mp4"
+    v.write_bytes(b"x" * 100)
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
+    monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
+    monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert v.exists(), "orig must stay when final is absent"
+    assert not (tmp_path / "ep.mkv").exists()
+
+
 def test_process_orig_removal_failure_still_removes_sidecars(tmp_path, monkeypatch):
     """mp4->mkv: if dropping the OLD .mp4 link fails, the sidecar removals and mux.log
     write that follow must still run, and the stage must record ok."""

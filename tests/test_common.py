@@ -33,6 +33,24 @@ def test_find_video_matches_video_extensions_case_insensitively(tmp_path, ext):
     assert common.find_video(str(tmp_path / "episode")) == str(video)
 
 
+@pytest.mark.parametrize("ext", [".MKV", ".mkv"])
+def test_find_video_ignores_a_dangling_symlink(tmp_path, ext):
+    """A broken symlink is not a video: the scan fallback must use the same presence rule as
+    the lower-case probes (os.path.exists), or merge_pass and repair try to use a missing target."""
+    (tmp_path / ("episode" + ext)).symlink_to(tmp_path / "missing.mkv")
+
+    assert common.find_video(str(tmp_path / "episode")) is None
+
+
+def test_find_video_still_returns_a_valid_symlink(tmp_path):
+    target = tmp_path / "real.mkv"
+    target.write_bytes(b"x")
+    link = tmp_path / "episode.MKV"
+    link.symlink_to(target)
+
+    assert common.find_video(str(tmp_path / "episode")) == str(link)
+
+
 def test_find_video_does_not_match_a_different_base_name(tmp_path):
     (tmp_path / "episode 2.MKV").write_bytes(b"x")
 
