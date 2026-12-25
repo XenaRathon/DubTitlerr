@@ -309,6 +309,7 @@ def probe_duration_seconds(video: str, run=subprocess.run) -> float | None:
             capture_output=True,
             text=True,
             timeout=30,
+            stdin=subprocess.DEVNULL,
         )
         if result.returncode != 0:
             return None
@@ -340,6 +341,7 @@ def subtitle_stream_infos(video: str, run=subprocess.run) -> list | None:
             capture_output=True,
             text=True,
             timeout=30,
+            stdin=subprocess.DEVNULL,
         )
         if result.returncode != 0:
             return None
@@ -375,6 +377,7 @@ def extract_ass(video: str, stream_index: int, out_path: str, run=subprocess.run
             capture_output=True,
             text=True,
             timeout=60,
+            stdin=subprocess.DEVNULL,
         )
         return result.returncode == 0
     except (OSError, subprocess.SubprocessError):
