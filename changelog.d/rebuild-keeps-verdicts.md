@@ -1,0 +1,3 @@
+### Fixed
+
+- **Rebuilding an episode keeps human review decisions.** When the repair model proposes different wording for a line a reviewer already ruled on, the rebuild now ships the human outcome instead of the new proposal: the typed correction, the forced or accepted wording, or the original text after a rejection. The new wording is queued as `verdict_stale_proposal` so the reviewer can still see and rule on it. The newest dated ruling wins when a line has several; a line whose rulings cannot be ordered or whose approved wording is missing keeps the original text and stays queued. Ruled cards that are no longer model targets keep their outcome too.
