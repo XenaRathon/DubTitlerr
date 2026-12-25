@@ -16,9 +16,18 @@ not to reproduce repair's output."""
 import json
 import os
 
+import pytest
+
 import common
 import decisions
 import review_apply
+
+
+@pytest.fixture(autouse=True)
+def _library_root_env(tmp_path, monkeypatch):
+    """Every test episode lives under its own tmp_path, the library root for this test."""
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path))
+
 
 CONF = ".dubtitles.conf.json"
 SRT = ".eng.dubtitles.srt"
@@ -564,3 +573,67 @@ def test_pickup_cli_exits_nonzero_when_an_episode_cannot_be_queued(tmp_path, mon
 
     assert rc != 0
     assert "ERROR" in capsys.readouterr().out
+
+
+def test_waiting_state_refuses_a_path_outside_the_library(tmp_path):
+    """The library root is the containment boundary: an episode stem outside it is refused."""
+    library = tmp_path / "library"
+    outside = tmp_path / "outside"
+    (library / "Show").mkdir(parents=True)
+    outside.mkdir()
+    stem = outside / "Show - S01E01"
+    (outside / "Show - S01E01.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+
+    with pytest.raises(ValueError, match="outside the library root"):
+        review_apply.waiting_state(str(stem), root=str(library))
+
+
+def test_waiting_state_refuses_a_sidecar_symlink_escaping_the_library(tmp_path):
+    """A lexical path inside the root is not enough: realpath must stay inside too."""
+    library = tmp_path / "library"
+    show = library / "Show"
+    show.mkdir(parents=True)
+    outside = tmp_path / "outside.eng.dubtitles.srt"
+    outside.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    stem = show / "Show - S01E01"
+    (show / "Show - S01E01.eng.dubtitles.srt").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="outside the library root"):
+        review_apply.waiting_state(str(stem), root=str(library))
+
+
+def test_queue_waiting_reports_a_sidecar_symlink_escaping_the_library(tmp_path, monkeypatch):
+    """The pickup sweep refuses such an episode instead of queueing it."""
+    library = tmp_path / "library"
+    show = library / "Show"
+    show.mkdir(parents=True)
+    outside = tmp_path / "outside.eng.dubtitles.srt"
+    outside.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    (show / "Show - S01E01.eng.dubtitles.srt").symlink_to(outside)
+    monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
+
+    res = review_apply.queue_waiting(str(library), apply=True)
+
+    assert res["queued"] == 0
+    assert any("outside the library root" in item["error"] for item in res["errors"]), res
+
+
+def test_waiting_state_refuses_dot_segment_traversal(tmp_path):
+    """A lexical '../' path is refused before realpath even runs."""
+    library = tmp_path / "library"
+    (library / "Show").mkdir(parents=True)
+    stem = library / "Show" / ".." / ".." / "outside" / "Show - S01E01"
+
+    with pytest.raises(ValueError, match="dot segments"):
+        review_apply.waiting_state(str(stem), root=str(library))
+
+
+def test_common_contain_under_returns_the_resolved_path_inside_the_root(tmp_path):
+    """The shared helper returns a canonical path under a strict prefix check."""
+    root = tmp_path / "library"
+    inside = root / "Show" / "Show - S01E01"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("")
+    assert common.contain_under(str(root), str(inside)) == os.path.realpath(inside)
+    with pytest.raises(ValueError, match="outside"):
+        common.contain_under(str(root), str(tmp_path / "outside"))
