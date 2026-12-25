@@ -1441,6 +1441,7 @@ def test_samefile_file_not_found_without_final_keeps_orig(tmp_path, monkeypatch,
     v = tmp_path / "ep.mp4"
     v.write_bytes(b"x" * 100)
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")

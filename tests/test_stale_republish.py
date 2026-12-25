@@ -633,6 +633,100 @@ def test_reopen_for_signs_without_stamp_identity_writes_no_marker_and_holds(tmp_
     assert "remove the sidecar" in (common.delivery_hold_reason(stem) or "")
 
 
+def test_write_pending_prefers_a_fresh_marker_for_the_current_video_over_an_old_stamp(tmp_path):
+    video, stem = _episode(tmp_path)
+    common.write_stamp(stem + STAMP, video, mode="sidecar")
+    old = common.read_stamp(stem + STAMP)
+    _replace_video(video)
+    common.write_pending(stem, video)
+    assert common.write_pending(stem, stamp=old) is True
+    assert common.pending_matches(stem, video) is True
+    assert common.delivery_state(stem) == "work"
+    assert mux.process(video, apply=True) == "sidecar"
+    assert common.stamp_valid(common.read_stamp(stem + STAMP), video)
+
+
+def test_skip_if_srt_0_forces_fresh_transcription_of_an_unverified_sidecar(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: None)
+    assert generate._tier_for_file(video) == "transcribe"
+    fn = None
+    for const in generate.main.__code__.co_consts:
+        if isinstance(const, type(generate.main.__code__)) and const.co_name == "needs_work":
+            fn = types.FunctionType(const, vars(generate))
+    assert fn is not None and fn(video) is True
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    pre = generate._preflight_video(video)
+    assert isinstance(pre, tuple), "SKIP_IF_SRT=0 must not stop at already-srt"
+
+
+def test_commit_transcription_records_the_video_identity_when_writing_words(tmp_path, monkeypatch):
+    import asr_result
+
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    os.remove(stem + SRT)
+    monkeypatch.setattr(generate, "audio_start_time", lambda *a: None)
+    monkeypatch.setattr(generate.punctuation, "restore", lambda *a, **k: None)
+    monkeypatch.setattr(generate, "_backend_name", lambda: "test")
+    monkeypatch.setattr(generate, "text_stages", lambda *a, **k: "ok")
+    captured = {}
+
+    def fake_write_words(stem_, words_, segments_, audio_duration_, **kwargs):
+        captured["stem"] = stem_
+        captured.update(kwargs)
+
+    monkeypatch.setattr(generate, "write_words", fake_write_words)
+    result = asr_result.ASRResult(
+        segments=[asr_result.ASRSegment(0.0, 1.0, "Hello.", words=[asr_result.ASRWord("Hello.", 0.0, 1.0, 0.9)])],
+        confidence_source="whisper",
+    )
+    assert generate._commit_transcription(video, stem, 0, stem + ".dubtitles.fail", result, 1.0) == "ok"
+    assert captured["stem"] == stem
+    assert captured.get("video") == video
+
+
+def test_a_replacement_after_rework_never_replays_the_old_videos_words(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    with open(stem + CONF, "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    _rework_stamp(video, stem)
+    generate.write_words(
+        stem,
+        [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        1.0,
+        initial_prompt=generate.INITIAL_PROMPT,
+        video=video,
+    )
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    review_apply.apply_episode(stem, store, apply=True)
+    _replace_video(video)
+
+    assert generate._tier_for_file(video) == "transcribe", "old-video words must force a re-transcription, not a rebuild"
+    assert generate.process_text(video) == "no-words"
+    assert not common.pending_matches(stem, video), "no fresh marker may be written for the replacement"
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    pre = generate._preflight_video(video)
+    assert isinstance(pre, tuple)
+    assert os.path.exists(stem + SRT + ".stale") and not os.path.exists(stem + SRT)
+
+
+def test_an_old_pending_marker_for_a_replaced_video_forces_retranscription_even_with_legacy_words(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    _replace_video(video)
+    doc = {"words": [{"text": "Hello.", "start": 0.0, "end": 1.0}], "segments": [], "audio_duration": 1.0}
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: doc)
+    assert generate._tier_for_file(video) == "transcribe"
+    assert generate.process_text(video) == "no-words", "an old pending marker blocks replaying even legacy words"
+    assert not common.pending_matches(stem, video)
+
+
 # --- status page: a held episode carries its reason and action ---------------------------
 
 
