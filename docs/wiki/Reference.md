@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.4.8`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.0`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -217,7 +217,7 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `ASR_PROVIDER_TEST_CLIP`             | _(unset)_        | Path to a short speech clip; required when `ASR_BACKEND` names a hosted provider. The provider must return word timestamps for it before any episode audio is sent                                                                                                                                                          |
 | `ASR_API_KEY_ENV`                    | _(unset)_        | Name of the environment variable that holds the hosted provider's API key (the name, never the key)                                                                                                                                                                                                                         |
 | `ASR_MONTHLY_LIMIT_USD`              | `5.0`            | Monthly spending limit for hosted speech services, in US dollars; `0` turns the limit off. A provider with no known price or a zero estimate is refused while the limit is on                                                                                                                                               |
-| `ASR_FALLBACK_TO_LOCAL`              | `0`              | `1` falls back to local faster-whisper (`WHISPER_MODEL`, default `large-v3-turbo`) when a hosted service fails, is out of credit or hits the spending limit; off by default: no subtitle, retried later, reason shown on the dashboard                                                                                      |
+| `ASR_FALLBACK_TO_LOCAL`              | `0`              | `1` transcribes with local faster-whisper (`WHISPER_MODEL`, default `large-v3-turbo`) when a hosted service fails; off by default: a failed hosted call writes no subtitle and the log says why                                                                                                                             |
 | `AUDIOCPP_MODEL`                     | _(default path)_ | GGUF model path for `ASR_BACKEND=audiocpp`; default is `MODEL_DIR/cohere-transcribe-2.gguf`                                                                                                                                                                                                                                 |
 | `AUDIOCPP_CLI_BIN`                   | `audiocpp_cli`   | `audiocpp_cli` binary name or path                                                                                                                                                                                                                                                                                          |
 | `AUDIOCPP_FAMILY`                    | `cohere_asr2`    | model family passed to `audiocpp_cli --family`                                                                                                                                                                                                                                                                              |
@@ -641,9 +641,15 @@ from its `.dubtitles.done` stamp, not from the publisher's own `OUTPUT_MODE`:
   published as the `.srt` alone with `files.ass` null. A missing, replaced or foreign sidecar
   publishes nothing and never falls back to an older embedded track.
 
-A stamp is eligible only when it describes the current video and is current in both build
-tiers; stale stamps (a tier behind, or a video changed since the stamp) and unstamped episodes
-are skipped. A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
+A stamp is eligible when it describes the current video, records a delivery mode, and is
+current in both build tiers. A stamp behind **only** the text tier is still eligible when a
+human verdict changed one of that episode's lines and the delivered file actually carries
+that change: the verdict's recorded time is no later than the stamp's video `mtime` (or
+`sidecar_mtime` for sidecar deliveries), or the human wording is on the delivered sidecar
+event whose time range overlaps the card the verdict names. Another sidecar line carrying
+the same wording does not qualify. A rejection keeps the original text and does not qualify;
+a stamp behind the transcribe tier, a changed video, an absent stamp, or an episode with a `.dubtitles.fail`
+marker is skipped. A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
 downloaded from the public repo) is skipped too and never exported as this install's own work.
 At export time a stamp that is
 missing, unreadable or records an unknown mode also fails closed instead of extracting the
@@ -653,6 +659,26 @@ Manifest entries whose published files still exist are retained even when the ep
 skipped now. Review `status` is recomputed from the decision store even when the subtitle
 bytes did not change (a status-only change updates the manifest entry), and the `source`
 fingerprint includes the delivered sidecar's recorded identity so a correction republishes.
+
+### One-time backfill
+
+`tools/export_subtitles.py --backfill-list` (or `tools/publish_subtitles.sh --backfill` with
+`PUBLISH_APPLY` unset) lists every unstamped episode that carries our own
+sidecar (`<stem><OUTPUT_SUFFIX>.ass`/`.srt`) or an embedded subtitle track titled
+`Dubtitles`: one `show | episode | why | status` row per candidate. It changes nothing on
+disk or in git. A real run (`--backfill`, or `tools/publish_subtitles.sh --backfill` with
+`PUBLISH_APPLY=1`) exports and pushes only what is provably a finished DubTitlerr delivery:
+an embedded `Dubtitles` track in the video counts by itself; a sidecar requires no
+`.dubtitles.fail` marker, no failed or refused stage, a finished `mux: ok` stage record that is
+not older than the sidecar (a newer sidecar is a queued rebuild), and no pending unresolved
+queue entries. Anything else, including a `.dubtitles.fail` marker on any episode, is skipped
+and listed with its reason (status `skipped`). Every entry published this way is marked
+`partially_reviewed` or `unreviewed`, never `reviewed`, and existing manifest entries whose
+files exist are retained. Subtitles downloaded from elsewhere (shared `origin` stamps) and
+episodes with a `.dubtitles.done` record stay skipped; an embedded subtitle track whose
+title cannot show it is ours is skipped and listed with status `skipped`. The scheduled
+publish unit invokes `tools/publish_subtitles.sh` with no `--backfill` argument, so it never
+runs the backfill.
 
 ## Decision store
 
@@ -672,10 +698,12 @@ An entry is keyed on the **normalised text pair**, never on episode or line numb
 }
 ```
 
-**Verdicts:** `accept`, `reject`, `correct`, `force`.
+**Verdicts:** `accept`, `reject`, `correct`, `force`, `remove`.
 
 `force` admits a repair the mechanical gate refused. It overrides the judgement checks but
 never the card-fit check, because card timing is immutable.
+
+`remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review, unless another verdict already settles that text.
 
 **Normalisation for matching:** case and runs of whitespace are folded; the curly apostrophe
 `'` is folded to `'`. **Punctuation is otherwise kept** — it is part of a line's identity.
@@ -706,7 +734,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
 | GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
 | POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
-| POST   | `/api/apply`              | `user`    | Rewrite subtitle and drop done stamp for re-mux                                                              |
+| POST   | `/api/apply`              | `user`    | Rewrite subtitle, drop done stamp for re-mux and queue its rebuild                                           |
 | GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
 | GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |
 | GET    | `/api/settings`           | `user`    | Read effective settings values                                                                               |

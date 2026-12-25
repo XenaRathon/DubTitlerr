@@ -32,6 +32,15 @@ track. A stamp carrying any `origin` field (for example `origin: "shared"` from 
 subtitle download) belongs to somebody else's delivery and is skipped too, never exported as
 this install's own work. The manifest records the published files and a hash of the subtitle
 bytes.
+
+A stamp behind ONLY the text tier is still eligible when a human verdict changed one of
+that episode's lines (a rejection keeps the original text and does not qualify; an older
+transcribe tier still skips). The explicit opt-in backfill (``--backfill`` / ``--backfill-list``,
+which the publish script runs only when invoked with ``--backfill``) handles unstamped episodes:
+it accepts only our own suffix-named sidecar or a TRACK_NAME-titled embedded track, lists
+foreign tracks as skipped, writes nothing on a list run, and marks every exported entry
+partially_reviewed or unreviewed, never reviewed. Shared-origin stamps and other existing
+stamps stay excluded from the backfill.
 """
 
 from __future__ import annotations
@@ -40,11 +49,15 @@ import argparse
 import hashlib
 import json
 import lzma
+import math
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
+
+import pysubs2
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -52,20 +65,26 @@ import decisions
 import reflow
 import unresolved
 from common import (
+    DEFAULT_OUTPUT_SUFFIX,
     GRANDFATHER_VERSION,
     STAMP_SUFFIX,
     TEXT_VERSION,
-    TRACK_NAME,
     TRANSCRIBE_VERSION,
+    VIDEO_EXTS,
     delivered_sidecar_paths,
+    failed_stage,
     find_video,
+    is_our_track,
     out_path,
+    output_suffix,
+    read_stages,
     read_stamp,
     stamp_mode,
     ts_srt,
 )
 
 CONF_SUFFIX = ".dubtitles.conf.json"
+FAIL_SUFFIX = ".dubtitles.fail"
 ASS_SUFFIX = ".ass.xz"
 LEGACY_ASS_SUFFIX = ".ass"
 SRT_SUFFIX = ".srt"
@@ -200,12 +219,13 @@ def _stamp_is_shared(stamp: dict | None) -> bool:
     return isinstance(stamp, dict) and "origin" in stamp
 
 
-def _stamp_is_exportable(stamp: dict | None, video: str) -> bool:
+def _stamp_is_exportable(stamp: dict | None, video: str, *, allow_older_text: bool = False) -> bool:
     """True when the stamp describes this exact video, records a delivery mode this exporter
     understands, carries no foreign origin, and is current in both build tiers -- independent
     of the publisher's own OUTPUT_MODE. The stamp's mode is what was actually delivered; the
     publisher env says only what the builder would do next, and the publisher service does
-    not set it."""
+    not set it. ``allow_older_text`` admits a stamp built under an older TEXT_VERSION when a
+    human review changed this episode's text; the transcribe tier must still be current."""
     if not isinstance(stamp, dict) or not stamp.get("muxed") or _stamp_is_shared(stamp):
         return False
     try:
@@ -216,22 +236,27 @@ def _stamp_is_exportable(stamp: dict | None, video: str) -> bool:
         return False
     if stamp_mode(stamp) not in ("mux", "sidecar"):
         return False
-    for key, current in (("transcribe_version", TRANSCRIBE_VERSION), ("text_version", TEXT_VERSION)):
+    for key, current, allow in (
+        ("transcribe_version", TRANSCRIBE_VERSION, False),
+        ("text_version", TEXT_VERSION, allow_older_text),
+    ):
         raw = stamp.get(key, stamp.get("version", GRANDFATHER_VERSION))
         try:
-            if int(raw) < current:
-                return False
+            version = int(raw)
         except (TypeError, ValueError):
+            return False
+        if version < current and not allow:
             return False
     return True
 
 
-def completed_episodes(show: str, media_root: str) -> list:
-    """Every stem in `show` whose stamp describes the current video, is current in both build
-    tiers and records a delivery mode (mux or sidecar). ONE `os.walk` of media_root --
-    review_server measures this walk at 297s for 989 episodes over a network mount, so a
-    second pass would double a five-minute operation to produce nothing new (same reasoning
-    as export_reviewed.py's own single-walk test)."""
+def completed_episodes(show: str, media_root: str, store: dict | None = None) -> list:
+    """Every stem in `show` whose stamp describes the current video, records a delivery mode
+    (mux or sidecar) and is current in both build tiers -- plus an older-text-version stamp
+    when a human review changed that episode's text (``store`` supplies the verdicts). ONE
+    `os.walk` of media_root -- review_server measures this walk at 297s for 989 episodes over
+    a network mount, so a second pass would double a five-minute operation to produce nothing
+    new (same reasoning as export_reviewed.py's own single-walk test)."""
     stems = []
     for root, _dirs, files in os.walk(media_root):
         for filename in files:
@@ -243,9 +268,17 @@ def completed_episodes(show: str, media_root: str) -> list:
             video = find_video(stem)
             if video is None:
                 continue
-            if not _stamp_is_exportable(read_stamp(stem + STAMP_SUFFIX), video):
+            if os.path.lexists(stem + FAIL_SUFFIX):
                 continue
-            stems.append(stem)
+            stamp = read_stamp(stem + STAMP_SUFFIX)
+            if _stamp_is_exportable(stamp, video):
+                stems.append(stem)
+            elif (
+                store is not None
+                and _stamp_is_exportable(stamp, video, allow_older_text=True)
+                and episode_text_changed_by_review(stem, store, stamp=stamp)
+            ):
+                stems.append(stem)
     stems.sort()
     return stems
 
@@ -285,9 +318,11 @@ def probe_duration_seconds(video: str, run=subprocess.run) -> float | None:
         return None
 
 
-def dubtitles_stream_index(video: str, run=subprocess.run) -> int | None:
-    """The stream index of the muxed video's own TRACK_NAME-titled subtitle stream, or
-    None when it isn't there (the episode's video predates a successful mux)."""
+def subtitle_stream_infos(video: str, run=subprocess.run) -> list | None:
+    """All subtitle streams reported by ffprobe as dicts, or None when probing failed.
+
+    A separate probe from ``dubtitles_stream_index`` so the backfill list can distinguish
+    our own Dubtitles track from a track whose title does not prove it is ours."""
     try:
         result = run(
             [
@@ -309,12 +344,27 @@ def dubtitles_stream_index(video: str, run=subprocess.run) -> int | None:
         if result.returncode != 0:
             return None
         streams = json.loads(result.stdout).get("streams", [])
-        for s in streams:
-            if (s.get("tags") or {}).get("title") == TRACK_NAME:
-                return s.get("index")
-        return None
+        if not isinstance(streams, list):
+            return None
+        return [s for s in streams if isinstance(s, dict)]
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
+
+
+def _stream_is_our_dubtitles(stream: dict) -> bool:
+    return is_our_track((stream.get("tags") or {}).get("title") or "")
+
+
+def dubtitles_stream_index(video: str, run=subprocess.run) -> int | None:
+    """The stream index of the muxed video's own TRACK_NAME-titled subtitle stream, or
+    None when it isn't there (the episode's video predates a successful mux)."""
+    streams = subtitle_stream_infos(video, run)
+    if streams is None:
+        return None
+    for s in streams:
+        if _stream_is_our_dubtitles(s):
+            return s.get("index")
+    return None
 
 
 def extract_ass(video: str, stream_index: int, out_path: str, run=subprocess.run) -> bool:
@@ -468,6 +518,71 @@ def _read_owned_sidecar(sidecar_path: str, stamp: dict, episode_title: str) -> b
             os.close(fd)
 
 
+def _own_sidecar_paths(stem: str) -> list[str]:
+    """Every regular own-named sidecar beside an unstamped episode, .ass before .srt per suffix.
+
+    The configured suffix and the historical default name are ours; a symlink or a file
+    with any other name (Bazarr's .srt, .en.srt, an arbitrary download) is not."""
+    suffixes = []
+    try:
+        current = output_suffix()
+    except ValueError:
+        current = ""
+    if current:
+        suffixes.append(current)
+    if DEFAULT_OUTPUT_SUFFIX not in suffixes:
+        suffixes.append(DEFAULT_OUTPUT_SUFFIX)
+    paths = []
+    for suffix in suffixes:
+        for ext in (".ass", ".srt"):
+            path = stem + suffix + ext
+            if os.path.islink(path):
+                continue
+            if os.path.isfile(path):
+                paths.append(path)
+    return paths
+
+
+def _backfill_sidecar(stem: str) -> str | None:
+    """Our own delivered sidecar beside an unstamped episode: <stem><OUTPUT_SUFFIX>.<ass|srt>.
+
+    Returns the .ass when both are present, matching the pipeline's own artifact preference."""
+    paths = _own_sidecar_paths(stem)
+    return paths[0] if paths else None
+
+
+def _read_backfill_sidecar(path: str, episode_title: str) -> bytes | None:
+    """Read an unstamped own-named sidecar without following a symlink. None on refusal."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        print(
+            f"export: {episode_title}: cannot read backfill sidecar: {exc}; skipping",
+            file=sys.stderr,
+        )
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            print(
+                f"export: {episode_title}: backfill sidecar is not a regular file; skipping",
+                file=sys.stderr,
+            )
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read()
+    except OSError as exc:
+        print(
+            f"export: {episode_title}: cannot read backfill sidecar: {exc}; skipping",
+            file=sys.stderr,
+        )
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
 def export_episode(
     stem: str,
     out_root: str,
@@ -476,12 +591,16 @@ def export_episode(
     stream_finder=dubtitles_stream_index,
     extractor=extract_ass,
     status: str = "unreviewed",
+    store: dict | None = None,
+    backfill: bool = False,
 ) -> dict | None:
     """Export one episode's subtitles into `out_root/<show>/<season>/`. The stamp's recorded
     mode decides the source: `mux` extracts the video's TRACK_NAME stream, `sidecar` reads
     the owned delivered sidecar. A missing/unreadable stamp or unknown mode fails closed and
     returns None rather than guessing at an embedded track. None also when there is no
-    subtitle stream/files to ship.
+    subtitle stream/files to ship. ``backfill`` is the explicit opt-in path for an unstamped
+    episode: it accepts only our own suffix-named sidecar or a TRACK_NAME-titled track, and
+    always computes a partially_reviewed/unreviewed status (never reviewed).
 
     Writes the compressed `.ass.xz` and readable `.srt` (or `.srt` alone for a delivered
     `.srt` sidecar), and returns the manifest entry carrying their content hash and file
@@ -497,34 +616,72 @@ def export_episode(
         print(f"export: {episode_title}: refusing unsafe published path components", file=sys.stderr)
         return None
 
-    stamp = read_stamp(stem + STAMP_SUFFIX)
-    if not _stamp_is_exportable(stamp, video):
-        if _stamp_is_shared(stamp):
-            print(f"export: {episode_title}: refusing stamp with an origin field", file=sys.stderr)
+    if os.path.lexists(stem + FAIL_SUFFIX):
+        print(f"export: {episode_title}: refusing episode with a {FAIL_SUFFIX} marker", file=sys.stderr)
         return None
-    mode = stamp_mode(stamp)
+
+    if not backfill and store is not None:
+        status = _backfill_status(stem, store)
+
     sidecar_path = None
     delivered_srt_bytes = None
-    if mode == "sidecar":
-        paths = delivered_sidecar_paths(stem, stamp)
-        if not paths:
+    sidecar_ass_bytes = None
+    index = None
+    if backfill:
+        if os.path.lexists(stem + STAMP_SUFFIX):
+            print(f"export: {episode_title}: refusing backfill of an episode with a .dubtitles.done record", file=sys.stderr)
             return None
-        sidecar_path = paths[0]
-        if not (sidecar_path.endswith(LEGACY_ASS_SUFFIX) or sidecar_path.endswith(SRT_SUFFIX)):
+        status = _backfill_status(stem, store)
+        sidecar_path = _backfill_sidecar(stem)
+        blocked = _backfill_blocked_reason(stem, sidecar_path)
+        if blocked is not None:
+            print(f"export: {episode_title}: refusing backfill: {blocked}", file=sys.stderr)
             return None
-        delivered_bytes = _read_owned_sidecar(sidecar_path, stamp, episode_title)
-        if delivered_bytes is None:
-            return None
-        if sidecar_path.endswith(SRT_SUFFIX):
-            delivered_srt_bytes = delivered_bytes
+        if sidecar_path is not None:
+            delivered_bytes = _read_backfill_sidecar(sidecar_path, episode_title)
+            if delivered_bytes is None:
+                return None
+            if sidecar_path.endswith(SRT_SUFFIX):
+                delivered_srt_bytes = delivered_bytes
+            else:
+                sidecar_ass_bytes = delivered_bytes
         else:
-            sidecar_ass_bytes = delivered_bytes
-    elif mode == "mux":
-        index = stream_finder(video)
-        if index is None:
-            return None
+            index = stream_finder(video)
+            if index is None:
+                return None
     else:
-        return None
+        stamp = read_stamp(stem + STAMP_SUFFIX)
+        if not _stamp_is_exportable(stamp, video):
+            allow_older = (
+                store is not None
+                and _stamp_is_exportable(stamp, video, allow_older_text=True)
+                and episode_text_changed_by_review(stem, store)
+            )
+            if not allow_older:
+                if _stamp_is_shared(stamp):
+                    print(f"export: {episode_title}: refusing stamp with an origin field", file=sys.stderr)
+                return None
+        mode = stamp_mode(stamp)
+        if mode == "sidecar":
+            paths = delivered_sidecar_paths(stem, stamp)
+            if not paths:
+                return None
+            sidecar_path = paths[0]
+            if not (sidecar_path.endswith(LEGACY_ASS_SUFFIX) or sidecar_path.endswith(SRT_SUFFIX)):
+                return None
+            delivered_bytes = _read_owned_sidecar(sidecar_path, stamp, episode_title)
+            if delivered_bytes is None:
+                return None
+            if sidecar_path.endswith(SRT_SUFFIX):
+                delivered_srt_bytes = delivered_bytes
+            else:
+                sidecar_ass_bytes = delivered_bytes
+        elif mode == "mux":
+            index = stream_finder(video)
+            if index is None:
+                return None
+        else:
+            return None
 
     try:
         out_dir = _safe_join_under(out_root, show, season)
@@ -722,6 +879,238 @@ def episode_verdict_count(stem: str, store: dict) -> int:
     return len(judged_lines) + len(decisions.removals_for(store, stem))
 
 
+def _episode_cards(stem: str) -> list:
+    """The raw card list from this episode's conf.json, or [] when unreadable."""
+    try:
+        with open(out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:
+            cards = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return cards if isinstance(cards, list) else []
+
+
+def _changed_wording(entry: dict, orig: str) -> str | None:
+    """The wording of an applying verdict when it differs from the original ASR text.
+
+    `reject` keeps the original text and never qualifies. `correct` ships the human's typed
+    text; `force` ships its stored wording (falling back to the model proposal for old
+    entries); `accept` ships the model proposal the human approved. Returns None when the
+    verdict does not change the line."""
+    if not isinstance(entry, dict) or entry.get("orig") != decisions.key(orig):
+        return None
+    verdict = entry.get("verdict")
+    if verdict == "correct":
+        wording = entry.get("text")
+    elif verdict == "force":
+        wording = entry.get("text") or entry.get("proposed")
+    elif verdict == "accept":
+        wording = entry.get("proposed") or entry.get("text")
+    else:
+        return None
+    if not isinstance(wording, str):
+        return None
+    key = decisions.key(wording)
+    return wording if key and key != decisions.key(orig) else None
+
+
+def _verdict_changed_text(entry: dict, orig: str) -> bool:
+    return _changed_wording(entry, orig) is not None
+
+
+def _verdict_at(entry: dict) -> float | None:
+    value = entry.get("at") if isinstance(entry, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _delivered_time(stamp: dict | None) -> float | None:
+    """When the delivered file was produced, as the stamp recorded it: the video mtime for
+    mux deliveries, the delivered sidecar mtime for sidecar deliveries."""
+    if not isinstance(stamp, dict):
+        return None
+    key = "sidecar_mtime" if stamp_mode(stamp) == "sidecar" else "mtime"
+    value = stamp.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _delivered_sidecar_text(stem: str, stamp: dict | None) -> str | None:
+    """The owned sidecar's decoded text for a sidecar stamp, or None if unreadable/foreign."""
+    if not isinstance(stamp, dict) or stamp_mode(stamp) != "sidecar":
+        return None
+    paths = delivered_sidecar_paths(stem, stamp)
+    if not paths:
+        return None
+    try:
+        fd = os.open(paths[0], os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
+            return None
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            return handle.read().decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    finally:
+        if fd != -1:
+            os.close(fd)
+
+
+def _delivered_sidecar_events(delivered_text: str | None) -> list:
+    """Parse a delivered sidecar into `(start_s, end_s, text)` events, or [] if unreadable.
+
+    pysubs2 parses both ASS and SRT sidecars, so the wording check can use the real event
+    times instead of searching the whole file. A sidecar that cannot be parsed yields no
+    events: fail closed, never match a whole-file or metadata string."""
+    if not delivered_text:
+        return []
+    try:
+        subs = pysubs2.SSAFile.from_string(delivered_text)
+    except Exception:
+        return []
+    events = []
+    for ev in subs:
+        try:
+            start = float(ev.start) / 1000.0
+            end = float(ev.end) / 1000.0
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        events.append((start, end, ev.text or ""))
+    return events
+
+
+def _card_time_range(card) -> tuple:
+    """The conf card's `(start, end)` in seconds, or (None, None) when invalid/absent."""
+    if not isinstance(card, dict):
+        return None, None
+    values = []
+    for key in ("start", "end"):
+        value = card.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None, None
+        value = float(value)
+        if not math.isfinite(value):
+            return None, None
+        values.append(value)
+    start, end = values
+    return (start, end) if end > start else (None, None)
+
+
+def _delivered_event_matches_wording(events: list, card_start: float | None, card_end: float | None, wording: str) -> bool:
+    """True when the delivered sidecar event overlapping the named card carries the wording.
+
+    ASS override tags are stripped and hard line breaks become spaces (SRT wraps are already
+    whitespace). The folded event text must equal the human wording, using the same
+    case/apostrophe/whitespace fold `decisions.key` applies; another event carrying the same
+    wording does not count."""
+    key = decisions.key(wording)
+    if not key or card_start is None or card_end is None or not events:
+        return False
+    for start, end, text in events:
+        if not (start < card_end and end > card_start):
+            continue
+        cleaned = re.sub(r"\{[^}]*\}", "", text).replace("\\N", " ").replace("\\n", " ")
+        if decisions.key(cleaned) == key:
+            return True
+    return False
+
+
+def _verdict_applies(
+    entry: dict,
+    orig: str,
+    delivered_time: float | None,
+    delivered_events: list,
+    card_start: float | None,
+    card_end: float | None,
+    *,
+    removal: bool = False,
+) -> bool:
+    """A changing verdict counts only when it demonstrably reached the delivered file: either
+    it was recorded no later than that file's recorded delivery time, or for wording verdicts
+    the delivered sidecar event overlapping the named card carries the wording. Removals have
+    no wording to match and rely on the timestamp."""
+    if removal:
+        at = _verdict_at(entry)
+        return at is not None and delivered_time is not None and at <= delivered_time + 1e-6
+    wording = _changed_wording(entry, orig)
+    if wording is None:
+        return False
+    at = _verdict_at(entry)
+    if at is not None and delivered_time is not None and at <= delivered_time + 1e-6:
+        return True
+    return _delivered_event_matches_wording(delivered_events, card_start, card_end, wording)
+
+
+def episode_text_changed_by_review(
+    stem: str, store: dict | None, stamp: dict | None = None, delivered_text: str | None = None
+) -> bool:
+    """True when a human verdict changed a line this episode carries AND that change is
+    demonstrably in the delivered file being published.
+
+    Matches show-wide verdicts on the ORIGINAL text of cards in conf.json and queued lines
+    (the same identity `episode_verdict_count` uses), plus an episode-scoped removal only
+    when it matches one of this episode's cards. A rejection changes nothing and does not
+    qualify. A verdict recorded after the delivered file's recorded time does not qualify
+    unless its wording is on the delivered sidecar event overlapping the card it names."""
+    if not isinstance(store, dict):
+        return False
+    if stamp is None:
+        stamp = read_stamp(stem + STAMP_SUFFIX)
+    delivered_time = _delivered_time(stamp)
+    if delivered_text is None:
+        delivered_text = _delivered_sidecar_text(stem, stamp)
+    delivered_events = _delivered_sidecar_events(delivered_text)
+    candidates = []
+    for card in _episode_cards(stem):
+        if isinstance(card, dict) and isinstance(card.get("text"), str) and card["text"].strip():
+            start, end = _card_time_range(card)
+            candidates.append((card["text"], start, end))
+    candidates.extend(
+        (text, None, None)
+        for entry in unresolved.items(stem)
+        if isinstance(entry, dict)
+        for text in [entry.get("original_text")]
+        if isinstance(text, str) and text.strip()
+    )
+    seen = set()
+    for text, start, end in candidates:
+        key = decisions.key(text)
+        if not key:
+            continue
+        marker = (key, start, end)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if any(
+            _verdict_applies(entry, text, delivered_time, delivered_events, start, end)
+            for entry in decisions.for_orig(store, text)
+        ):
+            return True
+    removals = decisions.removals_for(store, stem)
+    if removals:
+        cards = _episode_cards(stem)
+        if cards:
+            for removal in removals:
+                removed, _unmatched = decisions.match_removals_to_cards([removal], cards)
+                if removed and _verdict_applies(removal, "", delivered_time, delivered_events, None, None, removal=True):
+                    return True
+    return False
+
+
+def _backfill_status(stem: str, store: dict | None) -> str:
+    """Status for an episode published by the backfill: never reviewed."""
+    return "partially_reviewed" if (store is not None and episode_verdict_count(stem, store)) else "unreviewed"
+
+
 def _published_files_exist(out_root: str, entry: dict) -> bool:
     """True while the repository still carries either file for this manifest entry."""
     show, season, title = entry.get("show", ""), entry.get("season", ""), entry.get("episode_title", "")
@@ -790,7 +1179,7 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
             stats["unchanged"] += 1
             continue
         status = "partially_reviewed" if (store is not None and episode_verdict_count(stem, store)) else "unreviewed"
-        entry = export_episode(stem, out_root, status=status, **kw)
+        entry = export_episode(stem, out_root, status=status, store=store, **kw)
         if entry is None:
             # The key is deliberately NOT claimed: an episode this encode cannot export
             # leaves the other encode free to try.
@@ -810,6 +1199,181 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
     # measured 2026-09-04, when a library gone stale against a TEXT_VERSION bump qualified
     # nothing and emptied a manifest covering 48 episodes whose 96 files were untouched.
     # An entry is dropped only once its files are actually gone.
+    for key, prior in published.items():
+        if key in published_once or not _published_files_exist(out_root, prior):
+            continue
+        entries.append(prior)
+        stats["retained"] += 1
+    return entries, stats
+
+
+def _backfill_blocked_reason(stem: str, sidecar_path: str | None) -> str | None:
+    """Why an otherwise-candidate backfill episode is not provably a finished DubTitlerr
+    delivery, or None when the evidence holds.
+
+    A fail marker or a failed/refused stage blocks every candidate. A sidecar additionally
+    needs the pipeline's own finished `mux: ok` stage, must not be newer than that record
+    (a queued rebuild after review_apply/reopen/reapply_glossary), and must have no pending
+    unresolved queue entries. An embedded own track is its own finished-delivery proof."""
+    if os.path.lexists(stem + FAIL_SUFFIX):
+        return f"episode has a {FAIL_SUFFIX} marker; skipped"
+    bad = failed_stage(stem)
+    if bad:
+        rec = read_stages(stem).get(bad, {})
+        outcome = rec.get("outcome", "unknown") if isinstance(rec, dict) else "unknown"
+        return f"stage {bad} is {outcome}, not finished; skipped"
+    if sidecar_path is None:
+        return None
+    stages = read_stages(stem)
+    mux = stages.get("mux") if isinstance(stages, dict) else None
+    if not isinstance(mux, dict) or mux.get("outcome") != "ok":
+        return "sidecar has no finished mux stage record; skipped"
+    mux_at = _verdict_at(mux)
+    if mux_at is None:
+        return "mux stage record has no timestamp; skipped"
+    for path in _own_sidecar_paths(stem):
+        try:
+            sidecar_mtime = os.stat(path).st_mtime
+        except OSError:
+            return "sidecar cannot be stat'ed; skipped"
+        if sidecar_mtime > mux_at:
+            return f"own sidecar {os.path.basename(path)} is newer than its last finished mux stage (queued rebuild); skipped"
+    pending = unresolved.pending(stem)
+    if pending:
+        return f"sidecar has {len(pending)} unresolved queue entr(ies); skipped"
+    return None
+
+
+def _backfill_row(show: str, episode: str, why: str, status: str, stem: str) -> dict:
+    return {"show": show, "episode": episode, "why": why, "status": status, "stem": stem}
+
+
+def backfill_candidates(show: str, media_root: str, store: dict | None = None, *, stream_probe=None) -> list:
+    """Every unstamped episode in `show` carrying our own sidecar or Dubtitles track, plus
+    any unstamped episode whose subtitle track cannot be shown to be ours (listed with
+    status `skipped`). Never writes; a dry run calls this alone.
+
+    Episodes with any .dubtitles.done record -- including shared-origin downloads and stamps
+    describing other work -- are excluded before any track probe, so downloaded subtitles
+    stay skipped. A foreign sidecar at a name that is not our delivery suffix is not a
+    candidate either."""
+    if stream_probe is None:
+        stream_probe = subtitle_stream_infos
+    videos = {}
+    for root, _dirs, files in os.walk(media_root):
+        for filename in files:
+            stem_name, ext = os.path.splitext(filename)
+            lower_ext = ext.lower()
+            if lower_ext not in VIDEO_EXTS:
+                continue
+            stem = os.path.join(root, stem_name)
+            if show_for(stem) != show:
+                continue
+            old = videos.get(stem)
+            if old is None or VIDEO_EXTS.index(lower_ext) < VIDEO_EXTS.index(os.path.splitext(old)[1].lower()):
+                videos[stem] = os.path.join(root, filename)
+    rows = []
+    for stem in sorted(videos):
+        if os.path.lexists(stem + STAMP_SUFFIX):
+            continue
+        episode = published_title(os.path.basename(stem))
+        sidecar = _backfill_sidecar(stem)
+        if sidecar is not None:
+            blocked = _backfill_blocked_reason(stem, sidecar)
+            if blocked is not None:
+                why = f"no .dubtitles.done record; {blocked}"
+                rows.append(_backfill_row(show, episode, why, "skipped", stem))
+                continue
+            why = f"no .dubtitles.done record; finished own sidecar {os.path.basename(sidecar)}"
+            rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
+            continue
+        blocked = _backfill_blocked_reason(stem, None)
+        if blocked is not None:
+            why = f"no .dubtitles.done record; {blocked}"
+            rows.append(_backfill_row(show, episode, why, "skipped", stem))
+            continue
+        streams = stream_probe(videos[stem])
+        if streams is None:
+            why = "no .dubtitles.done record; cannot inspect subtitle tracks (ffprobe failed); skipped"
+            rows.append(_backfill_row(show, episode, why, "skipped", stem))
+            continue
+        own = [s for s in streams if _stream_is_our_dubtitles(s)]
+        if own:
+            why = f"no .dubtitles.done record; own embedded Dubtitles track {own[0].get('index')}"
+            rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
+            continue
+        if streams:
+            described = ", ".join(
+                f"track {s.get('index')} title {((s.get('tags') or {}).get('title') or 'untitled').strip()!r}" for s in streams
+            )
+            why = (
+                f"no .dubtitles.done record; subtitle {described} cannot be shown to be "
+                "DubTitlerr's own (title is not Dubtitles); skipped"
+            )
+            rows.append(_backfill_row(show, episode, why, "skipped", stem))
+    rows.sort(key=lambda row: (row["show"], row["episode"], row["why"]))
+    return rows
+
+
+def format_backfill_list(rows: list) -> str:
+    """Human-readable pipe table with the four fields the user reads before a real run."""
+    lines = ["show | episode | why | status"]
+    if not rows:
+        lines.append("backfill: no candidates")
+        return "\n".join(lines)
+    for row in rows:
+        cells = []
+        for key in ("show", "episode", "why", "status"):
+            cell = str(row.get(key, "")).replace("|", "/").replace("\n", " ").strip()
+            cells.append(cell)
+        lines.append(" | ".join(cells))
+    return "\n".join(lines)
+
+
+def plan_backfill(rows: list, out_root: str, published: dict, *, store=None, **kw) -> tuple:
+    """(entries, stats). Export only the publishable backfill candidates, retaining prior
+    manifest entries whose published files still exist. Backfilled entries always carry
+    partially_reviewed/unreviewed status (never reviewed), even when a prior manifest entry
+    for the same key was reviewed."""
+    entries = []
+    stats = {
+        "new": 0,
+        "updated": 0,
+        "rederived": 0,
+        "unchanged": 0,
+        "skipped": 0,
+        "duplicate": 0,
+        "retained": 0,
+    }
+    published_once = set()
+    for row in sorted(rows, key=lambda r: (r.get("stem", ""), r.get("why", ""))):
+        stem = row.get("stem")
+        if not stem or row.get("status") == "skipped":
+            stats["skipped"] += 1
+            continue
+        key = entry_key(
+            show_for(stem),
+            os.path.basename(os.path.dirname(stem)),
+            published_title(os.path.basename(stem)),
+        )
+        if key in published_once:
+            stats["duplicate"] += 1
+            continue
+        prior = published.get(key)
+        entry = export_episode(stem, out_root, status=row.get("status", "unreviewed"), store=store, backfill=True, **kw)
+        if entry is None:
+            stats["skipped"] += 1
+            continue
+        published_once.add(key)
+        if prior and all(prior.get(field) == entry.get(field) for field in ("status", "sha256", "source", "files")):
+            entries.append(prior)
+            stats["unchanged"] += 1
+        else:
+            entries.append(entry)
+            if prior:
+                stats["updated"] += 1
+            else:
+                stats["new"] += 1
     for key, prior in published.items():
         if key in published_once or not _published_files_exist(out_root, prior):
             continue
@@ -856,32 +1420,7 @@ def write_manifest(path: str, entries: list) -> None:
         raise
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--show", required=True)
-    parser.add_argument("--media-root", required=True)
-    parser.add_argument("--out", required=True)
-    parser.add_argument("--manifest", required=True)
-    parser.add_argument(
-        "--decisions-dir",
-        default=os.environ.get("DECISIONS_DIR", "/config/decisions"),
-        help="mark episodes with an applying human verdict as status=partially_reviewed",
-    )
-    args = parser.parse_args(argv)
-    sweep_stale_temp_files(args.out)
-    sweep_stale_temp_files(os.path.dirname(os.path.abspath(args.manifest)))
-
-    stems = completed_episodes(args.show, args.media_root)
-    published = read_manifest(args.manifest)
-    store = _load_decision_store(args.show, args.decisions_dir)
-    entries, stats = plan_export(stems, args.out, published, store=store)
-    # A manifest file's EXISTENCE is the claim "this show is published". Creating one for a
-    # show that exported nothing makes that claim falsely -- and the publish script runs
-    # this over every directory in the library, which on 2026-09-04 was 95 shows with
-    # nothing to ship. An existing manifest is still rewritten, so a set that shrinks to
-    # zero is recorded rather than left stale.
-    if entries or os.path.exists(args.manifest):
-        write_manifest(args.manifest, entries)
+def _print_export_summary(entries: list, total: int, stats: dict) -> None:
     partially = sum(1 for e in entries if e.get("status") == "partially_reviewed")
     reviewed = sum(1 for e in entries if e.get("status") == "reviewed")
     unreviewed = len(entries) - partially - reviewed
@@ -889,14 +1428,63 @@ def main(argv=None):
     if reviewed:
         detail += f"{reviewed} reviewed, "
     detail += f"{unreviewed} unreviewed"
-    print(f"exported {len(entries)} of {len(stems)} completed episodes ({detail})")
+    print(f"exported {len(entries)} of {total} completed episodes ({detail})")
     print(
         "  new={new} updated={updated} rederived-identical={rederived} unchanged={unchanged}"
         " skipped={skipped} duplicate-encode={duplicate} retained={retained}".format(**stats)
     )
-    # Only these two mean the repository content actually moved. A periodic sweep that
-    # prints 0/0 here has nothing to commit, which is the normal case.
     print(f"  republish needed: {stats['new'] + stats['updated']} episode(s)")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--show", required=True)
+    parser.add_argument("--media-root", required=True)
+    parser.add_argument("--out")
+    parser.add_argument("--manifest")
+    parser.add_argument(
+        "--decisions-dir",
+        default=os.environ.get("DECISIONS_DIR", "/config/decisions"),
+        help="mark episodes with an applying human verdict as status=partially_reviewed",
+    )
+    backfill_group = parser.add_mutually_exclusive_group()
+    backfill_group.add_argument(
+        "--backfill",
+        action="store_true",
+        help="one-time opt-in export of unstamped episodes carrying our own sidecar or Dubtitles track",
+    )
+    backfill_group.add_argument(
+        "--backfill-list",
+        action="store_true",
+        help="list backfill candidates (show, episode, why, status) without writing or pushing anything",
+    )
+    args = parser.parse_args(argv)
+    if not args.backfill_list and (not args.out or not args.manifest):
+        parser.error("--out and --manifest are required unless --backfill-list is used")
+
+    store = _load_decision_store(args.show, args.decisions_dir)
+    if args.backfill_list:
+        rows = backfill_candidates(args.show, args.media_root, store)
+        print(format_backfill_list(rows))
+        return 0
+
+    sweep_stale_temp_files(args.out)
+    sweep_stale_temp_files(os.path.dirname(os.path.abspath(args.manifest)))
+    published = read_manifest(args.manifest)
+    if args.backfill:
+        rows = backfill_candidates(args.show, args.media_root, store)
+        entries, stats = plan_backfill(rows, args.out, published, store=store)
+    else:
+        stems = completed_episodes(args.show, args.media_root, store=store)
+        entries, stats = plan_export(stems, args.out, published, store=store)
+    # A manifest file's EXISTENCE is the claim "this show is published". Creating one for a
+    # show that exported nothing makes that claim falsely -- and the publish script runs
+    # this over every directory in the library, which on 2026-09-04 was 95 shows with
+    # nothing to ship. An existing manifest is still rewritten, so a set that shrinks to
+    # zero is recorded rather than left stale.
+    if entries or os.path.exists(args.manifest):
+        write_manifest(args.manifest, entries)
+    _print_export_summary(entries, len(stems) if not args.backfill else len(rows), stats)
     return 0
 
 
