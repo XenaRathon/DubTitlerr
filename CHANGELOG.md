@@ -55,6 +55,7 @@ The first release where a hosted speech service ships: Gemini, opt-in and off by
 
 - Gemini may log "the tail may be missing" for an episode's last chunk. It often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not as a fault; the episode still completes.
 - Review Apply writes the corrected subtitle but does not queue the video rebuild, although the page says it does ([#261](https://github.com/XenaRathon/DubTitlerr/issues/261)).
+- An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
 
 ## 0.4.8 - 2026-12-24
 
