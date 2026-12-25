@@ -259,6 +259,60 @@ def test_decide_persists_a_verdict_and_resolves_the_queue_entry(tmp_path, monkey
     assert hit is not None and hit["verdict"] == "reject", "and repair.py can see the verdict"
 
 
+def test_decide_batch_records_episode_and_line_start_on_the_verdict(tmp_path, monkeypatch):
+    """New text-pair rulings must record the episode and the line start so a rebuild can
+    match its own line instead of applying the pair show-wide."""
+    stem = _episode(tmp_path)
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    entry = next(e for e in review_server.handle_episode(stem)["entries"] if e["original_text"] == "I saw spondum")
+
+    res = review_server.handle_decide(stem, entry["index"], "reject")
+
+    assert res.get("saved") is True
+    hit = decisions.lookup(decisions.load("Show", str(tmp_path)), "I saw spondum", "I saw Spandam")
+    assert hit is not None
+    assert hit["episode"] == stem
+    assert hit["line_start"] == 0.0
+
+    second = next(e for e in review_server.handle_episode(stem)["entries"] if e["original_text"] == "the ship sailed")
+    res = review_server.handle_decide(stem, second["index"], "correct", text="The ship sailed.", line_start=2.5)
+    assert res.get("saved") is True
+    hit = decisions.lookup(decisions.load("Show", str(tmp_path)), "the ship sailed", "the ship has sailed")
+    assert hit["episode"] == stem and hit["line_start"] == 2.5
+
+
+def test_deciding_the_same_pair_in_two_episodes_keeps_both_rulings(tmp_path, monkeypatch):
+    """WHICH: the same pair ruled differently in A and B stays two scoped entries, and B's
+    response uses B's verdict for the queue resolution."""
+    stem_a = _episode(tmp_path, "epA")
+    stem_b = _episode(tmp_path, "epB")
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem_a, stem_b])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    entry_a = next(e for e in review_server.handle_episode(stem_a)["entries"] if e["original_text"] == "I saw spondum")
+    entry_b = next(e for e in review_server.handle_episode(stem_b)["entries"] if e["original_text"] == "I saw spondum")
+
+    assert review_server.handle_decide(stem_a, entry_a["index"], "reject").get("saved") is True
+    res_b = review_server.handle_decide(stem_b, entry_b["index"], "correct", text="I saw Spandam")
+    assert res_b.get("saved") is True
+
+    store = decisions.load("Show", str(tmp_path))
+    pair = [
+        d
+        for d in store["decisions"]
+        if d.get("orig") == decisions.key("I saw spondum") and d.get("proposed") == decisions.key("I saw Spandam")
+    ]
+    assert len(pair) == 2
+    by_ep = {d["episode"]: d for d in pair}
+    assert by_ep[stem_a]["verdict"] == "reject"
+    assert by_ep[stem_b]["verdict"] == "correct" and by_ep[stem_b]["text"] == "I saw Spandam"
+    assert unresolved.items(stem_b)[entry_b["index"]]["accepted"] is True
+
+
 def test_decide_refuses_a_verdict_the_entry_does_not_offer(tmp_path, monkeypatch):
     """The offered set is enforced server-side, not merely rendered. A client is not a
     trust boundary, and `force` on an accepted entry would be an unlabelled bypass."""

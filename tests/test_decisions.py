@@ -660,3 +660,68 @@ def test_a_single_undated_ruling_is_still_resolved():
     assert got["resolved"] is True
     assert got["verdict"] == "accept"
     assert got["text"] == "I saw Spandam"
+
+
+def test_record_keeps_episode_and_line_start_and_replaces_only_same_scope():
+    """New text-pair rulings carry episode and line_start; the replace key includes both,
+    so a ruling in another episode does not overwrite the first."""
+    a = "/media/Show/Season 1/E01"
+    b = "/media/Show/Season 1/E02"
+    store = decisions.record({}, "same line", "same prop", "correct", text="A wording", episode=a, line_start=0.0)
+    assert len(store["decisions"]) == 1
+    assert store["decisions"][0]["episode"] == a
+    assert store["decisions"][0]["line_start"] == 0.0
+
+    store = decisions.record(store, "same line", "same prop", "correct", text="B wording", episode=b, line_start=0.0)
+    assert len(store["decisions"]) == 2, "another episode's ruling must not overwrite A"
+    store = decisions.record(store, "same line", "same prop", "reject", episode=a, line_start=0.0)
+    assert len(store["decisions"]) == 2, "re-recording the same scope replaces it"
+    by_ep = {d["episode"]: d for d in store["decisions"]}
+    assert by_ep[a]["verdict"] == "reject"
+    assert by_ep[b]["text"] == "B wording"
+
+
+def test_ruling_for_scopes_new_rulings_to_episode_and_line_and_legacy_to_queue_pair():
+    """WHICH: an own episode/line ruling wins; an older ruling with no episode may only use
+    the (original, proposed) pair from this episode's resolved queue entry, never the newest
+    show-wide ruling; no own resolved queue entry means no original-only ruling."""
+    orig = "the short line"
+    a = "/media/Show/Season 1/E01"
+    b = "/media/Show/Season 1/E02"
+    store = {
+        "decisions": [
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("old proposal"),
+                "verdict": "correct",
+                "text": "old pair wording",
+                "at": 100.0,
+            },
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("newest proposal"),
+                "verdict": "correct",
+                "text": "newest showwide wording",
+                "at": 200.0,
+            },
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("old proposal"),
+                "verdict": "correct",
+                "text": "own A wording",
+                "at": 50.0,
+                "episode": a,
+                "line_start": 0.0,
+            },
+        ]
+    }
+    queue_a = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 0.0}]
+    queue_b = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 0.0}]
+
+    got_a = decisions.ruling_for(store, orig, episode=a, line_start=0.0, queue=queue_a, source_start=0.0)
+    assert got_a["resolved"] is True and got_a["text"] == "own A wording"
+    got_b = decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=queue_b, source_start=0.0)
+    assert got_b["resolved"] is True and got_b["text"] == "old pair wording", "must not pick the newest show-wide pair"
+    assert decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=[], source_start=0.0) is None
+    mismatched = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 5.0}]
+    assert decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=mismatched, source_start=0.0) is None
