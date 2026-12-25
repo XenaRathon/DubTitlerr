@@ -70,6 +70,7 @@ from common import (
     STAMP_SUFFIX,
     TEXT_VERSION,
     TRANSCRIBE_VERSION,
+    VIDEO_EXTS,
     delivered_sidecar_paths,
     failed_stage,
     find_video,
@@ -84,7 +85,6 @@ from common import (
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 FAIL_SUFFIX = ".dubtitles.fail"
-VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
 ASS_SUFFIX = ".ass.xz"
 LEGACY_ASS_SUFFIX = ".ass"
 SRT_SUFFIX = ".srt"
@@ -1263,13 +1263,14 @@ def backfill_candidates(show: str, media_root: str, store: dict | None = None, *
     for root, _dirs, files in os.walk(media_root):
         for filename in files:
             stem_name, ext = os.path.splitext(filename)
-            if ext not in VIDEO_EXTS:
+            lower_ext = ext.lower()
+            if lower_ext not in VIDEO_EXTS:
                 continue
             stem = os.path.join(root, stem_name)
             if show_for(stem) != show:
                 continue
             old = videos.get(stem)
-            if old is None or VIDEO_EXTS.index(ext) < VIDEO_EXTS.index(os.path.splitext(old)[1]):
+            if old is None or VIDEO_EXTS.index(lower_ext) < VIDEO_EXTS.index(os.path.splitext(old)[1].lower()):
                 videos[stem] = os.path.join(root, filename)
     rows = []
     for stem in sorted(videos):
