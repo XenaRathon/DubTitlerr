@@ -512,9 +512,17 @@ def test_a_force_entry_written_before_verbatim_storage_is_owed_not_mangled():
     """An entry from before `record` kept the verbatim wording has only the folded match
     key. Shipping that would lowercase the line into the subtitle, which is worse than the
     bug forced_text fixes -- so it refuses, and the caller reports it as still owed."""
-    legacy = {"decisions": [{"orig": "hammy rat network is online!",
-                             "proposed": "hammy-rat network is online!",
-                             "verdict": "force", "run": "review", "at": 1788356796.7}]}
+    legacy = {
+        "decisions": [
+            {
+                "orig": "hammy rat network is online!",
+                "proposed": "hammy-rat network is online!",
+                "verdict": "force",
+                "run": "review",
+                "at": 1788356796.7,
+            }
+        ]
+    }
     assert decisions.forced_text(legacy, "Hammy Rat Network is online!") is None
     assert decisions.for_orig(legacy, "Hammy Rat Network is online!"), "visible as owed"
 
@@ -628,24 +636,16 @@ def test_ruling_for_refuses_undated_conflicts_and_tied_latest_dates():
 
 def test_ruling_for_requires_verbatim_wording_for_correct_accept_and_force():
     orig = decisions.key("the line")
-    accept_no_text = {
-        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "accept", "at": 100.0}]
-    }
+    accept_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "accept", "at": 100.0}]}
     assert decisions.ruling_for(accept_no_text, "the line")["resolved"] is False
 
-    force_no_text = {
-        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "force", "at": 100.0}]
-    }
+    force_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "force", "at": 100.0}]}
     assert decisions.ruling_for(force_no_text, "the line")["resolved"] is False
 
-    correct_no_text = {
-        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "correct", "at": 100.0}]
-    }
+    correct_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "correct", "at": 100.0}]}
     assert decisions.ruling_for(correct_no_text, "the line")["resolved"] is False
 
-    reject_no_text = {
-        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "reject", "at": 100.0}]
-    }
+    reject_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "reject", "at": 100.0}]}
     got = decisions.ruling_for(reject_no_text, "the line")
     assert got["resolved"] is True
     assert got["verdict"] == "reject"
@@ -654,9 +654,7 @@ def test_ruling_for_requires_verbatim_wording_for_correct_accept_and_force():
 
 def test_a_single_undated_ruling_is_still_resolved():
     store = {
-        "decisions": [
-            {"orig": decisions.key("x"), "proposed": decisions.key("p"), "verdict": "accept", "text": "I saw Spandam"}
-        ]
+        "decisions": [{"orig": decisions.key("x"), "proposed": decisions.key("p"), "verdict": "accept", "text": "I saw Spandam"}]
     }
     got = decisions.ruling_for(store, "x")
     assert got["resolved"] is True
