@@ -53,3 +53,24 @@ Outcome: implemented the #279 pending-delivery guard, closed the generate→merg
 
 3. **Escalations.**
    - None. The task file's corrected Description paragraph was already present uncommitted in the worktree and is included with this Result.
+
+### Result (round 2)
+
+Outcome: closed reviewer finding S1 — rework callers never infer a pending-marker identity from the current video; they use the old stamp, else an existing marker, else write no marker so the episode stays held for generate to rebuild from words or show a visible reason.
+
+1. **What changed.**
+   - `common.py`: `write_pending` no longer calls `find_video(stem)`. Identity order is old-stamp identity, explicit `video` (the generate path only), then an existing pending marker's identity for rework callers with no stamp identity; with none it logs a warning and writes nothing.
+   - `review_apply.py`, `tools/reapply_glossary.py`, `tools/reopen_for_signs.py`: comments state the marker binds the old stamp or an existing marker, never a freshly statted replacement; callers unchanged (`write_pending(stem, stamp=read_stamp(stamp))`) and now inherit the fixed identity rules.
+   - `docs/wiki/Reference.md`, `changelog.d/stale-republish.md`: document that rework with no recorded identity writes no marker and leaves the episode held/rebuilt.
+   - `tests/test_stale_republish.py`: added common fallback tests (`write_pending` never stats an implicit video; inherits an existing marker when the stamp has no identity), second-Apply-after-replacement probes for all three callers, and no-stamp-identity tests for all three callers asserting no marker, `awaiting-regeneration`, mux refusal, visible hold reason, and the generate rebuild path when stored words are usable. Existing tests stayed green.
+
+2. **Evidence.**
+   - Red tests first in `a2f0bcb`: before the fix `pytest tests/test_stale_republish.py` -> `7 failed` (`test_write_pending_never_falls_back_to_an_implicit_video`, `test_write_pending_inherits_an_existing_marker_when_the_stamp_has_no_identity`, `test_review_apply_second_apply_after_replacement_keeps_the_old_marker`, `test_review_apply_without_stamp_identity_writes_no_marker_and_holds`, `test_reapply_glossary_second_apply_after_replacement_keeps_the_old_marker`, `test_reapply_glossary_without_stamp_identity_writes_no_marker_and_holds`, `test_reopen_for_signs_without_stamp_identity_writes_no_marker_and_holds`; `test_reopen_for_signs_second_apply_after_replacement_keeps_the_old_marker` added as the third caller's second-Apply coverage). The replacement probes showed the old marker rebound from video A (20 bytes) to replacement B (37 bytes) in review_apply and reapply_glossary.
+   - After fix `d2b3d8d` (fix + docs + changelog): `pytest tests/test_stale_republish.py -o addopts="" -q --disable-warnings` -> `34 passed in 0.52s`; targeted existing suites `tests/test_review_apply.py tests/test_reapply_glossary.py tests/test_reopen_for_signs.py tests/test_sidecar_output.py tests/test_review_status.py tests/test_generate.py` passed.
+   - Full suite: `python -m pytest -o addopts="" -q --disable-warnings` -> `6995 passed, 1 skipped, 3 warnings in 343.71s` (exit 0, foreground).
+   - Gate: `git diff --name-only origin/main > /tmp/stale-r2-paths.txt; procoder check --paths-from /tmp/stale-r2-paths.txt` -> `34 clean, 0 unformatted, 0 unchecked, 0 out of scope, 495 hygiene finding(s) (0 blocking)`, exit 0.
+   - S1 proof: a second Apply after video A→B keeps the marker's A size/mtime in all three callers; `pending_matches(B)` is false and `delivery_state` stays `awaiting-regeneration`; with no identity recorded, no marker is written and the episode is held visibly (`delivery_hold_reason`/`_held_unverified_reason` include `remove the sidecar`) or routed to generate's text tier when stored words exist.
+   - Branch not pushed. Commits: `a2f0bcb` tests first; `d2b3d8d` fix/docs/changelog.
+
+3. **Escalations / Apply interactions (I2, for the upcoming main merge).**
+   - None blocking. Noted from the verdict's last note: after the Apply branch (`DubTitlerr-applyq`, `2d292bc`) merges to main, (1) `--pickup-waiting` leftovers (loose `.srt`, no stamp, no marker) are `awaiting-regeneration` here, so they wait for generate's text rebuild from stored words or stay visibly held — merge_pass alone will not deliver them; (2) `applyq`'s `apply_episode` must keep this branch's `write_pending` call. Both need the combined suite after the main merge.
