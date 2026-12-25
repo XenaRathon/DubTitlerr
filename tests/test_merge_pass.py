@@ -16,6 +16,8 @@ import stat
 import subprocess
 import sys
 
+import pytest
+
 import common
 
 MERGE_PASS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "merge_pass.sh")
@@ -156,11 +158,21 @@ def test_apostrophe_stem_records_real_crash_fallback(tmp_path, monkeypatch):
 _REPO = os.path.dirname(MERGE_PASS)
 
 _STUB = """\
-import os, sys
+import json, os, sys
 sys.path.insert(0, {repo!r})
 import common
 common.OUTPUT_ROOT = ""
 name = {name!r}
+if os.environ.get("ARGS_LOG"):
+    with open(os.environ["ARGS_LOG"], "a") as f:
+        f.write(name + "\\t" + json.dumps(sys.argv[1:]) + "\\n")
+if name == "mux" and "--prune-backups" in sys.argv:
+    roots = sys.argv[sys.argv.index("--prune-backups") + 1 :]
+    if os.environ.get("PRUNE_CALLLOG"):
+        with open(os.environ["PRUNE_CALLLOG"], "a") as f:
+            for root in roots:
+                f.write(root + "\\n")
+    sys.exit(0)
 arg = sys.argv[-1]
 for suffix in (".dubtitles.conf.json", ".eng.dubtitles.srt", ".mkv", ".mp4"):
     if arg.lower().endswith(suffix):
@@ -536,6 +548,401 @@ def test_sweep_on_still_merges_every_show(tmp_path):
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "true", "REQUESTS_DIR": str(rdir)})
     assert (root / "Requested" / "ep01.eng.dubtitles.ass").exists()
     assert (root / "Second" / "ep01.eng.dubtitles.ass").exists()
+
+
+def test_sweep_off_processes_an_applied_episode_when_apply_queued_its_rebuild(tmp_path, monkeypatch):
+    """End-to-end: Apply creates the run request; with LIBRARY_SWEEP=false the merge pass
+    scans only shows with a request, finds the re-opened sidecar and rebuilds the episode."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    stem = str(folder / "Show - S01E05")
+    (folder / "Show - S01E05.mkv").write_text("")
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    applied = rs.handle_apply(stem)
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+    assert not os.path.exists(stem + ".dubtitles.done")
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls, (calls, applied, res.stdout, res.stderr)
+    assert "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
+
+
+def test_sweep_off_rebuilds_only_the_queued_episode_and_leaves_a_stale_sibling_untouched(tmp_path, monkeypatch):
+    """A rebuild queued by Apply acts on that exact stem. A sibling holding an old-release
+    loose .srt beside a newer video (no stamp, no .ass) must never be repaired, signed or muxed."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    target = folder / "Show - S01E05"
+    sibling = folder / "Show - S01E01"
+    for stem in (target, sibling):
+        (folder / (stem.name + ".mkv")).write_text("")
+        (folder / (stem.name + ".dubtitles.conf.json")).write_text(
+            json.dumps([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}])
+        )
+        (folder / (stem.name + ".eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:02,000\nOLD\n\n")
+    sibling_srt = sibling.parent / (sibling.name + ".eng.dubtitles.srt")
+    sibling_video = sibling.parent / (sibling.name + ".mkv")
+    os.utime(sibling_srt, (1000, 1000))
+    os.utime(sibling_video, (2000, 2000))
+    sibling_before = sibling_srt.read_bytes()
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [str(target)])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    applied = rs.handle_apply(str(target))
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == ["repair Show - S01E05", "signs Show - S01E05", "mux Show - S01E05"], (calls, res.stdout, res.stderr)
+    assert sibling_srt.read_bytes() == sibling_before
+    assert not (sibling.parent / (sibling.name + ".eng.dubtitles.ass")).exists()
+    assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
+
+
+def test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply(tmp_path, monkeypatch):
+    """Apply queues the rebuild, but a replaced release must never receive the old .srt: the
+    merge pass runs hours later, so it re-checks the video-vs-srt age where it rewrites."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    stem = str(folder / "Show - S01E05")
+    video = folder / "Show - S01E05.mkv"
+    video.write_text("")
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    applied = rs.handle_apply(stem)
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    before = srt.read_bytes()
+    # Sonarr replaces the release between Apply and the merge window.
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert srt.read_bytes() == before
+    assert not (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
+
+
+def _apply_queued_show(tmp_path, monkeypatch):
+    """A show with one conf.json episode whose Apply has queued its rebuild."""
+    import decisions
+    import review_server as rs
+
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True)
+    stem = str(folder / "Show - S01E05")
+    video = folder / "Show - S01E05.mkv"
+    video.write_text("")
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    (tmp_path / "calls.log").write_text("")
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    monkeypatch.setattr(rs, "ROOTS", [str(root)])
+    monkeypatch.setattr(rs, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    applied = rs.handle_apply(stem)
+    assert applied["changed"] == 1 and applied["queued"] is True, applied
+    return root, folder, stem, rdir, app
+
+
+def test_reapplying_after_an_older_mtime_release_replacement_rebuilds_the_new_video(tmp_path, monkeypatch):
+    """After a release is replaced (with an older mtime), a second Apply reuses the one pending
+    request; the merge pass processes it because only the srt-vs-video age is checked now."""
+    import review_server as rs
+
+    root, folder, stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    first = next(rdir.glob("*.json"))
+    video = folder / "Show - S01E05.mkv"
+    original = video.stat()
+    video.write_text("a different release")
+    older = max(0, original.st_mtime_ns - 3600 * 10**9)
+    os.utime(video, ns=(older, older))
+
+    second = rs.handle_apply(stem)
+
+    assert second["changed"] == 1 and second["queued"] is True, second
+    assert second["request_id"] == first.stem and second.get("already_queued") is True, second
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
+    assert "mux Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
+    assert "replaced" not in res.stdout and "video is newer" not in res.stdout, res.stdout + res.stderr
+
+
+def test_a_queued_episode_is_guarded_even_when_a_whole_show_request_covers_its_show(tmp_path, monkeypatch):
+    """A whole-show request makes merge_pass walk the show folder instead of listing the queued
+    episode as a scope target; its exact target is still guarded by the video-vs-srt age check."""
+    import review_requests
+
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    status, _ = review_requests.create({"show": "Show"}, anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    before = srt.read_bytes()
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert srt.read_bytes() == before
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
+
+
+def test_a_queued_episode_whose_video_was_replaced_is_skipped_in_a_default_library_sweep(tmp_path, monkeypatch):
+    """The guard must also apply when LIBRARY_SWEEP is on (the default): the request still
+    names the exact target, so its newer-video loose srt is skipped."""
+    root, folder, _stem, _rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    before = srt.read_bytes()
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root)  # LIBRARY_SWEEP defaults on
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert srt.read_bytes() == before
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
+
+
+def test_a_queued_episode_is_skipped_when_the_waiting_state_cannot_be_checked(tmp_path, monkeypatch):
+    """waiting_state() must fail closed: if review_apply cannot be imported, skip the stem."""
+    root, _folder, _stem, rdir, app = _apply_queued_show(tmp_path, monkeypatch)
+    (app / "review_apply.py").write_text("raise RuntimeError('cannot import review_apply')\n")
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert "cannot tell" in res.stdout, res.stdout + res.stderr
+
+
+def test_a_queued_episode_with_legacy_identity_fields_is_not_skipped_as_replaced(tmp_path, monkeypatch):
+    """The branch no longer compares recorded video identity: a pending request carrying the
+    removed video_size/video_mtime_ns fields for an earlier video is processed when the loose
+    .srt is newer than the current video (mtime decides; #279 owns older-mtime replacements)."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc["video_size"], doc["video_mtime_ns"] = 1, 1
+    req.write_text(json.dumps(doc))
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    video.write_text("a different release")
+    older = os.path.getmtime(srt) - 3600
+    os.utime(video, (older, older))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls and "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert "replaced" not in res.stdout, res.stdout + res.stderr
+
+
+def test_fresh_srt_after_replacement_is_processed_even_when_the_request_recorded_an_earlier_video(tmp_path, monkeypatch):
+    """S1: a request's legacy video identity must not mark a fresh subtitle written after a
+    newer replacement as the old leftover; the mtime check sees the fresh .srt and processes it."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc["video_size"], doc["video_mtime_ns"] = 1, 1
+    req.write_text(json.dumps(doc))
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    video.write_text("a newer replacement release")
+    os.utime(video, (3000, 3000))
+    srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nfresh subtitle for the replacement\n\n")
+    os.utime(srt, (4000, 4000))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls and "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert "replaced" not in res.stdout and "video is newer" not in res.stdout, res.stdout + res.stderr
+
+
+def test_a_legacy_request_without_a_recorded_identity_is_not_treated_as_replaced(tmp_path, monkeypatch):
+    """Requests without recorded identity fields run the existing video-newer-than-.srt check."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc.pop("video_size", None)
+    doc.pop("video_mtime_ns", None)
+    req.write_text(json.dumps(doc))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "replaced" not in res.stdout, res.stdout + res.stderr
+
+
+def test_a_legacy_request_whose_video_is_newer_than_its_srt_is_skipped(tmp_path, monkeypatch):
+    """A request whose video is newer than its .srt is skipped by the mtime check."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc.pop("video_size", None)
+    doc.pop("video_mtime_ns", None)
+    req.write_text(json.dumps(doc))
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    replaced = os.path.getmtime(srt) + 3600
+    os.utime(video, (replaced, replaced))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
+
+    assert calls == [], (calls, res.stdout, res.stderr)
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
+
+
+@pytest.mark.parametrize("exact_targets", ["", "./Gone/Season 1/Gone - S01E01\n"])
+def test_run_prune_with_no_collected_targets_does_nothing_and_never_falls_back_to_mux_roots(tmp_path, exact_targets):
+    """A race that removes every queued show folder leaves run_prune with zero target roots:
+    it must do nothing instead of calling mux.py --prune-backups with no roots (MUX_ROOTS)."""
+    source = open(MERGE_PASS, encoding="utf-8").read()
+    start = source.index("run_prune() {\n")
+    end = source.index("\n}\n", start) + 3
+    function = source[start:end]
+
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    calls_log = tmp_path / "prune-calls.log"
+    calls_log.write_text("")
+    shim = bindir / "python3"
+    shim.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS_LOG"\n')
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
+    env = dict(os.environ)
+    env["PATH"] = str(bindir) + os.pathsep + env["PATH"]
+    env["APP"] = str(tmp_path / "app")
+    env["EXACT_TARGETS"] = exact_targets
+    env["CALLS_LOG"] = str(calls_log)
+
+    res = subprocess.run(
+        ["/bin/sh", "-c", function + '\n_exact_targets="$EXACT_TARGETS"\nrun_prune\n'],
+        env=env,
+        cwd=str(tmp_path),
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert calls_log.read_text() == "", calls_log.read_text()
+
+
+def test_sweep_off_a_queued_episode_keeps_every_step_path_within_its_episode_or_show(tmp_path, monkeypatch):
+    """LIBRARY_SWEEP=false with one exact episode request: repair, signs, mux and backup pruning
+    must all receive only paths inside that episode or its show, never the library root or a sibling."""
+    import review_requests
+
+    root = tmp_path / "library"
+    target = root / "Show" / "Season 1" / "Show - S01E05"
+    sibling = root / "Show" / "Season 1" / "Show - S01E01"
+    other = root / "Other" / "Season 1" / "Other - S01E01"
+    for stem in (target, sibling, other):
+        stem.parent.mkdir(parents=True, exist_ok=True)
+        (stem.parent / (stem.name + ".mkv")).write_text("video")
+        (stem.parent / (stem.name + ".dubtitles.conf.json")).write_text("[]")
+        (stem.parent / (stem.name + ".eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:02,000\nOLD\n\n")
+    sibling_before = (sibling.parent / (sibling.name + ".eng.dubtitles.srt")).read_bytes()
+    other_before = (other.parent / (other.name + ".eng.dubtitles.srt")).read_bytes()
+
+    rdir = tmp_path / "requests"
+    app = _stub_app(tmp_path)
+    shutil.copy(os.path.join(_REPO, "review_requests.py"), app / "review_requests.py")
+    status, payload = review_requests.queue_rebuild(str(target), "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201 and payload.get("id"), payload
+
+    (tmp_path / "calls.log").write_text("")
+    args_log = tmp_path / "args.log"
+    prune_log = tmp_path / "prune.log"
+    res, calls = _gated_run(
+        tmp_path,
+        root,
+        extra_env={
+            "LIBRARY_SWEEP": "false",
+            "REQUESTS_DIR": str(rdir),
+            "ARGS_LOG": str(args_log),
+            "PRUNE_CALLLOG": str(prune_log),
+        },
+    )
+
+    assert "MERGE PASS COMPLETE" in res.stdout, res.stdout + res.stderr
+    invocations = []
+    for line in args_log.read_text().splitlines():
+        name, _, raw_args = line.partition("\t")
+        invocations.append((name, json.loads(raw_args)))
+    target_rel = "./Show/Season 1/Show - S01E05"
+    assert invocations == [
+        ("mux", ["--prune-backups", "./Show"]),
+        ("repair", [target_rel + ".dubtitles.conf.json"]),
+        ("signs", [target_rel + ".eng.dubtitles.srt"]),
+        ("mux", ["--apply", target_rel + ".mkv"]),
+    ], invocations
+    assert prune_log.read_text().splitlines() == ["./Show"]
+    assert calls == ["repair Show - S01E05", "signs Show - S01E05", "mux Show - S01E05"], calls
+    assert (sibling.parent / (sibling.name + ".eng.dubtitles.srt")).read_bytes() == sibling_before
+    assert (other.parent / (other.name + ".eng.dubtitles.srt")).read_bytes() == other_before
+    for untouched in (sibling, other):
+        assert not (untouched.parent / (untouched.name + ".eng.dubtitles.ass")).exists()
+        assert not (untouched.parent / (untouched.name + ".dubtitles.done")).exists()
+        assert not (untouched.parent / (untouched.name + ".dubtitles.stages.json")).exists()
 
 
 def test_merge_pass_muxes_a_video_with_an_upper_case_extension(tmp_path):

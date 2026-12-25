@@ -38,6 +38,7 @@
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
   import type { Draft, Entry, Episode, SaveResult, Shared, Verdict } from './types';
   import {
+    applySummary,
     blockingCorrection,
     changedWordCount,
     diffParts,
@@ -578,10 +579,11 @@
     saving = true;
     error = '';
     try {
-      const result = await api<{ changed: number; warning?: string }>('/api/apply', { stem: selected.stem });
-      const summary = result.changed
-        ? `${result.changed} matching card(s); subtitles rebuilt and remux queued.`
-        : 'No matching saved decisions to apply.';
+      const result = await api<{ changed: number; queued?: boolean; queue_error?: string; warning?: string }>(
+        '/api/apply',
+        { stem: selected.stem },
+      );
+      const summary = applySummary(result);
       message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);
