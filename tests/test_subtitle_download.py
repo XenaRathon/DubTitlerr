@@ -1111,28 +1111,23 @@ def _outside_tree(root):
     return stem
 
 
-@pytest.mark.parametrize("kind", ["traversal-inside", "traversal-escape", "absolute", "symlink"])
+@pytest.mark.parametrize("kind", ["traversal-inside", "traversal-escape", "absolute"])
 @pytest.mark.parametrize("action", ["lookup", "download"])
 def test_local_episode_paths_outside_the_media_root_are_refused(tmp_path, repo, monkeypatch, kind, action):
     _serve(repo)
     media = tmp_path / "media"
     monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
     outside_stem = _outside_tree(tmp_path)
-    if kind == "symlink":
-        media.mkdir(exist_ok=True)
-        (media / SHOW).symlink_to(tmp_path / "outside" / SHOW, target_is_directory=True)
-        stem = str(media / SHOW / SEASON / TITLE)
+    inside_folder = media / SHOW / SEASON
+    inside_folder.mkdir(parents=True, exist_ok=True)
+    inside_stem = str(inside_folder / TITLE)
+    Path(inside_stem + ".mkv").write_bytes(b"not a real video")
+    if kind == "traversal-inside":
+        stem = str(inside_folder / ".." / SEASON / TITLE)
+    elif kind == "traversal-escape":
+        stem = str(inside_folder / ".." / ".." / ".." / "outside" / SHOW / SEASON / TITLE)
     else:
-        inside_folder = media / SHOW / SEASON
-        inside_folder.mkdir(parents=True, exist_ok=True)
-        inside_stem = str(inside_folder / TITLE)
-        Path(inside_stem + ".mkv").write_bytes(b"not a real video")
-        if kind == "traversal-inside":
-            stem = str(inside_folder / ".." / SEASON / TITLE)
-        elif kind == "traversal-escape":
-            stem = str(inside_folder / ".." / ".." / ".." / "outside" / SHOW / SEASON / TITLE)
-        else:
-            stem = outside_stem
+        stem = outside_stem
 
     with pytest.raises(sd.SubtitleDownloadError) as exc:
         if action == "lookup":
@@ -1159,16 +1154,18 @@ def test_write_no_overwrite_refuses_targets_outside_the_media_root(tmp_path, mon
     assert exc.value.status == 400
     assert not outside.exists()
 
+    # Containment is lexical, so an in-root symlink passes containment; the existing
+    # entry still refuses the write instead of following the link and overwriting outside.
     link = media / "linked.ass"
     link.symlink_to(outside)
     with pytest.raises(sd.SubtitleDownloadError) as exc:
         sd._write_no_overwrite(str(link), b"new subtitle bytes")
 
-    assert exc.value.status == 400
+    assert exc.value.status == 409
     assert not outside.exists()
 
 
-def test_output_root_conf_symlink_escape_is_refused(tmp_path, repo, monkeypatch):
+def test_output_root_conf_symlink_inside_the_output_root_is_read_for_review_evidence(tmp_path, repo, monkeypatch):
     media = tmp_path / "media"
     media.mkdir()
     out_root = tmp_path / "out"
@@ -1190,12 +1187,79 @@ def test_output_root_conf_symlink_escape_is_refused(tmp_path, repo, monkeypatch)
     out_folder.mkdir(parents=True)
     (out_folder / (TITLE + ".dubtitles.conf.json")).symlink_to(outside_conf)
 
-    with pytest.raises(sd.SubtitleDownloadError) as exc:
-        sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION)
+    result = sd.lookup(stem, base_url=repo.base, probe=lambda video: DURATION)
 
+    assert result["found"] is True
+    assert result["downloadable"] is False
+    assert "human review" in result["blocked_reason"].lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd.download(stem, "ass", base_url=repo.base, probe=lambda video: DURATION)
+    assert exc.value.status == 409
+    assert "human review" in str(exc.value).lower()
+
+
+def test_contained_uses_lexical_paths_and_reports_the_right_root_label(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = tmp_path / "outside.conf"
+    outside.write_text("[]", encoding="utf-8")
+    link = root / "linked.conf"
+    link.symlink_to(outside)
+
+    assert sd._contained(str(root), str(link)) == str(link)
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd._contained(str(root), str(root / ".." / "outside.conf"))
+    assert exc.value.status == 400
+    assert "dot segments" in str(exc.value).lower()
+    with pytest.raises(sd.SubtitleDownloadError) as exc:
+        sd._contained(str(root), str(outside), label="output root")
     assert exc.value.status == 400
     assert "output root" in str(exc.value).lower()
     assert "library root" not in str(exc.value).lower()
+
+
+@pytest.mark.parametrize("layout", ["season-folder", "video", "both"])
+def test_symlinked_season_folder_and_video_are_served_for_lookup_and_download(tmp_path, repo, layout):
+    _serve(repo)
+    library = tmp_path / "media"
+    show = library / SHOW
+    show.mkdir(parents=True)
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    if layout in ("season-folder", "both"):
+        physical_season = storage / SEASON
+        physical_season.mkdir()
+        (show / SEASON).symlink_to(physical_season, target_is_directory=True)
+        season_dir = show / SEASON
+    else:
+        physical_season = show / SEASON
+        physical_season.mkdir()
+        season_dir = physical_season
+    video_path = season_dir / (TITLE + ".mkv")
+    if layout in ("video", "both"):
+        real_video = storage / "real-video.mkv"
+        real_video.write_bytes(b"not a real video")
+        video_path.symlink_to(real_video)
+    else:
+        video_path.write_bytes(b"not a real video")
+    stem = str(show / SEASON / TITLE)
+
+    def probe(path):
+        assert os.path.isfile(path), path
+        return DURATION
+
+    found = sd.lookup(stem, base_url=repo.base, probe=probe)
+
+    assert found["found"] is True
+    assert found["downloadable"] is True
+    downloaded = sd.download(stem, "ass", base_url=repo.base, probe=probe)
+
+    assert downloaded["ok"] is True
+    sidecar = physical_season / (TITLE + common.output_suffix() + ".ass")
+    stamp_path = physical_season / (TITLE + common.STAMP_SUFFIX)
+    assert sidecar.is_file()
+    assert stamp_path.is_file()
+    assert common.stamp_valid(common.read_stamp(str(stamp_path)), str(video_path))
 
 
 # --- configured library roots and output root containment -------------------------------------
