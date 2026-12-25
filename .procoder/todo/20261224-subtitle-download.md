@@ -195,6 +195,26 @@ Outcome: closes the four critic nits on `c91ecfd` (N1-N4). The rollback test now
 3. **Escalations.**
    - Unchanged from round 6: the gate's 13 unchecked `origin/main` task/changelog files are absent from this branch worktree because it has not merged `origin/main`; the task file's lead-owned Review trail is excluded from the gate run. No new escalations.
 
+### Result (round 8)
+
+Outcome: closes reviewer-828bcb6 N1. A downloaded shared subtitle now shows as delivered on the status dashboard under `OUTPUT_MODE=mux` and after `TEXT_VERSION`/`TRANSCRIBE_VERSION` bumps, matching `common.stale_tiers`; a shared stamp for a replaced video still shows stale because the size/mtime check still runs.
+
+1. **What changed.**
+   - `review_status.py`: `_behind_on_version_or_mode` returns `False` early when `common.stamp_is_shared(stamp)` is true, so the status view no longer treats the download's `mode: sidecar` stamp as the other output mode or compares its tier versions.
+   - `tests/test_review_status.py`: added the red-first test with the shared stamp under `OUTPUT_MODE=mux` and then with both tier versions bumped.
+   - `changelog.d/subtitle-download.md`: Fixed entry describing the status behavior.
+   - Commits: `629b7d3` test first; `3d149a0` fix + changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: `pytest tests/test_review_status.py::test_a_shared_download_shows_as_delivered_under_mux_and_after_a_version_bump -o addopts="" -q --disable-warnings` -> `1 failed` (`assert 'stale' == 'muxed'`).
+   - Targeted after fix: `pytest tests/test_review_status.py tests/test_subtitle_download.py tests/test_subtitle_routes.py -o addopts="" -q --disable-warnings` -> `123 passed in 46.44s`, exit 0; `ruff check` and `ruff format --check` clean on the changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6929 passed, 1 skipped, 4 warnings in 456.07s`, exit 0.
+   - Gate excluding only this task file's lead-owned Review trail: `procoder check --paths-from /tmp/subdl5-paths-notask.txt` -> `24 clean, 0 unformatted, 13 unchecked, 2 out of scope, 259 hygiene finding(s) (0 blocking)`, exit 1; the 13 unchecked entries are the same `origin/main` task/changelog files absent from this branch worktree (`d5b9a7d` -> `e480de2`) as earlier rounds, with no blocking findings.
+   - N1 proof: the new test asserts `_stage(stem) == "muxed"` with `OUTPUT_MODE=mux` and again after `TEXT_VERSION` and `TRANSCRIBE_VERSION` are bumped; pre-fix it failed on the mode comparison, post-fix both assertions pass while `common.stale_tiers` remains the authority for replacing the video.
+
+3. **Escalations.**
+   - Unchanged from round 7: the gate's 13 unchecked `origin/main` task/changelog files are absent from this branch worktree because it has not merged `origin/main`; the task file's lead-owned Review trail is excluded from the gate run. No new escalations.
+
 ## Review
 
 83b6cb9 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-subtitle-download/reviewer-83b6cb9.json
