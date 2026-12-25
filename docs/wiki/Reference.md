@@ -645,9 +645,10 @@ A stamp is eligible when it describes the current video, records a delivery mode
 current in both build tiers. A stamp behind **only** the text tier is still eligible when a
 human verdict changed one of that episode's lines and the delivered file actually carries
 that change: the verdict's recorded time is no later than the stamp's video `mtime` (or
-`sidecar_mtime` for sidecar deliveries), or the human wording appears in the delivered
-sidecar text. A rejection keeps the original text and does not qualify; a stamp behind the
-transcribe tier, a changed video, an absent stamp, or an episode with a `.dubtitles.fail`
+`sidecar_mtime` for sidecar deliveries), or the human wording is on the delivered sidecar
+event whose time range overlaps the card the verdict names. Another sidecar line carrying
+the same wording does not qualify. A rejection keeps the original text and does not qualify;
+a stamp behind the transcribe tier, a changed video, an absent stamp, or an episode with a `.dubtitles.fail`
 marker is skipped. A stamp carrying any `origin` field (for example `origin: "shared"` for a subtitle
 downloaded from the public repo) is skipped too and never exported as this install's own work.
 At export time a stamp that is
