@@ -56,6 +56,18 @@ def _replace_video(video, payload=VIDEO_BYTES + b"-a-better-release"):
         f.write(payload)
 
 
+def _write_words_doc(stem, video):
+    st = os.stat(video)
+    doc = {
+        "transcribe_version": common.TRANSCRIBE_VERSION,
+        "video_size": st.st_size,
+        "video_mtime": st.st_mtime,
+        "words": [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+    }
+    with open(common.out_for(stem + common.WORDS_SUFFIX), "w") as f:
+        json.dump(doc, f)
+
+
 def _generate():
     if "faster_whisper" not in sys.modules:
         fake = types.ModuleType("faster_whisper")
@@ -985,3 +997,122 @@ def test_merge_pass_log_explains_a_held_episode(tmp_path):
     )
     assert "awaiting regeneration" in res.stdout
     assert "stamp" in res.stdout and "remove the sidecar" in res.stdout
+
+
+# --- round 6: lexical video containment and the words-identity warning path ----------------
+
+
+@pytest.mark.parametrize("path_kind", ["outside", "dots"])
+def test_read_words_refuses_a_video_path_outside_the_episode_directory(tmp_path, path_kind):
+    import qc
+
+    show = tmp_path / "Show"
+    show.mkdir()
+    _video, stem = _episode(show)
+    outside = tmp_path / "Elsewhere" / "ep.mkv"
+    outside.parent.mkdir()
+    outside.write_bytes(b"a-different-release")
+    _write_words_doc(stem, outside)
+    if path_kind == "outside":
+        target = str(outside)
+    else:
+        target = str(show / ".." / "Elsewhere" / "ep.mkv")
+
+    rec = qc.Recorder()
+    assert common.read_words(stem, rec=rec, video=target) is None
+    assert rec.counters["words_video_mismatch"] == 1
+
+
+def test_read_words_still_serves_a_symlinked_video_lexically_inside_its_folder(tmp_path):
+    show = tmp_path / "Show"
+    show.mkdir()
+    outside = tmp_path / "Elsewhere" / "real.mkv"
+    outside.parent.mkdir()
+    outside.write_bytes(VIDEO_BYTES)
+    link = show / "ep.MKV"
+    link.symlink_to(outside)
+    stem = str(show / "ep")
+    _write_words_doc(stem, str(link))
+
+    assert common.read_words(stem) is not None
+    assert common.read_words(stem, video=str(link)) is not None
+
+
+def test_write_pending_never_binds_to_a_video_outside_the_episode_directory(tmp_path, monkeypatch):
+    show = tmp_path / "Show"
+    show.mkdir()
+    video, stem = _episode(show)
+    outside = tmp_path / "Elsewhere" / "ep.mkv"
+    outside.parent.mkdir()
+    outside.write_bytes(b"a-different-release")
+    outside_stat = os.stat(outside)
+    with open(stem + PENDING, "w") as f:
+        json.dump({"size": outside_stat.st_size, "mtime": outside_stat.st_mtime}, f)
+    video_stat = os.stat(video)
+    stamp = {"size": video_stat.st_size, "mtime": video_stat.st_mtime}
+    monkeypatch.setattr(common, "find_video", lambda stem, root=None: str(outside))
+
+    assert common.write_pending(stem, stamp=stamp) is True
+    doc = common.read_pending(stem)
+    assert (doc["size"], doc["mtime"]) == (video_stat.st_size, video_stat.st_mtime)
+
+
+def test_write_pending_accepts_a_symlinked_video_lexically_inside_its_folder(tmp_path):
+    show = tmp_path / "Show"
+    show.mkdir()
+    outside = tmp_path / "Elsewhere" / "real.mkv"
+    outside.parent.mkdir()
+    outside.write_bytes(VIDEO_BYTES)
+    link = show / "ep.MKV"
+    link.symlink_to(outside)
+    stem = str(show / "ep")
+    link_stat = os.stat(link)
+    with open(stem + PENDING, "w") as f:
+        json.dump({"size": link_stat.st_size, "mtime": link_stat.st_mtime}, f)
+
+    assert common.write_pending(stem, stamp={"size": 1, "mtime": 1.0}) is True
+    doc = common.read_pending(stem)
+    assert (doc["size"], doc["mtime"]) == (link_stat.st_size, link_stat.st_mtime)
+
+
+def test_adopt_words_video_identity_returns_false_when_out_for_raises(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    st = os.stat(video)
+    _write_words_doc(stem, video)
+
+    def fail(_path):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(common, "out_for", fail)
+    assert common.adopt_words_video_identity(stem, st.st_size, st.st_mtime, video) is False
+
+
+def test_mux_delivery_stays_successful_when_the_words_identity_update_cannot_locate_its_file(tmp_path, monkeypatch):
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    generate.write_words(
+        stem,
+        [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        1.0,
+        initial_prompt=generate.INITIAL_PROMPT,
+        video=video,
+    )
+    _stub_mux_rewrite(monkeypatch)
+    real_out_for = common.out_for
+
+    def fail_words_only(path):
+        if path.endswith(common.WORDS_SUFFIX):
+            raise OSError("disk full")
+        return real_out_for(path)
+
+    monkeypatch.setattr(common, "out_for", fail_words_only)
+    assert mux.process(video, apply=True) == "muxed"
+    assert common.read_stages(stem)["mux"]["outcome"] == "ok"
+    final = str(tmp_path / "ep.mkv")
+    assert common.stamp_valid(common.read_stamp(stem + STAMP), final)
+    monkeypatch.setattr(common, "out_for", real_out_for)
+    assert common.read_words(stem, video=final) is None, "the failed identity refresh leaves the pre-mux identity"
