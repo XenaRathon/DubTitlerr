@@ -588,8 +588,8 @@ def test_waiting_state_refuses_a_path_outside_the_library(tmp_path):
         review_apply.waiting_state(str(stem), root=str(library))
 
 
-def test_waiting_state_refuses_a_sidecar_symlink_escaping_the_library(tmp_path):
-    """A lexical path inside the root is not enough: realpath must stay inside too."""
+def test_waiting_state_serves_a_sidecar_symlink_outside_the_library(tmp_path):
+    """Containment is lexical: an in-folder .srt symlink keeps its in-library spelling."""
     library = tmp_path / "library"
     show = library / "Show"
     show.mkdir(parents=True)
@@ -597,25 +597,32 @@ def test_waiting_state_refuses_a_sidecar_symlink_escaping_the_library(tmp_path):
     outside.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
     stem = show / "Show - S01E01"
     (show / "Show - S01E01.eng.dubtitles.srt").symlink_to(outside)
+    video = show / "Show - S01E01.mkv"
+    video.write_bytes(b"x")
+    os.utime(video, (1000, 1000))
+    os.utime(outside, (2000, 2000))
 
-    with pytest.raises(ValueError, match="outside the library root"):
-        review_apply.waiting_state(str(stem), root=str(library))
+    assert review_apply.waiting_state(str(stem), root=str(library)) == "waiting"
 
 
-def test_queue_waiting_reports_a_sidecar_symlink_escaping_the_library(tmp_path, monkeypatch):
-    """The pickup sweep refuses such an episode instead of queueing it."""
+def test_queue_waiting_queues_a_sidecar_symlink_outside_the_library(tmp_path, monkeypatch):
+    """The pickup sweep keeps a lexical in-library sidecar symlink."""
     library = tmp_path / "library"
     show = library / "Show"
     show.mkdir(parents=True)
     outside = tmp_path / "outside.eng.dubtitles.srt"
     outside.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    stem = show / "Show - S01E01"
     (show / "Show - S01E01.eng.dubtitles.srt").symlink_to(outside)
+    video = show / "Show - S01E01.mkv"
+    video.write_bytes(b"x")
+    os.utime(video, (1000, 1000))
+    os.utime(outside, (2000, 2000))
     monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
 
     res = review_apply.queue_waiting(str(library), apply=True)
 
-    assert res["queued"] == 0
-    assert any("outside the library root" in item["error"] for item in res["errors"]), res
+    assert res["waiting"] == 1 and res["queued"] == 1, res
 
 
 def test_waiting_state_refuses_dot_segment_traversal(tmp_path):
@@ -628,12 +635,82 @@ def test_waiting_state_refuses_dot_segment_traversal(tmp_path):
         review_apply.waiting_state(str(stem), root=str(library))
 
 
-def test_common_contain_under_returns_the_resolved_path_inside_the_root(tmp_path):
-    """The shared helper returns a canonical path under a strict prefix check."""
+def test_common_contain_under_returns_the_lexical_path_inside_the_root(tmp_path):
+    """The shared helper returns the lexical in-root spelling; symlinks are not resolved."""
     root = tmp_path / "library"
     inside = root / "Show" / "Show - S01E01"
     inside.parent.mkdir(parents=True)
     inside.write_text("")
-    assert common.contain_under(str(root), str(inside)) == os.path.realpath(inside)
+    link = root / "Show" / "Show - S01E01.mkv"
+    link.symlink_to(inside)
+    outside = tmp_path / "outside.mkv"
+    outside.write_text("")
+    external = root / "Show" / "external.mkv"
+    external.symlink_to(outside)
+
+    assert common.contain_under(str(root), str(inside)) == str(inside)
+    assert common.contain_under(str(root), str(link)) == str(link)
+    assert common.contain_under(str(root), str(external)) == str(external)
     with pytest.raises(ValueError, match="outside"):
-        common.contain_under(str(root), str(tmp_path / "outside"))
+        common.contain_under(str(root), str(outside))
+
+
+def test_waiting_state_serves_an_episode_in_a_symlinked_season_folder(tmp_path):
+    """A season folder linked to another disk keeps its lexical path inside the library."""
+    library = tmp_path / "library"
+    (library / "Show").mkdir(parents=True)
+    storage = tmp_path / "storage" / "Season 1"
+    storage.mkdir(parents=True)
+    video = storage / "Show - S01E01.mkv"
+    video.write_bytes(b"x")
+    srt = storage / "Show - S01E01.eng.dubtitles.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    (library / "Show" / "Season 1").symlink_to(storage, target_is_directory=True)
+    os.utime(video, (1000, 1000))
+    os.utime(srt, (2000, 2000))
+    stem = library / "Show" / "Season 1" / "Show - S01E01"
+
+    assert review_apply.waiting_state(str(stem), root=str(library)) == "waiting"
+
+
+def test_waiting_state_serves_an_episode_with_a_symlinked_video(tmp_path):
+    """A video linked to another mount is found through its in-folder lexical spelling."""
+    library = tmp_path / "library"
+    season = library / "Show" / "Season 1"
+    season.mkdir(parents=True)
+    real_video = tmp_path / "storage" / "real.mkv"
+    real_video.parent.mkdir()
+    real_video.write_bytes(b"x")
+    stem = season / "Show - S01E02"
+    (season / "Show - S01E02.mkv").symlink_to(real_video)
+    srt = season / "Show - S01E02.eng.dubtitles.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    os.utime(real_video, (1000, 1000))
+    os.utime(srt, (2000, 2000))
+
+    assert review_apply.waiting_state(str(stem), root=str(library)) == "waiting"
+
+
+def test_apply_episode_reopens_an_episode_in_a_symlinked_season_folder(tmp_path):
+    """Apply writes the in-library spelling through a symlinked season folder."""
+    library = tmp_path / "library"
+    (library / "Show").mkdir(parents=True)
+    storage = tmp_path / "storage" / "Season 1"
+    storage.mkdir(parents=True)
+    (library / "Show" / "Season 1").symlink_to(storage, target_is_directory=True)
+    stem = str(library / "Show" / "Season 1" / "Show - S01E03")
+    with open(stem + CONF, "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    with open(stem + STAMP, "w") as f:
+        json.dump({"muxed": True, "version": 7}, f)
+    video = stem + ".mkv"
+    open(video, "w").close()
+    os.utime(video, (1000, 1000))
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+
+    res = review_apply.apply_episode(stem, store, apply=True, root=str(library))
+
+    assert not res.get("error"), res
+    assert res["changed"] == 1
+    assert "I saw spondum" in open(stem + SRT).read()
+    assert not os.path.exists(stem + STAMP)
