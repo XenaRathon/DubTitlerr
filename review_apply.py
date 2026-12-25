@@ -13,23 +13,26 @@ of the shipped dialogue is inside the mkv. A write-back that tried to EDIT the e
 would therefore refuse every episode in the population it was written for.
 
 So this does not edit; it re-opens. merge_pass.sh finds work by globbing for
-`*.eng.dubtitles.srt`/`.ass` (merge_pass.sh:56), and with an srt present and no ass it
-re-runs repair.py (merge_pass.sh:59) -- which consults the decision store and settles every
-reviewed line. Writing a fresh srt from conf.json and dropping the stamp is exactly what
-puts the episode back in that queue. Reproducing repair's output here would be both
-redundant and a second place for the verdict logic to drift.
+`*.eng.dubtitles.srt`/`.ass`, and with an srt present and no ass it re-runs repair.py --
+which consults the decision store and resolves every reviewed line to its human outcome
+(the newest dated ruling, independent of the model's new proposed wording). Writing a fresh
+srt from conf.json and dropping the stamp is exactly what puts the episode back in that
+queue. Reproducing repair's output here would be both redundant and a second place for the
+verdict logic to drift.
 
-That is also why rebuilding from conf.json does not lose the LLM repairs: repair.py re-runs
-immediately afterwards and re-derives them, applying the stored verdicts as it goes.
+That is also why rebuilding from conf.json does not lose the LLM repairs or the human
+rulings: repair.py re-runs immediately afterwards, re-derives the machine repairs, ships the
+stored human outcome on every ruled line, and records any unwelcome new proposal as
+`verdict_stale_proposal` for review instead of letting it ship.
 
 A stale `.ass` is REMOVED. mux.sub_source prefers it over the srt (mux.py:296-302) and
 merge_pass only re-runs repair when no ass is present, so leaving one behind would re-mux
 the old text and silently drop the verdict on the floor.
 
-WHAT IT DOES NOT DO. No LLM call, no network, no re-judging: `repair.process()` would also
-rebuild this srt, and would also be free to reach a different conclusion than the one the
-human reviewed. An episode with no conf.json is refused by name -- tools/recover_dub_srt.py
-is the tool for that case, and it reads the muxed track.
+WHAT IT DOES NOT DO. No LLM call, no network, no re-judging: `repair.process()` rebuilds
+this srt afterwards, but the stored human outcome decides every ruled line rather than the
+model's new proposal. An episode with no conf.json is refused by name --
+tools/recover_dub_srt.py is the tool for that case, and it reads the muxed track.
 
 Env:
   DECISIONS_DIR  default /config/decisions   (see decisions.py)
@@ -227,7 +230,8 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     "Names one of its lines" is matched on the ORIGINAL text only, which is all conf.json
     holds -- the proposal that was actually applied lives in the muxed track and is gone
     from disk. That is enough to decide ELIGIBILITY, and eligibility is all this decides:
-    repair.py re-runs afterwards and applies the verdicts through the full pair key."""
+    repair.py re-runs afterwards and resolves each ruled line to its newest dated human
+    decision, independent of the model's new proposed wording."""
     from repair import fits_card
 
     res = {"stem": stem, "changed": 0}

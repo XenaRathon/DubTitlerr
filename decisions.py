@@ -391,15 +391,66 @@ def record(
 def lookup(store: dict, orig: str, proposed: str):
     """The stored verdict for this exact pair, or None.
 
-    BOTH sides are part of the key. Matching on `orig` alone would let a rejection of one
-    proposal suppress every future proposal for that line -- including the one that fixes
-    it. A miss is a no-op by design: the caller falls through to `accept_repair`, which is
-    today's behaviour, rather than applying a verdict that was never given for this text."""
+    BOTH sides are part of the key. Matching on `orig` alone here would let a rejection of
+    one proposal suppress every future proposal for that line -- including the one that
+    fixes it. A miss is a no-op for this lookup; a caller with a line-level human ruling
+    resolves it through `ruling_for` instead of letting a new proposal through, while a line
+    no human ruled on still falls through to `accept_repair`."""
     o, p = key(orig), key(proposed)
     for e in store.get("decisions", []):
         if e.get("orig") == o and e.get("proposed") == p:
             return e
     return None
+
+
+def ruling_for(store: dict, orig: str):
+    """The newest human ruling for an ORIGINAL line, independent of the proposed wording.
+
+    ``lookup`` answers only for an exact (orig, proposed) pair. A rebuild can run a model
+    whose wording has moved on, and then the pair lookup misses even though a human already
+    ruled on the line. This helper is the write-side resolution for that case: it chooses
+    the latest dated ruling across every proposal ever stored for the line, so the rebuild
+    can apply the human outcome instead of falling through to the new proposal.
+
+    Returns None when no human has ruled on the line. Otherwise a dict:
+      {"resolved": True, "verdict": ..., "text": ..., "entry": <entry>}
+    when one ruling is authoritatively the newest and its wording is usable, or
+      {"resolved": False, "verdict": None, "text": "", "entry": None}
+    when the line cannot be resolved without guessing: several undated rulings, a tie at the
+    newest date, an unknown verdict, or an accept/force/correct whose verbatim wording is
+    missing (the folded ``proposed`` key is a match key and must never be shipped as text).
+    ``reject`` needs no wording: its outcome is the original text. File order never decides
+    the winner; a dated ruling beats an undated one and the latest dated entry wins.
+    """
+    hits = for_orig(store, orig)
+    if not hits:
+        return None
+    winner = None
+    if len(hits) == 1:
+        winner = hits[0]
+    else:
+        dated = []
+        for entry in hits:
+            when = _optional_number(entry.get("at")) if isinstance(entry, dict) else None
+            if when is not None:
+                dated.append((when, entry))
+        if not dated:
+            return {"resolved": False, "verdict": None, "text": "", "entry": None}
+        newest = max(when for when, _ in dated)
+        top = [entry for when, entry in dated if when == newest]
+        if len(top) != 1:
+            return {"resolved": False, "verdict": None, "text": "", "entry": None}
+        winner = top[0]
+    if not isinstance(winner, dict):
+        return {"resolved": False, "verdict": None, "text": "", "entry": None}
+    verdict = winner.get("verdict")
+    if verdict not in ("accept", "correct", "force", "reject"):
+        return {"resolved": False, "verdict": None, "text": "", "entry": None}
+    raw_text = winner.get("text")
+    text = raw_text if isinstance(raw_text, str) else ""
+    if verdict != "reject" and not text.strip():
+        return {"resolved": False, "verdict": None, "text": "", "entry": None}
+    return {"resolved": True, "verdict": verdict, "text": text, "entry": winner}
 
 
 def path_for(show: str, dir: str = DECISIONS_DIR) -> str:
