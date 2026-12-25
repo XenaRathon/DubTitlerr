@@ -8,6 +8,7 @@ REVIEW_TOKEN generates one; only an explicitly empty REVIEW_TOKEN disables auth.
 
 import json
 import os
+import re
 import stat
 import time
 from typing import Any
@@ -290,6 +291,114 @@ def test_apply_invokes_the_write_back(tmp_path, monkeypatch):
 
     assert res["changed"] == 1
     assert seen == {"stem": stem, "apply": True}, "the route must actually write, not dry-run"
+
+
+def _applyable_episode(tmp_path, name="Frieren - S01E05 - Title"):
+    """An episode under a show folder that ANIME_ROOT and MERGE_ROOTS both name."""
+    root = tmp_path / "Anime"
+    folder = root / "Frieren" / "Season 1"
+    folder.mkdir(parents=True)
+    stem = str(folder / name)
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    open(stem + ".mkv", "w").close()
+    return root, stem
+
+
+def _store_reject():
+    return decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+
+
+def test_apply_queues_a_rebuild_request_for_the_episode(tmp_path, monkeypatch):
+    """Re-opening the sidecar is not enough with LIBRARY_SWEEP=false: merge_pass only
+    scans shows that have a run request. Applying must create one scoped to the episode."""
+    root, stem = _applyable_episode(tmp_path)
+    rdir = tmp_path / "requests"
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = _store_reject()
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Frieren"))
+
+    res = review_server.handle_apply(stem)
+
+    assert res["changed"] == 1 and res["queued"] is True, res
+    assert res.get("request_id")
+    assert os.path.exists(stem + ".eng.dubtitles.srt") and not os.path.exists(stem + ".dubtitles.done")
+    reqs = list(rdir.glob("*.json"))
+    assert len(reqs) == 1
+    doc = json.loads(reqs[0].read_text())
+    assert doc["show"] == "Frieren" and doc["season"] == 1 and doc["status"] == "pending"
+    rx = re.compile(doc["generate_only_re"])
+    assert rx.search(os.path.basename(stem) + ".mkv")
+    assert not rx.search("Frieren - S01E06 - Title.mkv")
+
+
+def test_apply_reports_no_queue_when_the_request_could_not_be_scoped(tmp_path, monkeypatch):
+    """A filename without SxxEyy cannot be scoped to one episode. The subtitle is still
+    re-opened, but the result must not claim a rebuild is queued."""
+    root, stem = _applyable_episode(tmp_path, name="finale")
+    rdir = tmp_path / "requests"
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = _store_reject()
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Frieren"))
+
+    res = review_server.handle_apply(stem)
+
+    assert res["changed"] == 1
+    assert res.get("queued") is False and res.get("queue_error")
+    assert not res.get("error"), "applying still succeeded; only the queue step failed"
+    assert os.path.exists(stem + ".eng.dubtitles.srt")
+    assert not (list(rdir.glob("*.json")) if rdir.exists() else [])
+
+
+def test_apply_reports_no_queue_when_the_show_is_not_under_anime_root(tmp_path, monkeypatch):
+    """review_requests refuses a show outside ANIME_ROOT, as gen_loop.sh would too."""
+    root, stem = _applyable_episode(tmp_path)
+    other = tmp_path / "OtherAnime"
+    other.mkdir()
+    rdir = tmp_path / "requests"
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(other))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    store = _store_reject()
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Frieren"))
+
+    res = review_server.handle_apply(stem)
+
+    assert res["changed"] == 1
+    assert res.get("queued") is False and "not found" in res.get("queue_error", "")
+    assert not list(rdir.glob("*.json"))
+
+
+def test_nothing_to_apply_queues_no_request(tmp_path, monkeypatch):
+    root, stem = _applyable_episode(tmp_path)
+    rdir = tmp_path / "requests"
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setenv("ANIME_ROOT", str(root))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: ({}, "Frieren"))
+
+    res = review_server.handle_apply(stem)
+
+    assert res["changed"] == 0
+    assert not res.get("queued")
+    assert not list(rdir.glob("*.json"))
+
+
+def test_the_old_page_reports_queued_only_when_the_result_queued(tmp_path, monkeypatch):
+    stem = _episode(tmp_path)
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+
+    page = review_server.render_page(stem)
+
+    assert "r.queued" in page and "rebuild NOT queued" in page
 
 
 def test_the_index_lists_only_episodes_with_something_pending(tmp_path, monkeypatch):

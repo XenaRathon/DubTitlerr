@@ -149,24 +149,120 @@ command -v stop_requested >/dev/null 2>&1 || stop_requested() { return 1; }
 command -v library_sweep_enabled >/dev/null 2>&1 || library_sweep_enabled() { return 0; }
 
 # SCAN_DIRS ("$@" below): where the pass looks. The whole library by default. With LIBRARY_SWEEP off, only the show folders that
-# have a run request (pending, running, or done within the 7-day prune window), so nothing spends repair tokens unqueued.
-# A show name from a request file is a plain folder name (review_requests.py refuses path parts), and a folder that does
-# not exist is dropped. No qualifying show: the pass does nothing.
+# have a run request (pending, running, or done within the 7-day prune window), so nothing spends repair tokens unqueued;
+# a request that names an exact episode stem (episode_path, set by Apply) is scanned as that one stem instead of its whole
+# show folder, so sibling episodes are never touched. A show name from a request file is a plain folder name
+# (review_requests.py refuses path parts), and a folder that does not exist is dropped. No qualifying show: the pass does nothing.
 set -- .
+_exact_targets=""
+_guard_targets=""
+# Read the request scope on every pass, not only with LIBRARY_SWEEP off: an Apply-queued
+# episode must be re-checked against the video-vs-srt age guard even during a default sweep.
+_req_scope=$(python3 "$APP/review_requests.py" scope "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_scope=""
+# A whole-show request supersedes its exact targets for scope, but an Apply-queued episode
+# still needs the age guard when the show walk finds it; targets lists every exact target.
+_guard_targets=$(python3 "$APP/review_requests.py" targets "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null | sed 's#^#./#') || _guard_targets=""
 if ! library_sweep_enabled; then
 	set --
-	_req_shows=$(python3 "$APP/review_requests.py" shows "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_shows=""
-	while IFS= read -r _show; do
-		[ -n "$_show" ] && [ -d "./$_show" ] && set -- "$@" "./$_show"
-	done <<EOF
-$_req_shows
-EOF
-	if [ "$#" -eq 0 ]; then
-		echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
-		run_status idle
-		exit 0
-	fi
 fi
+while IFS='	' read -r _kind _value; do
+	[ -n "$_kind" ] || continue
+	case "$_kind" in
+	show)
+		if ! library_sweep_enabled; then
+			[ -n "$_value" ] && [ -d "./$_value" ] && set -- "$@" "./$_value"
+		fi
+		;;
+	episode)
+		[ -n "$_value" ] || continue
+		_show="${_value%%/*}"
+		[ -n "$_show" ] && [ -d "./$_show" ] || continue
+		_exact_targets="${_exact_targets}./${_value}
+"
+		;;
+	esac
+done <<EOF
+$_req_scope
+EOF
+if ! library_sweep_enabled && [ "$#" -eq 0 ] && [ -z "$_exact_targets" ]; then
+	echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
+	run_status idle
+	exit 0
+fi
+
+# Scope file lists for the pass: whole show roots in "$@" (or "." for a sweep) plus exact
+# episode stems from requests that named one. An exact stem is never turned into a folder
+# walk, so a sibling episode's loose sidecar is not touched by a queued Apply rebuild.
+list_sidecars() {
+	if [ "$#" -gt 0 ]; then
+		find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \)
+	fi
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		for _suffix in ".eng.dubtitles.srt" ".eng.dubtitles.ass"; do
+			[ -f "$_target$_suffix" ] && printf '%s\n' "$_target$_suffix"
+		done
+	done <<EOF
+$_exact_targets
+EOF
+}
+
+list_done() {
+	if [ "$#" -gt 0 ]; then
+		find "$@" -type f -name "*.dubtitles.done"
+	fi
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		[ -f "$_target.dubtitles.done" ] && printf '%s\n' "$_target.dubtitles.done"
+	done <<EOF
+$_exact_targets
+EOF
+}
+
+list_stages_nul() {
+	if [ "$#" -gt 0 ]; then
+		find "$@" -type f -name "*.dubtitles.stages.json" -print0
+	fi
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		[ -f "$_target.dubtitles.stages.json" ] && printf '%s\0' "$_target.dubtitles.stages.json"
+	done <<EOF
+$_exact_targets
+EOF
+}
+
+run_prune() {
+	if [ "$#" -gt 0 ]; then
+		python3 "$APP/mux.py" --prune-backups "$@" </dev/null
+		return $?
+	fi
+	set --
+	_seen=""
+	while IFS= read -r _target; do
+		[ -n "$_target" ] || continue
+		_showdir="${_target#./}"
+		_showdir="./${_showdir%%/*}"
+		case "$_showdir" in
+		"." | "./") continue ;;
+		esac
+		[ -d "$_showdir" ] || continue
+		case "$_seen" in
+		*"
+$_showdir
+"*) ;;
+		*)
+			_seen="${_seen}
+${_showdir}"
+			set -- "$@" "$_showdir"
+			;;
+		esac
+	done <<EOF
+$_exact_targets
+EOF
+	# Zero roots must never reach mux.py: it would fall back to MUX_ROOTS and prune the library.
+	[ "$#" -gt 0 ] || return 0
+	python3 "$APP/mux.py" --prune-backups "$@" </dev/null
+}
 PATTERN=$(extras_grep_pattern "$APP/data/extras.txt" 2>/dev/null || echo '(Behind The Scenes|Deleted Scenes|Featurettes|Interviews|Scenes|Shorts|Trailers|Other|Extras)')
 
 # Prints the outcome of a stage that failed, nothing if it passed. Fails CLOSED: if the
@@ -186,12 +282,36 @@ delivery_state() {
 	python3 -c "import common,sys; print(common.delivery_state(sys.argv[1]))" "$1" </dev/null 2>/dev/null || echo "gate-error"
 }
 
+# Whether a loose .srt beside the stem still belongs to the current video: review_apply's own
+# rule ("video-newer" when the video was replaced after the subtitle was written, "no-video"
+# when the video is gone). A queued Apply rebuild runs at the next window, possibly hours
+# later, so the age is re-checked here, where the video is rewritten.
+# Fails closed: an unreadable check is "unknown" and the caller skips the stem.
+waiting_state() {
+	python3 -c 'import review_apply,sys; print(review_apply.waiting_state(sys.argv[1], sys.argv[2]))' "$1" "$ROOT" </dev/null 2>/dev/null || echo "unknown"
+}
+
+# True when this stem was named exactly by a request (an Apply rebuild), rather than found by
+# a library-sweep folder walk. The age guard is scoped to those; a sweep's own stems keep
+# their existing behaviour.
+is_exact_target() {
+	[ -n "$_guard_targets" ] || return 1
+	case "
+$_guard_targets
+" in
+	*"
+$1
+"*) return 0 ;;
+	esac
+	return 1
+}
+
 # Backups a mux left (.<video>.dubtitlerr-orig, see mux.py) expire after MUX_BACKUP_DAYS (default 14), or sooner when space
 # is short (MUX_BACKUP_MIN_FREE_PCT): pruned at the start of every pass, under this
 # pass's roots, one log line each. A failure here must not stop the pass.
 # Also the only check of MUX_BACKUP_DAYS and MUX_BACKUP_MIN_FREE_PCT in the pass: a bad value makes mux.py exit 78 (not 2,
 # which argparse uses for a usage error), which stops the pass here, before any stage. It logs the effective values once.
-python3 "$APP/mux.py" --prune-backups "$@" </dev/null
+run_prune "$@"
 _prune_rc=$?
 if [ "$_prune_rc" -eq 78 ]; then
 	echo "FATAL: configuration error — bad MUX_BACKUP_DAYS or MUX_BACKUP_MIN_FREE_PCT. Nothing assembled, nothing delivered."
@@ -200,9 +320,9 @@ elif [ "$_prune_rc" -ne 0 ]; then
 	echo "WARNING: backup pruning failed (rc=$_prune_rc); continuing"
 fi
 
-before=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
+before=$(list_done "$@" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
-find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \) |
+list_sidecars "$@" |
 	grep -ivE "/$PATTERN/" |
 	sed -E 's/\.eng\.dubtitles\.(srt|ass)$//' | sort -u | while IFS= read -r stem; do
 	# window closed (container_run.sh got SIGTERM): start no new stem. This loop is a pipe
@@ -212,6 +332,26 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		break
 	fi
 	[ -f "$stem.dubtitles.fail" ] && continue # generate crashed on it -> skip
+	# The .srt beside the video may not belong to it: an Apply rebuild runs at the next window,
+	# possibly hours later. Never assemble an old subtitle onto a newer (or vanished) release.
+	# Scoped to a request that named the stem exactly; a sweep's own stems keep their behaviour.
+	if is_exact_target "$stem"; then
+		_wstate=$(waiting_state "$stem")
+		case "$_wstate" in
+		video-newer)
+			echo "skip: $stem's video is newer than its .srt (newer release)"
+			continue
+			;;
+		no-video)
+			echo "skip: $stem has a .srt but no video"
+			continue
+			;;
+		unknown)
+			echo "skip: cannot tell whether $stem's subtitle belongs to its video"
+			continue
+			;;
+		esac
+	fi
 	# Sidecar mode leaves the delivered subtitle beside the video for good (at the default OUTPUT_SUFFIX under the pipeline's own
 	# name), so finding one proves nothing about work waiting. The stamp says which it is. A stem that is already delivered
 	# is skipped without a word; a check that cannot run skips the stem too: assembling and stamping blind is the worse error.
@@ -297,7 +437,7 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 		fi
 	fi
 done
-after=$(find "$@" -type f -name "*.dubtitles.done" | wc -l)
+after=$(list_done "$@" | wc -l)
 
 if [ "$after" -gt "$before" ] && [ -n "${PLEX_TOKEN:-}" ]; then
 	echo "muxed $((after - before)) new episode(s) -> refreshing Plex"
@@ -308,7 +448,7 @@ fi
 # counter incremented inside it survives past `done` -- the COMPLETE/
 # INCOMPLETE decision is computed here, after the loop exits, by a fresh scan
 # of every stage sidecar under ROOT rather than from any loop-local state.
-scan_out=$(find "$@" -type f -name "*.dubtitles.stages.json" -print0 |
+scan_out=$(list_stages_nul "$@" |
 	xargs -0 -r python3 -c "
 import common, sys
 n = 0

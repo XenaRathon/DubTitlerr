@@ -20,12 +20,14 @@ import review_status
 
 
 @pytest.fixture(autouse=True)
-def _default_sidecar_env(monkeypatch):
+def _default_sidecar_env(tmp_path, monkeypatch):
     # conftest.py defaults every test to OUTPUT_MODE=mux; these tests describe the default
     # sidecar flow unless a test explicitly sets mux mode.
     for key in ("OUTPUT_MODE", "OUTPUT_SUFFIX"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    # Apply's waiting_state containment requires the episode to sit under a configured root.
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path))
 
 
 SRT = ".eng.dubtitles.srt"
@@ -390,6 +392,8 @@ def test_review_verdict_delivers_exactly_once_and_binds_the_old_video(tmp_path):
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
 
     _replace_video(video)
+    older = os.path.getmtime(stem + SRT) - 3600
+    os.utime(video, (older, older))
     res = review_apply.apply_episode(stem, store, apply=True)
     assert res["changed"] == 1 and res["stamp_dropped"]
     assert not os.path.exists(stem + STAMP)
@@ -479,6 +483,8 @@ def test_review_apply_second_apply_after_replacement_keeps_the_old_marker(tmp_pa
     marker = common.read_pending(stem)
     assert marker and common.pending_matches(stem, video)
     _replace_video(video)
+    older = os.path.getmtime(stem + SRT) - 3600
+    os.utime(video, (older, older))
     assert common.delivery_state(stem) == "awaiting-regeneration"
 
     second = decisions.record({}, "the ship sailed", "The ship sailed.", "reject")
@@ -725,6 +731,36 @@ def test_an_old_pending_marker_for_a_replaced_video_forces_retranscription_even_
     assert generate._tier_for_file(video) == "transcribe"
     assert generate.process_text(video) == "no-words", "an old pending marker blocks replaying even legacy words"
     assert not common.pending_matches(stem, video)
+
+
+def test_pickup_waiting_leftover_waits_for_generate_not_merge(tmp_path):
+    """Interaction with Apply's --pickup-waiting: a pre-upgrade loose .srt (no stamp, no
+    marker) is queued by pickup, but #279 still holds it from merge delivery. generate's
+    text tier rebuilds it from stored words; merge_pass/mux never republish it directly."""
+    generate = _generate()
+    root = tmp_path / "library"
+    show = root / "Show"
+    show.mkdir(parents=True)
+    stem = str(show / "Show - S01E05")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES)
+    with open(stem + SRT, "w") as f:
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nOld.\n")
+    generate.write_words(
+        stem,
+        [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        1.0,
+        initial_prompt=generate.INITIAL_PROMPT,
+        video=video,
+    )
+
+    out = review_apply.queue_waiting(str(root), apply=True, requests_dir=str(tmp_path / "requests"))
+    assert out["waiting"] == 1 and out["queued"] == 1, out
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    assert generate._tier_for_file(video) == "text"
 
 
 # --- status page: a held episode carries its reason and action ---------------------------

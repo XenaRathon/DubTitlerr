@@ -16,9 +16,18 @@ not to reproduce repair's output."""
 import json
 import os
 
+import pytest
+
 import common
 import decisions
 import review_apply
+
+
+@pytest.fixture(autouse=True)
+def _library_root_env(tmp_path, monkeypatch):
+    """Every test episode lives under its own tmp_path, the library root for this test."""
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path))
+
 
 CONF = ".dubtitles.conf.json"
 SRT = ".eng.dubtitles.srt"
@@ -398,3 +407,233 @@ def test_a_rejection_reopens_because_it_reverts_a_repair_that_already_shipped(tm
     assert res["changed"] == 1, "a rejection must still reopen -- it reverts what shipped"
     assert not os.path.exists(stem + STAMP)
     assert "I saw spondum" in open(stem + SRT).read(), "and the rebuilt srt carries the ASR text"
+
+
+# --- already-applied waiting episodes: loose .srt, no stamp, no .ass ---------------------------------------------
+
+
+def _waiting(tmp_path, name="Show - S01E05", *, video="older", stamp=False, ass=False):
+    """An episode in the state an Apply left behind: it wrote the .srt and dropped the stamp."""
+    root = tmp_path / "library"
+    folder = root / "Show" / "Season 1"
+    folder.mkdir(parents=True, exist_ok=True)
+    stem = str(folder / name)
+    with open(stem + CONF, "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    with open(stem + SRT, "w") as f:
+        f.write("1\n00:00:00,000 --> 00:00:02,000\nI saw spondum\n\n")
+    if ass:
+        open(stem + ASS, "w").close()
+    if stamp:
+        open(stem + STAMP, "w").close()
+    if video is not None:
+        v = stem + ".mkv"
+        open(v, "w").close()
+        if video == "newer":  # the release was replaced after the subtitle was written
+            os.utime(stem + SRT, (1000, 1000))
+            os.utime(v, (2000, 2000))
+        else:
+            os.utime(v, (1000, 1000))
+            os.utime(stem + SRT, (2000, 2000))
+    return root, stem
+
+
+def test_pickup_queues_waiting_episodes_and_writes_no_media(tmp_path, monkeypatch):
+    root, stem = _waiting(tmp_path)
+    rdir = tmp_path / "requests"
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+    before = open(stem + SRT).read()
+    mtime = os.stat(stem + SRT).st_mtime
+
+    dry = review_apply.queue_waiting(str(root), apply=False)
+    assert dry["waiting"] == 1 and dry["would_queue"] == ["Show/Season 1/Show - S01E05"]
+    assert not rdir.exists(), "dry run writes no request"
+
+    done = review_apply.queue_waiting(str(root), apply=True)
+
+    assert done["queued"] == 1, done
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["show"] == "Show" and doc["season"] == 1 and doc["episode_re"] == r"(?:[Ee]0*(?:5))(?!\d)"
+    assert open(stem + SRT).read() == before and os.stat(stem + SRT).st_mtime == mtime
+    assert not os.path.exists(stem + STAMP) and not os.path.exists(stem + ASS)
+
+
+def test_pickup_does_not_record_a_video_identity(tmp_path, monkeypatch):
+    """The queued request names the episode only; video identity belongs to #279."""
+    root, _stem = _waiting(tmp_path)
+    rdir = tmp_path / "requests"
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+
+    res = review_apply.queue_waiting(str(root), apply=True)
+
+    assert res["queued"] == 1, res
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert "video_size" not in doc and "video_mtime_ns" not in doc
+
+
+def test_pickup_skips_a_loose_srt_that_belongs_to_an_old_release(tmp_path, monkeypatch):
+    """Never apply an old subtitle to a new release: a video newer than its loose .srt is
+    the replaced-release case, and it must not be queued. A missing video is skipped too."""
+    root, replaced = _waiting(tmp_path, "Replaced - S01E01", video="newer")
+    root2, gone = _waiting(tmp_path / "2", "Gone - S01E01", video=None)
+    rdir = tmp_path / "requests"
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+
+    res = review_apply.queue_waiting(str(root), apply=True)
+    res2 = review_apply.queue_waiting(str(root2), apply=True)
+
+    assert res["waiting"] == 0 and res["queued"] == 0, res
+    assert res["stale"] == [{"stem": "Show/Season 1/Replaced - S01E01", "reason": "video-newer"}], res
+    assert res2["waiting"] == 0 and res2["queued"] == 0, res2
+    assert res2["stale"] == [{"stem": "Show/Season 1/Gone - S01E01", "reason": "no-video"}], res2
+    assert not rdir.exists() or not list(rdir.glob("*.json"))
+
+
+def test_pickup_queues_a_fresh_srt_even_when_a_done_request_recorded_an_earlier_video(tmp_path, monkeypatch):
+    """S1: a completed request's legacy video identity must not mark a later release's fresh
+    subtitle as the old leftover; only the video-vs-srt age check decides."""
+    root, stem = _waiting(tmp_path)
+    rdir = tmp_path / "requests"
+    done = rdir / "done"
+    done.mkdir(parents=True)
+    (done / "old.json").write_text(
+        json.dumps(
+            {
+                "id": "old",
+                "show": "Show",
+                "episode_path": "Season 1/Show - S01E05",
+                "status": "done",
+                "created_at": "2026-12-24T10:00:00.000000Z",
+                "video_size": 1,
+                "video_mtime_ns": 1,
+            }
+        )
+    )
+    video = stem + ".mkv"
+    with open(video, "w") as f:
+        f.write("a newer replacement release")
+    os.utime(video, (3000, 3000))
+    os.utime(stem + SRT, (4000, 4000))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+
+    res = review_apply.queue_waiting(str(root), apply=True)
+
+    assert res["waiting"] == 1 and res["queued"] == 1, res
+    assert res["stale"] == [], res
+    new_request = json.loads(next(rdir.glob("*.json")).read_text())
+    assert "video_size" not in new_request and "video_mtime_ns" not in new_request
+
+
+def test_pickup_skips_stamped_and_ass_episodes(tmp_path, monkeypatch):
+    root, _ = _waiting(tmp_path, "Delivered - S01E01", stamp=True)
+    _waiting(tmp_path, "Signs - S01E02", ass=True)
+    monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
+
+    res = review_apply.queue_waiting(str(root), apply=True)
+
+    assert res["waiting"] == 0 and res["queued"] == 0, res
+    assert res["skipped"].get("stamped") == 1 and res["skipped"].get("has-ass") == 1
+    assert not list((tmp_path / "requests").glob("*.json"))
+
+
+def test_reapplying_a_loose_srt_older_than_its_video_is_refused(tmp_path):
+    """The old release's subtitle sits beside a newer video. Rewriting the srt from the
+    old conf.json and queueing a rebuild would put it into the new release."""
+    root, stem = _waiting(tmp_path, video="newer")
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    before = open(stem + SRT).read()
+
+    assert review_apply.waiting_state(stem) == "video-newer"
+    res = review_apply.apply_episode(stem, store, apply=True)
+
+    assert res.get("error") and "older than the video" in res["error"]
+    assert open(stem + SRT).read() == before
+    assert not os.path.exists(stem + STAMP)
+
+
+def test_pickup_cli_writes_the_request(tmp_path, monkeypatch):
+    root, _ = _waiting(tmp_path)
+    rdir = tmp_path / "requests"
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
+
+    review_apply.main(["--pickup-waiting", str(root), "--apply"])
+
+    assert len(list(rdir.glob("*.json"))) == 1
+
+
+def test_pickup_cli_exits_nonzero_when_an_episode_cannot_be_queued(tmp_path, monkeypatch, capsys):
+    root, _ = _waiting(tmp_path)
+    (root / "Loose - S01E01.mkv").write_text("")
+    (root / "Loose - S01E01.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    os.utime(root / "Loose - S01E01.mkv", (1000, 1000))
+    os.utime(root / "Loose - S01E01.eng.dubtitles.srt", (2000, 2000))
+    monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
+
+    rc = review_apply.main(["--pickup-waiting", str(root), "--apply"])
+
+    assert rc != 0
+    assert "ERROR" in capsys.readouterr().out
+
+
+def test_waiting_state_refuses_a_path_outside_the_library(tmp_path):
+    """The library root is the containment boundary: an episode stem outside it is refused."""
+    library = tmp_path / "library"
+    outside = tmp_path / "outside"
+    (library / "Show").mkdir(parents=True)
+    outside.mkdir()
+    stem = outside / "Show - S01E01"
+    (outside / "Show - S01E01.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+
+    with pytest.raises(ValueError, match="outside the library root"):
+        review_apply.waiting_state(str(stem), root=str(library))
+
+
+def test_waiting_state_refuses_a_sidecar_symlink_escaping_the_library(tmp_path):
+    """A lexical path inside the root is not enough: realpath must stay inside too."""
+    library = tmp_path / "library"
+    show = library / "Show"
+    show.mkdir(parents=True)
+    outside = tmp_path / "outside.eng.dubtitles.srt"
+    outside.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    stem = show / "Show - S01E01"
+    (show / "Show - S01E01.eng.dubtitles.srt").symlink_to(outside)
+
+    with pytest.raises(ValueError, match="outside the library root"):
+        review_apply.waiting_state(str(stem), root=str(library))
+
+
+def test_queue_waiting_reports_a_sidecar_symlink_escaping_the_library(tmp_path, monkeypatch):
+    """The pickup sweep refuses such an episode instead of queueing it."""
+    library = tmp_path / "library"
+    show = library / "Show"
+    show.mkdir(parents=True)
+    outside = tmp_path / "outside.eng.dubtitles.srt"
+    outside.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    (show / "Show - S01E01.eng.dubtitles.srt").symlink_to(outside)
+    monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
+
+    res = review_apply.queue_waiting(str(library), apply=True)
+
+    assert res["queued"] == 0
+    assert any("outside the library root" in item["error"] for item in res["errors"]), res
+
+
+def test_waiting_state_refuses_dot_segment_traversal(tmp_path):
+    """A lexical '../' path is refused before realpath even runs."""
+    library = tmp_path / "library"
+    (library / "Show").mkdir(parents=True)
+    stem = library / "Show" / ".." / ".." / "outside" / "Show - S01E01"
+
+    with pytest.raises(ValueError, match="dot segments"):
+        review_apply.waiting_state(str(stem), root=str(library))
+
+
+def test_common_contain_under_returns_the_resolved_path_inside_the_root(tmp_path):
+    """The shared helper returns a canonical path under a strict prefix check."""
+    root = tmp_path / "library"
+    inside = root / "Show" / "Show - S01E01"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("")
+    assert common.contain_under(str(root), str(inside)) == os.path.realpath(inside)
+    with pytest.raises(ValueError, match="outside"):
+        common.contain_under(str(root), str(tmp_path / "outside"))

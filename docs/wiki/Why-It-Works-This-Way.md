@@ -254,7 +254,7 @@ The review page has two buttons, deliberately.
 ships for those lines.
 
 **Apply decisions to this episode** rewrites the subtitle, drops the completion stamp, and
-lets the merge loop deliver the episode again. In mux mode that means rewriting a
+queues a run request for that exact episode so the merge loop delivers it again. In mux mode that means rewriting a
 multi-gigabyte MKV, which is not something to do every time a reviewer scrolls halfway down a
 list and closes the tab. Even in sidecar mode, repair, signs and delivery run again.
 

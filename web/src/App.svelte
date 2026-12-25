@@ -38,6 +38,7 @@
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
   import type { Draft, Entry, Episode, SaveResult, Shared, Verdict } from './types';
   import {
+    applySummary,
     blockingCorrection,
     changedWordCount,
     diffParts,
@@ -578,10 +579,11 @@
     saving = true;
     error = '';
     try {
-      const result = await api<{ changed: number; warning?: string }>('/api/apply', { stem: selected.stem });
-      const summary = result.changed
-        ? `${result.changed} matching card(s); subtitles rebuilt and remux queued.`
-        : 'No matching saved decisions to apply.';
+      const result = await api<{ changed: number; queued?: boolean; queue_error?: string; warning?: string }>(
+        '/api/apply',
+        { stem: selected.stem },
+      );
+      const summary = applySummary(result);
       message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);
@@ -1033,7 +1035,8 @@
                         {#if 'starts' in current}<span class="diff-sub-tag">Raw transcript</span>{/if}
                       </div>
                       <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del>
+                        {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del
+                            >
                               {part.value}
                             </del>{:else}{part.value}{/if}{/each}
                       </p>
@@ -1047,7 +1050,8 @@
                         {#if 'starts' in current}<span class="diff-sub-tag">DubTitlerr</span>{/if}
                       </div>
                       <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins>
+                        {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins
+                            >
                               {part.value}
                             </ins>{:else}{part.value}{/if}{/each}
                       </p>

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  applySummary,
   blank,
   blockingCorrection,
   changedWordCount,
@@ -89,4 +90,17 @@ test('remove line has a verdict label and the optional reason choices', () => {
     removeReasons.map((r) => r.label),
     ['No reason', 'Lyrics', 'Unintelligible', 'Not speech'],
   );
+});
+
+test('the apply message says queued only when the server queued a rebuild', () => {
+  const queued = applySummary({ changed: 2, queued: true });
+  assert.match(queued, /2 matching card/);
+  assert.match(queued, /remux queued/);
+  const notQueued = applySummary({ changed: 2, queued: false, queue_error: 'no SxxEyy' });
+  assert.match(notQueued, /2 matching card/);
+  assert.match(notQueued, /not queued/);
+  assert.match(notQueued, /no SxxEyy/);
+  assert.doesNotMatch(notQueued, /remux queued/);
+  assert.equal(applySummary({ changed: 0 }), 'No matching saved decisions to apply.');
+  assert.doesNotMatch(applySummary({ changed: 0, queued: true }), /queued/);
 });
