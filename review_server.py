@@ -68,12 +68,14 @@ import review_requests
 import review_status
 import review_webhooks
 import settings_api
+import subtitle_download
 import unresolved
 from common import log
 from decisions import show_for
 
 review_auth.register_routes(settings_api.ROLE_ENTRIES)
 review_auth.register_routes({("GET", "/api/runs/current"): "user"})
+review_auth.register_routes({("GET", "/api/subtitle"): "user", ("POST", "/api/subtitle/download"): "admin"})
 
 REVIEW_PORT = int(os.environ.get("REVIEW_PORT", "8842"))
 UI_DIST = Path(__file__).resolve().parent / "web" / "dist"
@@ -265,6 +267,7 @@ _JSON_REQUIRED = frozenset(
         ("POST", "/api/settings/reset"),
         ("POST", "/api/glossary"),
         ("POST", "/api/glossary/wiki-test"),
+        ("POST", "/api/subtitle/download"),
         ("POST", "/api/users"),
         ("PUT", "/api/me/password"),
     )
@@ -988,6 +991,28 @@ def handle_apply(stem: str) -> dict:
     return res
 
 
+def handle_subtitle_lookup(stem: str) -> tuple:
+    """GET /api/subtitle: exact shared-subtitle lookup for a known episode."""
+    ep = _resolve(stem)
+    if ep is None:
+        return 404, {"error": "unknown episode"}
+    try:
+        return 200, subtitle_download.lookup(ep)
+    except subtitle_download.SubtitleDownloadError as exc:
+        return exc.status, {"error": str(exc)}
+
+
+def handle_subtitle_download(stem: str, fmt: str) -> tuple:
+    """POST /api/subtitle/download: download and deliver one exact shared subtitle."""
+    ep = _resolve(stem)
+    if ep is None:
+        return 404, {"error": "unknown episode"}
+    try:
+        return 200, subtitle_download.download(ep, fmt)
+    except subtitle_download.SubtitleDownloadError as exc:
+        return exc.status, {"error": str(exc)}
+
+
 # --- HTTP ----------------------------------------------------------------------------
 # route() is the entire request surface and is a pure function of (method, path, body,
 # token), so every test drives it directly and no socket is ever opened in the suite.
@@ -1279,6 +1304,10 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
         return 200, handle_shared_decide(d if isinstance(d, list) else [])
     if method == "POST" and path == "/api/apply":
         return 200, handle_apply(str(body.get("stem", "")))
+    if method == "GET" and bare == "/api/subtitle":
+        return handle_subtitle_lookup(str(body.get("stem", "")))
+    if method == "POST" and bare == "/api/subtitle/download":
+        return handle_subtitle_download(str(body.get("stem", "")), str(body.get("format", "")))
     if method == "GET" and bare in ("/api/requests", "/api/schedule"):
         return review_requests.handle("GET", bare, body, anime_root=_anime_root())
     if bare in ("/api/settings", "/api/settings/schema", "/api/settings/reset", "/api/settings/test", "/api/system/restart"):

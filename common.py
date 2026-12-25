@@ -716,6 +716,15 @@ def stamp_mode(stamp: dict | None) -> str:
     return (mode.strip().lower() if isinstance(mode, str) else "") or "mux"
 
 
+def stamp_is_shared(stamp: dict | None) -> bool:
+    """True for a stamp written for a downloaded subtitle from the shared repository.
+
+    Such a stamp records a delivery made from someone else's published file, not from our
+    pipeline's transcript. It still has to describe the current video file (size+mtime),
+    but a tier-version bump or an OUTPUT_MODE switch must never re-transcribe over it."""
+    return isinstance(stamp, dict) and "origin" in stamp
+
+
 _warned_bad_mode = False
 
 
@@ -758,6 +767,10 @@ def stale_tiers(stamp: dict | None, video: str) -> set[str]:
     confirmed at sprint 010 open)."""
     if not stamp or not stamp.get("muxed") or not _stamp_matches_file(stamp, video):
         return {"transcribe", "text"}
+    if stamp_is_shared(stamp):
+        # A downloaded subtitle is terminal for this exact video: version bumps and mode
+        # switches are for our own output, and must never transcribe over a shared file.
+        return set()
     stale = set()
     # A stamp written for the other delivery mode does not count as done: the episode is delivered again in this mode. It is
     # the text tier that is stale, because that is where the subtitle is rebuilt; the words are still good.

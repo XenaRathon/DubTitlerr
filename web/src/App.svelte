@@ -7,6 +7,7 @@
     ChevronRight,
     CircleHelp,
     ClipboardCheck,
+    Download,
     Filter,
     GitCompareArrows,
     Inbox,
@@ -34,9 +35,19 @@
   import AccountMenu from './lib/AccountMenu.svelte';
   import { apiFetch, logout as endSession, me as fetchMe } from './lib/session.js';
   import { canonicalHash, hashFor, parseHash, parseSettingsCategory } from './lib/route.js';
+  import { isAdmin } from './lib/roles.js';
   import { isSaveShortcut } from './lib/settingsModel.js';
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
-  import type { Draft, Entry, Episode, SaveResult, Shared, Verdict } from './types';
+  import type {
+    Draft,
+    Entry,
+    Episode,
+    SaveResult,
+    Shared,
+    SubtitleDownloadResult,
+    SubtitleLookup,
+    Verdict,
+  } from './types';
   import {
     applySummary,
     blockingCorrection,
@@ -83,6 +94,11 @@
   let shared = $state<Shared[]>([]);
   let drafts = $state<Record<string, Draft>>({});
   let activeId = $state('');
+  let subtitleLookup = $state<SubtitleLookup | null>(null);
+  let subtitleError = $state('');
+  let subtitleStatus = $state('');
+  let subtitleBusy = $state(false);
+  let subtitleDownloading = $state('');
   let query = $state('');
   let lineQuery = $state('');
   let show = $state('all');
@@ -385,6 +401,48 @@
     selected = ep;
     activeId = entries[0]?.id ?? '';
     saveError = '';
+    subtitleLookup = null;
+    subtitleError = '';
+    subtitleStatus = '';
+    subtitleBusy = false;
+    subtitleDownloading = '';
+  }
+  async function findSubtitle() {
+    if (!selected || subtitleBusy) return;
+    subtitleBusy = true;
+    subtitleError = '';
+    subtitleStatus = '';
+    subtitleLookup = null;
+    try {
+      subtitleLookup = await api<SubtitleLookup>('/api/subtitle?stem=' + encodeURIComponent(selected.stem));
+    } catch (exc) {
+      subtitleError = exc instanceof Error ? exc.message : 'Could not check for a shared subtitle.';
+    } finally {
+      subtitleBusy = false;
+    }
+  }
+  async function downloadSubtitle(format: 'ass' | 'srt') {
+    if (!selected || !subtitleLookup?.found || subtitleDownloading) return;
+    subtitleDownloading = format;
+    subtitleError = '';
+    subtitleStatus = '';
+    try {
+      const result = await api<SubtitleDownloadResult>('/api/subtitle/download', {
+        stem: selected.stem,
+        format,
+      });
+      subtitleStatus = `Downloaded ${result.filename} beside the video. ${result.verified.length} checks passed; the builder will skip transcription for this shared subtitle.`;
+      subtitleLookup = {
+        ...subtitleLookup,
+        downloadable: false,
+        blocked_reason: 'An existing subtitle is now beside this video; refusing to overwrite it.',
+      };
+    } catch (exc) {
+      subtitleError =
+        exc instanceof Error ? exc.message : 'The subtitle download failed; no file was written.';
+    } finally {
+      subtitleDownloading = '';
+    }
   }
   // Single-column layout (same breakpoint as app.css): the editor sits below the list, so bring it into view.
   async function revealReviewPanel() {
@@ -909,6 +967,119 @@
                 <h2>{view === 'shared' ? 'Repeated changes' : 'Choose an episode'}</h2>
               {/if}
             </div>
+            {#if view === 'inbox' && selected}
+              <section class="subtitle-finder" aria-label="Shared subtitle" data-testid="subtitle-finder">
+                <div class="subtitle-finder-head">
+                  <div>
+                    <h3>Shared subtitle</h3>
+                    <p>
+                      Check the public subtitles repository for an exact match on show, season, release title
+                      and running time before transcribing.
+                    </p>
+                  </div>
+                  <button
+                    class="secondary"
+                    onclick={findSubtitle}
+                    disabled={subtitleBusy || loading || saving}
+                  >
+                    {#if subtitleBusy}<LoaderCircle size={15} class="spin" />{:else}<Download
+                        size={15}
+                      />{/if}
+                    {subtitleBusy ? 'Checking…' : 'Find shared subtitle'}
+                  </button>
+                </div>
+                {#if subtitleError}<p
+                    class="notice failure subtitle-notice"
+                    role="alert"
+                    data-testid="subtitle-error"
+                  >
+                    {subtitleError}
+                  </p>{/if}
+                {#if subtitleStatus}<p
+                    class="notice success subtitle-notice"
+                    role="status"
+                    data-testid="subtitle-status"
+                  >
+                    {subtitleStatus}
+                  </p>{/if}
+                {#if subtitleLookup}
+                  {#if subtitleLookup.found && subtitleLookup.match}
+                    <div class="subtitle-match" data-testid="subtitle-match">
+                      <div class="subtitle-match-line">
+                        <span
+                          class="badge"
+                          data-tone={subtitleLookup.match.status === 'reviewed'
+                            ? 'ok'
+                            : subtitleLookup.match.status === 'partially_reviewed'
+                              ? 'info'
+                              : 'warn'}
+                        >
+                          {subtitleLookup.match.status}
+                        </span>
+                        <strong>{subtitleLookup.match.episode_title}</strong>
+                      </div>
+                      <p class="subtitle-meta">
+                        Source: {subtitleLookup.match.source.repo} ({subtitleLookup.match.source.ref}) ·
+                        {subtitleLookup.match.season} · Running time
+                        {timecode(subtitleLookup.match.duration_seconds)} (difference
+                        {subtitleLookup.match.duration_delta_seconds.toFixed(1)} s)
+                      </p>
+                      {#each subtitleLookup.match.formats as format (format.format)}
+                        <p class="subtitle-path">
+                          <code>{format.path}</code>
+                        </p>
+                      {/each}
+                      {#if subtitleLookup.downloadable}
+                        <div class="subtitle-actions">
+                          {#each subtitleLookup.match.formats as format (format.format)}
+                            <button
+                              class={format.format === 'ass' ? 'primary' : 'secondary'}
+                              onclick={() => downloadSubtitle(format.format)}
+                              disabled={!!subtitleDownloading || subtitleBusy || !isAdmin(account.role)}
+                            >
+                              {#if subtitleDownloading === format.format}<LoaderCircle
+                                  size={14}
+                                  class="spin"
+                                />{:else}<Download size={14} />{/if}
+                              Download .{format.format} ({format.format === 'ass'
+                                ? 'signs and songs'
+                                : 'dialogue only'})
+                            </button>
+                          {/each}
+                        </div>
+                        {#if !isAdmin(account.role)}
+                          <p class="subtitle-meta">
+                            An admin account is needed to write beside the media file.
+                          </p>
+                        {/if}
+                      {:else}
+                        <p
+                          class="notice failure subtitle-notice"
+                          role="status"
+                          data-testid="subtitle-blocked"
+                        >
+                          {subtitleLookup.blocked_reason}
+                        </p>
+                      {/if}
+                      <p class="subtitle-meta">
+                        The repository's review status is shown above. Downloading saves the subtitle beside
+                        the video, never overwrites an existing subtitle, and marks it as shared so it is not
+                        transcribed over or published as your own.
+                      </p>
+                    </div>
+                  {:else}
+                    <p
+                      class="notice info-notice subtitle-notice"
+                      role="status"
+                      data-testid="subtitle-no-match"
+                    >
+                      <strong>No exact shared subtitle.</strong>
+                      {subtitleLookup.reason || 'No exact match was found.'}
+                    </p>
+                  {/if}
+                {/if}
+              </section>
+            {/if}
             {#if loading}<div class="empty-state">
                 <LoaderCircle size={32} class="spin" />
                 <h3>Loading review evidence…</h3>
