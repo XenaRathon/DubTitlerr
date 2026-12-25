@@ -221,5 +221,37 @@ Outcome: merged `origin/main` (Apply and .MKV fixes) and aligned Apply containme
 
 d9e88a7 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-stale-republish/reviewer-d9e88a7.json
 criteria 4/4 met
+
 1. [I1] `review_apply.py:128` — info: My c9f94a7 S1 is fixed. 0c483ffd drops the realpath check, and _contained_roots, _library_roots, waiting_state and queue_waiting are now identical to origin/main (compared function by function with ast). tests/test_review_apply.py is byte-identical to main, so main's symlink tests (sidecar symlink outside the library served, symlinked season folder served, Apply reopens there) run and pass here. common.contain_under and find_video are identical to main.
 2. [I2] `merge_pass.sh:355` — info: The merge moved the delivery_state block after Apply's exact-target waiting_state guard (main has it before). Same outcome: a delivered exact target now runs one extra waiting_state check, gets 'stamped' (no case matches), then delivery_state skips it as delivered. A video-newer or no-video target is skipped by the guard either way. Worth knowing when reading the log order. Checks: git-ro HEAD = d9e88a7c0865890595c2104ddc878d7118b94756; criteria hash fe04d158... matches.
+
+a2e2130 critic @ critic: PASS, verdict file reviews/20261224-stale-republish/critic-a2e2130.json
+criteria 4/4 met
+prior findings: I1 confirmed, I2 confirmed
+
+1. [N1] `common.py:560` — nit: adopt_words_video_identity says 'Never raises', but out_for() is outside its try block (common.py:560) and can raise OSError (for example os.makedirs when OUTPUT_ROOT redirects to a full or unwritable disk). Probe: monkeypatching common.out_for to raise OSError makes adopt_words_video_identity raise. In mux.process (mux.py:1222) that call sits inside the outer except Exception after _finalize succeeded and stamped became False: the delivery is complete and the stamp remains valid (no re-mux), but the pass returns 'error', writes a 'crashed' mux stage record, and the words keep the pre-mux identity, so that one episode would re-transcribe at the next TEXT_VERSION bump. Fix: move out_for into the try and return False on OSError, as write_pending already does.
+
+### Result (round 6)
+
+Outcome: merged `origin/release/v0.5.0`, contained the two remaining CodeQL path expressions in `common.py` (`read_words` and `write_pending`) lexically with `common.contain_under` under main's symlink policy, and fixed critic-a2e2130 N1 so a completed mux stays successful when the words-identity refresh cannot locate its file.
+
+1. **What changed.**
+   - Merge `dc3eaccf` merges `origin/release/v0.5.0` at `b50477dc` (the 0.5.0 release docs and changelog). The branch's formatted `web/src/App.svelte` is retained, so the web format check passes.
+   - `common.py`: `read_words` contains the video path lexically under the episode's directory with `contain_under` before `os.stat`; an out-of-folder or dot-segment path counts `words_video_mismatch` and returns `None` instead of statting (symlinked libraries, season folders and videos keep their in-folder spelling). `write_pending` does the same before statting the current video when checking an existing marker. Symlink policy stays main's: abspath, not realpath.
+   - `common.py` N1: `adopt_words_video_identity` moves `out_for` inside its try and returns `False` on `OSError`, logging with `stem + WORDS_SUFFIX`, so `mux.process` finishes as `muxed` with a `mux: ok` stage record instead of `error`/`crashed`.
+   - `tests/test_stale_republish.py`: out-of-folder and dot-segment paths refused by `read_words`; an out-of-folder path never bound by `write_pending`; in-folder symlinked video served by both; `out_for` OSError returns `False` and `mux.process` stays `muxed` with `mux: ok` and the pre-mux words identity.
+   - `docs/wiki/Reference.md`, `changelog.d/stale-republish.md`: note lexical containment and warning-only bookkeeping failure.
+   - `.procoder/todo/20261224-release-0.5.0-docs.md`: formatted (outside this task's Owns; blank lines only, as in round 3a).
+
+2. **Evidence.**
+   - Merge: `git show -s --format='%P' dc3eaccf` -> `a2e2130e... b50477dc...`; `git merge-base --is-ancestor origin/release/v0.5.0 HEAD` exit 0.
+   - Tests first: `d2bf5b58 test(stale): cover lexical video containment and adopt out_for failure`; before `b3683f1c`, targeted run -> `5 failed, 2 passed` (outside/dots `read_words`, outside `write_pending`, `adopt` `out_for`, and mux `muxed` failed; the two symlink-positive tests passed). After `b3683f1c`: targeted new tests -> `7 passed`; `tests/test_stale_republish.py tests/test_common.py` -> `149 passed`.
+   - Web format:check: `cd web && npm run format:check` -> `All matched files use Prettier code style!` (exit 0; `web/node_modules` symlinked from the base checkout and ignored, not committed).
+   - Full suite (foreground): `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -o addopts="" -q` -> **exit 0**: `7102 passed, 1 skipped, 2 warnings in 354.00s (0:05:53)`.
+   - Ruff: `ruff format --check common.py tests/test_stale_republish.py` and `ruff check common.py tests/test_stale_republish.py` -> clean.
+   - Gate: `git diff --name-only --diff-filter=ACMR origin/main > /tmp/stale-r6-paths.txt; procoder check --paths-from /tmp/stale-r6-paths.txt` -> **exit 0**: `29 clean, 0 unformatted, 0 unchecked, 2 out of scope, 366 hygiene finding(s) (0 blocking)`.
+   - Branch not pushed. Commits: `dc3eaccf` merge release/v0.5.0; `d2bf5b58` tests first; `b3683f1c` fix/docs/changelog; this Result commit.
+
+3. **Escalations.**
+   - Formatted merged `.procoder/todo/20261224-release-0.5.0-docs.md` outside Owns (blank lines only) because the branch gate flagged it unformatted after the release merge.
+   - Gate's 2 out-of-scope findings are inherited from the merged release branch (outside Owns); exit 0, no blocking findings.
