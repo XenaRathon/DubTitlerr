@@ -1035,8 +1035,7 @@
                         {#if 'starts' in current}<span class="diff-sub-tag">Raw transcript</span>{/if}
                       </div>
                       <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del
-                            >
+                        {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del>
                               {part.value}
                             </del>{:else}{part.value}{/if}{/each}
                       </p>
@@ -1050,8 +1049,7 @@
                         {#if 'starts' in current}<span class="diff-sub-tag">DubTitlerr</span>{/if}
                       </div>
                       <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins
-                            >
+                        {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins>
                               {part.value}
                             </ins>{:else}{part.value}{/if}{/each}
                       </p>
