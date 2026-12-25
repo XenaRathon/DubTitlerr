@@ -190,3 +190,31 @@ Outcome: closed reviewer S1 — our own mux rewrite now moves a matching words v
 3. **Escalations.**
    - Outside Owns, noticed transient flake: `tests/test_asr_gemini.py::test_a_redirect_is_refused_and_the_target_never_receives_the_key` failed in the first pre-merge full-suite run (`Go-http-client` request reached the redirect target) and passed on rerun and in the final merged full suite; not modified here.
    - Merge interaction fixed within Owns: `review_apply._contained_roots` now enforces realpath containment on top of lexical `common.contain_under`; no change to `common.find_video`'s symlink behaviour.
+
+c9f94a7 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-stale-republish/reviewer-c9f94a7.json
+criteria 4/4 met
+
+1. [S1] `review_apply.py:147` — should-fix: b0f53b59 adds a realpath check to _contained_roots. That reverses the Apply branch's symlink policy, and the Apply tip (DubTitlerr-applyq 97b2790, which I passed and which merges to main tonight) has tests requiring the opposite. Probe: I ran the Apply tip's tests/test_review_apply.py against this branch's code. 4 of its 5 symlink tests fail: test_waiting_state_serves_a_sidecar_symlink_outside_the_library, test_queue_waiting_queues_a_sidecar_symlink_outside_the_library, test_waiting_state_serves_an_episode_in_a_symlinked_season_folder and test_apply_episode_reopens_an_episode_in_a_symlinked_season_folder. My f65b8d4 probe re-run here: a show folder symlinked to another disk is REFUSED again (the Apply tip gives 'waiting'). This branch instead carries test_waiting_state_refuses_a_sidecar_symlink_escaping_the_library at the same place. When this branch merges onto main after Apply, review_apply.py and tests/test_review_apply.py will conflict. Whichever side the resolver takes, one branch's passed tests either fail or are silently dropped, and the symlinked-library behaviour the user asked for in the mkv rounds flips. Fix: take the Apply tip's _contained_roots and its symlink tests (merge main, or fix/apply-queues-rebuild, into this branch). If a stricter rule for sidecar symlinks is wanted, decide it once, as a user decision, on both branches.
+2. [I1] `mux.py:1222` — info: The merge of fix/uppercase-ext (f16ad96b) brings common.contain_under and find_video in byte-identical to 23864a1, which I passed. Checks: git-ro HEAD = c9f94a741c6752853c1426cbf6cd29bf63043e27; criteria hash fe04d158... matches; 9d1716e1 is tests first, e1bfe685 is the fix, b0f53b59 is the review_apply change, c9f94a74 is the task file.
+
+### Result (round 5)
+
+Outcome: merged `origin/main` (Apply and .MKV fixes) and aligned Apply containment with main's lexical symlink policy — removed the realpath check from `review_apply._contained_roots` while keeping #279's pending-marker write and imports.
+
+1. **What changed.**
+   - Merge `2679111f` merges `origin/main` at `34a5515f` into `fix/stale-republish`. `common.py` conflict resolution keeps #279's `delivery_state`/`delivery_hold_reason` and main's lexical `contain_under`/`find_video`; `tests/test_merge_pass.py` conflict resolution keeps one copy of the uppercase-extension tests (with #279's pending marker in the mux-mode test). Main's Apply tests and symlink policy are taken as-is.
+   - `review_apply.py` (`0c483ffd`): `_contained_roots` delegates to `common.contain_under` lexically again (no realpath prefix check), matching `origin/main`; #279's `write_pending`/`read_stamp` imports and `apply_episode` marker write remain. In-folder sidecar symlinks and symlinked season folders are served again.
+   - `tests/test_review_apply.py` now carries main's symlink tests (`test_waiting_state_serves_a_sidecar_symlink_outside_the_library`, `test_queue_waiting_queues_a_sidecar_symlink_outside_the_library`, `test_waiting_state_serves_an_episode_in_a_symlinked_season_folder`, `test_waiting_state_serves_an_episode_with_a_symlinked_video`, `test_apply_episode_reopens_an_episode_in_a_symlinked_season_folder`).
+
+2. **Evidence.**
+   - Merge: `git merge-base --is-ancestor 34a5515f HEAD` exit 0; merge commit `2679111f` has parents `c9f94a74` and `34a5515f`; `0c483ffd` drops the realpath check (2 insertions, 17 deletions). `git diff origin/main -- review_apply.py` shows only #279's marker write/imports remain.
+   - Red first: with the old realpath check still in place, `pytest tests/test_review_apply.py -k symlink` -> `4 failed, 1 passed` (all four reviewer-named tests failing with `refusing a local path outside the library root`); after `0c483ffd` -> `5 passed, 31 deselected`.
+   - Combined targeted tests: `pytest tests/test_review_apply.py tests/test_merge_pass.py tests/test_stale_republish.py tests/test_common.py tests/test_mux.py tests/test_generate.py` -> `451 passed in 32.71s`.
+   - Full suite: first run `7094 passed, 1 failed, 1 skipped` (transient unrelated `tests/test_bakeoff.py::test_openai_does_not_follow_a_redirect_and_never_forwards_the_key`, passed alone in 0.58s); rerun `python -m pytest -o addopts="" -q --disable-warnings` -> `7095 passed, 1 skipped, 2 warnings in 359.67s`, exit 0.
+   - Ruff: `ruff check common.py review_apply.py` -> `All checks passed!`; `procoder format` run on changed files.
+   - Gate: `git diff --name-only origin/main > /tmp/stale-r5-paths.txt; procoder check --paths-from /tmp/stale-r5-paths.txt` -> `22 clean, 0 unformatted, 0 unchecked, 1 out of scope, 364 hygiene finding(s) (0 blocking)`, exit 0.
+   - Branch not pushed. Commits: `2679111f` merge; `0c483ffd` lexical containment fix.
+
+3. **Escalations.**
+   - Outside Owns, noticed transient flake: `tests/test_bakeoff.py::test_openai_does_not_follow_a_redirect_and_never_forwards_the_key` failed in the first full-suite run and passed alone and in the second full suite; not modified here.
+   - The previous round's temporary realpath check (`b0f53b59`) is removed per the reviewer finding and main's lexical containment decision; earlier round Results are left as history.
