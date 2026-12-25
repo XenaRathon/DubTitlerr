@@ -473,7 +473,9 @@ def read_words(stem, rec=None, expect: dict | None = None, video: str | None = N
     replays a previous video's transcript. Words written before this field existed, or
     with only one half of the pair, are LEGACY UNKNOWN (words_video_unknown) and stay
     usable: rejecting them would re-transcribe every words cache in an upgraded library.
-    The first fresh transcription of such an episode writes the identity."""
+    The first fresh transcription of such an episode writes the identity. The video path is
+    contained lexically under the episode's directory before it is statted (symlinks keep
+    their in-folder spelling); an out-of-folder or dot-segment path is a mismatch, not a stat."""
     path = out_for(stem + WORDS_SUFFIX)
     try:
         with open(path) as f:
@@ -519,6 +521,12 @@ def read_words(stem, rec=None, expect: dict | None = None, video: str | None = N
                 rec.count("words_video_unknown")
         else:
             try:
+                target = contain_under(os.path.dirname(os.path.abspath(stem)), target)
+            except ValueError:
+                if rec:
+                    rec.count("words_video_mismatch")
+                return None
+            try:
                 st = os.stat(target)
             except OSError:
                 st = None
@@ -557,14 +565,14 @@ def adopt_words_video_identity(stem, previous_size: int, previous_mtime: float, 
     legacy words without an identity stay legacy (usable, no identity added), and words that
     already named another video keep their old identity so a foreign replacement is still
     refused. Never raises: a cache bookkeeping failure is a warning, never a failed delivery."""
-    path = out_for(stem + WORDS_SUFFIX)
     try:
+        path = out_for(stem + WORDS_SUFFIX)
         with open(path) as f:
             doc = json.load(f)
     except FileNotFoundError:
         return False
     except (OSError, ValueError) as e:
-        log(f"  WARNING: could not read {os.path.basename(path)} to update its video identity ({e})")
+        log(f"  WARNING: could not read {os.path.basename(stem + WORDS_SUFFIX)} to update its video identity ({e})")
         return False
     if not isinstance(doc, dict):
         return False
@@ -726,7 +734,9 @@ def write_pending(stem: str, video: str | None = None, stamp: dict | None = None
     that already matches the current video wins (so a rework tool carrying an old stamp cannot overwrite generate's
     fresh marker for a replacement), then the old stamp's identity, then any existing marker's identity (so a second
     Apply after a replacement cannot rebind old cards to the new video). With no identity it writes nothing and logs,
-    leaving the episode held for generate to rebuild from words or report visibly. Never raises."""
+    leaving the episode held for generate to rebuild from words or report visibly. Video paths
+    are contained lexically under the episode's directory before statting (symlinks keep their
+    in-folder spelling). Never raises."""
     identity = None
     if video is not None:
         try:
@@ -739,10 +749,17 @@ def write_pending(stem: str, video: str | None = None, stamp: dict | None = None
         stamp_identity = _pending_identity(stamp)
         if existing is not None:
             target = find_video(stem)
-            try:
-                st = os.stat(target) if target is not None else None
-            except OSError:
-                st = None
+            if target is not None:
+                try:
+                    target = contain_under(os.path.dirname(os.path.abspath(stem)), target)
+                except ValueError:
+                    target = None
+            st = None
+            if target is not None:
+                try:
+                    st = os.stat(target)
+                except OSError:
+                    st = None
             if st is not None and existing[0] == st.st_size and abs(existing[1] - st.st_mtime) < 1.0:
                 identity = existing
         if identity is None and stamp_identity is not None:
