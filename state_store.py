@@ -851,6 +851,10 @@ def census(root):
     }
 
 
+def _has_unreadable_skip(skipped):
+    return any(str(entry.get("reason", "")).startswith("unreadable directory") for entry in skipped)
+
+
 def _artifact_suffix(kind, slot="live"):
     _check_kind(kind)
     _check_slot(slot)
@@ -1021,10 +1025,11 @@ def _refuse_active_leases(conn, target, action, relpaths=None):
     if owners == [MIGRATION_LEASE_OWNER]:
         expiries = [row["expires_at"] for row in rows if row["expires_at"] is not None]
         wait = max(0, math.ceil(max(expiries) - now)) if expiries else None
-        wait_text = f" for up to {wait} s" if wait is not None else ""
+        expiry_text = f" and expires in up to {wait} s" if wait is not None else ""
         raise StateStoreError(
-            f"STATE_DB={target} has {len(rows)} active episode lease(s){owner_text} from a crashed migration run; "
-            f"wait{wait_text} for it to expire or delete the state-migrate row before {action}"
+            f"STATE_DB={target} has {len(rows)} active episode lease(s){owner_text} from another migration run "
+            f"(still running, or crashed){expiry_text}; wait for it to finish or expire, or delete the state-migrate row "
+            f"before {action}"
         )
     raise StateStoreError(
         f"STATE_DB={target} has {len(rows)} active episode lease(s){owner_text}; "
@@ -1727,7 +1732,7 @@ def main(argv=None):
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_census(result)
-            return 0
+            return 1 if _has_unreadable_skip(result["skipped"]) else 0
         if args.command == "import":
             result = import_library(args.root, db=args.db, apply=args.apply)
             _report_lease_skips(result)
@@ -1735,7 +1740,11 @@ def main(argv=None):
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_import(result)
-            return 1 if result["conflicts"] or result["errors"] or result["lease_skips"] else 0
+            return (
+                1
+                if result["conflicts"] or result["errors"] or result["lease_skips"] or _has_unreadable_skip(result["skipped"])
+                else 0
+            )
         if args.command == "export":
             result = export_library(args.root, db=args.db, apply=args.apply, kind=args.kind)
             _report_lease_skips(result)

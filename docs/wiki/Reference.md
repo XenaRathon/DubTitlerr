@@ -94,10 +94,11 @@ Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each i
 result). Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
 until the pipeline reads the store it still reads the sidecar files that import moves out of the
 tree, and removing `.done` stamps can start re-transcription. The apply commands refuse to
-start if any affected episode has an unexpired row in `episode_leases`; a hard-killed run leaves
-its own `state-migrate` row behind, so a rerun refuses for up to `MIGRATION_LEASE_TTL` (300 s)
-naming the crashed migration lease -- wait for it to expire or delete that row to retry
-immediately. Otherwise they take each episode's
+start if any affected episode has an unexpired row in `episode_leases`; a still-running or
+hard-killed migration can leave its `state-migrate` row behind, so a rerun refuses for up to
+`MIGRATION_LEASE_TTL` (300 s) naming the other migration run (still running or crashed) and
+when it expires -- wait for it to finish or expire, or delete that row to retry immediately.
+Otherwise they take each episode's
 migration lease row only when the loop reaches that episode, renew and re-check its token
 immediately before the destructive action (unlink, export write or prune delete), and release it
 when the episode is done; a long run across episodes therefore does not fail when the lease TTL
@@ -109,8 +110,9 @@ unlinking, imports dependencies first with `.dubtitles.done` last, resumes after
 a conflict with a newer or different file, and never touches deliverables, mux backups, recovery
 markers or foreign `.bak`/`.tmp` files; symlinked state files and symlinked directories are
 reported as skipped, names that are not valid UTF-8 are skipped rather than crashing,
-unreadable directories are reported as skipped, and a file that vanishes before its read is
-recorded as an error while the run continues with the rest. Export
+unreadable directories are reported as skipped (and make `census`/`import` exit non-zero),
+and a file that vanishes before its read is recorded as an error while the run continues with
+the rest. Export
 restores every moved sidecar byte for byte at its original path spelling (including NFD names)
 with its recorded modification time, mode and ownership, and restores parent directory mtimes;
 it exits non-zero when any row is skipped. `prune` drops episodes whose video is gone, matching
