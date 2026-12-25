@@ -2752,6 +2752,42 @@ def _run_ruled_case(tmp_path, monkeypatch, name, store, model_output, names=()):
     )
 
 
+def test_a_ruled_card_that_is_no_longer_a_target_still_ships_the_human_outcome(tmp_path, monkeypatch):
+    """A human ruling must survive even when the card is no longer sent to the model (for
+    example the confidence threshold or glossary changed after review). It needs no model
+    call and must not be skipped by the early clean path."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "i saw spondum", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+        {"start": 2.0, "end": 4.0, "text": "he went thataway", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+        {"start": 4.0, "end": 6.0, "text": "the ship sailed", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+        {"start": 6.0, "end": 8.0, "text": "garbage here", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+    ]
+    stem = str(tmp_path / "ep_ruled_non_target")
+    conf_path = stem + repair.CONF_SUFFIX
+    _write_conf(conf_path, stem + repair.SRT_SUFFIX, rows)
+    store = decisions.record({}, "i saw spondum", "i saw spandam", "correct", text="i saw spandam now")
+    store = decisions.record(store, "he went thataway", "he went that way", "accept")
+    store = decisions.record(store, "the ship sailed", "The ship has sailed", "force")
+    store = decisions.record(store, "garbage here", "garbage came here", "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_ruled_non_target.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl())
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
+    monkeypatch.setattr(
+        repair,
+        "llm",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("a ruled non-target card must not call the model")),
+    )
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert "i saw spandam now" in srt, "correct wording must survive target drift"
+    assert "he went that way" in srt, "accepted wording must survive target drift"
+    assert "The ship has sailed" in srt, "forced wording must survive target drift"
+    assert "garbage came here" not in srt, "rejected proposal must not ship"
+    assert "garbage here" in srt, "reject keeps the original text"
+
+
 def test_a_stale_accept_verdict_ships_the_approved_wording_and_queues_the_new_proposal(tmp_path, monkeypatch):
     """A human accepted the model's wording at review time. The rebuild's model now proposes
     different wording: the approved wording must ship and the unseen proposal must be queued,
