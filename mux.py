@@ -62,6 +62,7 @@ from common import (
     MEDIA_UID,
     STAMP_SUFFIX,
     TRACK_NAME,
+    adopt_words_video_identity,
     clear_pending,
     delivered_sidecar_paths,
     delivery_hold_reason,
@@ -1215,6 +1216,10 @@ def process(orig, apply):
             return "refused"
         _finalize(out, final, keep=backup_path(orig), marker=marker)  # write the muxed mkv
         stamped = False  # renamed: the stamp is now valid, keep it whatever follows
+        # Our own rewrite changed the video's size/mtime: the words cached from the pre-mux file must follow it, or the
+        # next TEXT_VERSION bump sends every muxed episode back to the GPU. Only after a completed rename; a failed or
+        # refused mux leaves the original and its words identity untouched.
+        adopt_words_video_identity(stem, st.st_size, st.st_mtime, final)
         clear_pending(stem)  # AFTER the stamp/finalize: a crash before this leaves a valid stamp that wins over the marker
         # The stamp is written: the episode IS done. Cleanup failures from here on must not
         # reach the crashed path below — the next sweep returns already-muxed at the stamp

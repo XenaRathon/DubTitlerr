@@ -545,6 +545,49 @@ def _words_video_identity(doc: dict) -> tuple[int, float] | None:
     return size, m
 
 
+def adopt_words_video_identity(stem, previous_size: int, previous_mtime: float, new_video: str) -> bool:
+    """Move a words cache's recorded video identity from the file we rewrote to its replacement.
+
+    Called after OUR OWN video rewrite (mux): the decoder ran on the pre-mux file, so the words
+    carry that file's size/mtime even though the delivered video now has a new one. Without this
+    every TEXT_VERSION bump would see a words_video_mismatch on the whole mux-mode library and
+    send it back through the GPU instead of the CPU text replay.
+
+    Only a COMPLETE recorded identity that matches the file we just replaced is retargeted:
+    legacy words without an identity stay legacy (usable, no identity added), and words that
+    already named another video keep their old identity so a foreign replacement is still
+    refused. Never raises: a cache bookkeeping failure is a warning, never a failed delivery."""
+    path = out_for(stem + WORDS_SUFFIX)
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError) as e:
+        log(f"  WARNING: could not read {os.path.basename(path)} to update its video identity ({e})")
+        return False
+    if not isinstance(doc, dict):
+        return False
+    recorded = _words_video_identity(doc)
+    if recorded is None:
+        return False
+    if recorded[0] != previous_size or abs(recorded[1] - previous_mtime) >= 1.0:
+        return False
+    try:
+        st = os.stat(new_video)
+    except OSError as e:
+        log(f"  WARNING: could not stat {os.path.basename(new_video)} to update the words video identity ({e})")
+        return False
+    doc["video_size"] = st.st_size
+    doc["video_mtime"] = st.st_mtime
+    try:
+        atomic_write(path, lambda f: json.dump(doc, f))
+    except (OSError, TypeError, ValueError) as e:
+        log(f"  WARNING: could not update the words video identity in {os.path.basename(path)} ({e})")
+        return False
+    return True
+
+
 _PROCESS_BOOT_ID = uuid.uuid4().hex
 
 

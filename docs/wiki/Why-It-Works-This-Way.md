@@ -295,7 +295,9 @@ a visible reason: generate replays the stored words when it can, or the status p
 you to remove the sidecar to re-transcribe. The words cache records the video's size and mtime
 too, so a replacement is re-transcribed instead of rebuilt from the old video's audio; words
 written before that identity existed are legacy unknown and stay usable, so upgrading never
-re-transcribes the library in bulk.
+re-transcribes the library in bulk. When our own mux rewrites the video, it moves a words
+identity that matched the pre-mux file onto the muxed file, so a text-version bump stays on
+the CPU replay; a foreign replacement still mismatches and is re-transcribed.
 
 ---
 
