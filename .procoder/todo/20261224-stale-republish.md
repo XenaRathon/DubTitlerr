@@ -218,3 +218,8 @@ Outcome: merged `origin/main` (Apply and .MKV fixes) and aligned Apply containme
 3. **Escalations.**
    - Outside Owns, noticed transient flake: `tests/test_bakeoff.py::test_openai_does_not_follow_a_redirect_and_never_forwards_the_key` failed in the first full-suite run and passed alone and in the second full suite; not modified here.
    - The previous round's temporary realpath check (`b0f53b59`) is removed per the reviewer finding and main's lexical containment decision; earlier round Results are left as history.
+
+d9e88a7 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-stale-republish/reviewer-d9e88a7.json
+criteria 4/4 met
+1. [I1] `review_apply.py:128` — info: My c9f94a7 S1 is fixed. 0c483ffd drops the realpath check, and _contained_roots, _library_roots, waiting_state and queue_waiting are now identical to origin/main (compared function by function with ast). tests/test_review_apply.py is byte-identical to main, so main's symlink tests (sidecar symlink outside the library served, symlinked season folder served, Apply reopens there) run and pass here. common.contain_under and find_video are identical to main.
+2. [I2] `merge_pass.sh:355` — info: The merge moved the delivery_state block after Apply's exact-target waiting_state guard (main has it before). Same outcome: a delivered exact target now runs one extra waiting_state check, gets 'stamped' (no case matches), then delivery_state skips it as delivered. A video-newer or no-video target is skipped by the guard either way. Worth knowing when reading the log order. Checks: git-ro HEAD = d9e88a7c0865890595c2104ddc878d7118b94756; criteria hash fe04d158... matches.
