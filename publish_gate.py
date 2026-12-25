@@ -275,6 +275,7 @@ def video_duration(stem):
             capture_output=True,
             text=True,
             timeout=60,
+            stdin=subprocess.DEVNULL,
         )
         return float(out.stdout.strip())
     except (OSError, ValueError, subprocess.SubprocessError):

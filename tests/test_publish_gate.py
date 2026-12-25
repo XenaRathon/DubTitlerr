@@ -711,12 +711,15 @@ def test_video_duration_probes_an_upper_case_extension(tmp_path, monkeypatch, ex
     video = tmp_path / ("ep" + ext)
     video.write_bytes(b"x")
     calls = []
+    kwargs_seen = []
 
     def fake_run(cmd, **kwargs):
         calls.append(cmd)
+        kwargs_seen.append(kwargs)
         return subprocess.CompletedProcess(cmd, 0, stdout="42.5\n", stderr="")
 
     monkeypatch.setattr(g.subprocess, "run", fake_run)
 
     assert g.video_duration(str(tmp_path / "ep")) == 42.5
     assert calls and calls[0][-1] == str(video)
+    assert kwargs_seen[0].get("stdin") is subprocess.DEVNULL, kwargs_seen
