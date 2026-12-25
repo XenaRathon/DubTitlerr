@@ -22,11 +22,39 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 
 ## Acceptance criteria
 
-- [ ] Applying an episode queues its rebuild with LIBRARY_SWEEP=false, and the merge pass processes it.
-- [ ] The page reports a queued rebuild only when one was queued.
-- [ ] Already-applied waiting episodes can be picked up, and a leftover .srt that does not belong to the current video is skipped.
+- [x] Applying an episode queues its rebuild with LIBRARY_SWEEP=false, and the merge pass processes it.
+- [x] The page reports a queued rebuild only when one was queued.
+- [x] Already-applied waiting episodes can be picked up, and a leftover .srt that does not belong to the current video is skipped.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=122f4f7be03b306cf9b72fb6d1db3b15303a2fd7aff0fd405398d37c1300d221 -->
+
+Head: 650eb700cae59a2710faffb6e8a1eff02579fcfc
+Criteria sha256: 820d6104855f31741bbf869e7d2b81d20cd61e6e7750fb0f559d5061f1aafd0f
+
+- reviewer: code-reviewer; review_sha 97b279084c07499dee5235b24417017a9f726209; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-apply-queues-rebuild/reviewer-97b2790.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha dcbf6bbd35eccd0d65b838fae06f9af878ae8658; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-apply-queues-rebuild/critic-dcbf6bb.json; findings: 0 blocker, 0 should-fix, 2 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722284469/job/159891581856 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722284469/job/159891582046 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722284469/job/159891581564 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/159891819498                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722289635/job/159891591515 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722289605/job/159891591599 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722289605/job/159891591624 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722289605/job/159891591693 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722289605/job/159891591658 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722289605/job/159891591577 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51722289605/job/159891591278 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -373,12 +401,29 @@ prior findings: reviewer-39fe370/B1 fixed, reviewer-39fe370/S1 fixed, reviewer-3
 
 97b2790 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-apply-queues-rebuild/reviewer-97b2790.json
 criteria 3/3 met
+
 1. [N1] `review_apply.py:357` — nit: Carried from f65b8d4 and unchanged: the CLI's single-episode root is os.path.dirname(a.target). For a bare name run from the season folder that is '', and waiting_state('E - S01E01', '') still raises 'refusing a local path outside the library root' (probe at 97b2790), so that Apply is refused with a misleading message. Fix: os.path.dirname(os.path.abspath(a.target)).
 2. [I1] `.procoder/todo/20261224-uppercase-extension.md:1` — info: The gate lists the merged-in upper-case task file as unformatted (procoder format would rewrite it). It is a task file, not code, and the same file merges to main from the upper-case branch, so format it there or on main. Unchanged from f65b8d4: the colon-string root from merge_pass with a multi-root MERGE_ROOTS is refused (merge_pass cannot run multi-root anyway). Checks: git-ro HEAD = 97b279084c07499dee5235b24417017a9f726209; criteria hash 820d6104... matches.
 
 dcbf6bb critic @ critic: PASS, verdict file reviews/20261224-apply-queues-rebuild/critic-dcbf6bb.json
 criteria 3/3 met
 prior findings: reviewer-39fe370/B1 fixed, reviewer-39fe370/S1 fixed, reviewer-39fe370/N1 fixed, reviewer-39fe370/N2 fixed, reviewer-39fe370/I1 confirmed, reviewer-39fe370/I2 confirmed, reviewer-e1464bc/S1 fixed, reviewer-e1464bc/N1 fixed, reviewer-e1464bc/I1 confirmed, reviewer-1475d49/N1 fixed, reviewer-1475d49/I1 confirmed, reviewer-68a5578/I1 confirmed, reviewer-6fb7e7c/N1 fixed, reviewer-6fb7e7c/N2 fixed, reviewer-6fb7e7c/N3 confirmed, reviewer-6fb7e7c/I1 confirmed, reviewer-9a8aa4b/S1 fixed, reviewer-c5fe4af/I1 confirmed, reviewer-f967e07/S1 fixed, reviewer-f967e07/N1 fixed, reviewer-f967e07/I1 confirmed, reviewer-2d292bc/N1 confirmed, reviewer-2d292bc/I1 confirmed, critic-68a5578/S1 fixed, critic-68a5578/N1 fixed, critic-68a5578/N2 confirmed, critic-68a5578/N3 confirmed, critic-68a5578/I1 confirmed, critic-51452b2/S1 fixed, critic-51452b2/I1 confirmed, reviewer-f65b8d4/N1 confirmed, reviewer-f65b8d4/I1 confirmed, critic-eb5bf15/N1 confirmed, critic-eb5bf15/N2 confirmed, critic-eb5bf15/I1 confirmed, reviewer-97b2790/N1 confirmed, reviewer-97b2790/I1 confirmed
+
+1. [N1] `review_apply.py:184` — nit: queue_waiting() (os.walk at line 184) and _walk() (line 399) use os.walk without followlinks, so an already-applied waiting episode inside a show or season folder that is a symlink to another disk is never discovered by --pickup-waiting or a directory sweep. Probe on the copy: lib/Show -> storage/Show with a waiting episode made queue_waiting(lib) return waiting 0, queued 0, errors [], while waiting_state on the same stem returned 'waiting'. The criterion-3 statement in the reviewer verdict exercises waiting_state directly, not the sweep. This is pre-existing (same code at 17a8f42), the coder escalated it, and direct Apply still works; a follow-up needs a cycle-safe symlink-following walk if the debrid-style layout needs pickup.
+2. [N2] `tests/test_common.py:92` — nit: The merged common.contain_under tests still have no sibling-prefix boundary case: root /tmp/lib and path /tmp/lib2/episode.mkv (refused by the code) is not asserted, so dropping os.sep from the prefix check would pass all test_common tests; this is critic-8e6d0a6/N1 on the upper-case branch, now carried into this branch's common.py. Also common.find_video(relative_stem, root=abs_root) returns None because contain_under resolves the relative stem against cwd (critic-8e6d0a6/N2); no production caller passes root with a relative stem.
+3. [I1] `common.py:962` — info: Lexical containment is a deliberate semantic flip for Apply paths: at 17a8f42 a sidecar symlink inside the library that pointed outside was refused (realpath); commit 24856644 inverted the two tests and 95e30005/0635ac6a now serve it. Probe on the copy: waiting_state returned 'waiting' for such a stem, and _write_srt replaced the symlink with a real in-library file while the outside target stayed unchanged, so no write escapes the library through a symlink; conf.json is only read. Acceptable given the shared helper and the upper-case branch decision, but the lead should record that sidecar symlinks are now trusted.
+4. [I2] `.procoder/todo/20261224-apply-queues-rebuild.md:1` — info: Checks: git-ro HEAD = dcbf6bbd35eccd0d65b838fae06f9af878ae8658 matches REVIEW_SHA; criteria hash 820d6104... matches; git-ro status clean apart from the untracked node_modules symlink; reviewer-97b2790 checked 97b27908 and diff 97b27908..dcbf6bbd is the task file only (+5). Delta first-parent: 24856644 and 2433d53a (tests), 95e30005 (lexical common.py), 60bccb48, ebaf2a3c, merge 0635ac6a (parents ebaf2a3c, 75f53bf2 = upper-case tip; 8e6d0a60..75f53bf2 is the upper-case task file only), 97b27908, dcbf6bbd. 75f53bf2..dcbf6bbd diff is empty for common.py, mux.py, publish_gate.py, review_status.py, tools/ and the upper-case tests, and review_apply.py, review_requests.py, review_server.py, web/ are unchanged since 17a8f42. Merge conflicts: common.py took the upper-case find_video(stem, root=None) (dropping the old find_video(stem)), tests/test_merge_pass.py kept both test sets; no conflict markers and no duplicate test names. Uppercase exact-target e2e copy test passed. Probes: sidecar symlink, symlinked show folder, relative root 'lib' refused (critic-17a8f42/I1 still there; trailing slash root works), contain_under('/', '/anime') = /anime, find_video('/ep') = None. procoder format in the copy reports the merged-in upper-case task file unformatted (confirms reviewer-97b2790/I1). common.py is still not in this task's Owns (critic-17a8f42/N1). Did not run the full suite (reviewer reports 7038 passed), web npm test, procoder check or CodeQL.
+
+97b2790 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-apply-queues-rebuild/reviewer-97b2790.json
+criteria 3/3 met
+
+1. [N1] `review_apply.py:357` — nit: Carried from f65b8d4 and unchanged: the CLI's single-episode root is os.path.dirname(a.target). For a bare name run from the season folder that is '', and waiting_state('E - S01E01', '') still raises 'refusing a local path outside the library root' (probe at 97b2790), so that Apply is refused with a misleading message. Fix: os.path.dirname(os.path.abspath(a.target)).
+2. [I1] `.procoder/todo/20261224-uppercase-extension.md:1` — info: The gate lists the merged-in upper-case task file as unformatted (procoder format would rewrite it). It is a task file, not code, and the same file merges to main from the upper-case branch, so format it there or on main. Unchanged from f65b8d4: the colon-string root from merge_pass with a multi-root MERGE_ROOTS is refused (merge_pass cannot run multi-root anyway). Checks: git-ro HEAD = 97b279084c07499dee5235b24417017a9f726209; criteria hash 820d6104... matches.
+
+dcbf6bb critic @ critic: PASS, verdict file reviews/20261224-apply-queues-rebuild/critic-dcbf6bb.json
+criteria 3/3 met
+prior findings: reviewer-39fe370/B1 fixed, reviewer-39fe370/S1 fixed, reviewer-39fe370/N1 fixed, reviewer-39fe370/N2 fixed, reviewer-39fe370/I1 confirmed, reviewer-39fe370/I2 confirmed, reviewer-e1464bc/S1 fixed, reviewer-e1464bc/N1 fixed, reviewer-e1464bc/I1 confirmed, reviewer-1475d49/N1 fixed, reviewer-1475d49/I1 confirmed, reviewer-68a5578/I1 confirmed, reviewer-6fb7e7c/N1 fixed, reviewer-6fb7e7c/N2 fixed, reviewer-6fb7e7c/N3 confirmed, reviewer-6fb7e7c/I1 confirmed, reviewer-9a8aa4b/S1 fixed, reviewer-c5fe4af/I1 confirmed, reviewer-f967e07/S1 fixed, reviewer-f967e07/N1 fixed, reviewer-f967e07/I1 confirmed, reviewer-2d292bc/N1 confirmed, reviewer-2d292bc/I1 confirmed, critic-68a5578/S1 fixed, critic-68a5578/N1 fixed, critic-68a5578/N2 confirmed, critic-68a5578/N3 confirmed, critic-68a5578/I1 confirmed, critic-51452b2/S1 fixed, critic-51452b2/I1 confirmed, reviewer-f65b8d4/N1 confirmed, reviewer-f65b8d4/I1 confirmed, critic-eb5bf15/N1 confirmed, critic-eb5bf15/N2 confirmed, critic-eb5bf15/I1 confirmed, reviewer-97b2790/N1 confirmed, reviewer-97b2790/I1 confirmed
+
 1. [N1] `review_apply.py:184` — nit: queue_waiting() (os.walk at line 184) and _walk() (line 399) use os.walk without followlinks, so an already-applied waiting episode inside a show or season folder that is a symlink to another disk is never discovered by --pickup-waiting or a directory sweep. Probe on the copy: lib/Show -> storage/Show with a waiting episode made queue_waiting(lib) return waiting 0, queued 0, errors [], while waiting_state on the same stem returned 'waiting'. The criterion-3 statement in the reviewer verdict exercises waiting_state directly, not the sweep. This is pre-existing (same code at 17a8f42), the coder escalated it, and direct Apply still works; a follow-up needs a cycle-safe symlink-following walk if the debrid-style layout needs pickup.
 2. [N2] `tests/test_common.py:92` — nit: The merged common.contain_under tests still have no sibling-prefix boundary case: root /tmp/lib and path /tmp/lib2/episode.mkv (refused by the code) is not asserted, so dropping os.sep from the prefix check would pass all test_common tests; this is critic-8e6d0a6/N1 on the upper-case branch, now carried into this branch's common.py. Also common.find_video(relative_stem, root=abs_root) returns None because contain_under resolves the relative stem against cwd (critic-8e6d0a6/N2); no production caller passes root with a relative stem.
 3. [I1] `common.py:962` — info: Lexical containment is a deliberate semantic flip for Apply paths: at 17a8f42 a sidecar symlink inside the library that pointed outside was refused (realpath); commit 24856644 inverted the two tests and 95e30005/0635ac6a now serve it. Probe on the copy: waiting_state returned 'waiting' for such a stem, and _write_srt replaced the symlink with a real in-library file while the outside target stayed unchanged, so no write escapes the library through a symlink; conf.json is only read. Acceptable given the shared helper and the upper-case branch decision, but the lead should record that sidecar symlinks are now trusted.
