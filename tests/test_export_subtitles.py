@@ -2964,3 +2964,17 @@ def test_completed_episodes_and_export_episode_handle_an_upper_case_extension(tm
     season_dir = out_root / "One Pace" / "Season 31"
     assert lzma.decompress((season_dir / "One Pace - S31E01.ass.xz").read_bytes()) == sidecar_text
     assert (season_dir / "One Pace - S31E01.srt").exists()
+
+
+@pytest.mark.parametrize("ext", [".MKV", ".Mp4"])
+def test_backfill_candidates_lists_an_unstamped_episode_with_an_upper_case_video_extension(tmp_path, ext):
+    import tools.export_subtitles as es
+
+    ep = _no_stamp_episode(tmp_path)
+    os.rename(ep + ".mkv", ep + ext)
+
+    rows = es.backfill_candidates("One Pace", str(tmp_path), {})
+
+    assert len(rows) == 1, rows
+    assert rows[0]["status"] == "unreviewed"
+    assert "finished own sidecar" in rows[0]["why"], rows
