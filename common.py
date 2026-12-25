@@ -1074,29 +1074,85 @@ def delivery_hold_reason(stem: str) -> str | None:
     )
 
 
-def find_video(stem):
+def contain_under(root, path):
+    """Resolve `path` with realpath and require it to stay strictly inside `root`.
+
+    The containment guard CodeQL's py/path-injection query recognises: normalization
+    through realpath, then a controlled-prefix check before the resolved path is used.
+    Dot segments are refused lexically (except a leading "./", which decays to the same
+    directory) so traversal cannot rewrite an in-tree spelling, and symlinks are resolved
+    before the prefix check. Returns the resolved path; raises ValueError when the path is
+    empty, has dot segments, is invalid, or resolves outside `root`."""
+    if not isinstance(path, str) or not path:
+        raise ValueError("refusing an empty local path under the library root")
+    lexical = path.replace("\\", "/")
+    while lexical.startswith("./"):
+        lexical = lexical[2:]
+    if any(part in (".", "..") for part in lexical.split("/")):
+        raise ValueError("refusing a local path with dot segments under the library root")
+    try:
+        real_root = os.path.realpath(root)
+        real_path = os.path.realpath(path)
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise ValueError(f"refusing an invalid local path under the library root: {exc}") from exc
+    if not real_path.startswith(real_root + os.sep):
+        raise ValueError("refusing a local path outside the library root")
+    return real_path
+
+
+def find_video(stem, root=None):
     """Find the video at `stem` with any known extension, ignoring extension case.
 
     The lowercase spelling is tried first so an existing library keeps its exact answer;
     otherwise the directory is scanned for one exact stem plus a case-insensitive
-    VIDEO_EXTS suffix and the actual on-disk name (including its case) is returned."""
+    VIDEO_EXTS suffix and the actual on-disk name (including its case) is returned.
+    A name whose target is missing (a dangling symlink) is skipped, matching the
+    lower-case os.path.exists probes.
+
+    Every path expression is resolved and contained with contain_under before use, so a
+    stem with dot segments, a path outside an explicit `root`, or a video symlink escaping
+    its directory is refused instead of read. The caller-visible spelling is preserved."""
     stem = os.fspath(stem)
-    for e in VIDEO_EXTS:
-        candidate = stem + e
-        if os.path.exists(candidate):
-            return candidate
     directory = os.path.dirname(stem)
     base = os.path.basename(stem)
+    scan_dir = directory or "."
+    abs_scan_dir = os.path.abspath(scan_dir)
+    scan_parent = os.path.dirname(abs_scan_dir)
+    if scan_parent == abs_scan_dir:
+        return None
     try:
-        names = os.listdir(directory or ".")
+        safe_scan_dir = contain_under(scan_parent, abs_scan_dir)
+    except ValueError:
+        return None
+    search_root = root if root is not None else safe_scan_dir
+    try:
+        contain_under(search_root, stem)
+    except ValueError:
+        return None
+    for e in VIDEO_EXTS:
+        candidate = stem + e
+        try:
+            safe_candidate = contain_under(search_root, candidate)
+        except ValueError:
+            continue
+        if os.path.exists(safe_candidate):
+            return candidate
+    try:
+        names = os.listdir(safe_scan_dir)
     except OSError:
         return None
     matches = {}
     for name in names:
-        root, ext = os.path.splitext(name)
+        root_name, ext = os.path.splitext(name)
         lower = ext.lower()
-        if root == base and lower in VIDEO_EXTS:
-            matches.setdefault(lower, []).append(name)
+        if root_name == base and lower in VIDEO_EXTS:
+            full = os.path.join(directory, name) if directory else name
+            try:
+                safe_full = contain_under(search_root, full)
+            except ValueError:
+                continue
+            if os.path.exists(safe_full):
+                matches.setdefault(lower, []).append(name)
     for e in VIDEO_EXTS:
         candidates = sorted(matches.get(e, ()))
         if candidates:

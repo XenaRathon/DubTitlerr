@@ -286,8 +286,8 @@ def test_status_cost_bound(tmp_path, monkeypatch):
     assert touches.get(probed, 0) <= 9, f"Stem {probed} exceeded the video-lookup budget with {touches.get(probed)} touches"
     assert listings.get(probed, 0) == 0, "the lower-case probe must not list the directory"
 
-    # A mixed-case extension misses the three lower-case probes and lists the directory once; spec.md allows that
-    # one listing on top of the four lookup touches.
+    # A mixed-case extension misses the three lower-case probes, lists the directory once and checks the scanned
+    # name is present; spec.md allows that one listing on top of the five lookup touches.
     probed_upper = _create_episode(tmp_path, "ShowA", "S02", "E02")
     upper_video = probed_upper + ".MKV"
     with orig_open(upper_video, "wb") as f:
@@ -310,7 +310,7 @@ def test_status_cost_bound(tmp_path, monkeypatch):
     )
     assert payload["episodes"][0]["stage"] == "muxed"
     assert listings.get(probed_upper) == 1, "the mixed-case lookup must list the directory once"
-    assert touches.get(probed_upper, 0) <= 10, (
+    assert touches.get(probed_upper, 0) <= 11, (
         f"Stem {probed_upper} exceeded the mixed-case budget with {touches.get(probed_upper)} touches"
     )
 
