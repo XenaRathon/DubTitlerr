@@ -72,6 +72,7 @@ from common import (
     TRANSCRIBE_VERSION,
     delivered_sidecar_paths,
     failed_stage,
+    find_video,
     is_our_track,
     out_path,
     output_suffix,
@@ -204,14 +205,6 @@ def _write_temp_bytes(final_path: str, data: bytes) -> str:
         _remove_quietly(tmp)
         raise
     return tmp
-
-
-def find_video(stem: str) -> str | None:
-    for ext in VIDEO_EXTS:
-        video = stem + ext
-        if os.path.exists(video):
-            return video
-    return None
 
 
 def show_for(stem: str) -> str:

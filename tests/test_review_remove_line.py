@@ -18,6 +18,13 @@ import review_apply
 import review_server
 import unresolved
 
+
+@pytest.fixture(autouse=True)
+def _library_root_env(tmp_path, monkeypatch):
+    """Every test episode lives under its own tmp_path, the library root for this test."""
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path))
+
+
 CONF = ".dubtitles.conf.json"
 SRT = ".eng.dubtitles.srt"
 STAMP = ".dubtitles.done"

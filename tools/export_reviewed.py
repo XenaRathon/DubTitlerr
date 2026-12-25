@@ -13,9 +13,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import decisions
 import unresolved
+from common import find_video
 
 EP_SUFFIX = ".dubtitles.conf.json"
-VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
 
 
 def media_duration(video):
@@ -36,14 +36,6 @@ def media_duration(video):
         return value if value > 0 else None
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
-
-
-def find_video(stem):
-    for suffix in VIDEO_EXTS:
-        video = stem + suffix
-        if os.path.exists(video):
-            return video
-    return None
 
 
 def queue_for(stem):
