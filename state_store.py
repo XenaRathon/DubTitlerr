@@ -19,6 +19,7 @@ import argparse
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -782,7 +783,12 @@ def _scan_legacy(root):
         raise StateStoreError(f"library root does not exist: {root}")
     entries = []
     skipped = []
-    for dirpath, dirnames, filenames in os.walk(root_abs, followlinks=False):
+
+    def walk_error(error):
+        rel = os.path.relpath(error.filename or root_abs, root_abs).replace(os.sep, "/")
+        skipped.append({"path": _safe_display(rel), "reason": f"unreadable directory: {error.strerror or error}"})
+
+    for dirpath, dirnames, filenames in os.walk(root_abs, followlinks=False, onerror=walk_error):
         dirnames[:] = sorted(dirnames)
         for dirname in dirnames:
             full = os.path.join(dirpath, dirname)
@@ -852,11 +858,25 @@ def _artifact_suffix(kind, slot="live"):
 
 
 def _open_readonly(target):
-    """Open an existing STATE_DB read-only for dry-run planning without creating or writing it."""
-    if target == ":memory:" or not os.path.exists(target):
+    """Open an existing STATE_DB read-only for dry-run planning without creating or writing it.
+
+    An idle WAL database is opened with SQLite's immutable flag so planning creates no
+    -wal/-shm sidecars and works when the config directory is read-only. If a writer has
+    left uncheckpointed WAL bytes, it falls back to mode=ro (SQLite may then create the
+    shared-memory sidecar). Network/FUSE locations are refused like connect()."""
+    if target == ":memory:":
+        return None
+    _check_local_filesystem(os.fspath(target))
+    if not os.path.exists(target):
         return None
     path = os.path.abspath(os.fspath(target))
-    uri = "file:" + urllib.parse.quote(path, safe="/") + "?mode=ro"
+    wal_path = path + "-wal"
+    try:
+        wal_pending = os.path.exists(wal_path) and os.path.getsize(wal_path) > 0
+    except OSError:
+        wal_pending = False
+    params = "mode=ro" if wal_pending else "mode=ro&immutable=1"
+    uri = "file:" + urllib.parse.quote(path, safe="/") + "?" + params
     try:
         conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=BUSY_TIMEOUT_MS / 1000)
         conn.row_factory = sqlite3.Row
@@ -988,7 +1008,7 @@ class MigrationLeaseLost(StateStoreError):
 def _refuse_active_leases(conn, target, action, relpaths=None):
     now = time.time()
     rows = conn.execute(
-        "SELECT relpath, owner FROM episode_leases WHERE expires_at IS NULL OR expires_at > ? ORDER BY relpath",
+        "SELECT relpath, owner, expires_at FROM episode_leases WHERE expires_at IS NULL OR expires_at > ? ORDER BY relpath",
         (now,),
     ).fetchall()
     if relpaths is not None:
@@ -998,6 +1018,14 @@ def _refuse_active_leases(conn, target, action, relpaths=None):
         return
     owners = sorted({row["owner"] for row in rows if row["owner"]})
     owner_text = f" ({', '.join(owners)})" if owners else ""
+    if owners == [MIGRATION_LEASE_OWNER]:
+        expiries = [row["expires_at"] for row in rows if row["expires_at"] is not None]
+        wait = max(0, math.ceil(max(expiries) - now)) if expiries else None
+        wait_text = f" for up to {wait} s" if wait is not None else ""
+        raise StateStoreError(
+            f"STATE_DB={target} has {len(rows)} active episode lease(s){owner_text} from a crashed migration run; "
+            f"wait{wait_text} for it to expire or delete the state-migrate row before {action}"
+        )
     raise StateStoreError(
         f"STATE_DB={target} has {len(rows)} active episode lease(s){owner_text}; "
         f"stop the pipeline or clear leases before {action}"
@@ -1148,8 +1176,6 @@ def import_library(root, *, db=None, apply=False):
                     try:
                         data, st = _read_legacy(path)
                     except StateStoreError as e:
-                        if apply:
-                            raise
                         result["errors"].append({"path": entry["relfile"], "reason": str(e)})
                         continue
                     row = get_artifact(conn, entry["relpath"], entry["kind"], entry["slot"]) if conn is not None else None
