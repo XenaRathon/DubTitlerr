@@ -252,6 +252,22 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 3. Escalations
    - Note for the lead: Apply's directory sweeps (`queue_waiting` and `_walk` use `os.walk` without `followlinks`) and `review_webhooks.resolve_show`'s realpath check still skip an episode whose _season folder itself_ is a symlink to another disk; the containment fix makes direct stem lookups (`waiting_state`, `apply_episode`) serve that layout, but a pickup sweep does not discover it. This was pre-existing and is outside the `contain_under` change; if the symlink-library layout is required for sweeps, it needs a separate follow-up.
 
+### Round 13 merge fix/uppercase-ext
+
+1. What changed
+   - Merged `fix/uppercase-ext` into `fix/apply-queues-rebuild` in commit `0635ac6a`.
+   - `common.py`: resolved the `find_video` conflict by taking the `fix/uppercase-ext` version, which keeps both behaviours (case-insensitive `.MKV`/video lookup with lexical `contain_under` containment, while the Apply paths use the same single `contain_under(root, path)` helper); verified `git diff fix/uppercase-ext -- common.py` is empty, so `contain_under` is byte-identical to the fixed branch.
+   - `merge_pass.sh`: auto-merged cleanly, keeping Apply's `waiting_state "$stem" "$ROOT"` call and `fix/uppercase-ext`'s `common.find_video` mux lookup plus uppercase-extension handling.
+   - `tests/test_merge_pass.py`: kept both test sets — the Apply sweep/pickup/rebuild tests and the `fix/uppercase-ext` uppercase `.MKV` mux tests — removing the conflict markers and leaving Prettier/Ruff-clean spacing.
+
+2. Evidence
+   - `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -o addopts="" -q --disable-warnings tests/test_common.py tests/test_common_word_guard.py tests/test_merge_pass.py tests/test_merge_pass_runtime_env.py tests/test_merge_pass_app_dir.py tests/test_mux.py tests/test_mux_backup.py tests/test_mux_sub_source.py tests/test_review_apply.py tests/test_review_apply_role.py tests/test_review_requests.py tests/test_review_server.py tests/test_review_server_http.py` -> `657 passed in 51.51s`.
+   - `sh -n merge_pass.sh` and `shellcheck merge_pass.sh` -> exit 0; `procoder format` clean for `common.py` and `tests/test_merge_pass.py`; `git diff --cached --check` clean before commit.
+   - Only the requested focused tests were run; no full suite (brief says CI runs it). Merge commit is local and not pushed.
+
+3. Escalations
+   - None.
+
 ## Review
 
 39fe370 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-39fe370.json
