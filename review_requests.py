@@ -16,9 +16,7 @@ from typing import Any
 REQUESTS_DIR = os.environ.get("REQUESTS_DIR", "/config/requests")
 ANIME_ROOT = os.environ.get("ANIME_ROOT", "/media/Anime Library")
 
-ALLOWED_BODY_KEYS = frozenset(
-    ("show", "season", "episode_re", "episode_path", "require_eng", "webhook", "video_size", "video_mtime_ns")
-)
+ALLOWED_BODY_KEYS = frozenset(("show", "season", "episode_re", "episode_path", "require_eng", "webhook"))
 
 
 class Refused(Exception):
@@ -377,16 +375,6 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
     if webhook is not None and not isinstance(webhook, dict):
         raise Refused(400, "webhook must be an object or null")
 
-    video_size = body.get("video_size")
-    if video_size is not None and (isinstance(video_size, bool) or not isinstance(video_size, int) or video_size < 0):
-        raise Refused(400, "video_size must be a non-negative integer or null")
-
-    video_mtime_ns = body.get("video_mtime_ns")
-    if video_mtime_ns is not None and (
-        isinstance(video_mtime_ns, bool) or not isinstance(video_mtime_ns, int) or video_mtime_ns < 0
-    ):
-        raise Refused(400, "video_mtime_ns must be a non-negative integer or null")
-
     return {
         "show": show,
         "season": season_from if season_from == season_to else None,
@@ -396,8 +384,6 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
         "episode_path": episode_path,
         "require_eng": require_eng,
         "webhook": webhook,
-        "video_size": video_size,
-        "video_mtime_ns": video_mtime_ns,
     }
 
 
@@ -487,8 +473,6 @@ def create(
                                 and existing.get("episode_re") == clean["episode_re"]
                                 and existing.get("episode_path") == clean["episode_path"]
                                 and existing.get("force") == clean.get("force")
-                                and existing.get("video_size") == clean.get("video_size")
-                                and existing.get("video_mtime_ns") == clean.get("video_mtime_ns")
                             ):
                                 return 409, {
                                     "error": "identical request already pending",
@@ -525,8 +509,6 @@ def create(
             "season_to": clean["season_to"],
             "episode_re": clean["episode_re"],
             "episode_path": clean["episode_path"],
-            "video_size": clean.get("video_size"),
-            "video_mtime_ns": clean.get("video_mtime_ns"),
             "generate_only_re": gen_re,
             "require_eng": clean["require_eng"],
             "status": "pending",
@@ -646,33 +628,13 @@ def queue_rebuild(
     folder (merge_pass.sh -> request_scope), so a sibling sidecar is never touched; the
     episode filter keeps the generate loop on the same episode (which has a loose .srt, so
     generate.py skips it as already-srt). Returns what create() returns: 201 with a new id,
-    or 409 with existing_id when an identical pending request (same episode scope and
-    recorded video identity) already covers this episode.
+    or 409 with existing_id when an identical pending request already covers this episode.
     """
     season, episode_re = _episode_filter_from_stem(stem)
     aroot = anime_root or os.environ.get("ANIME_ROOT", ANIME_ROOT)
     episode_path = _episode_relpath_from_stem(stem, show, aroot)
     body = {"show": show, "season": season, "episode_re": episode_re, "episode_path": episode_path}
-    body.update(_video_identity(stem))
     return create(body, anime_root=anime_root, requests_dir=requests_dir, now=now)
-
-
-def _video_identity(stem: str) -> dict:
-    """The video's size and mtime_ns at Apply time, so the merge pass can tell a replacement.
-
-    The mtime alone is not enough: a replaced release can carry an older or equal mtime. Imported
-    lazily so the standalone request CLI does not need common.py's heavier dependencies.
-    """
-    from common import find_video
-
-    video = find_video(stem)
-    if video is None:
-        return {}
-    try:
-        st = os.stat(video)
-    except OSError:
-        return {}
-    return {"video_size": int(st.st_size), "video_mtime_ns": int(st.st_mtime_ns)}
 
 
 def list_requests(requests_dir: str | None = None, now: Any = None) -> list[dict]:
@@ -790,29 +752,16 @@ def request_shows(requests_dir: str | None = None, days: int = 7) -> list[str]:
     return sorted(shows)
 
 
-def _identity_string(data: dict) -> str:
-    """The recorded "size mtime_ns" for a request, or "" when it carries none."""
-    size = data.get("video_size")
-    mtime_ns = data.get("video_mtime_ns")
-    if isinstance(size, int) and not isinstance(size, bool) and isinstance(mtime_ns, int) and not isinstance(mtime_ns, bool):
-        return f"{size} {mtime_ns}"
-    return ""
+def _scope_entries(requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False) -> list[tuple[str, str]]:
+    """(kind, value) for active requests: whole-show folders and exact episode stems.
 
-
-def _scope_entries(
-    requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False
-) -> list[tuple[str, str, str]]:
-    """(kind, value, identity): identity is the recorded "size mtime_ns" for an exact target.
-
-    The identity lets the merge pass tell a release replaced after Apply queued the rebuild,
-    even when the replacement carries an older mtime. A request written before the identity
-    was recorded yields "" and the pass falls back to the mtime check.
+    A request written before episode targeting existed has no episode_path and yields its show.
+    A malformed episode_path is skipped, never widened to the show.
     """
     rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
     cutoff = time.time() - max(1, int(days)) * 86400
     shows = set()
     targets = set()
-    identities: dict[str, tuple[int, str, str]] = {}
     for d in (rdir, os.path.join(rdir, "done")):
         try:
             entries = list(os.scandir(d))
@@ -847,44 +796,22 @@ def _scope_entries(
             except Refused:
                 continue
             if episode_path is not None:
-                target = f"{show}/{episode_path}"
-                targets.add(target)
-                # A pending/running request (in rdir) beats a completed one in done/, and the
-                # newest request wins within the same source. A finished request must never
-                # overwrite a newer pending Apply's identity, whatever the scan order.
-                created = data.get("created_at")
-                recency = created if isinstance(created, str) else ""
-                rank = (2 if d == rdir else 1, recency)
-                current = identities.get(target)
-                if current is None or rank > (current[0], current[1]):
-                    identities[target] = (rank[0], rank[1], _identity_string(data))
+                targets.add(f"{show}/{episode_path}")
     if not include_superseded:
         targets = {target for target in targets if target.split("/", 1)[0] not in shows}
-    return [("show", show, "") for show in sorted(shows)] + [
-        ("episode", target, identities.get(target, (0, "", ""))[2]) for target in sorted(targets)
-    ]
+    return [("show", show) for show in sorted(shows)] + [("episode", target) for target in sorted(targets)]
 
 
-def request_scope(requests_dir: str | None = None, days: int = 7) -> list[tuple[str, str]]:
+def request_scope(requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False) -> list[tuple[str, str]]:
     """Merge-pass scope of active run requests: whole show dirs or exact episode stems.
 
     Requests with an ``episode_path`` yield ``("episode", "Show/Season 1/Stem")`` so the
     merge pass processes only that episode and never walks the show folder. Historical
     requests without it yield ``("show", "Show")``. A request whose exact path is malformed
     is skipped rather than widened to its whole show. A show with any whole-show request
-    supersedes exact entries under it. Read-only, same active windows as ``request_shows``.
-    """
-    return [(kind, value) for kind, value, _identity in _scope_entries(requests_dir, days)]
-
-
-def request_scope_details(
-    requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False
-) -> list[tuple[str, str, str]]:
-    """Like request_scope, plus each exact target's recorded "size mtime_ns" ("" for a show).
-
-    With ``include_superseded`` an exact target stays in the result even when a whole-show
-    request also covers its show, so callers that guard queued episodes can still read the
-    identity that Apply recorded for that episode.
+    supersedes exact entries under it unless ``include_superseded`` is true (the merge pass
+    uses that for the video-vs-srt age guard). Read-only, same active windows as
+    ``request_shows``.
     """
     return _scope_entries(requests_dir, days, include_superseded=include_superseded)
 
@@ -1376,7 +1303,7 @@ def main() -> None:
         print(
             "Usage: review_requests.py next [DIR]|unpack JSON|start PATH|requeue PATH|"
             "finish PATH ok|fail [reason]|recover [DIR]|prune [DIR] [DAYS]|"
-            "shows [DIR] [DAYS]|scope [DIR] [DAYS]|guard [DIR] [DAYS]|window-open [FILE]|write-effective-env [FILE]",
+            "shows [DIR] [DAYS]|scope [DIR] [DAYS]|targets [DIR] [DAYS]|window-open [FILE]|write-effective-env [FILE]",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1486,16 +1413,14 @@ def main() -> None:
 
     elif cmd == "scope":
         days = int(args[2]) if len(args) > 2 else 7
-        for kind, value, identity in request_scope_details(args[1] if len(args) > 1 else None, days=days):
-            print(f"{kind}\t{value}\t{identity}")
+        for kind, value in request_scope(args[1] if len(args) > 1 else None, days=days):
+            print(f"{kind}\t{value}")
 
-    elif cmd == "guard":
+    elif cmd == "targets":
         days = int(args[2]) if len(args) > 2 else 7
-        for kind, value, identity in request_scope_details(
-            args[1] if len(args) > 1 else None, days=days, include_superseded=True
-        ):
+        for kind, value in request_scope(args[1] if len(args) > 1 else None, days=days, include_superseded=True):
             if kind == "episode":
-                print(f"{value}\t{identity}")
+                print(value)
 
     elif cmd == "window-open":
         sfile = args[1] if len(args) > 1 else None

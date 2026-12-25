@@ -155,18 +155,17 @@ command -v library_sweep_enabled >/dev/null 2>&1 || library_sweep_enabled() { re
 # (review_requests.py refuses path parts), and a folder that does not exist is dropped. No qualifying show: the pass does nothing.
 set -- .
 _exact_targets=""
-_guarded_targets=""
-_exact_identities=""
+_guard_targets=""
 # Read the request scope on every pass, not only with LIBRARY_SWEEP off: an Apply-queued
-# episode must be re-checked against its recorded video identity even during a default sweep.
+# episode must be re-checked against the video-vs-srt age guard even during a default sweep.
 _req_scope=$(python3 "$APP/review_requests.py" scope "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _req_scope=""
-# A whole-show request supersedes its exact targets for listing, but those queued episodes
-# still need their recorded identity: read every exact target separately for the guard.
-_guard_scope=$(python3 "$APP/review_requests.py" guard "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null) || _guard_scope=""
+# A whole-show request supersedes its exact targets for scope, but an Apply-queued episode
+# still needs the age guard when the show walk finds it; targets lists every exact target.
+_guard_targets=$(python3 "$APP/review_requests.py" targets "${REQUESTS_DIR:-${CONFIG_DIR:-/config}/requests}" 7 </dev/null 2>/dev/null | sed 's#^#./#') || _guard_targets=""
 if ! library_sweep_enabled; then
 	set --
 fi
-while IFS='	' read -r _kind _value _identity; do
+while IFS='	' read -r _kind _value; do
 	[ -n "$_kind" ] || continue
 	case "$_kind" in
 	show)
@@ -180,23 +179,10 @@ while IFS='	' read -r _kind _value _identity; do
 		[ -n "$_show" ] && [ -d "./$_show" ] || continue
 		_exact_targets="${_exact_targets}./${_value}
 "
-		_guarded_targets="${_guarded_targets}./${_value}
-"
-		_exact_identities="${_exact_identities}./${_value}	${_identity}
-"
 		;;
 	esac
 done <<EOF
 $_req_scope
-EOF
-while IFS='	' read -r _value _identity; do
-	[ -n "$_value" ] || continue
-	_guarded_targets="${_guarded_targets}./${_value}
-"
-	_exact_identities="${_exact_identities}./${_value}	${_identity}
-"
-done <<EOF
-$_guard_scope
 EOF
 if ! library_sweep_enabled && [ "$#" -eq 0 ] && [ -z "$_exact_targets" ]; then
 	echo "merge_pass: LIBRARY_SWEEP is off and no show has a run request — nothing to merge"
@@ -299,32 +285,20 @@ delivery_state() {
 # Whether a loose .srt beside the stem still belongs to the current video: review_apply's own
 # rule ("video-newer" when the video was replaced after the subtitle was written, "no-video"
 # when the video is gone). A queued Apply rebuild runs at the next window, possibly hours
-# later, so the identity is re-checked here, where the video is rewritten. $2 is the
-# "size mtime_ns" recorded when Apply queued the rebuild ("" for a legacy request).
+# later, so the age is re-checked here, where the video is rewritten.
 # Fails closed: an unreadable check is "unknown" and the caller skips the stem.
 waiting_state() {
-	python3 -c 'import review_apply,sys; i=(sys.argv[2] if len(sys.argv)>2 else "").split(); print(review_apply.waiting_state(sys.argv[1], i[0] if i else None, i[1] if len(i)>1 else None))' "$1" "${2:-}" </dev/null 2>/dev/null || echo "unknown"
-}
-
-# The "size mtime_ns" recorded for an exact target when Apply queued it, or empty.
-recorded_identity() {
-	while IFS='	' read -r _t _ident; do
-		[ "$_t" = "$1" ] && {
-			printf '%s\n' "$_ident"
-			return 0
-		}
-	done <<EOF
-$_exact_identities
-EOF
+	python3 -c 'import review_apply,sys; print(review_apply.waiting_state(sys.argv[1]))' "$1" </dev/null 2>/dev/null || echo "unknown"
 }
 
 # True when this stem was named exactly by a request (an Apply rebuild), rather than found by
-# a library-sweep folder walk. The replaced-video guard is scoped to those; a sweep's own
-# stems keep their existing behaviour.
+# a library-sweep folder walk. The age guard is scoped to those; a sweep's own stems keep
+# their existing behaviour.
 is_exact_target() {
-	[ -n "$_guarded_targets" ] || return 1
+	[ -n "$_guard_targets" ] || return 1
 	case "
-$_guarded_targets" in
+$_guard_targets
+" in
 	*"
 $1
 "*) return 0 ;;
@@ -377,17 +351,13 @@ list_sidecars "$@" |
 		;;
 	esac
 	# The .srt beside the video may not belong to it: an Apply rebuild runs at the next window,
-	# possibly hours later. Never assemble an old subtitle onto a replaced (or vanished) release.
+	# possibly hours later. Never assemble an old subtitle onto a newer (or vanished) release.
 	# Scoped to a request that named the stem exactly; a sweep's own stems keep their behaviour.
 	if is_exact_target "$stem"; then
-		_wstate=$(waiting_state "$stem" "$(recorded_identity "$stem")")
+		_wstate=$(waiting_state "$stem")
 		case "$_wstate" in
-		replaced)
-			echo "skip: $stem's video was replaced since Apply queued its rebuild"
-			continue
-			;;
 		video-newer)
-			echo "skip: $stem's video is newer than its .srt (replaced release)"
+			echo "skip: $stem's video is newer than its .srt (newer release)"
 			continue
 			;;
 		no-video)

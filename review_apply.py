@@ -96,7 +96,7 @@ def _write_srt(path: str, rows: list, texts: list) -> None:
         pass  # non-root, or a filesystem without it
 
 
-def waiting_state(stem: str, expected_size: int | str | None = None, expected_mtime_ns: int | str | None = None) -> str:
+def waiting_state(stem: str) -> str:
     """Whether an already-applied episode is waiting for delivery, or why it is not.
 
     "waiting": a loose .srt, no completion stamp, no .ass, and its video is present and not
@@ -104,13 +104,7 @@ def waiting_state(stem: str, expected_size: int | str | None = None, expected_mt
     "has-ass" is assembled (merge_pass uses the .ass rather than the .srt). "no-video" and
     "video-newer" mean the loose .srt does not demonstrably belong to the current video: its
     video is gone, or the video was replaced after the subtitle was written -- never apply
-    that old subtitle to the new release.
-
-    ``expected_size``/``expected_mtime_ns`` are the video identity recorded when the rebuild
-    was queued. When both are given and the current video differs, the answer is "replaced":
-    a replacement can carry an older mtime, so age alone cannot catch it. Without them
-    (episodes queued before the identity was recorded) this falls back to the mtime check.
-    """
+    that old subtitle to the new release."""
     srt = stem + SRT_SUFFIX
     if not os.path.exists(srt):
         return "not-waiting"
@@ -121,19 +115,6 @@ def waiting_state(stem: str, expected_size: int | str | None = None, expected_mt
     video = find_video(stem)
     if video is None:
         return "no-video"
-    try:
-        st = os.stat(video)
-    except OSError:
-        return "no-video"
-    if expected_size is not None and expected_mtime_ns is not None:
-        try:
-            size = int(expected_size)
-            mtime_ns = int(expected_mtime_ns)
-        except (TypeError, ValueError):
-            size = mtime_ns = None
-        if size is not None and mtime_ns is not None:
-            if int(st.st_size) != size or int(st.st_mtime_ns) != mtime_ns:
-                return "replaced"
     try:
         if os.path.getmtime(video) > os.path.getmtime(srt):
             return "video-newer"
@@ -150,10 +131,8 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
     neither the generate loop nor an unqueued merge pass finds them. It writes only run
     requests (review_requests.queue_rebuild); no subtitle, video or stamp is touched. An
     episode whose loose .srt does not belong to the current video (waiting_state
-    "video-newer", "no-video" or "replaced") is reported in ``stale`` and never queued. When
-    a run request already recorded the earlier video's identity, that identity catches a
-    replacement with an older or equal mtime too. ``root`` is the library root that
-    ANIME_ROOT and MERGE_ROOTS name.
+    "video-newer" or "no-video") is reported in ``stale`` and never queued. ``root`` is the
+    library root that ANIME_ROOT and MERGE_ROOTS name.
     """
     res = {
         "waiting": 0,
@@ -164,23 +143,15 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
         "stale": [],
         "errors": [],
     }
-    recorded: dict[str, tuple[str, str]] = {}
-    for kind, value, identity in review_requests.request_scope_details(requests_dir, include_superseded=True):
-        if kind != "episode" or not identity:
-            continue
-        parts = identity.split()
-        if len(parts) == 2:
-            recorded[value] = (parts[0], parts[1])
     stems = []
     for dp, _dns, fs in os.walk(root):
         stems += [os.path.join(dp, f[: -len(SRT_SUFFIX)]) for f in fs if f.endswith(SRT_SUFFIX)]
     for stem in sorted(stems):
         rel = os.path.relpath(stem, root).replace(os.sep, "/")
-        expected = recorded.get(rel)
-        state = waiting_state(stem, *expected) if expected else waiting_state(stem)
+        state = waiting_state(stem)
         if state != "waiting":
             res["skipped"][state] = res["skipped"].get(state, 0) + 1
-            if state in ("video-newer", "no-video", "replaced"):
+            if state in ("video-newer", "no-video"):
                 res["stale"].append({"stem": os.path.relpath(stem, root), "reason": state})
             continue
         res["waiting"] += 1
