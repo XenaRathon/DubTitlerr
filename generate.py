@@ -940,14 +940,11 @@ def park_stale_sidecars(stem, suffixes=None):
     while they sit there, and a failed replacement is one rename from being undone.
     drop_parked_sidecars() clears them once this run has written its own.
 
-    A sidecar counts as a leftover only if it PREDATES the stamp. The run that wrote the
-    stamp wrote its sidecars first and deleted them just after stamping, so anything older
-    than the stamp belongs to that finished run. Anything NEWER is this regeneration's own
-    fresh work: the stamp only advances when mux succeeds, so a re-transcribed sidecar sits
-    beside a still-stale stamp for at least one MERGE_INTERVAL — and indefinitely if the
-    mux keeps failing (skip-no-room, verify-*). Deleting that would re-run Whisper on every
-    resume pass, and since gen_loop.sh's stall detector counts .srt files, the deletions
-    would read as "no progress" and abandon the show mid-regeneration.
+    Ownership is the pending-delivery marker, not file age: a sidecar with a marker
+    matching this exact video is fresh work (returned untouched), and every other one in
+    scope is a leftover to park. A re-transcribed sidecar carrying its marker therefore
+    sits beside a still-stale stamp safely for the whole MERGE_INTERVAL, while an old
+    leftover that merely happens to be newer than the stamp is still parked.
 
     ``suffixes`` narrows what is parked (default: all of SIDECAR_SUFFIXES). The text-tier replay passes the .ass alone: it
     rebuilds the srt and conf itself, but it does not run the signs stage, and an old .ass beside the new srt would be the
@@ -959,17 +956,14 @@ def park_stale_sidecars(stem, suffixes=None):
     a copy written before OUTPUT_ROOT was set is as stale, and on a mergerfs pool where both paths are the same file the
     second rename finds nothing. The stamp and the delivered file stay raw on both sides, as do the mux backup, the
     recovery marker and ``.dubtitles.fail``, none of which is parked here."""
-    try:
-        stamp_mtime = os.path.getmtime(stem + STAMP_SUFFIX)
-    except OSError:
-        return  # no stamp -> nothing is attributable to it
+    video = common.find_video(stem)
+    if video is not None and common.pending_matches(stem, video):
+        return  # fresh work for this exact video: merge pass owns it
     # Also the file a sidecar delivery left under OUTPUT_SUFFIX (whatever that is by now): it is last version's output, or was
     # built for a video that has been replaced, and is as stale as the pipeline's own copy. Never narrowed by ``suffixes``.
     delivered = common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX))
     for p in _sidecar_paths(stem, suffixes) + delivered:
         try:
-            if os.path.getmtime(p) > stamp_mtime:
-                continue  # newer than the stamp -> this run's work
             os.replace(p, p + STALE_SUFFIX)
             log("  parked stale-version sidecar", os.path.basename(p))
         except OSError:
@@ -1426,18 +1420,59 @@ def text_stages(
     return "ok"
 
 
+def _has_sidecar(stem):
+    return os.path.exists(stem + ".eng.dubtitles.ass") or os.path.exists(stem + ".eng.dubtitles.srt")
+
+
+def _stored_words_usable(stem):
+    return read_words(stem, expect=decoder_identity()) is not None
+
+
 def _tier_for_file(v):
     stem = os.path.splitext(v)[0]
     if os.path.exists(stem + ".dubtitles.fail"):
         return None  # poison marker wins, exactly as in needs_work()
-    stale = stale_tiers(read_stamp(stem + STAMP_SUFFIX), v)
+    stamp = read_stamp(stem + STAMP_SUFFIX)
+    stale = stale_tiers(stamp, v)
     if not stale:
         return None
+    if _has_sidecar(stem) and common.pending_matches(stem, v):
+        return None  # fresh work proven by the marker: merge pass delivers it, not generate
+    if _has_sidecar(stem) and not superseded_stamp(stamp, v):
+        # Upgrade gap: a sidecar with no stamp and no pending marker is NOT proven fresh. Never decode its old bytes and
+        # never re-transcribe it: replay the stored words (CPU) when they exist; otherwise it stays held (see main's log).
+        return "text" if _stored_words_usable(stem) else None
     if "transcribe" in stale:
         return "transcribe"
-    if read_words(stem, expect=decoder_identity()) is not None:
+    if _stored_words_usable(stem):
         return "text"
     return "transcribe"
+
+
+def _held_unverified_reason(video):
+    """Why an unstamped, unmarked sidecar is held without being transcribed, or None when it is not."""
+    stem = os.path.splitext(video)[0]
+    if not _has_sidecar(stem):
+        return None
+    stamp = read_stamp(stem + STAMP_SUFFIX)
+    if stamp_valid(stamp, video) or superseded_stamp(stamp, video):
+        return None
+    if common.pending_matches(stem, video):
+        return None
+    if os.path.exists(stem + ".dubtitles.fail") or _hosted_retry_capped(stem, video):
+        return None
+    if _stored_words_usable(stem):
+        return None
+    if common.delivery_state(stem) != "awaiting-regeneration":
+        return None
+    return "sidecar has no stamp or pending marker and no usable words cache; remove the sidecar to re-transcribe"
+
+
+def _log_held_unverified(files):
+    for v in files:
+        reason = _held_unverified_reason(v)
+        if reason:
+            log(f"  HELD {os.path.basename(v)}: {reason}")
 
 
 def partition_todo(files):
@@ -1475,8 +1510,7 @@ def process_text(video):
         _note_words_stats(rec)
         return "no-words"
     _note_words_stats(rec)
-    if superseded_stamp(read_stamp(stem + STAMP_SUFFIX), video):
-        park_stale_sidecars(stem, (".eng.dubtitles.ass",))
+    park_stale_sidecars(stem, (".eng.dubtitles.ass",))  # no-op when a pending marker proves this is fresh work
     words = doc["words"]
     segments = doc.get("segments") or []
     source = doc.get("confidence_source")
@@ -1511,7 +1545,10 @@ def process_text(video):
     fallback = doc.get("fallback")
     if fallback is not None:
         stage_kwargs["fallback"] = fallback
-    return text_stages(stem, words, segments, doc.get("audio_duration"), rec, stem + ".dubtitles.fail", **stage_kwargs)
+    status = text_stages(stem, words, segments, doc.get("audio_duration"), rec, stem + ".dubtitles.fail", **stage_kwargs)
+    if status == "ok":
+        common.write_pending(stem, video)
+    return status
 
 
 def _preflight_video(video):
@@ -1526,6 +1563,7 @@ def _preflight_video(video):
     # version bump must be able to regenerate an already-dubbed episode.
     stamp = read_stamp(stem + STAMP_SUFFIX)
     if stamp_valid(stamp, video):  # muxed, current version -> skip
+        common.clear_pending(stem)
         return "already-muxed"
     fail = stem + ".dubtitles.fail"
     # Our own superseded output -> its leftover sidecars are stale too. Skipped for a
@@ -1771,6 +1809,8 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
             except (AttributeError, TypeError):
                 pass
         raise
+    if status == "ok":
+        common.write_pending(stem, video)
     _clear_hosted_retry_record(stem)
     return status
 
@@ -2422,19 +2462,22 @@ def main():
         stem = os.path.splitext(v)[0]
         stamp = read_stamp(stem + STAMP_SUFFIX)
         if stamp_valid(stamp, v):
+            common.clear_pending(stem)  # a valid stamp wins over any leftover marker
             return False  # muxed at the current version -> done
         if os.path.exists(stem + ".dubtitles.fail"):
             return False  # poison marker wins
         if _hosted_retry_capped(stem, v):
             return False  # three billed hosted failures -> wait until the crash record is deleted
+        if _has_sidecar(stem) and common.pending_matches(stem, v):
+            return False  # fresh work proven by its marker: merge_pass delivers it, not generate
         # Superseded output: its leftover sidecars are stale, so the checks below must not
         # read them as "done" -- process() discards them and re-transcribes.
         if superseded_stamp(stamp, v):
             return True
-        if os.path.exists(stem + ".eng.dubtitles.ass"):
-            return False
-        if os.environ.get("SKIP_IF_SRT", "1") == "1" and os.path.exists(stem + ".eng.dubtitles.srt"):
-            return False
+        if _has_sidecar(stem):
+            # No stamp and no marker for this sidecar: never treat it as done and never
+            # re-transcribe blindly -- rebuild from stored words when possible, else hold.
+            return _stored_words_usable(stem)
         return True
 
     todo = [v for v in files if needs_work(v)]
@@ -2442,6 +2485,7 @@ def main():
     # pending-sidecar and poison-marker skips); this only decides which queue the
     # survivors land in.
     transcribe_todo, text_todo = partition_todo(todo)
+    _log_held_unverified(files)
     # Counted over EVERY file, not just todo: the question this answers is "how far
     # behind is the part of the library I am not watching", and that is invisible if it
     # only counts what is already queued.

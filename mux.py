@@ -62,7 +62,9 @@ from common import (
     MEDIA_UID,
     STAMP_SUFFIX,
     TRACK_NAME,
+    clear_pending,
     delivered_sidecar_paths,
+    delivery_hold_reason,
     delivery_state,
     is_our_track,
     log,
@@ -860,6 +862,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
         # OUTPUT_SUFFIX) is out of date now.
         _remove_old_deliveries(stem, previous, keep=dest)
         write_stage(stem, "mux", "ok", "sidecar")
+        clear_pending(stem)  # AFTER the stamp and stage: a crash between the two leaves a valid stamp that wins over the marker
         log(f"  sidecar kept: {os.path.basename(dest)} (video untouched)")
         return "sidecar"
     except OSError as e:
@@ -1053,16 +1056,19 @@ def process(orig, apply):
             return "signs-regression-refused"
     mode = output_mode()
     if stamp_valid(read_stamp(stamp), orig):
+        clear_pending(stem)  # a valid stamp always wins over any leftover marker
         return "already-muxed" if mode == "mux" else "already-sidecar"  # stat-only, version-aware stamp is the ONLY guard
     # AFTER the stamp check, not before it (the plan sketched the reverse). An episode that
     # already shipped cannot be held back -- reporting a hold for it would inflate the
     # backlog count with episodes no review can affect, and hide "already-muxed" behind a
     # status the operator is meant to act on.
     if delivery_state(stem) == "awaiting-regeneration":
-        # What is beside the video is what an earlier delivery left behind, under a stamp that is no longer current: a version
-        # bump, a mode switch, or a video that was replaced. generate.py replaces it. Delivering it now would stamp last
-        # version's subtitle (or one built for the old video) as current. See common.delivery_state.
-        log(f"  {os.path.basename(orig)}: awaiting regeneration (the subtitle beside it predates a stale stamp)")
+        # What is beside the video is old output with neither a valid stamp nor a pending marker for this exact video.
+        # generate.py replaces it. Delivering it now would stamp last version's subtitle (or one built for the OLD video)
+        # as current. See common.delivery_state.
+        reason = delivery_hold_reason(stem)
+        detail = f": {reason}" if reason else ""
+        log(f"  {os.path.basename(orig)}: awaiting regeneration (the subtitle beside it is not proven fresh{detail})")
         return "awaiting-regeneration"
     if held_for_review(stem):
         return "held-for-review"
@@ -1209,6 +1215,7 @@ def process(orig, apply):
             return "refused"
         _finalize(out, final, keep=backup_path(orig), marker=marker)  # write the muxed mkv
         stamped = False  # renamed: the stamp is now valid, keep it whatever follows
+        clear_pending(stem)  # AFTER the stamp/finalize: a crash before this leaves a valid stamp that wins over the marker
         # The stamp is written: the episode IS done. Cleanup failures from here on must not
         # reach the crashed path below — the next sweep returns already-muxed at the stamp
         # check before any write_stage, so a crashed record would never be cleared.

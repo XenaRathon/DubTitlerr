@@ -219,9 +219,15 @@ find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" 
 	case "$state" in
 	delivered) continue ;;
 	awaiting-regeneration)
-		# the subtitle beside the video is what an earlier delivery left under a stamp that is no longer current (a version
-		# bump, a mode switch, a replaced video): generate.py replaces it; assembling it now would stamp it current
-		echo "skip: $stem is awaiting regeneration"
+		# the subtitle beside the video is old output with neither a valid stamp nor a pending marker for this exact video
+		# (a version bump, a mode switch, a replaced video, a removed stamp): generate.py replaces it; assembling it now
+		# would stamp the old bytes current. Say WHY it is held and what to do.
+		reason=$(python3 -c "import common,sys; print(common.delivery_hold_reason(sys.argv[1]) or '')" "$stem" </dev/null 2>/dev/null)
+		if [ -n "$reason" ]; then
+			echo "skip: $stem is awaiting regeneration — $reason"
+		else
+			echo "skip: $stem is awaiting regeneration"
+		fi
 		continue
 		;;
 	work) ;;

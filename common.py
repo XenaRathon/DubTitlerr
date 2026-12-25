@@ -10,6 +10,7 @@ of the pipeline (and without risking a circular import).
 
 import http.client
 import json
+import math
 import os
 import re
 import shlex
@@ -261,6 +262,10 @@ STAMP_SUFFIX = ".dubtitles.done"
 # version, not the code's current one, so delivering an older build after a bump leaves the stamp text-stale and the bump's
 # re-derive is not silently swallowed (fork 0ac5f0b, issue #160: 206 episodes delivered from pre-bump builds read "current").
 TEXT_BUILD_SUFFIX = ".dubtitles.text-build"
+# Written beside conf.json when a sidecar is freshly built or deliberately reworked, before it is delivered. It records the
+# size+mtime of the video the sidecar belongs to, so delivery never mistakes an old leftover for fresh work when the stamp is
+# missing or superseded. Consumed when mux writes the stamp; a valid stamp wins over any leftover marker.
+PENDING_SUFFIX = ".dubtitles.pending.json"
 OUTPUT_MODES = ("sidecar", "mux")
 DEFAULT_OUTPUT_MODE = "sidecar"
 DEFAULT_OUTPUT_SUFFIX = ".eng.dubtitles"  # the one place the default name lives; the homelab test may change it
@@ -611,6 +616,93 @@ def read_text_build_version(stem: str) -> int | None:
     return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION else None
 
 
+def _pending_paths(stem: str) -> list[str]:
+    """The writer's path (under OUTPUT_ROOT) and the raw path, in that order."""
+    raw = stem + PENDING_SUFFIX
+    written = out_path(raw)
+    return [written] + ([raw] if written != raw else [])
+
+
+def _pending_identity(stamp: dict | None) -> tuple[int, float] | None:
+    if not isinstance(stamp, dict):
+        return None
+    size = stamp.get("size")
+    mtime = stamp.get("mtime")
+    if not isinstance(size, int) or isinstance(size, bool):
+        return None
+    if not isinstance(mtime, (int, float)) or isinstance(mtime, bool):
+        return None
+    m = float(mtime)
+    if not math.isfinite(m):
+        return None
+    return size, m
+
+
+def write_pending(stem: str, video: str | None = None, stamp: dict | None = None) -> bool:
+    """Record that a freshly built/reworked sidecar belongs to a specific video's size+mtime.
+
+    Given an old stamp, the marker binds the video that stamp described (so reworking old cards after the video was replaced
+    cannot stamp them current). Otherwise it stats ``video`` or the episode's current video. Never raises; without any
+    identity it logs and writes nothing (fail closed: merge_pass will hold the sidecar rather than deliver it blind)."""
+    identity = _pending_identity(stamp)
+    if identity is None:
+        target = video or find_video(stem)
+        if target is not None:
+            try:
+                st = os.stat(target)
+                identity = (st.st_size, st.st_mtime)
+            except OSError:
+                identity = None
+    if identity is None:
+        log(f"  WARNING: no video identity for the pending-delivery marker of {os.path.basename(stem)}; not written")
+        return False
+    doc = {"size": identity[0], "mtime": identity[1], "at": round(time.time(), 3)}
+    try:
+        atomic_write(out_for(stem + PENDING_SUFFIX), lambda f: json.dump(doc, f))
+        return True
+    except OSError as e:
+        log(f"  WARNING: could not write the pending-delivery marker for {os.path.basename(stem)} ({e})")
+        return False
+
+
+def read_pending(stem: str) -> dict | None:
+    """Read the pending-delivery marker from where write_pending put it (falling back to the raw path)."""
+    for p in _pending_paths(stem):
+        doc = read_stamp(p)
+        if isinstance(doc, dict):
+            return doc
+    return None
+
+
+def pending_matches(stem: str, video: str | None) -> bool:
+    """True only when the pending marker names this exact video (size and mtime, same 1 s tolerance as a stamp).
+    Missing, unreadable, malformed or mismatched markers return False and never raise."""
+    if not video:
+        return False
+    doc = read_pending(stem)
+    if not isinstance(doc, dict):
+        return False
+    size, mtime = doc.get("size"), doc.get("mtime")
+    if not isinstance(size, int) or isinstance(size, bool):
+        return False
+    if not isinstance(mtime, (int, float)) or isinstance(mtime, bool) or not math.isfinite(float(mtime)):
+        return False
+    try:
+        st = os.stat(video)
+    except OSError:
+        return False
+    return size == st.st_size and abs(float(mtime) - st.st_mtime) < 1.0
+
+
+def clear_pending(stem: str) -> None:
+    """Best-effort removal of the pending marker at both writer/raw spellings. Never raises."""
+    for p in _pending_paths(stem):
+        try:
+            os.remove(p)
+        except OSError:
+            pass
+
+
 def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | None = None, sidecar: str | None = None) -> None:
     """Write the .dubtitles.done idempotency stamp recording the delivered video's size+mtime
     and the tier versions that produced it (stamp_valid rejects a stamp behind either
@@ -932,31 +1024,53 @@ def delivery_state(stem: str) -> str:
     "delivered": a stamp that is current for the video, in both tiers and in the running OUTPUT_MODE. Nothing to do. Sidecar
     mode makes this the common case: the delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the
     finder sees it on every pass, and without this answer each pass would run repair (LLM calls), signs and mux over it
-    again. Dropping the stamp (a review verdict, tools/reapply_glossary.py, tools/reopen_for_signs.py) makes it "work" again.
+    again. A valid stamp also clears any leftover pending marker so a later stamp removal cannot republish the subtitle.
 
-    "awaiting-regeneration": a stamp that is no longer current (a version bump, a mode switch, or the video was replaced) and
-    the subtitle the next delivery would pick (the .ass, else the .srt) is not newer than that stamp. It is what an earlier
-    delivery left behind, and generate.py is about to replace it: park_stale_sidecars' rule, for its reason. Assembling it
-    again would deliver last version's subtitle, or one built for the OLD video, and stamp it current, which makes the
-    version bump (or the new release) a silent no-op. Not an error, and not a fallback: the episode waits for generate.
+    "awaiting-regeneration": a sidecar exists (the .ass, else the .srt) but neither a valid stamp nor a pending marker bound
+    to the current video proves it is fresh work. That covers a missing/removed stamp, a version bump, a mode switch, a
+    replaced video, and an old leftover that happens to be newer than its stale stamp. Assembling it would deliver last
+    version's subtitle, or one built for the OLD video, and stamp it current; the episode waits for generate, which rebuilds
+    from stored words when possible (or holds it with a visible reason when it cannot).
 
-    "work": anything else (no stamp yet, or a subtitle newer than the stamp, which is generate's replacement)."""
+    "work": no valid sidecar artifact (or no video, as before); merge pass only loops stems with a sidecar and mux returns
+    no-sub without a source."""
     video = find_video(stem)
     if video is None:
         return "work"
-    stamp_path = stem + STAMP_SUFFIX
-    stamp = read_stamp(stamp_path)
+    stamp = read_stamp(stem + STAMP_SUFFIX)
     if stamp_valid(stamp, video):
+        clear_pending(stem)
         return "delivered"
-    if not superseded_stamp(stamp, video):
-        return "work"
     artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
-    try:
-        if artifact is not None and os.path.getmtime(artifact) <= os.path.getmtime(stamp_path):
-            return "awaiting-regeneration"
-    except OSError:
-        pass
+    if artifact is not None:
+        if pending_matches(stem, video):
+            return "work"
+        return "awaiting-regeneration"
     return "work"
+
+
+def delivery_hold_reason(stem: str) -> str | None:
+    """Why delivery_state holds this episode (and what the operator/generate will do), or None when it is not held."""
+    video = find_video(stem)
+    if video is None:
+        return None
+    stamp = read_stamp(stem + STAMP_SUFFIX)
+    if stamp_valid(stamp, video):
+        return None
+    artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
+    if artifact is None or pending_matches(stem, video):
+        return None
+    if not superseded_stamp(stamp, video):
+        return (
+            "the sidecar has no valid stamp or pending-delivery marker; generate rebuilds it from stored words when possible, "
+            "otherwise remove the sidecar to re-transcribe"
+        )
+    if stamp and not _stamp_matches_file(stamp, video):
+        return "the video changed since the stamp; generate parks this sidecar and re-transcribes the episode"
+    return (
+        "the stamp is behind the current pipeline version or delivery mode; "
+        "generate rebuilds the subtitle from stored words when possible"
+    )
 
 
 def find_video(stem):

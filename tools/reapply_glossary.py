@@ -56,10 +56,11 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import glossary  # noqa: E402
-from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, read_words, ts_srt  # noqa: E402
+from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, read_stamp, read_words, ts_srt, write_pending  # noqa: E402
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
+ASS_SUFFIX = ".eng.dubtitles.ass"
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
 
 
@@ -157,10 +158,19 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
     os.replace(tmp, srt)
     _chown(srt)
 
-    # Drop the stamp LAST, and only once the sidecar is on disk. mux.py treats a valid
-    # stamp as its only skip guard, so this is what re-opens the episode for merge_pass;
-    # doing it earlier would leave a window where neither a stamp nor a sidecar exists.
+    # A stale .ass wins over the corrected srt in mux.sub_source (and merge_pass skips
+    # repair while an ass exists), so it must go or the glossary fix never lands.
+    try:
+        os.remove(stem + ASS_SUFFIX)
+        res["ass_dropped"] = True
+    except OSError:
+        pass
+
+    # The marker binds the video the OLD stamp described; write it, then drop the stamp
+    # LAST. mux.py treats a valid stamp as its only skip guard, so dropping it is what
+    # re-opens the episode; the marker proves the rebuilt sidecar is fresh work.
     stamp = stem + STAMP_SUFFIX
+    write_pending(stem, stamp=read_stamp(stamp))
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True

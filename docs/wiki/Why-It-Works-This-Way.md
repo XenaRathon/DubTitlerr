@@ -285,6 +285,15 @@ done, so switching modes delivers the library again instead of silently leaving 
 the old way. A delivered sidecar is never assembled again, and a different subtitle file that
 was already at the sidecar's name is moved to `<name>.bak` instead of being overwritten.
 
+File age is not proof of freshness: a download replacement or a clock skew can leave an old
+subtitle newer than a stale stamp. So a sidecar is delivered only when a valid stamp describes it
+or a small pending marker records the exact video it was built for. The marker is written when
+fresh work lands (generate) or a human rework rebuilds the subtitle, and is cleared only after
+the stamp lands, so a crash between the two never strands a fresh subtitle and a later stamp
+removal never republishes an old one. An episode whose sidecar cannot be proven fresh is held with
+a visible reason: generate replays the stored words when it can, or the status page and log tell
+you to remove the sidecar to re-transcribe.
+
 ---
 
 ## Why a failed stage does not ship, and why a stop waits
