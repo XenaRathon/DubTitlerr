@@ -852,7 +852,9 @@ resolved unresolved entry, a recorded line removal, or a reviewed card, includin
 `OUTPUT_ROOT` and a decisions store named by the raw show folder or its NFC or NFD form). A failed download leaves the
 files untouched. The download uses a fixed host and a fixed repository path, refuses dot segments in paths or redirect
 targets (raw or percent-encoded), refuses redirects off that host or outside that repository path, and enforces byte,
-decompressed-size and wall-clock time limits on the whole response including slow-drip headers and body.
+decompressed-size and wall-clock time limits on the whole response including slow-drip headers and body. Local paths
+are contained lexically inside the configured library and output roots: dot segments and paths outside those roots are
+refused, while a symlinked season folder or video inside the library keeps its in-library spelling for lookup and download.
 
 **What is verified:** the compressed `.ass.xz` sha256, the unpacked `.ass` sha256, or the `.srt` sha256 from the
 manifest, plus the size limits and the fixed-origin and dot-segment rules. The stamp records the manifest, entry,

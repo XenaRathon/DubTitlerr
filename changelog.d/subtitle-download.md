@@ -10,6 +10,7 @@
 - Downloaded sidecars and stamps use `common.SIDECAR_MODE` (0664) and are chowned to the video's owner, or `MEDIA_UID`/`MEDIA_GID` when that cannot be read. Human-review protection reads the decisions store under the raw show folder name as well as its NFC form. The stamp is written before the sidecar is linked under its final pipeline name, and a publish failure removes the stamp, so a merge pass never adopts an unstamped shared file. Request deadlines cover slow-drip headers as well as the body, and malformed HTTP responses or sidecar write errors return a JSON download error instead of escaping the route.
 - A downloaded shared sidecar always records `mode: sidecar` in its stamp, even when `OUTPUT_MODE=mux`, so the stamp matches what was delivered and `delivered_sidecar_paths` finds it. Manifest paths that cannot be encoded as UTF-8 are rejected instead of escaping as a `UnicodeEncodeError`, and human-review protection also checks a decisions store keyed by the NFD form of an NFC show folder.
 - The status dashboard shows a downloaded shared subtitle as delivered even under `OUTPUT_MODE=mux` or after a text/transcribe version bump, matching `common.stale_tiers`.
+- Subtitle download local containment follows main's lexical policy via `common.contain_under`: dot segments and out-of-root paths are refused by text, while symlinked season folders and videos inside the library keep their in-library spelling for lookups and downloads.
 
 ### Contract changes
 

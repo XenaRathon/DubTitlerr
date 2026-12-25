@@ -88,26 +88,21 @@ class SubtitleDownloadError(Exception):
 
 
 def _contained(root: str, path: str, *, label: str = "library root") -> str:
-    """Resolve `path` with realpath and require it to stay strictly inside `root`.
+    """Contain `path` lexically inside `root` with `common.contain_under`.
 
-    Every local filesystem path in this module goes through here. Dot segments are refused
-    lexically so traversal cannot even rewrite an in-tree spelling, then realpath resolves
-    symlinks and the result must start with the realpath of the allowed root plus os.sep --
-    the containment guard CodeQL's py/path-injection query recognises. Returns the resolved
-    path so callers use the checked value, never the tainted original. `label` names the
+    Every local filesystem path in this module goes through here. Main's containment
+    policy is lexical: dot segments and out-of-root paths are refused by text, while a
+    symlinked season folder or video inside the library keeps its in-library spelling
+    (debrid/rclone/*arr libraries link media to another mount). Returns the normalized
+    checked path so callers use that value, never the tainted original. `label` names the
     root in refusals ("library root" or "output root")."""
-    if not isinstance(path, str) or not path:
-        raise SubtitleDownloadError(f"refusing an empty local path under the {label}", status=400)
-    if any(part in (".", "..") for part in path.replace("\\", "/").split("/")):
-        raise SubtitleDownloadError(f"refusing a local path with dot segments under the {label}", status=400)
     try:
-        real_root = os.path.realpath(root)
-        real_path = os.path.realpath(path)
-    except (OSError, ValueError, UnicodeError) as exc:
-        raise SubtitleDownloadError(f"refusing an invalid local path under the {label}: {exc}", status=400) from exc
-    if not real_path.startswith(real_root + os.sep):
-        raise SubtitleDownloadError(f"refusing a local path outside the {label}", status=400)
-    return real_path
+        return common.contain_under(root, path)
+    except ValueError as exc:
+        message = str(exc)
+        if label != "library root":
+            message = message.replace("library root", label)
+        raise SubtitleDownloadError(message, status=400) from exc
 
 
 def _contained_roots(roots, path: str, *, label: str = "library root") -> str:
@@ -148,10 +143,11 @@ def _review_candidates(stem: str, roots: list[str], suffix: str) -> list[str]:
     safe_stem = _contained_roots(roots, stem, label="library root")
     candidates: list[str] = []
     for root in roots:
-        real_root = os.path.realpath(root)
-        if not safe_stem.startswith(real_root + os.sep):
+        abs_root = os.path.abspath(root)
+        prefix = abs_root if abs_root.endswith(os.sep) else abs_root + os.sep
+        if not safe_stem.startswith(prefix):
             continue
-        relative = safe_stem[len(real_root) + 1 :]
+        relative = safe_stem[len(prefix) :]
         mirror_root = common.out_path(root)
         if common.OUTPUT_ROOT and os.path.normpath(mirror_root) != os.path.normpath(root):
             raw = os.path.join(mirror_root, relative + suffix)
