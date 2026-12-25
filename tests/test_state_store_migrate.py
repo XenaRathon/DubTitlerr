@@ -940,8 +940,11 @@ def test_refusal_names_a_crashed_migration_lease_and_the_wait(tmp_path, capsys):
         err = capsys.readouterr().err
         assert rc == 1
         assert "state-migrate" in err
+        assert "another migration run" in err.lower()
+        assert "still running" in err.lower()
         assert "crashed" in err.lower()
-        assert "wait" in err.lower() or "delete" in err.lower()
+        assert "expires" in err.lower()
+        assert "wait" in err.lower()
 
 
 def test_dry_run_opens_an_idle_wal_database_without_creating_sidecars(tmp_path, capsys):
@@ -1008,12 +1011,43 @@ def test_census_reports_an_unreadable_directory_as_skipped(tmp_path, capsys):
     finally:
         os.chmod(locked, 0o755)
 
-    assert rc == 0
+    assert rc == 1
     out = json.loads(capsys.readouterr().out)
     assert out["files"] == 2 and out["episodes"] == 1
     assert any(entry["path"] == "Show/Locked" and "unreadable" in entry["reason"].lower() for entry in out["skipped"]), out[
         "skipped"
     ]
+
+
+def test_import_exits_nonzero_when_a_directory_is_unreadable(tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("permission check needs a non-root user")
+    root = tmp_path / "library"
+    season = root / "Show" / "Season 1"
+    season.mkdir(parents=True)
+    done = season / "Show - S01E01.dubtitles.done"
+    done.write_bytes(b"done")
+    locked = root / "Show" / "Locked"
+    locked.mkdir()
+    hidden = locked / "Show - S01E02.dubtitles.done"
+    hidden.write_bytes(b"hidden")
+    db = tmp_path / "state.db"
+    os.chmod(locked, 0o000)
+    try:
+        dry_rc = state_store.main(["--db", str(db), "import", str(root), "--json"])
+        dry = json.loads(capsys.readouterr().out)
+        assert dry_rc == 1
+        assert any("unreadable directory" in entry["reason"] for entry in dry["skipped"])
+        apply_rc = state_store.main(["--db", str(db), "import", str(root), "--apply", "--json"])
+        applied = json.loads(capsys.readouterr().out)
+    finally:
+        os.chmod(locked, 0o755)
+
+    assert apply_rc == 1
+    assert any("unreadable directory" in entry["reason"] for entry in applied["skipped"])
+    assert applied["imported"] == 1
+    assert not done.exists()
+    assert hidden.exists()
 
 
 def test_import_apply_records_a_file_that_vanishes_before_read_and_continues(tmp_path, monkeypatch, capsys):
