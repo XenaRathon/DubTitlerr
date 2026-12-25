@@ -66,7 +66,7 @@ echo "$shows" | while IFS= read -r show; do
 		--media-root "$MEDIA_ROOT" \
 		--out "$SUBS_REPO/subtitles" \
 		--manifest "$SUBS_REPO/manifest/$show.json" \
-		--decisions-dir "$DECISIONS_DIR" 2>&1) || {
+		--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
 		# One unreadable show must not abandon the rest of the library.
 		echo "publish: FAILED for $show — $out" >&2
 		continue
@@ -79,7 +79,7 @@ done
 # <!-- shows-table:start/end --> markers is left untouched by the tool.
 python3 "$APP/tools/render_readme_table.py" \
 	--manifest-dir "$SUBS_REPO/manifest" \
-	--readme "$SUBS_REPO/README.md" || echo "publish: README table not updated" >&2
+	--readme "$SUBS_REPO/README.md" </dev/null || echo "publish: README table not updated" >&2
 
 cd "$SUBS_REPO"
 
