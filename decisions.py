@@ -290,6 +290,20 @@ def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) 
         store.pop("removals", None)
 
 
+def _same_record_scope(entry: dict, episode, line_start) -> bool:
+    """Whether a stored text-pair entry belongs to the same episode + line occurrence.
+
+    Legacy show-wide entries carry neither field and replace one another as before; a new
+    entry with an episode (and line_start) is a separate ruling and never overwrites another
+    episode's entry for the same text pair."""
+    ep = str(episode or "").strip()
+    stored_ep = str(entry.get("episode") or "").strip() if isinstance(entry, dict) else ""
+    if stored_ep or ep:
+        if not stored_ep or not ep or not _same_episode(stored_ep, ep):
+            return False
+    return _same_line(entry, line_start) if isinstance(entry, dict) else False
+
+
 def record(
     store: dict,
     orig: str,
@@ -303,6 +317,7 @@ def record(
     episode="",
     line_start=None,
     line_end=None,
+    clear_removals=True,
 ) -> dict:
     """Append one human verdict. Returns the SAME store, mutated -- callers hold it and
     hand it to save().
@@ -311,7 +326,11 @@ def record(
     episode and stores in the separate ``removals`` audit list; it never becomes a show-wide
     text pair. A normal verdict clears matching removals only when it carries an explicit
     matching episode (and line marker when given), so a show-wide shared verdict leaves
-    episode removals alone; replacing a removal in its episode restores the line.
+    episode removals alone; replacing a removal in its episode restores the line. A
+    text-pair verdict records its ``episode`` and ``line_start`` when supplied and replaces
+    only an entry with the same pair AND scope (so two episodes can rule differently on the
+    same pair); ``clear_removals=False`` keeps an active removal intact for a caller that
+    still stores the episode scope.
 
     Two verdicts are refused or rewritten here rather than downstream, so that lookup has
     exactly one spelling per outcome:
@@ -364,6 +383,8 @@ def record(
     # not on the presence of `text`.
     if verdict in ("force", "accept") and not (text or "").strip():
         text = proposed
+    ep = str(episode or "").strip()
+    ls = _optional_number(line_start)
     entry = {"orig": o, "proposed": p, "verdict": verdict, "run": "review", "at": time.time()}
     if text:
         entry["text"] = text  # the human's wording, verbatim and un-normalised
@@ -371,20 +392,28 @@ def record(
         entry["note"] = note
     if promoted:
         entry["promoted"] = promoted
-    # REPLACE, never append a second verdict for one pair. lookup() returns the first
-    # match, so appending would leave a reviewer's correction written to the file, shipped
-    # to git, and permanently unreachable -- the human could never change their mind. This
-    # mirrors the I3/C2 invariant in `glossary_acquire.apply_proposals`
+    if ep:
+        entry["episode"] = ep
+    if ls is not None:
+        entry["line_start"] = ls
+    # REPLACE, never append a second verdict for one pair in the same scope. lookup() returns
+    # the first match, so appending would leave a reviewer's correction written to the file,
+    # shipped to git, and permanently unreachable -- the human could never change their mind.
+    # The replace key includes episode and line_start when supplied, so the same pair ruled
+    # in two episodes stays two entries. This mirrors the I3/C2 invariant in
+    # `glossary_acquire.apply_proposals`
     # (glossary_acquire.py:668): every verdict clears what a prior run left for the same
     # key, "exactly the both-states bug this module exists to avoid reintroducing."
     entries = store.setdefault("decisions", [])
     for i, e in enumerate(entries):
-        if e.get("orig") == o and e.get("proposed") == p:
+        if e.get("orig") == o and e.get("proposed") == p and _same_record_scope(e, ep, ls):
             entries[i] = entry
-            _clear_removals(store, o, p, episode, line_start)
+            if clear_removals:
+                _clear_removals(store, o, p, episode, line_start)
             return store
     entries.append(entry)
-    _clear_removals(store, o, p, episode, line_start)
+    if clear_removals:
+        _clear_removals(store, o, p, episode, line_start)
     return store
 
 
@@ -403,26 +432,24 @@ def lookup(store: dict, orig: str, proposed: str):
     return None
 
 
-def ruling_for(store: dict, orig: str):
-    """The newest human ruling for an ORIGINAL line, independent of the proposed wording.
+def lookup_scoped(store: dict, orig: str, proposed: str, episode=None, line_start=None):
+    """The stored verdict for this exact pair AND episode/line scope (for write verification).
 
-    ``lookup`` answers only for an exact (orig, proposed) pair. A rebuild can run a model
-    whose wording has moved on, and then the pair lookup misses even though a human already
-    ruled on the line. This helper is the write-side resolution for that case: it chooses
-    the latest dated ruling across every proposal ever stored for the line, so the rebuild
-    can apply the human outcome instead of falling through to the new proposal.
+    ``lookup`` stays pair-only for origin/main compatibility; when the same pair was ruled
+    in two episodes this finds the one just written rather than the first in the file."""
+    o, p = key(orig), key(proposed)
+    for e in store.get("decisions", []):
+        if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_record_scope(e, episode, line_start):
+            return e
+    return None
 
-    Returns None when no human has ruled on the line. Otherwise a dict:
-      {"resolved": True, "verdict": ..., "text": ..., "entry": <entry>}
-    when one ruling is authoritatively the newest and its wording is usable, or
-      {"resolved": False, "verdict": None, "text": "", "entry": None}
-    when the line cannot be resolved without guessing: several undated rulings, a tie at the
-    newest date, an unknown verdict, or an accept/force/correct whose verbatim wording is
-    missing (the folded ``proposed`` key is a match key and must never be shipped as text).
-    ``reject`` needs no wording: its outcome is the original text. File order never decides
-    the winner; a dated ruling beats an undated one and the latest dated entry wins.
-    """
-    hits = for_orig(store, orig)
+
+def _resolve_ruling_entries(hits: list):
+    """Pick one authoritative ruling from candidate store entries, or an unresolved marker.
+
+    None when there are no candidates. Latest dated wins across verdict types; undated
+    conflicts, ties at the newest date, unknown verdicts and missing verbatim wording are
+    unresolved (never guess). File order never decides the winner."""
     if not hits:
         return None
     winner = None
@@ -451,6 +478,91 @@ def ruling_for(store: dict, orig: str):
     if verdict != "reject" and not text.strip():
         return {"resolved": False, "verdict": None, "text": "", "entry": None}
     return {"resolved": True, "verdict": verdict, "text": text, "entry": winner}
+
+
+def _resolved_queue_entries(queue: list, orig: str, source_start) -> list:
+    """This episode's resolved queue entries for ``orig`` (and source_start when recorded).
+
+    Superseded auto-resolutions are not human rulings and do not count. Legacy queue rows
+    written before source timing was recorded have no source_start and match any occurrence;
+    rows that carry one must agree with the card's source_start (0.001s tolerance)."""
+    o = key(orig)
+    card_source = _optional_number(source_start)
+    out = []
+    for entry in queue or []:
+        if not isinstance(entry, dict) or entry.get("resolved") is not True:
+            continue
+        if str(entry.get("note", "") or "").startswith("superseded by"):
+            continue
+        if key(entry.get("original_text", "")) != o:
+            continue
+        stored = _optional_number(entry.get("source_start"))
+        if stored is None:
+            out.append(entry)
+        elif card_source is not None and abs(stored - card_source) <= 0.001:
+            out.append(entry)
+    return out
+
+
+def ruling_for(
+    store: dict,
+    orig: str,
+    episode=None,
+    line_start=None,
+    queue=None,
+    source_start=None,
+):
+    """The human ruling for an ORIGINAL line, scoped to where that ruling applies.
+
+    ``lookup`` answers only for an exact (orig, proposed) pair. A rebuild can run a model
+    whose wording has moved on, and then the pair lookup misses even though a human already
+    ruled on the line. ``ruling_for`` is the write-side resolution for that case.
+
+    Without episode/queue it is the legacy show-wide resolver used by the unit tests and by
+    non-episode callers: latest dated ruling across every proposal ever stored for the line.
+
+    With an episode context (what ``repair.py`` passes), the episode's own resolved queue
+    entry for this original and source_start is required before any original-only ruling
+    applies; otherwise None is returned and the caller keeps origin/main behavior. Inside
+    that gate the newest own ruling matching the episode and line_start wins. Older rulings
+    with no episode are considered ONLY for the (original, proposed) pair named by this
+    episode's resolved queue entry -- never the newest show-wide ruling.
+
+    Returns None when no human ruling applies in this context. Otherwise a dict:
+      {"resolved": True, "verdict": ..., "text": ..., "entry": <entry>}
+    when one ruling is authoritatively usable, or
+      {"resolved": False, "verdict": None, "text": "", "entry": None}
+    when the line cannot be resolved without guessing: several undated rulings, a tie at the
+    newest date, an unknown verdict, or an accept/force/correct whose verbatim wording is
+    missing (the folded ``proposed`` key is a match key and must never be shipped as text).
+    ``reject`` needs no wording: its outcome is the original text. File order never decides
+    the winner; a dated ruling beats an undated one and the latest dated entry wins.
+    """
+    if episode is None and queue is None:
+        return _resolve_ruling_entries(for_orig(store, orig))
+    o = key(orig)
+    qhits = None
+    if queue is not None:
+        qhits = _resolved_queue_entries(queue, orig, source_start)
+        if not qhits:
+            return None
+    if episode is not None:
+        own = [
+            e
+            for e in store.get("decisions", [])
+            if isinstance(e, dict)
+            and e.get("orig") == o
+            and str(e.get("episode") or "").strip()
+            and _same_episode(e.get("episode"), episode)
+            and _same_line(e, line_start)
+        ]
+        if own:
+            return _resolve_ruling_entries(own)
+    if qhits is not None:
+        allowed = {key(e.get("proposed_text", "")) for e in qhits if e.get("proposed_text")}
+        legacy = [e for e in for_orig(store, orig) if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed]
+        return _resolve_ruling_entries(legacy)
+    return None
 
 
 def path_for(show: str, dir: str = DECISIONS_DIR) -> str:

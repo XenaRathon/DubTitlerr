@@ -878,6 +878,11 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     if not remaining_starts(store, orig, prop):
                         updates.append((index, False, note))
                     continue
+                # New text-pair rulings record their episode and line start so a rebuild can
+                # match this episode's own line rather than applying the pair show-wide.
+                if line_start is None:
+                    starts = remaining_starts(store, orig, prop)
+                    line_start = starts[0] if starts else None
                 active_removals = [
                     r
                     for r in decisions.removals_for(store, ep)
@@ -886,7 +891,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 # A verdict on a repeated line's twin must not clear another occurrence's
                 # removal. Without an explicit line_start, leave active removals intact; with
                 # one, decisions.record clears only a removal on that same line.
-                clear_episode = ep if (line_start is not None or not active_removals) else ""
+                clear_removals = line_start is not None or not active_removals
                 store = decisions.record(
                     store,
                     orig,
@@ -894,10 +899,11 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     verdict,
                     text=text,
                     note=note,
-                    episode=clear_episode,
+                    episode=ep,
                     line_start=line_start,
+                    clear_removals=clear_removals,
                 )
-                stored = decisions.lookup(store, orig, prop)
+                stored = decisions.lookup_scoped(store, orig, prop, episode=ep, line_start=line_start)
                 if stored is None:
                     # Counted as saved only once the verdict is in the store (record() refuses an unusable pair or verdict).
                     errors.append({"index": index, "error": "the verdict could not be stored; the entry stays pending"})
