@@ -714,3 +714,22 @@ def test_apply_episode_reopens_an_episode_in_a_symlinked_season_folder(tmp_path)
     assert res["changed"] == 1
     assert "I saw spondum" in open(stem + SRT).read()
     assert not os.path.exists(stem + STAMP)
+
+
+def test_contain_under_root_slash_accepts_top_level_paths():
+    """Root '/' must not double the separator and refuse every path beneath it."""
+    assert common.contain_under("/", "/anime") == "/anime"
+    assert common.contain_under("/", "/anime/episode.mkv") == "/anime/episode.mkv"
+
+
+def test_waiting_state_serves_a_top_level_video_under_root_slash(tmp_path):
+    """An episode directly in a top-level folder keeps working with root '/'."""
+    stem = tmp_path / "Show - S01E01"
+    video = tmp_path / "Show - S01E01.mkv"
+    video.write_bytes(b"x")
+    srt = tmp_path / "Show - S01E01.eng.dubtitles.srt"
+    srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
+    os.utime(video, (1000, 1000))
+    os.utime(srt, (2000, 2000))
+
+    assert review_apply.waiting_state(str(stem), root="/") == "waiting"
