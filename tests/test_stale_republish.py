@@ -763,6 +763,174 @@ def test_pickup_waiting_leftover_waits_for_generate_not_merge(tmp_path):
     assert generate._tier_for_file(video) == "text"
 
 
+# --- mux mode: our own rewrite keeps the words' video identity current -------------------
+
+
+def _stub_mux_rewrite(monkeypatch, payload=b"muxed-episode-payload-larger-than-original"):
+    monkeypatch.setattr(
+        mux,
+        "identify",
+        lambda p: {
+            "tracks": [
+                {"id": 0, "type": "video", "properties": {}},
+                {"id": 1, "type": "audio", "properties": {"language": "eng"}},
+            ]
+        },
+    )
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+
+    def fake_run(cmd, **kw):
+        out = cmd[cmd.index("-o") + 1]
+        with open(out, "wb") as f:
+            f.write(payload)
+
+    monkeypatch.setattr(mux.subprocess, "run", fake_run)
+
+
+@pytest.mark.parametrize("ext", [".mkv", ".mp4"])
+def test_a_mux_mode_library_through_a_text_version_bump_needs_no_transcription(tmp_path, monkeypatch, ext):
+    """Our own mux rewrites the video (mkv in place, mp4 to mkv): the words were decoded from
+    the pre-mux file, so their recorded video identity must follow the rewrite. Otherwise the
+    next TEXT_VERSION bump sees a mismatch and sends the whole mux-mode library back to the GPU."""
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    video, stem = _episode(tmp_path, ext=ext)
+    common.write_pending(stem, video)
+    generate.write_words(
+        stem,
+        [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        1.0,
+        initial_prompt=generate.INITIAL_PROMPT,
+        video=video,
+    )
+    _stub_mux_rewrite(monkeypatch)
+
+    assert mux.process(video, apply=True) == "muxed"
+    final = str(tmp_path / "ep.mkv")
+    assert os.path.exists(final)
+    assert common.read_words(stem, video=final, expect=generate.decoder_identity()) is not None
+
+    stamp_path = stem + STAMP
+    doc = common.read_stamp(stamp_path)
+    doc["text_version"] = common.TEXT_VERSION - 1
+    doc["version"] = common.TEXT_VERSION - 1
+    with open(stamp_path, "w") as f:
+        json.dump(doc, f)
+
+    transcribe, text = generate.partition_todo([final])
+    assert transcribe == [], "a mux-mode episode must replay its words on CPU after a text bump"
+    assert text == [final]
+
+
+def test_a_foreign_replacement_after_mux_still_invalidates_the_words(tmp_path, monkeypatch):
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    generate.write_words(
+        stem,
+        [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        1.0,
+        initial_prompt=generate.INITIAL_PROMPT,
+        video=video,
+    )
+    _stub_mux_rewrite(monkeypatch)
+    assert mux.process(video, apply=True) == "muxed"
+    final = str(tmp_path / "ep.mkv")
+
+    _replace_video(final, b"a-different-release-entirely")
+
+    assert common.read_words(stem, video=final, expect=generate.decoder_identity()) is None
+    transcribe, text = generate.partition_todo([final])
+    assert transcribe == [final] and text == []
+
+
+def test_mux_leaves_a_foreign_videos_words_identity_alone(tmp_path, monkeypatch):
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    foreign = {
+        "transcribe_version": common.TRANSCRIBE_VERSION,
+        "video_size": 999999,
+        "video_mtime": 123.0,
+        "words": [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        "segments": [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        "audio_duration": 1.0,
+        "initial_prompt": generate.INITIAL_PROMPT,
+    }
+    with open(common.out_for(stem + common.WORDS_SUFFIX), "w") as f:
+        json.dump(foreign, f)
+    _stub_mux_rewrite(monkeypatch)
+    assert mux.process(video, apply=True) == "muxed"
+    final = str(tmp_path / "ep.mkv")
+
+    doc = json.load(open(common.out_for(stem + common.WORDS_SUFFIX)))
+    assert (doc["video_size"], doc["video_mtime"]) == (999999, 123.0)
+    assert common.read_words(stem, video=final, expect=generate.decoder_identity()) is None
+    stamp_path = stem + STAMP
+    stamp = common.read_stamp(stamp_path)
+    stamp["text_version"] = common.TEXT_VERSION - 1
+    stamp["version"] = common.TEXT_VERSION - 1
+    with open(stamp_path, "w") as f:
+        json.dump(stamp, f)
+    assert generate.partition_todo([final]) == ([final], [])
+
+
+def test_mux_leaves_legacy_words_without_identity_usable(tmp_path, monkeypatch):
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    legacy = {
+        "transcribe_version": common.TRANSCRIBE_VERSION,
+        "words": [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        "segments": [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        "audio_duration": 1.0,
+        "initial_prompt": generate.INITIAL_PROMPT,
+    }
+    with open(common.out_for(stem + common.WORDS_SUFFIX), "w") as f:
+        json.dump(legacy, f)
+    _stub_mux_rewrite(monkeypatch)
+    assert mux.process(video, apply=True) == "muxed"
+    final = str(tmp_path / "ep.mkv")
+
+    doc = json.load(open(common.out_for(stem + common.WORDS_SUFFIX)))
+    assert "video_size" not in doc and "video_mtime" not in doc
+    assert common.read_words(stem, video=final, expect=generate.decoder_identity()) is not None
+
+
+def test_a_failed_mux_does_not_move_the_words_identity(tmp_path, monkeypatch):
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    generate.write_words(
+        stem,
+        [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        1.0,
+        initial_prompt=generate.INITIAL_PROMPT,
+        video=video,
+    )
+    _stub_mux_rewrite(monkeypatch)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final: (_ for _ in ()).throw(OSError("disk on fire")))
+
+    assert mux.process(video, apply=True) == "error"
+    assert open(video, "rb").read() == VIDEO_BYTES
+    assert common.read_words(stem, video=video, expect=generate.decoder_identity()) is not None
+    transcribe, text = generate.partition_todo([video])
+    assert transcribe == [] and text == []
+
+
 # --- status page: a held episode carries its reason and action ---------------------------
 
 
