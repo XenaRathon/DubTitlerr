@@ -396,10 +396,10 @@ def record(
         entry["episode"] = ep
     if ls is not None:
         entry["line_start"] = ls
-    # REPLACE, never append a second verdict for one pair in the same scope. lookup() returns
-    # the first match, so appending would leave a reviewer's correction written to the file,
-    # shipped to git, and permanently unreachable -- the human could never change their mind.
-    # The replace key includes episode and line_start when supplied, so the same pair ruled
+    # REPLACE, never append a second verdict for one pair in the same scope, so the store
+    # keeps one authoritative entry per scope and a reviewer's changed mind clears the old
+    # entry (and its removals) instead of leaving two dated rulings for one scope. The
+    # replace key includes episode and line_start when supplied, so the same pair ruled
     # in two episodes stays two entries. This mirrors the I3/C2 invariant in
     # `glossary_acquire.apply_proposals`
     # (glossary_acquire.py:668): every verdict clears what a prior run left for the same
@@ -424,19 +424,30 @@ def lookup(store: dict, orig: str, proposed: str):
     one proposal suppress every future proposal for that line -- including the one that
     fixes it. A miss is a no-op for this lookup; a caller with a line-level human ruling
     resolves it through `ruling_for` instead of letting a new proposal through, while a line
-    no human ruled on still falls through to `accept_repair`."""
+    no human ruled on still falls through to `accept_repair`.
+
+    Several scoped entries can name the same pair now that the replace key includes the
+    episode and line start. The newest dated ruling wins, matching what origin/main's
+    pair-wide replace left behind; an undated entry is older than every dated one, and a
+    tie at the newest date goes to the later entry in file order."""
     o, p = key(orig), key(proposed)
-    for e in store.get("decisions", []):
-        if e.get("orig") == o and e.get("proposed") == p:
-            return e
-    return None
+    winner = None
+    winner_order = None
+    for index, e in enumerate(store.get("decisions", [])):
+        if not isinstance(e, dict) or e.get("orig") != o or e.get("proposed") != p:
+            continue
+        when = _optional_number(e.get("at"))
+        order = (when is not None, when if when is not None else float("-inf"), index)
+        if winner_order is None or order > winner_order:
+            winner, winner_order = e, order
+    return winner
 
 
 def lookup_scoped(store: dict, orig: str, proposed: str, episode=None, line_start=None):
     """The stored verdict for this exact pair AND episode/line scope (for write verification).
 
-    ``lookup`` stays pair-only for origin/main compatibility; when the same pair was ruled
-    in two episodes this finds the one just written rather than the first in the file."""
+    ``lookup`` returns the newest-dated match for the pair; when the same pair was ruled in
+    two episodes this finds the entry just written rather than the newer of the two."""
     o, p = key(orig), key(proposed)
     for e in store.get("decisions", []):
         if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_record_scope(e, episode, line_start):
@@ -444,12 +455,14 @@ def lookup_scoped(store: dict, orig: str, proposed: str, episode=None, line_star
     return None
 
 
-def _resolve_ruling_entries(hits: list):
+def _resolve_ruling_entries(hits: list, *, prefer_line_specific: bool = False):
     """Pick one authoritative ruling from candidate store entries, or an unresolved marker.
 
     None when there are no candidates. Latest dated wins across verdict types; undated
     conflicts, ties at the newest date, unknown verdicts and missing verbatim wording are
-    unresolved (never guess). File order never decides the winner."""
+    unresolved (never guess), except that ``prefer_line_specific`` lets a single
+    line-specific entry break an exact tie at the newest date. File order never decides the
+    winner."""
     if not hits:
         return None
     winner = None
@@ -466,7 +479,12 @@ def _resolve_ruling_entries(hits: list):
         newest = max(when for when, _ in dated)
         top = [entry for when, entry in dated if when == newest]
         if len(top) != 1:
-            return {"resolved": False, "verdict": None, "text": "", "entry": None}
+            if prefer_line_specific:
+                specific = [e for e in top if _optional_number(e.get("line_start")) is not None]
+                if len(specific) == 1:
+                    top = specific
+            if len(top) != 1:
+                return {"resolved": False, "verdict": None, "text": "", "entry": None}
         winner = top[0]
     if not isinstance(winner, dict):
         return {"resolved": False, "verdict": None, "text": "", "entry": None}
@@ -526,16 +544,16 @@ def ruling_for(
 
     With an episode context (what ``repair.py`` passes), the episode's own resolved queue
     entry for this original is required before any original-only ruling applies; otherwise
-    None is returned and the caller keeps origin/main behavior. Inside that gate a ruling
-    scoped to this episode and line_start wins for its occurrence; an episode-scoped ruling
-    with no line_start (the shape earlier review pages wrote, and what the server stores
-    when a line has no card start) covers every occurrence in that episode unless a
-    line-specific ruling exists for the occurrence. An own scoped ruling for a repeated
-    line's occurrence satisfies the gate once the episode resolved any occurrence of the
-    original (the single queue row may carry only the first occurrence's source_start).
-    Older rulings with no episode are considered ONLY for the (original, proposed) pair
-    named by this episode's resolved queue entry matching source_start -- never the newest
-    show-wide ruling.
+    None is returned and the caller keeps origin/main behavior. Inside that gate the newest
+    dated ruling that applies to the card wins, whether scoped to this episode and
+    line_start or to the episode with no line_start (the shape earlier review pages wrote,
+    and what the server stores when a line has no card start, covering every occurrence in
+    that episode); a line-specific ruling only breaks an exact tie at the newest date. An
+    own scoped ruling for a repeated line's occurrence satisfies the gate once the episode
+    resolved any occurrence of the original (the single queue row may carry only the first
+    occurrence's source_start). Older rulings with no episode are considered ONLY for the
+    (original, proposed) pair named by this episode's resolved queue entry matching
+    source_start -- never the newest show-wide ruling.
 
     Returns None when no human ruling applies in this context. Otherwise a dict:
       {"resolved": True, "verdict": ..., "text": ..., "entry": <entry>}
@@ -545,7 +563,8 @@ def ruling_for(
     newest date, an unknown verdict, or an accept/force/correct whose verbatim wording is
     missing (the folded ``proposed`` key is a match key and must never be shipped as text).
     ``reject`` needs no wording: its outcome is the original text. File order never decides
-    the winner; a dated ruling beats an undated one and the latest dated entry wins.
+    the winner; a dated ruling beats an undated one and the latest dated entry wins. At an
+    exact tie inside the episode scope, a line-specific entry breaks the tie.
     """
     if episode is None and queue is None:
         return _resolve_ruling_entries(for_orig(store, orig))
@@ -562,17 +581,18 @@ def ruling_for(
                 own_episode.append(e)
             elif _same_line(e, line_start):
                 own_line.append(e)
-        own = own_line or own_episode
+        own = own_line + own_episode
         if own:
-            # An own scoped ruling for this occurrence decides it, including a repeated line
-            # whose single queue row carries only the first occurrence's source_start (S3),
-            # and an episode-wide entry with no line_start covers every occurrence unless a
-            # line-specific ruling exists for this one (B2). It still needs this episode's
-            # own resolved queue entry for the original: a stored verdict whose queue resolve
-            # failed is not evidence of review (N2).
+            # The newest dated own ruling that applies to this occurrence decides it,
+            # whether line-specific or episode-wide; a line-specific ruling breaks only an
+            # exact tie at the newest date (S4). This includes a repeated line whose single
+            # queue row carries only the first occurrence's source_start (S3), and an
+            # episode-wide entry with no line_start covers every occurrence (B2). It still
+            # needs this episode's own resolved queue entry for the original: a stored
+            # verdict whose queue resolve failed is not evidence of review (N2).
             if queue is not None and not _resolved_queue_entries(queue, orig, None, match_timing=False):
                 return None
-            return _resolve_ruling_entries(own)
+            return _resolve_ruling_entries(own, prefer_line_specific=True)
     if queue is None:
         return None
     qhits = _resolved_queue_entries(queue, orig, source_start)

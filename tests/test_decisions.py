@@ -6,6 +6,7 @@ verdicts lived only as prose in `docs/Adversarial Reviews/`. These tests cover t
 that makes them software.
 """
 
+import random
 import threading
 import time
 
@@ -37,6 +38,24 @@ def test_lookup_matches_the_pair_and_only_the_pair():
     assert hit is not None
     assert hit["verdict"] == "reject"
     assert decisions.lookup(store, "It's a VIVRA card?", "It's a Vivre card?") is None
+
+
+def test_lookup_returns_the_newest_dated_ruling_for_a_pair_with_undated_oldest_and_file_order_tie():
+    """B3: one pair can now hold several episode-scoped entries, so lookup resolves them
+    the way origin/main did by replacing: newest dated wins, undated is oldest, and a tie
+    at the newest date goes to the later entry in file order."""
+    orig, proposed = "I saw spondum", "I saw Spandam"
+    key = decisions.key
+    older = {"orig": key(orig), "proposed": key(proposed), "verdict": "correct", "text": "older", "at": 100.0}
+    newer = {"orig": key(orig), "proposed": key(proposed), "verdict": "reject", "at": 200.0}
+    undated = {"orig": key(orig), "proposed": key(proposed), "verdict": "accept", "text": proposed}
+    assert decisions.lookup({"decisions": [older, newer]}, orig, proposed) is newer
+    assert decisions.lookup({"decisions": [newer, older]}, orig, proposed) is newer
+    assert decisions.lookup({"decisions": [undated, older]}, orig, proposed) is older
+    assert decisions.lookup({"decisions": [older, undated]}, orig, proposed) is older
+    tied_later = {"orig": key(orig), "proposed": key(proposed), "verdict": "reject", "at": 200.0}
+    assert decisions.lookup({"decisions": [newer, tied_later]}, orig, proposed) is tied_later
+    assert decisions.lookup({"decisions": [tied_later, newer]}, orig, proposed) is newer
 
 
 def test_record_refuses_an_empty_side_of_the_pair():
@@ -838,19 +857,40 @@ def test_an_episode_ruling_with_line_start_keeps_its_occurrence(verdict):
     assert other is None, "the twin at another start keeps origin/main behaviour"
 
 
-def test_an_episode_wide_ruling_covers_every_occurrence_unless_line_specific_exists():
-    """B2 + brief: episode without line_start covers all occurrences unless this occurrence
-    has a line-specific ruling, which takes precedence regardless of the earlier entry."""
+def test_the_latest_dated_own_ruling_wins_and_line_specific_only_breaks_an_exact_tie():
+    """S4 + brief: inside an episode the newest dated ruling that applies to the card wins,
+    whether line-specific or episode-wide. A line-specific ruling only breaks an exact tie
+    at the newest date, not a newer episode-wide ruling."""
     orig, proposed = "the repeated line", "The repeated line."
     ep = "/media/Show/Season 1/E01"
-    store = _shape_entry(orig, proposed, "correct", episode=ep)
-    store["decisions"][0]["text"] = "episode-wide wording"
-    store["decisions"][0]["at"] = 200.0
-    specific = _shape_entry(orig, proposed, "correct", episode=ep, line_start=0.0)["decisions"][0]
-    specific["text"] = "first occurrence wording"
-    specific["at"] = 50.0
-    store["decisions"].append(specific)
     queue = _old_resolved_queue_row(orig, proposed)
+
+    def _store_with(episode_at, episode_text, specific_at, specific_text):
+        store = _shape_entry(orig, proposed, "correct", episode=ep)
+        store["decisions"][0]["text"] = episode_text
+        store["decisions"][0]["at"] = episode_at
+        specific = _shape_entry(orig, proposed, "correct", episode=ep, line_start=0.0)["decisions"][0]
+        specific["text"] = specific_text
+        specific["at"] = specific_at
+        store["decisions"].append(specific)
+        return store
+
+    # Newer episode-wide beats older line-specific on every occurrence.
+    store = _store_with(200.0, "episode-wide wording", 50.0, "first occurrence wording")
+    first = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    twin = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert first is not None and first["text"] == "episode-wide wording"
+    assert twin is not None and twin["text"] == "episode-wide wording"
+
+    # Newer line-specific still applies to its own occurrence; the twin keeps episode-wide.
+    store = _store_with(50.0, "episode-wide wording", 200.0, "first occurrence wording")
+    first = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    twin = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert first is not None and first["text"] == "first occurrence wording"
+    assert twin is not None and twin["text"] == "episode-wide wording"
+
+    # Exact tie at the newest date: the line-specific entry breaks it for its occurrence.
+    store = _store_with(200.0, "episode-wide wording", 200.0, "first occurrence wording")
     first = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
     twin = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
     assert first is not None and first["text"] == "first occurrence wording"
@@ -1035,3 +1075,201 @@ def test_a_mixed_store_keeps_the_newest_ruling_in_each_shape(verdict, newest):
         episode, line_start = ep_a, 0.0
     got = decisions.ruling_for(store, orig, episode=episode, line_start=line_start, queue=queue, source_start=line_start)
     _assert_expected_ruling(got, verdict, proposed)
+
+
+_DIFF_ORIGINALS = ("same original line", "another original line")
+_DIFF_PROPOSALS = ("proposal one", "proposal two")
+_ORIGIN_EPISODES = (
+    "/media/Show/Season 1/E01",
+    "/media/Show/Season 1/E02",
+    "/media/Show/Season 1/E03",
+)
+
+
+def _origin_main_lookup(store, orig, proposed):
+    """origin/main's exact-pair lookup: first match in file order.
+
+    Its record() replaced a pair globally, so its store held at most one entry per pair and
+    the first match was the only match. Vendored here so the differential test compares the
+    branch against the pre-fix logic rather than against itself."""
+    o, p = decisions.key(orig), decisions.key(proposed)
+    for e in store.get("decisions", []):
+        if e.get("orig") == o and e.get("proposed") == p:
+            return e
+    return None
+
+
+def _origin_main_store(history):
+    """The store origin/main's pair-wide replace would hold after these rulings."""
+    store = {"decisions": []}
+    for ruling in history:
+        entry = {
+            "orig": decisions.key(ruling["orig"]),
+            "proposed": decisions.key(ruling["proposed"]),
+            "verdict": ruling["verdict"],
+            "run": "review",
+        }
+        if ruling["text"]:
+            entry["text"] = ruling["text"]
+        if ruling["at"] is not None:
+            entry["at"] = ruling["at"]
+        for i, old in enumerate(store["decisions"]):
+            if old["orig"] == entry["orig"] and old["proposed"] == entry["proposed"]:
+                store["decisions"][i] = entry
+                break
+        else:
+            store["decisions"].append(entry)
+    return store
+
+
+def _record_differential_history(rng):
+    history = []
+    store = {}
+    seen_original = set()
+    dated_clock = 0
+    for _ in range(rng.randint(10, 18)):
+        orig = rng.choice(_DIFF_ORIGINALS)
+        proposed = rng.choice(_DIFF_PROPOSALS)
+        verdict = rng.choice(_SHAPED_VERDICTS)
+        text = f"human wording {len(history)}" if verdict == "correct" else (proposed if verdict in ("accept", "force") else "")
+        episode = rng.choice(tuple(_ORIGIN_EPISODES) + (None,))
+        line_start = rng.choice((None, 0.0, 5.0)) if episode is not None else None
+        at = None
+        if orig not in seen_original and rng.random() < 0.25:
+            at = None  # a pre-timestamp ruling, older than every dated one
+        else:
+            dated_clock += 1
+            at = 1000.0 + dated_clock
+        seen_original.add(orig)
+        history.append(
+            {
+                "orig": orig,
+                "proposed": proposed,
+                "verdict": verdict,
+                "text": text,
+                "at": at,
+                "episode": episode,
+                "line_start": line_start,
+            }
+        )
+        kwargs = {}
+        if episode is not None:
+            kwargs["episode"] = episode
+        if line_start is not None:
+            kwargs["line_start"] = line_start
+        store = decisions.record(store, orig, proposed, verdict, text=text, **kwargs)
+        entry = decisions.lookup_scoped(store, orig, proposed, episode, line_start)
+        assert entry is not None
+        if at is None:
+            entry.pop("at", None)
+        else:
+            entry["at"] = at
+    return store, history
+
+
+def _origin_exact_outcome(orig, proposal, hit):
+    """What repair.py ships from an exact-pair lookup hit (origin/main's shape)."""
+    if hit is None:
+        return proposal
+    verdict = hit.get("verdict")
+    if verdict == "reject":
+        return orig
+    if verdict == "correct":
+        return hit.get("text") or proposal
+    return proposal  # accept / force keep the exact proposal the model returned
+
+
+def _own_applicable_entries(store, orig, episode, line_start):
+    out = []
+    for entry in store.get("decisions", []):
+        if entry.get("orig") != decisions.key(orig):
+            continue
+        if str(entry.get("episode") or "").strip() != episode:
+            continue
+        stored_start = decisions._optional_number(entry.get("line_start"))
+        if stored_start is None or abs(stored_start - line_start) <= 0.001:
+            out.append(entry)
+    return out
+
+
+def _expected_own_outcome(orig, own):
+    dated = []
+    for entry in own:
+        when = decisions._optional_number(entry.get("at"))
+        if when is not None:
+            dated.append((when, entry))
+    if dated:
+        newest = max(when for when, _ in dated)
+        top = [entry for when, entry in dated if when == newest]
+        assert len(top) == 1, "the generator gives dated rulings unique times"
+        winner = top[0]
+    else:
+        assert len(own) == 1, "the generator gives an original at most one undated ruling"
+        winner = own[0]
+    return orig if winner.get("verdict") == "reject" else winner.get("text", "")
+
+
+def test_random_histories_match_origin_main_unreviewed_and_use_the_episode_latest():
+    """B3 differential test: random histories of same pairs and originals across episodes,
+    with and without line starts, dated and undated, all built through record(). In an
+    episode with no own ruling the shipped outcome must equal origin/main's (vendored old
+    lookup on the store its pair-wide replace would have left); in an episode with own
+    rulings it must be that episode's newest dated ruling. Fixed seed, no model, fast."""
+    rng = random.Random(20261225)
+    saw_undated = saw_own = saw_no_own = False
+    for history_index in range(80):
+        store, history = _record_differential_history(rng)
+        if any(ruling["at"] is None for ruling in history):
+            saw_undated = True
+        old_store = _origin_main_store(history)
+        for orig in _DIFF_ORIGINALS:
+            rulings = [ruling for ruling in history if ruling["orig"] == orig]
+            if not rulings:
+                continue
+            ruled_pairs = [ruling["proposed"] for ruling in rulings]
+            repeated = [p for p in _DIFF_PROPOSALS if ruled_pairs.count(p) > 1]
+            proposal = rng.choice(repeated or ruled_pairs)
+            hit = decisions.lookup(store, orig, proposal)
+            old_hit = _origin_main_lookup(old_store, orig, proposal)
+            assert _origin_exact_outcome(orig, proposal, hit) == _origin_exact_outcome(orig, proposal, old_hit), (
+                f"history {history_index}: {orig!r} -> {proposal!r} lookup returned {hit} not origin/main's {old_hit}"
+            )
+            for episode in tuple(_ORIGIN_EPISODES) + ("/media/Show/Season 1/E99",):
+                for line_start in (0.0, 5.0):
+                    if _own_applicable_entries(store, orig, episode, line_start):
+                        continue
+                    saw_no_own = True
+                    resolved = decisions.ruling_for(
+                        store, orig, episode=episode, line_start=line_start, queue=[], source_start=line_start
+                    )
+                    assert resolved is None
+                    assert _origin_exact_outcome(orig, proposal, hit) == _origin_exact_outcome(orig, proposal, old_hit), (
+                        f"history {history_index}: {orig!r} in unreviewed {episode} at {line_start} diverged from origin/main"
+                    )
+            for episode in _ORIGIN_EPISODES:
+                for line_start in (0.0, 5.0):
+                    own = _own_applicable_entries(store, orig, episode, line_start)
+                    if not own:
+                        continue
+                    saw_own = True
+                    expected = _expected_own_outcome(orig, own)
+                    queue = [
+                        {
+                            "resolved": True,
+                            "original_text": orig,
+                            "proposed_text": _DIFF_PROPOSALS[0],
+                            "source_start": line_start,
+                        }
+                    ]
+                    got = decisions.ruling_for(
+                        store, orig, episode=episode, line_start=line_start, queue=queue, source_start=line_start
+                    )
+                    assert got is not None and got["resolved"] is True, (
+                        f"history {history_index}: own ruling in {episode} at {line_start} did not resolve: {own}"
+                    )
+                    shipped = orig if got["verdict"] == "reject" else got["text"]
+                    assert shipped == expected, (
+                        f"history {history_index}: {orig!r} in {episode} at {line_start} "
+                        f"shipped {shipped!r}, expected {expected!r}"
+                    )
+    assert saw_undated and saw_own and saw_no_own

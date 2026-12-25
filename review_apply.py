@@ -15,10 +15,11 @@ would therefore refuse every episode in the population it was written for.
 So this does not edit; it re-opens. merge_pass.sh finds work by globbing for
 `*.eng.dubtitles.srt`/`.ass`, and with an srt present and no ass it re-runs repair.py --
 which consults the decision store and resolves every line this episode's own queue has
-resolved to its human outcome (its own episode/line ruling first; an episode-scoped ruling
-without a line start covers every occurrence in that episode unless a line-specific ruling
-exists; for older rulings with no episode only the pair named by this episode's resolved
-queue entry), independent of the model's new proposed wording. Writing a fresh srt from conf.json and dropping the stamp is
+resolved to its human outcome (the newest dated own ruling that applies, whether
+line-specific or episode-wide; a line-specific ruling only breaks an exact tie, and an
+episode-scoped ruling without a line start covers every occurrence in that episode; for
+older rulings with no episode only the pair named by this episode's resolved queue entry),
+independent of the model's new proposed wording. Writing a fresh srt from conf.json and dropping the stamp is
 exactly what puts the episode back in that queue. Reproducing repair's output here would be
 both redundant and a second place for the verdict logic to drift.
 

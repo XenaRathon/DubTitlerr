@@ -3069,6 +3069,31 @@ def test_two_episodes_rule_differently_on_the_same_pair_and_each_ships_its_own_w
     assert "B human text" in srt_b and "A human text" not in srt_b and "Spandine" not in srt_b
 
 
+def test_a_third_unreviewed_episode_gets_the_newest_pair_ruling_like_origin_main(tmp_path, monkeypatch):
+    """B3: two episodes rule one pair differently; a third episode with no ruling of its
+    own, whose model returns the exact pair, ships the newest ruling's outcome -- what
+    origin/main's pair-wide replace left behind."""
+    orig, old_prop = "I saw spondum", "I saw Spandam"
+    stem_c, conf_c = _one_target(tmp_path, "ep_third_unruled")
+    ep_a = "/media/Show/Season 1/E01"
+    ep_b = "/media/Show/Season 1/E02"
+    store = decisions.record({}, orig, old_prop, "correct", text="A episode wording", episode=ep_a, line_start=0.0)
+    store = decisions.record(store, orig, old_prop, "reject", episode=ep_b, line_start=0.0)
+    store["decisions"][0]["at"] = 100.0
+    store["decisions"][1]["at"] = 200.0
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: old_prop)
+
+    assert repair.process(conf_c) == "repaired"
+    srt = open(stem_c + repair.SRT_SUFFIX).read()
+    assert orig in srt and "A episode wording" not in srt and old_prop not in srt
+    summary = json.load(open(stem_c + ".dubtitles.repair-summary.json"))
+    assert summary["verdict_reject"] == 1
+
+
 def test_an_older_ruling_uses_its_episode_queue_pair_not_the_newest_showwide_ruling(tmp_path, monkeypatch):
     """WHICH: when the stored rulings have no episode, only the (original, proposed) pair
     named by this episode's resolved queue entry may decide the line -- not a newer ruling
