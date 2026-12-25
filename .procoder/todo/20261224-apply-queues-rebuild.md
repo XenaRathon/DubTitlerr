@@ -223,6 +223,16 @@ Added 2026-12-24 (from a check of the real library): the pick-up of already-appl
 3. Escalations
    - None. Branch `fix/apply-queues-rebuild` is committed locally and not pushed; untracked `node_modules` symlink remains unstaged.
 
+### Round 11 web formatting fix (CI review-ui)
+
+1. What changed
+   - `web/src/App.svelte`: ran Prettier 3.10.3 from the pinned lockfile; it joined the `<del>` and `<ins>` line breaks in the diff view (2 insertions, 4 deletions). No behaviour changes.
+   - Verified the worktree's shared `web/node_modules` symlink was stale (Prettier 3.9.10, missing `@fontsource/*`), so ran `npm ci` from `web/package-lock.json` first to match CI before reproducing the format:check failure.
+
+2. Evidence
+   - `cd web && npm run format:check && npm run check && npm test && npm run build`: exit 0; Prettier reports all matched files use Prettier style; svelte-check 0 errors/0 warnings; node tests 127 pass, 0 fail; Vite build succeeded in 1.63s.
+   - Commit `abd1e953` (`chore(web): format App.svelte with prettier`); not pushed. `procoder check` on the staged file: exit 0 (0 blocking).
+
 ## Review
 
 39fe370 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-apply-queues-rebuild/reviewer-39fe370.json
