@@ -57,6 +57,8 @@ import subprocess
 import sys
 import tempfile
 
+import pysubs2
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import decisions
@@ -968,31 +970,81 @@ def _delivered_sidecar_text(stem: str, stamp: dict | None) -> str | None:
             os.close(fd)
 
 
-def _delivered_contains_wording(delivered_text: str | None, wording: str) -> bool:
-    """True when the delivered subtitle text visibly carries the human's wording.
+def _delivered_sidecar_events(delivered_text: str | None) -> list:
+    """Parse a delivered sidecar into `(start_s, end_s, text)` events, or [] if unreadable.
 
-    ASS override tags are stripped, hard line breaks become spaces (SRT wraps are already
-    whitespace), and the same case/apostrophe/whitespace fold `decisions.key` uses is
-    applied before checking the substring."""
+    pysubs2 parses both ASS and SRT sidecars, so the wording check can use the real event
+    times instead of searching the whole file. A sidecar that cannot be parsed yields no
+    events: fail closed, never match a whole-file or metadata string."""
     if not delivered_text:
-        return False
-    cleaned = re.sub(r"\{[^}]*\}", "", delivered_text).replace("\\N", " ").replace("\\n", " ")
+        return []
+    try:
+        subs = pysubs2.SSAFile.from_string(delivered_text)
+    except Exception:
+        return []
+    events = []
+    for ev in subs:
+        try:
+            start = float(ev.start) / 1000.0
+            end = float(ev.end) / 1000.0
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        events.append((start, end, ev.text or ""))
+    return events
+
+
+def _card_time_range(card) -> tuple:
+    """The conf card's `(start, end)` in seconds, or (None, None) when invalid/absent."""
+    if not isinstance(card, dict):
+        return None, None
+    values = []
+    for key in ("start", "end"):
+        value = card.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return None, None
+        value = float(value)
+        if not math.isfinite(value):
+            return None, None
+        values.append(value)
+    start, end = values
+    return (start, end) if end > start else (None, None)
+
+
+def _delivered_event_matches_wording(events: list, card_start: float | None, card_end: float | None, wording: str) -> bool:
+    """True when the delivered sidecar event overlapping the named card carries the wording.
+
+    ASS override tags are stripped and hard line breaks become spaces (SRT wraps are already
+    whitespace). The folded event text must equal the human wording, using the same
+    case/apostrophe/whitespace fold `decisions.key` applies; another event carrying the same
+    wording does not count."""
     key = decisions.key(wording)
-    return bool(key) and key in decisions.key(cleaned)
+    if not key or card_start is None or card_end is None or not events:
+        return False
+    for start, end, text in events:
+        if not (start < card_end and end > card_start):
+            continue
+        cleaned = re.sub(r"\{[^}]*\}", "", text).replace("\\N", " ").replace("\\n", " ")
+        if decisions.key(cleaned) == key:
+            return True
+    return False
 
 
 def _verdict_applies(
     entry: dict,
     orig: str,
     delivered_time: float | None,
-    delivered_text: str | None,
+    delivered_events: list,
+    card_start: float | None,
+    card_end: float | None,
     *,
     removal: bool = False,
 ) -> bool:
     """A changing verdict counts only when it demonstrably reached the delivered file: either
     it was recorded no later than that file's recorded delivery time, or for wording verdicts
-    the delivered text actually carries the wording. Removals have no wording to match and
-    rely on the timestamp."""
+    the delivered sidecar event overlapping the named card carries the wording. Removals have
+    no wording to match and rely on the timestamp."""
     if removal:
         at = _verdict_at(entry)
         return at is not None and delivered_time is not None and at <= delivered_time + 1e-6
@@ -1002,7 +1054,7 @@ def _verdict_applies(
     at = _verdict_at(entry)
     if at is not None and delivered_time is not None and at <= delivered_time + 1e-6:
         return True
-    return _delivered_contains_wording(delivered_text, wording)
+    return _delivered_event_matches_wording(delivered_events, card_start, card_end, wording)
 
 
 def episode_text_changed_by_review(
@@ -1015,7 +1067,7 @@ def episode_text_changed_by_review(
     (the same identity `episode_verdict_count` uses), plus an episode-scoped removal only
     when it matches one of this episode's cards. A rejection changes nothing and does not
     qualify. A verdict recorded after the delivered file's recorded time does not qualify
-    unless its wording is present in the delivered sidecar text."""
+    unless its wording is on the delivered sidecar event overlapping the card it names."""
     if not isinstance(store, dict):
         return False
     if stamp is None:
@@ -1023,21 +1075,32 @@ def episode_text_changed_by_review(
     delivered_time = _delivered_time(stamp)
     if delivered_text is None:
         delivered_text = _delivered_sidecar_text(stem, stamp)
-    seen = set()
-    texts = list(_episode_card_texts(stem))
-    texts.extend(
-        text
+    delivered_events = _delivered_sidecar_events(delivered_text)
+    candidates = []
+    for card in _episode_cards(stem):
+        if isinstance(card, dict) and isinstance(card.get("text"), str) and card["text"].strip():
+            start, end = _card_time_range(card)
+            candidates.append((card["text"], start, end))
+    candidates.extend(
+        (text, None, None)
         for entry in unresolved.items(stem)
         if isinstance(entry, dict)
         for text in [entry.get("original_text")]
         if isinstance(text, str) and text.strip()
     )
-    for text in texts:
+    seen = set()
+    for text, start, end in candidates:
         key = decisions.key(text)
-        if not key or key in seen:
+        if not key:
             continue
-        seen.add(key)
-        if any(_verdict_applies(entry, text, delivered_time, delivered_text) for entry in decisions.for_orig(store, text)):
+        marker = (key, start, end)
+        if marker in seen:
+            continue
+        seen.add(marker)
+        if any(
+            _verdict_applies(entry, text, delivered_time, delivered_events, start, end)
+            for entry in decisions.for_orig(store, text)
+        ):
             return True
     removals = decisions.removals_for(store, stem)
     if removals:
@@ -1045,7 +1108,7 @@ def episode_text_changed_by_review(
         if cards:
             for removal in removals:
                 removed, _unmatched = decisions.match_removals_to_cards([removal], cards)
-                if removed and _verdict_applies(removal, "", delivered_time, delivered_text, removal=True):
+                if removed and _verdict_applies(removal, "", delivered_time, delivered_events, None, None, removal=True):
                     return True
     return False
 
