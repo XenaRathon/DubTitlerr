@@ -292,7 +292,10 @@ fresh work lands (generate) or a human rework rebuilds the subtitle, and is clea
 the stamp lands, so a crash between the two never strands a fresh subtitle and a later stamp
 removal never republishes an old one. An episode whose sidecar cannot be proven fresh is held with
 a visible reason: generate replays the stored words when it can, or the status page and log tell
-you to remove the sidecar to re-transcribe.
+you to remove the sidecar to re-transcribe. The words cache records the video's size and mtime
+too, so a replacement is re-transcribed instead of rebuilt from the old video's audio; words
+written before that identity existed are legacy unknown and stay usable, so upgrading never
+re-transcribes the library in bulk.
 
 ---
 

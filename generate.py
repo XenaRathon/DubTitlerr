@@ -845,8 +845,15 @@ def write_words(
     confidence_missing_fields=None,
     backend=None,
     fallback=None,
+    video=None,
 ):
     """Persist the word list so a TEXT-tier change can re-run without the GPU.
+
+    ``video`` is the episode file these words were decoded from; its size and mtime are
+    recorded as ``video_size``/``video_mtime`` so a later rebuild refuses to replay words
+    from a replaced video. Production passes the exact video; direct callers may omit it
+    and the current episode video is found by name (legacy docs with no identity stay
+    usable, see common.read_words, so an upgrade causes no bulk re-transcription).
 
     ``fallback`` (optional) records that a hosted provider failed and the transcript came from the local
     faster-whisper model. A fallback transcript carries the LOCAL model and backend identity, not the
@@ -897,6 +904,15 @@ def write_words(
     for key in ("audiocpp_model", "audiocpp_family"):
         if key in identity:
             doc[key] = identity[key]
+    target = video if video is not None else common.find_video(stem)
+    if target is not None:
+        try:
+            st = os.stat(target)
+        except OSError:
+            st = None
+        if st is not None:
+            doc["video_size"] = st.st_size
+            doc["video_mtime"] = st.st_mtime
     doc.update(
         {
             "confidence_source": confidence_source,
@@ -1424,8 +1440,24 @@ def _has_sidecar(stem):
     return os.path.exists(stem + ".eng.dubtitles.ass") or os.path.exists(stem + ".eng.dubtitles.srt")
 
 
+def _stored_words_state(stem):
+    """Why stored words can/cannot feed a replay: usable, mismatch (recorded for another video), or unusable."""
+    rec = qc.Recorder()
+    doc = read_words(stem, rec=rec, expect=decoder_identity())
+    if doc is not None:
+        return "usable"
+    if rec.counters.get("words_video_mismatch"):
+        return "mismatch"
+    return "unusable"
+
+
 def _stored_words_usable(stem):
-    return read_words(stem, expect=decoder_identity()) is not None
+    return _stored_words_state(stem) == "usable"
+
+
+def _marker_for_another_video(stem, video):
+    """True when a pending marker exists but names a different video than this one."""
+    return common.read_pending(stem) is not None and not common.pending_matches(stem, video)
 
 
 def _tier_for_file(v):
@@ -1438,13 +1470,21 @@ def _tier_for_file(v):
         return None
     if _has_sidecar(stem) and common.pending_matches(stem, v):
         return None  # fresh work proven by the marker: merge pass delivers it, not generate
+    words_state = _stored_words_state(stem)
+    old_marker = _marker_for_another_video(stem, v)
     if _has_sidecar(stem) and not superseded_stamp(stamp, v):
-        # Upgrade gap: a sidecar with no stamp and no pending marker is NOT proven fresh. Never decode its old bytes and
-        # never re-transcribe it: replay the stored words (CPU) when they exist; otherwise it stays held (see main's log).
-        return "text" if _stored_words_usable(stem) else None
+        # Upgrade gap: a sidecar with no stamp and no pending marker is NOT proven fresh. A mismatch in the words'
+        # recorded video identity, or an old marker for another video, is positive evidence this episode changed:
+        # re-transcribe this one episode. Legacy words (no recorded identity) and words for this video replay on CPU;
+        # SKIP_IF_SRT=0 forces a fresh transcription. Otherwise it stays held (see main's log).
+        if os.environ.get("SKIP_IF_SRT", "1") != "1":
+            return "transcribe"
+        if words_state == "mismatch" or old_marker:
+            return "transcribe"
+        return "text" if words_state == "usable" else None
     if "transcribe" in stale:
         return "transcribe"
-    if _stored_words_usable(stem):
+    if words_state == "usable" and not old_marker:
         return "text"
     return "transcribe"
 
@@ -1461,7 +1501,8 @@ def _held_unverified_reason(video):
         return None
     if os.path.exists(stem + ".dubtitles.fail") or _hosted_retry_capped(stem, video):
         return None
-    if _stored_words_usable(stem):
+    words_state = _stored_words_state(stem)
+    if words_state in ("usable", "mismatch") or _marker_for_another_video(stem, video):
         return None
     if common.delivery_state(stem) != "awaiting-regeneration":
         return None
@@ -1505,6 +1546,9 @@ def process_text(video):
     merge_pass then re-muxes the episode, because its stamp is text-stale."""
     stem = os.path.splitext(video)[0]
     rec = qc.Recorder()
+    if _marker_for_another_video(stem, video):
+        _note_words_stats(rec)
+        return "no-words"
     doc = read_words(stem, rec=rec, expect=decoder_identity())
     if doc is None:
         _note_words_stats(rec)
@@ -1570,8 +1614,12 @@ def _preflight_video(video):
     # poison-marked file: that one is never transcribed, so discarding its sidecars would
     # be pure destruction (mux would then have nothing to embed until the marker is
     # cleared by hand).
-    # Also when the stamp describes a video that has since been replaced: that sidecar was built for the OLD file.
-    if superseded_stamp(stamp, video) and not os.path.exists(fail):
+    # Also when the stamp describes a video that has since been replaced, or the sidecar's
+    # words/marker were recorded for a different video: that sidecar was built for the OLD file.
+    needs_park = superseded_stamp(stamp, video)
+    if not needs_park and _has_sidecar(stem):
+        needs_park = _marker_for_another_video(stem, video) or _stored_words_state(stem) == "mismatch"
+    if needs_park and not os.path.exists(fail):
         park_stale_sidecars(stem)
     if os.path.exists(stem + ".eng.dubtitles.ass"):  # assembled already -> skip (idempotent)
         return "already-ass"
@@ -1794,7 +1842,7 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
         words_kwargs["fallback"] = fallback
         stage_kwargs["fallback"] = fallback
     try:
-        write_words(stem, words, segments, audio_duration, **words_kwargs)
+        write_words(stem, words, segments, audio_duration, video=video, **words_kwargs)
     except Exception as e:
         rec.count("words_missing")
         log("words.json write failed (episode stays GPU-only):", stem, e)
@@ -2475,9 +2523,14 @@ def main():
         if superseded_stamp(stamp, v):
             return True
         if _has_sidecar(stem):
-            # No stamp and no marker for this sidecar: never treat it as done and never
-            # re-transcribe blindly -- rebuild from stored words when possible, else hold.
-            return _stored_words_usable(stem)
+            # No matching stamp/marker for this sidecar: never treat it as done. A words/video
+            # mismatch or an old marker forces a re-transcription of this one episode; usable
+            # (or legacy) words replay; SKIP_IF_SRT=0 forces fresh; otherwise hold.
+            if _marker_for_another_video(stem, v):
+                return True
+            if os.environ.get("SKIP_IF_SRT", "1") != "1":
+                return True
+            return _stored_words_state(stem) != "unusable"
         return True
 
     todo = [v for v in files if needs_work(v)]

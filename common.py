@@ -449,7 +449,7 @@ WORDS_SUFFIX = ".dubtitles.words.json"
 WORDS_SCHEMA_VERSION = 2  # schema 2: add decoder identity (model, initial_prompt, compute_type, beam_size)
 
 
-def read_words(stem, rec=None, expect: dict | None = None):
+def read_words(stem, rec=None, expect: dict | None = None, video: str | None = None):
     """The persisted word list, or None when it cannot be used -- never an exception.
 
     Every unusable state is COUNTED rather than swallowed, because the failure mode this
@@ -464,7 +464,16 @@ def read_words(stem, rec=None, expect: dict | None = None):
     different settings. A field the sidecar does not carry at all -- every schema-1
     file, or "model" written from an unset WHISPER_MODEL env as "" -- is UNKNOWN, not a
     mismatch (words_config_unknown), and the doc is still returned: the 366 live
-    sidecars predate this check and must keep being served."""
+    sidecars predate this check and must keep being served.
+
+    The words also record the size and mtime of the video they were decoded from
+    (``video_size``/``video_mtime``) when ``write_words`` can stat it. A recorded pair that
+    differs from the current video (``video`` or ``find_video(stem)``, same 1 s mtime
+    tolerance as the stamp) invalidates the doc (words_video_mismatch) so a rebuild never
+    replays a previous video's transcript. Words written before this field existed, or
+    with only one half of the pair, are LEGACY UNKNOWN (words_video_unknown) and stay
+    usable: rejecting them would re-transcribe every words cache in an upgraded library.
+    The first fresh transcription of such an episode writes the identity."""
     path = out_for(stem + WORDS_SUFFIX)
     try:
         with open(path) as f:
@@ -502,9 +511,38 @@ def read_words(stem, rec=None, expect: dict | None = None):
             if rec:
                 rec.count("words_config_mismatch")
             return None
+    target = video if video is not None else find_video(stem)
+    if target is not None:
+        recorded = _words_video_identity(doc)
+        if recorded is None:
+            if rec:
+                rec.count("words_video_unknown")
+        else:
+            try:
+                st = os.stat(target)
+            except OSError:
+                st = None
+            if st is not None and (recorded[0] != st.st_size or abs(recorded[1] - st.st_mtime) >= 1.0):
+                if rec:
+                    rec.count("words_video_mismatch")
+                return None
     if rec:
         rec.count("words_reused")
     return doc
+
+
+def _words_video_identity(doc: dict) -> tuple[int, float] | None:
+    """The complete recorded video identity (video_size, video_mtime), or None for legacy/partial docs."""
+    size = doc.get("video_size")
+    mtime = doc.get("video_mtime")
+    if not isinstance(size, int) or isinstance(size, bool):
+        return None
+    if not isinstance(mtime, (int, float)) or isinstance(mtime, bool):
+        return None
+    m = float(mtime)
+    if not math.isfinite(m):
+        return None
+    return size, m
 
 
 _PROCESS_BOOT_ID = uuid.uuid4().hex
@@ -641,19 +679,33 @@ def _pending_identity(stamp: dict | None) -> tuple[int, float] | None:
 def write_pending(stem: str, video: str | None = None, stamp: dict | None = None) -> bool:
     """Record that a freshly built/reworked sidecar belongs to a specific video's size+mtime.
 
-    Identity comes from the old stamp when it records one; an explicit ``video`` is the generate path (the video just
-    transcribed), and is never inferred. A rework caller with no stamp identity reuses an existing marker's identity, so
-    a second Apply after a replacement cannot rebind old cards to the new video; with neither identity it writes nothing
-    and logs, leaving the episode held for generate to rebuild from words or report visibly. Never raises."""
-    identity = _pending_identity(stamp)
-    if identity is None and video is not None:
+    An explicit ``video`` is the generate path (the video just transcribed) and is never inferred. Otherwise a marker
+    that already matches the current video wins (so a rework tool carrying an old stamp cannot overwrite generate's
+    fresh marker for a replacement), then the old stamp's identity, then any existing marker's identity (so a second
+    Apply after a replacement cannot rebind old cards to the new video). With no identity it writes nothing and logs,
+    leaving the episode held for generate to rebuild from words or report visibly. Never raises."""
+    identity = None
+    if video is not None:
         try:
             st = os.stat(video)
             identity = (st.st_size, st.st_mtime)
         except OSError:
             identity = None
-    if identity is None and video is None:
-        identity = _pending_identity(read_pending(stem))
+    else:
+        existing = _pending_identity(read_pending(stem))
+        stamp_identity = _pending_identity(stamp)
+        if existing is not None:
+            target = find_video(stem)
+            try:
+                st = os.stat(target) if target is not None else None
+            except OSError:
+                st = None
+            if st is not None and existing[0] == st.st_size and abs(existing[1] - st.st_mtime) < 1.0:
+                identity = existing
+        if identity is None and stamp_identity is not None:
+            identity = stamp_identity
+        if identity is None:
+            identity = existing
     if identity is None:
         log(f"  WARNING: no video identity for the pending-delivery marker of {os.path.basename(stem)}; not written")
         return False
