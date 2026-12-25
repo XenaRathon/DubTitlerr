@@ -288,7 +288,7 @@ delivery_state() {
 # later, so the age is re-checked here, where the video is rewritten.
 # Fails closed: an unreadable check is "unknown" and the caller skips the stem.
 waiting_state() {
-	python3 -c 'import review_apply,sys; print(review_apply.waiting_state(sys.argv[1]))' "$1" </dev/null 2>/dev/null || echo "unknown"
+	python3 -c 'import review_apply,sys; print(review_apply.waiting_state(sys.argv[1], sys.argv[2]))' "$1" "$ROOT" </dev/null 2>/dev/null || echo "unknown"
 }
 
 # True when this stem was named exactly by a request (an Apply rebuild), rather than found by

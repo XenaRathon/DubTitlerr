@@ -959,6 +959,32 @@ def delivery_state(stem: str) -> str:
     return "work"
 
 
+def contain_under(root, path):
+    """Resolve `path` with realpath and require it to stay strictly inside `root`.
+
+    The containment guard CodeQL's py/path-injection query recognises: normalization
+    through realpath, then a controlled-prefix check before the resolved path is used.
+    Dot segments are refused lexically (except a leading "./", which decays to the same
+    directory) so traversal cannot rewrite an in-tree spelling, and symlinks are resolved
+    before the prefix check. Returns the resolved path; raises ValueError when the path is
+    empty, has dot segments, is invalid, or resolves outside `root`."""
+    if not isinstance(path, str) or not path:
+        raise ValueError("refusing an empty local path under the library root")
+    lexical = path.replace("\\", "/")
+    while lexical.startswith("./"):
+        lexical = lexical[2:]
+    if any(part in (".", "..") for part in lexical.split("/")):
+        raise ValueError("refusing a local path with dot segments under the library root")
+    try:
+        real_root = os.path.realpath(root)
+        real_path = os.path.realpath(path)
+    except (OSError, ValueError, UnicodeError) as exc:
+        raise ValueError(f"refusing an invalid local path under the library root: {exc}") from exc
+    if not real_path.startswith(real_root + os.sep):
+        raise ValueError("refusing a local path outside the library root")
+    return real_path
+
+
 def find_video(stem):
     for e in VIDEO_EXTS:
         if os.path.exists(stem + e):

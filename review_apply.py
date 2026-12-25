@@ -39,9 +39,11 @@ Env:
 import argparse
 import json
 import os
+import sys
 import tempfile
 
 import card_split
+import common
 import decisions
 import reflow
 import review_requests
@@ -96,7 +98,36 @@ def _write_srt(path: str, rows: list, texts: list) -> None:
         pass  # non-root, or a filesystem without it
 
 
-def waiting_state(stem: str) -> str:
+def _library_roots(roots=None) -> list[str]:
+    """The configured library roots (MERGE_ROOTS, else review_server.ROOTS, else the default)."""
+    if roots is not None:
+        raw = list(roots) if isinstance(roots, (list, tuple, set)) else [roots]
+    else:
+        env = os.environ.get("MERGE_ROOTS")
+        if env is not None:
+            raw = env.split(":")
+        else:
+            review_server = sys.modules.get("review_server")
+            configured = getattr(review_server, "ROOTS", None) if review_server is not None else None
+            raw = list(configured) if configured is not None else ["/data/Media/Anime Library"]
+    return [os.fspath(root) for root in raw if isinstance(root, (str, os.PathLike)) and os.fspath(root)]
+
+
+def _contained_roots(roots, path: str) -> str:
+    """contain_under against the first configured root that contains ``path``."""
+    candidates = [roots] if isinstance(roots, (str, os.PathLike)) else list(roots)
+    if not candidates:
+        raise ValueError("refusing a local path outside the library root")
+    last_error = None
+    for root in candidates:
+        try:
+            return common.contain_under(root, path)
+        except ValueError as exc:
+            last_error = exc
+    raise last_error if last_error is not None else ValueError("refusing a local path outside the library root")
+
+
+def waiting_state(stem: str, root: str | None = None) -> str:
     """Whether an already-applied episode is waiting for delivery, or why it is not.
 
     "waiting": a loose .srt, no completion stamp, no .ass, and its video is present and not
@@ -104,15 +135,21 @@ def waiting_state(stem: str) -> str:
     "has-ass" is assembled (merge_pass uses the .ass rather than the .srt). "no-video" and
     "video-newer" mean the loose .srt does not demonstrably belong to the current video: its
     video is gone, or the video was replaced after the subtitle was written -- never apply
-    that old subtitle to the new release."""
-    srt = stem + SRT_SUFFIX
+    that old subtitle to the new release.
+
+    ``root`` is the library root; when omitted it is the configured MERGE_ROOTS (or
+    review_server.ROOTS). Every path is resolved and contained inside it before use: a path
+    escaping the library is refused with ValueError."""
+    roots = _library_roots(root)
+    safe_stem = _contained_roots(roots, stem)
+    srt = _contained_roots(roots, safe_stem + SRT_SUFFIX)
     if not os.path.exists(srt):
         return "not-waiting"
-    if os.path.exists(stem + STAMP_SUFFIX):
+    if os.path.exists(_contained_roots(roots, safe_stem + STAMP_SUFFIX)):
         return "stamped"
-    if os.path.exists(stem + ASS_SUFFIX):
+    if os.path.exists(_contained_roots(roots, safe_stem + ASS_SUFFIX)):
         return "has-ass"
-    video = find_video(stem)
+    video = find_video(safe_stem)
     if video is None:
         return "no-video"
     try:
@@ -148,7 +185,11 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
         stems += [os.path.join(dp, f[: -len(SRT_SUFFIX)]) for f in fs if f.endswith(SRT_SUFFIX)]
     for stem in sorted(stems):
         rel = os.path.relpath(stem, root).replace(os.sep, "/")
-        state = waiting_state(stem)
+        try:
+            state = waiting_state(stem, root)
+        except ValueError as exc:
+            res["errors"].append({"stem": rel, "error": str(exc)})
+            continue
         if state != "waiting":
             res["skipped"][state] = res["skipped"].get(state, 0) + 1
             if state in ("video-newer", "no-video"):
@@ -179,7 +220,7 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
     return res
 
 
-def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
+def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None = None) -> dict:
     """Re-open this episode if any stored verdict names one of its lines. Dry-run unless
     ``apply``.
 
@@ -255,7 +296,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
         return res
     if not changed or not apply:
         return res
-    if waiting_state(stem) == "video-newer":
+    try:
+        state = waiting_state(stem, root)
+    except ValueError as exc:
+        res["error"] = str(exc)
+        return res
+    if state == "video-newer":
         res["error"] = "the loose subtitle is older than the video; refusing to apply an old subtitle to a new release"
         return res
 
@@ -308,6 +354,7 @@ def main(argv=None):
         ap.error("a target episode or directory is required (or use --pickup-waiting ROOT)")
 
     stems = [a.target] if os.path.exists(a.target + CONF_SUFFIX) else _walk(a.target)
+    root = os.path.dirname(a.target) if stems == [a.target] else a.target
     # Resolved PER EPISODE, cached per show. Resolving once from the first episode found is
     # wrong the moment a sweep spans two shows -- and wrong in silence, because episodes
     # checked against another show's store report 0 changed, which reads exactly like
@@ -325,7 +372,7 @@ def main(argv=None):
             if show_key not in unresolved_shows:
                 unresolved_shows.add(show_key)
                 log(f"  WARNING: no decision store resolves for {show_key or stem} — check GLOSSARY_DIR/DECISIONS_DIR")
-        res = apply_episode(stem, store, apply=a.apply)
+        res = apply_episode(stem, store, apply=a.apply, root=root)
         if res.get("error"):
             refused += 1
             log(f"  REFUSED {os.path.basename(stem)}: {res['error']}")
