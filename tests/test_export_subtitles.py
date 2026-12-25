@@ -952,6 +952,35 @@ def test_publisher_loop_body_cannot_read_the_show_list(tmp_path):
     assert log.read_text(encoding="utf-8").splitlines() == shows, proc.stdout + proc.stderr
 
 
+def test_publisher_backfill_list_loop_body_cannot_read_the_show_list(tmp_path):
+    """#303 for the backfill dry-run read loop: its python child must not inherit the show-list pipe."""
+    _bare, subs = _seeded_checkout(tmp_path)
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    log = tmp_path / "backfill.log"
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "sys.stdin.read()\n"
+        "with open(os.environ['FAKE_EXPORT_LOG'], 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(sys.argv[sys.argv.index('--show') + 1] + '\\n')\n"
+        "print('backfill candidate')\n",
+        encoding="utf-8",
+    )
+    shows = ["Show A", "Show B", "Show C"]
+
+    proc = _run_publish(
+        subs,
+        tmp_path,
+        extra_args=("--backfill",),
+        APP_DIR=str(app),
+        SHOWS="\n".join(shows),
+        FAKE_EXPORT_LOG=str(log),
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == shows, proc.stdout + proc.stderr
+
+
 def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_path):
     bare, subs = _seeded_checkout(tmp_path)
     (tmp_path / "media" / "Only Show").mkdir(parents=True)
