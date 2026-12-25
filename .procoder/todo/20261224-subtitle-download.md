@@ -323,3 +323,7 @@ Outcome: merged `origin/release/v0.5.0` (kept both conflicting status tests), fo
 3. **Escalations.**
    - Formatted the merged `.procoder/todo/20261224-release-0.5.0-docs.md` (outside this task's Owns; 4 blank lines) because the gate flagged it unformatted after the release merge.
    - The gate's 17 unchecked `changelog.d/*.md` paths are deletions from `origin/release/v0.5.0` after the release folded fragments into `CHANGELOG.md`; not files this branch removed. No blocking findings.
+
+6a258dd reviewer @ code-reviewer: PASS, verdict file reviews/20261224-subtitle-download/reviewer-6a258dd.json
+criteria 3/3 met
+1. [I1] `web/src/review.ts:1` — info: The gate over the 58 files changed in the range (mostly the release merge) reports 54 clean and 1 blocking. The blocking item is web/src/review.ts 'NOT checked - typescript-eslint is not installed', because my git-archive copy has no node_modules. That file comes from the release merge and is unverified here; CI is the authority. Lexical containment means reads also follow symlinks inside the library (for example review-evidence conf files), which is main's policy; only reads are affected, and the writes are guarded as above. Checks: git-ro HEAD = 6a258dddc30bcee71de4cab8833b2c8ab43e19aa; criteria hash 1496e19d... matches; dba3a08b is tests first, c3d06723 is the fix.
