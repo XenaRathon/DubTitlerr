@@ -32,6 +32,13 @@ ENTRYPOINTS = [
 ]
 
 
+# Root Python files deliberately not shipped in the container image.
+NOT_COPIED_INTO_IMAGE = {
+    "conftest.py",  # pytest harness only
+    "glossary_audit.py",  # standalone admin CLI, not launched by the container loops
+}
+
+
 def _copied():
     with open(os.path.join(ROOT, "Dockerfile.builder")) as f:
         body = f.read().replace("\\\n", " ")
@@ -40,6 +47,15 @@ def _copied():
         if line.startswith("COPY "):
             names.update(re.findall(r"[\w./-]+\.py", line))
     return {os.path.basename(n) for n in names}
+
+
+def test_every_root_python_module_is_copied_into_the_image_except_explicit_exceptions():
+    copied = _copied()
+    root_modules = {name for name in os.listdir(ROOT) if name.endswith(".py") and os.path.isfile(os.path.join(ROOT, name))}
+    missing = sorted(root_modules - copied - NOT_COPIED_INTO_IMAGE)
+    stale = sorted(NOT_COPIED_INTO_IMAGE - root_modules)
+    assert not missing, f"root Python modules missing from Dockerfile.builder COPY: {missing}"
+    assert not stale, f"exceptions name files that are not root Python modules: {stale}"
 
 
 def _local_imports(path):

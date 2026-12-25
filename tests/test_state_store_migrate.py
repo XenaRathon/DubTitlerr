@@ -930,6 +930,143 @@ def test_export_apply_exits_nonzero_when_a_row_is_skipped(tmp_path, capsys):
     assert out["files"] == []
 
 
+def test_refusal_names_a_crashed_migration_lease_and_the_wait(tmp_path, capsys):
+    root, _video, _state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    _replace_lease(db, "Show/Season 1/Show - S01E01", owner="state-migrate", token="crashed", expires_in=300)
+
+    for args in (["import", str(root)], ["import", str(root), "--apply"]):
+        rc = state_store.main(["--db", str(db), *args])
+        err = capsys.readouterr().err
+        assert rc == 1
+        assert "state-migrate" in err
+        assert "crashed" in err.lower()
+        assert "wait" in err.lower() or "delete" in err.lower()
+
+
+def test_dry_run_opens_an_idle_wal_database_without_creating_sidecars(tmp_path, capsys):
+    root, _video, _state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    sidecars = {path.name for path in tmp_path.glob("state.db-*")}
+
+    for command in ("import", "export", "prune"):
+        rc = state_store.main(["--db", str(db), command, str(root), "--json"])
+        assert rc == 0, capsys.readouterr()
+        capsys.readouterr()
+        assert {path.name for path in tmp_path.glob("state.db-*")} == sidecars
+
+
+def test_dry_run_plans_an_idle_wal_database_in_a_read_only_config_dir(tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("permission check needs a non-root user")
+    root, _video, _state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    os.chmod(tmp_path, 0o555)
+    try:
+        for command in ("import", "export", "prune"):
+            rc = state_store.main(["--db", str(db), command, str(root), "--json"])
+            out = capsys.readouterr()
+            assert rc == 0, out.err
+            assert out.err == ""
+            assert json.loads(out.out)
+    finally:
+        os.chmod(tmp_path, 0o755)
+
+
+def test_dry_run_refuses_a_state_db_on_a_network_filesystem(tmp_path, monkeypatch, capsys):
+    root, _video, _state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(state_store, "_mount_fstype_from_text", lambda _text, _path: "nfs4")
+
+    for command in ("import", "export", "prune"):
+        rc = state_store.main(["--db", str(db), command, str(root)])
+        err = capsys.readouterr().err
+        assert rc == 1
+        assert "STATE_DB=" in err and "nfs4" in err
+
+
+def test_census_reports_an_unreadable_directory_as_skipped(tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("permission check needs a non-root user")
+    root = tmp_path / "library"
+    show = root / "Show"
+    show.mkdir(parents=True)
+    (show / "E1.dubtitles.done").write_bytes(b"done")
+    (show / "E1.dubtitles.words.json").write_bytes(b"words")
+    locked = show / "Locked"
+    locked.mkdir()
+    (locked / "E2.dubtitles.done").write_bytes(b"done")
+    os.chmod(locked, 0o000)
+    try:
+        rc = state_store.main(["--db", str(tmp_path / "state.db"), "census", str(root), "--json"])
+    finally:
+        os.chmod(locked, 0o755)
+
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["files"] == 2 and out["episodes"] == 1
+    assert any(entry["path"] == "Show/Locked" and "unreadable" in entry["reason"].lower() for entry in out["skipped"]), out[
+        "skipped"
+    ]
+
+
+def test_import_apply_records_a_file_that_vanishes_before_read_and_continues(tmp_path, monkeypatch, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    target = str(state_paths["done"])
+    real_read = state_store._read_legacy
+    gone = []
+
+    def vanishing_read(path):
+        if str(path) == target and not gone:
+            gone.append(True)
+            os.unlink(path)
+        return real_read(path)
+
+    monkeypatch.setattr(state_store, "_read_legacy", vanishing_read)
+    rc = state_store.main(["--db", str(db), "import", str(root), "--apply", "--json"])
+    captured = capsys.readouterr()
+    assert rc == 1
+    assert captured.out, captured.err
+    out = json.loads(captured.out)
+    assert gone
+    assert any("done" in entry["path"] and "No such file" in entry["reason"] for entry in out["errors"]), out["errors"]
+    assert out["imported"] > 0
+    assert _lease_rows(db) == {}
+    conn = state_store.connect(db)
+    try:
+        assert conn.execute("SELECT count(*) FROM artifacts").fetchone()[0] == out["imported"]
+    finally:
+        conn.close()
+
+
+def test_import_renews_its_own_expired_lease_and_finishes(tmp_path, monkeypatch):
+    root, state_paths = _episode_library(tmp_path, 1)
+    db = tmp_path / "state.db"
+    clock = [1000.0]
+    monkeypatch.setattr(state_store.time, "time", lambda: clock[0])
+    real_read = state_store._read_legacy
+    reads = []
+
+    def slow_read(path):
+        reads.append(path)
+        if len(reads) == 1:
+            clock[0] += state_store.MIGRATION_LEASE_TTL + 100
+        return real_read(path)
+
+    monkeypatch.setattr(state_store, "_read_legacy", slow_read)
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    assert len(reads) == 4
+    assert all(not path.exists() for path in state_paths.values())
+    assert _lease_rows(db) == {}
+
+
 def _episode_library(tmp_path, count=3):
     root = tmp_path / "library"
     folder = root / "Show" / "Season 1"
