@@ -13,6 +13,7 @@ TRACK_NAME marker + stream_title()/is_our_track() helpers, eng_sub_streams()'s e
 
 import json
 import os
+import tempfile
 import types
 
 import pysubs2
@@ -51,6 +52,16 @@ def test_find_video_still_returns_a_valid_symlink(tmp_path):
     assert common.find_video(str(tmp_path / "episode")) == str(link)
 
 
+@pytest.mark.parametrize("ext", [".mkv", ".MKV"])
+def test_find_video_finds_a_video_directly_in_a_top_level_folder(ext):
+    fd, name = tempfile.mkstemp(prefix="mkv-root-", suffix=ext, dir="/tmp")
+    os.close(fd)
+    try:
+        assert common.find_video(name[: -len(ext)]) == name
+    finally:
+        os.unlink(name)
+
+
 def test_find_video_does_not_match_a_different_base_name(tmp_path):
     (tmp_path / "episode 2.MKV").write_bytes(b"x")
 
@@ -71,6 +82,11 @@ def test_contain_under_returns_the_lexical_path_inside_the_root(tmp_path):
 
     assert common.contain_under(str(root), str(link)) == str(link)
     assert common.contain_under(str(root), str(external)) == str(external)
+
+
+def test_contain_under_root_slash_accepts_top_level_paths():
+    assert common.contain_under("/", "/anime") == "/anime"
+    assert common.contain_under("/", "/anime/episode.mkv") == "/anime/episode.mkv"
 
 
 def test_contain_under_refuses_paths_outside_the_root_and_dot_segments(tmp_path):
