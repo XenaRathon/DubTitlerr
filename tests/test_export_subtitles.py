@@ -160,6 +160,33 @@ def test_probe_duration_seconds_returns_the_parsed_float(tmp_path):
     assert es.probe_duration_seconds("video.mkv", run=lambda *a, **k: Result()) == 1425.5
 
 
+def test_export_ffmpeg_and_ffprobe_wrappers_keep_stdin_off_a_shell_read_loop():
+    """#303: ffmpeg/ffprobe must not inherit the publisher loop's stdin and swallow the show list."""
+    import tools.export_subtitles as es
+
+    calls = []
+
+    class Result:
+        returncode = 0
+        stdout = json.dumps(
+            {
+                "format": {"duration": "1425.5"},
+                "streams": [{"index": 0, "tags": {"title": "Dubtitles"}}],
+            }
+        )
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return Result()
+
+    assert es.probe_duration_seconds("video.mkv", run=fake_run) == 1425.5
+    assert es.dubtitles_stream_index("video.mkv", run=fake_run) == 0
+    assert es.extract_ass("video.mkv", 0, "out.ass", run=fake_run) is True
+
+    assert [cmd[0] for cmd, _kwargs in calls] == ["ffprobe", "ffprobe", "ffmpeg"]
+    assert all(kwargs.get("stdin") is subprocess.DEVNULL for _cmd, kwargs in calls), calls
+
+
 def test_probe_duration_seconds_returns_none_on_nonzero_returncode(tmp_path):
     import tools.export_subtitles as es
 
@@ -839,6 +866,86 @@ def _write_fake_publish_tool(tmp_path, name, paths=()):
         lines.append("    handle.write(b'partial temp')")
     lines.append("raise SystemExit(9)")
     (tools / name).write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_publisher_processes_every_show_when_ffmpeg_reads_stdin(tmp_path):
+    """#303 live bug: echo "$shows" | while read, with python/ffmpeg inheriting the pipe as stdin.
+    Three shows plus a stand-in ffmpeg that drains stdin must still export all three."""
+    bare, subs = _seeded_checkout(tmp_path)
+    media = tmp_path / "media"
+    shows = ["Show A", "Show B", "Show C"]
+    for show in shows:
+        season = media / show / "Season 1"
+        season.mkdir(parents=True)
+        stem = str(season / f"{show} - S01E01")
+        video = stem + ".mkv"
+        with open(video, "wb") as handle:
+            handle.write(b"video")
+        common.write_stamp(stem + common.STAMP_SUFFIX, video, mode="mux")
+
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    ffmpeg = bindir / "ffmpeg"
+    ffmpeg.write_text(
+        "#!/bin/sh\n"
+        "cat >/dev/null 2>/dev/null || true\n"
+        "out=''\n"
+        'for arg in "$@"; do out="$arg"; done\n'
+        "printf '%s\\n' '[Script Info]' '[Events]' "
+        "'Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,Hello' > \"$out\"\n",
+        encoding="utf-8",
+    )
+    ffmpeg.chmod(0o755)
+    ffprobe = bindir / "ffprobe"
+    ffprobe.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  *format=duration*) printf \'%s\\n\' \'{"format":{"duration":"24.0"}}\' ;;\n'
+        '  *) printf \'%s\\n\' \'{"streams":[{"index":0,"tags":{"title":"Dubtitles"}}]}\' ;;\n'
+        "esac\n",
+        encoding="utf-8",
+    )
+    ffprobe.chmod(0o755)
+
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path = os.pathsep.join([str(bindir), os.path.dirname(sys.executable), os.environ["PATH"]])
+    proc = _run_publish(subs, tmp_path, APP_DIR=repo_root, PATH=path)
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    for show in shows:
+        assert f"{show}: " in proc.stdout, proc.stdout + proc.stderr
+        assert (subs / "manifest" / f"{show}.json").is_file(), proc.stdout + proc.stderr
+        assert list((subs / "subtitles" / show / "Season 1").glob("*.ass.xz"))
+
+
+def test_publisher_loop_body_cannot_read_the_show_list(tmp_path):
+    """Even outside export_subtitles, the loop must not hand its show list to the body's stdin."""
+    _bare, subs = _seeded_checkout(tmp_path)
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    log = tmp_path / "exports.log"
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "sys.stdin.read()\n"
+        "with open(os.environ['FAKE_EXPORT_LOG'], 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(sys.argv[sys.argv.index('--show') + 1] + '\\n')\n"
+        "print('exported 0 of 0 completed episodes (0 unreviewed)')\n"
+        "print('  republish needed: 0 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    shows = ["Show A", "Show B", "Show C"]
+
+    proc = _run_publish(
+        subs,
+        tmp_path,
+        APP_DIR=str(app),
+        SHOWS="\n".join(shows),
+        FAKE_EXPORT_LOG=str(log),
+    )
+
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert log.read_text(encoding="utf-8").splitlines() == shows, proc.stdout + proc.stderr
 
 
 def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_path):
