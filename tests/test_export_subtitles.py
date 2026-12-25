@@ -2211,6 +2211,35 @@ def _redeliver_old_sidecar(ep, content=b"[Script Info]\nTitle: Old sidecar\n"):
     _edit_stamp(ep, text_version=common.TEXT_VERSION - 1, version=common.TEXT_VERSION - 1)
 
 
+def _delivered_sidecar(ext, events):
+    """A delivered sidecar carrying `(start_s, end_s, text)` cards in ASS or SRT."""
+    if ext == ".srt":
+        blocks = []
+        for i, (start, end, text) in enumerate(events, 1):
+            blocks.append(f"{i}\n{common.ts_srt(start)} --> {common.ts_srt(end)}\n{text}\n")
+        return "\n".join(blocks).encode()
+
+    def ts(seconds):
+        total_ms = round(seconds * 1000)
+        h, rem = divmod(total_ms, 3600000)
+        m, rem = divmod(rem, 60000)
+        s, ms = divmod(rem, 1000)
+        return f"{h}:{m:02d}:{s:02d}.{ms // 10:02d}"
+
+    header = (
+        "[Script Info]\nScriptType: v4.00+\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, "
+        "Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        "Style: Dubtitles,Arial,20,&H00FFFFFF,&H000000FF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,1,0,2,10,10,10,1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+    lines = "".join(f"Dialogue: 0,{ts(start)},{ts(end)},Dubtitles,,0,0,0,,{text}\n" for start, end, text in events)
+    return (header + lines).encode()
+
+
 def test_episode_text_changed_by_review_only_counts_verdicts_that_change_a_line(tmp_path):
     import tools.export_subtitles as es
 
@@ -2222,15 +2251,15 @@ def test_episode_text_changed_by_review_only_counts_verdicts_that_change_a_line(
     assert es.episode_text_changed_by_review(ep, reject) is False, "a rejection keeps the ASR text"
 
     correct = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
-    _redeliver_old_sidecar(ep, b"[Script Info]\nTitle: Human wording\n")
+    _redeliver_old_sidecar(ep, _delivered_sidecar(".ass", [(0.0, 2.0, "Human wording"), (3.0, 5.0, "Second line")]))
     assert es.episode_text_changed_by_review(ep, correct) is True
 
     accept = decisions.record({}, "Hello world", "Hello repaired", "accept")
-    _redeliver_old_sidecar(ep, b"[Script Info]\nTitle: Hello repaired\n")
+    _redeliver_old_sidecar(ep, _delivered_sidecar(".ass", [(0.0, 2.0, "Hello repaired"), (3.0, 5.0, "Second line")]))
     assert es.episode_text_changed_by_review(ep, accept) is True
 
     force = decisions.record({}, "Hello world", "old proposal", "force", text="Human wording")
-    _redeliver_old_sidecar(ep, b"[Script Info]\nTitle: Human wording\n")
+    _redeliver_old_sidecar(ep, _delivered_sidecar(".ass", [(0.0, 2.0, "Human wording"), (3.0, 5.0, "Second line")]))
     assert es.episode_text_changed_by_review(ep, force) is True
 
     same_force = decisions.record({}, "Hello world", "old proposal", "force", text="hello world")
@@ -2240,7 +2269,7 @@ def test_episode_text_changed_by_review_only_counts_verdicts_that_change_a_line(
     unknown = {
         "decisions": [{"orig": decisions.key("Hello world"), "proposed": "x", "verdict": "correct", "text": " Changed wording "}]
     }
-    _redeliver_old_sidecar(ep, b"[Script Info]\nTitle: Changed wording\n")
+    _redeliver_old_sidecar(ep, _delivered_sidecar(".ass", [(0.0, 2.0, "Changed wording"), (3.0, 5.0, "Second line")]))
     assert es.episode_text_changed_by_review(ep, unknown) is True
     assert (
         es.episode_text_changed_by_review(
@@ -2715,7 +2744,10 @@ def test_an_older_text_version_is_published_when_the_delivered_sidecar_carries_t
 
     import tools.export_subtitles as es
 
-    ep = _old_text_episode(tmp_path, sidecar=b"[Script Info]\nTitle: Human wording\n")
+    ep = _old_text_episode(
+        tmp_path,
+        sidecar=_delivered_sidecar(".ass", [(0.0, 2.0, "Human wording"), (3.0, 5.0, "Second line")]),
+    )
     stamp = es.read_stamp(ep + common.STAMP_SUFFIX)
     store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
     store["decisions"][0]["at"] = float(stamp["sidecar_mtime"]) + 100.0
@@ -2726,6 +2758,43 @@ def test_an_older_text_version_is_published_when_the_delivered_sidecar_carries_t
     assert entry is not None and entry["status"] == "partially_reviewed"
     published = lzma.decompress((out_root / "One Pace" / "Season 31" / "One Pace - S31E01.ass.xz").read_bytes()).decode()
     assert "Human wording" in published
+
+
+@pytest.mark.parametrize("ext", [".ass", ".srt"])
+@pytest.mark.parametrize("dated", [True, False])
+def test_wording_on_another_line_does_not_certify_review_for_an_older_text_version(tmp_path, ext, dated):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(
+        tmp_path,
+        sidecar=_delivered_sidecar(ext, [(0.0, 2.0, "Hello world"), (3.0, 5.0, "Human wording")]),
+    )
+    stamp = es.read_stamp(ep + common.STAMP_SUFFIX)
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+    if dated:
+        store["decisions"][0]["at"] = float(stamp["sidecar_mtime"]) + 100.0
+    else:
+        store["decisions"][0].pop("at", None)
+    assert es.episode_text_changed_by_review(ep, store, stamp=stamp) is False
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == []
+    out_root = tmp_path / "out"
+    assert es.export_episode(ep, str(out_root), store=store) is None
+    assert not (out_root / "One Pace").exists()
+
+
+@pytest.mark.parametrize("ext", [".ass", ".srt"])
+def test_postdated_verdict_wording_on_the_matching_line_certifies_an_older_text_version(tmp_path, ext):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(
+        tmp_path,
+        sidecar=_delivered_sidecar(ext, [(0.0, 2.0, "Human wording"), (3.0, 5.0, "Second line")]),
+    )
+    stamp = es.read_stamp(ep + common.STAMP_SUFFIX)
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+    store["decisions"][0]["at"] = float(stamp["sidecar_mtime"]) + 100.0
+    assert es.episode_text_changed_by_review(ep, store, stamp=stamp) is True
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [ep]
 
 
 def test_a_removal_verdict_after_delivery_does_not_publish_an_older_text_version(tmp_path):
