@@ -526,13 +526,16 @@ def ruling_for(
 
     With an episode context (what ``repair.py`` passes), the episode's own resolved queue
     entry for this original is required before any original-only ruling applies; otherwise
-    None is returned and the caller keeps origin/main behavior. Inside that gate the newest
-    own ruling matching the episode and line_start wins. An own scoped ruling for a repeated
+    None is returned and the caller keeps origin/main behavior. Inside that gate a ruling
+    scoped to this episode and line_start wins for its occurrence; an episode-scoped ruling
+    with no line_start (the shape earlier review pages wrote, and what the server stores
+    when a line has no card start) covers every occurrence in that episode unless a
+    line-specific ruling exists for the occurrence. An own scoped ruling for a repeated
     line's occurrence satisfies the gate once the episode resolved any occurrence of the
-    original (the single queue row may carry only the first occurrence's source_start). Older
-    rulings with no episode are considered ONLY for the (original, proposed) pair named by
-    this episode's resolved queue entry matching source_start -- never the newest show-wide
-    ruling.
+    original (the single queue row may carry only the first occurrence's source_start).
+    Older rulings with no episode are considered ONLY for the (original, proposed) pair
+    named by this episode's resolved queue entry matching source_start -- never the newest
+    show-wide ruling.
 
     Returns None when no human ruling applies in this context. Otherwise a dict:
       {"resolved": True, "verdict": ..., "text": ..., "entry": <entry>}
@@ -548,20 +551,25 @@ def ruling_for(
         return _resolve_ruling_entries(for_orig(store, orig))
     o = key(orig)
     if episode is not None:
-        own = [
-            e
-            for e in store.get("decisions", [])
-            if isinstance(e, dict)
-            and e.get("orig") == o
-            and str(e.get("episode") or "").strip()
-            and _same_episode(e.get("episode"), episode)
-            and _same_line(e, line_start)
-        ]
+        own_line = []
+        own_episode = []
+        for e in store.get("decisions", []):
+            if not isinstance(e, dict) or e.get("orig") != o:
+                continue
+            if not str(e.get("episode") or "").strip() or not _same_episode(e.get("episode"), episode):
+                continue
+            if _optional_number(e.get("line_start")) is None:
+                own_episode.append(e)
+            elif _same_line(e, line_start):
+                own_line.append(e)
+        own = own_line or own_episode
         if own:
             # An own scoped ruling for this occurrence decides it, including a repeated line
-            # whose single queue row carries only the first occurrence's source_start (S3).
-            # It still needs this episode's own resolved queue entry for the original: a
-            # stored verdict whose queue resolve failed is not evidence of review (N2).
+            # whose single queue row carries only the first occurrence's source_start (S3),
+            # and an episode-wide entry with no line_start covers every occurrence unless a
+            # line-specific ruling exists for this one (B2). It still needs this episode's
+            # own resolved queue entry for the original: a stored verdict whose queue resolve
+            # failed is not evidence of review (N2).
             if queue is not None and not _resolved_queue_entries(queue, orig, None, match_timing=False):
                 return None
             return _resolve_ruling_entries(own)
