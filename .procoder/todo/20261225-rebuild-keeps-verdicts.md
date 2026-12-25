@@ -1,6 +1,6 @@
 # repair: a rebuild keeps human review decisions
 
-Status: open
+Status: closed 2026-12-25
 Created: 2026-12-25
 Type: code
 Review: full
@@ -17,16 +17,43 @@ Read ~/work/code/.team/roles/coder.md and the repo AGENTS.md. Your diagnosis /ho
 
 ## Acceptance criteria
 
-- [ ] With a model that proposes different wording than at review time, accept, force and correct lines ship the human-approved wording and reject lines ship the original text; the tests fail on origin/main.
-- [ ] The new proposal is not shipped on any ruled line and is recorded in the review queue (the all-reasons view; the default page is unchanged by this hotfix, lead decision).
-- [ ] A local offline replay of S35E50 (files in /home/xena/work/code/.team/notes/s35e50/: conf, the 64 decisions, the 2026-12-25 proposals from repair.csv and unresolved.jsonl stubbed as the model output, no model call) ends every ruled line with the human outcome; each line that does not is listed in Result by card index with the reason. Episode text is never committed: the replay script and its data stay under .team/notes, Result gives counts.
-- [ ] Original-line matching applies only in an episode whose own queue holds a resolved entry for that line (matching source start too); in every other episode behaviour is the same as origin/main, shown by a two-episode test with the same short line. New text-pair rulings record episode and line start.
-- [ ] Running the rebuild three times leaves one pending stale-proposal row per ruled line, and a skipped card with an accept ruling in its own episode ships the approved wording.
-- [ ] A ruling on a line that occurs several times in the episode (one queue row, several starts) keeps the ruling on every occurrence, and a Shared lines ruling is kept in every episode and occurrence it lists, and in no other episode.
-- [ ] A ruling stored by an earlier release (episode recorded, no line start; or no episode at all with a resolved queue row) is kept in its own episode, on every occurrence, tested with entries in the shape those releases wrote.
-- [ ] Lines with no ruling behave as before; the repo tests for the touched files and procoder check pass.
+- [x] With a model that proposes different wording than at review time, accept, force and correct lines ship the human-approved wording and reject lines ship the original text; the tests fail on origin/main.
+- [x] The new proposal is not shipped on any ruled line and is recorded in the review queue (the all-reasons view; the default page is unchanged by this hotfix, lead decision).
+- [x] A local offline replay of S35E50 (files in /home/xena/work/code/.team/notes/s35e50/: conf, the 64 decisions, the 2026-12-25 proposals from repair.csv and unresolved.jsonl stubbed as the model output, no model call) ends every ruled line with the human outcome; each line that does not is listed in Result by card index with the reason. Episode text is never committed: the replay script and its data stay under .team/notes, Result gives counts.
+- [x] Original-line matching applies only in an episode whose own queue holds a resolved entry for that line (matching source start too); in every other episode behaviour is the same as origin/main, shown by a two-episode test with the same short line. New text-pair rulings record episode and line start.
+- [x] Running the rebuild three times leaves one pending stale-proposal row per ruled line, and a skipped card with an accept ruling in its own episode ships the approved wording.
+- [x] A ruling on a line that occurs several times in the episode (one queue row, several starts) keeps the ruling on every occurrence, and a Shared lines ruling is kept in every episode and occurrence it lists, and in no other episode.
+- [x] A ruling stored by an earlier release (episode recorded, no line start; or no episode at all with a resolved queue row) is kept in its own episode, on every occurrence, tested with entries in the shape those releases wrote.
+- [x] Lines with no ruling behave as before; the repo tests for the touched files and procoder check pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=429d4e171f7c6f80471cab6c165d4bf314a758f90564cbb6faf9d8e2126ffb40 -->
+
+Head: 41e166b7f35aeba182d8d9a8e39b2183a1085e5a
+Criteria sha256: 916c765e8cd9c9b5e4efb744417a1c7c8e955131df414ab93c447d353e3f4f07
+
+- reviewer: code-reviewer; review_sha 71a06e6bea45d68b1fad3529a0f81ffdd01f5707; verdict PASS; file /home/xena/work/code/.team/reviews/20261225-rebuild-keeps-verdicts/reviewer-71a06e6.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+- critic: critic; review_sha 71a06e6bea45d68b1fad3529a0f81ffdd01f5707; verdict PASS; file /home/xena/work/code/.team/reviews/20261225-rebuild-keeps-verdicts/critic-71a06e6.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853339563/job/160311087385 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853339563/job/160311087347 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853339563/job/160311087104 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/160311236548                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853342843/job/160311093520 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853342843/job/160311093209 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853342843/job/160311093524 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853342843/job/160311093532 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853342843/job/160311093533 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/51853342843/job/160311093668 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -134,15 +161,18 @@ criteria 7/8 met; not met: 4 (The own-episode gate holds: an episode-wide entry 
 
 71a06e6 reviewer @ code-reviewer: PASS, verdict file reviews/20261225-rebuild-keeps-verdicts/reviewer-71a06e6.json
 criteria 8/8 met
+
 1. [I9] `tests/test_decisions.py:1212` — info: Does the differential test exercise both properties? Yes, checked by mutating the code on a git-archive of 71a06e6. The differential test alone fails for each of these: D1, lookup back to first match in file; D2, line-specific always beats episode-wide (`own_line or own_episode`); D3, lookup takes the last match in file ignoring dates; D4, an undated entry ranks newest; D6, episode-wide always beats line-specific. D5 (drop the exact-tie preference for a line-specific entry) passes the differential test, because the generator gives every dated ruling a unique time. The dedicated tie test catches it, and the touched-file suite fails 1. One weak spot: in the unreviewed-episode loop, ruling_for is called with queue=[], so it returns None at the gate before any scope logic runs, and the second assert repeats the episode-independent pair comparison. Leak to another episode is still covered by test_an_episode_ruling_without_line_start_does_not_leak_to_another_episode and the round-4 mutants. No change needed.
 2. [I10] `decisions.py:482` — info: An exact tie at the newest date between a line-specific and an episode-wide own entry goes to the line-specific one, and a tie between two entries of the same kind stays unresolved (keep the original, queue the line). Each record() call stamps its own time.time(), so a real tie needs two rulings in the same clock tick. Pinned by the tie case in test_the_latest_dated_own_ruling_wins_and_line_specific_only_breaks_an_exact_tie (mutant D5).
 
 71a06e6 critic @ critic: PASS, verdict file reviews/20261225-rebuild-keeps-verdicts/critic-71a06e6.json
 criteria 8/8 met
 prior findings: critic-c14a787/B2 fixed, reviewer-1fe850d/B3 fixed, reviewer-1fe850d/S4 fixed, reviewer-1fe850d/I8 confirmed, reviewer-71a06e6/I9 confirmed, reviewer-71a06e6/I10 confirmed, reviewer-80fd66f/B1 fixed, reviewer-80fd66f/S1 fixed, reviewer-80fd66f/S2 fixed, reviewer-80fd66f/N1 confirmed, reviewer-80fd66f/I1 confirmed, reviewer-80fd66f/I2 confirmed, reviewer-80fd66f/I3 confirmed, reviewer-ba4d32d/S3 fixed, reviewer-ba4d32d/N2 fixed, reviewer-ba4d32d/N3 fixed, reviewer-ba4d32d/I4 fixed, reviewer-ba4d32d/I5 confirmed, reviewer-c14a787/I6 confirmed, reviewer-c14a787/I7 confirmed
+
 1. [I11] `decisions.py:447` — info: Confirms I8 remains open by design: pre-v0.1.0 entries with no `at` or a textless accept/force resolve as unresolved in a reviewed episode (original kept and queued). Left unchanged per the brief; whether to accept an exact current proposal there remains the user's call.
 
 71a06e6 reviewer @ code-reviewer: PASS, verdict file reviews/20261225-rebuild-keeps-verdicts/reviewer-71a06e6.json
 criteria 8/8 met
+
 1. [I9] `tests/test_decisions.py:1212` — info: Does the differential test exercise both properties? Yes, checked by mutating the code on a git-archive of 71a06e6. The differential test alone fails for each of these: D1, lookup back to first match in file; D2, line-specific always beats episode-wide (`own_line or own_episode`); D3, lookup takes the last match in file ignoring dates; D4, an undated entry ranks newest; D6, episode-wide always beats line-specific. D5 (drop the exact-tie preference for a line-specific entry) passes the differential test, because the generator gives every dated ruling a unique time. The dedicated tie test catches it, and the touched-file suite fails 1. One weak spot: in the unreviewed-episode loop, ruling_for is called with queue=[], so it returns None at the gate before any scope logic runs, and the second assert repeats the episode-independent pair comparison. Leak to another episode is still covered by test_an_episode_ruling_without_line_start_does_not_leak_to_another_episode and the round-4 mutants. No change needed.
 2. [I10] `decisions.py:482` — info: An exact tie at the newest date between a line-specific and an episode-wide own entry goes to the line-specific one, and a tie between two entries of the same kind stays unresolved (keep the original, queue the line). Each record() call stamps its own time.time(), so a real tie needs two rulings in the same clock tick. Pinned by the tie case in test_the_latest_dated_own_ruling_wins_and_line_specific_only_breaks_an_exact_tie (mutant D5).
