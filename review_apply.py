@@ -177,9 +177,9 @@ def apply_episode(stem: str, store: dict, apply: bool = False) -> dict:
         res["ass_dropped"] = True
     except OSError:
         pass
-    # Marker then stamp: the marker binds the video the OLD stamp described (so old cards
-    # reworked after a video replacement are not stamped current), and is written before the
-    # stamp is dropped. mux writes the new stamp first and clears the marker after it.
+    # Marker then stamp: the marker binds the video the OLD stamp described, or an already-present
+    # marker when the stamp is gone (never a freshly statted replacement), and is written before
+    # the stamp is dropped. mux writes the new stamp first and clears the marker after it.
     stamp = stem + STAMP_SUFFIX
     write_pending(stem, stamp=read_stamp(stamp))
     # Stamp LAST, and only once the sidecar and marker are on disk. mux.py treats a valid stamp as its

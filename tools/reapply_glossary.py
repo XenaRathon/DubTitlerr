@@ -166,9 +166,10 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
     except OSError:
         pass
 
-    # The marker binds the video the OLD stamp described; write it, then drop the stamp
-    # LAST. mux.py treats a valid stamp as its only skip guard, so dropping it is what
-    # re-opens the episode; the marker proves the rebuilt sidecar is fresh work.
+    # The marker binds the video the OLD stamp described, or an existing marker when the
+    # stamp is gone; with no identity it writes nothing and the episode stays held. Write it,
+    # then drop the stamp LAST. mux.py treats a valid stamp as its only skip guard, so dropping
+    # it is what re-opens the episode; the marker proves the rebuilt sidecar is fresh work.
     stamp = stem + STAMP_SUFFIX
     write_pending(stem, stamp=read_stamp(stamp))
     if os.path.exists(stamp):

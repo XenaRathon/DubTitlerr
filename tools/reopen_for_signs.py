@@ -96,8 +96,8 @@ def process(conf_path: str, apply: bool) -> dict:
     if res["stale_ass"]:
         os.remove(ass)
 
-    # Marker before the stamp drop; bound to the video the old stamp described so a
-    # replaced video cannot have the old cards re-delivered.
+    # Marker before the stamp drop; bound to the video the old stamp described (or an
+    # existing marker when the stamp has no identity), never to a freshly statted video.
     write_pending(stem, stamp=read_stamp(stamp))
     os.remove(stamp)  # LAST -- see the module docstring
     return res

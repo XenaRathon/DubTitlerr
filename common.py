@@ -641,18 +641,19 @@ def _pending_identity(stamp: dict | None) -> tuple[int, float] | None:
 def write_pending(stem: str, video: str | None = None, stamp: dict | None = None) -> bool:
     """Record that a freshly built/reworked sidecar belongs to a specific video's size+mtime.
 
-    Given an old stamp, the marker binds the video that stamp described (so reworking old cards after the video was replaced
-    cannot stamp them current). Otherwise it stats ``video`` or the episode's current video. Never raises; without any
-    identity it logs and writes nothing (fail closed: merge_pass will hold the sidecar rather than deliver it blind)."""
+    Identity comes from the old stamp when it records one; an explicit ``video`` is the generate path (the video just
+    transcribed), and is never inferred. A rework caller with no stamp identity reuses an existing marker's identity, so
+    a second Apply after a replacement cannot rebind old cards to the new video; with neither identity it writes nothing
+    and logs, leaving the episode held for generate to rebuild from words or report visibly. Never raises."""
     identity = _pending_identity(stamp)
-    if identity is None:
-        target = video or find_video(stem)
-        if target is not None:
-            try:
-                st = os.stat(target)
-                identity = (st.st_size, st.st_mtime)
-            except OSError:
-                identity = None
+    if identity is None and video is not None:
+        try:
+            st = os.stat(video)
+            identity = (st.st_size, st.st_mtime)
+        except OSError:
+            identity = None
+    if identity is None and video is None:
+        identity = _pending_identity(read_pending(stem))
     if identity is None:
         log(f"  WARNING: no video identity for the pending-delivery marker of {os.path.basename(stem)}; not written")
         return False
