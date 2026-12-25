@@ -128,6 +128,7 @@ def test_apostrophe_stem_records_real_crash_fallback(tmp_path, monkeypatch):
     for suffix in (".eng.dubtitles.ass", ".mkv"):
         with open(stem + suffix, "w"):
             pass
+    common.write_pending(stem, stem + ".mkv")
 
     _fake_bin(tmp_path, "ffmpeg")
     bindir = tmp_path / "fakebin"
@@ -223,6 +224,7 @@ def _episode(tmp_path, with_ass=False):
     (stem.parent / "ep01.eng.dubtitles.srt").write_text("")
     if with_ass:
         (stem.parent / "ep01.eng.dubtitles.ass").write_text("")
+    common.write_pending(str(stem), str(stem.parent / "ep01.mkv"))
     return root, str(stem)
 
 
@@ -378,6 +380,7 @@ def _second_episode(root):
     d = root / "Show"
     (d / "ep02.mkv").write_text("")
     (d / "ep02.eng.dubtitles.srt").write_text("")
+    common.write_pending(str(d / "ep02"), str(d / "ep02.mkv"))
 
 
 def test_stop_flag_preset_processes_no_stem_but_the_pass_still_reports(tmp_path):
@@ -499,6 +502,7 @@ def _two_shows(tmp_path):
         d.mkdir(parents=True)
         (d / "ep01.mkv").write_text("")
         (d / "ep01.eng.dubtitles.srt").write_text("")
+        common.write_pending(str(d / "ep01"), str(d / "ep01.mkv"))
     (tmp_path / "calls.log").write_text("")
     rdir = tmp_path / "requests"
     rdir.mkdir()
@@ -550,6 +554,54 @@ def test_sweep_on_still_merges_every_show(tmp_path):
     assert (root / "Second" / "ep01.eng.dubtitles.ass").exists()
 
 
+def test_merge_pass_muxes_a_video_with_an_upper_case_extension(tmp_path):
+    root, stem = _episode(tmp_path)
+    (root / "Show" / "ep01.mkv").rename(root / "Show" / "ep01.MKV")
+
+    res, calls = _gated_run(tmp_path, root)
+
+    assert calls == ["repair ep01", "signs ep01", "mux ep01"], (calls, res.stdout, res.stderr)
+    assert "MERGE PASS COMPLETE" in res.stdout
+
+
+def test_mux_mode_on_an_upper_case_video_leaves_one_muxed_video(tmp_path, monkeypatch):
+    import mux
+
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    video = tmp_path / "ep.MKV"
+    video.write_bytes(b"original-bytes")
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(video))
+    monkeypatch.setattr(
+        mux,
+        "identify",
+        lambda p: {
+            "tracks": [
+                {"id": 0, "type": "video", "properties": {}},
+                {"id": 1, "type": "audio", "properties": {"language": "eng"}},
+            ]
+        },
+    )
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+
+    def fake_run(cmd, **kw):
+        out = cmd[cmd.index("-o") + 1]
+        with open(out, "wb") as handle:
+            handle.write(b"muxed-payload")
+
+    monkeypatch.setattr(mux.subprocess, "run", fake_run)
+
+    assert mux.process(str(video), apply=True) == "muxed"
+    videos = sorted(p.name for p in tmp_path.iterdir() if p.is_file() and p.suffix.lower() in common.VIDEO_EXTS)
+    assert videos == ["ep.mkv"]
+    final = tmp_path / "ep.mkv"
+    assert final.read_bytes() == b"muxed-payload"
+    assert common.stamp_valid(common.read_stamp(str(tmp_path / ("ep" + common.STAMP_SUFFIX))), str(final))
+
+
 def test_sweep_off_processes_an_applied_episode_when_apply_queued_its_rebuild(tmp_path, monkeypatch):
     """End-to-end: Apply creates the run request; with LIBRARY_SWEEP=false the merge pass
     scans only shows with a request, finds the re-opened sidecar and rebuilds the episode."""
@@ -573,6 +625,7 @@ def test_sweep_off_processes_an_applied_episode_when_apply_queued_its_rebuild(tm
     monkeypatch.setenv("REQUESTS_DIR", str(rdir))
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    common.write_stamp(stem + common.STAMP_SUFFIX, str(folder / "Show - S01E05.mkv"))
 
     applied = rs.handle_apply(stem)
     assert applied["changed"] == 1 and applied["queued"] is True, applied
@@ -618,6 +671,7 @@ def test_sweep_off_rebuilds_only_the_queued_episode_and_leaves_a_stale_sibling_u
     monkeypatch.setenv("REQUESTS_DIR", str(rdir))
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    common.write_stamp(str(target) + common.STAMP_SUFFIX, str(target.parent / (target.name + ".mkv")))
 
     applied = rs.handle_apply(str(target))
     assert applied["changed"] == 1 and applied["queued"] is True, applied
@@ -695,14 +749,16 @@ def _apply_queued_show(tmp_path, monkeypatch):
     monkeypatch.setenv("REQUESTS_DIR", str(rdir))
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    common.write_stamp(stem + common.STAMP_SUFFIX, str(video))
     applied = rs.handle_apply(stem)
     assert applied["changed"] == 1 and applied["queued"] is True, applied
     return root, folder, stem, rdir, app
 
 
-def test_reapplying_after_an_older_mtime_release_replacement_rebuilds_the_new_video(tmp_path, monkeypatch):
-    """After a release is replaced (with an older mtime), a second Apply reuses the one pending
-    request; the merge pass processes it because only the srt-vs-video age is checked now."""
+def test_reapplying_after_an_older_mtime_release_replacement_holds_old_subtitle(tmp_path, monkeypatch):
+    """After an older-mtime release replacement, a second Apply reuses the one pending request,
+    but the marker still names the first video (#279): the merge pass holds the old cards for
+    generate to regenerate instead of assembling them onto the replacement."""
     import review_server as rs
 
     root, folder, stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
@@ -719,9 +775,10 @@ def test_reapplying_after_an_older_mtime_release_replacement_rebuilds_the_new_vi
     assert second["request_id"] == first.stem and second.get("already_queued") is True, second
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
 
-    assert "repair Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
-    assert "mux Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
-    assert "replaced" not in res.stdout and "video is newer" not in res.stdout, res.stdout + res.stderr
+    assert calls == [], (calls, second, res.stdout, res.stderr)
+    assert not (folder / "Show - S01E05.eng.dubtitles.ass").exists()
+    assert "awaiting regeneration" in res.stdout, res.stdout + res.stderr
+    assert "video is newer" not in res.stdout, res.stdout + res.stderr
 
 
 def test_a_queued_episode_is_guarded_even_when_a_whole_show_request_covers_its_show(tmp_path, monkeypatch):
@@ -787,6 +844,7 @@ def test_a_queued_episode_with_legacy_identity_fields_is_not_skipped_as_replaced
     video.write_text("a different release")
     older = os.path.getmtime(srt) - 3600
     os.utime(video, (older, older))
+    common.write_pending(str(folder / "Show - S01E05"), str(video))  # fresh work proven for the current video
 
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
 
@@ -808,6 +866,7 @@ def test_fresh_srt_after_replacement_is_processed_even_when_the_request_recorded
     os.utime(video, (3000, 3000))
     srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nfresh subtitle for the replacement\n\n")
     os.utime(srt, (4000, 4000))
+    common.write_pending(str(folder / "Show - S01E05"), str(video))  # fresh work proven for the replacement
 
     res, calls = _gated_run(tmp_path, root, extra_env={"REQUESTS_DIR": str(rdir)})
 
@@ -902,6 +961,7 @@ def test_sweep_off_a_queued_episode_keeps_every_step_path_within_its_episode_or_
         (stem.parent / (stem.name + ".eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:02,000\nOLD\n\n")
     sibling_before = (sibling.parent / (sibling.name + ".eng.dubtitles.srt")).read_bytes()
     other_before = (other.parent / (other.name + ".eng.dubtitles.srt")).read_bytes()
+    common.write_pending(str(target), str(target.parent / (target.name + ".mkv")))
 
     rdir = tmp_path / "requests"
     app = _stub_app(tmp_path)
@@ -943,50 +1003,3 @@ def test_sweep_off_a_queued_episode_keeps_every_step_path_within_its_episode_or_
         assert not (untouched.parent / (untouched.name + ".eng.dubtitles.ass")).exists()
         assert not (untouched.parent / (untouched.name + ".dubtitles.done")).exists()
         assert not (untouched.parent / (untouched.name + ".dubtitles.stages.json")).exists()
-
-
-def test_merge_pass_muxes_a_video_with_an_upper_case_extension(tmp_path):
-    root, stem = _episode(tmp_path)
-    (root / "Show" / "ep01.mkv").rename(root / "Show" / "ep01.MKV")
-
-    res, calls = _gated_run(tmp_path, root)
-
-    assert calls == ["repair ep01", "signs ep01", "mux ep01"], (calls, res.stdout, res.stderr)
-    assert "MERGE PASS COMPLETE" in res.stdout
-
-
-def test_mux_mode_on_an_upper_case_video_leaves_one_muxed_video(tmp_path, monkeypatch):
-    import mux
-
-    monkeypatch.setenv("OUTPUT_MODE", "mux")
-    monkeypatch.setenv("PUBLISH_GATE", "off")
-    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
-    video = tmp_path / "ep.MKV"
-    video.write_bytes(b"original-bytes")
-    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
-    monkeypatch.setattr(
-        mux,
-        "identify",
-        lambda p: {
-            "tracks": [
-                {"id": 0, "type": "video", "properties": {}},
-                {"id": 1, "type": "audio", "properties": {"language": "eng"}},
-            ]
-        },
-    )
-    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
-    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-
-    def fake_run(cmd, **kw):
-        out = cmd[cmd.index("-o") + 1]
-        with open(out, "wb") as handle:
-            handle.write(b"muxed-payload")
-
-    monkeypatch.setattr(mux.subprocess, "run", fake_run)
-
-    assert mux.process(str(video), apply=True) == "muxed"
-    videos = sorted(p.name for p in tmp_path.iterdir() if p.is_file() and p.suffix.lower() in common.VIDEO_EXTS)
-    assert videos == ["ep.mkv"]
-    final = tmp_path / "ep.mkv"
-    assert final.read_bytes() == b"muxed-payload"
-    assert common.stamp_valid(common.read_stamp(str(tmp_path / ("ep" + common.STAMP_SUFFIX))), str(final))

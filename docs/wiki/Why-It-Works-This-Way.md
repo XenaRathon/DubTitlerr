@@ -285,6 +285,20 @@ done, so switching modes delivers the library again instead of silently leaving 
 the old way. A delivered sidecar is never assembled again, and a different subtitle file that
 was already at the sidecar's name is moved to `<name>.bak` instead of being overwritten.
 
+File age is not proof of freshness: a download replacement or a clock skew can leave an old
+subtitle newer than a stale stamp. So a sidecar is delivered only when a valid stamp describes it
+or a small pending marker records the exact video it was built for. The marker is written when
+fresh work lands (generate) or a human rework rebuilds the subtitle, and is cleared only after
+the stamp lands, so a crash between the two never strands a fresh subtitle and a later stamp
+removal never republishes an old one. An episode whose sidecar cannot be proven fresh is held with
+a visible reason: generate replays the stored words when it can, or the status page and log tell
+you to remove the sidecar to re-transcribe. The words cache records the video's size and mtime
+too, so a replacement is re-transcribed instead of rebuilt from the old video's audio; words
+written before that identity existed are legacy unknown and stay usable, so upgrading never
+re-transcribes the library in bulk. When our own mux rewrites the video, it moves a words
+identity that matched the pre-mux file onto the muxed file, so a text-version bump stays on
+the CPU replay; a foreign replacement still mismatches and is re-transcribed.
+
 ---
 
 ## Why a failed stage does not ship, and why a stop waits

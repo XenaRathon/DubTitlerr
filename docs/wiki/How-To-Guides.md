@@ -99,6 +99,7 @@ Delete its sidecars and completion stamp:
 
 ```sh
 rm "Show - S01E05".dubtitles.done \
+   "Show - S01E05".dubtitles.pending.json \
    "Show - S01E05".eng.dubtitles.srt \
    "Show - S01E05".eng.dubtitles.ass \
    "Show - S01E05".dubtitles.conf.json

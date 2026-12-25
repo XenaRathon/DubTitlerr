@@ -48,7 +48,18 @@ import decisions
 import reflow
 import review_requests
 import review_webhooks
-from common import MEDIA_GID, MEDIA_UID, SIDECAR_MODE, STAMP_SUFFIX, find_video, log, read_words, ts_srt
+from common import (
+    MEDIA_GID,
+    MEDIA_UID,
+    SIDECAR_MODE,
+    STAMP_SUFFIX,
+    find_video,
+    log,
+    read_stamp,
+    read_words,
+    ts_srt,
+    write_pending,
+)
 
 # The SAME fits_card repair.py applies, imported rather than reimplemented. Two writers of
 # the shipped srt that disagreed about C1 would mean a `correct` refused on a re-run and
@@ -314,10 +325,14 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["ass_dropped"] = True
     except OSError:
         pass
-    # Stamp LAST, and only once the sidecar is on disk. mux.py treats a valid stamp as its
-    # only skip guard (mux.py:330), so this is what re-opens the episode; dropping it first
-    # would leave a window with no stamp AND no sidecar, which merge_pass cannot even find.
+    # Marker then stamp: the marker binds the video the OLD stamp described, or an already-present
+    # marker when the stamp is gone (never a freshly statted replacement), and is written before
+    # the stamp is dropped. mux writes the new stamp first and clears the marker after it.
     stamp = stem + STAMP_SUFFIX
+    write_pending(stem, stamp=read_stamp(stamp))
+    # Stamp LAST, and only once the sidecar and marker are on disk. mux.py treats a valid stamp as its
+    # only skip guard, so dropping it is what re-opens the episode; dropping it earlier would leave a
+    # window with no stamp AND no sidecar, which merge_pass cannot even find.
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True
