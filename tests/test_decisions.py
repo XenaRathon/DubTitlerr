@@ -541,3 +541,124 @@ def test_an_accept_records_the_verbatim_wording_for_the_review_queue():
     assert e["proposed"] == "i saw spondum" or True  # key folding is asserted elsewhere
     assert e["text"] == "I saw Spandam"
     assert decisions.forced_text(store, "I saw spondum") is None, "still not rescuable"
+
+
+def test_ruling_for_returns_none_without_a_ruling():
+    assert decisions.ruling_for({}, "a line nobody ruled on") is None
+    assert decisions.ruling_for({"decisions": []}, "a line nobody ruled on") is None
+
+
+def test_ruling_for_picks_the_latest_dated_ruling_across_verdict_types():
+    store = {
+        "decisions": [
+            {
+                "orig": decisions.key("the line"),
+                "proposed": decisions.key("p1"),
+                "verdict": "accept",
+                "text": "older",
+                "at": 100.0,
+            },
+            {
+                "orig": decisions.key("the line"),
+                "proposed": decisions.key("p2"),
+                "verdict": "correct",
+                "text": "newer",
+                "at": 200.0,
+            },
+        ]
+    }
+    got = decisions.ruling_for(store, "  The  Line ")
+    assert got["resolved"] is True
+    assert got["verdict"] == "correct"
+    assert got["text"] == "newer"
+    assert got["entry"] is store["decisions"][1]
+
+    store["decisions"].reverse()
+    assert decisions.ruling_for(store, "the line")["text"] == "newer", "file order must not decide it"
+
+    dated_beats_undated = {
+        "decisions": [
+            {
+                "orig": decisions.key("x"),
+                "proposed": decisions.key("p1"),
+                "verdict": "correct",
+                "text": "legacy",
+            },
+            {
+                "orig": decisions.key("x"),
+                "proposed": decisions.key("p2"),
+                "verdict": "reject",
+                "at": 5.0,
+            },
+        ]
+    }
+    got = decisions.ruling_for(dated_beats_undated, "x")
+    assert got["resolved"] is True and got["verdict"] == "reject"
+
+
+def test_ruling_for_refuses_undated_conflicts_and_tied_latest_dates():
+    both_undated = {
+        "decisions": [
+            {"orig": decisions.key("y"), "proposed": decisions.key("p1"), "verdict": "accept", "text": "one"},
+            {"orig": decisions.key("y"), "proposed": decisions.key("p2"), "verdict": "correct", "text": "two"},
+        ]
+    }
+    got = decisions.ruling_for(both_undated, "y")
+    assert got["resolved"] is False, "undated conflicting rulings have no order to guess"
+
+    tied = {
+        "decisions": [
+            {
+                "orig": decisions.key("z"),
+                "proposed": decisions.key("p1"),
+                "verdict": "accept",
+                "text": "one",
+                "at": 100.0,
+            },
+            {
+                "orig": decisions.key("z"),
+                "proposed": decisions.key("p2"),
+                "verdict": "reject",
+                "at": 100.0,
+            },
+        ]
+    }
+    assert decisions.ruling_for(tied, "z")["resolved"] is False, "a tie at the newest date is ambiguous"
+
+
+def test_ruling_for_requires_verbatim_wording_for_correct_accept_and_force():
+    orig = decisions.key("the line")
+    accept_no_text = {
+        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "accept", "at": 100.0}]
+    }
+    assert decisions.ruling_for(accept_no_text, "the line")["resolved"] is False
+
+    force_no_text = {
+        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "force", "at": 100.0}]
+    }
+    assert decisions.ruling_for(force_no_text, "the line")["resolved"] is False
+
+    correct_no_text = {
+        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "correct", "at": 100.0}]
+    }
+    assert decisions.ruling_for(correct_no_text, "the line")["resolved"] is False
+
+    reject_no_text = {
+        "decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "reject", "at": 100.0}]
+    }
+    got = decisions.ruling_for(reject_no_text, "the line")
+    assert got["resolved"] is True
+    assert got["verdict"] == "reject"
+    assert got["text"] == ""
+
+
+def test_a_single_undated_ruling_is_still_resolved():
+    store = {
+        "decisions": [
+            {"orig": decisions.key("x"), "proposed": decisions.key("p"), "verdict": "accept", "text": "I saw Spandam"}
+        ]
+    }
+    got = decisions.ruling_for(store, "x")
+    assert got["resolved"] is True
+    assert got["verdict"] == "accept"
+    assert got["text"] == "I saw Spandam"

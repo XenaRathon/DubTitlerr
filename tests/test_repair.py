@@ -2735,30 +2735,162 @@ def test_an_approval_orphaned_by_a_new_proposal_is_queued_not_silent(tmp_path, m
     assert stale[0]["model"] == repair.MODEL, "and which model moved the goalposts"
 
 
-def test_a_superseded_rejection_is_not_flagged_as_stale(tmp_path, monkeypatch):
-    """The boundary, and the reason this is narrowed to APPROVALS. `lookup`'s docstring
-    exists to stop one rejection suppressing the proposal that fixes the line -- a new
-    proposal arriving after a rejection is the DESIGNED flow, not drift. Flagging those
-    would bury the real signal in noise."""
-    stem = str(tmp_path / "ep_superseded")
-    conf_path = stem + repair.CONF_SUFFIX
-    srt_path = stem + repair.SRT_SUFFIX
-    _write_conf(
-        conf_path,
-        srt_path,
-        [{"start": 0.0, "end": 4.0, "text": "I saw spondum", "avg_logprob": -0.9, "no_speech_prob": 0.1}],
-    )
-    store = _store("I saw spondum", "I saw Spandam", "reject")
+def _run_ruled_case(tmp_path, monkeypatch, name, store, model_output, names=()):
+    """One target card whose model now proposes ``model_output``; return srt, summary and queue."""
+    stem, conf_path = _one_target(tmp_path, name)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / (name + ".mkv")))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=list(names)))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: model_output)
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
-    monkeypatch.setattr(repair, "REPAIR_UNANCHORED", True)
-    monkeypatch.setattr(repair, "llm", lambda *a, **k: "I saw Spandine")
-    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_superseded.mkv"))
-    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
-    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
-
     assert repair.process(conf_path) == "repaired"
-    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
-    assert summary["verdict_stale_proposal"] == 0
+    return (
+        stem,
+        open(stem + repair.SRT_SUFFIX).read(),
+        json.load(open(stem + ".dubtitles.repair-summary.json")),
+        unresolved.items(stem),
+    )
+
+
+def test_a_stale_accept_verdict_ships_the_approved_wording_and_queues_the_new_proposal(tmp_path, monkeypatch):
+    """A human accepted the model's wording at review time. The rebuild's model now proposes
+    different wording: the approved wording must ship and the unseen proposal must be queued,
+    not shipped in its place."""
+    store = _store("I saw spondum", "I saw Spandam", "accept")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_stale_accept", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam" in srt, "the human-approved wording must ship"
+    assert "Spandine" not in srt, "the unseen new proposal must not ship"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["original_text"] == "I saw spondum"
+    assert stale[0]["proposed_text"] == "I saw Spandine", "the new proposal is visible to the reviewer"
+    assert stale[0]["approved_text"] == "I saw Spandam"
+    assert [e for e in queued if e.get("stage") == "repair_applied"] == [], "the new proposal must not be queued as applied"
+
+
+def test_a_stale_force_verdict_ships_the_approved_wording_verbatim(tmp_path, monkeypatch):
+    store = _store("I saw spondum", "I saw Spandam", "force")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_stale_force", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam" in srt, "the forced wording must ship even when the model moved on"
+    assert "Spandine" not in srt, "the unseen new proposal must not ship"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    assert stale[0]["approved_text"] == "I saw Spandam"
+
+
+def test_a_stale_correct_verdict_ships_the_human_text_and_queues_the_new_proposal(tmp_path, monkeypatch):
+    store = _store("I saw spondum", "I saw Spandam", "correct", text="I saw Spandam now")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_stale_correct", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam now" in srt, "the human's own wording must ship"
+    assert "Spandine" not in srt, "the unseen new proposal must not ship"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    assert stale[0]["approved_text"] == "I saw Spandam now"
+
+
+def test_a_superseded_rejection_ships_the_original_text_and_queues_the_new_proposal(tmp_path, monkeypatch):
+    """A rejection is a human ruling on the line, not merely on the old proposal. A new
+    proposal must not ship past it, and must stay visible for the reviewer to rule on."""
+    store = _store("I saw spondum", "I saw Spandam", "reject")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_superseded", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw spondum" in srt, "the original text stands after a rejection"
+    assert "Spandine" not in srt, "the new proposal must not ship past the human's rejection"
+    assert summary["verdict_reject"] == 1
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["original_text"] == "I saw spondum"
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    assert [e for e in queued if e.get("stage") == "repair_applied"] == []
+
+
+def test_the_latest_dated_ruling_wins_across_verdict_types(tmp_path, monkeypatch):
+    """One original can hold rulings made against several proposals. File order is not
+    authority; the latest dated ruling is, even when the model returns the older wording."""
+    orig = "I saw spondum"
+    store = _store(orig, "I saw Spandine", "accept")
+    store = decisions.record(store, orig, "I saw Spandam", "correct", text="I saw Spandam there")
+    store["decisions"][0]["at"] = 100.0
+    store["decisions"][1]["at"] = 200.0
+    store["decisions"].reverse()  # file order is the trap, not the ordering rule
+
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_latest", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam there" in srt, "the latest dated ruling must win"
+    assert "I saw Spandine" not in srt, "the older accepted wording must not shadow the newer correction"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1 and stale[0]["proposed_text"] == "I saw Spandine"
+
+
+def test_an_unresolvable_ruling_keeps_the_original_text_and_queues(tmp_path, monkeypatch):
+    """Two undated rulings for one original cannot be ordered. Keep the ASR text and queue
+    the new proposal rather than guessing which human wording was meant."""
+    orig = "I saw spondum"
+    store = {
+        "decisions": [
+            {"orig": decisions.key(orig), "proposed": decisions.key("I saw Spandine"), "verdict": "accept", "text": "I saw Spandine"},
+            {"orig": decisions.key(orig), "proposed": decisions.key("I saw Spandam"), "verdict": "correct", "text": "I saw Spandam there"},
+        ]
+    }
+
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_unresolvable", store, "I saw Spandine now", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw spondum" in srt, "an unresolvable ruling must not guess"
+    assert "I saw Spandine now" not in srt, "the new proposal must not ship on an unresolvable ruled line"
+    assert summary["verdict_owed"] == 1
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1 and stale[0]["proposed_text"] == "I saw Spandine now"
+
+
+def test_a_legacy_accept_without_verbatim_wording_fails_closed(tmp_path, monkeypatch):
+    """An accept entry made before `record` saved verbatim wording cannot ship approved text.
+    Keep the ASR text and queue the new proposal rather than inventing or shipping folded text."""
+    orig = "I saw spondum"
+    store = {
+        "decisions": [
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("I saw Spandam"),
+                "verdict": "accept",
+                "run": "review",
+                "at": 100.0,
+            }
+        ]
+    }
+
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_legacy_accept", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw spondum" in srt, "missing approved wording is unresolvable, not a guess"
+    assert "Spandine" not in srt
+    assert summary["verdict_owed"] == 1
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1 and stale[0]["proposed_text"] == "I saw Spandine"
 
 
 def test_a_first_run_with_no_anchor_says_so_loudly(tmp_path, monkeypatch, capsys):
