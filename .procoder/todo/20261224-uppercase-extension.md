@@ -3,7 +3,7 @@
 Status: open
 Created: 2026-12-24
 Type: code
-Review: single
+Review: full
 Route: none
 Assigned: coder (code-coder)
 Reason: free.
@@ -67,3 +67,25 @@ Outcome: fixes the two reviewer nits on `0adc382`. The status dashboard now uses
 
 3. **Escalations.**
    - None. The previous escalation about `review_status.py::_find_video` is resolved; both files were touched under the reviewer-fix brief's permission.
+
+### Result (round 3)
+
+Outcome: hardens the case-only unlink guard for CIFS `noserverino`, logs `samefile`/`listdir` failures with both file names, and brings the status dashboard read budget and its test in line with the mixed-case directory listing.
+
+1. **What changed.**
+   - `mux.py`: added `_only_case_differs()`; when cleanup names differ only by case and `os.path.samefile` returns false, `os.listdir(dirname)` must show both exact basenames as separate entries before the old original is removed. A `samefile` `OSError` now logs a `WARNING` naming both files and the error and keeps the original; a `listdir` error or a single directory entry also logs a warning and keeps it.
+   - `specs/webui-status-dashboard/spec.md`: both read-budget lines now allow the one `os.listdir` only when the video extension differs in case; the no-`os.walk` rule is unchanged.
+   - `tests/test_mux.py`: parametrized the case-insensitive-mount test over `samefile` true and false (`noserverino`), added a `listdir` failure test, a `samefile` `PermissionError` warning/both-files test, and a case-sensitive both-spellings test that still removes the old original.
+   - `tests/test_review_status.py`: `test_status_cost_bound` now counts `os.listdir` against the episode directory and adds a mixed-case `.MKV` probe asserting one listing and at most 10 touches, while the lower-case probe stays at zero listings and at most 9 touches.
+   - `changelog.d/uppercase-ext.md`: mentions the directory-entry guard and failure warning.
+   - Commits: `b7d3f24` tests first; `487d361` fix + spec + budget test + changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: `pytest tests/test_mux.py::test_mux_on_a_case_insensitive_mount_does_not_remove_the_muxed_video tests/test_mux.py::test_case_only_names_keep_orig_when_listdir_cannot_show_both_spellings tests/test_mux.py::test_samefile_error_logs_a_warning_and_keeps_both_videos` -> `3 failed` (the false `samefile` CIFS case and listdir-failure case deleted `ep.MKV`; the samefile error emitted no warning).
+   - Targeted after fix: `pytest tests/test_mux.py tests/test_review_status.py tests/test_merge_pass.py tests/test_common.py -o addopts="" -q --disable-warnings` -> `230 passed in 36.78s`, exit 0; `ruff check` and `ruff format --check` clean on the changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6960 passed, 1 skipped, 2 warnings in 407.26s`, exit 0.
+   - Gate (`git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 280 hygiene finding(s) (0 blocking)`.
+   - Reviewer items: (1) case-only names remove the original only when `test_case_only_names_remove_orig_when_listdir_shows_both_spellings` sees both entries; the `samefile-false-cifs-inode` and listdir-failure tests keep the single muxed entry. (2) `test_samefile_error_logs_a_warning_and_keeps_both_videos` asserts the `WARNING` contains `ep.mp4`, `ep.mkv` and the error, and both files remain. (3) spec lines 11 and 67 state the one mixed-case listing, and `test_status_cost_bound` counts that listing (`listings[probed_upper] == 1`, touches <= 10; lower-case listings == 0, touches <= 9).
+
+3. **Escalations.**
+   - None.
