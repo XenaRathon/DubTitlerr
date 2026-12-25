@@ -1307,43 +1307,109 @@ def _p95(values):
     return s[min(len(s) - 1, round(0.95 * (len(s) - 1)))]
 
 
-def apply_human_text(c, store, stem, words_doc=None):
+def _card_ruling(c, store, stem, queued):
+    """The ruling that applies to this card in this episode's own resolved queue, or None.
+
+    ``decisions.ruling_for`` applies the episode+line_start / queue gate; this wrapper adds
+    the card's source_start (audio anchor) and DECISIONS_APPLY guard."""
+    if not DECISIONS_APPLY:
+        return None
+    if queued is None:
+        queued = unresolved.items(stem)
+    return decisions.ruling_for(
+        store,
+        c["text"],
+        episode=stem,
+        line_start=c.get("start"),
+        queue=queued,
+        source_start=c.get("source_start", c.get("start")),
+    )
+
+
+def apply_human_text(c, store, stem, words_doc=None, queued=None):
     """A card the repair loop is about to SKIP: ship the human's wording if one is stored.
 
     `decisions.lookup` sits further down the loop and needs both sides of the pair, so a card
     that skips -- no fansub anchor, or `llm()` returned "" on a transport failure -- never
     reaches it. `process` then rebuilds the srt from conf.json, replacing a reviewer's typed
-    correction with raw ASR. `decisions.corrected_text` answers on the orig alone, which is
-    safe for `correct` and only for it.
+    correction with raw ASR.
+
+    In an episode whose own queue resolved this line, `decisions.ruling_for` resolves the
+    newest ruling for this episode/line (or the legacy pair named by this episode's resolved
+    queue entry); `correct`, `force` and `accept` ship the stored verbatim wording, while
+    `reject` and unresolvable cases keep the ASR text and stay owed and visible.
+
+    Outside that episode's own resolved queue, the origin/main fallback is kept exactly:
+    only `correct`/`force` wording is rescued on orig alone, and any other stored verdict
+    still counts as owed.
 
     Returns the summary bucket this card belongs in, or None when nothing was stored and the
     caller keeps its own. "owed" is the outcome that must never be silent again: a human had
     ruled on the line, and this path could not act on it.
 
-    `force` is rescued here too, via `decisions.forced_text`. It is the verdict a reviewer
-    escalates to precisely because the automated checks would refuse the line, so losing it
-    on a skipped card is the worst version of this bug, not a lesser one -- measured on
-    MARRIAGETOXIN S01E10, where every forced verdict on a skipped card shipped raw ASR.
-    `accept` is deliberately NOT rescued: it endorses the MODEL's wording for a proposal
-    this card no longer has, which is the case `corrected_text`'s docstring rules out.
-
     fits_card is NOT bypassed. C1 keeps card timing immutable for humans too, exactly as it
     does for the verdict path below."""
     if not DECISIONS_APPLY:
         return None
+    resolved = _card_ruling(c, store, stem, queued)
+    if resolved is not None:
+        text = resolved["text"]
+        if resolved["resolved"] and resolved["verdict"] in ("correct", "force", "accept") and text.strip():
+            if not fits_card(text, c["end"] - c["start"], c["text"]):
+                cw = card_split.card_words(words_doc, c["start"], c["end"])
+                split = card_split.find_legal_split(text, c["start"], c["end"], cw)
+                if split is None:
+                    unresolved.record(
+                        stem,
+                        "repair",
+                        "verdict_unfittable",
+                        original_text=c["text"],
+                        proposed_text=text,
+                        source_start=c.get("source_start", c["start"]),
+                        source_end=c.get("source_end", c["end"]),
+                    )
+                    return "unfittable"
+                c["_split"] = split
+            c["text"] = text
+            return "rescued"
+        unresolved.record(
+            stem,
+            "repair",
+            "verdict_owed",
+            original_text=c["text"],
+            source_start=c.get("source_start", c["start"]),
+            source_end=c.get("source_end", c["end"]),
+        )
+        return "owed"
+    # Outside this episode's own resolved queue: origin/main's skipped-card rescue.
     text = decisions.corrected_text(store, c["text"]) or decisions.forced_text(store, c["text"])
     if text:
         if not fits_card(text, c["end"] - c["start"], c["text"]):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
             split = card_split.find_legal_split(text, c["start"], c["end"], cw)
             if split is None:
-                unresolved.record(stem, "repair", "verdict_unfittable", original_text=c["text"], proposed_text=text)
+                unresolved.record(
+                    stem,
+                    "repair",
+                    "verdict_unfittable",
+                    original_text=c["text"],
+                    proposed_text=text,
+                    source_start=c.get("source_start", c["start"]),
+                    source_end=c.get("source_end", c["end"]),
+                )
                 return "unfittable"
             c["_split"] = split
         c["text"] = text
         return "rescued"
     if decisions.for_orig(store, c["text"]):
-        unresolved.record(stem, "repair", "verdict_owed", original_text=c["text"])
+        unresolved.record(
+            stem,
+            "repair",
+            "verdict_owed",
+            original_text=c["text"],
+            source_start=c.get("source_start", c["start"]),
+            source_end=c.get("source_end", c["end"]),
+        )
         return "owed"
     return None
 
@@ -1376,6 +1442,37 @@ def process(conf_path):
 
 
 SUPERSEDED_NOTE = "superseded by a newer proposal"
+
+
+def record_stale_proposal(stem, c, proposal, approved_text=None):
+    """Record a model proposal that differs from a human ruling on this line, so the reviewer
+    can see and rule on it. The rebuild ships the human outcome instead.
+
+    One pending stale-proposal row per line/new-proposal pair: the sweep re-runs repair on a
+    held episode and must not append a fresh copy every time."""
+    orig_key, prop_key = decisions.key(c["text"]), decisions.key(proposal)
+    for entry in unresolved.items(stem):
+        if (
+            entry.get("stage") == "repair"
+            and entry.get("reason") == "verdict_stale_proposal"
+            and not entry.get("resolved")
+            and decisions.key(entry.get("original_text", "")) == orig_key
+            and decisions.key(entry.get("proposed_text", "")) == prop_key
+        ):
+            return False
+    unresolved.record(
+        stem,
+        "repair",
+        "verdict_stale_proposal",
+        original_text=c["text"],
+        proposed_text=proposal,
+        approved_text=approved_text if approved_text else None,
+        source_start=c.get("source_start", c["start"]),
+        source_end=c.get("source_end", c["end"]),
+        model=MODEL,
+        avg_logprob=c.get("avg_logprob"),
+    )
+    return True
 
 
 def queue_proposal(stem, queued, original, proposed, **fields):
@@ -1504,6 +1601,10 @@ def _process_episode(conf_path):
     # a file read, and the per-card path already pays a network round-trip per LLM call.
     # An absent or unreadable store is {} -- every install that has never reviewed anything.
     store, _ = decisions.decisions_for(video)
+    # Snapshot this episode's own queue BEFORE this run rewrites the srt or appends to the
+    # queue: original-only ruling application is allowed only for lines this episode's own
+    # queue has already resolved (source_start matching when recorded).
+    _ruled_queue = unresolved.items(stem)
     # Remove line verdicts are episode-and-line-scoped and must survive THIS rebuild: merge_pass
     # runs repair.py against the full conf.json before signs and mux, so a renderer that
     # ignored removals would put every removed card straight back into the shipped srt.
@@ -1543,7 +1644,15 @@ def _process_episode(conf_path):
     # [F-2, F8] The queue's history is consulted by STATE, not by presence (see queue_proposal): a pair settles a line only when a
     # human resolved it or it is still pending. A pair the queue merely superseded is reopened if the model proposes it again.
     targets = [(i, c) for i, c in enumerate(conf) if not removed_flags[i] and is_target(c, gloss)]
-    if not conf or (not targets and not any(removed_flags) and not unmatched_removals):
+    # A card a human ruled on keeps that ruling even if it is no longer a model target (for
+    # example the confidence threshold or glossary changed since review). Those cards need no
+    # model call; they still have to reach the render pass instead of the early clean exit.
+    ruled_non_targets = []
+    if DECISIONS_APPLY and store.get("decisions"):
+        for i, c in enumerate(conf):
+            if not removed_flags[i] and not is_target(c, gloss) and _card_ruling(c, store, stem, _ruled_queue) is not None:
+                ruled_non_targets.append((i, c))
+    if not conf or (not targets and not ruled_non_targets and not any(removed_flags) and not unmatched_removals):
         return "clean"  # nothing to repair (e.g. S15E01)
     ivals = dialogue_intervals(video) if targets else []
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
@@ -1574,9 +1683,9 @@ def _process_episode(conf_path):
     # would quietly exceed the sum of the others and the residual would be unexplained.
     verdict_reject = 0  # a stored `reject`: settled by a human, nothing shipped
     verdict_rescued = 0  # a SKIPPED card whose stored human text was shipped anyway (A4)
-    verdict_owed = 0  # skipped, a human had ruled, and this path could not act on it (A4)
+    verdict_owed = 0  # a ruled line this path could not act on (skipped, ambiguous or missing wording)
     verdict_unfittable = 0  # an applying verdict refused by fits_card (C1)
-    verdict_stale = 0  # the human approved OTHER wording for this line; the model moved on
+    verdict_stale = 0  # the model proposed different wording on a line a human had ruled on
     repaired_lines = []  # A10: per-line detail for the summary
     for pos, (i, c) in enumerate(targets):
         if _deadline_passed():
@@ -1609,7 +1718,7 @@ def _process_episode(conf_path):
         else:
             ref = overlap_ref(ivals, c.get("source_start", c["start"]), c.get("source_end", c["end"]))
         if skips_unanchored(ref, gloss):
-            bucket = apply_human_text(c, store, stem, words_doc)
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
             if bucket == "rescued":
                 verdict_rescued += 1
                 continue
@@ -1656,7 +1765,7 @@ def _process_episode(conf_path):
             unreachable += 1
             streak += 1
             new = ""
-            bucket = apply_human_text(c, store, stem, words_doc)
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
             if bucket == "rescued":
                 verdict_rescued += 1
             elif bucket == "unfittable":
@@ -1677,7 +1786,7 @@ def _process_episode(conf_path):
         if was_rejected:
             rejected_4xx += 1
         if not new:
-            bucket = apply_human_text(c, store, stem, words_doc)
+            bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
             if bucket == "rescued":
                 verdict_rescued += 1
                 continue
@@ -1689,56 +1798,65 @@ def _process_episode(conf_path):
                 continue
             llm_empty += 1
             unresolved.record(
-                stem, "repair", "llm_empty", original_text=c["text"], reference=ref[:120], avg_logprob=c.get("avg_logprob")
+                stem,
+                "repair",
+                "llm_empty",
+                original_text=c["text"],
+                reference=ref[:120],
+                source_start=c.get("source_start", c["start"]),
+                source_end=c.get("source_end", c["end"]),
+                avg_logprob=c.get("avg_logprob"),
             )
             continue
-        # [S-4] A human already ruled on this exact (original, proposal) pair. Consulted
-        # HERE -- after glossary.correct() has canonicalised `new`, before accept_repair
-        # judges it -- because the verdict was recorded against the corrected proposal.
-        # Placed above the correction it would key on raw model output and miss silently.
-        # No `and store` short-circuit: the consult runs whether or not anything is stored,
-        # so the path cannot quietly become dead code on the installs where it matters least
-        # to test and most to keep working. lookup() on {} returns None off an empty list.
-        verdict = decisions.lookup(store, c["text"], new) if DECISIONS_APPLY else None
-        ruling = verdict.get("verdict") if verdict else None
-        human_text = verdict.get("text", "") if verdict else ""
-        if verdict is None and DECISIONS_APPLY:
-            # The human APPROVED wording for this original, and the model has since
-            # proposed different wording. `lookup` needs both sides, so their approval does
-            # not apply here -- and `accept_repair` below will judge the new proposal on its
-            # own merits and may well ship it. That is not wrong, but it is invisible: the
-            # store still shows the line as settled, and the reviewer is never told that
-            # what shipped is not what they approved.
-            #
-            # Measured 2026-09-02 on MARRIAGETOXIN S01E10, moving REPAIR_MODEL from
-            # nanbeige4.2-3b to qwen3-4b-instruct: two approved verdicts were orphaned this
-            # way and the log recorded `repair_applied / accepted` for wording the reviewer
-            # had never seen. The proposal side of the key is MODEL OUTPUT, so changing the
-            # model rewrites the key for every line in the library at once.
-            #
-            # Only an ORPHANED APPROVAL is recorded. A superseded `reject` is the designed
-            # flow -- `lookup`'s docstring exists to stop one rejection suppressing the
-            # proposal that fixes the line -- and flagging those would bury this in noise.
-            stale = [e for e in decisions.for_orig(store, c["text"]) if e.get("verdict") in APPLYING]
-            if stale:
-                unresolved.record(
-                    stem,
-                    "repair",
-                    "verdict_stale_proposal",
-                    original_text=c["text"],
-                    proposed_text=new,
-                    approved_text=(stale[-1].get("text") or stale[-1].get("proposed") or ""),
-                    model=MODEL,
-                    avg_logprob=c.get("avg_logprob"),
-                )
+        # [S-4] A human already ruled on this line. Consulted HERE -- after glossary.correct()
+        # has canonicalised `new`, before accept_repair judges it. In an episode whose own
+        # queue has resolved the line, the episode/line_start/queue-pair ruling decides the
+        # outcome even when the rebuild's model proposes different wording. Everywhere else
+        # the exact-pair lookup and stale-approval note are origin/main behaviour unchanged.
+        resolved = _card_ruling(c, store, stem, _ruled_queue)
+        ruling = None
+        human_text = ""
+        if resolved is None:
+            verdict = decisions.lookup(store, c["text"], new) if DECISIONS_APPLY else None
+            ruling = verdict.get("verdict") if verdict else None
+            human_text = verdict.get("text", "") if verdict else ""
+            if verdict is None and DECISIONS_APPLY:
+                stale = [e for e in decisions.for_orig(store, c["text"]) if e.get("verdict") in APPLYING]
+                if stale:
+                    approved = stale[-1].get("text") or stale[-1].get("proposed") or ""
+                    record_stale_proposal(stem, c, new, approved)
+                    verdict_stale += 1
+            if ruling == "reject":
+                verdict_reject += 1
+                continue
+            if ruling == "correct":
+                new = human_text or new
+        else:
+            if not resolved["resolved"]:
+                # Several undated rulings, a tie, an unknown verdict or missing verbatim wording:
+                # keep the original text, count the line as owed, and queue the new proposal so
+                # the reviewer sees it. Never guess a wording and never ship the new proposal.
+                record_stale_proposal(stem, c, new)
                 verdict_stale += 1
-        if ruling == "reject":
-            # Settled: not applied, and NOT re-queued. Re-queueing it would show the
-            # reviewer a line they have already ruled on, every run, forever.
-            verdict_reject += 1
-            continue
-        if ruling == "correct":
+                verdict_owed += 1
+                continue
+            chosen = resolved["entry"]
+            ruling = resolved["verdict"]
+            human_text = resolved["text"]
+            if isinstance(chosen, dict) and chosen.get("proposed") != decisions.key(new):
+                # The model moved on from the proposal this ruling names. Record the new
+                # proposal for the reviewer; it never ships on the ruled line.
+                record_stale_proposal(stem, c, new, human_text if ruling in APPLYING else None)
+                verdict_stale += 1
+            if ruling == "reject":
+                # Settled: the ASR text stands and the new proposal does not ship.
+                verdict_reject += 1
+                continue
+            # correct / force / accept all ship the stored verbatim human outcome (for
+            # correct that is the typed wording; for force/accept the approved wording).
             new = human_text or new
+        # No human ruling: the lookup is a no-op and the model's proposal proceeds to
+        # accept_repair exactly as before.
         # C1, and the exact boundary of what a human verdict may overrule. Every verdict in
         # APPLYING bypasses accept_repair -- its length band and borrow limit are
         # heuristics standing in for a reader who is now present -- but NONE bypasses
@@ -1762,6 +1880,8 @@ def _process_episode(conf_path):
                     "decision_unfittable",
                     original_text=c["text"],
                     proposed_text=new,
+                    source_start=c.get("source_start", c["start"]),
+                    source_end=c.get("source_end", c["end"]),
                     avg_logprob=c.get("avg_logprob"),
                 )
                 verdict_unfittable += 1
@@ -1802,6 +1922,8 @@ def _process_episode(conf_path):
                     original_text=c["text"],
                     proposed_text=new,
                     reference=ref[:120],
+                    source_start=c.get("source_start", c["start"]),
+                    source_end=c.get("source_end", c["end"]),
                     avg_logprob=c.get("avg_logprob"),
                     guard=guard_name,
                     **dismissed_fields,
@@ -1868,6 +1990,8 @@ def _process_episode(conf_path):
                     c["text"],
                     new,
                     reference=ref[:120] or None,
+                    source_start=c.get("source_start", c["start"]),
+                    source_end=c.get("source_end", c["end"]),
                     avg_logprob=c.get("avg_logprob"),
                 )
             c["text"] = new
@@ -1917,6 +2041,42 @@ def _process_episode(conf_path):
         )
         write_stage(stem, "repair", "refused", "prior-repairs")
         return "refused"
+    # Apply human rulings to ruled cards the model loop did not visit. No proposal exists
+    # there, so there is no new proposal to queue; the ruling's own outcome is authoritative.
+    for _i, c in ruled_non_targets:
+        resolved = _card_ruling(c, store, stem, _ruled_queue)
+        if resolved is None:
+            continue
+        if not resolved["resolved"] or resolved["verdict"] == "reject":
+            if not resolved["resolved"]:
+                unresolved.record(
+                    stem,
+                    "repair",
+                    "verdict_owed",
+                    original_text=c["text"],
+                    source_start=c.get("source_start", c["start"]),
+                    source_end=c.get("source_end", c["end"]),
+                )
+            continue
+        text = resolved["text"]
+        if not fits_card(text, c["end"] - c["start"], c["text"]):
+            cw = card_split.card_words(words_doc, c["start"], c["end"])
+            split = card_split.find_legal_split(text, c["start"], c["end"], cw)
+            if split is None:
+                unresolved.record(
+                    stem,
+                    "repair",
+                    "decision_unfittable",
+                    original_text=c["text"],
+                    proposed_text=text,
+                    source_start=c.get("source_start", c["start"]),
+                    source_end=c.get("source_end", c["end"]),
+                    avg_logprob=c.get("avg_logprob"),
+                )
+                continue
+            c["_split"] = split
+        c["text"] = text
+
     # rewrite srt from (possibly repaired) conf rows. conf.json stores text FLATTENED
     # (generate.py replaces '\n' with ' '), so re-wrap here or every episode that
     # passes through repair ships as unwrapped single lines -- which is exactly what

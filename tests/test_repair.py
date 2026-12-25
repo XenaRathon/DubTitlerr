@@ -1803,6 +1803,25 @@ def _store(orig, proposed, verdict, text=""):
     return decisions.record({}, orig, proposed, verdict, text=text)
 
 
+def _seed_resolved_queue(stem, original, proposed, source_start=None):
+    """Put one human-resolved entry in this episode's own queue."""
+    unresolved.record(
+        stem,
+        "repair",
+        "rejected_guard",
+        original_text=original,
+        proposed_text=proposed,
+        source_start=source_start,
+    )
+    assert unresolved.resolve(stem, len(unresolved.items(stem)) - 1, accept=True)
+
+
+def _seed_store_queue(stem, store, original="I saw spondum", source_start=None):
+    """Seed this episode's resolved queue from the pairs in a legacy store."""
+    for decision in store.get("decisions", []):
+        _seed_resolved_queue(stem, original, decision.get("proposed") or "old proposal", source_start=source_start)
+
+
 def _one_target(tmp_path, name, text="I saw spondum"):
     """One mid-confidence card on a 2.0s display window -- is_target() picks it up."""
     stem = str(tmp_path / name)
@@ -2450,7 +2469,7 @@ def test_repair_outputs_have_the_sidecar_mode_and_unchanged_rendering(tmp_path, 
         assert os.stat(stem + suffix).st_mode & 0o777 == common.SIDECAR_MODE, suffix
     assert open(srt_path).read().startswith("1\n00:00:00,000 --> 00:00:01,500\n")
     assert open(stem + ".dubtitles.repair.csv", newline="").read().startswith("orig,repaired,ref,latency_ms\r\n")
-    assert open(stem + ".dubtitles.repair-summary.json").read().startswith("{\n  \"targets\"")
+    assert open(stem + ".dubtitles.repair-summary.json").read().startswith('{\n  "targets"')
 
 
 def test_the_refusal_is_narrow_and_a_quiet_episode_still_rewrites(tmp_path, monkeypatch):
@@ -2670,11 +2689,36 @@ def test_a_forced_verdict_on_a_skipped_card_still_ships(tmp_path, monkeypatch):
     assert summary["verdict_rescued"] == 1 and summary["verdict_owed"] == 0
 
 
-def test_an_accept_verdict_on_a_skipped_card_is_owed_not_guessed(tmp_path, monkeypatch):
-    """The boundary of the rescue. `accept` endorses the MODEL's wording for a proposal this
-    card no longer has -- answering it on the original alone would ship text the reviewer
-    approved in a context that no longer exists. It stays owed, and stays visible."""
+def test_an_accept_verdict_on_a_skipped_card_in_its_own_episode_ships_the_approved_wording(tmp_path, monkeypatch):
+    """S1: an accepted repair in an episode whose own queue resolved the line is the stored
+    approved wording. A skipped card (no proposal this run) still ships that wording rather
+    than falling back to ASR."""
     stem = str(tmp_path / "ep_accept")
+    conf_path = stem + repair.CONF_SUFFIX
+    srt_path = stem + repair.SRT_SUFFIX
+    _write_conf(
+        conf_path,
+        srt_path,
+        [{"start": 0.0, "end": 4.0, "text": "I saw spondum", "avg_logprob": -0.9, "no_speech_prob": 0.1}],
+    )
+    store = _store("I saw spondum", "I saw Spandam", "accept")
+    _seed_resolved_queue(stem, "I saw spondum", "I saw Spandam", source_start=0.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "REPAIR_UNANCHORED", False)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_accept.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
+
+    assert repair.process(conf_path) == "repaired"
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["verdict_rescued"] == 1 and summary["verdict_owed"] == 0
+    assert "I saw Spandam" in open(srt_path).read(), "the approved wording must ship, not the ASR text"
+
+
+def test_an_accept_verdict_on_a_skipped_card_outside_its_own_episode_stays_owed(tmp_path, monkeypatch):
+    """Outside the ruled episode, behaviour stays origin/main: only correct/force wording
+    is rescued on a skipped card, and accept stays visible as owed."""
+    stem = str(tmp_path / "ep_accept_other")
     conf_path = stem + repair.CONF_SUFFIX
     srt_path = stem + repair.SRT_SUFFIX
     _write_conf(
@@ -2685,13 +2729,13 @@ def test_an_accept_verdict_on_a_skipped_card_is_owed_not_guessed(tmp_path, monke
     store = _store("I saw spondum", "I saw Spandam", "accept")
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
     monkeypatch.setattr(repair, "REPAIR_UNANCHORED", False)
-    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_accept.mkv"))
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_accept_other.mkv"))
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"]))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
 
     assert repair.process(conf_path) == "repaired"
     summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
-    assert summary["verdict_owed"] == 1, "owed, so the reviewer is told rather than guessed for"
+    assert summary["verdict_owed"] == 1
     assert "I saw spondum" in open(srt_path).read()
 
 
@@ -2735,30 +2779,572 @@ def test_an_approval_orphaned_by_a_new_proposal_is_queued_not_silent(tmp_path, m
     assert stale[0]["model"] == repair.MODEL, "and which model moved the goalposts"
 
 
-def test_a_superseded_rejection_is_not_flagged_as_stale(tmp_path, monkeypatch):
-    """The boundary, and the reason this is narrowed to APPROVALS. `lookup`'s docstring
-    exists to stop one rejection suppressing the proposal that fixes the line -- a new
-    proposal arriving after a rejection is the DESIGNED flow, not drift. Flagging those
-    would bury the real signal in noise."""
-    stem = str(tmp_path / "ep_superseded")
-    conf_path = stem + repair.CONF_SUFFIX
-    srt_path = stem + repair.SRT_SUFFIX
-    _write_conf(
-        conf_path,
-        srt_path,
-        [{"start": 0.0, "end": 4.0, "text": "I saw spondum", "avg_logprob": -0.9, "no_speech_prob": 0.1}],
-    )
-    store = _store("I saw spondum", "I saw Spandam", "reject")
+def _run_ruled_case(tmp_path, monkeypatch, name, store, model_output, names=()):
+    """One target card whose model now proposes ``model_output``; return srt, summary and queue.
+
+    The episode's own queue must hold a resolved entry for the line before a rebuild applies
+    a legacy original-only ruling; the model loop then also checks the exact pair fallback
+    in unruled episodes.
+    """
+    stem, conf_path = _one_target(tmp_path, name)
+    _seed_store_queue(stem, store)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / (name + ".mkv")))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=list(names)))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: model_output)
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
-    monkeypatch.setattr(repair, "REPAIR_UNANCHORED", True)
-    monkeypatch.setattr(repair, "llm", lambda *a, **k: "I saw Spandine")
-    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_superseded.mkv"))
-    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    assert repair.process(conf_path) == "repaired"
+    return (
+        stem,
+        open(stem + repair.SRT_SUFFIX).read(),
+        json.load(open(stem + ".dubtitles.repair-summary.json")),
+        unresolved.items(stem),
+    )
+
+
+def test_a_ruled_card_that_is_no_longer_a_target_still_ships_the_human_outcome(tmp_path, monkeypatch):
+    """A human ruling must survive even when the card is no longer sent to the model (for
+    example the confidence threshold or glossary changed after review). It needs no model
+    call and must not be skipped by the early clean path."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "i saw spondum", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+        {"start": 2.0, "end": 4.0, "text": "he went thataway", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+        {"start": 4.0, "end": 6.0, "text": "the ship sailed", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+        {"start": 6.0, "end": 8.0, "text": "garbage here", "avg_logprob": 0.0, "no_speech_prob": 0.1},
+    ]
+    stem = str(tmp_path / "ep_ruled_non_target")
+    conf_path = stem + repair.CONF_SUFFIX
+    _write_conf(conf_path, stem + repair.SRT_SUFFIX, rows)
+    store = decisions.record({}, "i saw spondum", "i saw spandam", "correct", text="i saw spandam now")
+    store = decisions.record(store, "he went thataway", "he went that way", "accept")
+    store = decisions.record(store, "the ship sailed", "The ship has sailed", "force")
+    store = decisions.record(store, "garbage here", "garbage came here", "reject")
+    for row in rows:
+        decision = decisions.for_orig(store, row["text"])[0]
+        _seed_resolved_queue(stem, row["text"], decision["proposed"], source_start=row["start"])
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_ruled_non_target.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl())
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
+    monkeypatch.setattr(
+        repair,
+        "llm",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("a ruled non-target card must not call the model")),
+    )
 
     assert repair.process(conf_path) == "repaired"
-    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
-    assert summary["verdict_stale_proposal"] == 0
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert "i saw spandam now" in srt, "correct wording must survive target drift"
+    assert "he went that way" in srt, "accepted wording must survive target drift"
+    assert "The ship has sailed" in srt, "forced wording must survive target drift"
+    assert "garbage came here" not in srt, "rejected proposal must not ship"
+    assert "garbage here" in srt, "reject keeps the original text"
+
+
+def test_a_stale_accept_verdict_ships_the_approved_wording_and_queues_the_new_proposal(tmp_path, monkeypatch):
+    """A human accepted the model's wording at review time. The rebuild's model now proposes
+    different wording: the approved wording must ship and the unseen proposal must be queued,
+    not shipped in its place."""
+    store = _store("I saw spondum", "I saw Spandam", "accept")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_stale_accept", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam" in srt, "the human-approved wording must ship"
+    assert "Spandine" not in srt, "the unseen new proposal must not ship"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["original_text"] == "I saw spondum"
+    assert stale[0]["proposed_text"] == "I saw Spandine", "the new proposal is visible to the reviewer"
+    assert stale[0]["approved_text"] == "I saw Spandam"
+    assert [e for e in queued if e.get("stage") == "repair_applied"] == [], "the new proposal must not be queued as applied"
+
+
+def test_a_stale_force_verdict_ships_the_approved_wording_verbatim(tmp_path, monkeypatch):
+    store = _store("I saw spondum", "I saw Spandam", "force")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_stale_force", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam" in srt, "the forced wording must ship even when the model moved on"
+    assert "Spandine" not in srt, "the unseen new proposal must not ship"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    assert stale[0]["approved_text"] == "I saw Spandam"
+
+
+def test_a_stale_correct_verdict_ships_the_human_text_and_queues_the_new_proposal(tmp_path, monkeypatch):
+    store = _store("I saw spondum", "I saw Spandam", "correct", text="I saw Spandam now")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_stale_correct", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam now" in srt, "the human's own wording must ship"
+    assert "Spandine" not in srt, "the unseen new proposal must not ship"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    assert stale[0]["approved_text"] == "I saw Spandam now"
+
+
+def test_a_superseded_rejection_ships_the_original_text_and_queues_the_new_proposal(tmp_path, monkeypatch):
+    """A rejection is a human ruling on the line, not merely on the old proposal. A new
+    proposal must not ship past it, and must stay visible for the reviewer to rule on."""
+    store = _store("I saw spondum", "I saw Spandam", "reject")
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_superseded", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw spondum" in srt, "the original text stands after a rejection"
+    assert "Spandine" not in srt, "the new proposal must not ship past the human's rejection"
+    assert summary["verdict_reject"] == 1
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1
+    assert stale[0]["original_text"] == "I saw spondum"
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    assert [e for e in queued if e.get("stage") == "repair_applied"] == []
+
+
+def test_the_latest_dated_ruling_wins_across_verdict_types(tmp_path, monkeypatch):
+    """One original can hold rulings made against several proposals. File order is not
+    authority; the latest dated ruling is, even when the model returns the older wording."""
+    orig = "I saw spondum"
+    store = _store(orig, "I saw Spandine", "accept")
+    store = decisions.record(store, orig, "I saw Spandam", "correct", text="I saw Spandam there")
+    store["decisions"][0]["at"] = 100.0
+    store["decisions"][1]["at"] = 200.0
+    store["decisions"].reverse()  # file order is the trap, not the ordering rule
+
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_latest", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw Spandam there" in srt, "the latest dated ruling must win"
+    assert "I saw Spandine" not in srt, "the older accepted wording must not shadow the newer correction"
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1 and stale[0]["proposed_text"] == "I saw Spandine"
+
+
+def test_an_unresolvable_ruling_keeps_the_original_text_and_queues(tmp_path, monkeypatch):
+    """Two undated rulings for one original cannot be ordered. Keep the ASR text and queue
+    the new proposal rather than guessing which human wording was meant."""
+    orig = "I saw spondum"
+    store = {
+        "decisions": [
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("I saw Spandine"),
+                "verdict": "accept",
+                "text": "I saw Spandine",
+            },
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("I saw Spandam"),
+                "verdict": "correct",
+                "text": "I saw Spandam there",
+            },
+        ]
+    }
+
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_unresolvable", store, "I saw Spandine now", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw spondum" in srt, "an unresolvable ruling must not guess"
+    assert "I saw Spandine now" not in srt, "the new proposal must not ship on an unresolvable ruled line"
+    assert summary["verdict_owed"] == 1
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1 and stale[0]["proposed_text"] == "I saw Spandine now"
+
+
+def test_a_legacy_accept_without_verbatim_wording_fails_closed(tmp_path, monkeypatch):
+    """An accept entry made before `record` saved verbatim wording cannot ship approved text.
+    Keep the ASR text and queue the new proposal rather than inventing or shipping folded text."""
+    orig = "I saw spondum"
+    store = {
+        "decisions": [
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("I saw Spandam"),
+                "verdict": "accept",
+                "run": "review",
+                "at": 100.0,
+            }
+        ]
+    }
+
+    _, srt, summary, queued = _run_ruled_case(
+        tmp_path, monkeypatch, "ep_legacy_accept", store, "I saw Spandine", names=["Spandam", "Spandine"]
+    )
+
+    assert "I saw spondum" in srt, "missing approved wording is unresolvable, not a guess"
+    assert "Spandine" not in srt
+    assert summary["verdict_owed"] == 1
+    assert summary["verdict_stale_proposal"] == 1
+    stale = [e for e in queued if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1 and stale[0]["proposed_text"] == "I saw Spandine"
+
+
+def _episode_with_rows(tmp_path, name, rows):
+    stem = str(tmp_path / name)
+    conf_path = stem + repair.CONF_SUFFIX
+    _write_conf(conf_path, stem + repair.SRT_SUFFIX, rows)
+    return stem, conf_path
+
+
+def test_a_ruled_line_changes_only_the_episode_whose_own_queue_resolved_it(tmp_path, monkeypatch):
+    """B1: the same short line in two episodes. Only episode A's own queue has a resolved
+    entry for it, so only A applies the ruling; B keeps origin/main's clean result."""
+    rows = [{"start": 0.0, "end": 2.0, "text": "yeah", "avg_logprob": 0.0, "no_speech_prob": 0.1}]
+    stem_a, conf_a = _episode_with_rows(tmp_path, "ep_ruled_a", rows)
+    stem_b, conf_b = _episode_with_rows(tmp_path, "ep_ruled_b", rows)
+    store = _store("yeah", "yeah?", "correct", text="Yeah!")
+    _seed_resolved_queue(stem_a, "yeah", "yeah?", source_start=0.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl())
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
+    monkeypatch.setattr(
+        repair, "llm", lambda *a, **k: (_ for _ in ()).throw(AssertionError("non-target cards must not call the model"))
+    )
+
+    assert repair.process(conf_a) == "repaired"
+    assert "Yeah!" in open(stem_a + repair.SRT_SUFFIX).read()
+    assert repair.process(conf_b) == "clean", "another episode's ruling must not make this one non-clean"
+    assert open(stem_b + repair.SRT_SUFFIX).read() == ""
+
+
+def test_a_legacy_ruling_does_not_change_another_episodes_target_line(tmp_path, monkeypatch):
+    """B1 for the target path too: A's own queue resolved this short line and applies its
+    human wording; B never resolved it, so B keeps origin/main's pair-only behavior."""
+    rows = [{"start": 0.0, "end": 2.0, "text": "I saw spondum", "avg_logprob": -0.6, "no_speech_prob": 0.1}]
+    stem_a, conf_a = _episode_with_rows(tmp_path, "ep_target_a", rows)
+    stem_b, conf_b = _episode_with_rows(tmp_path, "ep_target_b", rows)
+    store = _store("I saw spondum", "I saw Spandam", "correct", text="A only wording")
+    _seed_resolved_queue(stem_a, "I saw spondum", "I saw Spandam", source_start=0.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_a) == "repaired"
+    assert "A only wording" in open(stem_a + repair.SRT_SUFFIX).read()
+    assert repair.process(conf_b) == "repaired"
+    srt_b = open(stem_b + repair.SRT_SUFFIX).read()
+    assert "A only wording" not in srt_b
+    assert "Spandine" in srt_b, "origin/main's exact-pair-miss path leaves the new model proposal in play"
+
+
+def test_two_episodes_rule_differently_on_the_same_pair_and_each_ships_its_own_wording(tmp_path, monkeypatch):
+    """WHICH: a new ruling carries episode + line_start, so A and B can rule differently on
+    the same pair without overwriting each other; each rebuild ships its own wording."""
+    rows = [{"start": 0.0, "end": 2.0, "text": "I saw spondum", "avg_logprob": -0.6, "no_speech_prob": 0.1}]
+    stem_a, conf_a = _episode_with_rows(tmp_path, "ep_own_a", rows)
+    stem_b, conf_b = _episode_with_rows(tmp_path, "ep_own_b", rows)
+    old_prop = "I saw Spandam"
+    store = decisions.record({}, "I saw spondum", old_prop, "correct", text="A human text", episode=stem_a, line_start=0.0)
+    store = decisions.record(store, "I saw spondum", old_prop, "correct", text="B human text", episode=stem_b, line_start=0.0)
+    assert len(store["decisions"]) == 2, "the replace key must include episode and line start"
+    _seed_resolved_queue(stem_a, "I saw spondum", old_prop, source_start=0.0)
+    _seed_resolved_queue(stem_b, "I saw spondum", old_prop, source_start=0.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_a) == "repaired"
+    srt_a = open(stem_a + repair.SRT_SUFFIX).read()
+    assert "A human text" in srt_a and "B human text" not in srt_a and "Spandine" not in srt_a
+    assert repair.process(conf_b) == "repaired"
+    srt_b = open(stem_b + repair.SRT_SUFFIX).read()
+    assert "B human text" in srt_b and "A human text" not in srt_b and "Spandine" not in srt_b
+
+
+def test_a_third_unreviewed_episode_gets_the_newest_pair_ruling_like_origin_main(tmp_path, monkeypatch):
+    """B3: two episodes rule one pair differently; a third episode with no ruling of its
+    own, whose model returns the exact pair, ships the newest ruling's outcome -- what
+    origin/main's pair-wide replace left behind."""
+    orig, old_prop = "I saw spondum", "I saw Spandam"
+    stem_c, conf_c = _one_target(tmp_path, "ep_third_unruled")
+    ep_a = "/media/Show/Season 1/E01"
+    ep_b = "/media/Show/Season 1/E02"
+    store = decisions.record({}, orig, old_prop, "correct", text="A episode wording", episode=ep_a, line_start=0.0)
+    store = decisions.record(store, orig, old_prop, "reject", episode=ep_b, line_start=0.0)
+    store["decisions"][0]["at"] = 100.0
+    store["decisions"][1]["at"] = 200.0
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: old_prop)
+
+    assert repair.process(conf_c) == "repaired"
+    srt = open(stem_c + repair.SRT_SUFFIX).read()
+    assert orig in srt and "A episode wording" not in srt and old_prop not in srt
+    summary = json.load(open(stem_c + ".dubtitles.repair-summary.json"))
+    assert summary["verdict_reject"] == 1
+
+
+def test_an_older_ruling_uses_its_episode_queue_pair_not_the_newest_showwide_ruling(tmp_path, monkeypatch):
+    """WHICH: when the stored rulings have no episode, only the (original, proposed) pair
+    named by this episode's resolved queue entry may decide the line -- not a newer ruling
+    for another proposal elsewhere in the show store."""
+    orig = "I saw spondum"
+    old_prop = "I saw Spandam"
+    store = decisions.record({}, orig, old_prop, "correct", text="old pair wording")
+    store = decisions.record(store, orig, "I saw Spandine", "correct", text="newest showwide wording")
+    store["decisions"][0]["at"], store["decisions"][1]["at"] = 100.0, 200.0
+    stem, conf_path = _one_target(tmp_path, "ep_legacy_pair")
+    _seed_resolved_queue(stem, orig, old_prop, source_start=0.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert "old pair wording" in srt
+    assert "newest showwide wording" not in srt, "an older ruling must not be replaced by the newest show-wide one"
+
+
+def test_a_legacy_ruling_matches_queue_source_start_within_one_episode(tmp_path, monkeypatch):
+    """The queue's source_start scopes a repeated line within one episode: the first card's
+    resolved entry changes only that occurrence, not its twin."""
+    orig = "I saw spondum"
+    rows = [
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+        {
+            "start": 5.0,
+            "end": 7.0,
+            "source_start": 5.0,
+            "source_end": 7.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem, conf_path = _episode_with_rows(tmp_path, "ep_repeat", rows)
+    store = _store(orig, "I saw Spandam", "correct", text="human first")
+    _seed_resolved_queue(stem, orig, "I saw Spandam", source_start=0.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert srt.count("human first") == 1, "only the source_start-matched occurrence inherits the ruling"
+    assert "Spandine" in srt, "the twin keeps origin/main's behavior"
+
+
+def test_an_own_scoped_ruling_matches_its_line_start_not_the_twins(tmp_path, monkeypatch):
+    """A new decision carries episode + line_start: the same original at another start in
+    the same episode is not that ruling's line."""
+    orig = "I saw spondum"
+    rows = [
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+        {
+            "start": 5.0,
+            "end": 7.0,
+            "source_start": 5.0,
+            "source_end": 7.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem, conf_path = _episode_with_rows(tmp_path, "ep_line_scope", rows)
+    store = decisions.record({}, orig, "I saw Spandam", "correct", text="only first", episode=stem, line_start=0.0)
+    _seed_resolved_queue(stem, orig, "I saw Spandam", source_start=0.0)
+    _seed_resolved_queue(stem, orig, "I saw Spandam", source_start=5.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert srt.count("only first") == 1
+    assert "Spandine" in srt
+
+
+def test_reviewing_a_repeated_line_once_keeps_it_on_every_occurrence(tmp_path, monkeypatch):
+    """S3 end to end: a real first pass queues ONE row for a repeated line; ruling once
+    through handle_decide_batch without line_start records both occurrences; a rebuild with
+    different model wording ships the human outcome on both cards."""
+    import review_server
+
+    orig = "I saw spondum"
+    rows = [
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+        {
+            "start": 5.0,
+            "end": 7.0,
+            "source_start": 5.0,
+            "source_end": 7.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem, conf_path = _episode_with_rows(tmp_path, "ep_repeat_review", rows)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: ({}, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandam")
+
+    assert repair.process(conf_path) == "repaired"
+    applied = [e for e in unresolved.items(stem) if e.get("stage") == "repair_applied"]
+    assert len(applied) == 1, "repair dedupes the repeated pair into one queue row"
+
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    entry = next(e for e in review_server.handle_episode(stem)["entries"] if e.get("original_text") == orig)
+    assert entry["starts"] == [0.0, 5.0]
+    res = review_server.handle_decide_batch(stem, [{"index": entry["index"], "verdict": "accept"}])
+    assert res["saved"] == 1 and not res.get("errors"), res
+
+    store = decisions.load("Show", str(tmp_path))
+    scoped = [d for d in store["decisions"] if d.get("orig") == decisions.key(orig) and d.get("episode") == stem]
+    assert sorted(d.get("line_start") for d in scoped) == [0.0, 5.0]
+
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert srt.count("I saw Spandam") == 2, "both occurrences ship the approved wording"
+    assert "Spandine" not in srt
+
+
+def test_a_shared_ruling_is_kept_in_every_listed_occurrence_and_no_other_episode(tmp_path, monkeypatch):
+    """I4 end to end: a Shared lines ruling keeps its outcome in every episode and occurrence
+    it lists when the model moves on, and an unlisted episode keeps origin/main behaviour."""
+    import review_server
+
+    orig, prop = "running forever Let's go", "Running forever. Let's go."
+    rows_100 = [
+        {
+            "start": 100.0,
+            "end": 102.0,
+            "source_start": 100.0,
+            "source_end": 102.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        }
+    ]
+    rows_a = [
+        *rows_100,
+        {
+            "start": 200.0,
+            "end": 202.0,
+            "source_start": 200.0,
+            "source_end": 202.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem_a, conf_a = _episode_with_rows(tmp_path, "ep_shared_a", rows_a)
+    stem_b, conf_b = _episode_with_rows(tmp_path, "ep_shared_b", rows_100)
+    stem_d, conf_d = _episode_with_rows(tmp_path, "ep_shared_d", rows_100)
+    for stem, starts in ((stem_a, [100.0, 200.0]), (stem_b, [100.0])):
+        unresolved.record(stem, "repair_applied", "accepted", original_text=orig, proposed_text=prop, source_start=starts[0])
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem_a, stem_b, stem_d])
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    row = review_server.handle_shared()["pairs"][0]
+    res = review_server.handle_shared_decide([{"id": row["id"], "verdict": "accept"}])
+    assert res["saved"] == 1 and not res["errors"], res
+    store = decisions.load("Show", str(tmp_path))
+
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl())
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 300.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "Running forever changed.")
+
+    assert repair.process(conf_a) == "repaired"
+    srt_a = open(stem_a + repair.SRT_SUFFIX).read()
+    assert srt_a.count("Running forever. Let's go.") == 2, "both occurrences of the listed episode keep the ruling"
+    assert "Running forever changed." not in srt_a
+    assert repair.process(conf_b) == "repaired"
+    srt_b = open(stem_b + repair.SRT_SUFFIX).read()
+    assert "Running forever. Let's go." in srt_b and "Running forever changed." not in srt_b
+    assert repair.process(conf_d) == "repaired"
+    srt_d = open(stem_d + repair.SRT_SUFFIX).read()
+    assert "Running forever changed." in srt_d, "an unlisted episode keeps origin/main behaviour"
+    assert "Running forever. Let's go." not in srt_d
+
+
+def test_three_rebuilds_leave_one_pending_stale_proposal_per_ruled_line(tmp_path, monkeypatch):
+    """S2: every sweep re-runs repair on a held episode; a stale proposal must not append a
+    fresh pending row on every run."""
+    rows = [
+        {"start": 0.0, "end": 2.0, "text": "I saw spondum", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+        {"start": 2.0, "end": 4.0, "text": "he went thataway", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+    ]
+    stem, conf_path = _episode_with_rows(tmp_path, "ep_stale_dedupe", rows)
+    store = _store("I saw spondum", "I saw Spandam", "accept")
+    store = decisions.record(store, "he went thataway", "he went that way", "accept")
+    for row in rows:
+        d = decisions.for_orig(store, row["text"])[0]
+        _seed_resolved_queue(stem, row["text"], d["proposed"], source_start=row["start"])
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 4.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    for run in range(3):
+        assert repair.process(conf_path) == "repaired"
+        pending = [e for e in unresolved.items(stem) if e.get("reason") == "verdict_stale_proposal" and not e.get("resolved")]
+        assert len(pending) == 2, f"run {run + 1}: one pending stale row per ruled line, got {len(pending)}"
+        assert len({decisions.key(e.get("original_text", "")) for e in pending}) == 2
 
 
 def test_a_first_run_with_no_anchor_says_so_loudly(tmp_path, monkeypatch, capsys):
@@ -3934,6 +4520,7 @@ def test_the_secondary_model_is_not_called_once_the_episode_deadline_has_passed(
     assert repair.process(conf_path) == "repaired"
     assert models == [None]  # the first pass pushed the clock past the deadline: no second request
 
+
 def test_glossary_terms_episode_and_arc_order():
     gloss = {
         "names": ["Luffy", "Zoro", "Nami", "Usopp", "Sanji", "Robin"],
@@ -3941,9 +4528,110 @@ def test_glossary_terms_episode_and_arc_order():
         "token_fixes": {},
         "phrase_fixes": {},
         "episode_tags": {"zoro": ["E1"], "nami": ["E1"]},
-        "arc_tags": {"usopp": ["A1"], "sanji": ["A1"], "robin": ["A2"]}
+        "arc_tags": {"usopp": ["A1"], "sanji": ["A1"], "robin": ["A2"]},
     }
     result = repair._glossary_terms(gloss, episode="E1", arc="A1")
     # Expected order: episode tags first, then arc tags (including untagged names like Luffy), then rest (Robin from A2)
     # Order inside groups is preserved from original list: "Zoro, Nami, Luffy, Usopp, Sanji, Robin"
     assert result == "Zoro, Nami, Luffy, Usopp, Sanji, Robin"
+
+
+@pytest.mark.parametrize("verdict", ("accept", "correct", "force", "reject"))
+@pytest.mark.parametrize("shape", ("no_episode", "episode_no_line"))
+def test_an_earlier_release_ruling_survives_rebuild_on_every_occurrence(tmp_path, monkeypatch, shape, verdict):
+    """The shapes v0.4.8/v0.5.0/origin/main wrote -- no episode, and the episode-scoped
+    entry without line_start -- keep their human outcome on every occurrence of a repeated
+    line when the rebuild's model proposes different wording."""
+    orig, old_prop = "I saw spondum", "I saw Spandam"
+    rows = [
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+        {
+            "start": 5.0,
+            "end": 7.0,
+            "source_start": 5.0,
+            "source_end": 7.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem, conf_path = _episode_with_rows(tmp_path, f"ep_shape_{shape}_{verdict}", rows)
+    store = decisions.record(
+        {},
+        orig,
+        old_prop,
+        verdict,
+        text=old_prop if verdict == "correct" else "",
+        **({"episode": stem} if shape == "episode_no_line" else {}),
+    )
+    unresolved.record(
+        stem,
+        "repair_applied",
+        "accepted",
+        original_text=orig,
+        proposed_text=old_prop,
+        reference="the official sub",
+        avg_logprob=-0.2,
+    )
+    assert unresolved.resolve(stem, len(unresolved.items(stem)) - 1, accept=verdict != "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    expected = orig if verdict == "reject" else old_prop
+    assert srt.count(expected) == 2, "both occurrences keep the human outcome"
+    assert "Spandine" not in srt, "the new model proposal does not ship"
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    stale = [e for e in unresolved.items(stem) if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1, "the unseen proposal is queued once for the ruled line"
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    if verdict == "reject":
+        assert summary["verdict_reject"] == 2 and summary["verdict_stale_proposal"] == 2
+
+
+@pytest.mark.parametrize("verdict", ("accept", "correct", "force", "reject"))
+def test_an_episode_line_start_ruling_survives_rebuild_for_its_verdict(tmp_path, monkeypatch, verdict):
+    orig, old_prop = "I saw spondum", "I saw Spandam"
+    stem, conf_path = _one_target(tmp_path, f"ep_shape_line_{verdict}", text=orig)
+    store = decisions.record(
+        {},
+        orig,
+        old_prop,
+        verdict,
+        text=old_prop if verdict == "correct" else "",
+        episode=stem,
+        line_start=0.0,
+    )
+    unresolved.record(
+        stem,
+        "repair",
+        "rejected_guard",
+        original_text=orig,
+        proposed_text=old_prop,
+        reference="the official sub",
+        avg_logprob=-0.2,
+        guard="borrow",
+    )
+    assert unresolved.resolve(stem, len(unresolved.items(stem)) - 1, accept=verdict != "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 2.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    expected = orig if verdict == "reject" else old_prop
+    assert expected in srt and "Spandine" not in srt
