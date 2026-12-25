@@ -3,7 +3,7 @@
 Status: open
 Created: 2026-12-24
 Type: code
-Review: single
+Review: full
 Route: none
 Assigned: coder (code-coder)
 Reason: free.
