@@ -266,21 +266,19 @@ def load_cues(stem):
 
 
 def video_duration(stem):
-    for ext in ("mkv", "mp4", "m4v"):
-        path = f"{stem}.{ext}"
-        if not os.path.exists(path):
-            continue
-        try:
-            out = subprocess.run(
-                ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-            return float(out.stdout.strip())
-        except (OSError, ValueError, subprocess.SubprocessError):
-            return None
-    return None
+    path = common.find_video(stem)
+    if path is None:
+        return None
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        return float(out.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def glossary_mishears(path):
