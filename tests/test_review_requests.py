@@ -1607,7 +1607,7 @@ def test_request_scope_drops_an_exact_target_under_a_whole_show_request(tmp_path
     assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]
 
 
-def _write_request(path, *, identity=None, created_at="2026-12-24T10:00:00.000000Z"):
+def _write_request(path, *, legacy_identity=None, created_at="2026-12-24T10:00:00.000000Z"):
     doc = {
         "id": path.stem,
         "show": "Frieren",
@@ -1615,37 +1615,49 @@ def _write_request(path, *, identity=None, created_at="2026-12-24T10:00:00.00000
         "created_at": created_at,
         "status": "pending",
     }
-    if identity is not None:
-        doc["video_size"], doc["video_mtime_ns"] = identity
+    if legacy_identity is not None:
+        doc["video_size"], doc["video_mtime_ns"] = legacy_identity
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc))
 
 
-@pytest.mark.parametrize("pending_newer", [True, False])
-def test_request_scope_prefers_a_pending_identity_over_a_done_one(tmp_path, pending_newer):
-    """A completed request for the same episode must never overwrite a newer pending
-    request's recorded identity, whatever the scan order: the pending Apply wins."""
+def test_request_scope_ignores_legacy_video_identity_fields(tmp_path):
+    """Requests written while the identity mechanism existed must read as plain scope entries
+    now: one episode target, no identity tuple or detail API."""
     rdir = tmp_path / "requests"
-    pending_at = "2026-12-24T11:00:00.000000Z" if pending_newer else "2026-12-24T09:00:00.000000Z"
-    done_at = "2026-12-24T09:00:00.000000Z" if pending_newer else "2026-12-24T11:00:00.000000Z"
-    _write_request(rdir / "pending.json", identity=(200, 999), created_at=pending_at)
-    _write_request(rdir / "done" / "finished.json", identity=(100, 111), created_at=done_at)
+    _write_request(rdir / "pending.json", legacy_identity=(200, 999), created_at="2026-12-24T11:00:00.000000Z")
+    _write_request(rdir / "done" / "finished.json", legacy_identity=(100, 111), created_at="2026-12-24T09:00:00.000000Z")
 
-    assert review_requests.request_scope_details(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05", "200 999")]
+    assert not hasattr(review_requests, "request_scope_details")
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05")]
 
 
-def test_request_scope_uses_the_newest_done_identity_when_no_pending_one_exists(tmp_path):
-    """With no pending request, the newest completed one supplies the identity."""
+def test_scope_cli_prints_only_kind_and_value(tmp_path, monkeypatch, capsys):
     rdir = tmp_path / "requests"
-    _write_request(rdir / "done" / "old.json", identity=(100, 111), created_at="2026-12-24T09:00:00.000000Z")
-    _write_request(rdir / "done" / "new.json", identity=(300, 777), created_at="2026-12-24T12:00:00.000000Z")
+    _write_request(rdir / "pending.json", legacy_identity=(200, 999))
+    monkeypatch.setattr(sys, "argv", ["review_requests.py", "scope", str(rdir)])
 
-    assert review_requests.request_scope_details(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05", "300 777")]
+    review_requests.main()
+
+    assert capsys.readouterr().out.splitlines() == ["episode\tFrieren/Season 1/Frieren - S01E05"]
 
 
-def test_queue_rebuild_records_the_video_identity_for_the_merge_pass(tmp_path):
-    """The merge pass compares the recorded size and mtime_ns, so a replaced release is caught
-    even when its mtime is older than the subtitle."""
+def test_targets_cli_lists_exact_targets_even_under_a_whole_show_request(tmp_path, monkeypatch, capsys):
+    """merge_pass still needs the exact target names (not identities) to apply the
+    video-newer waiting-state guard when a whole-show request also covers its show."""
+    rdir = tmp_path / "requests"
+    _write_request(rdir / "pending.json", legacy_identity=(200, 999))
+    _write_request(rdir / "done" / "finished.json", legacy_identity=(100, 111))
+    (rdir / "whole-show.json").write_text(json.dumps({"id": "w", "show": "Frieren", "status": "pending"}))
+    monkeypatch.setattr(sys, "argv", ["review_requests.py", "targets", str(rdir)])
+
+    review_requests.main()
+
+    assert capsys.readouterr().out.splitlines() == ["Frieren/Season 1/Frieren - S01E05"]
+
+
+def test_queue_rebuild_records_no_video_identity(tmp_path):
+    """The request names the episode, not the video file; #279 owns replaced-video identity."""
     root, folder = _episode_root(tmp_path)
     video = folder / "Frieren - S01E05.mkv"
     video.write_bytes(b"x" * 1234)
@@ -1657,18 +1669,17 @@ def test_queue_rebuild_records_the_video_identity_for_the_merge_pass(tmp_path):
 
     assert status == 201 and resp.get("id")
     doc = json.loads(next(rdir.glob("*.json")).read_text())
-    st = video.stat()
-    assert doc["video_size"] == st.st_size
-    assert doc["video_mtime_ns"] == st.st_mtime_ns
+    assert "video_size" not in doc and "video_mtime_ns" not in doc
+    assert doc["episode_path"] == "Season 1/Frieren - S01E05"
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05")]
 
 
-def test_dedup_after_a_release_replacement_records_the_new_video_identity(tmp_path):
-    """A pending request from the earlier video must not absorb the Apply for the release
-    that replaced it: the new request's identity is what the merge pass must act on."""
+def test_reapplying_same_episode_after_a_video_replacement_dedups_without_identity(tmp_path):
+    """Without identity comparison, a repeat Apply for the same episode path reuses the one
+    pending request (409 with its id) instead of queueing a second request."""
     root, folder = _episode_root(tmp_path)
     video = folder / "Frieren - S01E05.mkv"
     video.write_bytes(b"old release")
-    os.utime(video, ns=(1_000_000_000_000_000_000, 1_000_000_000_000_000_000))
     rdir = tmp_path / "requests"
     first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
 
@@ -1678,7 +1689,6 @@ def test_dedup_after_a_release_replacement_records_the_new_video_identity(tmp_pa
     assert status1 == 201 and resp1.get("id")
 
     video.write_bytes(b"replacement with a different size")
-    os.utime(video, ns=(900_000_000_000_000_000, 900_000_000_000_000_000))
     status2, resp2 = review_requests.queue_rebuild(
         str(folder / "Frieren - S01E05"),
         "Frieren",
@@ -1687,68 +1697,32 @@ def test_dedup_after_a_release_replacement_records_the_new_video_identity(tmp_pa
         now=first_at + datetime.timedelta(hours=1),
     )
 
-    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
-    st = video.stat()
-    assert review_requests.request_scope_details(str(rdir)) == [
-        ("episode", "Frieren/Season 1/Frieren - S01E05", f"{st.st_size} {st.st_mtime_ns}")
-    ]
+    assert status2 == 409 and resp2.get("existing_id") == resp1["id"], (status2, resp2)
+    assert len(list(rdir.glob("*.json"))) == 1
 
 
-@pytest.mark.parametrize("changed_field", ["video_size", "video_mtime_ns"])
-def test_dedup_compares_both_video_identity_fields(tmp_path, changed_field):
-    """Either half of the identity changing means a different video, so neither field may be
-    left out of the pending-request comparison."""
-    root, folder = _episode_root(tmp_path)
-    video = folder / "Frieren - S01E05.mkv"
-    video.write_bytes(b"release")
-    os.utime(video, ns=(1_200_000_000_000_000_000, 1_200_000_000_000_000_000))
-    original = video.stat()
-    rdir = tmp_path / "requests"
-    first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
-
-    status1, resp1 = review_requests.queue_rebuild(
-        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
-    )
-    assert status1 == 201 and resp1.get("id")
-    if changed_field == "video_size":
-        video.write_bytes(b"release with a new size")
-        os.utime(video, ns=(original.st_atime_ns, original.st_mtime_ns))
-    else:
-        newer = original.st_mtime_ns + 5_000_000_000
-        os.utime(video, ns=(original.st_atime_ns, newer))
-    status2, resp2 = review_requests.queue_rebuild(
-        str(folder / "Frieren - S01E05"),
-        "Frieren",
-        anime_root=str(root),
-        requests_dir=str(rdir),
-        now=first_at + datetime.timedelta(hours=1),
-    )
-
-    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
+@pytest.mark.parametrize("field,value", [("video_size", 1), ("video_mtime_ns", 1)])
+def test_validate_rejects_removed_video_identity_fields(tmp_path, field, value):
+    root, _folder = _episode_root(tmp_path)
+    with pytest.raises(review_requests.Refused):
+        review_requests.validate({"show": "Frieren", field: value}, anime_root=str(root))
 
 
-@pytest.mark.parametrize("legacy_shape", ["missing", "null"])
-def test_dedup_does_not_let_a_pending_request_without_an_identity_absorb_one_with_it(tmp_path, legacy_shape):
-    """A request queued while the video was missing (or before the identity was recorded)
-    carries no identity; once the video is present, a fresh Apply must record that identity
-    rather than dedup onto the old request."""
+def test_legacy_pending_request_with_video_identity_fields_still_dedups(tmp_path):
+    """A pending request written with the removed identity fields is the same episode target;
+    the fields are ignored by dedup."""
     root, folder = _episode_root(tmp_path)
     rdir = tmp_path / "requests"
     first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
-
     status1, resp1 = review_requests.queue_rebuild(
         str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
     )
-    assert status1 == 201 and resp1.get("id")
-    if legacy_shape == "missing":
-        doc_path = rdir / f"{resp1['id']}.json"
-        doc = json.loads(doc_path.read_text())
-        doc.pop("video_size", None)
-        doc.pop("video_mtime_ns", None)
-        doc_path.write_text(json.dumps(doc))
-    video = folder / "Frieren - S01E05.mkv"
-    video.write_bytes(b"now present")
-    os.utime(video, ns=(1_300_000_000_000_000_000, 1_300_000_000_000_000_000))
+    assert status1 == 201
+    req = rdir / f"{resp1['id']}.json"
+    doc = json.loads(req.read_text())
+    doc["video_size"], doc["video_mtime_ns"] = 100, 111
+    req.write_text(json.dumps(doc))
+
     status2, resp2 = review_requests.queue_rebuild(
         str(folder / "Frieren - S01E05"),
         "Frieren",
@@ -1757,19 +1731,12 @@ def test_dedup_does_not_let_a_pending_request_without_an_identity_absorb_one_wit
         now=first_at + datetime.timedelta(hours=1),
     )
 
-    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
-    st = video.stat()
-    assert review_requests.request_scope_details(str(rdir)) == [
-        ("episode", "Frieren/Season 1/Frieren - S01E05", f"{st.st_size} {st.st_mtime_ns}")
-    ]
+    assert status2 == 409 and resp2.get("existing_id") == resp1["id"], (status2, resp2)
 
 
 def test_repeat_queue_rebuild_for_the_same_video_still_dedups(tmp_path):
-    """An unchanged video keeps the one pending request: a repeat Apply reports already queued."""
+    """An unchanged episode keeps the one pending request: a repeat Apply reports already queued."""
     root, folder = _episode_root(tmp_path)
-    video = folder / "Frieren - S01E05.mkv"
-    video.write_bytes(b"same release")
-    os.utime(video, ns=(1_400_000_000_000_000_000, 1_400_000_000_000_000_000))
     rdir = tmp_path / "requests"
     args = {"anime_root": str(root), "requests_dir": str(rdir)}
 
@@ -1779,22 +1746,3 @@ def test_repeat_queue_rebuild_for_the_same_video_still_dedups(tmp_path):
     assert status1 == 201 and resp1.get("id")
     assert status2 == 409 and resp2.get("existing_id") == resp1["id"]
     assert len(list(rdir.glob("*.json"))) == 1
-
-
-def test_request_scope_details_can_keep_exact_targets_covered_by_a_show_request(tmp_path):
-    """The merge pass still needs an exact target's recorded identity when a whole-show request
-    also covers its show: include_superseded keeps that target for the identity guard while the
-    default scope still reports the show once."""
-    root, folder = _episode_root(tmp_path)
-    video = folder / "Frieren - S01E05.mkv"
-    video.write_bytes(b"release")
-    rdir = tmp_path / "requests"
-    review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir))
-    review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
-    st = video.stat()
-
-    assert review_requests.request_scope_details(str(rdir)) == [("show", "Frieren", "")]
-    assert review_requests.request_scope_details(str(rdir), include_superseded=True) == [
-        ("show", "Frieren", ""),
-        ("episode", "Frieren/Season 1/Frieren - S01E05", f"{st.st_size} {st.st_mtime_ns}"),
-    ]

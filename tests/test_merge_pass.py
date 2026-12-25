@@ -631,7 +631,7 @@ def test_sweep_off_rebuilds_only_the_queued_episode_and_leaves_a_stale_sibling_u
 
 def test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply(tmp_path, monkeypatch):
     """Apply queues the rebuild, but a replaced release must never receive the old .srt: the
-    merge pass runs hours later, so it re-checks the video identity where it rewrites."""
+    merge pass runs hours later, so it re-checks the video-vs-srt age where it rewrites."""
     import decisions
     import review_server as rs
 
@@ -667,7 +667,7 @@ def test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply(t
     assert calls == [], (calls, res.stdout, res.stderr)
     assert srt.read_bytes() == before
     assert not (folder / "Show - S01E05.eng.dubtitles.ass").exists()
-    assert "replaced" in res.stdout, res.stdout + res.stderr
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
 
 
 def _apply_queued_show(tmp_path, monkeypatch):
@@ -699,9 +699,8 @@ def _apply_queued_show(tmp_path, monkeypatch):
 
 
 def test_reapplying_after_an_older_mtime_release_replacement_rebuilds_the_new_video(tmp_path, monkeypatch):
-    """After a release is replaced (with an older mtime), a second Apply must queue a request
-    with the new video's identity so the merge pass processes it instead of skipping it as
-    replaced because an older pending request still carries the previous video's identity."""
+    """After a release is replaced (with an older mtime), a second Apply reuses the one pending
+    request; the merge pass processes it because only the srt-vs-video age is checked now."""
     import review_server as rs
 
     root, folder, stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
@@ -715,17 +714,17 @@ def test_reapplying_after_an_older_mtime_release_replacement_rebuilds_the_new_vi
     second = rs.handle_apply(stem)
 
     assert second["changed"] == 1 and second["queued"] is True, second
-    assert second["request_id"] != first.stem and not second.get("already_queued"), second
+    assert second["request_id"] == first.stem and second.get("already_queued") is True, second
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
 
     assert "repair Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
     assert "mux Show - S01E05" in calls, (calls, second, res.stdout, res.stderr)
-    assert "replaced" not in res.stdout, res.stdout + res.stderr
+    assert "replaced" not in res.stdout and "video is newer" not in res.stdout, res.stdout + res.stderr
 
 
 def test_a_queued_episode_is_guarded_even_when_a_whole_show_request_covers_its_show(tmp_path, monkeypatch):
     """A whole-show request makes merge_pass walk the show folder instead of listing the queued
-    episode as an exact target; the episode's recorded identity must still guard its loose .srt."""
+    episode as a scope target; its exact target is still guarded by the video-vs-srt age check."""
     import review_requests
 
     root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
@@ -741,12 +740,12 @@ def test_a_queued_episode_is_guarded_even_when_a_whole_show_request_covers_its_s
 
     assert calls == [], (calls, res.stdout, res.stderr)
     assert srt.read_bytes() == before
-    assert "replaced" in res.stdout, res.stdout + res.stderr
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
 
 
 def test_a_queued_episode_whose_video_was_replaced_is_skipped_in_a_default_library_sweep(tmp_path, monkeypatch):
     """The guard must also apply when LIBRARY_SWEEP is on (the default): the request still
-    names the exact target, so its replaced video is skipped."""
+    names the exact target, so its newer-video loose srt is skipped."""
     root, folder, _stem, _rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
     srt = folder / "Show - S01E05.eng.dubtitles.srt"
     video = folder / "Show - S01E05.mkv"
@@ -758,7 +757,7 @@ def test_a_queued_episode_whose_video_was_replaced_is_skipped_in_a_default_libra
 
     assert calls == [], (calls, res.stdout, res.stderr)
     assert srt.read_bytes() == before
-    assert "replaced" in res.stdout, res.stdout + res.stderr
+    assert "video is newer" in res.stdout, res.stdout + res.stderr
 
 
 def test_a_queued_episode_is_skipped_when_the_waiting_state_cannot_be_checked(tmp_path, monkeypatch):
@@ -772,27 +771,50 @@ def test_a_queued_episode_is_skipped_when_the_waiting_state_cannot_be_checked(tm
     assert "cannot tell" in res.stdout, res.stdout + res.stderr
 
 
-def test_a_queued_episode_is_skipped_when_its_video_was_replaced_with_an_older_mtime(tmp_path, monkeypatch):
-    """Identity, not age: a release replaced with an older mtime but a different size is still
-    replaced, so the old .srt must not be muxed into it."""
+def test_a_queued_episode_with_legacy_identity_fields_is_not_skipped_as_replaced(tmp_path, monkeypatch):
+    """The branch no longer compares recorded video identity: a pending request carrying the
+    removed video_size/video_mtime_ns fields for an earlier video is processed when the loose
+    .srt is newer than the current video (mtime decides; #279 owns older-mtime replacements)."""
     root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc["video_size"], doc["video_mtime_ns"] = 1, 1
+    req.write_text(json.dumps(doc))
     srt = folder / "Show - S01E05.eng.dubtitles.srt"
     video = folder / "Show - S01E05.mkv"
-    before = srt.read_bytes()
     video.write_text("a different release")
     older = os.path.getmtime(srt) - 3600
     os.utime(video, (older, older))
 
     res, calls = _gated_run(tmp_path, root, extra_env={"LIBRARY_SWEEP": "false", "REQUESTS_DIR": str(rdir)})
 
-    assert calls == [], (calls, res.stdout, res.stderr)
-    assert srt.read_bytes() == before
-    assert "replaced" in res.stdout, res.stdout + res.stderr
+    assert "repair Show - S01E05" in calls and "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert "replaced" not in res.stdout, res.stdout + res.stderr
+
+
+def test_fresh_srt_after_replacement_is_processed_even_when_the_request_recorded_an_earlier_video(tmp_path, monkeypatch):
+    """S1: a request's legacy video identity must not mark a fresh subtitle written after a
+    newer replacement as the old leftover; the mtime check sees the fresh .srt and processes it."""
+    root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
+    req = next(rdir.glob("*.json"))
+    doc = json.loads(req.read_text())
+    doc["video_size"], doc["video_mtime_ns"] = 1, 1
+    req.write_text(json.dumps(doc))
+    srt = folder / "Show - S01E05.eng.dubtitles.srt"
+    video = folder / "Show - S01E05.mkv"
+    video.write_text("a newer replacement release")
+    os.utime(video, (3000, 3000))
+    srt.write_text("1\n00:00:00,000 --> 00:00:02,000\nfresh subtitle for the replacement\n\n")
+    os.utime(srt, (4000, 4000))
+
+    res, calls = _gated_run(tmp_path, root, extra_env={"REQUESTS_DIR": str(rdir)})
+
+    assert "repair Show - S01E05" in calls and "mux Show - S01E05" in calls, (calls, res.stdout, res.stderr)
+    assert "replaced" not in res.stdout and "video is newer" not in res.stdout, res.stdout + res.stderr
 
 
 def test_a_legacy_request_without_a_recorded_identity_is_not_treated_as_replaced(tmp_path, monkeypatch):
-    """Episodes queued before this change carry no video identity. They must fall back to the
-    existing video-newer-than-the-.srt check, not be treated as replaced."""
+    """Requests without recorded identity fields run the existing video-newer-than-.srt check."""
     root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
     req = next(rdir.glob("*.json"))
     doc = json.loads(req.read_text())
@@ -809,7 +831,7 @@ def test_a_legacy_request_without_a_recorded_identity_is_not_treated_as_replaced
 
 
 def test_a_legacy_request_whose_video_is_newer_than_its_srt_is_skipped(tmp_path, monkeypatch):
-    """A request written before the identity was recorded still uses the mtime check."""
+    """A request whose video is newer than its .srt is skipped by the mtime check."""
     root, folder, _stem, rdir, _app = _apply_queued_show(tmp_path, monkeypatch)
     req = next(rdir.glob("*.json"))
     doc = json.loads(req.read_text())

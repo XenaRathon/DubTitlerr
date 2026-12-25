@@ -449,10 +449,9 @@ def test_pickup_queues_waiting_episodes_and_writes_no_media(tmp_path, monkeypatc
     assert not os.path.exists(stem + STAMP) and not os.path.exists(stem + ASS)
 
 
-def test_pickup_records_the_video_identity_when_it_queues(tmp_path, monkeypatch):
-    """An episode queued by the pick-up records the video identity, so the merge pass can
-    still tell a later replacement."""
-    root, stem = _waiting(tmp_path)
+def test_pickup_does_not_record_a_video_identity(tmp_path, monkeypatch):
+    """The queued request names the episode only; video identity belongs to #279."""
+    root, _stem = _waiting(tmp_path)
     rdir = tmp_path / "requests"
     monkeypatch.setenv("REQUESTS_DIR", str(rdir))
 
@@ -460,8 +459,7 @@ def test_pickup_records_the_video_identity_when_it_queues(tmp_path, monkeypatch)
 
     assert res["queued"] == 1, res
     doc = json.loads(next(rdir.glob("*.json")).read_text())
-    st = os.stat(stem + ".mkv")
-    assert doc["video_size"] == st.st_size and doc["video_mtime_ns"] == st.st_mtime_ns
+    assert "video_size" not in doc and "video_mtime_ns" not in doc
 
 
 def test_pickup_skips_a_loose_srt_that_belongs_to_an_old_release(tmp_path, monkeypatch):
@@ -482,27 +480,39 @@ def test_pickup_skips_a_loose_srt_that_belongs_to_an_old_release(tmp_path, monke
     assert not rdir.exists() or not list(rdir.glob("*.json"))
 
 
-def test_pickup_skips_a_loose_srt_after_an_older_mtime_replacement_when_a_request_recorded_the_old_video(tmp_path, monkeypatch):
-    """Mtime alone cannot see a release replaced with an older mtime. The identity recorded
-    by the earlier queued rebuild can, so pick-up must report it stale and queue nothing."""
-    import review_requests
-
+def test_pickup_queues_a_fresh_srt_even_when_a_done_request_recorded_an_earlier_video(tmp_path, monkeypatch):
+    """S1: a completed request's legacy video identity must not mark a later release's fresh
+    subtitle as the old leftover; only the video-vs-srt age check decides."""
     root, stem = _waiting(tmp_path)
     rdir = tmp_path / "requests"
-    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
-    status, _ = review_requests.queue_rebuild(stem, "Show", anime_root=str(root), requests_dir=str(rdir))
-    assert status == 201
+    done = rdir / "done"
+    done.mkdir(parents=True)
+    (done / "old.json").write_text(
+        json.dumps(
+            {
+                "id": "old",
+                "show": "Show",
+                "episode_path": "Season 1/Show - S01E05",
+                "status": "done",
+                "created_at": "2026-12-24T10:00:00.000000Z",
+                "video_size": 1,
+                "video_mtime_ns": 1,
+            }
+        )
+    )
     video = stem + ".mkv"
     with open(video, "w") as f:
-        f.write("a different release")
-    older = os.path.getmtime(stem + SRT) - 3600
-    os.utime(video, (older, older))
+        f.write("a newer replacement release")
+    os.utime(video, (3000, 3000))
+    os.utime(stem + SRT, (4000, 4000))
+    monkeypatch.setenv("REQUESTS_DIR", str(rdir))
 
     res = review_apply.queue_waiting(str(root), apply=True)
 
-    assert res["waiting"] == 0 and res["queued"] == 0, res
-    assert res["stale"] == [{"stem": "Show/Season 1/Show - S01E05", "reason": "replaced"}], res
-    assert len(list(rdir.glob("*.json"))) == 1, "the old request is kept; no new request is queued"
+    assert res["waiting"] == 1 and res["queued"] == 1, res
+    assert res["stale"] == [], res
+    new_request = json.loads(next(rdir.glob("*.json")).read_text())
+    assert "video_size" not in new_request and "video_mtime_ns" not in new_request
 
 
 def test_pickup_skips_stamped_and_ass_episodes(tmp_path, monkeypatch):
