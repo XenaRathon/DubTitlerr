@@ -480,12 +480,15 @@ def _resolve_ruling_entries(hits: list):
     return {"resolved": True, "verdict": verdict, "text": text, "entry": winner}
 
 
-def _resolved_queue_entries(queue: list, orig: str, source_start) -> list:
+def _resolved_queue_entries(queue: list, orig: str, source_start, *, match_timing: bool = True) -> list:
     """This episode's resolved queue entries for ``orig`` (and source_start when recorded).
 
     Superseded auto-resolutions are not human rulings and do not count. Legacy queue rows
     written before source timing was recorded have no source_start and match any occurrence;
-    rows that carry one must agree with the card's source_start (0.001s tolerance)."""
+    rows that carry one must agree with the card's source_start (0.001s tolerance).
+    ``match_timing=False`` only asks whether this episode resolved ANY occurrence of the
+    original (used for an own scoped ruling of a repeated line whose queue row names the
+    first occurrence only)."""
     o = key(orig)
     card_source = _optional_number(source_start)
     out = []
@@ -497,7 +500,7 @@ def _resolved_queue_entries(queue: list, orig: str, source_start) -> list:
         if key(entry.get("original_text", "")) != o:
             continue
         stored = _optional_number(entry.get("source_start"))
-        if stored is None:
+        if not match_timing or stored is None:
             out.append(entry)
         elif card_source is not None and abs(stored - card_source) <= 0.001:
             out.append(entry)
@@ -522,11 +525,14 @@ def ruling_for(
     non-episode callers: latest dated ruling across every proposal ever stored for the line.
 
     With an episode context (what ``repair.py`` passes), the episode's own resolved queue
-    entry for this original and source_start is required before any original-only ruling
-    applies; otherwise None is returned and the caller keeps origin/main behavior. Inside
-    that gate the newest own ruling matching the episode and line_start wins. Older rulings
-    with no episode are considered ONLY for the (original, proposed) pair named by this
-    episode's resolved queue entry -- never the newest show-wide ruling.
+    entry for this original is required before any original-only ruling applies; otherwise
+    None is returned and the caller keeps origin/main behavior. Inside that gate the newest
+    own ruling matching the episode and line_start wins. An own scoped ruling for a repeated
+    line's occurrence satisfies the gate once the episode resolved any occurrence of the
+    original (the single queue row may carry only the first occurrence's source_start). Older
+    rulings with no episode are considered ONLY for the (original, proposed) pair named by
+    this episode's resolved queue entry matching source_start -- never the newest show-wide
+    ruling.
 
     Returns None when no human ruling applies in this context. Otherwise a dict:
       {"resolved": True, "verdict": ..., "text": ..., "entry": <entry>}
@@ -541,11 +547,6 @@ def ruling_for(
     if episode is None and queue is None:
         return _resolve_ruling_entries(for_orig(store, orig))
     o = key(orig)
-    qhits = None
-    if queue is not None:
-        qhits = _resolved_queue_entries(queue, orig, source_start)
-        if not qhits:
-            return None
     if episode is not None:
         own = [
             e
@@ -557,12 +558,19 @@ def ruling_for(
             and _same_line(e, line_start)
         ]
         if own:
+            # An own scoped ruling for this occurrence decides it, including a repeated line
+            # whose single queue row carries only the first occurrence's source_start (S3).
+            # It still needs this episode's own resolved queue entry for the original: a
+            # stored verdict whose queue resolve failed is not evidence of review (N2).
+            if queue is not None and not _resolved_queue_entries(queue, orig, None, match_timing=False):
+                return None
             return _resolve_ruling_entries(own)
-    if qhits is not None:
-        allowed = {key(e.get("proposed_text", "")) for e in qhits if e.get("proposed_text")}
-        legacy = [e for e in for_orig(store, orig) if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed]
-        return _resolve_ruling_entries(legacy)
-    return None
+    if queue is None:
+        return None
+    qhits = _resolved_queue_entries(queue, orig, source_start)
+    allowed = {key(e.get("proposed_text", "")) for e in qhits if e.get("proposed_text")}
+    legacy = [e for e in for_orig(store, orig) if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed]
+    return _resolve_ruling_entries(legacy)
 
 
 def path_for(show: str, dir: str = DECISIONS_DIR) -> str:

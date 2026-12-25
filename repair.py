@@ -1444,7 +1444,7 @@ def process(conf_path):
 SUPERSEDED_NOTE = "superseded by a newer proposal"
 
 
-def record_stale_proposal(stem, c, proposal, approved_text=None, queued=None):
+def record_stale_proposal(stem, c, proposal, approved_text=None):
     """Record a model proposal that differs from a human ruling on this line, so the reviewer
     can see and rule on it. The rebuild ships the human outcome instead.
 
@@ -1836,7 +1836,7 @@ def _process_episode(conf_path):
                 # Several undated rulings, a tie, an unknown verdict or missing verbatim wording:
                 # keep the original text, count the line as owed, and queue the new proposal so
                 # the reviewer sees it. Never guess a wording and never ship the new proposal.
-                record_stale_proposal(stem, c, new, queued=_ruled_queue)
+                record_stale_proposal(stem, c, new)
                 verdict_stale += 1
                 verdict_owed += 1
                 continue
@@ -1846,7 +1846,7 @@ def _process_episode(conf_path):
             if isinstance(chosen, dict) and chosen.get("proposed") != decisions.key(new):
                 # The model moved on from the proposal this ruling names. Record the new
                 # proposal for the reviewer; it never ships on the ruled line.
-                record_stale_proposal(stem, c, new, human_text if ruling in APPLYING else None, queued=_ruled_queue)
+                record_stale_proposal(stem, c, new, human_text if ruling in APPLYING else None)
                 verdict_stale += 1
             if ruling == "reject":
                 # Settled: the ASR text stands and the new proposal does not ship.
