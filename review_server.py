@@ -60,6 +60,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import common
+import community_glossary
 import decisions
 import review_apply
 import review_auth
@@ -265,6 +266,7 @@ _JSON_REQUIRED = frozenset(
         ("POST", "/api/settings/reset"),
         ("POST", "/api/glossary"),
         ("POST", "/api/glossary/wiki-test"),
+        ("POST", "/api/community/glossaries/apply"),
         ("POST", "/api/users"),
         ("PUT", "/api/me/password"),
     )
@@ -1301,6 +1303,10 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
         p = decision.principal
         who = f"{p.kind}:{p.name}" if p and p.name else ("token" if auth_required() else "anonymous")
         return review_glossary.handle(method, path, body, operator=who, role=decision.role or "user")
+    if bare in ("/api/community/glossaries", "/api/community/glossaries/apply"):
+        p = decision.principal
+        who = f"{p.kind}:{p.name}" if p and p.name else ("token" if auth_required() else "anonymous")
+        return community_glossary.handle(method, bare, body, operator=who, role=decision.role or "user")
     return 404, {"error": "no such route"}
 
 

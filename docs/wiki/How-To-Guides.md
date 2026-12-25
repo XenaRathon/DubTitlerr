@@ -326,13 +326,18 @@ off) is enforced before each request, and `ASR_FALLBACK_TO_LOCAL` optionally sen
 faster-whisper when Gemini fails instead of leaving it for a later sweep.
 
 **3. Run a sweep.** Gemini is never selected unless you choose it; with `ASR_BACKEND` empty the local
-default is unchanged. Each episode is cut into 420-600 s silence-cut chunks, encoded as FLAC (MP3
-96/64 kbps fallback when the 20 MB inline cap requires it) and sent without a custom word list (a word
-list disables word timestamps), preserving punctuation and returning word timestamps. Billed cost is
+default is unchanged. Each episode is cut into silence-cut chunks of roughly 7 to 10 minutes (the last
+piece, if it is 5 minutes or less, joins the chunk before it when the two fit Gemini's 15-minute limit),
+sent as FLAC audio (MP3 when the request would be too large) without a custom word list (a word list
+disables word timestamps), preserving punctuation and returning word timestamps. Billed cost is
 reported from the API's token usage to the monthly ledger. A looped reply (`finishReason` other than
 `STOP` with a line repeated 6+ times), a truncated reply (`finishReason` other than `STOP`) or an empty
-reply where the audio has speech is refused and handled by the failure setting, never written silently.
-To redo an already stamped episode, follow [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch).
+reply where the audio has speech is refused and handled by the failure setting, never written silently. The one exception is a last audio piece of 30 seconds or less that follows an earlier chunk but cannot be folded into it: if Gemini returns an empty transcript for it, the episode completes and the log says so.
+**Switching to Gemini does not redo finished episodes.** An episode that already has a `.dubtitles.done` stamp is skipped, because the stamp records versions, size and modification time but not the backend. To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present (a leftover `.srt` is enough to skip it while `SKIP_IF_SRT` is at its default of `1`), as in [Redo an episode from scratch](#redo-an-episode-from-scratch).
+
+**If Gemini fails.** A failed call writes no subtitle and the log says why. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper instead; a fallback transcript is judged as local. A request that would take the month over the limit is refused and the log says why.
+
+**Known issues in 0.5.0.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
 
 ---
 
@@ -476,6 +481,8 @@ is skipped and the log says so.
 kept in the file but hidden from the default view, because in a blind sample of 100 real
 rejections no acceptable fix needed more than that. Show them with the all-reasons view. Raise
 `REPAIR_AUTO_DISMISS_WORDS` to see more by default, or set it to `off` to see all.
+
+**Remove a line.** Choose **Remove line** (shortcut `D`) on a line that should not be in the subtitles at all, such as song lyrics or something that is not speech, pick a reason if you like, add a note, and save. The line leaves that episode's rebuilt subtitles only; the same text in another episode keeps its card. **There is no undo in the review page yet**, so remove only lines you are sure about. If the line later moves or can no longer be matched to exactly one card, nothing is deleted and the line comes back for you to decide again, unless another verdict already settles that text.
 
 **What to expect.** On the Wano run, about four in five rejections were right, so the queue is
 mostly confirming a guard. The ones worth finding are casing, punctuation and single-name
@@ -785,9 +792,22 @@ Community glossaries live in their own repository with a pull-request path for c
 
 ---
 
+## Download a show's community glossary
+
+**Problem:** you want the shared spellings and fixes for a show without rebuilding them by hand, and you do not want a download to undo your own edits.
+
+1. Open **Glossary**, pick the show, and find the **Community glossaries** panel.
+2. Choose the shared glossary for the show. Matching uses the show's TVDB id first, then the normalised title with year and the index aliases; the show field inside a glossary is never enough on its own.
+3. Select **Preview merge**. The preview lists exactly what would be added automatically (names, phrases, arc aliases/waived seasons, and empty wiki/prompt fields), any new shared hard fixes separately with a checkbox each (they are never added automatically), shared names skipped with the reason (when running `glossary._fix_token` with the merged names would change a word of your local names, phrases or hard-fix values; the reason shows the before and after word), conflicts where your local value wins, and fields rejected from the shared file with the reason. Nothing is written until you apply.
+4. An admin ticks any shared hard fixes to add (none are ticked automatically), then selects **Download / update**. The app re-reads the glossary under the glossary lock, refuses with a version conflict if the local file changed since the preview, and refuses with a conflict if the shared index's sha256 for the entry changed since the preview (nothing is fetched or written for an unpreviewed version). Otherwise it backs up the old file and writes the merged glossary atomically. The download only adds: names and phrases (except skipped shared names), the ticked hard fixes, and the other missing fields; existing local names, phrases, hard fixes, wiki settings and review state are left exactly as they were. The applied source id and sha256 are stored in the local-only `_community` key so a later index change is offered as an update; your own edits do not change that record.
+
+Shared hard fixes are never added automatically; each new shared fix is listed in the preview and added only if you tick it before applying. If the network is offline, the server answers with an error, the file is over the size cap, the checksum does not match the index, or the index or shared file has an invalid schema, the app shows the reason (including "nothing changed") and leaves local glossary files untouched. Only the fixed glossary repository host is fetched, redirects off it are refused, and the size limits come from the app (256 KiB raw, 64 KiB shared JSON).
+
+---
+
 ## Read or convert the published subtitles
 
-**Problem:** since 0.4.8 the subtitle publisher stores each episode's `.ass` file compressed as `<Episode>.ass.xz`, so you either need to read one, or you run the publisher and your checkout still holds plain `.ass` files. The `.srt` files stay plain text.
+**Problem:** since 0.4.8 the subtitle publisher stores each episode's `.ass` file compressed as `<Episode>.ass.xz` (an episode delivered as a sidecar `.srt` has no `.ass` and publishes the `.srt` alone), so you either need to read one, or you run the publisher and your checkout still holds plain `.ass` files. The `.srt` files stay plain text.
 
 **To read a compressed file** (anyone who downloads from the subtitles repository), unpack it next to itself and use the result in your player or muxing tool:
 
@@ -796,17 +816,17 @@ xz -dk "Episode.ass.xz"                  # writes Episode.ass and keeps the .xz
 xz -dc "Episode.ass.xz" > "Episode.ass"  # or send the unpacked file anywhere
 ```
 
-Each manifest entry lists both files under `files`: `files.ass` has the `path`, the `sha256` of the compressed `.ass.xz` and the `uncompressed_sha256` of the unpacked `.ass`; `files.srt` has its `path` and `sha256`.
+A manifest entry for a mux or `.ass` sidecar delivery lists both files under `files`: `files.ass` has the `path`, the `sha256` of the compressed `.ass.xz` and the `uncompressed_sha256` of the unpacked `.ass`; `files.srt` has its `path` and `sha256`. For a sidecar `.srt` delivery `files.ass` is `null` and only `files.srt` is present. `files.srt` is also `null` when the episode's `.dubtitles.conf.json` is unreadable.
 
 **To convert an existing checkout** (only if you run the publish unit; a normal install never does):
 
-1. Update the publisher to 0.4.8 first, with the image the publish unit runs (`DUBTITLERR_IMAGE`). Do not run another publish before step 2, or the checkout will mix new `.ass.xz` files with old `.ass` files under an out-of-date README.
+1. Update the publisher to 0.4.8 or later first, with the image the publish unit runs (`DUBTITLERR_IMAGE`). Do not run another publish before step 2, or the checkout will mix new `.ass.xz` files with old `.ass` files under an out-of-date README.
 2. Run the converter once on the subtitles checkout, mounted the same way the publish unit mounts it:
 
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.4.8 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.0 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.

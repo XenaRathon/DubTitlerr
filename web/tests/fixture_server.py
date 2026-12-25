@@ -1,5 +1,6 @@
 """Isolated browser-test server. Never discovers or processes a real media library."""
 
+import hashlib
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -43,6 +45,7 @@ def main():
         os.environ["GLOSSARY_DIR"] = str(glossary_dir)
         os.environ["DECISIONS_DIR"] = str(ddir)
         import common
+        import community_glossary
         import decisions
         import review_auth
         import review_server as rs
@@ -146,7 +149,54 @@ def main():
                 stdin=subprocess.DEVNULL,
             )
 
+        community_dir = base / "community"
+        community_dir.mkdir()
+        community_raw = json.dumps(
+            {
+                "show": "Neon Harbor",
+                "names": ["Nami"],
+                "phrases": ["Gear Two"],
+                "hard_fixes": {"luffy": "Monkey D. Luffy", "the": "teh"},
+                "verified": ["Nami"],
+                "unknown_shared": "drop",
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+        entry_file = "Neon Harbor (2020) {tvdb-42}.json"
+        (community_dir / entry_file).write_bytes(community_raw)
+        index_doc = {
+            "schema": 1,
+            "generated": "2026-12-24",
+            "entries": [
+                {
+                    "id": "tvdb:42",
+                    "slug": "neon-harbor-2020",
+                    "title": "Neon Harbor",
+                    "year": 2020,
+                    "tvdb": 42,
+                    "file": entry_file,
+                    "sha256": hashlib.sha256(community_raw).hexdigest(),
+                    "scope": {"kind": "show"},
+                    "aliases": ["Neon Harbor (2020) {tvdb-42}"],
+                    "updated": "2026-12-24",
+                }
+            ],
+        }
+        (community_dir / "index.json").write_text(json.dumps(index_doc, ensure_ascii=False), encoding="utf-8")
+        community_glossary.INDEX_URL = "http://127.0.0.1:18842/__fixture/community/index.json"
+        community_glossary.RAW_BASE_URL = "http://127.0.0.1:18842/__fixture/community/"
+
         class FixtureHandler(rs.Handler):
+            def do_GET(self):
+                path = unquote(urlparse(self.path).path)
+                if path.startswith("/__fixture/community/"):
+                    name = path.rsplit("/", 1)[-1]
+                    target = community_dir / name
+                    if target.is_file():
+                        return self._send(200, target.read_bytes(), "application/json")
+                    return self._send(404, {"error": "no such fixture"})
+                return super().do_GET()
+
             def do_POST(self):
                 if self.path == "/__test/reset" and self.headers.get("X-Api-Key") == "browser-fixture-token":
                     for file in ddir.glob("*.json"):
@@ -164,6 +214,8 @@ def main():
                         (base / "config" / stale).unlink(missing_ok=True)
                     (base / "stop").unlink(missing_ok=True)
                     (base / "schedule.json").unlink(missing_ok=True)
+                    for stale in list(glossary_dir.glob("*.bak-*")):
+                        stale.unlink(missing_ok=True)
                     for show in ("Neon Harbor", "Paper Moon"):
                         (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
                     return self._send(200, {"ok": True})

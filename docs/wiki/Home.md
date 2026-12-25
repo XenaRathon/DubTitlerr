@@ -75,47 +75,51 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.4.8` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.0` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.4.8
+## What's new in 0.5.0
 
-0.4.8 needs no upgrade steps for a normal install, and output and stamps are unchanged. If you run the subtitle publisher, there is one: it now writes each shared `.ass` as `.ass.xz`, and you run the converter once on your existing checkout before the next publish ([how to](How-To-Guides.md#read-or-convert-the-published-subtitles)).
+0.5.0 adds Gemini as an optional hosted speech service. Speech recognition stays on local faster-whisper unless you turn it on, and existing subtitles and stamps are unchanged. The subtitle publisher does change, see the Subtitle publisher item. If you run the subtitle publisher and are coming from 0.4.7 or earlier, convert your checkout first ([how to](How-To-Guides.md#read-or-convert-the-published-subtitles)).
 
-- **The review page says why a save was refused.** The reason shows beside **Save**, the blocking line is selected and scrolled into view (any filter hiding it is cleared), and your staged choices are kept.
-- **Word times past the end of the audio no longer crash an episode.** They are clamped into the media's length without dropping or reordering words.
-- **Review page polish.** The inbox pill counts every undecided line in an episode, dashboard rows stack as cards on phones, and the Inter font ships with the app.
-- **Groundwork and developer tools.** `ASR_BACKEND` can select a hosted speech provider, but none ships yet, and a name the app does not know is now refused instead of falling back to faster-whisper. The bake-off tool adds Google Cloud Speech-to-Text entrants.
+- **Gemini speech recognition, opt-in.** Set **ASR backend** to `gemini` in Settings > Transcription with a key and a short test clip. **Your episode audio is sent to Google**, about $0.07 per 22-minute episode at the paid-tier list price ([how to](How-To-Guides.md#use-gemini-as-the-speech-model)).
+- **A monthly spending limit** of $5.00 by default (`ASR_MONTHLY_LIMIT_USD`, `0` turns it off). A request that would pass it, or whose price is unknown, is refused and the log says why.
+- **Failures are your choice.** A failed hosted call writes no subtitle and the log says why. `ASR_FALLBACK_TO_LOCAL=1` uses local faster-whisper instead.
+- **Switching backend does not redo finished episodes.** To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present (the leftover `.srt` counts while `SKIP_IF_SRT` is at its default of `1`; [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)).
+- **Subtitle publisher.** It now publishes episodes delivered as sidecars (a sidecar `.srt` goes out alone) and lists an episode as partially reviewed when any line has been judged.
+- **Review: Remove line**, with an optional reason, drops one line from one episode. It has no undo in the review page yet.
+- **Known issues.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#048---2026-12-24) has the full list.
+The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) has the full list.
 
 ---
 
 ## Roadmap
 
 - **Community sharing, first** - [XenaRathon/DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries)
-  is the shared repository of per-show glossaries (CC0): 20 shows today. You add them by hand, either
-  by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it, as `decisions.py` documents) or by copying
-  a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy).
-  Planned: downloading glossaries from it and uploading yours back, from inside the app, never
-  overwriting your own fixes or a wiki you set; subtitle sharing follows. 0.4.7 adds the check-and-merge
-  code that download will use, but the app does not call it yet, so in-app download is not available.
+  is the shared repository of per-show glossaries (CC0): 20 shows today. On the **Glossary** page,
+  the **Community glossaries** panel previews what a show's shared glossary would add, lists each
+  new shared hard fix as an opt-in checkbox, explains shared names it skipped, and lets an admin
+  apply the additive merge with a backup; existing local entries, fixes and review state stay
+  unchanged. You can also add one by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull`
+  updates it, as `decisions.py` documents) or by copying a show's file into your own glossary folder
+  (a file with the same name replaces yours, so keep a copy). Uploading yours back from inside the
+  app and subtitle sharing are still planned.
   Community glossary sync is tracked in [#81](https://github.com/XenaRathon/DubTitlerr/issues/81).
 
   **This repository's `glossaries/` directory is a snapshot**, used by the tests and by the
   examples in these docs. The pipeline reads whatever is mounted at `GLOSSARY_DIR` and never
   the copy in its own source tree, so the shared repository is the one to install.
 
-- **Scryer compatibility** - the webhook receiver is in 0.4.5; direct Scryer API and library support is planned beside the Arr API work.
-- **A state database, after 0.4.0** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library.
+- **A state database** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library. 0.5.0 adds the storage module, but nothing in the pipeline uses it yet.
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
   and finished subtitles instead of building everything yourself. The glossary repository
   above is the first piece.
-- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists. Scryer support is planned beside it (see above).
+- **Arr API and poster library view** - connect directly to Sonarr and Radarr APIs to present a poster grid with status bars, replacing filesystem walks and letting you set a show's wiki URL before its glossary exists.
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.

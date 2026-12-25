@@ -387,15 +387,31 @@ def _glossary_terms(gloss, arc=None, episode=None):
         arc_first = []
     arc_first_set = set(arc_first)
     out = episode_first + arc_first + [t for t in remaining if t not in arc_first_set]
+
     # C12: cap the prompt size on WHOLE-TERM boundaries -- a raw [:1000] slice can cut a
     # name in half mid-word, which would feed the model a garbled "canonical spelling".
-    result = ""
-    for t in out:
-        candidate = t if not result else f"{result}, {t}"
-        if len(candidate) > 1000:
-            break
-        result = candidate
-    return result
+    def cap(terms):
+        result = ""
+        included = set()
+        for t in terms:
+            candidate = t if not result else f"{result}, {t}"
+            if len(candidate) > 1000:
+                break
+            result = candidate
+            included.add(t)
+        return result, included
+
+    normal, included = cap(out)
+    # F2 on #197: an additive community merge can append hundreds of names after local
+    # names, and the 1000-char cap would otherwise push local hard-fix reference spellings
+    # out of the prompt. Keep the original order whenever every hard-fix value fits; if
+    # one would be dropped, give hard-fix values the first claim on the budget.
+    hard_values = set(gloss["token_fixes"].values()) | set(gloss["phrase_fixes"].values())
+    if not hard_values or hard_values <= included:
+        return normal
+    hard_first = [t for t in out if t in hard_values]
+    rest = [t for t in out if t not in hard_values]
+    return cap(hard_first + rest)[0]
 
 
 def skips_unanchored(ref, gloss=None):

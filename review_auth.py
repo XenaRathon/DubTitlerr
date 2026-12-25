@@ -615,6 +615,8 @@ register_routes(
         ("GET", "/api/status"): "user",
         ("GET", "/api/glossary"): "user",
         ("POST", "/api/glossary"): "user",
+        ("GET", "/api/community/glossaries"): "user",
+        ("POST", "/api/community/glossaries/apply"): "admin",
         ("GET", "/api/me"): "user",
         ("PUT", "/api/me/password"): "user",
         ("POST", "/api/logout"): "user",

@@ -75,6 +75,7 @@ def test_a_user_reaches_user_routes_and_is_refused_admin_routes(people):
     assert review_auth.role_for("GET", "/api/episodes", user) == ("user", None)
     assert review_auth.role_for("POST", "/api/decide", user) == ("user", None)
     assert review_auth.role_for("POST", "/api/glossary", user) == ("user", None)
+    assert review_auth.role_for("GET", "/api/community/glossaries", user) == ("user", None)
     for method, path in [
         ("PUT", "/api/settings"),
         ("POST", "/api/settings/reset"),
@@ -85,6 +86,7 @@ def test_a_user_reaches_user_routes_and_is_refused_admin_routes(people):
         ("GET", "/api/users"),
         ("GET", "/api/apikey"),
         ("POST", "/api/apikey/reset"),
+        ("POST", "/api/community/glossaries/apply"),
     ]:
         assert review_auth.role_for(method, path, user) == (None, 403), (method, path)
     assert review_auth.role_for("GET", "/api/settings", user) == ("user", None)
