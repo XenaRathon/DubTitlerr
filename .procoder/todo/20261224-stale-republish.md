@@ -74,3 +74,5 @@ Outcome: closed reviewer finding S1 — rework callers never infer a pending-mar
 
 3. **Escalations / Apply interactions (I2, for the upcoming main merge).**
    - None blocking. Noted from the verdict's last note: after the Apply branch (`DubTitlerr-applyq`, `2d292bc`) merges to main, (1) `--pickup-waiting` leftovers (loose `.srt`, no stamp, no marker) are `awaiting-regeneration` here, so they wait for generate's text rebuild from stored words or stay visibly held — merge_pass alone will not deliver them; (2) `applyq`'s `apply_episode` must keep this branch's `write_pending` call. Both need the combined suite after the main merge.
+
+## Review
