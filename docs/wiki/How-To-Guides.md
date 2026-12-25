@@ -337,7 +337,7 @@ reply where the audio has speech is refused and handled by the failure setting, 
 
 **If Gemini fails.** A failed call writes no subtitle and the log says why. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper instead; a fallback transcript is judged as local. A request that would take the month over the limit is refused and the log says why.
 
-**Known issues in 0.5.0.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. Review **Apply** writes the corrected subtitle but does not queue the video rebuild, although the page says it does ([#261](https://github.com/XenaRathon/DubTitlerr/issues/261)). An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
+**Known issues in 0.5.0.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
 
 ---
 
@@ -803,7 +803,7 @@ xz -dk "Episode.ass.xz"                  # writes Episode.ass and keeps the .xz
 xz -dc "Episode.ass.xz" > "Episode.ass"  # or send the unpacked file anywhere
 ```
 
-A manifest entry for a mux or `.ass` sidecar delivery lists both files under `files`: `files.ass` has the `path`, the `sha256` of the compressed `.ass.xz` and the `uncompressed_sha256` of the unpacked `.ass`; `files.srt` has its `path` and `sha256`. For a sidecar `.srt` delivery `files.ass` is `null` and only `files.srt` is present.
+A manifest entry for a mux or `.ass` sidecar delivery lists both files under `files`: `files.ass` has the `path`, the `sha256` of the compressed `.ass.xz` and the `uncompressed_sha256` of the unpacked `.ass`; `files.srt` has its `path` and `sha256`. For a sidecar `.srt` delivery `files.ass` is `null` and only `files.srt` is present. `files.srt` is also `null` when the episode's `.dubtitles.conf.json` is unreadable.
 
 **To convert an existing checkout** (only if you run the publish unit; a normal install never does):
 
