@@ -186,7 +186,7 @@ The Cohere entrant times each word with a separate alignment step. That step nee
 
 ### Gemini transcribe-1 can loop (handled since 0.4.3)
 
-On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API reports as `MAX_TOKENS` ([#140](https://github.com/XenaRathon/DubTitlerr/issues/140)). Since 0.4.3 the bake-off tool recognises it: a chunk that did not end normally and repeats one line six or more times fails as a `repetition loop` instead of a bare `MAX_TOKENS`. The timing arm retries that chunk once, starting five seconds earlier; the vocab arm does not retry. The model itself is unchanged, so a chunk can still loop. The details are in [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md).
+On some chunks `gemini-transcribe-1` falls into a repetition loop, which the API reports as `MAX_TOKENS` ([#140](https://github.com/XenaRathon/DubTitlerr/issues/140)). Since 0.4.3 the bake-off tool recognises it: a chunk that did not end normally and repeats one line six or more times fails as a `repetition loop` instead of a bare `MAX_TOKENS`. The timing arm retries that chunk once, starting five seconds earlier (not on the first chunk at the start of the episode, which has no earlier audio, so that run fails); the vocab arm does not retry. The model itself is unchanged, so a chunk can still loop. The details are in [the bake-off notes](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/asr-bakeoff/README.md).
 
 ### Not done yet
 
