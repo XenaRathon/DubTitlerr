@@ -982,7 +982,8 @@ def contain_under(root, path):
         abs_path = os.path.abspath(path)
     except (OSError, ValueError, UnicodeError) as exc:
         raise ValueError(f"refusing an invalid local path under the library root: {exc}") from exc
-    if not abs_path.startswith(abs_root + os.sep):
+    prefix = abs_root if abs_root.endswith(os.sep) else abs_root + os.sep
+    if not abs_path.startswith(prefix):
         raise ValueError("refusing a local path outside the library root")
     return abs_path
 
