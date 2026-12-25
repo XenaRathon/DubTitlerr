@@ -159,6 +159,25 @@ Outcome: fixes the post-scan reviewer S1 on `0b996b27`. `contain_under` is now a
 3. **Escalations.**
    - `DubTitlerr-applyq/common.py` still has the realpath version of `contain_under` at this checkout; whichever branch merges second should take the lexical version and re-run `test_common`.
 
+### Result (round 7)
+
+Outcome: fixes `contain_under("/", path)` so the prefix is `abs_root` when the root already ends in `os.sep`. Videos directly in a top-level folder such as `/anime/ep.mkv` are found again, and the helper is byte-identical with the Apply branch.
+
+1. **What changed.**
+   - `common.py`: `contain_under` computes `prefix = abs_root if abs_root.endswith(os.sep) else abs_root + os.sep` and checks `abs_path.startswith(prefix)`; all other behavior (lexical abspath, no symlink resolution, dot-segment refusal) is unchanged.
+   - `tests/test_common.py`: added `test_contain_under_root_slash_accepts_top_level_paths` (`contain_under("/", "/anime")` and `"/anime/episode.mkv"`) and `test_find_video_finds_a_video_directly_in_a_top_level_folder` (`.mkv` and `.MKV` real files in `/tmp`, directly under the filesystem root's top-level folder).
+   - Commits: `17c83edf` tests first; `fe6cc257` fix; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: `3 failed` — `contain_under("/", "/anime")` raised `refusing a local path outside the library root` (prefix `//`), and both top-level-folder `find_video` cases returned `None`.
+   - Targeted after fix: `449 passed in 28.17s` across the nine affected suites; `ruff check` and `ruff format --check` clean on changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6975 passed, 1 skipped, 2 warnings in 350.41s`, exit 0.
+   - Gate (`git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 289 hygiene finding(s) (0 blocking)`.
+   - Helper parity: AST comparison of `contain_under` in `DubTitlerr-mkv/common.py` against `DubTitlerr-applyq/common.py` after the Apply branch's `95e30005` -> `identical: True`.
+
+3. **Escalations.**
+   - None.
+
 ## Review
 
 c9694f6 critic @ critic: PASS, verdict file reviews/20261224-uppercase-extension/critic-c9694f6.json
