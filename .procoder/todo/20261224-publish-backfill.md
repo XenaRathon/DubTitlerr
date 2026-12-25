@@ -64,6 +64,12 @@ Round 3 addresses reviewer-42577d8 (S1). The wording fallback now matches only t
 - Verification: full suite `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -o addopts="" -q --disable-warnings` -> exit 0, `7076 passed, 1 skipped, 3 warnings in 364.17s`; `tests/test_export_subtitles.py` -> `156 passed in 1.02s` after dropping the unused import; `procoder format` clean and `git diff --check` clean on the three conflicted files. Not pushed.
 - Escalations: None.
 
+### CI flake fix (test 3.10, 20261225)
+
+- Cause: not a merge resolution and not a Python 3.10 language difference. GitHub check-runs for commit `7a8d5b38` show two `test (3.10)` runs on the same SHA, one failing and one passing. The test calls `decisions.record(...)` (records `at = time.time()`) and then `_redeliver_old_sidecar()` immediately, which writes the same sidecar and records its filesystem mtime; the manual comparison is `at <= delivered_time + 1e-6`. Under Python 3.10.22 locally, 200 repetitions measured `sidecar_mtime - at` at only 8-23 microseconds, and coarse/rounded filesystem mtime on CI can put it below `at`, so the removal verdict's timestamp-only proof (line 2288) flips false. (The isolated test passed 10/10 under 3.10 locally; the server filesystem clock is the variable.)
+- Fix in `tests/test_export_subtitles.py` (commit `32c0266f`): `_write_sidecar` gained an optional `mtime` parameter, and `_redeliver_old_sidecar` advances the redelivered sidecar mtime one second past wall-clock now before writing the stamp, so the fixture deterministically simulates delivery after the verdict. The stamp records the matching `sidecar_size`/`sidecar_mtime`; production timestamp rules are unchanged (strict, fail closed).
+- Verification: `tests/test_export_subtitles.py` -> `156 passed in 0.95s` under the local Python 3.10.22 venv (`/tmp/py310-backfill`, with pytest/pysubs2/jellyfish) and `156 passed in 1.09s` under Python 3.13; the 18 older-text/review-change tests -> `18 passed in 0.25s` under Python 3.10. `procoder format` clean on the changed file. Not pushed; full suite not re-run for this test-only change.
+
 ## Review
 
 cadba93 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-publish-backfill/reviewer-cadba93.json
