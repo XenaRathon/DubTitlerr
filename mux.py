@@ -1216,8 +1216,12 @@ def process(orig, apply):
             if os.path.abspath(orig) != os.path.abspath(final) and os.path.exists(orig):
                 try:
                     same = os.path.samefile(orig, final)
-                except FileNotFoundError:
+                except FileNotFoundError as e:
                     same = True  # final could not be compared (for example vanished): never unlink orig unproven
+                    log(
+                        f"  WARNING: muxed and stamped, but comparing {os.path.basename(orig)} with "
+                        f"{os.path.basename(final)} failed ({e}); keeping {os.path.basename(orig)}"
+                    )
                 except OSError as e:
                     same = True  # cannot prove they differ: never risk deleting the freshly muxed video
                     log(
