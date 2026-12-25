@@ -17,7 +17,7 @@ Read ~/work/code/.team/roles/coder.md and the repo AGENTS.md. Your diagnosis /ho
 ## Acceptance criteria
 
 - [ ] With a model that proposes different wording than at review time, accept, force and correct lines ship the human-approved wording and reject lines ship the original text; the tests fail on origin/main.
-- [ ] The new proposal is not shipped on any ruled line and is visible in the review queue.
+- [ ] The new proposal is not shipped on any ruled line and is recorded in the review queue (the all-reasons view; the default page is unchanged by this hotfix, lead decision).
 - [ ] A local offline replay of S35E50 (files in /home/xena/work/code/.team/notes/s35e50/: conf, the 64 decisions, the 2026-12-25 proposals from repair.csv and unresolved.jsonl stubbed as the model output, no model call) ends every ruled line with the human outcome; each line that does not is listed in Result by card index with the reason. Episode text is never committed: the replay script and its data stay under .team/notes, Result gives counts.
 - [ ] Original-line matching applies only in an episode whose own queue holds a resolved entry for that line (matching source start too); in every other episode behaviour is the same as origin/main, shown by a two-episode test with the same short line. New text-pair rulings record episode and line start.
 - [ ] Running the rebuild three times leaves one pending stale-proposal row per ruled line, and a skipped card with an accept ruling in its own episode ships the approved wording.
