@@ -58,6 +58,7 @@ from common import (
     TRACK_NAME,
     TRANSCRIBE_VERSION,
     delivered_sidecar_paths,
+    find_video,
     out_path,
     read_stamp,
     stamp_mode,
@@ -65,7 +66,6 @@ from common import (
 )
 
 CONF_SUFFIX = ".dubtitles.conf.json"
-VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
 ASS_SUFFIX = ".ass.xz"
 LEGACY_ASS_SUFFIX = ".ass"
 SRT_SUFFIX = ".srt"
@@ -186,14 +186,6 @@ def _write_temp_bytes(final_path: str, data: bytes) -> str:
         _remove_quietly(tmp)
         raise
     return tmp
-
-
-def find_video(stem: str) -> str | None:
-    for ext in VIDEO_EXTS:
-        video = stem + ext
-        if os.path.exists(video):
-            return video
-    return None
 
 
 def show_for(stem: str) -> str:

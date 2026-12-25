@@ -72,8 +72,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import common  # noqa: E402
 
-VIDEO_EXTS = (".mkv", ".mp4", ".m4v")
-
 # Everything that belongs to an episode and should follow its rename. Deliberately
 # explicit: a glob would sweep up the markers below.
 REKEY_SUFFIXES = (
@@ -182,7 +180,7 @@ def find_matches(root: str) -> list[Match]:
     for dp, _, fns in os.walk(root):
         for fn in fns:
             p = os.path.join(dp, fn)
-            if fn.endswith(VIDEO_EXTS):
+            if fn.lower().endswith(common.VIDEO_EXTS):
                 try:
                     videos[os.path.getsize(p)].append(p)
                 except OSError:
@@ -193,7 +191,7 @@ def find_matches(root: str) -> list[Match]:
     orphans: list[tuple[str, dict]] = []
     for s in stamps:
         stem = s[: -len(common.STAMP_SUFFIX)]
-        if any(os.path.exists(stem + e) for e in VIDEO_EXTS):
+        if common.find_video(stem) is not None:
             continue  # its video is still there under this name
         doc = common.read_stamp(s)
         if doc:

@@ -378,9 +378,7 @@ def _stamp_failure_setup(tmp_path, monkeypatch, name):
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(
-        mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(b"muxed")
-    )
+    monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(b"muxed"))
 
     def boom(path, video, **_kw):
         raise OSError("read-only file system")
@@ -449,9 +447,7 @@ def _real_stamp_setup(tmp_path, monkeypatch, payload=b"muxed-complete-payload", 
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
-    monkeypatch.setattr(
-        mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(payload)
-    )
+    monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(payload))
     return v, str(tmp_path / "ep")
 
 
@@ -556,9 +552,7 @@ def _heal_and_remux_differently(monkeypatch):
     re-mux of the damaged episode is detectable."""
     monkeypatch.setattr(mux.os, "replace", _REAL_REPLACE)
     monkeypatch.setattr(mux.shutil, "move", _REAL_MOVE)
-    monkeypatch.setattr(
-        mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(b"SECOND-RUN")
-    )
+    monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(b"SECOND-RUN"))
 
 
 def test_failed_finalize_rename_fails_marker_blocks_next_sweep(tmp_path, monkeypatch):
@@ -705,6 +699,128 @@ def test_mkv_source_never_removes_orig(tmp_path, monkeypatch):
     assert mux.process(v, apply=True) == "muxed"
     assert v not in removed
     assert os.path.exists(v)
+
+
+@pytest.mark.parametrize("samefile_result", [True, False], ids=["samefile-true", "samefile-false-cifs-inode"])
+def test_mux_on_a_case_insensitive_mount_does_not_remove_the_muxed_video(tmp_path, monkeypatch, samefile_result):
+    """Manual mux passes orig=ep.MKV and final=ep.mkv. On a case-insensitive mount the replace
+    lands in the same directory entry, so os.path.samefile(orig, final) is true and removing
+    orig would delete the freshly muxed video (its backup is the only copy left). Also covers
+    CIFS with noserverino, where samefile can return False even though only one directory entry
+    exists: os.listdir must show both spellings before orig is removed."""
+    import common
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    v = tmp_path / "ep.MKV"
+    v.write_bytes(b"original-bytes")
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+
+    def fake_run(cmd, **kw):
+        out = cmd[cmd.index("-o") + 1]
+        with open(out, "wb") as handle:
+            handle.write(b"muxed-payload")
+
+    monkeypatch.setattr(mux.subprocess, "run", fake_run)
+    real_replace = os.replace
+
+    def case_insensitive_finalize(tmp, dst, **kw):
+        # On the mount dst=ep.mkv resolves to the existing ep.MKV entry; Linux cannot show that in one directory,
+        # so replace ep.MKV itself to mirror the entry the mount would have updated.
+        real_replace(tmp, str(v))
+
+    monkeypatch.setattr(mux, "_finalize", case_insensitive_finalize)
+    real_samefile = os.path.samefile
+
+    def fake_samefile(a, b, *args, **kwargs):
+        if {os.path.basename(str(a)), os.path.basename(str(b))} == {"ep.MKV", "ep.mkv"}:
+            return samefile_result
+        return real_samefile(a, b, *args, **kwargs)
+
+    monkeypatch.setattr(mux.os.path, "samefile", fake_samefile)
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert v.exists(), "the freshly muxed video must survive on a case-insensitive mount"
+    assert v.read_bytes() == b"muxed-payload"
+
+
+def test_case_only_names_keep_orig_when_listdir_cannot_show_both_spellings(tmp_path, monkeypatch, capsys):
+    """CIFS noserverino can make samefile return False for one case-insensitive entry. When
+    os.listdir itself fails, the names cannot be proven separate: keep the muxed entry and log."""
+    import common
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    v = tmp_path / "ep.MKV"
+    v.write_bytes(b"original-bytes")
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+
+    def fake_run(cmd, **kw):
+        out = cmd[cmd.index("-o") + 1]
+        with open(out, "wb") as handle:
+            handle.write(b"muxed-payload")
+
+    monkeypatch.setattr(mux.subprocess, "run", fake_run)
+    real_replace = os.replace
+
+    def case_insensitive_finalize(tmp, dst, **kw):
+        real_replace(tmp, str(v))
+
+    monkeypatch.setattr(mux, "_finalize", case_insensitive_finalize)
+    monkeypatch.setattr(mux.os.path, "samefile", lambda a, b, *args, **kwargs: False)
+    real_listdir = os.listdir
+
+    def failing_listdir(path, *args, **kwargs):
+        if os.path.abspath(str(path)) == os.path.abspath(str(tmp_path)):
+            raise PermissionError("permission denied")
+        return real_listdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(mux.os, "listdir", failing_listdir)
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert v.exists() and v.read_bytes() == b"muxed-payload"
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "ep.MKV" in out and "ep.mkv" in out and "permission denied" in out
+
+
+def test_case_only_names_remove_orig_when_listdir_shows_both_spellings(tmp_path, monkeypatch):
+    """On a case-sensitive filesystem the muxed ep.mkv and old ep.MKV are separate entries:
+    samefile is false and listdir shows both spellings, so the old original is removed."""
+    import common
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    v = tmp_path / "ep.MKV"
+    v.write_bytes(b"original-bytes")
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+    monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(b"muxed"))
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert not v.exists()
+    final = tmp_path / "ep.mkv"
+    assert final.exists() and final.read_bytes() == b"muxed"
+
+
+def test_samefile_error_logs_a_warning_and_keeps_both_videos(tmp_path, monkeypatch, capsys):
+    """An unreadable samefile comparison must fail closed, keep orig beside the muxed final,
+    and say both names and the error so the leftover copy is explainable."""
+    v, _stem = _real_stamp_setup(tmp_path, monkeypatch, name="ep.mp4")
+
+    def failing_samefile(a, b, *args, **kwargs):
+        raise PermissionError("permission denied")
+
+    monkeypatch.setattr(mux.os.path, "samefile", failing_samefile)
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert v.exists() and (tmp_path / "ep.mkv").exists()
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "ep.mp4" in out and "ep.mkv" in out and "permission denied" in out
 
 
 def test_process_records_verification_failure_as_mux_build_error(tmp_path, monkeypatch):
@@ -1301,6 +1417,30 @@ def test_process_post_stamp_cleanup_failure_still_records_ok(tmp_path, monkeypat
     assert mux.process(v, apply=True) == "muxed"
     assert common.read_stages(stem)["mux"]["outcome"] == "ok"
     assert common.failed_stage(stem) is None
+
+
+def test_samefile_file_not_found_without_final_keeps_orig(tmp_path, monkeypatch, capsys):
+    """samefile raising FileNotFoundError means the final could not be compared (here it is
+    absent after a no-op finalize): never remove orig without the final file existing, and
+    log the same warning as any other failed comparison so the leftover copy is explainable."""
+    import common
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    v = tmp_path / "ep.mp4"
+    v.write_bytes(b"x" * 100)
+    (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
+    monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+    monkeypatch.setattr(mux, "_finalize", lambda out, final, **kw: None)
+    monkeypatch.setattr(mux, "write_stamp", lambda *a, **kw: None)
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert v.exists(), "orig must stay when final is absent"
+    assert not (tmp_path / "ep.mkv").exists()
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "ep.mp4" in out and "ep.mkv" in out and "No such file" in out
 
 
 def test_process_orig_removal_failure_still_removes_sidecars(tmp_path, monkeypatch):
