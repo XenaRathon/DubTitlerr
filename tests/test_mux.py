@@ -8,6 +8,7 @@ import time
 
 import pytest
 
+import common
 import mux
 
 
@@ -267,6 +268,7 @@ def _muxable(tmp_path, monkeypatch, tracks):
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"x" * 100)
     (tmp_path / ("ep" + mux.ASS_SUFFIX)).write_text("[Script Info]\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": tracks})
     return str(v)
 
@@ -294,11 +296,12 @@ def test_process_remuxes_a_file_whose_stamp_is_from_an_older_pipeline_version(tm
     stamp = str(tmp_path / ("ep" + mux.STAMP_SUFFIX))
     mux.write_stamp(stamp, v)
     monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
-    # The subtitle beside it is the same age as the stamp: last version's leftover, not generate's replacement. mux must not
+    # The subtitle beside it has no pending marker: last version's leftover, not generate's replacement. mux must not
     # stamp it current (that makes the bump a silent no-op); it waits for generate.py.
+    common.clear_pending(str(tmp_path / "ep"))
     assert mux.process(v, apply=False) == "awaiting-regeneration"
-    # Once generate has written the replacement (newer than the stamp), the file is re-muxed in place.
-    os.utime(stamp, (1_700_000_000, 1_700_000_000))
+    # Once generate has written the replacement with its pending marker, the file is re-muxed in place.
+    common.write_pending(str(tmp_path / "ep"), v)
     assert mux.process(v, apply=False) == "plan"
 
 
@@ -324,6 +327,7 @@ def test_process_reports_a_failed_stamp_write_and_keeps_the_sidecar(tmp_path, mo
     v.write_bytes(b"x" * 100)
     sidecar = tmp_path / ("ep" + mux.ASS_SUFFIX)
     sidecar.write_text("[Script Info]\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(b"muxed"))
@@ -346,6 +350,7 @@ def test_mp4_stamp_write_failure_keeps_orig_and_creates_no_final(tmp_path, monke
     v.write_bytes(b"x" * 100)
     sidecar = tmp_path / ("ep" + mux.SRT_SUFFIX)
     sidecar.write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     final = tmp_path / "ep.mkv"
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
@@ -375,6 +380,7 @@ def _stamp_failure_setup(tmp_path, monkeypatch, name):
     v = tmp_path / name
     v.write_bytes(b"original-bytes")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
@@ -422,6 +428,7 @@ def test_stamp_written_from_the_temp_file_matches_the_final_file(tmp_path, monke
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"original-bytes")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
@@ -444,6 +451,7 @@ def _real_stamp_setup(tmp_path, monkeypatch, payload=b"muxed-complete-payload", 
     v = tmp_path / name
     v.write_bytes(b"original-bytes")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
@@ -714,6 +722,7 @@ def test_mux_on_a_case_insensitive_mount_does_not_remove_the_muxed_video(tmp_pat
     v = tmp_path / "ep.MKV"
     v.write_bytes(b"original-bytes")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
@@ -755,6 +764,7 @@ def test_case_only_names_keep_orig_when_listdir_cannot_show_both_spellings(tmp_p
     v = tmp_path / "ep.MKV"
     v.write_bytes(b"original-bytes")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
@@ -796,6 +806,7 @@ def test_case_only_names_remove_orig_when_listdir_shows_both_spellings(tmp_path,
     v = tmp_path / "ep.MKV"
     v.write_bytes(b"original-bytes")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
     monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
@@ -893,6 +904,7 @@ def test_genuinely_signs_free_episode_muxes_normally(tmp_path, monkeypatch):
     v.write_bytes(b"x" * 100)
     stem = str(tmp_path / "ep")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(stem, str(v))
     common.write_stage(stem, "signs", "ok", "no-signs")
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
@@ -1431,6 +1443,7 @@ def test_process_orig_removal_failure_still_removes_sidecars(tmp_path, monkeypat
     srt = tmp_path / ("ep" + mux.SRT_SUFFIX)
     ass.write_text("[Script Info]\n")
     srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     stem = str(tmp_path / "ep")
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
@@ -1465,6 +1478,7 @@ def test_process_post_stamp_cleanup_removes_a_stale_ass_part(tmp_path, monkeypat
     part = tmp_path / ("ep" + mux.ASS_SUFFIX + ".part")
     ass.write_text("[Script Info]\n")
     part.write_text("half-written")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [aud(0, "eng")]})
     monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: None)
     monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
@@ -1519,6 +1533,7 @@ def test_source_changed_mid_mux_is_not_overwritten(tmp_path, monkeypatch, capsys
     v, stem = _real_stamp_setup(tmp_path, monkeypatch)
     initial_bytes = b"original-bytes-at-start"
     v.write_bytes(initial_bytes)
+    common.write_pending(stem, str(v))
     modified_bytes = b"modified-video-bytes-by-another-process"
 
     def mutate_during_mkvmerge(cmd, **kw):

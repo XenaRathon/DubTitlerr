@@ -1,0 +1,498 @@
+"""Issue #279: an old subtitle is never republished as current.
+
+A sidecar is fresh work only for the exact video it was built for: either a valid
+stamp already records it, or a pending-delivery marker names that video's size+mtime.
+Everything else is "awaiting-regeneration" and generate.py's job.
+"""
+
+import json
+import os
+import sys
+import types
+
+import pytest
+
+import common
+import decisions
+import mux
+import review_apply
+import review_status
+
+
+@pytest.fixture(autouse=True)
+def _default_sidecar_env(monkeypatch):
+    # conftest.py defaults every test to OUTPUT_MODE=mux; these tests describe the default
+    # sidecar flow unless a test explicitly sets mux mode.
+    for key in ("OUTPUT_MODE", "OUTPUT_SUFFIX"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+
+
+SRT = ".eng.dubtitles.srt"
+ASS = ".eng.dubtitles.ass"
+STAMP = common.STAMP_SUFFIX
+PENDING = ".dubtitles.pending.json"
+CONF = ".dubtitles.conf.json"
+VIDEO_BYTES = b"original-video-bytes"
+
+
+class SimulatedDeath(BaseException):
+    """A process death that no production except clause catches."""
+
+
+def _episode(tmp_path, artifact=SRT, ext=".mkv", name="ep"):
+    video = tmp_path / (name + ext)
+    video.write_bytes(VIDEO_BYTES)
+    stem = str(tmp_path / name)
+    with open(stem + artifact, "w") as f:
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+    return str(video), stem
+
+
+def _replace_video(video, payload=VIDEO_BYTES + b"-a-better-release"):
+    with open(video, "wb") as f:
+        f.write(payload)
+
+
+def _generate():
+    if "faster_whisper" not in sys.modules:
+        fake = types.ModuleType("faster_whisper")
+        fake.WhisperModel = object
+        sys.modules["faster_whisper"] = fake
+    import generate
+
+    return generate
+
+
+# --- the pending-delivery marker ---------------------------------------------------------
+
+
+def test_pending_marker_is_bound_to_the_exact_video(tmp_path):
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    assert common.pending_matches(stem, video) is True
+    _replace_video(video)
+    assert common.pending_matches(stem, video) is False
+    common.clear_pending(stem)
+    assert not os.path.exists(stem + PENDING)
+
+
+def test_pending_marker_rejects_malformed_documents(tmp_path):
+    video, stem = _episode(tmp_path)
+    st = os.stat(video)
+    for bad in (
+        "not json",
+        "[]",
+        json.dumps({"size": st.st_size}),
+        json.dumps({"size": True, "mtime": st.st_mtime}),
+        json.dumps({"size": st.st_size, "mtime": "soon"}),
+        json.dumps({"size": st.st_size, "mtime": float("nan")}),
+    ):
+        with open(stem + PENDING, "w") as f:
+            f.write(bad)
+        assert common.pending_matches(stem, video) is False, bad
+
+
+def test_write_pending_from_a_stamp_binds_the_old_video_not_the_replacement(tmp_path):
+    video, stem = _episode(tmp_path)
+    common.write_stamp(stem + STAMP, video, mode="sidecar")
+    old = common.read_stamp(stem + STAMP)
+    _replace_video(video)
+    common.write_pending(stem, stamp=old)
+    assert common.pending_matches(stem, video) is False, "a rework of old cards must not bind the replacement video"
+    common.write_pending(stem, video)
+    assert common.pending_matches(stem, video) is True
+
+
+# --- delivery_state: only proof of freshness grants work ---------------------------------
+
+
+@pytest.mark.parametrize("artifact", [SRT, ASS])
+def test_an_old_sidecar_without_stamp_or_marker_is_held(tmp_path, artifact):
+    video, stem = _episode(tmp_path, artifact=artifact)
+    before = open(stem + artifact, "rb").read()
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    assert not os.path.exists(stem + STAMP)
+    assert open(stem + artifact, "rb").read() == before
+
+
+def test_a_replaced_video_with_a_leftover_newer_than_the_stamp_is_held(tmp_path):
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    assert mux.process(video, apply=True) == "sidecar"
+    old_stamp = open(stem + STAMP).read()
+    _replace_video(video)
+    os.utime(stem + SRT, (2_000_000_000, 2_000_000_000))
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    assert open(stem + STAMP).read() == old_stamp
+    assert open(stem + SRT).read().endswith("Hello.\n")
+
+
+@pytest.mark.parametrize("artifact", [SRT, ASS])
+def test_a_fresh_pending_sidecar_is_delivered_exactly_once(tmp_path, artifact):
+    video, stem = _episode(tmp_path, artifact=artifact)
+    common.write_pending(stem, video)
+    assert common.delivery_state(stem) == "work"
+    assert mux.process(video, apply=True) == "sidecar"
+    assert common.stamp_valid(common.read_stamp(stem + STAMP), video)
+    assert not os.path.exists(stem + PENDING), "the marker must not survive delivery"
+    assert mux.process(video, apply=True) == "already-sidecar"
+    os.remove(stem + STAMP)
+    assert common.delivery_state(stem) == "awaiting-regeneration", "a later stamp removal must not republish"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+
+
+def test_a_valid_stamp_wins_over_a_leftover_marker_and_any_pass_clears_it(tmp_path, capsys):
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    assert mux.process(video, apply=True) == "sidecar"
+    with open(stem + PENDING, "w") as f:
+        json.dump({"size": os.stat(video).st_size, "mtime": os.stat(video).st_mtime, "at": 1.0}, f)
+    assert common.delivery_state(stem) == "delivered"
+    assert not os.path.exists(stem + PENDING), "a pass that sees a valid stamp deletes the leftover marker"
+    os.remove(stem + STAMP)
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+
+
+def test_no_video_still_means_work(tmp_path):
+    stem = str(tmp_path / "ep")
+    with open(stem + SRT, "w") as f:
+        f.write("x")
+    assert common.delivery_state(stem) == "work"
+
+
+# --- marker consumption ordering: stamp FIRST, marker clear AFTER ------------------------
+
+
+def test_a_failed_sidecar_stamp_write_keeps_the_pending_marker(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    monkeypatch.setenv("OUTPUT_SUFFIX", ".dub.en")
+
+    def boom(*a, **k):
+        raise OSError("read-only")
+
+    monkeypatch.setattr(mux, "write_stamp", boom)
+    assert mux.process(video, apply=True) == "sidecar-write-failed"
+    assert os.path.exists(stem + SRT) and not os.path.exists(stem + ".dub.en.srt")
+    assert common.pending_matches(stem, video), "stamp did not land, so the fresh sidecar is still pending"
+    assert common.delivery_state(stem) == "work"
+
+
+def test_process_death_between_sidecar_stamp_and_marker_clear_is_recovered(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    real_clear = mux.clear_pending
+
+    def die(_stem):
+        raise SimulatedDeath("killed before the marker clear")
+
+    monkeypatch.setattr(mux, "clear_pending", die)
+    with pytest.raises(SimulatedDeath):
+        mux.process(video, apply=True)
+    assert common.stamp_valid(common.read_stamp(stem + STAMP), video), "the stamp is written FIRST"
+    assert os.path.exists(stem + PENDING), "the marker is cleared AFTER the stamp, so a crash leaves it behind"
+    monkeypatch.setattr(mux, "clear_pending", real_clear)
+    assert common.delivery_state(stem) == "delivered", "the valid stamp wins and clears the marker on the next pass"
+    assert not os.path.exists(stem + PENDING)
+    os.remove(stem + STAMP)
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+
+
+def _mux_delivery_stubs(monkeypatch, payload=b"muxed-complete-payload"):
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setattr(mux, "identify", lambda p: {"tracks": [{"id": 0, "type": "audio", "properties": {"language": "eng"}}]})
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **kw: None)
+    monkeypatch.setattr(mux.subprocess, "run", lambda cmd, **kw: open(cmd[cmd.index("-o") + 1], "wb").write(payload))
+
+
+def test_process_death_between_mux_stamp_and_marker_clear_is_recovered(tmp_path, monkeypatch):
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    _mux_delivery_stubs(monkeypatch)
+    real_clear = mux.clear_pending
+
+    def die(_stem):
+        raise SimulatedDeath("killed after finalize, before the marker clear")
+
+    monkeypatch.setattr(mux, "clear_pending", die)
+    with pytest.raises(SimulatedDeath):
+        mux.process(video, apply=True)
+    assert common.stamp_valid(common.read_stamp(stem + STAMP), video), "the valid mux stamp landed FIRST"
+    assert os.path.exists(stem + PENDING)
+    monkeypatch.setattr(mux, "clear_pending", real_clear)
+    assert common.delivery_state(stem) == "delivered"
+    assert not os.path.exists(stem + PENDING)
+    os.remove(stem + STAMP)
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration", "the old sidecar left by the crash must not be re-muxed"
+
+
+# --- generate: fresh work writes the marker; upgrade gap closes on stored words ----------
+
+
+def test_the_upgrade_gap_rebuilds_from_stored_words_without_gpu(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path, artifact=ASS)
+    doc = {"words": [], "segments": [], "audio_duration": 1.0}
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: doc)
+    monkeypatch.setattr(generate, "decoder_identity", lambda: None)
+
+    def fake_text_stages(stem_, *a, **k):
+        with open(stem_ + SRT, "w") as f:
+            f.write("1\n00:00:01,000 --> 00:00:02,000\nRebuilt.\n")
+        return "ok"
+
+    monkeypatch.setattr(generate, "text_stages", fake_text_stages)
+    assert generate._tier_for_file(video) == "text", "stored words => the cheap tier, never the decoder"
+    assert generate.process_text(video) == "ok"
+    assert os.path.exists(stem + ASS + ".stale") and not os.path.exists(stem + ASS)
+    assert common.pending_matches(stem, video)
+    assert common.delivery_state(stem) == "work"
+    assert mux.process(video, apply=True) == "sidecar"
+    assert "Rebuilt." in open(stem + SRT).read()
+    assert mux.process(video, apply=True) == "already-sidecar"
+
+
+def test_an_unstamped_sidecar_without_words_is_held_visibly_and_never_transcribed(tmp_path, monkeypatch, capsys):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: None)
+    assert generate._tier_for_file(video) is None
+    reason = generate._held_unverified_reason(video)
+    assert reason and "stamp" in reason and "words" in reason and "remove" in reason
+    generate._log_held_unverified([video])
+    out = capsys.readouterr().out
+    assert "HELD" in out and os.path.basename(video) in out and "remove the sidecar" in out
+
+
+def test_a_fresh_pending_sidecar_is_not_counted_as_generate_work(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: {"words": []})
+    assert generate._tier_for_file(video) is None
+    # needs_work() is the pre-filter: it must skip fresh work that belongs to merge_pass.
+    fn = None
+    for const in generate.main.__code__.co_consts:
+        if isinstance(const, type(generate.main.__code__)) and const.co_name == "needs_work":
+            fn = types.FunctionType(const, vars(generate))
+    assert fn is not None
+    assert fn(video) is False
+
+
+def test_generate_park_stale_sidecars_parks_an_unmarked_leftover_newer_than_the_stamp(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    assert mux.process(video, apply=True) == "sidecar"
+    _replace_video(video)
+    os.utime(stem + SRT, (2_000_000_000, 2_000_000_000))
+    generate.park_stale_sidecars(stem)
+    assert os.path.exists(stem + SRT + ".stale") and not os.path.exists(stem + SRT)
+
+
+def test_a_failed_text_stage_writes_no_pending_marker(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    os.remove(stem + PENDING)
+    doc = {"words": [], "segments": [], "audio_duration": 1.0}
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: doc)
+    monkeypatch.setattr(generate, "decoder_identity", lambda: None)
+    monkeypatch.setattr(generate, "text_stages", lambda *a, **k: "failed")
+    assert generate.process_text(video) == "failed"
+    assert not os.path.exists(stem + PENDING)
+
+
+def test_a_delivered_library_is_untouched_and_nothing_is_rebuilt_in_bulk(tmp_path, monkeypatch):
+    generate = _generate()
+    episodes = []
+    for i in range(3):
+        video, stem = _episode(tmp_path, name=f"ep{i}")
+        common.write_pending(stem, video)
+        assert mux.process(video, apply=True) == "sidecar"
+        episodes.append((video, stem))
+    before = {p: (os.stat(p).st_mtime_ns, open(p, "rb").read()) for _, s in episodes for p in (s + SRT, s + STAMP)}
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not read words")))
+    for video, stem in episodes:
+        assert common.delivery_state(stem) == "delivered"
+        assert generate._tier_for_file(video) is None
+        assert generate.process(video) == "already-muxed"
+        assert mux.process(video, apply=True) == "already-sidecar"
+        assert not os.path.exists(stem + PENDING)
+        assert not os.path.exists(stem + SRT + ".stale")
+    after = {p: (os.stat(p).st_mtime_ns, open(p, "rb").read()) for _, s in episodes for p in (s + SRT, s + STAMP)}
+    assert after == before
+
+
+def test_commit_transcription_writes_the_pending_marker_only_on_ok(tmp_path, monkeypatch):
+    import asr_result
+
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    os.remove(stem + SRT)
+    monkeypatch.setattr(generate, "audio_start_time", lambda *a: None)
+    monkeypatch.setattr(generate, "write_words", lambda *a, **k: None)
+    monkeypatch.setattr(generate.punctuation, "restore", lambda *a, **k: None)
+    monkeypatch.setattr(generate, "_backend_name", lambda: "test")
+    result = asr_result.ASRResult(
+        segments=[asr_result.ASRSegment(0.0, 1.0, "Hello.", words=[asr_result.ASRWord("Hello.", 0.0, 1.0, 0.9)])],
+        confidence_source="whisper",
+    )
+    monkeypatch.setattr(generate, "text_stages", lambda *a, **k: "failed")
+    assert generate._commit_transcription(video, stem, 0, stem + ".dubtitles.fail", result, 1.0) == "failed"
+    assert not os.path.exists(stem + PENDING)
+    monkeypatch.setattr(generate, "text_stages", lambda *a, **k: "ok")
+    assert generate._commit_transcription(video, stem, 0, stem + ".dubtitles.fail", result, 1.0) == "ok"
+    assert common.pending_matches(stem, video)
+
+
+# --- the three legitimate rework tools ---------------------------------------------------
+
+
+def _rework_stamp(video, stem, mode="sidecar"):
+    common.write_stamp(stem + STAMP, video, mode=mode)
+    return stem + STAMP
+
+
+def test_review_verdict_delivers_exactly_once_and_binds_the_old_video(tmp_path):
+    video, stem = _episode(tmp_path)
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    _rework_stamp(video, stem)
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+
+    _replace_video(video)
+    res = review_apply.apply_episode(stem, store, apply=True)
+    assert res["changed"] == 1 and res["stamp_dropped"]
+    assert not os.path.exists(stem + STAMP)
+    assert not common.pending_matches(stem, video), "the old stamp's video is not the replacement"
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+
+    # Same video (no replacement): the verdict lands once and the marker is consumed.
+    video2, stem2 = _episode(tmp_path, name="ep2")
+    with open(stem2 + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    _rework_stamp(video2, stem2)
+    review_apply.apply_episode(stem2, store, apply=True)
+    assert common.pending_matches(stem2, video2)
+    assert common.delivery_state(stem2) == "work"
+    assert mux.process(video2, apply=True) == "sidecar"
+    assert common.delivery_state(stem2) == "delivered"
+    assert not os.path.exists(stem2 + PENDING)
+    assert mux.process(video2, apply=True) == "already-sidecar"
+
+
+def test_reapply_glossary_writes_marker_removes_stale_ass_and_delivers_once(tmp_path, monkeypatch):
+    from tools import reapply_glossary as rg
+
+    season = tmp_path / "Test" / "Season 01"
+    season.mkdir(parents=True)
+    stem = str(season / "Test - S01E01")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES)
+    with open(stem + rg.CONF_SUFFIX, "w") as f:
+        json.dump([{"text": "He used hockey", "start": 0.0, "end": 1.0}], f)
+    with open(stem + ASS, "w") as f:
+        f.write("[Events]\n")
+    _rework_stamp(video, stem)
+    gdir = tmp_path / "glossaries"
+    gdir.mkdir()
+    with open(gdir / "Test.json", "w") as f:
+        json.dump({"show": "Test", "names": ["Haki"], "hard_fixes": {"hockey": "Haki"}}, f)
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
+
+    res = rg.process(stem + rg.CONF_SUFFIX, apply=True, samples=[])
+    assert res["stamp_dropped"] and not os.path.exists(stem + STAMP)
+    assert not os.path.exists(stem + ASS), "a stale .ass would win over the corrected srt"
+    assert common.pending_matches(stem, video)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert common.delivery_state(stem) == "delivered"
+    assert not os.path.exists(stem + PENDING)
+    assert mux.process(video, apply=True) == "already-sidecar"
+
+
+def test_reopen_for_signs_writes_marker_and_delivers_once(tmp_path):
+    from tools import reopen_for_signs as rfs
+
+    stem = str(tmp_path / "ep")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES)
+    with open(stem + CONF, "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw Spandam"}], f)
+    with open(stem + ASS, "w") as f:
+        f.write("[Events]\n")
+    _rework_stamp(video, stem)
+
+    res = rfs.process(stem + CONF, apply=True)
+    assert res["skip"] is None and not os.path.exists(stem + STAMP)
+    assert not os.path.exists(stem + ASS) and os.path.exists(stem + SRT)
+    assert common.pending_matches(stem, video)
+    assert mux.process(video, apply=True) == "sidecar"
+    assert common.delivery_state(stem) == "delivered"
+    assert mux.process(video, apply=True) == "already-sidecar"
+
+
+# --- status page: a held episode carries its reason and action ---------------------------
+
+
+def test_status_shows_why_an_unverified_sidecar_is_held(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    video, stem = _episode(tmp_path)
+    _, payload = review_status.handle(
+        "GET", "/api/status", {}, stems_cache=(100.0, [stem], 50.0), open_entries=lambda s: [], now=60.0
+    )
+    ep = payload["episodes"][0]
+    assert ep["stage"] == "stale"
+    assert "stamp" in ep["last_outcome"] and "remove the sidecar" in ep["last_outcome"]
+
+
+def test_status_does_not_call_a_fresh_marker_held(tmp_path, monkeypatch):
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    _, payload = review_status.handle(
+        "GET", "/api/status", {}, stems_cache=(100.0, [stem], 50.0), open_entries=lambda s: [], now=60.0
+    )
+    ep = payload["episodes"][0]
+    assert ep["stage"] != "stale"
+
+
+# --- merge_pass.sh log: held episodes say why and what to do -----------------------------
+
+
+def test_merge_pass_log_explains_a_held_episode(tmp_path):
+    repo = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    merge_pass = os.path.join(repo, "merge_pass.sh")
+    root = tmp_path / "library"
+    show = root / "Show"
+    show.mkdir(parents=True)
+    (show / "ep01.mkv").write_bytes(VIDEO_BYTES)
+    (show / ("ep01" + SRT)).write_text("1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+    bindir = tmp_path / "fakebin"
+    bindir.mkdir()
+    for name in ("mkvmerge", "ffmpeg"):
+        p = bindir / name
+        p.write_text("#!/bin/sh\nexit 0\n")
+        p.chmod(p.stat().st_mode | 0o111)
+    env = dict(os.environ)
+    env["PATH"] = str(bindir) + os.pathsep + env["PATH"]
+    env["MERGE_ROOTS"] = str(root)
+    env["APP_DIR"] = repo
+    env["PYTHONPATH"] = repo
+    env["MIN_FREE_GB"] = "0"
+    env.pop("OUTPUT_MODE", None)
+    res = __import__("subprocess").run(
+        ["/bin/sh", merge_pass], env=env, cwd=str(root), capture_output=True, text=True, timeout=60
+    )
+    assert "awaiting regeneration" in res.stdout
+    assert "stamp" in res.stdout and "remove the sidecar" in res.stdout

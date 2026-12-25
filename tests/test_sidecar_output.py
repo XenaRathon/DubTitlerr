@@ -43,6 +43,7 @@ def _legacy_stamp(stem, video):
     del doc["mode"]
     with open(stem + STAMP, "w") as f:
         json.dump(doc, f)
+    common.clear_pending(stem)
     os.utime(stem + STAMP, (1_700_000_000, 1_700_000_000))  # from an earlier delivery: the subtitle beside it is newer work
 
 
@@ -53,6 +54,7 @@ def _episode(tmp_path, artifact=SRT, name="ep", ext=".mkv"):
     stem = str(tmp_path / name)
     with open(stem + artifact, "w") as f:
         f.write("1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+    common.write_pending(stem, str(video))
     return str(video), stem
 
 
@@ -219,6 +221,7 @@ def _library(tmp_path, artifact=SRT):
     video = show / "ep01.mkv"
     video.write_bytes(VIDEO_BYTES)
     (show / ("ep01" + artifact)).write_text("1\n00:00:01,000 --> 00:00:02,000\nHello.\n")
+    common.write_pending(str(show / "ep01"), str(video))
     (tmp_path / "calls.log").write_text("")
     return root, str(show / "ep01"), str(video)
 
@@ -291,6 +294,7 @@ def test_the_pass_delivers_to_the_configured_suffix_and_the_extension_follows_th
     (root2 / "Show").mkdir(parents=True)
     (root2 / "Show" / "ep02.mkv").write_bytes(VIDEO_BYTES)
     (root2 / "Show" / ("ep02" + SRT)).write_text("x")
+    common.write_pending(str(root2 / "Show" / "ep02"), str(root2 / "Show" / "ep02.mkv"))
     res, calls = _pass(tmp_path, root2, OUTPUT_SUFFIX=".dub.en", STUB_SIGNS_BUILDS_ASS="1")
     assert os.path.exists(str(root2 / "Show" / "ep02.dub.en.ass")), res.stdout
     assert not os.path.exists(str(root2 / "Show" / "ep02.dub.en.srt"))
@@ -345,6 +349,7 @@ def test_an_unreadable_mode_never_crashes_a_stamp_reader(tmp_path, monkeypatch, 
 def test_mux_redelivers_a_legacy_stamp_in_sidecar_mode_and_a_sidecar_stamp_in_mux_mode(tmp_path, monkeypatch):
     video, stem = _episode(tmp_path)
     _legacy_stamp(stem, video)
+    common.write_pending(stem, video)  # the fresh sidecar the mode-switch delivery is about
     assert mux.process(video, apply=True) == "sidecar"
     assert common.stamp_mode(common.read_stamp(stem + STAMP)) == "sidecar"
     assert mux.process(video, apply=True) == "already-sidecar"
@@ -352,8 +357,9 @@ def test_mux_redelivers_a_legacy_stamp_in_sidecar_mode_and_a_sidecar_stamp_in_mu
     monkeypatch.setenv("OUTPUT_MODE", "mux")
     assert common.stale_tiers(common.read_stamp(stem + STAMP), video) == {"text"}, "mux mode no longer calls it done"
     assert mux.process(video, apply=True) == "awaiting-regeneration", "and the old sidecar is generate's to replace"
-    with open(stem + SRT, "w") as f:  # generate's replacement, newer than the stamp
+    with open(stem + SRT, "w") as f:  # generate's replacement, proven by its pending marker
         f.write("1\n00:00:01,000 --> 00:00:02,000\nRebuilt.\n")
+    common.write_pending(stem, video)
     ran = []
     monkeypatch.setattr(mux, "has_room", lambda *a: ran.append("room") or False)
     assert mux.process(video, apply=True) == "skip-no-room"
@@ -417,16 +423,32 @@ def test_a_stamp_for_the_other_mode_does_not_skip_the_episode(tmp_path):
     res, calls = _pass(tmp_path, root, OUTPUT_MODE="mux")
     assert calls == ["repair ep01", "signs ep01"], "not done in mux mode, but not for the merge pass to rebuild either"
     assert "awaiting regeneration" in res.stdout
-    with open(stem + SRT, "w") as f:  # generate's text replay writes a fresh srt, newer than the stamp
+    with open(stem + SRT, "w") as f:  # generate's text replay writes a fresh srt, proven by its marker
         f.write("1\n00:00:01,000 --> 00:00:02,000\nRebuilt.\n")
+    common.write_pending(stem, video)
     res, calls = _pass(tmp_path, root, OUTPUT_MODE="mux")
     assert calls.count("repair ep01") == 2, (calls, res.stdout)
 
 
-def test_dropping_the_stamp_reopens_a_delivered_episode_exactly_once(tmp_path):
-    """Review verdicts, tools/reapply_glossary.py and tools/reopen_for_signs.py reopen an episode by dropping its stamp."""
+def test_dropping_the_stamp_without_marking_new_work_never_republishes(tmp_path):
+    """A removed stamp alone is no proof the sidecar is new work: it is held, never stamped current."""
     root, stem, video = _library(tmp_path)
     _pass(tmp_path, root)
+    os.remove(stem + STAMP)
+    res, calls = _pass(tmp_path, root)
+    assert calls == ["repair ep01", "signs ep01"], "no stage may run on the old sidecar:\n" + res.stdout
+    assert "awaiting regeneration" in res.stdout and "stamp" in res.stdout
+    res2, calls2 = _pass(tmp_path, root)
+    assert calls2 == calls and "awaiting regeneration" in res2.stdout
+
+
+def test_dropping_the_stamp_after_writing_marked_fresh_work_redelivers_exactly_once(tmp_path):
+    """The rework tools write a fresh sidecar and its pending marker before dropping the stamp."""
+    root, stem, video = _library(tmp_path)
+    _pass(tmp_path, root)
+    with open(stem + SRT, "w") as f:
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nReworked.\n")
+    common.write_pending(stem, video)
     os.remove(stem + STAMP)
     _res, calls = _pass(tmp_path, root)
     assert calls == ["repair ep01", "signs ep01"] * 2
@@ -468,6 +490,7 @@ def test_our_own_earlier_delivery_is_not_backed_up_again(tmp_path, monkeypatch):
         json.dump(doc, f)
     with open(stem + SRT, "w") as f:
         f.write("1\n00:00:01,000 --> 00:00:02,000\nNew text.\n")
+    common.write_pending(stem, video)
     assert mux.process(video, apply=True) == "sidecar"
     assert not os.path.exists(stem + ".en.srt.bak")
     assert "New text." in open(stem + ".en.srt").read()
@@ -483,6 +506,7 @@ def test_a_second_foreign_file_never_replaces_the_first_one_s_backup(tmp_path, m
             os.remove(stem + STAMP)  # a reopened episode: ours is no longer vouched for
             with open(stem + SRT, "w") as f:
                 f.write("1\n00:00:01,000 --> 00:00:02,000\nAgain.\n")
+            common.write_pending(stem, video)
         assert mux.process(video, apply=True) == "sidecar"
     assert open(stem + ".en.srt.bak").read() == "first", "the first backup is never replaced"
     assert open(stem + ".en.srt.bak.1").read() == "second"
@@ -549,8 +573,9 @@ def test_a_replaced_video_runs_no_stage_in_the_merge_pass(tmp_path):
 def test_a_subtitle_regenerated_after_the_replacement_is_delivered(tmp_path):
     video, stem = _delivered(tmp_path)
     _replace_video(video)
-    with open(stem + SRT, "w") as f:  # generate's replacement: newer than the stamp
+    with open(stem + SRT, "w") as f:  # generate's replacement, proven by its pending marker
         f.write("1\n00:00:01,000 --> 00:00:02,000\nFresh.\n")
+    common.write_pending(stem, video)
     assert common.delivery_state(stem) == "work"
     assert mux.process(video, apply=True) == "sidecar"
     assert common.stamp_valid(common.read_stamp(stem + STAMP), video)
@@ -733,6 +758,9 @@ def _delivered_at(tmp_path, monkeypatch, suffix=".en", artifact=ASS):
 def _fresh_srt(stem, text="Fresh."):
     with open(stem + SRT, "w") as f:
         f.write(f"1\n00:00:01,000 --> 00:00:02,000\n{text}\n")
+    video = common.find_video(stem)
+    if video is not None:
+        common.write_pending(stem, video)
 
 
 def test_the_stamp_records_which_file_it_delivered(tmp_path, monkeypatch):

@@ -280,10 +280,13 @@ def _merge_env(tmp_path, cfg, root, **extra):
 
 
 def _merge_library(tmp_path):
+    import common
+
     root = tmp_path / "library"
     (root / "Show").mkdir(parents=True)
     (root / "Show" / "ep01.mkv").write_text("")
     (root / "Show" / "ep01.eng.dubtitles.srt").write_text("")
+    common.write_pending(str(root / "Show" / "ep01"), str(root / "Show" / "ep01.mkv"))
     return root
 
 

@@ -509,6 +509,8 @@ def _stale_stamped(tmp_path, monkeypatch, leftovers=(), fresh=()):
         p = tmp_path / name
         p.write_text("freshly transcribed, awaiting mux")
         os.utime(p, (stamp_mtime + 60, stamp_mtime + 60))  # written after the stamp
+    if fresh:
+        common.write_pending(str(tmp_path / "ep"), str(v))  # proof this sidecar is fresh work for this video
     monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
     return v
 
@@ -561,13 +563,17 @@ def test_stale_version_file_keeps_a_sidecar_newer_than_its_stamp(monkeypatch, tm
 
 def test_stale_version_file_discards_only_the_leftovers_not_the_fresh_work(monkeypatch, tmp_path):
     """Mid-regeneration state: the old .ass is still lying around from the interrupted
-    previous mux, while the .srt is what this run just transcribed. The old assembly must
-    go (or mux would embed it) and the new transcription must stay -- so the episode ends
-    up correctly waiting on assemble, not re-transcribing."""
-    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"], fresh=["ep.eng.dubtitles.srt"])
+    previous mux; generate parks it first, then writes the fresh .srt with its pending marker.
+    The old assembly must go (or mux would embed it) and the new transcription must stay."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"])
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
+    assert generate.process(str(v)) == "no-eng-dub"  # parks the old .ass
+    assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
+    (tmp_path / "ep.eng.dubtitles.srt").write_text("freshly transcribed, awaiting mux")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     assert generate.process(str(v)) == "already-srt"
-    assert not (tmp_path / "ep.eng.dubtitles.ass").exists()  # last version's assembly
     assert (tmp_path / "ep.eng.dubtitles.srt").exists()  # this run's transcription
+    assert (tmp_path / "ep.dubtitles.pending.json").exists()
 
 
 def test_poison_marked_stale_file_keeps_its_sidecars(monkeypatch, tmp_path):

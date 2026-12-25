@@ -126,6 +126,7 @@ def test_apostrophe_stem_records_real_crash_fallback(tmp_path, monkeypatch):
     for suffix in (".eng.dubtitles.ass", ".mkv"):
         with open(stem + suffix, "w"):
             pass
+    common.write_pending(stem, stem + ".mkv")
 
     _fake_bin(tmp_path, "ffmpeg")
     bindir = tmp_path / "fakebin"
@@ -211,6 +212,7 @@ def _episode(tmp_path, with_ass=False):
     (stem.parent / "ep01.eng.dubtitles.srt").write_text("")
     if with_ass:
         (stem.parent / "ep01.eng.dubtitles.ass").write_text("")
+    common.write_pending(str(stem), str(stem.parent / "ep01.mkv"))
     return root, str(stem)
 
 
@@ -366,6 +368,7 @@ def _second_episode(root):
     d = root / "Show"
     (d / "ep02.mkv").write_text("")
     (d / "ep02.eng.dubtitles.srt").write_text("")
+    common.write_pending(str(d / "ep02"), str(d / "ep02.mkv"))
 
 
 def test_stop_flag_preset_processes_no_stem_but_the_pass_still_reports(tmp_path):
@@ -487,6 +490,7 @@ def _two_shows(tmp_path):
         d.mkdir(parents=True)
         (d / "ep01.mkv").write_text("")
         (d / "ep01.eng.dubtitles.srt").write_text("")
+        common.write_pending(str(d / "ep01"), str(d / "ep01.mkv"))
     (tmp_path / "calls.log").write_text("")
     rdir = tmp_path / "requests"
     rdir.mkdir()
@@ -557,6 +561,7 @@ def test_mux_mode_on_an_upper_case_video_leaves_one_muxed_video(tmp_path, monkey
     video = tmp_path / "ep.MKV"
     video.write_bytes(b"original-bytes")
     (tmp_path / ("ep" + mux.SRT_SUFFIX)).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(tmp_path / "ep"), str(video))
     monkeypatch.setattr(
         mux,
         "identify",

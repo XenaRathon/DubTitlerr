@@ -393,6 +393,9 @@ def test_genuinely_unpunctuated_sentence_endings_still_fail():
 def _write_episode(tmp_path, cues_text, duration=1452):
     (tmp_path / "ep.mkv").write_bytes(b"\x1a\x45\xdf\xa3")
     (tmp_path / "ep.eng.dubtitles.srt").write_text(cues_text)
+    import common
+
+    common.write_pending(str(tmp_path / "ep"), str(tmp_path / "ep.mkv"))
     return str(tmp_path / "ep.mkv")
 
 
@@ -637,6 +640,9 @@ def _merge_library(tmp_path):
     show.mkdir(parents=True)
     (show / "ep01.mkv").write_bytes(b"original-video-bytes")
     (show / "ep01.eng.dubtitles.srt").write_text(srt([(1, 4, "the direct cause you mean was the mental breakdown")]))
+    import common
+
+    common.write_pending(str(show / "ep01"), str(show / "ep01.mkv"))
     (tmp_path / "calls.log").write_text("")
     return root, str(show / "ep01")
 
