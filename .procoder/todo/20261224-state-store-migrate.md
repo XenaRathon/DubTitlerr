@@ -140,6 +140,26 @@ Fixed the container gap and the newest critic verdict findings on `b210e81`.
 
 - None.
 
+### Round 7 fixes
+
+Fixed reviewer-f96f0a3 N1 and N2.
+
+- **N1 (unreadable directory exit code):** added `_has_unreadable_skip`; `census` and `import` now exit 1 whenever `skipped` contains an `unreadable directory` entry, so a partial scan/migration cannot look complete. `docs/wiki/Reference.md` updated; census test now expects rc 1 and a new `import` test covers dry-run and `--apply`.
+- **N2 (lease refusal wording):** a `state-migrate` lease refusal now says it is from another migration run (still running, or crashed) and states when it expires; it suggests waiting for it to finish or expire, then deleting the state-migrate row. `Reference.md` updated to match.
+
+#### Round 7 Checks
+
+- Failing tests committed first at `b0c9c6a`: `3 failed` (refusal wording missing "another migration run"/"still running"/"expires"; census returned 0 for unreadable directory; import dry-run returned 0 for unreadable directory).
+- Module tests: `106 passed in 1.53s` (`tests/test_dockerfile_copy.py`, `tests/test_state_store_migrate.py`, `tests/test_state_store.py`).
+- Full suite: `6995 passed, 1 skipped, 1 warning in 348.18s`, exit 0.
+- `ruff check` and `ruff format --check` clean on `state_store.py` and the changed test file.
+- Gate (`git diff --name-only origin/main...HEAD | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `6 clean, 0 unformatted, 0 unchecked, 1 out of scope, 69 hygiene finding(s) (0 blocking)`.
+- Commits: `b0c9c6a` tests first; `9bad513` fix + docs; branch not pushed.
+
+#### Escalations
+
+- None.
+
 ## Review
 
 ccda942 reviewer @ reviewer: REJECT, verdict file reviews/20261224-state-store-migrate/reviewer-ccda942.json
@@ -187,3 +207,10 @@ prior findings: reviewer-ccda942/S1 fixed, reviewer-ccda942/S2 fixed, reviewer-c
 3. [N3] `state_store.py:785` — nit: _scan_legacy uses os.walk(root_abs, followlinks=False) with no onerror, so os.walk silently skips a directory it cannot read. Probe as uid 1000: a library with Show/E1.dubtitles.done, Show/E1.dubtitles.words.json and Show/Locked (mode 000)/E2.dubtitles.done gives `census ROOT --json` exit 0 with files 2, episodes 1, skipped [], dropping E2 with no error or skip entry. An operator inventory before import can then under-count the migration scope while the skipped list implies full coverage. Suggest passing an onerror that appends the directory to skipped with the OSError text, the way symlinked directories are reported at line 791.
 4. [N4] `state_store.py:1150` — nit: In apply mode a legacy file that disappears between the scan and its read raises StateStoreError from _read_legacy and aborts the whole import instead of being reported and skipped. Probe: two simultaneous `import ROOT --apply` runs on a three-file library; the first imported 3 files and exited 0, the second exited 1 with 'cannot read legacy state file .../Show/E1.dubtitles.done: [Errno 2] No such file or directory'; artifacts rows were 3 and no leases were left, so nothing was lost. Not the reverse order (the leases stop the unlink side), but a vanished file (another run, or a manual cleanup) could be recorded as skipped and the run continue, like the dry-run branch at line 1150 already does.
 5. [I1] `.procoder/todo/20261224-state-store-migrate.md:1` — info: Checks: git-ro HEAD = b210e81e67bcfd25e663580fb116f28b4db47693 matches REVIEW_SHA; close-gate --criteria-hash matches fd356b2b...; the checkout was clean before render. Reviewer-1bda8af reviewed 1bda8af6; diff 1bda8af6..HEAD is the task file only (the two h4 verification subheadings renamed to Checks, plus the rendered reviewer block). diff origin/main...HEAD is 5 files: state_store.py +1098/-14, tests/test_state_store_migrate.py new (1276 lines), docs/wiki/Reference.md, changelog.d/state-store-migrate.md, task file. Tests on the git-archive copy at HEAD: `pytest -q tests/test_state_store_migrate.py tests/test_state_store.py` 89 passed in 1.27s. Probes run: round trip and safety files, dry-run library unchanged, crashed-writer WAL read-only read (2 rows visible, exit 0), active-lease refusal and expiry, concurrent imports, chmod 000 dir, read-only config dir, crashed-lease resume. Prior reviewer findings: ccda942 S1/S2/N1/N2/N3 fixed, 213d1e0 A/B/C fixed, c7dd898 S1/N1 fixed, 1bda8af/N1 still open (expiry-alone renewal test absent; code handles a 400 s file per reviewer probe and my reading of _verify_migration_lease at line 1036), 1bda8af/I1 fixed for the h4 headings; the remaining h3/h4 lines named Evidence in the Result are allowed by close-gate (only h1/h2 heading-shaped lines refuse). Did not re-run the full test suite or procoder check in this review.
+
+f96f0a3 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-state-store-migrate/reviewer-f96f0a3.json
+criteria 3/3 met
+
+1. [N1] `state_store.py:1738` — nit: An unreadable directory is only a SKIPPED line: import exits 0 (and the census test asserts rc == 0). Probe: with the only season folder unreadable, 'import --apply' prints 'imported: 0 ... SKIPPED Show/Season 1: unreadable directory: Permission denied' and returns 0, so a script or operator that checks the exit code takes the migration as complete while that folder was never imported. Nothing is lost, because the legacy files stay in place, but before a later story reads state only from STATE_DB this should count as a failure: put unreadable directories under errors, or exit 1 when any skip has that reason.
+2. [N2] `state_store.py:1026` — nit: The new refusal says the state-migrate lease is 'from a crashed migration run' and offers 'delete the state-migrate row' even when that run is alive. Probe: a second import started while the first is mid-run gets exactly this message, and the first then finishes with rc 0. Deleting the row is safe, since the live run's _verify_migration_lease raises MigrationLeaseLost and skips that episode, but the advice is wrong for the common case of two runs started by mistake. Say 'from another migration run (still running, or crashed)' and suggest waiting first.
+3. [I1] `state_store.py:878` — info: immutable=1 tells SQLite the file cannot change. If a writer checkpoints into the main database while a dry run reads it, the dry run can see a torn page and fail with a malformed-database error, or plan from mixed data. It is a dry run only, a non-empty -wal falls back to mode=ro, and the pipeline does not write STATE_DB yet, so this is acceptable now; revisit when a live writer exists. Checks: git-ro HEAD = f96f0a3abd0681bb182abe80b409f1228eae5c25; criteria hash fd356b2b... matches; 874e44a3 is tests first, 75d6e085 is the fix.
