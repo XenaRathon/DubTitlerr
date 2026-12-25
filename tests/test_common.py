@@ -13,6 +13,7 @@ TRACK_NAME marker + stream_title()/is_our_track() helpers, eng_sub_streams()'s e
 
 import json
 import os
+import tempfile
 import types
 
 import pysubs2
@@ -51,21 +52,41 @@ def test_find_video_still_returns_a_valid_symlink(tmp_path):
     assert common.find_video(str(tmp_path / "episode")) == str(link)
 
 
+@pytest.mark.parametrize("ext", [".mkv", ".MKV"])
+def test_find_video_finds_a_video_directly_in_a_top_level_folder(ext):
+    fd, name = tempfile.mkstemp(prefix="mkv-root-", suffix=ext, dir="/tmp")
+    os.close(fd)
+    try:
+        assert common.find_video(name[: -len(ext)]) == name
+    finally:
+        os.unlink(name)
+
+
 def test_find_video_does_not_match_a_different_base_name(tmp_path):
     (tmp_path / "episode 2.MKV").write_bytes(b"x")
 
     assert common.find_video(str(tmp_path / "episode")) is None
 
 
-def test_contain_under_returns_the_resolved_path_inside_the_root(tmp_path):
+def test_contain_under_returns_the_lexical_path_inside_the_root(tmp_path):
     root = tmp_path / "library"
     target = root / "Show" / "episode.mkv"
     target.parent.mkdir(parents=True)
     target.write_bytes(b"x")
     link = root / "Show" / "episode-link.mkv"
     link.symlink_to(target)
+    outside = tmp_path / "outside.mkv"
+    outside.write_bytes(b"x")
+    external = root / "Show" / "external.mkv"
+    external.symlink_to(outside)
 
-    assert common.contain_under(str(root), str(link)) == str(target.resolve())
+    assert common.contain_under(str(root), str(link)) == str(link)
+    assert common.contain_under(str(root), str(external)) == str(external)
+
+
+def test_contain_under_root_slash_accepts_top_level_paths():
+    assert common.contain_under("/", "/anime") == "/anime"
+    assert common.contain_under("/", "/anime/episode.mkv") == "/anime/episode.mkv"
 
 
 def test_contain_under_refuses_paths_outside_the_root_and_dot_segments(tmp_path):
@@ -82,7 +103,7 @@ def test_contain_under_refuses_paths_outside_the_root_and_dot_segments(tmp_path)
         common.contain_under(str(root), "")
 
 
-def test_find_video_refuses_a_dot_segment_path(tmp_path):
+def test_find_video_refuses_a_dot_dot_escape(tmp_path):
     library = tmp_path / "library"
     library.mkdir()
     outside = tmp_path / "outside"
@@ -92,14 +113,28 @@ def test_find_video_refuses_a_dot_segment_path(tmp_path):
     assert common.find_video(str(library / ".." / "outside" / "episode")) is None
 
 
-def test_find_video_refuses_a_video_symlink_escaping_its_directory(tmp_path):
-    library = tmp_path / "library"
-    library.mkdir()
-    outside = tmp_path / "outside.mkv"
+@pytest.mark.parametrize("ext", [".mkv", ".MKV"])
+def test_find_video_finds_a_video_symlinked_outside_its_folder(tmp_path, ext):
+    library = tmp_path / "library" / "Show" / "Season 1"
+    library.mkdir(parents=True)
+    outside = tmp_path / "outside" / "real.mkv"
+    outside.parent.mkdir()
     outside.write_bytes(b"x")
-    (library / "episode.MKV").symlink_to(outside)
+    link = library / ("Linked - S01E02" + ext)
+    link.symlink_to(outside)
 
-    assert common.find_video(str(library / "episode")) is None
+    assert common.find_video(str(library / "Linked - S01E02")) == str(link)
+
+
+def test_find_video_finds_a_video_in_a_symlinked_season_folder(tmp_path):
+    library = tmp_path / "library" / "Show"
+    library.mkdir(parents=True)
+    storage = tmp_path / "storage" / "Season 2"
+    storage.mkdir(parents=True)
+    (storage / "episode.MKV").write_bytes(b"x")
+    (library / "Season 2").symlink_to(storage, target_is_directory=True)
+
+    assert common.find_video(str(library / "Season 2" / "episode")) == str(library / "Season 2" / "episode.MKV")
 
 
 def test_find_video_still_serves_a_symlinked_library(tmp_path):

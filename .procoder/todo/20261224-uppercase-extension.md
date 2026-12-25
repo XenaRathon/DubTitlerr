@@ -139,6 +139,45 @@ Outcome: closes the CodeQL path-injection alerts in `common.find_video` by resol
 3. **Escalations.**
    - None.
 
+### Result (round 6)
+
+Outcome: fixes the post-scan reviewer S1 on `0b996b27`. `contain_under` is now a lexical containment check (`os.path.abspath` + prefix check, no symlink resolution), so symlinked videos and symlinked season folders (debrid/rclone/*arr libraries) are found again as at `c9694f6`, while dot-dot escapes and paths lexically outside the root are still refused.
+
+1. **What changed.**
+   - `common.py`: `contain_under(root, path)` now normalizes with `os.path.abspath` and checks `startswith(abs_root + os.sep)` without `os.path.realpath`, returning the lexical absolute path; dot segments are still refused lexically and `find_video` uses the contained lexical paths for every probe and listing while returning the original on-disk spelling.
+   - `tests/test_common.py`: replaced the out-of-folder symlink refusal test with `test_find_video_finds_a_video_symlinked_outside_its_folder` (`.mkv` and `.MKV`), added `test_find_video_finds_a_video_in_a_symlinked_season_folder`, kept `test_find_video_still_serves_a_symlinked_library`, renamed the traversal test to `test_find_video_refuses_a_dot_dot_escape`, and updated the `contain_under` test to assert lexical paths (including a symlink target outside the root).
+   - `changelog.d/uppercase-ext.md`: describes lexical containment and symlinked videos/season folders.
+   - Commits: `d16cc84` tests first; `06067d7` fix + changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: the 8 targeted tests -> `4 failed, 4 passed` (`contain_under` returned the realpath instead of the lexical link path; out-of-folder video symlinks for `.mkv`/`.MKV` and a symlinked season folder all returned `None`).
+   - Targeted after fix: `pytest -o addopts="" -q --disable-warnings tests/test_common.py tests/test_mux.py tests/test_review_workspace_audio.py tests/test_export_subtitles.py tests/test_review_status.py tests/test_merge_pass.py tests/test_publish_gate.py tests/test_export_reviewed.py tests/test_reclaim_orphans.py` -> `446 passed in 26.00s`, exit 0; `ruff check` and `ruff format --check` clean on changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6972 passed, 1 skipped, 2 warnings in 348.84s`, exit 0.
+   - Gate (`git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 287 hygiene finding(s) (0 blocking)`.
+   - Reviewer probes: symlinked video `.mkv`/`.MKV` to another mount returns the in-folder link path; symlinked season folder returns the in-folder path; dot-dot escape returns `None`; symlinked library root remains covered.
+
+3. **Escalations.**
+   - `DubTitlerr-applyq/common.py` still has the realpath version of `contain_under` at this checkout; whichever branch merges second should take the lexical version and re-run `test_common`.
+
+### Result (round 7)
+
+Outcome: fixes `contain_under("/", path)` so the prefix is `abs_root` when the root already ends in `os.sep`. Videos directly in a top-level folder such as `/anime/ep.mkv` are found again, and the helper is byte-identical with the Apply branch.
+
+1. **What changed.**
+   - `common.py`: `contain_under` computes `prefix = abs_root if abs_root.endswith(os.sep) else abs_root + os.sep` and checks `abs_path.startswith(prefix)`; all other behavior (lexical abspath, no symlink resolution, dot-segment refusal) is unchanged.
+   - `tests/test_common.py`: added `test_contain_under_root_slash_accepts_top_level_paths` (`contain_under("/", "/anime")` and `"/anime/episode.mkv"`) and `test_find_video_finds_a_video_directly_in_a_top_level_folder` (`.mkv` and `.MKV` real files in `/tmp`, directly under the filesystem root's top-level folder).
+   - Commits: `17c83edf` tests first; `fe6cc257` fix; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: `3 failed` — `contain_under("/", "/anime")` raised `refusing a local path outside the library root` (prefix `//`), and both top-level-folder `find_video` cases returned `None`.
+   - Targeted after fix: `449 passed in 28.17s` across the nine affected suites; `ruff check` and `ruff format --check` clean on changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6975 passed, 1 skipped, 2 warnings in 350.41s`, exit 0.
+   - Gate (`git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 289 hygiene finding(s) (0 blocking)`.
+   - Helper parity: AST comparison of `contain_under` in `DubTitlerr-mkv/common.py` against `DubTitlerr-applyq/common.py` after the Apply branch's `95e30005` -> `identical: True`.
+
+3. **Escalations.**
+   - None.
+
 ## Review
 
 c9694f6 critic @ critic: PASS, verdict file reviews/20261224-uppercase-extension/critic-c9694f6.json
@@ -160,3 +199,9 @@ prior findings: reviewer-0adc382/N1 fixed, reviewer-0adc382/N2 fixed, reviewer-0
 
 1. [N1] `changelog.d/uppercase-ext.md:3` — nit: The changelog says mux cleanup logs a warning when the samefile comparison or the listing fails, but the FileNotFoundError branch (mux.py:1220) keeps orig with no log line: probe with a no-op finalize printed only 'muxed (.mp4->mkv); dropped 0 foreign track(s)' while ep.mp4 stayed and ep.mkv was absent. This is the same gap as reviewer-ebfb435/N1 seen from the changelog side; logging the warning in that branch makes both true. One video remains either way, so it is diagnostic only.
 2. [I1] `.procoder/todo/20261224-uppercase-extension.md:119` — info: Checks: git-ro HEAD = c9694f63b0a1819ecd8dabd4ef37a9ec0bef0545 matches REVIEW_SHA; criteria hash f5fb568d... matches; git-ro status clean. Reviewer-ebfb435 reviewed ebfb435; the only change to head is the '## Review' heading added to the task file by c9694f63, which close-gate allows because the head may differ from review_sha only in the task file. That heading lets verdict-render append this block; the earlier reviewer blocks (reviewer-0adc382, reviewer-1fd7d5f, reviewer-ebb2efc, reviewer-ebfb435) were never rendered into the Review section. 428 tests passed on a git-archive copy of head; two mutants killed; probes run. Did not run the full suite, procoder check or ruff.
+
+0b996b2 reviewer @ code-reviewer: REJECT, verdict file reviews/20261224-uppercase-extension/reviewer-0b996b2.json
+criteria 1/2 met; not met: 1 (A plain .MKV in a real folder is still found and delivered: test_common, test_mux, test_merge_pass, test_publish_gate, test_review_status and test_export_subtitles gave 407 passed on a git-archive copy at 0b996b2. But find_video now refuses a video whose realpath leaves its own folder (S1). Every episode whose video is a symlink to another mount, .MKV or .mkv, is no longer found. A delivered one reads as 'work' instead of 'delivered', so it is not handled 'like a .mkv one' was before this round.)
+
+1. [S1] `common.py:1023` — should-fix: find_video contains every candidate with contain_under(search_root, candidate), and search_root defaults to the realpath of the episode's own folder. A video file that is a symlink to another mount resolves outside that folder and is skipped as if absent. That is a symlink-based library (debrid or rclone mounts, *arr symlink imports, cross-seed links), which the brief says must still be served. Probe on a git-archive copy, new versus c9694f6, find_video for: 'Show/Season 1/Linked - S01E02.mkv' -> /mnt/real.mkv: None (was the path); the same as .MKV: None (was the path); 'Season 2' folder symlinked to another disk: None (was the path). A plain file, a flat file in a symlinked root and a relative bare stem are unchanged. Downstream, for a delivered episode (stamp written for the symlinked video, sidecar older than the stamp), common.delivery_state returns 'work' (was 'delivered'), because find_video returns None at common.py:944. The other 14 callers (publish_gate, repair, dub_signs_merge, export_subtitles, review_server, review_status, glossary_acquire) also lose the video, and tools/reclaim_orphans.py:194 reports such stamps as orphans. tests/test_common.py:95 asserts the refusal, so this is deliberate, but find_video has no trust boundary to defend: the stem comes from the library walk, and the old code only called os.path.exists. Fix: contain the stem and scan directory if CodeQL needs it, but do not require the resolved video target to stay inside the folder (check presence on the in-folder spelling, as before). Keep test 105 and replace test 95 with one asserting that an out-of-folder video symlink IS found. If the user wants escaping symlinks refused, that is their decision and needs a visible log, not a silent None.
+2. [I1] `common.py:962` — info: common.contain_under is added byte-identically on the applyq branch (f65b8d4), so the merge should be clean, but whichever merges second should re-run test_common. Checks: git-ro HEAD = 0b996b27d43656cec6d2961481393c5316322f83; criteria hash f5fb568d... matches; abda4bc6 is tests first, 5750c3f0 is the fix, 0b996b27 is the task file. Gate on the 6 changed files: 0 blocking.
