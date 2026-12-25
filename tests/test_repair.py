@@ -3171,6 +3171,131 @@ def test_an_own_scoped_ruling_matches_its_line_start_not_the_twins(tmp_path, mon
     assert "Spandine" in srt
 
 
+def test_reviewing_a_repeated_line_once_keeps_it_on_every_occurrence(tmp_path, monkeypatch):
+    """S3 end to end: a real first pass queues ONE row for a repeated line; ruling once
+    through handle_decide_batch without line_start records both occurrences; a rebuild with
+    different model wording ships the human outcome on both cards."""
+    import review_server
+
+    orig = "I saw spondum"
+    rows = [
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+        {
+            "start": 5.0,
+            "end": 7.0,
+            "source_start": 5.0,
+            "source_end": 7.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem, conf_path = _episode_with_rows(tmp_path, "ep_repeat_review", rows)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: ({}, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandam")
+
+    assert repair.process(conf_path) == "repaired"
+    applied = [e for e in unresolved.items(stem) if e.get("stage") == "repair_applied"]
+    assert len(applied) == 1, "repair dedupes the repeated pair into one queue row"
+
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    entry = next(e for e in review_server.handle_episode(stem)["entries"] if e.get("original_text") == orig)
+    assert entry["starts"] == [0.0, 5.0]
+    res = review_server.handle_decide_batch(stem, [{"index": entry["index"], "verdict": "accept"}])
+    assert res["saved"] == 1 and not res.get("errors"), res
+
+    store = decisions.load("Show", str(tmp_path))
+    scoped = [d for d in store["decisions"] if d.get("orig") == decisions.key(orig) and d.get("episode") == stem]
+    assert sorted(d.get("line_start") for d in scoped) == [0.0, 5.0]
+
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert srt.count("I saw Spandam") == 2, "both occurrences ship the approved wording"
+    assert "Spandine" not in srt
+
+
+def test_a_shared_ruling_is_kept_in_every_listed_occurrence_and_no_other_episode(tmp_path, monkeypatch):
+    """I4 end to end: a Shared lines ruling keeps its outcome in every episode and occurrence
+    it lists when the model moves on, and an unlisted episode keeps origin/main behaviour."""
+    import review_server
+
+    orig, prop = "running forever Let's go", "Running forever. Let's go."
+    rows_100 = [
+        {
+            "start": 100.0,
+            "end": 102.0,
+            "source_start": 100.0,
+            "source_end": 102.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        }
+    ]
+    rows_a = [
+        *rows_100,
+        {
+            "start": 200.0,
+            "end": 202.0,
+            "source_start": 200.0,
+            "source_end": 202.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem_a, conf_a = _episode_with_rows(tmp_path, "ep_shared_a", rows_a)
+    stem_b, conf_b = _episode_with_rows(tmp_path, "ep_shared_b", rows_100)
+    stem_d, conf_d = _episode_with_rows(tmp_path, "ep_shared_d", rows_100)
+    for stem, starts in ((stem_a, [100.0, 200.0]), (stem_b, [100.0])):
+        unresolved.record(stem, "repair_applied", "accepted", original_text=orig, proposed_text=prop, source_start=starts[0])
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem_a, stem_b, stem_d])
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    row = review_server.handle_shared()["pairs"][0]
+    res = review_server.handle_shared_decide([{"id": row["id"], "verdict": "accept"}])
+    assert res["saved"] == 1 and not res["errors"], res
+    store = decisions.load("Show", str(tmp_path))
+
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl())
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 300.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "Running forever changed.")
+
+    assert repair.process(conf_a) == "repaired"
+    srt_a = open(stem_a + repair.SRT_SUFFIX).read()
+    assert srt_a.count("Running forever. Let's go.") == 2, "both occurrences of the listed episode keep the ruling"
+    assert "Running forever changed." not in srt_a
+    assert repair.process(conf_b) == "repaired"
+    srt_b = open(stem_b + repair.SRT_SUFFIX).read()
+    assert "Running forever. Let's go." in srt_b and "Running forever changed." not in srt_b
+    assert repair.process(conf_d) == "repaired"
+    srt_d = open(stem_d + repair.SRT_SUFFIX).read()
+    assert "Running forever changed." in srt_d, "an unlisted episode keeps origin/main behaviour"
+    assert "Running forever. Let's go." not in srt_d
+
+
 def test_three_rebuilds_leave_one_pending_stale_proposal_per_ruled_line(tmp_path, monkeypatch):
     """S2: every sweep re-runs repair on a held episode; a stale proposal must not append a
     fresh pending row on every run."""

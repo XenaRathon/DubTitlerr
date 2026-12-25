@@ -725,3 +725,28 @@ def test_ruling_for_scopes_new_rulings_to_episode_and_line_and_legacy_to_queue_p
     assert decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=[], source_start=0.0) is None
     mismatched = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 5.0}]
     assert decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=mismatched, source_start=0.0) is None
+
+
+def test_ruling_for_requires_a_resolved_queue_row_even_for_an_own_scoped_ruling():
+    """N2: a stored episode/line verdict alone must not decide a card when this episode's
+    own queue never resolved that line (for example the store write landed but the queue
+    resolve failed). The resolved-queue gate is what keeps it from counting as review."""
+    orig = "the line"
+    ep = "/media/Show/Season 1/E01"
+    store = decisions.record({}, orig, "old proposal", "correct", text="human wording", episode=ep, line_start=5.0)
+    pending = [{"resolved": False, "original_text": orig, "proposed_text": "old proposal", "source_start": 5.0}]
+    assert decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=pending, source_start=5.0) is None
+    unrelated = [{"resolved": True, "original_text": "another line", "proposed_text": "x", "source_start": 5.0}]
+    assert decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=unrelated, source_start=5.0) is None
+
+
+def test_ruling_for_lets_an_own_scoped_repeat_survive_the_rows_first_source_start():
+    """S3: one resolved queue row can stand for a line repeated at several starts. Its
+    source_start names the first card, while the review decision records one scoped entry
+    per occurrence; an own scoped entry satisfies the gate for its own start."""
+    orig = "the line"
+    ep = "/media/Show/Season 1/E01"
+    store = decisions.record({}, orig, "old proposal", "correct", text="human wording", episode=ep, line_start=5.0)
+    queue = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 0.0}]
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert got is not None and got["resolved"] is True and got["text"] == "human wording"

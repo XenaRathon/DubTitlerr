@@ -1430,6 +1430,89 @@ def test_a_line_decided_on_one_episode_is_hidden_on_every_other(tmp_path, monkey
     assert idx[stems[1]]["admitted"] == before - 1, "and the index count agrees with the page"
 
 
+def test_deciding_a_repeated_line_without_line_start_records_every_occurrence(tmp_path, monkeypatch):
+    """S3: the review page sends no line_start for ordinary verdicts, and repair dedupes a
+    repeated line into ONE queue row with source_start at the first card. Ruling once must
+    record one scoped entry for every remaining occurrence, not only the first."""
+    stem = str(tmp_path / "ep_repeat_decide")
+    with open(stem + ".dubtitles.conf.json", "w") as f:
+        json.dump(
+            [
+                {"start": 0.0, "end": 2.0, "text": "I saw spondum"},
+                {"start": 5.0, "end": 7.0, "text": "I saw spondum"},
+            ],
+            f,
+        )
+    unresolved.record(
+        stem, "repair_applied", "accepted", original_text="I saw spondum", proposed_text="I saw Spandam", source_start=0.0
+    )
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+
+    entry = review_server.handle_episode(stem)["entries"][0]
+    res = review_server.handle_decide(stem, entry["index"], "accept")
+
+    assert res.get("saved") is True, res
+    store = decisions.load("Show", str(tmp_path))
+    entries = [
+        d
+        for d in store["decisions"]
+        if d.get("orig") == decisions.key("I saw spondum")
+        and d.get("proposed") == decisions.key("I saw Spandam")
+        and d.get("episode") == stem
+    ]
+    assert sorted(d.get("line_start") for d in entries) == [0.0, 5.0]
+    assert {d.get("verdict") for d in entries} == {"accept"}
+
+
+def test_a_shared_ruling_records_every_listed_episode_and_occurrence_only(tmp_path, monkeypatch):
+    """I4: a Shared lines ruling writes scoped entries for every episode and occurrence the
+    shared list shows, and for no episode it does not list. Listed queue rows are resolved
+    so a rebuild's own-queue gate accepts those scoped entries."""
+    orig, prop = "running forever Let's go", "Running forever. Let's go."
+    stems = []
+    for name, starts in (("e01", [100.0, 200.0]), ("e02", [100.0]), ("e03", [100.0])):
+        stem = str(tmp_path / name)
+        with open(stem + ".dubtitles.conf.json", "w") as f:
+            json.dump([{"start": s, "end": s + 2.0, "text": orig} for s in starts], f)
+        unresolved.record(stem, "repair_applied", "accepted", original_text=orig, proposed_text=prop, source_start=starts[0])
+        stems.append(stem)
+    unlisted = str(tmp_path / "e04")
+    with open(unlisted + ".dubtitles.conf.json", "w") as f:
+        json.dump([{"start": 100.0, "end": 102.0, "text": orig}], f)
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "known_stems", lambda: [*stems, unlisted])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "show_for", lambda p: "Show")
+
+    row = review_server.handle_shared()["pairs"][0]
+    res = review_server.handle_shared_decide([{"id": row["id"], "verdict": "accept"}])
+
+    assert res["saved"] == 1 and not res["errors"], res
+    store = decisions.load("Show", str(tmp_path))
+    entries = [
+        d
+        for d in store["decisions"]
+        if d.get("orig") == decisions.key(orig) and d.get("proposed") == decisions.key(prop) and d.get("verdict") == "accept"
+    ]
+    by_ep = {}
+    for d in entries:
+        by_ep.setdefault(d.get("episode"), []).append(d.get("line_start"))
+    assert set(by_ep) == set(stems), "every listed episode gets scoped entries, and only those"
+    assert sorted(by_ep[stems[0]]) == [100.0, 200.0], "every occurrence in a listed episode is covered"
+    assert sorted(by_ep[stems[1]]) == [100.0]
+    assert sorted(by_ep[stems[2]]) == [100.0]
+    assert unlisted not in by_ep
+    for stem in stems:
+        assert all(e.get("resolved") is True for e in unresolved.items(stem)), "listed queue rows resolve"
+
+
 def _shared_library(tmp_path):
     """Three episodes sharing an opening-song line, each with one line of its own."""
     song = ("running forever Let's go along with curiosity", "Running forever. Let's go along with curiosity.")
