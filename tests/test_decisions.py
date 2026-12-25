@@ -9,6 +9,8 @@ that makes them software.
 import threading
 import time
 
+import pytest
+
 import decisions
 
 
@@ -750,3 +752,286 @@ def test_ruling_for_lets_an_own_scoped_repeat_survive_the_rows_first_source_star
     queue = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 0.0}]
     got = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
     assert got is not None and got["resolved"] is True and got["text"] == "human wording"
+
+
+_SHAPED_VERDICTS = ("accept", "correct", "force", "reject")
+
+
+def _shape_entry(orig, proposed, verdict, *, episode=None, line_start=None):
+    """Build the store entry through record() in one of the three recorded shapes."""
+    text = "human wording" if verdict == "correct" else ""
+    kwargs = {}
+    if episode is not None:
+        kwargs["episode"] = episode
+    if line_start is not None:
+        kwargs["line_start"] = line_start
+    store = decisions.record({}, orig, proposed, verdict, text=text, **kwargs)
+    entry = store["decisions"][0]
+    entry["at"] = 100.0
+    return {"decisions": [entry]}
+
+
+def _old_resolved_queue_row(orig, proposed, *, source_start=None):
+    """The resolved repair_applied row v0.4.8/v0.5.0 wrote: no source_start unless given."""
+    row = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "resolved": True,
+        "accepted": True,
+        "ts": "2026-12-25T00:00:00Z",
+        "original_text": orig,
+        "proposed_text": proposed,
+        "reference": "the fansub line",
+        "avg_logprob": -0.2,
+    }
+    if source_start is not None:
+        row["source_start"] = source_start
+    return [row]
+
+
+def _assert_expected_ruling(got, verdict, proposed):
+    assert got is not None and got["resolved"] is True
+    assert got["verdict"] == verdict
+    assert got["text"] == ("" if verdict == "reject" else ("human wording" if verdict == "correct" else proposed))
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+def test_a_no_episode_ruling_with_a_resolved_queue_row_keeps_every_occurrence(verdict):
+    """v0.4.8/v0.5.0/origin/main wrote show-wide entries (no episode, no line_start) and
+    resolved queue rows with no source_start. The ruling stays in its episode and on every
+    occurrence of the line there."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, verdict)
+    queue = _old_resolved_queue_row(orig, proposed)
+    for start in (0.0, 5.0):
+        got = decisions.ruling_for(store, orig, episode=ep, line_start=start, queue=queue, source_start=start)
+        _assert_expected_ruling(got, verdict, proposed)
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+def test_an_episode_ruling_without_line_start_keeps_every_occurrence(verdict):
+    """B2: entries with episode set and no line_start (the earlier page shape, and what our
+    server writes when card_starts has no start) keep the human outcome on every occurrence
+    in that episode, not only the first."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, verdict, episode=ep)
+    assert "episode" in store["decisions"][0] and "line_start" not in store["decisions"][0]
+    queue = _old_resolved_queue_row(orig, proposed, source_start=0.0)
+    for start in (0.0, 5.0):
+        got = decisions.ruling_for(store, orig, episode=ep, line_start=start, queue=queue, source_start=start)
+        _assert_expected_ruling(got, verdict, proposed)
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+def test_an_episode_ruling_with_line_start_keeps_its_occurrence(verdict):
+    """The episode + line_start shape applies to the occurrence it names and not the line's
+    twin at another start."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, verdict, episode=ep, line_start=5.0)
+    queue = _old_resolved_queue_row(orig, proposed)
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    _assert_expected_ruling(got, verdict, proposed)
+    other = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    assert other is None, "the twin at another start keeps origin/main behaviour"
+
+
+def test_an_episode_wide_ruling_covers_every_occurrence_unless_line_specific_exists():
+    """B2 + brief: episode without line_start covers all occurrences unless this occurrence
+    has a line-specific ruling, which takes precedence regardless of the earlier entry."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, "correct", episode=ep)
+    store["decisions"][0]["text"] = "episode-wide wording"
+    store["decisions"][0]["at"] = 200.0
+    specific = _shape_entry(orig, proposed, "correct", episode=ep, line_start=0.0)["decisions"][0]
+    specific["text"] = "first occurrence wording"
+    specific["at"] = 50.0
+    store["decisions"].append(specific)
+    queue = _old_resolved_queue_row(orig, proposed)
+    first = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    twin = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert first is not None and first["text"] == "first occurrence wording"
+    assert twin is not None and twin["text"] == "episode-wide wording"
+
+
+def test_an_episode_ruling_without_line_start_does_not_leak_to_another_episode():
+    orig, proposed = "the repeated line", "The repeated line."
+    ep_a = "/media/Show/Season 1/E01"
+    ep_b = "/media/Show/Season 1/E02"
+    store = _shape_entry(orig, proposed, "correct", episode=ep_a)
+    queue_b = _old_resolved_queue_row(orig, proposed)
+    assert decisions.ruling_for(store, orig, episode=ep_b, line_start=0.0, queue=queue_b, source_start=0.0) is None
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {
+            "stage": "repair_applied",
+            "reason": "accepted",
+            "resolved": True,
+            "accepted": True,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+        },
+        {
+            "stage": "repair_applied",
+            "reason": "accepted",
+            "resolved": True,
+            "accepted": True,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "avg_logprob": -0.2,
+        },
+        {
+            "stage": "repair",
+            "reason": "rejected_guard",
+            "resolved": True,
+            "accepted": False,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+            "guard": "borrow",
+        },
+        {
+            "stage": "repair",
+            "reason": "rejected_name_invented",
+            "resolved": True,
+            "accepted": True,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+            "guard": "name",
+            "note": "reviewer accepted it",
+        },
+        {
+            "stage": "repair",
+            "reason": "decision_unfittable",
+            "resolved": True,
+            "accepted": False,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "avg_logprob": -0.2,
+        },
+        {
+            "stage": "repair_applied",
+            "reason": "accepted",
+            "resolved": True,
+            "accepted": True,
+            "reopened": 1,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+            "note": "decided after reopening",
+        },
+    ],
+    ids=[
+        "repair_applied_v050",
+        "repair_applied_scoped",
+        "rejected_guard_v050",
+        "name_invented_note",
+        "decision_unfittable",
+        "reopened_resolved",
+    ],
+)
+def test_resolved_queue_row_shapes_from_earlier_releases_open_the_own_gate(row):
+    """Every resolved repair queue-row shape the earlier releases wrote -- accepted repairs
+    with and without source timing, guard/name refusals with and without note, unfittable
+    decisions -- opens the own-queue gate for an episode-scoped ruling."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, "correct", episode=ep)
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=[row], source_start=0.0)
+    assert got is not None and got["resolved"] is True and got["text"] == "human wording"
+
+
+def test_a_resolved_row_without_proposed_text_does_not_invent_a_legacy_pair():
+    """no_reference / llm_empty rows can be resolved by the CLI but carry no proposal.
+    They may open the own-queue gate, yet a show-wide legacy entry still needs the queue
+    row's (original, proposed) pair and must not be guessed."""
+    orig = "the repeated line"
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, "The repeated line.", "correct")
+    no_proposal = {
+        "stage": "repair",
+        "reason": "no_reference",
+        "resolved": True,
+        "accepted": True,
+        "ts": "2026-12-25T00:00:00Z",
+        "original_text": orig,
+        "source_start": 0.0,
+        "source_end": 2.0,
+        "avg_logprob": -0.2,
+    }
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=[no_proposal], source_start=0.0)
+    assert got is None
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+@pytest.mark.parametrize("newest", ("no_episode", "episode_no_line", "episode_line"))
+def test_a_mixed_store_keeps_the_newest_ruling_in_each_shape(verdict, newest):
+    """Test table row 4: a mixed store carrying all three entry shapes, with the newest
+    dated entry in each shape in turn keeps the expected scope rules: a line-specific ruling
+    decides its occurrence, an episode-wide ruling covers twins without one, and a show-wide
+    legacy ruling applies only where no own-episode ruling and its queue pair fit."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep_a = "/media/Show/Season 1/E01"
+    ep_b = "/media/Show/Season 1/E02"
+    others = [v for v in _SHAPED_VERDICTS if v != verdict]
+    shapes = ("no_episode", "episode_no_line", "episode_line")
+    dates = (100.0, 200.0, 300.0)
+    texts = {"accept": proposed, "force": proposed, "correct": "human wording", "reject": ""}
+    store = {"decisions": []}
+    for i, shape in enumerate(shapes):
+        entry_verdict = verdict if shape == newest else others[i % len(others)]
+        kwargs = {}
+        if shape == "episode_no_line":
+            kwargs["episode"] = ep_b if newest == "episode_no_line" else ep_a
+        elif shape == "episode_line":
+            kwargs["episode"] = ep_a
+            kwargs["line_start"] = 0.0
+        entry = decisions.record(
+            {},
+            orig,
+            proposed,
+            entry_verdict,
+            text=texts[entry_verdict],
+            **kwargs,
+        )["decisions"][0]
+        entry["at"] = dates[i]
+        store["decisions"].append(entry)
+    # Re-date so the target shape is newest, with no tie.
+    for entry in store["decisions"]:
+        if entry.get("verdict") == verdict and (
+            (newest == "no_episode" and not entry.get("episode"))
+            or (newest == "episode_no_line" and entry.get("episode") and "line_start" not in entry)
+            or (newest == "episode_line" and entry.get("line_start") is not None)
+        ):
+            entry["at"] = 500.0
+
+    queue = _old_resolved_queue_row(orig, proposed)
+    if newest == "no_episode":
+        episode, line_start = ep_b, 0.0
+    elif newest == "episode_no_line":
+        episode, line_start = ep_b, 5.0
+    else:
+        episode, line_start = ep_a, 0.0
+    got = decisions.ruling_for(store, orig, episode=episode, line_start=line_start, queue=queue, source_start=line_start)
+    _assert_expected_ruling(got, verdict, proposed)

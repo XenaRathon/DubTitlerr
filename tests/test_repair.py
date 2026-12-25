@@ -4509,3 +4509,104 @@ def test_glossary_terms_episode_and_arc_order():
     # Expected order: episode tags first, then arc tags (including untagged names like Luffy), then rest (Robin from A2)
     # Order inside groups is preserved from original list: "Zoro, Nami, Luffy, Usopp, Sanji, Robin"
     assert result == "Zoro, Nami, Luffy, Usopp, Sanji, Robin"
+
+
+@pytest.mark.parametrize("verdict", ("accept", "correct", "force", "reject"))
+@pytest.mark.parametrize("shape", ("no_episode", "episode_no_line"))
+def test_an_earlier_release_ruling_survives_rebuild_on_every_occurrence(tmp_path, monkeypatch, shape, verdict):
+    """The shapes v0.4.8/v0.5.0/origin/main wrote -- no episode, and the episode-scoped
+    entry without line_start -- keep their human outcome on every occurrence of a repeated
+    line when the rebuild's model proposes different wording."""
+    orig, old_prop = "I saw spondum", "I saw Spandam"
+    rows = [
+        {
+            "start": 0.0,
+            "end": 2.0,
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+        {
+            "start": 5.0,
+            "end": 7.0,
+            "source_start": 5.0,
+            "source_end": 7.0,
+            "text": orig,
+            "avg_logprob": -0.6,
+            "no_speech_prob": 0.1,
+        },
+    ]
+    stem, conf_path = _episode_with_rows(tmp_path, f"ep_shape_{shape}_{verdict}", rows)
+    store = decisions.record(
+        {},
+        orig,
+        old_prop,
+        verdict,
+        text=old_prop if verdict == "correct" else "",
+        **({"episode": stem} if shape == "episode_no_line" else {}),
+    )
+    unresolved.record(
+        stem,
+        "repair_applied",
+        "accepted",
+        original_text=orig,
+        proposed_text=old_prop,
+        reference="the official sub",
+        avg_logprob=-0.2,
+    )
+    assert unresolved.resolve(stem, len(unresolved.items(stem)) - 1, accept=verdict != "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 7.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    expected = orig if verdict == "reject" else old_prop
+    assert srt.count(expected) == 2, "both occurrences keep the human outcome"
+    assert "Spandine" not in srt, "the new model proposal does not ship"
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    stale = [e for e in unresolved.items(stem) if e.get("reason") == "verdict_stale_proposal"]
+    assert len(stale) == 1, "the unseen proposal is queued once for the ruled line"
+    assert stale[0]["proposed_text"] == "I saw Spandine"
+    if verdict == "reject":
+        assert summary["verdict_reject"] == 2 and summary["verdict_stale_proposal"] == 2
+
+
+@pytest.mark.parametrize("verdict", ("accept", "correct", "force", "reject"))
+def test_an_episode_line_start_ruling_survives_rebuild_for_its_verdict(tmp_path, monkeypatch, verdict):
+    orig, old_prop = "I saw spondum", "I saw Spandam"
+    stem, conf_path = _one_target(tmp_path, f"ep_shape_line_{verdict}", text=orig)
+    store = decisions.record(
+        {},
+        orig,
+        old_prop,
+        verdict,
+        text=old_prop if verdict == "correct" else "",
+        episode=stem,
+        line_start=0.0,
+    )
+    unresolved.record(
+        stem,
+        "repair",
+        "rejected_guard",
+        original_text=orig,
+        proposed_text=old_prop,
+        reference="the official sub",
+        avg_logprob=-0.2,
+        guard="borrow",
+    )
+    assert unresolved.resolve(stem, len(unresolved.items(stem)) - 1, accept=verdict != "reject")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam", "Spandine"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 2.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandine")
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    expected = orig if verdict == "reject" else old_prop
+    assert expected in srt and "Spandine" not in srt
