@@ -61,13 +61,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.0
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.1
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
-`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.0` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.1` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -104,24 +104,18 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.5.0
+## What's new in 0.5.1
 
-0.5.0 adds Gemini as an optional hosted speech service. Speech recognition stays on local faster-whisper unless you turn it on, and `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) stay the same, so existing subtitles and stamps stay valid. The subtitle publisher does change: it now publishes sidecar episodes and marks episodes partially reviewed (see below). If you run it and are coming from 0.4.7 or earlier, also read the first item of the [0.4.8 notes](CHANGELOG.md#048---2026-12-24).
+0.5.1 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.4.8? Read the [0.5.0 notes](CHANGELOG.md#050---2026-12-25) too.
 
-- **Gemini speech recognition, opt-in.** In Settings > Transcription set **ASR backend** to `gemini`, give it a key in `GEMINI_API_KEY` (or name another variable with `ASR_API_KEY_ENV`) and a short speech clip in `ASR_PROVIDER_TEST_CLIP`. **Your episode audio is sent to Google**, at about $0.07 per 22-minute episode at the paid-tier list price. The service must return word timestamps for the clip before any episode is sent. Steps: [Use Gemini as the speech model](https://github.com/XenaRathon/DubTitlerr/wiki/How-To-Guides#use-gemini-as-the-speech-model).
-- **A monthly spending limit.** `ASR_MONTHLY_LIMIT_USD` defaults to $5.00 and `0` turns it off. A request that would take the month over the limit is refused and the log says why, as is a service whose price is unknown while the limit is on.
-- **You choose what happens when the hosted service fails.** A failed hosted call writes no subtitle and the log says why. `ASR_FALLBACK_TO_LOCAL=1` transcribes with local faster-whisper instead; that is logged and recorded with the episode.
-- **Switching backend does not redo episodes you already have.** A finished episode keeps its `.dubtitles.done` stamp, and the stamp does not record which backend made it. To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present; with `SKIP_IF_SRT` at its default of `1`, either leftover file makes the sweep skip it.
-- **Review: Remove line.** A new verdict, with an optional reason (lyrics, unintelligible, not speech) and a note, drops one line from one episode's rebuilt subtitles. It matches the exact line, never the same text elsewhere. **It has no undo in the review page yet**, so remove only lines you are sure about.
-- **Smaller fixes.** Gemini refuses a reply that hides spoken words in brackets (only a short list of sounds such as music, laughter, screams or gunshots may be skipped), a runaway reply can no longer run up the bill, and a last audio piece of up to 300 seconds is folded into the one before it when the two together fit Gemini's 15-minute request limit, so an ending song is usually not sent alone. Published episodes are listed as partially reviewed when any line has been judged, never as fully reviewed. The subtitle publisher now reaches episodes delivered as sidecars (a sidecar `.srt` is published as the `.srt` alone, with `files.ass` null in the manifest) and skips subtitles downloaded from elsewhere. The subtitle publisher never commits a temp file left by a killed export. Videos with upper-case extensions such as `.MKV` are now processed, and Apply on the review page now queues the rebuild (for episodes an earlier Apply left waiting, see the changelog).
-- **Groundwork.** `state_store.py`, a SQLite store for episode state, is in the code, but nothing uses it yet.
-- **Known issues.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
-
-The full list is in the [changelog](CHANGELOG.md#050---2026-12-25).
+- **Review decisions survive a rebuild.** In the episode where you ruled on a line, a rebuild now ships your decision (your typed correction, the accepted or forced wording, or the original text after a rejection) even when the repair model proposes different wording. The model's new wording goes to the review queue under `verdict_stale_proposal` (all-reasons view). A correction that is too long for its card and cannot be split keeps the original text and is flagged as `decision_unfittable`.
+- **If you already rebuilt an episode on 0.5.0.** Upgrading does not repair an episode 0.5.0 already rebuilt. On 0.5.1, press **Apply decisions to this episode** for that episode again and let the merge pass run. It restores saved rulings on lines whose review queue row is still marked resolved. If a line's review row was reopened or superseded, save your verdict on that line again before pressing Apply.
+- **The subtitle publisher no longer skips shows.** In the publisher and the other media loops, ffmpeg and its helpers now run with stdin closed, so they can no longer read and skip names from the show list ([#303](https://github.com/XenaRathon/DubTitlerr/issues/303)).
+- **Known issues in 0.5.1.** Gemini may log "the tail may be missing" on ending songs or other non-dialogue audio; the episode still completes. An old subtitle can still be delivered as current after a video is replaced or its stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); fix planned).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.0`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.1`) instead of `:latest`.
 
 ## Roadmap
 
