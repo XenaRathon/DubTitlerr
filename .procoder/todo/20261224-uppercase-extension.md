@@ -89,3 +89,29 @@ Outcome: hardens the case-only unlink guard for CIFS `noserverino`, logs `samefi
 
 3. **Escalations.**
    - None.
+
+### Result (round 4)
+
+Outcome: fixes the two critic nits on `ebb2efc`. `common.find_video` no longer returns a dangling symlink from its directory-scan fallback (upper-case or lower-case extension), and `mux.py` keeps the original when `samefile` raises `FileNotFoundError` without a proven final file.
+
+1. **What changed.**
+   - `common.py`: the scan fallback now skips a matched name unless `os.path.exists(full)` is true, restoring the lower-case probes' presence rule for dangling video symlinks; valid symlinks still resolve to the link path.
+   - `mux.py`: `samefile`'s `FileNotFoundError` branch now sets `same = True` and keeps `orig` instead of falling back to an unproven unlink.
+   - `specs/webui-status-dashboard/spec.md`: read-budget lines now allow up to 5 video-lookup touches (the extra presence stat for a scanned name) plus the one mixed-case `os.listdir`.
+   - `tests/test_common.py`: parametrized dangling-symlink regression test for `.MKV` and `.mkv`, plus a valid-symlink guard.
+   - `tests/test_mux.py`: added a test where `samefile` raises `FileNotFoundError` with the final absent and asserts `orig` stays and no `ep.mkv` is created.
+   - `tests/test_review_status.py`: budget assertion updated for the scanned-name presence stat (`<= 11` touches, one listing).
+   - `changelog.d/uppercase-ext.md` and this task file updated.
+   - Commits: `9568e82` tests first; `bb4a947` fix + spec + budget test + changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: `pytest -q tests/test_common.py::test_find_video_ignores_a_dangling_symlink tests/test_common.py::test_find_video_still_returns_a_valid_symlink tests/test_mux.py::test_samefile_file_not_found_without_final_keeps_orig` -> `3 failed` (both dangling symlinks returned the link path; `orig` was deleted when `final` was absent).
+   - Targeted after fix: `pytest -o addopts="" -q --disable-warnings tests/test_common.py tests/test_mux.py tests/test_merge_pass.py tests/test_review_status.py` -> `234 passed in 21.71s`, exit 0; `ruff check` and `ruff format --check` clean on changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6964 passed, 1 skipped, 2 warnings in 351.41s`, exit 0.
+   - Gate (`git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 282 hygiene finding(s) (0 blocking)`.
+   - Critic N2: `test_find_video_ignores_a_dangling_symlink[.MKV]` and `[.mkv]` both return `None`; `test_find_video_still_returns_a_valid_symlink` confirms a working symlink is still returned.
+   - Critic N1: `test_samefile_file_not_found_without_final_keeps_orig` keeps `ep.mp4` and creates no `ep.mkv`; existing `test_process_orig_removal_failure_still_removes_sidecars` still passes.
+   - Budget: `test_status_cost_bound` counts one mixed-case `os.listdir` and at most 11 touches, matching the updated spec lines 11 and 67.
+
+3. **Escalations.**
+   - None.
