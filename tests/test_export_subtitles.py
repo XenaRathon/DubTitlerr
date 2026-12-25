@@ -15,6 +15,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1468,11 +1469,13 @@ def test_write_manifest_failure_keeps_the_previous_manifest(tmp_path, monkeypatc
 # --- sidecar deliveries and review status (#258) ---------------------------------------
 
 
-def _write_sidecar(ep, suffix=".ass", content=b"[Script Info]\nTitle: Sidecar\n"):
+def _write_sidecar(ep, suffix=".ass", content=b"[Script Info]\nTitle: Sidecar\n", *, mtime=None):
     """A delivered sidecar plus the mode=sidecar stamp that owns it (size+mtime recorded)."""
     path = ep + common.output_suffix() + suffix
     with open(path, "wb") as f:
         f.write(content)
+    if mtime is not None:
+        os.utime(path, (mtime, mtime))
     common.write_stamp(ep + common.STAMP_SUFFIX, ep + ".mkv", mode="sidecar", sidecar=os.path.basename(path))
     return path
 
@@ -2206,8 +2209,12 @@ def _old_text_episode(tmp_path, cards=None, sidecar=b"[Script Info]\nTitle: Old 
 
 def _redeliver_old_sidecar(ep, content=b"[Script Info]\nTitle: Old sidecar\n"):
     """Write the old-version sidecar and stamp AFTER the decision so the delivered file
-    carries the review's change; keeps the older TEXT_VERSION the eligibility test needs."""
-    _write_sidecar(ep, ".ass", content)
+    carries the review's change; keeps the older TEXT_VERSION the eligibility test needs.
+
+    Advance the sidecar mtime one second past wall-clock now: a verdict is recorded at
+    `time.time()` immediately before this helper in tests, and filesystem mtime granularity
+    (coarse ticks on CI runners) must not make "recorded before delivery" race the clock."""
+    _write_sidecar(ep, ".ass", content, mtime=time.time() + 1.0)
     _edit_stamp(ep, text_version=common.TEXT_VERSION - 1, version=common.TEXT_VERSION - 1)
 
 
