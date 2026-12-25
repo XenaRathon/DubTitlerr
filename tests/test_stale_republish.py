@@ -104,6 +104,27 @@ def test_write_pending_from_a_stamp_binds_the_old_video_not_the_replacement(tmp_
     assert common.pending_matches(stem, video) is True
 
 
+def test_write_pending_never_falls_back_to_an_implicit_video(tmp_path):
+    video, stem = _episode(tmp_path)
+    assert common.write_pending(stem) is False
+    assert not os.path.exists(stem + PENDING)
+    assert common.write_pending(stem, stamp={"muxed": True}) is False
+    assert not os.path.exists(stem + PENDING)
+    assert common.write_pending(stem, video=video) is True
+    assert common.pending_matches(stem, video) is True
+
+
+def test_write_pending_inherits_an_existing_marker_when_the_stamp_has_no_identity(tmp_path):
+    video, stem = _episode(tmp_path)
+    common.write_pending(stem, video)
+    st = os.stat(video)
+    _replace_video(video)
+    assert common.write_pending(stem, stamp={"muxed": True}) is True
+    doc = common.read_pending(stem)
+    assert (doc["size"], doc["mtime"]) == (st.st_size, st.st_mtime)
+    assert common.pending_matches(stem, video) is False
+
+
 # --- delivery_state: only proof of freshness grants work ---------------------------------
 
 
@@ -440,6 +461,176 @@ def test_reopen_for_signs_writes_marker_and_delivers_once(tmp_path):
     assert mux.process(video, apply=True) == "sidecar"
     assert common.delivery_state(stem) == "delivered"
     assert mux.process(video, apply=True) == "already-sidecar"
+
+
+def test_review_apply_second_apply_after_replacement_keeps_the_old_marker(tmp_path):
+    video, stem = _episode(tmp_path)
+    with open(stem + CONF, "w") as f:
+        json.dump(
+            [
+                {"start": 0.0, "end": 2.0, "text": "I saw spondum"},
+                {"start": 2.0, "end": 4.0, "text": "the ship sailed"},
+            ],
+            f,
+        )
+    _rework_stamp(video, stem)
+    first = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    review_apply.apply_episode(stem, first, apply=True)
+    marker = common.read_pending(stem)
+    assert marker and common.pending_matches(stem, video)
+    _replace_video(video)
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+
+    second = decisions.record({}, "the ship sailed", "The ship sailed.", "reject")
+    res = review_apply.apply_episode(stem, second, apply=True)
+    assert res["changed"] == 1
+    after = common.read_pending(stem)
+    assert (after["size"], after["mtime"]) == (marker["size"], marker["mtime"])
+    assert common.pending_matches(stem, video) is False
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+
+
+def test_review_apply_without_stamp_identity_writes_no_marker_and_holds(tmp_path, monkeypatch):
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    with open(stem + CONF, "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
+    with open(stem + STAMP, "w") as f:
+        json.dump({"muxed": True, "version": common.TEXT_VERSION}, f)
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+
+    res = review_apply.apply_episode(stem, store, apply=True)
+    assert res["changed"] == 1 and res["stamp_dropped"]
+    assert not os.path.exists(stem + PENDING)
+    assert common.pending_matches(stem, video) is False
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    reason = common.delivery_hold_reason(stem)
+    assert reason and "stamp" in reason and "remove the sidecar" in reason
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: None)
+    assert "remove the sidecar" in (generate._held_unverified_reason(video) or "")
+    monkeypatch.setattr(generate, "read_words", lambda *a, **k: {"words": []})
+    assert generate._tier_for_file(video) == "text"
+
+
+def test_reapply_glossary_second_apply_after_replacement_keeps_the_old_marker(tmp_path, monkeypatch):
+    from tools import reapply_glossary as rg
+
+    season = tmp_path / "Test" / "Season 01"
+    season.mkdir(parents=True)
+    stem = str(season / "Test - S01E01")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES)
+    with open(stem + rg.CONF_SUFFIX, "w") as f:
+        json.dump(
+            [
+                {"text": "He used hockey", "start": 0.0, "end": 1.0},
+                {"text": "He fought the devil", "start": 1.0, "end": 2.0},
+            ],
+            f,
+        )
+    _rework_stamp(video, stem)
+    gdir = tmp_path / "glossaries"
+    gdir.mkdir()
+    gloss = gdir / "Test.json"
+    with open(gloss, "w") as f:
+        json.dump({"show": "Test", "hard_fixes": {"hockey": "Haki"}}, f)
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
+
+    rg.process(stem + rg.CONF_SUFFIX, apply=True, samples=[])
+    marker = common.read_pending(stem)
+    assert marker and common.pending_matches(stem, video)
+    _replace_video(video)
+
+    with open(gloss, "w") as f:
+        json.dump({"show": "Test", "hard_fixes": {"hockey": "Haki", "devil": "Devil"}}, f)
+    res = rg.process(stem + rg.CONF_SUFFIX, apply=True, samples=[])
+    assert res["changed"] == 1
+    after = common.read_pending(stem)
+    assert (after["size"], after["mtime"]) == (marker["size"], marker["mtime"])
+    assert common.pending_matches(stem, video) is False
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+
+
+def test_reapply_glossary_without_stamp_identity_writes_no_marker_and_holds(tmp_path, monkeypatch):
+    from tools import reapply_glossary as rg
+
+    season = tmp_path / "Test" / "Season 01"
+    season.mkdir(parents=True)
+    stem = str(season / "Test - S01E01")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES)
+    with open(stem + rg.CONF_SUFFIX, "w") as f:
+        json.dump([{"text": "He used hockey", "start": 0.0, "end": 1.0}], f)
+    with open(stem + rg.STAMP_SUFFIX, "w") as f:
+        json.dump({"muxed": True, "version": common.TEXT_VERSION}, f)
+    gdir = tmp_path / "glossaries"
+    gdir.mkdir()
+    with open(gdir / "Test.json", "w") as f:
+        json.dump({"show": "Test", "hard_fixes": {"hockey": "Haki"}}, f)
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
+
+    res = rg.process(stem + rg.CONF_SUFFIX, apply=True, samples=[])
+    assert res["changed"] == 1 and res["stamp_dropped"]
+    assert not os.path.exists(stem + PENDING)
+    assert common.pending_matches(stem, video) is False
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    assert "remove the sidecar" in (common.delivery_hold_reason(stem) or "")
+
+
+def test_reopen_for_signs_second_apply_after_replacement_keeps_the_old_marker(tmp_path):
+    from tools import reopen_for_signs as rfs
+
+    stem = str(tmp_path / "ep")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES)
+    with open(stem + CONF, "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw Spandam"}], f)
+    with open(stem + ASS, "w") as f:
+        f.write("[Events]\n")
+    _rework_stamp(video, stem)
+
+    assert rfs.process(stem + CONF, apply=True)["skip"] is None
+    marker = common.read_pending(stem)
+    assert marker and common.pending_matches(stem, video)
+    _replace_video(video)
+
+    res = rfs.process(stem + CONF, apply=True)
+    assert res["skip"] == "no stamp -- already open"
+    after = common.read_pending(stem)
+    assert (after["size"], after["mtime"]) == (marker["size"], marker["mtime"])
+    assert common.pending_matches(stem, video) is False
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+
+
+def test_reopen_for_signs_without_stamp_identity_writes_no_marker_and_holds(tmp_path):
+    from tools import reopen_for_signs as rfs
+
+    stem = str(tmp_path / "ep")
+    video = stem + ".mkv"
+    with open(video, "wb") as f:
+        f.write(VIDEO_BYTES)
+    with open(stem + CONF, "w") as f:
+        json.dump([{"start": 0.0, "end": 2.0, "text": "I saw Spandam"}], f)
+    with open(stem + ASS, "w") as f:
+        f.write("[Events]\n")
+    with open(stem + STAMP, "w") as f:
+        json.dump({"muxed": True, "version": common.TEXT_VERSION}, f)
+
+    res = rfs.process(stem + CONF, apply=True)
+    assert res["skip"] is None and not os.path.exists(stem + STAMP)
+    assert not os.path.exists(stem + PENDING)
+    assert common.pending_matches(stem, video) is False
+    assert common.delivery_state(stem) == "awaiting-regeneration"
+    assert mux.process(video, apply=True) == "awaiting-regeneration"
+    assert "remove the sidecar" in (common.delivery_hold_reason(stem) or "")
 
 
 # --- status page: a held episode carries its reason and action ---------------------------
