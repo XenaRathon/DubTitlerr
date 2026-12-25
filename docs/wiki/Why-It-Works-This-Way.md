@@ -209,7 +209,7 @@ So when an episode is described as reviewed, the claim is precisely:
 
 > Every line the pipeline flagged as uncertain has been read and judged by a human.
 
-It is **not** a claim that the episode was proofread. The lines the pipeline was confident
+The published subtitles never claim that much: an episode with any judged line is listed as partially reviewed. It is **not** a claim that the episode was proofread. The lines the pipeline was confident
 about were never shown to anyone, and some of them are wrong.
 
 This distinction is why verdicts are stored the way they are.
@@ -254,7 +254,7 @@ The review page has two buttons, deliberately.
 ships for those lines.
 
 **Apply decisions to this episode** rewrites the subtitle, drops the completion stamp, and
-lets the merge loop deliver the episode again. In mux mode that means rewriting a
+queues a run request for that exact episode so the merge loop delivers it again. In mux mode that means rewriting a
 multi-gigabyte MKV, which is not something to do every time a reviewer scrolls halfway down a
 list and closes the tab. Even in sidecar mode, repair, signs and delivery run again.
 
