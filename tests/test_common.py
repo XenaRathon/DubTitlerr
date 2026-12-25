@@ -57,6 +57,73 @@ def test_find_video_does_not_match_a_different_base_name(tmp_path):
     assert common.find_video(str(tmp_path / "episode")) is None
 
 
+def test_contain_under_returns_the_resolved_path_inside_the_root(tmp_path):
+    root = tmp_path / "library"
+    target = root / "Show" / "episode.mkv"
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"x")
+    link = root / "Show" / "episode-link.mkv"
+    link.symlink_to(target)
+
+    assert common.contain_under(str(root), str(link)) == str(target.resolve())
+
+
+def test_contain_under_refuses_paths_outside_the_root_and_dot_segments(tmp_path):
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = tmp_path / "outside.mkv"
+    outside.write_bytes(b"x")
+
+    with pytest.raises(ValueError, match="outside the library root"):
+        common.contain_under(str(root), str(outside))
+    with pytest.raises(ValueError, match="dot segments"):
+        common.contain_under(str(root), str(root / ".." / "outside.mkv"))
+    with pytest.raises(ValueError, match="empty"):
+        common.contain_under(str(root), "")
+
+
+def test_find_video_refuses_a_dot_segment_path(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "episode.MKV").write_bytes(b"x")
+
+    assert common.find_video(str(library / ".." / "outside" / "episode")) is None
+
+
+def test_find_video_refuses_a_video_symlink_escaping_its_directory(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    outside = tmp_path / "outside.mkv"
+    outside.write_bytes(b"x")
+    (library / "episode.MKV").symlink_to(outside)
+
+    assert common.find_video(str(library / "episode")) is None
+
+
+def test_find_video_still_serves_a_symlinked_library(tmp_path):
+    real_library = tmp_path / "real-library"
+    (real_library / "Show").mkdir(parents=True)
+    (real_library / "Show" / "episode.MKV").write_bytes(b"x")
+    library = tmp_path / "library"
+    library.symlink_to(real_library, target_is_directory=True)
+
+    assert common.find_video(str(library / "Show" / "episode")) == str(library / "Show" / "episode.MKV")
+
+
+def test_find_video_contains_under_an_explicit_root(tmp_path):
+    library = tmp_path / "library"
+    library.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "episode.MKV").write_bytes(b"x")
+
+    assert common.find_video(str(outside / "episode"), root=str(library)) is None
+    (library / "episode.MKV").write_bytes(b"x")
+    assert common.find_video(str(library / "episode"), root=str(library)) == str(library / "episode.MKV")
+
+
 def test_write_stage_merges_and_stamps_at(tmp_path, monkeypatch):
     """[S-6] write_stage(stem, "repair", "ok") then read_stages(stem) returns
     {"repair": {"outcome": "ok", "detail": "", "at": <float>}}; a second call for a

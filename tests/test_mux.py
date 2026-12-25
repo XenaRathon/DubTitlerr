@@ -1419,9 +1419,10 @@ def test_process_post_stamp_cleanup_failure_still_records_ok(tmp_path, monkeypat
     assert common.failed_stage(stem) is None
 
 
-def test_samefile_file_not_found_without_final_keeps_orig(tmp_path, monkeypatch):
+def test_samefile_file_not_found_without_final_keeps_orig(tmp_path, monkeypatch, capsys):
     """samefile raising FileNotFoundError means the final could not be compared (here it is
-    absent after a no-op finalize): never remove orig without the final file existing."""
+    absent after a no-op finalize): never remove orig without the final file existing, and
+    log the same warning as any other failed comparison so the leftover copy is explainable."""
     import common
 
     monkeypatch.setattr(common, "OUTPUT_ROOT", "")
@@ -1438,6 +1439,8 @@ def test_samefile_file_not_found_without_final_keeps_orig(tmp_path, monkeypatch)
     assert mux.process(str(v), apply=True) == "muxed"
     assert v.exists(), "orig must stay when final is absent"
     assert not (tmp_path / "ep.mkv").exists()
+    out = capsys.readouterr().out
+    assert "WARNING" in out and "ep.mp4" in out and "ep.mkv" in out and "No such file" in out
 
 
 def test_process_orig_removal_failure_still_removes_sidecars(tmp_path, monkeypatch):
