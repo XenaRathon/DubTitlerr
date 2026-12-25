@@ -612,7 +612,6 @@ def test_queue_waiting_queues_a_sidecar_symlink_outside_the_library(tmp_path, mo
     show.mkdir(parents=True)
     outside = tmp_path / "outside.eng.dubtitles.srt"
     outside.write_text("1\n00:00:00,000 --> 00:00:02,000\nx\n\n")
-    stem = show / "Show - S01E01"
     (show / "Show - S01E01.eng.dubtitles.srt").symlink_to(outside)
     video = show / "Show - S01E01.mkv"
     video.write_bytes(b"x")
