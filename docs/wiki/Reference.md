@@ -708,7 +708,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
 | GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
 | POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
-| POST   | `/api/apply`              | `user`    | Rewrite subtitle and drop done stamp for re-mux                                                              |
+| POST   | `/api/apply`              | `user`    | Rewrite subtitle, drop done stamp for re-mux and queue its rebuild                                           |
 | GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
 | GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |
 | GET    | `/api/settings`           | `user`    | Read effective settings values                                                                               |
