@@ -7,7 +7,7 @@ Review: full
 Route: none
 Assigned: coder (code-coder), reviewer (code-critic), critic (freebuff)
 Reason: live bug (#303); full review because the publisher runs unattended.
-Owns: tools/publish_subtitles.sh, export_subtitles.py, any other ffmpeg/ffprobe call reachable from a shell read loop, their tests, changelog.d/, this file (Result only)
+Owns: tools/publish_subtitles.sh, tools/export_subtitles.py, any other ffmpeg/ffprobe call reachable from a shell read loop, their tests, changelog.d/, this file (Result only)
 Checkout: worktree /home/xena/work/code/DubTitlerr-pubstdin, branch `fix/publisher-stdin`
 
 ## Description
