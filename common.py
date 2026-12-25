@@ -960,14 +960,16 @@ def delivery_state(stem: str) -> str:
 
 
 def contain_under(root, path):
-    """Resolve `path` with realpath and require it to stay strictly inside `root`.
+    """Resolve `path` lexically with abspath and require it to stay strictly inside `root`.
 
     The containment guard CodeQL's py/path-injection query recognises: normalization
-    through realpath, then a controlled-prefix check before the resolved path is used.
-    Dot segments are refused lexically (except a leading "./", which decays to the same
-    directory) so traversal cannot rewrite an in-tree spelling, and symlinks are resolved
-    before the prefix check. Returns the resolved path; raises ValueError when the path is
-    empty, has dot segments, is invalid, or resolves outside `root`."""
+    through abspath, then a controlled-prefix check before the normalized path is used.
+    Symlinks are deliberately not resolved, so debrid/rclone/*arr libraries whose videos
+    and season folders link to another mount keep their in-folder spelling. Dot segments
+    are refused lexically (except a leading "./", which decays to the same directory) so
+    traversal cannot rewrite an in-tree spelling. Returns the normalized absolute path;
+    raises ValueError when the path is empty, has dot segments, is invalid, or resolves
+    lexically outside `root`."""
     if not isinstance(path, str) or not path:
         raise ValueError("refusing an empty local path under the library root")
     lexical = path.replace("\\", "/")
@@ -976,13 +978,14 @@ def contain_under(root, path):
     if any(part in (".", "..") for part in lexical.split("/")):
         raise ValueError("refusing a local path with dot segments under the library root")
     try:
-        real_root = os.path.realpath(root)
-        real_path = os.path.realpath(path)
+        abs_root = os.path.abspath(root)
+        abs_path = os.path.abspath(path)
     except (OSError, ValueError, UnicodeError) as exc:
         raise ValueError(f"refusing an invalid local path under the library root: {exc}") from exc
-    if not real_path.startswith(real_root + os.sep):
+    prefix = abs_root if abs_root.endswith(os.sep) else abs_root + os.sep
+    if not abs_path.startswith(prefix):
         raise ValueError("refusing a local path outside the library root")
-    return real_path
+    return abs_path
 
 
 def find_video(stem):
