@@ -964,7 +964,9 @@ def find_video(stem):
 
     The lowercase spelling is tried first so an existing library keeps its exact answer;
     otherwise the directory is scanned for one exact stem plus a case-insensitive
-    VIDEO_EXTS suffix and the actual on-disk name (including its case) is returned."""
+    VIDEO_EXTS suffix and the actual on-disk name (including its case) is returned.
+    A name whose target is missing (a dangling symlink) is skipped, matching the
+    lower-case os.path.exists probes."""
     stem = os.fspath(stem)
     for e in VIDEO_EXTS:
         candidate = stem + e
@@ -981,7 +983,9 @@ def find_video(stem):
         root, ext = os.path.splitext(name)
         lower = ext.lower()
         if root == base and lower in VIDEO_EXTS:
-            matches.setdefault(lower, []).append(name)
+            full = os.path.join(directory, name) if directory else name
+            if os.path.exists(full):
+                matches.setdefault(lower, []).append(name)
     for e in VIDEO_EXTS:
         candidates = sorted(matches.get(e, ()))
         if candidates:

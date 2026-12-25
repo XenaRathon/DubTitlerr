@@ -1217,7 +1217,7 @@ def process(orig, apply):
                 try:
                     same = os.path.samefile(orig, final)
                 except FileNotFoundError:
-                    same = False  # no final beside orig: the old unlink path still applies
+                    same = True  # final could not be compared (for example vanished): never unlink orig unproven
                 except OSError as e:
                     same = True  # cannot prove they differ: never risk deleting the freshly muxed video
                     log(
