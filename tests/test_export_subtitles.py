@@ -2182,3 +2182,36 @@ def test_a_shared_stamp_never_matches_a_prior_manifest_as_unchanged(tmp_path):
     assert entries == []
     assert stats["skipped"] == 1
     assert stats["unchanged"] == 0
+
+
+def test_completed_episodes_and_export_episode_handle_an_upper_case_extension(tmp_path):
+    import lzma
+
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01", ext="MKV")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    sidecar = ep + common.output_suffix() + ".ass"
+    sidecar_text = b"[Script Info]\nTitle: Upper case video\n"
+    with open(sidecar, "wb") as handle:
+        handle.write(sidecar_text)
+    common.write_stamp(ep + common.STAMP_SUFFIX, ep + ".MKV", mode="sidecar", sidecar=os.path.basename(sidecar))
+    out_root = tmp_path / "out"
+
+    def explode(*args, **kwargs):
+        raise AssertionError("a delivered sidecar must be published without extracting the video")
+
+    assert es.find_video(ep) == ep + ".MKV"
+    assert es.completed_episodes("One Pace", str(tmp_path)) == [ep]
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=explode,
+        extractor=explode,
+    )
+
+    assert entry is not None
+    season_dir = out_root / "One Pace" / "Season 31"
+    assert lzma.decompress((season_dir / "One Pace - S31E01.ass.xz").read_bytes()) == sidecar_text
+    assert (season_dir / "One Pace - S31E01.srt").exists()

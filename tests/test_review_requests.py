@@ -1411,3 +1411,338 @@ def test_review_requests_imports_without_pysubs2():
     code = "import sys; sys.modules['pysubs2'] = None; import review_requests as r; print(r.next_pending)"
     out = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent, capture_output=True, text=True)
     assert out.returncode == 0, out.stderr
+
+
+def test_queue_rebuild_scopes_a_request_to_the_episode_in_the_filename(tmp_path):
+    """A rebuild request must name the one episode so LIBRARY_SWEEP=false merges its show
+    without selecting other episodes for generation."""
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+
+    status, resp = review_requests.queue_rebuild(
+        "/media/Anime Library/Frieren/Season 1/Frieren - S01E05 - Title",
+        "Frieren",
+        anime_root=str(root),
+        requests_dir=str(rdir),
+    )
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["show"] == "Frieren" and doc["season"] == 1
+    assert doc["episode_re"] == r"(?:[Ee]0*(?:5))(?!\d)"
+    rx = re.compile(doc["generate_only_re"])
+    assert rx.search("Frieren - S01E05 - Title.mkv")
+    assert not rx.search("Frieren - S01E06 - Title.mkv")
+    assert not rx.search("Frieren - S02E05 - Title.mkv")
+
+
+def test_queue_rebuild_refuses_a_filename_with_no_episode_token(tmp_path):
+    """Without an episode token the request would name the whole show; refuse rather than
+    let the generate loop touch other episodes."""
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+
+    with pytest.raises(Refused) as exc:
+        review_requests.queue_rebuild("/x/Frieren/finale", "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    assert exc.value.status == 400
+    assert not rdir.exists()
+
+
+def test_queue_rebuild_handles_a_specials_episode_and_multi_episode_names(tmp_path):
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+
+    review_requests.queue_rebuild("/x/Frieren/Frieren - S00E03.mkv", "Frieren", anime_root=str(root), requests_dir=str(rdir))
+    review_requests.queue_rebuild("/x/Frieren/Frieren - S01E01E02.mkv", "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    docs = sorted((json.loads(p.read_text()) for p in rdir.glob("*.json")), key=lambda d: d["season"] or 0)
+    special, double = docs
+    assert special["season"] is None and special["episode_re"] == r"(?:[Ss]0*0[Ee]0*(?:3))(?!\d)"
+    assert re.search(special["generate_only_re"], "Frieren - S00E03.mkv")
+    assert not re.search(special["generate_only_re"], "Frieren - S01E03.mkv")
+    assert double["season"] == 1 and double["episode_re"] == r"(?:[Ee]0*(?:1|2))(?!\d)"
+
+
+def _episode_root(tmp_path, show="Frieren", season="Season 1"):
+    root = tmp_path / "anime"
+    folder = root / show / season
+    folder.mkdir(parents=True, exist_ok=True)
+    return root, folder
+
+
+def test_queue_rebuild_targets_the_exact_episode_path(tmp_path):
+    """The request names the exact stem under the show folder so the merge pass does not
+    walk sibling episodes, and scope reports that one target rather than the show folder."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    stem = str(folder / "Frieren - S01E05 - Title")
+
+    status, resp = review_requests.queue_rebuild(stem, "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["episode_path"] == "Season 1/Frieren - S01E05 - Title"
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05 - Title")]
+
+
+def test_queue_rebuild_keeps_a_subfolder_named_like_the_show_in_the_episode_path(tmp_path):
+    """The show folder is the one under the anime root, so a subfolder sharing its name stays in
+    the relative episode path instead of being mistaken for the show root."""
+    root = tmp_path / "anime"
+    folder = root / "Show" / "Season 1" / "Show"
+    folder.mkdir(parents=True)
+    rdir = tmp_path / "requests"
+    stem = str(folder / "Ep - S01E05")
+
+    status, resp = review_requests.queue_rebuild(stem, "Show", anime_root=str(root), requests_dir=str(rdir))
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["episode_path"] == "Season 1/Show/Ep - S01E05"
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Show/Season 1/Show/Ep - S01E05")]
+
+
+def test_request_scope_keeps_whole_show_requests_when_no_exact_episode_is_given(tmp_path):
+    root = tmp_path / "anime"
+    (root / "Frieren").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+    review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
+
+    assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]
+
+
+@pytest.mark.parametrize(
+    "name,season,wanted,unwanted",
+    [
+        ("Show - S01E05 - Code01", 1, ["Show - S01E05 - Code01.mkv"], ["Show - S01E01 - Code01.mkv"]),
+        ("Show - S01E05 - Episode2", 1, ["Show - S01E05 - Episode2.mkv"], ["Show - S01E02 - Episode2.mkv"]),
+        ("Show - S01E05 - Title [E12]", 1, ["Show - S01E05 - Title [E12].mkv"], ["Show - S01E12 - Title [E12].mkv"]),
+        ("Boss01e02 - S02E05", 2, ["Boss01e02 - S02E05.mkv"], ["Boss01e02 - S01E02.mkv"]),
+        (
+            "Show - S01E05 - Title [E1234567]",
+            1,
+            ["Show - S01E05 - Title [E1234567].mkv"],
+            ["Show - S01E05 - Title [E1234567].mkv"],
+        ),
+    ],
+)
+def test_queue_rebuild_parses_only_the_anchored_episode_code(tmp_path, name, season, wanted, unwanted):
+    """Title and tag text after the episode code must not widen the episode filter."""
+    root, folder = _episode_root(tmp_path, show="Show")
+    rdir = tmp_path / "requests" / name.replace("/", "_")
+    status, resp = review_requests.queue_rebuild(str(folder / name), "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["season"] == season
+    rx = re.compile(doc["generate_only_re"])
+    for good in wanted:
+        assert rx.search(good), (doc, good)
+    for bad in unwanted:
+        if bad != wanted[0]:
+            assert not rx.search(bad), (doc, bad)
+
+
+def test_queue_rebuild_accepts_an_episode_title_with_an_overlong_e_tag(tmp_path):
+    root, folder = _episode_root(tmp_path, show="Show")
+    rdir = tmp_path / "requests"
+    status, resp = review_requests.queue_rebuild(
+        str(folder / "Show - S01E05 - Title [E1234567]"), "Show", anime_root=str(root), requests_dir=str(rdir)
+    )
+    assert status == 201 and resp.get("id")
+
+
+@pytest.mark.parametrize("name", ["Show - S01E01E02", "Show - S01E01-E02"])
+def test_queue_rebuild_consumes_contiguous_multi_episode_tokens(tmp_path, name):
+    root, folder = _episode_root(tmp_path, show="Show")
+    rdir = tmp_path / "requests" / name.replace(" ", "_")
+    status, resp = review_requests.queue_rebuild(str(folder / name), "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert doc["season"] == 1 and doc["episode_re"] == r"(?:[Ee]0*(?:1|2))(?!\d)"
+
+
+def test_a_request_episode_path_must_stay_inside_the_show_folder(tmp_path):
+    root = tmp_path / "anime"
+    (root / "Show").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+    with pytest.raises(Refused):
+        review_requests.create(
+            {"show": "Show", "episode_path": "../Other/Show - S01E05"}, anime_root=str(root), requests_dir=str(rdir)
+        )
+    with pytest.raises(Refused):
+        review_requests.queue_rebuild(str(root / "Other" / "Show - S01E05"), "Show", anime_root=str(root), requests_dir=str(rdir))
+    assert not list(rdir.glob("*.json")) if rdir.exists() else True
+
+
+def test_dedup_distinguishes_the_same_episode_code_in_another_encode(tmp_path):
+    """A second encode of the same SxxEyy is a different target: it must not be answered
+    409 already_queued for the first encode's path, or the page would claim its own stem
+    is queued while it is never rebuilt."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    first = str(folder / "Frieren - S01E05")
+    second = str(folder / "Frieren - S01E05 - Alternate Encode")
+
+    status1, resp1 = review_requests.queue_rebuild(first, "Frieren", anime_root=str(root), requests_dir=str(rdir))
+    assert status1 == 201 and resp1.get("id")
+    status2, resp2 = review_requests.queue_rebuild(second, "Frieren", anime_root=str(root), requests_dir=str(rdir))
+
+    assert status2 == 201 and resp2.get("id") and resp2["id"] != resp1["id"], (status2, resp2)
+    paths = {json.loads(p.read_text())["episode_path"] for p in rdir.glob("*.json")}
+    assert paths == {"Season 1/Frieren - S01E05", "Season 1/Frieren - S01E05 - Alternate Encode"}
+
+
+def test_request_scope_drops_an_exact_target_under_a_whole_show_request(tmp_path):
+    """A whole-show request already covers every episode, so its exact entries are redundant:
+    scope reports the show once, not the show plus the episode."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir))
+    review_requests.create({"show": "Frieren"}, anime_root=str(root), requests_dir=str(rdir))
+
+    assert review_requests.request_scope(str(rdir)) == [("show", "Frieren")]
+
+
+def _write_request(path, *, legacy_identity=None, created_at="2026-12-24T10:00:00.000000Z"):
+    doc = {
+        "id": path.stem,
+        "show": "Frieren",
+        "episode_path": "Season 1/Frieren - S01E05",
+        "created_at": created_at,
+        "status": "pending",
+    }
+    if legacy_identity is not None:
+        doc["video_size"], doc["video_mtime_ns"] = legacy_identity
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc))
+
+
+def test_request_scope_ignores_legacy_video_identity_fields(tmp_path):
+    """Requests written while the identity mechanism existed must read as plain scope entries
+    now: one episode target, no identity tuple or detail API."""
+    rdir = tmp_path / "requests"
+    _write_request(rdir / "pending.json", legacy_identity=(200, 999), created_at="2026-12-24T11:00:00.000000Z")
+    _write_request(rdir / "done" / "finished.json", legacy_identity=(100, 111), created_at="2026-12-24T09:00:00.000000Z")
+
+    assert not hasattr(review_requests, "request_scope_details")
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05")]
+
+
+def test_scope_cli_prints_only_kind_and_value(tmp_path, monkeypatch, capsys):
+    rdir = tmp_path / "requests"
+    _write_request(rdir / "pending.json", legacy_identity=(200, 999))
+    monkeypatch.setattr(sys, "argv", ["review_requests.py", "scope", str(rdir)])
+
+    review_requests.main()
+
+    assert capsys.readouterr().out.splitlines() == ["episode\tFrieren/Season 1/Frieren - S01E05"]
+
+
+def test_targets_cli_lists_exact_targets_even_under_a_whole_show_request(tmp_path, monkeypatch, capsys):
+    """merge_pass still needs the exact target names (not identities) to apply the
+    video-newer waiting-state guard when a whole-show request also covers its show."""
+    rdir = tmp_path / "requests"
+    _write_request(rdir / "pending.json", legacy_identity=(200, 999))
+    _write_request(rdir / "done" / "finished.json", legacy_identity=(100, 111))
+    (rdir / "whole-show.json").write_text(json.dumps({"id": "w", "show": "Frieren", "status": "pending"}))
+    monkeypatch.setattr(sys, "argv", ["review_requests.py", "targets", str(rdir)])
+
+    review_requests.main()
+
+    assert capsys.readouterr().out.splitlines() == ["Frieren/Season 1/Frieren - S01E05"]
+
+
+def test_queue_rebuild_records_no_video_identity(tmp_path):
+    """The request names the episode, not the video file; #279 owns replaced-video identity."""
+    root, folder = _episode_root(tmp_path)
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"x" * 1234)
+    rdir = tmp_path / "requests"
+
+    status, resp = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir)
+    )
+
+    assert status == 201 and resp.get("id")
+    doc = json.loads(next(rdir.glob("*.json")).read_text())
+    assert "video_size" not in doc and "video_mtime_ns" not in doc
+    assert doc["episode_path"] == "Season 1/Frieren - S01E05"
+    assert review_requests.request_scope(str(rdir)) == [("episode", "Frieren/Season 1/Frieren - S01E05")]
+
+
+def test_reapplying_same_episode_after_a_video_replacement_dedups_without_identity(tmp_path):
+    """Without identity comparison, a repeat Apply for the same episode path reuses the one
+    pending request (409 with its id) instead of queueing a second request."""
+    root, folder = _episode_root(tmp_path)
+    video = folder / "Frieren - S01E05.mkv"
+    video.write_bytes(b"old release")
+    rdir = tmp_path / "requests"
+    first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
+
+    status1, resp1 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
+    )
+    assert status1 == 201 and resp1.get("id")
+
+    video.write_bytes(b"replacement with a different size")
+    status2, resp2 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"),
+        "Frieren",
+        anime_root=str(root),
+        requests_dir=str(rdir),
+        now=first_at + datetime.timedelta(hours=1),
+    )
+
+    assert status2 == 409 and resp2.get("existing_id") == resp1["id"], (status2, resp2)
+    assert len(list(rdir.glob("*.json"))) == 1
+
+
+@pytest.mark.parametrize("field,value", [("video_size", 1), ("video_mtime_ns", 1)])
+def test_validate_rejects_removed_video_identity_fields(tmp_path, field, value):
+    root, _folder = _episode_root(tmp_path)
+    with pytest.raises(review_requests.Refused):
+        review_requests.validate({"show": "Frieren", field: value}, anime_root=str(root))
+
+
+def test_legacy_pending_request_with_video_identity_fields_still_dedups(tmp_path):
+    """A pending request written with the removed identity fields is the same episode target;
+    the fields are ignored by dedup."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    first_at = datetime.datetime(2026, 12, 24, 10, tzinfo=datetime.timezone.utc)
+    status1, resp1 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"), "Frieren", anime_root=str(root), requests_dir=str(rdir), now=first_at
+    )
+    assert status1 == 201
+    req = rdir / f"{resp1['id']}.json"
+    doc = json.loads(req.read_text())
+    doc["video_size"], doc["video_mtime_ns"] = 100, 111
+    req.write_text(json.dumps(doc))
+
+    status2, resp2 = review_requests.queue_rebuild(
+        str(folder / "Frieren - S01E05"),
+        "Frieren",
+        anime_root=str(root),
+        requests_dir=str(rdir),
+        now=first_at + datetime.timedelta(hours=1),
+    )
+
+    assert status2 == 409 and resp2.get("existing_id") == resp1["id"], (status2, resp2)
+
+
+def test_repeat_queue_rebuild_for_the_same_video_still_dedups(tmp_path):
+    """An unchanged episode keeps the one pending request: a repeat Apply reports already queued."""
+    root, folder = _episode_root(tmp_path)
+    rdir = tmp_path / "requests"
+    args = {"anime_root": str(root), "requests_dir": str(rdir)}
+
+    status1, resp1 = review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", **args)
+    status2, resp2 = review_requests.queue_rebuild(str(folder / "Frieren - S01E05"), "Frieren", **args)
+
+    assert status1 == 201 and resp1.get("id")
+    assert status2 == 409 and resp2.get("existing_id") == resp1["id"]
+    assert len(list(rdir.glob("*.json"))) == 1

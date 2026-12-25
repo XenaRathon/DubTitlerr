@@ -1,3 +1,0 @@
-### Fixed
-
-- **Gemini folds a short last chunk and warns when the tail is dropped.** A final audio piece of up to 300 seconds is now folded into the previous chunk whenever the merged request stays within `gemini-transcribe-1`'s 15-minute limit, so a 93.8-second ending-song tail is never sent alone (the empty-reply accept limit stays at 30 seconds). When the last chunk's final timed word ends well before its audio while the remainder still carries speech, the provider logs a warning with the time range and the episode still completes. Word offsets and the per-chunk output-token cap follow the longer folded chunk.
