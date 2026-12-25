@@ -116,21 +116,47 @@ Outcome: fixes the two critic nits on `ebb2efc`. `common.find_video` no longer r
 3. **Escalations.**
    - None.
 
+### Result (round 5)
+
+Outcome: closes the CodeQL path-injection alerts in `common.find_video` by resolving and containing every path before it is touched, and logs the same warning when `samefile` fails because the final vanished. Non-web callers and symlinked libraries keep working, and escaping paths are refused.
+
+1. **What changed.**
+   - `common.py`: added `contain_under(root, path)` copied verbatim from `DubTitlerr-applyq/common.py` (realpath + prefix check, dot segments refused, returns the resolved path); `find_video` now validates the episode directory and every candidate with it (optional `root` for callers with an explicit library root), uses only contained paths in `os.path.exists`/`os.listdir`, and returns `None` for escaping paths while preserving the on-disk spelling for valid symlinks.
+   - `mux.py`: `samefile`'s `FileNotFoundError` branch now logs the same `WARNING` as the `OSError` branch (both file names and the error) and keeps `orig`.
+   - `tests/test_common.py`: added `contain_under` resolution/refusal tests and `find_video` tests for dot segments, a symlinked video escaping its directory, a symlinked library that must still work, and an explicit root.
+   - `tests/test_mux.py`: `test_samefile_file_not_found_without_final_keeps_orig` now asserts the warning names both files and the error.
+   - `changelog.d/uppercase-ext.md`: records containment and the vanished-final warning.
+   - Commits: `abda4bc` tests first; `5750c3f` fix + changelog; branch not pushed.
+
+2. **Evidence.**
+   - Red phase before the fix: the 7 targeted tests -> `6 failed, 1 passed` (`contain_under` missing, dot-segment and escaping-symlink paths returned a video, explicit-root keyword rejected, `FileNotFoundError` branch emitted no `WARNING`; the symlinked-library regression passed as a pre-existing-behaviour check).
+   - Targeted after fix: `pytest -o addopts="" -q --disable-warnings tests/test_common.py tests/test_mux.py tests/test_review_workspace_audio.py tests/test_export_subtitles.py tests/test_review_status.py tests/test_merge_pass.py tests/test_publish_gate.py tests/test_export_reviewed.py tests/test_reclaim_orphans.py` -> `444 passed in 25.99s`, exit 0; `ruff check` and `ruff format --check` clean on changed Python files.
+   - Full suite: `pytest -o addopts="" -q --disable-warnings` -> `6970 passed, 1 skipped, 2 warnings in 345.01s`, exit 0.
+   - Helper parity: AST comparison of `contain_under` in `common.py` against `../DubTitlerr-applyq/common.py` -> `identical: True`.
+   - Gate (`git diff --name-only origin/main | PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from -`): exit 0, `19 clean, 0 unformatted, 0 unchecked, 0 out of scope, 286 hygiene finding(s) (0 blocking)`.
+   - CodeQL itself is not installed in this sandbox (unverified); the three sink expressions now consume the resolved paths returned by `contain_under`.
+
+3. **Escalations.**
+   - None.
+
 ## Review
 
 c9694f6 critic @ critic: PASS, verdict file reviews/20261224-uppercase-extension/critic-c9694f6.json
 criteria 2/2 met
 prior findings: reviewer-0adc382/N1 fixed, reviewer-0adc382/N2 fixed, reviewer-0adc382/I1 confirmed, reviewer-1fd7d5f/N1 fixed, reviewer-1fd7d5f/N2 fixed, reviewer-1fd7d5f/I1 confirmed, reviewer-ebb2efc/I1 confirmed, critic-ebb2efc/N1 fixed, critic-ebb2efc/N2 fixed, critic-ebb2efc/I1 fixed, reviewer-ebfb435/N1 confirmed, reviewer-ebfb435/I1 fixed
+
 1. [N1] `changelog.d/uppercase-ext.md:3` — nit: The changelog says mux cleanup logs a warning when the samefile comparison or the listing fails, but the FileNotFoundError branch (mux.py:1220) keeps orig with no log line: probe with a no-op finalize printed only 'muxed (.mp4->mkv); dropped 0 foreign track(s)' while ep.mp4 stayed and ep.mkv was absent. This is the same gap as reviewer-ebfb435/N1 seen from the changelog side; logging the warning in that branch makes both true. One video remains either way, so it is diagnostic only.
 2. [I1] `.procoder/todo/20261224-uppercase-extension.md:119` — info: Checks: git-ro HEAD = c9694f63b0a1819ecd8dabd4ef37a9ec0bef0545 matches REVIEW_SHA; criteria hash f5fb568d... matches; git-ro status clean. Reviewer-ebfb435 reviewed ebfb435; the only change to head is the '## Review' heading added to the task file by c9694f63, which close-gate allows because the head may differ from review_sha only in the task file. That heading lets verdict-render append this block; the earlier reviewer blocks (reviewer-0adc382, reviewer-1fd7d5f, reviewer-ebb2efc, reviewer-ebfb435) were never rendered into the Review section. 428 tests passed on a git-archive copy of head; two mutants killed; probes run. Did not run the full suite, procoder check or ruff.
 
 ebfb435 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-uppercase-extension/reviewer-ebfb435.json
 criteria 2/2 met
+
 1. [N1] `mux.py:1220` — nit: The FileNotFoundError branch keeps orig silently. The OSError branch below logs a WARNING naming both files, but FileNotFoundError is caught first, so a vanished final leaves orig with no log line saying why the source stayed. There is only one video either way, so nothing is duplicated; the line just helps explain an odd state. Fix: log the same WARNING in this branch.
 2. [I1] `.procoder/todo/20261224-uppercase-extension.md:1` — info: Checks: git-ro HEAD = ebfb4352f2feb97b9f10a1d1efa34d70748b7b19; criteria hash f5fb568d... matches. 9568e82 is tests only, bb4a947 is the fix, ebfb435 is the task file. The task file still has no '## Review' section, so verdict-render cannot append this verdict or the earlier reviewer verdicts (0adc382, 1fd7d5f, ebb2efc).
 
 c9694f6 critic @ critic: PASS, verdict file reviews/20261224-uppercase-extension/critic-c9694f6.json
 criteria 2/2 met
 prior findings: reviewer-0adc382/N1 fixed, reviewer-0adc382/N2 fixed, reviewer-0adc382/I1 confirmed, reviewer-1fd7d5f/N1 fixed, reviewer-1fd7d5f/N2 fixed, reviewer-1fd7d5f/I1 confirmed, reviewer-ebb2efc/I1 confirmed, critic-ebb2efc/N1 fixed, critic-ebb2efc/N2 fixed, critic-ebb2efc/I1 fixed, reviewer-ebfb435/N1 confirmed, reviewer-ebfb435/I1 fixed
+
 1. [N1] `changelog.d/uppercase-ext.md:3` — nit: The changelog says mux cleanup logs a warning when the samefile comparison or the listing fails, but the FileNotFoundError branch (mux.py:1220) keeps orig with no log line: probe with a no-op finalize printed only 'muxed (.mp4->mkv); dropped 0 foreign track(s)' while ep.mp4 stayed and ep.mkv was absent. This is the same gap as reviewer-ebfb435/N1 seen from the changelog side; logging the warning in that branch makes both true. One video remains either way, so it is diagnostic only.
 2. [I1] `.procoder/todo/20261224-uppercase-extension.md:119` — info: Checks: git-ro HEAD = c9694f63b0a1819ecd8dabd4ef37a9ec0bef0545 matches REVIEW_SHA; criteria hash f5fb568d... matches; git-ro status clean. Reviewer-ebfb435 reviewed ebfb435; the only change to head is the '## Review' heading added to the task file by c9694f63, which close-gate allows because the head may differ from review_sha only in the task file. That heading lets verdict-render append this block; the earlier reviewer blocks (reviewer-0adc382, reviewer-1fd7d5f, reviewer-ebb2efc, reviewer-ebfb435) were never rendered into the Review section. 428 tests passed on a git-archive copy of head; two mutants killed; probes run. Did not run the full suite, procoder check or ruff.
