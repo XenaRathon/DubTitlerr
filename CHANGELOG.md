@@ -14,14 +14,14 @@ that shipped since.
 
 ### Contract changes
 
-- None.
+- Decision store (`$DECISIONS_DIR/<Show>.json`): verdict entries may carry `episode` and `line_start`, and one `(original, proposed)` pair can appear more than once. The newest applicable `at` timestamp wins among the rulings for a line; code that reads or writes `decisions` must match on episode and line start too, not replace entries by `(original, proposed)` alone.
 
 ### Fixed
 
 - **The publisher no longer loses shows to ffmpeg reading the show list (#303).** The publisher's per-show loop runs its export with stdin closed, and its ffprobe/ffmpeg probes and extraction calls use `stdin=subprocess.DEVNULL`. Commands in shell `while read` loops that run media stages (`tools/publish_subtitles.sh`, `gen_loop.sh`) also no longer inherit the loop's stdin.
-- **Rebuilding an episode keeps human review decisions (#305).** When the repair model proposes different wording for a line a reviewer already ruled on, a rebuild in that episode now ships the human outcome instead: the typed correction, the forced or accepted wording, or the original text after a rejection. The new wording is saved in the review queue as `verdict_stale_proposal` so the reviewer can see and rule on it (in the all-reasons view, not the default view). The newest dated ruling wins when a line has several; when rulings cannot be ordered or approved wording is missing, the original text stays and the line stays queued. Rulings apply only in the episode whose own review queue resolved that line, and a Shared lines ruling applies in the episodes and occurrences it lists and nowhere else. New review decisions record their episode and line start.
-- **A correction too long for its card keeps the original and is flagged.** If a correction or other saved wording is too long for its card's timing and cannot be split cleanly into two cards, the original text stays on screen and the refusal is recorded in the review queue as `decision_unfittable`, which appears in the default view.
-- **After a rebuild on 0.5.0.** Upgrading does not change episodes already rebuilt on 0.5.0. Their `.dubtitles.done` stamp keeps them from being repaired again. To put your choices back in one, press **Apply decisions to this episode** on the 0.5.1 review page and wait for the merge pass. Apply drops the stamp and queues a rebuild, and `repair.py` then ships your saved rulings for the lines this episode's review queue still has marked resolved. If a line's queue row was reopened or superseded, save your verdict on that line again first. A ruling stored without an episode applies through a resolved queue row for its recorded `(original, proposal)` pair.
+- **Rebuilding an episode keeps human review decisions (#305).** When the repair model proposes different wording for a line a reviewer already ruled on, a rebuild in that episode now ships the human outcome instead: the typed correction, the forced or accepted wording, or the original text after a rejection. The new wording is saved in the review queue as `verdict_stale_proposal` so the reviewer can see and rule on it (in the all-reasons view, not the default view). The newest dated ruling wins when a line has several; when rulings cannot be ordered or approved wording is missing, the original text stays and the line stays queued. When the model proposes different wording, a ruling applies only in the episode whose own review queue resolved that line, and a Shared lines ruling applies in the episodes and occurrences it lists. An exact match of the ruled `(original, proposed)` pair still applies across the show as before. New review decisions record their episode and the line start of each card they cover.
+- **A correction too long for its card keeps the original and is flagged.** If a correction or other saved wording is too long for its card's timing and has no legal two-card split, the original text stays on screen. Cards the repair loop processes record `decision_unfittable` (default review view); cards skipped by repair (no fansub anchor, or an empty or unreachable model reply) record `verdict_unfittable` (all-reasons view).
+- **After a rebuild on 0.5.0.** Upgrading does not change episodes already rebuilt on 0.5.0. Their `.dubtitles.done` stamp keeps them from being repaired again. To put your choices back in one, press **Apply decisions to this episode** on the 0.5.1 review page and wait for the merge pass. Apply drops the stamp and queues a rebuild, and `repair.py` then ships your saved rulings for the lines this episode's review queue still has marked resolved. If a line's queue row was reopened or superseded, save your verdict on that line again first. If the page reports that no rebuild was queued, queue the episode from the **Runs** page. A ruling stored without an episode applies through a resolved queue row for its recorded `(original, proposal)` pair.
 
 ## 0.5.0 - 2026-12-25
 
@@ -110,7 +110,7 @@ A patch release on 0.4.6. The review web UI is restyled to match dubtitlerr.com,
 
 ### Contract changes
 
-- None.
+- Decision store (`$DECISIONS_DIR/<Show>.json`): verdict entries may carry `episode` and `line_start`, and one `(original, proposed)` pair can appear more than once. The newest applicable `at` timestamp wins among the rulings for a line; code that reads or writes `decisions` must match on episode and line start too, not replace entries by `(original, proposed)` alone.
 
 ### Added
 
@@ -133,7 +133,7 @@ A patch release on 0.4.5. It sends fewer lines to the repair stage, because Engl
 
 ### Contract changes
 
-- None.
+- Decision store (`$DECISIONS_DIR/<Show>.json`): verdict entries may carry `episode` and `line_start`, and one `(original, proposed)` pair can appear more than once. The newest applicable `at` timestamp wins among the rulings for a line; code that reads or writes `decisions` must match on episode and line start too, not replace entries by `(original, proposed)` alone.
 
 ### Added
 
