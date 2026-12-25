@@ -45,6 +45,13 @@ export function changedWordCount(original: string, proposed: string) {
     .reduce((n, p) => n + (p.value.match(/[\p{L}\p{N}]+/gu)?.length ?? 0), 0);
 }
 
+/** The message after Apply. Says queued only when the server queued a rebuild request. */
+export function applySummary(result: { changed: number; queued?: boolean; queue_error?: string }) {
+  if (!result.changed) return 'No matching saved decisions to apply.';
+  if (result.queued) return `${result.changed} matching card(s); subtitles rebuilt and remux queued.`;
+  return `${result.changed} matching card(s); subtitles rebuilt, but the rebuild was not queued${result.queue_error ? `: ${result.queue_error}` : ''}.`;
+}
+
 /** The first staged correction with no visible text, i.e. the row that blocks a save. */
 export function blockingCorrection<T extends { id: string }>(
   rows: T[],

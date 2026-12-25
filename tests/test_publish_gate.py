@@ -704,3 +704,19 @@ def test_merge_pass_skips_a_held_refusal_and_reruns_after_subtitle_or_threshold_
     res4, calls4 = _merge_pass(tmp_path, root, PUBLISH_GATE="enforce", PUBLISH_GATE_MAX_CHARS="20")
     assert calls4 == ["repair ep01", "signs ep01"] * 3, (calls4, res4.stdout, res4.stderr)
     assert "publish gate: FAIL" in res4.stdout
+
+
+@pytest.mark.parametrize("ext", [".MKV", ".Mp4"])
+def test_video_duration_probes_an_upper_case_extension(tmp_path, monkeypatch, ext):
+    video = tmp_path / ("ep" + ext)
+    video.write_bytes(b"x")
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="42.5\n", stderr="")
+
+    monkeypatch.setattr(g.subprocess, "run", fake_run)
+
+    assert g.video_duration(str(tmp_path / "ep")) == 42.5
+    assert calls and calls[0][-1] == str(video)

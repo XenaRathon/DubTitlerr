@@ -271,3 +271,21 @@ def test_the_media_tree_is_walked_exactly_once(tmp_path, monkeypatch):
     er.main(["--show", show, "--decisions", str(d), "--media-root", str(tmp_path), "--out", str(tmp_path / "m.json")])
 
     assert len(walks) == 1, f"media root walked {len(walks)} times; it must be walked once"
+
+
+def test_qualifying_episode_finds_an_upper_case_video_for_its_duration(tmp_path):
+    show = "One Pace"
+    ep = _stem(tmp_path, show, "Season 31", "One Pace - S31E11", ext="MKV")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "line 1"}])
+    _unresolved(ep, {"original_text": "line 1", "proposed_text": "line 1.", "stage": "repair_applied", "reason": "accepted"})
+    d = _decisions_dir(tmp_path, show, [{"orig": "line 1", "prop": "line 1.", "verdict": "accept"}])
+    seen = {}
+
+    def probe(video):
+        seen["video"] = video
+        return 12.5
+
+    _, out, _ = _run_export(tmp_path, show, d, [ep], media_duration=probe)
+
+    assert seen["video"] == ep + ".MKV"
+    assert _manifest(out)[0]["duration_seconds"] == 12.5

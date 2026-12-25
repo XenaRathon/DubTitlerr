@@ -159,15 +159,10 @@ def _stamp_is_stale(stem: str, stamp: dict) -> bool:
 
 
 def _find_video(stem: str) -> str | None:
-    """common.find_video, one os.stat per extension. os.path.exists is that same stat, but the read budget
-    (spec.md: 5 reads plus up to 4 for this lookup) counts each call, so the probe calls stat itself."""
-    for ext in common.VIDEO_EXTS:
-        try:
-            os.stat(stem + ext)
-            return stem + ext
-        except OSError:
-            continue
-    return None
+    """The shared common.find_video lookup: three lower-case stat probes, then one directory listing when the
+    extension case differs. The read budget (spec.md: 5 sidecar reads plus the lookup probes and stat) counts the
+    listing as the one extra read only in the mixed-case case."""
+    return common.find_video(stem)
 
 
 def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:

@@ -16,7 +16,7 @@ from typing import Any
 REQUESTS_DIR = os.environ.get("REQUESTS_DIR", "/config/requests")
 ANIME_ROOT = os.environ.get("ANIME_ROOT", "/media/Anime Library")
 
-ALLOWED_BODY_KEYS = frozenset(("show", "season", "episode_re", "require_eng", "webhook"))
+ALLOWED_BODY_KEYS = frozenset(("show", "season", "episode_re", "episode_path", "require_eng", "webhook"))
 
 
 class Refused(Exception):
@@ -288,6 +288,28 @@ def _validate_season(season: Any) -> tuple[int | None, int | None]:
     return season, season
 
 
+def _clean_episode_path(value: Any) -> str | None:
+    """Validate an optional episode stem path relative to the show folder.
+
+    It must be a plain relative POSIX path: no traversal segments, no backslashes,
+    no NUL, and no control/format characters. None means the request covers the whole
+    show (the historical shape); an empty or malformed value is refused rather than
+    widened to the show.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value:
+        raise Refused(400, "episode_path must be a non-empty string or null")
+    if _has_control_or_format_chars(value):
+        raise Refused(400, "control or format characters not allowed in episode_path")
+    if "\\" in value or "\0" in value or value.startswith("/"):
+        raise Refused(400, "episode_path must be a relative path under the show folder")
+    parts = value.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        raise Refused(400, "episode_path must not contain empty, . or .. segments")
+    return value
+
+
 def validate(body: dict, anime_root: str | None = None) -> dict:
     """Validate request body.
 
@@ -342,6 +364,8 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
         _validate_episode_re_grammar(norm_ep)
         episode_re = norm_ep
 
+    episode_path = _clean_episode_path(body.get("episode_path"))
+
     require_eng = body.get("require_eng")
     if require_eng is not None:
         if isinstance(require_eng, bool) or require_eng not in (0, 1):
@@ -357,6 +381,7 @@ def validate(body: dict, anime_root: str | None = None) -> dict:
         "season_from": season_from,
         "season_to": season_to,
         "episode_re": episode_re,
+        "episode_path": episode_path,
         "require_eng": require_eng,
         "webhook": webhook,
     }
@@ -446,6 +471,7 @@ def create(
                                 existing.get("show") == clean["show"]
                                 and _season_range(existing) == (clean["season_from"], clean["season_to"])
                                 and existing.get("episode_re") == clean["episode_re"]
+                                and existing.get("episode_path") == clean["episode_path"]
                                 and existing.get("force") == clean.get("force")
                             ):
                                 return 409, {
@@ -482,6 +508,7 @@ def create(
             "season_from": clean["season_from"],
             "season_to": clean["season_to"],
             "episode_re": clean["episode_re"],
+            "episode_path": clean["episode_path"],
             "generate_only_re": gen_re,
             "require_eng": clean["require_eng"],
             "status": "pending",
@@ -518,6 +545,96 @@ def create(
         with contextlib.suppress(OSError):
             fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
+
+
+_EPISODE_CODE_RE = re.compile(r"(?<!\w)[Ss]([0-9]+)[Ee]([0-9]+)")
+_CONTIGUOUS_EPISODE_RE = re.compile(r"-?[Ee]([0-9]+)")
+_VIDEO_EXT_RE = re.compile(r"\.(?:mkv|mp4|m4v)$", re.IGNORECASE)
+
+
+def _episode_filter_from_stem(stem: str) -> tuple[int | None, str]:
+    """(season, episode_re) scoped to the episode a stem's filename names, from its SxxEyy.
+
+    The SxxEyy code is anchored at a non-word boundary so a title or release tag like
+    ``Code01``, ``Episode2``, ``[E12]`` or ``Boss01e02`` cannot supply an episode number.
+    Only contiguous multi-episode tokens immediately after the code (``E02``, ``-E02``)
+    are consumed; text after a space or bracket is ignored. Refuses a filename with no
+    usable SxxEyy: a show-only or season-only request would let the generate loop select
+    other episodes too, and a rebuild is for one episode. Specials (S00) carry no season
+    (validate rejects 0) but anchor the season in episode_re, as the webhook helpers do.
+    """
+    name = os.path.basename(stem)
+    match = _EPISODE_CODE_RE.search(name)
+    if not match or len(match.group(1)) > 6 or len(match.group(2)) > 6:
+        raise Refused(400, "cannot scope a rebuild request to this episode: filename has no usable SxxEyy")
+    if not (match.group(1).isascii() and match.group(1).isdigit() and match.group(2).isascii() and match.group(2).isdigit()):
+        raise Refused(400, "cannot scope a rebuild request to this episode: filename has no usable SxxEyy")
+    season = int(match.group(1))
+    episodes = [int(match.group(2))]
+    rest = name[match.end() :]
+    while True:
+        token = _CONTIGUOUS_EPISODE_RE.match(rest)
+        if not token:
+            break
+        chunk = token.group(1)
+        if len(chunk) > 6 or not (chunk.isascii() and chunk.isdigit()):
+            raise Refused(400, "cannot scope a rebuild request to this episode: filename has no usable SxxEyy")
+        episodes.append(int(chunk))
+        rest = rest[token.end() :]
+    inner = "|".join(str(number) for number in episodes)
+    if season == 0:
+        return None, f"(?:[Ss]0*0[Ee]0*(?:{inner}))" + r"(?!\d)"
+    return season, f"(?:[Ee]0*(?:{inner}))" + r"(?!\d)"
+
+
+def _episode_relpath_from_stem(stem: str, show: str, anime_root: str | None = None) -> str:
+    """The episode stem's path relative to its show folder, for exact merge-pass targeting.
+
+    Anchors on the show folder under ``anime_root`` when given, so a subfolder named like the
+    show stays part of the relative path; fallback matches the first show-named component.
+    """
+    if anime_root:
+        stem_norm = os.path.normpath(os.path.abspath(stem.replace("\\", "/")))
+        show_root = os.path.normpath(os.path.abspath(os.path.join(anime_root, show)))
+        try:
+            under_show = stem_norm != show_root and os.path.commonpath([stem_norm, show_root]) == show_root
+        except ValueError:
+            under_show = False
+        if under_show:
+            rel = os.path.relpath(stem_norm, show_root).replace(os.sep, "/")
+            rel = _VIDEO_EXT_RE.sub("", rel)
+            return _clean_episode_path(rel) or ""
+    parts = [part for part in stem.replace("\\", "/").split("/") if part not in ("", ".")]
+    indexes = [index for index, part in enumerate(parts) if part == show and index < len(parts) - 1]
+    if not indexes:
+        raise Refused(400, "cannot scope a rebuild request to this episode: stem is not inside the show folder")
+    rel = "/".join(parts[min(indexes) + 1 :])
+    rel = _VIDEO_EXT_RE.sub("", rel)
+    return _clean_episode_path(rel) or ""
+
+
+def queue_rebuild(
+    stem: str,
+    show: str,
+    anime_root: str | None = None,
+    requests_dir: str | None = None,
+    now: datetime.datetime | float | None = None,
+) -> tuple[int, dict]:
+    """Create a run request whose rebuild is scoped to the episode ``stem`` names.
+
+    The request stores both the anchored episode filter (generate_only_re) and the exact
+    episode stem relative to the show folder (episode_path). With LIBRARY_SWEEP=false the
+    merge pass uses that path to process only this episode instead of walking the whole show
+    folder (merge_pass.sh -> request_scope), so a sibling sidecar is never touched; the
+    episode filter keeps the generate loop on the same episode (which has a loose .srt, so
+    generate.py skips it as already-srt). Returns what create() returns: 201 with a new id,
+    or 409 with existing_id when an identical pending request already covers this episode.
+    """
+    season, episode_re = _episode_filter_from_stem(stem)
+    aroot = anime_root or os.environ.get("ANIME_ROOT", ANIME_ROOT)
+    episode_path = _episode_relpath_from_stem(stem, show, aroot)
+    body = {"show": show, "season": season, "episode_re": episode_re, "episode_path": episode_path}
+    return create(body, anime_root=anime_root, requests_dir=requests_dir, now=now)
 
 
 def list_requests(requests_dir: str | None = None, now: Any = None) -> list[dict]:
@@ -633,6 +750,70 @@ def request_shows(requests_dir: str | None = None, days: int = 7) -> list[str]:
             ):
                 shows.add(show)
     return sorted(shows)
+
+
+def _scope_entries(requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False) -> list[tuple[str, str]]:
+    """(kind, value) for active requests: whole-show folders and exact episode stems.
+
+    A request written before episode targeting existed has no episode_path and yields its show.
+    A malformed episode_path is skipped, never widened to the show.
+    """
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    cutoff = time.time() - max(1, int(days)) * 86400
+    shows = set()
+    targets = set()
+    for d in (rdir, os.path.join(rdir, "done")):
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for entry in entries:
+            if not entry.is_file() or entry.name.startswith(".") or not entry.name.endswith((".json", ".running")):
+                continue
+            try:
+                if d != rdir and entry.stat().st_mtime < cutoff:
+                    continue
+                with open(entry.path, encoding="utf-8") as f:
+                    data = json.load(f)
+                if not isinstance(data, dict):
+                    continue
+                show = data.get("show")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if not (
+                isinstance(show, str)
+                and show
+                and show != "."
+                and not any(bad in show for bad in ("/", "\\", "..", "\0"))
+                and not _has_control_or_format_chars(show)
+            ):
+                continue
+            if data.get("episode_path") is None:
+                shows.add(show)
+                continue
+            try:
+                episode_path = _clean_episode_path(data.get("episode_path"))
+            except Refused:
+                continue
+            if episode_path is not None:
+                targets.add(f"{show}/{episode_path}")
+    if not include_superseded:
+        targets = {target for target in targets if target.split("/", 1)[0] not in shows}
+    return [("show", show) for show in sorted(shows)] + [("episode", target) for target in sorted(targets)]
+
+
+def request_scope(requests_dir: str | None = None, days: int = 7, *, include_superseded: bool = False) -> list[tuple[str, str]]:
+    """Merge-pass scope of active run requests: whole show dirs or exact episode stems.
+
+    Requests with an ``episode_path`` yield ``("episode", "Show/Season 1/Stem")`` so the
+    merge pass processes only that episode and never walks the show folder. Historical
+    requests without it yield ``("show", "Show")``. A request whose exact path is malformed
+    is skipped rather than widened to its whole show. A show with any whole-show request
+    supersedes exact entries under it unless ``include_superseded`` is true (the merge pass
+    uses that for the video-vs-srt age guard). Read-only, same active windows as
+    ``request_shows``.
+    """
+    return _scope_entries(requests_dir, days, include_superseded=include_superseded)
 
 
 def next_pending(dir: str | None = None) -> str | None:
@@ -1122,7 +1303,7 @@ def main() -> None:
         print(
             "Usage: review_requests.py next [DIR]|unpack JSON|start PATH|requeue PATH|"
             "finish PATH ok|fail [reason]|recover [DIR]|prune [DIR] [DAYS]|"
-            "shows [DIR] [DAYS]|window-open [FILE]|write-effective-env [FILE]",
+            "shows [DIR] [DAYS]|scope [DIR] [DAYS]|targets [DIR] [DAYS]|window-open [FILE]|write-effective-env [FILE]",
             file=sys.stderr,
         )
         sys.exit(1)
@@ -1229,6 +1410,17 @@ def main() -> None:
         days = int(args[2]) if len(args) > 2 else 7
         for show in request_shows(args[1] if len(args) > 1 else None, days=days):
             print(show)
+
+    elif cmd == "scope":
+        days = int(args[2]) if len(args) > 2 else 7
+        for kind, value in request_scope(args[1] if len(args) > 1 else None, days=days):
+            print(f"{kind}\t{value}")
+
+    elif cmd == "targets":
+        days = int(args[2]) if len(args) > 2 else 7
+        for kind, value in request_scope(args[1] if len(args) > 1 else None, days=days, include_superseded=True):
+            if kind == "episode":
+                print(value)
 
     elif cmd == "window-open":
         sfile = args[1] if len(args) > 1 else None

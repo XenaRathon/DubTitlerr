@@ -199,3 +199,25 @@ def test_a_stamp_whose_video_still_exists_is_not_an_orphan(tmp_path):
     _orphan(tmp_path, "present", payload, mtime=1000.0)
 
     assert ro.find_matches(str(tmp_path)) == []
+
+
+def test_a_stamp_whose_upper_case_video_still_exists_is_not_an_orphan(tmp_path):
+    payload = b"N" * 500
+    video = _video(str(tmp_path / "present.MKV"), payload)
+    os.utime(video, (1000.0, 1000.0))
+    _orphan(tmp_path, "present", payload, mtime=1000.0)
+
+    assert ro.find_matches(str(tmp_path)) == []
+
+
+def test_a_renamed_upper_case_video_is_reclaimed(tmp_path):
+    payload = b"O" * 500
+    new = _video(str(tmp_path / "renamed.MKV"), payload)
+    os.utime(new, (1000.0, 1000.0))
+    _orphan(tmp_path, "old-name", payload, mtime=1000.0)
+
+    matches = ro.find_matches(str(tmp_path))
+
+    assert len(matches) == 1
+    assert matches[0].verdict == "reclaimable"
+    assert matches[0].video == new
