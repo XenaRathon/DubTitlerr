@@ -125,31 +125,16 @@ def _library_roots(roots=None) -> list[str]:
 
 
 def _contained_roots(roots, path: str) -> str:
-    """contain_under against the first configured root that contains ``path``.
-
-    common.contain_under is deliberately LEXICAL so find_video can serve debrid/rclone/*arr
-    libraries whose videos and season folders link to another mount. This sidecar guard is
-    stricter: Apply's pickup also resolves the path with realpath and refuses a symlink
-    whose target escapes the library root, so a poisoned sidecar link cannot pull an
-    outside file into a queued rebuild. The lexical spelling under the root is still
-    returned, keeping symlinked library roots and in-folder paths working."""
+    """contain_under against the first configured root that contains ``path``."""
     candidates = [roots] if isinstance(roots, (str, os.PathLike)) else list(roots)
     if not candidates:
         raise ValueError("refusing a local path outside the library root")
     last_error = None
     for root in candidates:
         try:
-            safe = common.contain_under(root, path)
+            return common.contain_under(root, path)
         except ValueError as exc:
             last_error = exc
-            continue
-        real_root = os.path.realpath(root)
-        real_path = os.path.realpath(safe)
-        prefix = real_root if real_root.endswith(os.sep) else real_root + os.sep
-        if not real_path.startswith(prefix):
-            last_error = ValueError("refusing a local path outside the library root")
-            continue
-        return safe
     raise last_error if last_error is not None else ValueError("refusing a local path outside the library root")
 
 
