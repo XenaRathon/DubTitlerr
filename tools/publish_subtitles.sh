@@ -85,7 +85,7 @@ if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
 			--media-root "$MEDIA_ROOT" \
 			--out "$SUBS_REPO/subtitles" \
 			--manifest "$SUBS_REPO/manifest/$show.json" \
-			--decisions-dir "$DECISIONS_DIR" 2>&1) || {
+			--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
 			echo "publish: FAILED to list backfill for $show — $out" >&2
 			continue
 		}
@@ -102,9 +102,9 @@ git config --global --add safe.directory "$SUBS_REPO" >/dev/null 2>&1 || true
 
 export_show() {
 	if [ "$backfill" = "1" ]; then
-		python3 "$APP/tools/export_subtitles.py" --backfill "$@" 2>&1
+		python3 "$APP/tools/export_subtitles.py" --backfill "$@" </dev/null 2>&1
 	else
-		python3 "$APP/tools/export_subtitles.py" "$@" 2>&1
+		python3 "$APP/tools/export_subtitles.py" "$@" </dev/null 2>&1
 	fi
 }
 
