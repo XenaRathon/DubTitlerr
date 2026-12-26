@@ -32,8 +32,10 @@ import unicodedata
 
 # The four show-wide text-pair outcomes plus `remove`, which is an episode-and-line-scoped
 # removal verdict stored separately so it never applies to the same text elsewhere.
-# `force` admits a repair accept_repair refused; it overrides the judgement gates but never
-# fits_card, because card timing is immutable.
+# `force` admits a repair accept_repair refused; it overrides the judgement gates, and
+# since #309 a human's `correct`/`force` wording may exceed MAX_CPS (it has to say what the
+# audio says). Card timing, line length, line count and card characters still apply, and
+# `accept` still satisfies the whole card profile.
 VERDICTS = ("accept", "reject", "correct", "force", "remove")
 REMOVE_VERDICT = "remove"
 REMOVE_REASONS = ("lyrics", "unintelligible", "not_speech")

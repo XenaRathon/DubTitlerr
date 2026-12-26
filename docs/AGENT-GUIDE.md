@@ -27,7 +27,7 @@ DubTitlerr watches an anime library and, per episode, transcribes English-dub au
 
 Invariants to keep:
 
-- **Timing:** repair changes text and leaves card timing alone. A proposed line that does not fit its card is refused.
+- **Timing:** repair changes text and leaves card timing alone. A machine proposal, or an `accept` verdict, that does not fit its card (including reading speed) is refused. A human's `correct` or `force` wording may exceed reading speed (`MAX_CPS`) because it has to say what the audio says; line length, line count and the card character limit still apply, with a too-long wording split across two cards when the card timing allows.
 - **Provenance:** transcription comes exclusively from the English-dub audio. The embedded fansub track serves repair as a reference, and the pipeline skips its own `Dubtitles` output when it looks for references.
 - **One worker per library:** the code has no cross-worker lock, so parallel workers race on the same episode and its temporary mux files.
 - **Fail closed:** a failed repair or signs stage does not ship. Read `<stem>.dubtitles.stages.json`; merge skips delivery for that episode and retries it on a later pass.

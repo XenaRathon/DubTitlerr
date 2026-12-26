@@ -88,8 +88,11 @@ Env:
                                repair accept_repair refused, and any of the four marks the
                                line settled so it is not queued for review again. "0" is
                                suggestion-only: verdicts are still recorded by the review,
-                               repair simply stops acting on them. NOTHING overrides
-                               fits_card — C1 keeps card timing immutable for humans too.
+                               repair simply stops acting on them. A human's own
+                               correct/force wording may exceed MAX_CPS (it has to say what
+                               the audio says); line length, line count, card characters and
+                               card timing still apply (C1). Machine proposals and accept
+                               still satisfy the whole card profile, reading speed included.
   SUB_LANGS     accepted embedded-sub languages (default eng,en,und,) -- read by
                 common.dialogue_intervals (T1: hoisted out of this module)
   MEDIA_UID/GID default 1000/100
@@ -610,7 +613,7 @@ def borrowed_from_ref(orig, new, ref):
     return [w for w in have if w not in had and w in in_ref]
 
 
-def fits_card(text, dur, orig=None):
+def fits_card(text, dur, orig=None, *, allow_over_cps=False):
     """Whether ``text`` can be DISPLAYED legally on a card lasting ``dur`` seconds (C4).
 
     Validates the candidate as it will actually be written: through the same
@@ -619,8 +622,16 @@ def fits_card(text, dur, orig=None):
     is visually invalid (an 85-char card wraps to two legal 42-char lines but is one
     character over the card ceiling; a 49-char card whose word boundaries fall badly wraps
     to a 44-char line), and that blind spot is exactly how the library-wide wrapping defect
-    survived. Line lengths are integer character counts, so only cps needs EPS."""
+    survived. Line lengths are integer character counts, so only cps needs EPS.
+
+    ``allow_over_cps=True`` is for a human's own `correct`/`force` wording (#309): it may
+    exceed MAX_CPS because a correction has to say what the audio says, while line length,
+    line count and card character limits still apply absolutely (no orig leniency there).
+    The default, and the only mode machine proposals and `accept` use, checks the whole
+    profile including reading speed."""
     wrapped = reflow.wrap_balance((text or "").replace("\n", " "))
+    if allow_over_cps:
+        return not reflow.layout_faults(wrapped, dur, check_cps=False)
     if not reflow.layout_faults(wrapped, dur):
         return True
     if orig is None:
@@ -1347,17 +1358,19 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
     caller keeps its own. "owed" is the outcome that must never be silent again: a human had
     ruled on the line, and this path could not act on it.
 
-    fits_card is NOT bypassed. C1 keeps card timing immutable for humans too, exactly as it
-    does for the verdict path below."""
+    C1 keeps card timing immutable for humans too, and line length, line count and the
+    card character limits still apply. Since #309 a human's own `correct`/`force` wording
+    may exceed reading speed; `accept` still satisfies the whole card profile."""
     if not DECISIONS_APPLY:
         return None
     resolved = _card_ruling(c, store, stem, queued)
     if resolved is not None:
         text = resolved["text"]
         if resolved["resolved"] and resolved["verdict"] in ("correct", "force", "accept") and text.strip():
-            if not fits_card(text, c["end"] - c["start"], c["text"]):
+            allow_over_cps = resolved["verdict"] in ("correct", "force")
+            if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps):
                 cw = card_split.card_words(words_doc, c["start"], c["end"])
-                split = card_split.find_legal_split(text, c["start"], c["end"], cw)
+                split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
                 if split is None:
                     unresolved.record(
                         stem,
@@ -1384,9 +1397,9 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
     # Outside this episode's own resolved queue: origin/main's skipped-card rescue.
     text = decisions.corrected_text(store, c["text"]) or decisions.forced_text(store, c["text"])
     if text:
-        if not fits_card(text, c["end"] - c["start"], c["text"]):
+        if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=True):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
-            split = card_split.find_legal_split(text, c["start"], c["end"], cw)
+            split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=True)
             if split is None:
                 unresolved.record(
                     stem,
@@ -1684,7 +1697,7 @@ def _process_episode(conf_path):
     verdict_reject = 0  # a stored `reject`: settled by a human, nothing shipped
     verdict_rescued = 0  # a SKIPPED card whose stored human text was shipped anyway (A4)
     verdict_owed = 0  # a ruled line this path could not act on (skipped, ambiguous or missing wording)
-    verdict_unfittable = 0  # an applying verdict refused by fits_card (C1)
+    verdict_unfittable = 0  # an applying verdict refused by fits_card's length/card limits (C1)
     verdict_stale = 0  # the model proposed different wording on a line a human had ruled on
     repaired_lines = []  # A10: per-line detail for the summary
     for pos, (i, c) in enumerate(targets):
@@ -1829,7 +1842,7 @@ def _process_episode(conf_path):
             if ruling == "reject":
                 verdict_reject += 1
                 continue
-            if ruling == "correct":
+            if ruling in ("correct", "force"):
                 new = human_text or new
         else:
             if not resolved["resolved"]:
@@ -1859,18 +1872,19 @@ def _process_episode(conf_path):
         # accept_repair exactly as before.
         # C1, and the exact boundary of what a human verdict may overrule. Every verdict in
         # APPLYING bypasses accept_repair -- its length band and borrow limit are
-        # heuristics standing in for a reader who is now present -- but NONE bypasses
-        # fits_card, which is not judgement: it is whether the line can be on screen for
-        # the seconds the card lasts. There is no verdict that admits an unrenderable line.
-        # `c["text"]` as `orig` keeps the existing already-over-cps allowance, so a human
-        # editing a card that was always too fast is not what this refuses.
-        if ruling in APPLYING and not fits_card(new, dur, c["text"]):
+        # heuristics standing in for a reader who is now present. A human's own
+        # `correct`/`force` wording may also exceed MAX_CPS (#309): it has to say what the
+        # audio says, and reading speed cannot shorten it. Line length, line count and card
+        # character limits still apply, card timing is immutable, and `accept` still
+        # satisfies the whole card profile. `c["text"]` as `orig` keeps the existing
+        # already-over-cps allowance for the unrelaxed paths.
+        allow_over_cps = ruling in ("correct", "force")
+        if ruling in APPLYING and not fits_card(new, dur, c["text"], allow_over_cps=allow_over_cps):
             # A single cue can't hold it -- try a legal split before refusing outright.
-            # over_line_len/over_chars can split cleanly; over_cps cannot (a proportional
-            # split holds cps constant across both halves by construction, so a card
-            # already too fast stays too fast either way) and correctly finds none.
+            # A human's wording may split even into over-cps halves; for any other verdict
+            # the halves must pass every limit.
             cw = card_split.card_words(words_doc, c["start"], c["end"])
-            split = card_split.find_legal_split(new, c["start"], c["end"], cw)
+            split = card_split.find_legal_split(new, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
             if split is None:
                 # Refused, and SAID SO. A verdict that vanishes silently is the failure this
                 # whole loop exists to prevent -- the reviewer would believe the line settled.
@@ -2059,9 +2073,10 @@ def _process_episode(conf_path):
                 )
             continue
         text = resolved["text"]
-        if not fits_card(text, c["end"] - c["start"], c["text"]):
+        allow_over_cps = resolved["verdict"] in ("correct", "force")
+        if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=allow_over_cps):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
-            split = card_split.find_legal_split(text, c["start"], c["end"], cw)
+            split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
             if split is None:
                 unresolved.record(
                     stem,

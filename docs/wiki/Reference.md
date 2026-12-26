@@ -104,15 +104,15 @@ are resolved; the review view filters them. Keys: `stage`, `reason`, `original_t
 `proposed_text`, `avg_logprob`, `resolved`, and since this release `guard` (the check that refused
 a repair) and, for dismissed entries, `dismissed` and `changes`.
 
-| Reason                   | Stage       | Meaning                                                                                                                                                                                    |
-| ------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `no_reference`           | repair      | No fansub anchor overlapped the card. Not in the primary view                                                                                                                              |
-| `rejected_guard`         | repair      | The model proposed an edit and `accept_repair` refused it. `guard` names the check: `length_ratio`, `fits_card`, `invents_name`, `vouched_name`, `ref_borrow`, `terminal_punct` and others |
-| `rejected_name_invented` | repair      | The model substituted a proper noun that is in neither the glossary nor the original                                                                                                       |
-| `rejected_name_part`     | repair      | The repair added or dropped part of a multi-word name the line already had a piece of                                                                                                      |
-| `decision_unfittable`    | repair      | A human verdict whose text does not fit the card. The transcript text stands and the reviewer is told                                                                                      |
-| `llm_empty`              | repair      | The model answered with nothing                                                                                                                                                            |
-| `rejected_guard`         | punctuation | The punctuation-restore stage's own guard refused a proposal                                                                                                                               |
+| Reason                   | Stage       | Meaning                                                                                                                                                                                                                                                     |
+| ------------------------ | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_reference`           | repair      | No fansub anchor overlapped the card. Not in the primary view                                                                                                                                                                                               |
+| `rejected_guard`         | repair      | The model proposed an edit and `accept_repair` refused it. `guard` names the check: `length_ratio`, `fits_card`, `invents_name`, `vouched_name`, `ref_borrow`, `terminal_punct` and others                                                                  |
+| `rejected_name_invented` | repair      | The model substituted a proper noun that is in neither the glossary nor the original                                                                                                                                                                        |
+| `rejected_name_part`     | repair      | The repair added or dropped part of a multi-word name the line already had a piece of                                                                                                                                                                       |
+| `decision_unfittable`    | repair      | A human `correct`/`force` wording that breaks line length, line count or the card character limit and has no legal split within the card's timing. Reading speed alone does not refuse a human wording. The transcript text stands and the reviewer is told |
+| `llm_empty`              | repair      | The model answered with nothing                                                                                                                                                                                                                             |
+| `rejected_guard`         | punctuation | The punctuation-restore stage's own guard refused a proposal                                                                                                                                                                                                |
 
 A rejected repair that changes more than `REPAIR_AUTO_DISMISS_WORDS` words carries
 `"dismissed": true` and a `changes` count. The review page's default view and
@@ -674,8 +674,13 @@ An entry is keyed on the **normalised text pair**, never on episode or line numb
 
 **Verdicts:** `accept`, `reject`, `correct`, `force`, `remove`.
 
-`force` admits a repair the mechanical gate refused. It overrides the judgement checks but
-never the card-fit check, because card timing is immutable.
+`force` admits a repair the mechanical gate refused. It overrides the judgement checks, and a
+human's `correct` or `force` wording may also exceed the reading-speed limit (`MAX_CPS`): a
+correction has to say what the audio says, so it is not shortened or refused for reading speed.
+The line length, line count and card character limits still apply; a wording over them is split
+across two cards when the card's timing allows, and otherwise the original stays and the refusal
+is recorded. Card timing is immutable. Machine proposals and `accept` still satisfy the full
+card profile, reading speed included.
 
 `remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review, unless another verdict already settles that text.
 
