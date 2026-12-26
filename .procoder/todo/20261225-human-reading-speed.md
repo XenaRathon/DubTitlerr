@@ -90,3 +90,7 @@ criteria 5/6 met; not met: 2 (Too-long human wording splits with relaxed-CPS hal
 1458b3e reviewer @ code-reviewer: PASS, verdict file reviews/20261225-human-reading-speed/reviewer-1458b3e.json
 criteria 6/6 met
 1. [I1] `review_apply.py:281` — info: Unchanged from 4fa1597: decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) prefers an older correct over a newer force for the same orig, matching repair.py:1398 verbatim for writer parity. Follow up on both sites together if verdict precedence should follow `at` timestamp.
+
+39f54e5 critic @ code-critic2: PASS, verdict file reviews/20261225-human-reading-speed/critic-39f54e5.json
+criteria 6/6 met
+prior findings: S1 fixed, S2 fixed, N1 fixed, I1 confirmed
