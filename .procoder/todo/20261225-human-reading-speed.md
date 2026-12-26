@@ -8,7 +8,7 @@ Route: liaison
 Assigned: coder@pi OpenDesign 1214 (code-coder), reviewer: (code-critic), critic: (code-critic2)
 Reason: core coder, fresh since the 18:40 restart. Full review: it changes what the unattended repair run writes into subtitles. Ships as 0.5.2; merge only after the v0.5.1 tag exists.
 Owns: repair.py, card_split.py, review_apply.py, reflow.py, generate.py, review_server.py, decisions.py (comments only), their tests, docs/wiki/Reference.md, docs/wiki/How-To-Guides.md, docs/AGENT-GUIDE.md, changelog.d/, this file (Result only)
-Checkout: worktree /home/xena/work/code/DubTitlerr-cps, branch `fix/human-reading-speed` (from origin/main)
+Checkout: /home/xena/work/code/DubTitlerr-cps (worktree, branch `fix/human-reading-speed` from origin/main)
 
 ## Description
 
