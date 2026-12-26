@@ -96,3 +96,8 @@ criteria 6/6 met
 39f54e5 critic @ code-critic2: PASS, verdict file reviews/20261225-human-reading-speed/critic-39f54e5.json
 criteria 6/6 met
 prior findings: S1 fixed, S2 fixed, N1 fixed, I1 confirmed
+
+46cc687 reviewer @ code-reviewer: PASS, verdict file reviews/20261225-human-reading-speed/reviewer-46cc687.json
+criteria 6/6 met
+1. [I1] `review_apply.py:281` — info: Unchanged from 4fa1597/1458b3e: decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) prefers an older correct over a newer force for the same orig, matching repair.py:1398 verbatim for writer parity. Follow up on both sites together if verdict precedence should follow `at` timestamp.
+2. [I2] `docs/wiki/Reference.md:321` — info: Line reference merged from origin/main (v0.5.1) says `apply_human_text` is at `repair.py:1329`; after this branch's docstring additions `def apply_human_text` is at `repair.py:1342`.
