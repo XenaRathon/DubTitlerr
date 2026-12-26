@@ -482,6 +482,13 @@ kept in the file but hidden from the default view, because in a blind sample of 
 rejections no acceptable fix needed more than that. Show them with the all-reasons view. Raise
 `REPAIR_AUTO_DISMISS_WORDS` to see more by default, or set it to `off` to see all.
 
+**Correcting a line that reads too fast.** A `correct` or `force` wording is not refused for
+reading speed (characters per second), because a correction has to say what the audio says.
+Line length, line count and the card character limit still apply: a wording over them is split
+across two cards when the card's duration allows, and if it cannot be shown the original stays
+and the line stays in the review queue as `decision_unfittable`. Machine proposals and `accept`
+still obey the reading-speed limit.
+
 **Remove a line.** Choose **Remove line** (shortcut `D`) on a line that should not be in the subtitles at all, such as song lyrics or something that is not speech, pick a reason if you like, add a note, and save. The line leaves that episode's rebuilt subtitles only; the same text in another episode keeps its card. **There is no undo in the review page yet**, so remove only lines you are sure about. If the line later moves or can no longer be matched to exactly one card, nothing is deleted and the line comes back for you to decide again, unless another verdict already settles that text.
 
 **Rebuilding and your saved verdicts (0.5.1).** When the model proposes different wording on a rebuild, your ruling keeps the outcome in the episode where you made it (your typed correction, the accepted or forced wording, or the original text for a rejection), and the model's proposal goes to `verdict_stale_proposal` in the all-reasons view. An exact match of the ruled `(original, proposed)` pair still applies across the show as before. A correction too long for its card with no legal two-card split keeps the original text: cards the repair loop processes are flagged `decision_unfittable` (default view), and cards repair skipped (no fansub anchor, empty reply or unreachable backend) are flagged `verdict_unfittable` (all-reasons view).

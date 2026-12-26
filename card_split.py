@@ -5,12 +5,17 @@ narrow to hold it, but a legal split exists.
 .procoder/todo/20260829-split-a-card-so-a-human-correction-fits.md. `repair.fits_card`
 refuses a correction that cannot be displayed on the card it is repairing -- correct for
 a MACHINE proposal, but a reviewer has listened to the line and typed what they heard,
-and a card one character too narrow throws that transcription away. Two live cases
-(`over_line_len`, one character over `MAX_LINE`) split cleanly at a sentence boundary
-with no loss; a third (`over_cps`, the card was already too fast BEFORE the human
-touched it) does not, and stays out of scope -- splitting only ever relieves
-`over_line_len`/`over_chars`, never `over_cps`, so a caller must not reach for this
-module on that fault.
+and a card one character too narrow throws that transcription away. A wording over
+`MAX_LINE`/`MAX_CHARS` splits at the best-ranked boundary that fits the card's own
+duration and MIN_DUR.
+
+Since #309 a human's `correct`/`force` wording may exceed the reading-speed limit
+(`reflow.MAX_CPS`): a correction has to say what the audio says. So for human wording a
+split that passes every limit (including reading speed) is preferred, and when none
+does, a split whose halves pass line length, line count, card characters and MIN_DUR is
+accepted even if the halves are over MAX_CPS. `allow_over_cps=False` (the default, and
+the only mode a machine proposal or an `accept` verdict ever sees) keeps the strict
+every-limit check.
 
 Scope, settled 2026-09-02: HUMAN `correct`/`force` verdicts only. A machine repair
 proposal that does not fit is still refused outright by `fits_card` -- C1 stays
@@ -106,15 +111,8 @@ def _duration_split(text1: str, text2: str, total_dur: float, words: list | None
     return dur1, avail - dur1
 
 
-def find_legal_split(text: str, start: float, end: float, words: list | None = None):
-    """The best-ranked way to show ``text`` as TWO cards spanning ``[start, end]`` instead
-    of one, or ``None`` if none of the candidate cuts produces two individually legal
-    halves. Tries `_candidates(text)` in rank order and returns the first that works --
-    never the shortest, cheapest, or most-balanced split, since a later-but-worse-ranked
-    candidate succeeding first would defeat the whole point of ranking them.
-
-    A cut that leaves either side empty (an out-of-range or trailing position) is skipped,
-    not accepted as a zero-length card."""
+def _first_legal_split(text: str, start: float, end: float, words: list | None, *, check_cps: bool):
+    """The first ranked cut whose two halves are legal at ``check_cps``, or None."""
     dur = end - start
     for pos in _candidates(text):
         t1, t2 = text[:pos].strip(), text[pos:].strip()
@@ -123,9 +121,9 @@ def find_legal_split(text: str, start: float, end: float, words: list | None = N
         dur1, dur2 = _duration_split(t1, t2, dur, words)
         if dur1 < reflow.MIN_DUR - reflow.EPS or dur2 < reflow.MIN_DUR - reflow.EPS:
             continue
-        if reflow.layout_faults(reflow.wrap_balance(t1), dur1):
+        if reflow.layout_faults(reflow.wrap_balance(t1), dur1, check_cps=check_cps):
             continue
-        if reflow.layout_faults(reflow.wrap_balance(t2), dur2):
+        if reflow.layout_faults(reflow.wrap_balance(t2), dur2, check_cps=check_cps):
             continue
         mid = start + dur1
         return (
@@ -133,3 +131,23 @@ def find_legal_split(text: str, start: float, end: float, words: list | None = N
             {"start": mid + reflow.MIN_GAP, "end": end, "text": t2},
         )
     return None
+
+
+def find_legal_split(text: str, start: float, end: float, words: list | None = None, *, allow_over_cps: bool = False):
+    """The best-ranked way to show ``text`` as TWO cards spanning ``[start, end]`` instead
+    of one, or ``None`` if none of the candidate cuts produces two individually legal
+    halves. Tries `_candidates(text)` in rank order and returns the first that works --
+    never the shortest, cheapest, or most-balanced split, since a later-but-worse-ranked
+    candidate succeeding first would defeat the whole point of ranking them.
+
+    With ``allow_over_cps=True`` (human `correct`/`force` wording only), a split passing
+    every limit is still preferred; only when none exists is a second pass accepted that
+    ignores reading speed while keeping line length, line count, card characters and
+    MIN_DUR.
+
+    A cut that leaves either side empty (an out-of-range or trailing position) is skipped,
+    not accepted as a zero-length card."""
+    split = _first_legal_split(text, start, end, words, check_cps=True)
+    if split is not None or not allow_over_cps:
+        return split
+    return _first_legal_split(text, start, end, words, check_cps=False)

@@ -117,6 +117,8 @@ a repair) and, for dismissed entries, `dismissed` and `changes`.
 | `llm_empty`              | repair      | The model answered with nothing                                                                                                                                                              |
 | `rejected_guard`         | punctuation | The punctuation-restore stage's own guard refused a proposal                                                                                                                                 |
 
+For a human `correct`/`force` wording, in 0.5.1 reading speed was also refused. Since 0.5.2 reading speed alone does not refuse it; line length, line count and the card character limit still apply. A wording over those limits is split across two cards when the card's timing allows, and otherwise the original text stands and the refusal is recorded as `decision_unfittable` or `verdict_unfittable`. Machine proposals and `accept` still satisfy the full card profile, reading speed included.
+
 A rejected repair that changes more than `REPAIR_AUTO_DISMISS_WORDS` words carries
 `"dismissed": true` and a `changes` count. The review page's default view and
 `unresolved.pending(primary_only=True)` skip it; the all-reasons view and the command-line `--all`
@@ -702,8 +704,13 @@ also picks the newest `at` (later file entry on a tie):
 
 **Verdicts:** `accept`, `reject`, `correct`, `force`, `remove`.
 
-`force` admits a repair the mechanical gate refused. It overrides the judgement checks but
-never the card-fit check, because card timing is immutable.
+`force` admits a repair the mechanical gate refused. It overrides the judgement checks, and a
+human's `correct` or `force` wording may also exceed the reading-speed limit (`MAX_CPS`): a
+correction has to say what the audio says, so it is not shortened or refused for reading speed.
+The line length, line count and card character limits still apply; a wording over them is split
+across two cards when the card's timing allows, and otherwise the original stays and the refusal
+is recorded. Card timing is immutable. Machine proposals and `accept` still satisfy the full
+card profile, reading speed included.
 
 `remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review, unless another verdict already settles that text.
 

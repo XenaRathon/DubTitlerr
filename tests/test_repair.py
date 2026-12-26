@@ -1216,6 +1216,20 @@ def test_fits_card_without_orig_stays_absolute():
     assert repair.fits_card("z" * 60, 1.0) is False
 
 
+@pytest.mark.parametrize("dur", [1.0, 10.0])
+def test_a_human_edit_on_an_already_over_length_card_keeps_the_non_worsening_allowance(dur):
+    """allow_over_cps drops only reading speed from the absolute check. The orig
+    non-worsening allowance every other verdict gets applies to line length, line count
+    and card characters too: an edit that leaves an already-over-length card no worse
+    stays on one card instead of being refused on a short card or split on a long one."""
+    orig = "a" * 42 + " " + "b" * 43
+    same = "a" * 42 + " " + "c" * 43
+    worse = "a" * 43 + " " + "b" * 43
+    assert repair.fits_card(same, dur, orig) is True
+    assert repair.fits_card(same, dur, orig, allow_over_cps=True) is True
+    assert repair.fits_card(worse, dur, orig, allow_over_cps=True) is False
+
+
 def test_repair_backend_defaults_to_llamacpp_when_unset(monkeypatch):
     """Asserted independently of whatever the ambient environment sets.
 
@@ -1822,14 +1836,14 @@ def _seed_store_queue(stem, store, original="I saw spondum", source_start=None):
         _seed_resolved_queue(stem, original, decision.get("proposed") or "old proposal", source_start=source_start)
 
 
-def _one_target(tmp_path, name, text="I saw spondum"):
+def _one_target(tmp_path, name, text="I saw spondum", end=2.0):
     """One mid-confidence card on a 2.0s display window -- is_target() picks it up."""
     stem = str(tmp_path / name)
     conf_path = stem + repair.CONF_SUFFIX
     _write_conf(
         conf_path,
         stem + repair.SRT_SUFFIX,
-        [{"start": 0.0, "end": 2.0, "text": text, "avg_logprob": -0.6, "no_speech_prob": 0.1}],
+        [{"start": 0.0, "end": end, "text": text, "avg_logprob": -0.6, "no_speech_prob": 0.1}],
     )
     return stem, conf_path
 
@@ -1885,16 +1899,18 @@ def test_a_correct_verdict_applies_the_humans_text(tmp_path, monkeypatch):
 def test_a_correct_that_does_not_fit_the_card_is_refused_and_recorded(tmp_path, monkeypatch):
     """C1: timing is immutable, so even a human cannot widen a card.
 
-    `correct` overrules accept_repair's JUDGEMENT, never fits_card. A verdict that cannot
-    be rendered leaves the ASR text standing -- and says so in the queue, because the whole
-    point of the review loop is that a decision never disappears silently. The reviewer
-    supplied 57 characters for a 2.0s card (28.5 cps against a 17 cps profile)."""
-    stem, conf_path = _one_target(tmp_path, "ep_unfit")
+    `correct` may exceed the reading-speed limit, but line length, line count and the card
+    character limit still apply. Here the reviewer supplied more than MAX_CHARS for a 1.0s
+    card: it cannot fit one card, and 1.0s is shorter than two MIN_DUR cards plus the gap,
+    so no split is legal and the ASR text stands -- and says so in the queue, because the
+    whole point of the review loop is that a decision never disappears silently."""
+    stem, conf_path = _one_target(tmp_path, "ep_unfit", end=1.0)
     monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_unfit.mkv"))
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"], hard_fixes={"Spandom": "Spandam"}))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandom")
-    too_long = "I saw Spandam standing over there beside the harbour gate"
+    too_long = "I saw Spandam standing over there beside the harbour gate and the ship had already left port before dawn"
+    assert len(too_long) > reflow.MAX_CHARS
     monkeypatch.setattr(
         decisions, "decisions_for", lambda *a, **k: (_store("I saw spondum", "I saw Spandam", "correct", text=too_long), "Show")
     )
@@ -1926,11 +1942,12 @@ def test_accept_repair_never_splits_a_machine_proposal():
 
 def test_a_correct_too_wide_for_one_line_but_splittable_ships_as_two_cues(tmp_path, monkeypatch):
     """.procoder/todo/20260829-split-a-card-so-a-human-correction-fits.md: an over_line_len
-    refusal (NOT over_cps -- that stays out of scope and unsplittable, see
-    test_a_correct_that_does_not_fit_the_card_is_refused_and_recorded) now ships as two
-    cues instead of being thrown away. Fixture verified directly against reflow: at 10.0s
-    the 84-char correction wraps to a 44-char second line (over_line_len only), and the
-    sentence-boundary split gives two individually legal single-line halves."""
+    wording now ships as two cues instead of being thrown away (over MAX_CHARS with no
+    legal split stays refused, see
+    test_a_human_correction_over_the_card_character_limit_stays_refused). Fixture verified
+    directly against reflow: at 10.0s the 84-char correction wraps to a 44-char second line
+    (over_line_len only), and the sentence-boundary split gives two individually legal
+    single-line halves."""
     half1 = "The captain ordered everyone to abandon ship at once."
     half2 = "Nobody thought twice about it."
     full_text = f"{half1} {half2}"
@@ -1961,6 +1978,183 @@ def test_a_correct_too_wide_for_one_line_but_splittable_ships_as_two_cues(tmp_pa
     assert not [e for e in unresolved.items(stem) if e["reason"] == "decision_unfittable"], "a legal split is not a refusal"
 
 
+# --- a person's wording is not refused for reading speed (#309) -------------------
+
+
+def test_a_correct_over_reading_speed_ships_verbatim_without_a_split(tmp_path, monkeypatch):
+    """Issue #309's real case: 34 characters on a 1.797s card (18.9 cps) gets a 38-char
+    `correct` wording (21.1 cps). The correction says what the audio says, so reading
+    speed does not refuse it; it ships verbatim on its own card, no split."""
+    orig = "I saw Spandam standing by the gate"
+    correct = "I saw Spandam standing beside the gate"
+    assert len(orig) == 34 and len(correct) == 38
+    assert reflow.card_cps(orig, 1.797) > reflow.MAX_CPS
+    assert reflow.card_cps(correct, 1.797) > reflow.MAX_CPS
+    stem = str(tmp_path / "ep_over_cps")
+    conf_path = stem + repair.CONF_SUFFIX
+    _write_conf(
+        conf_path,
+        stem + repair.SRT_SUFFIX,
+        [
+            {"start": 100.0, "end": 101.797, "text": orig, "avg_logprob": -0.6, "no_speech_prob": 0.1},
+            {
+                "start": 101.797 + reflow.MIN_GAP,
+                "end": 103.0,
+                "text": "The next card.",
+                "avg_logprob": 0.0,
+                "no_speech_prob": 0.1,
+            },
+        ],
+    )
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_over_cps.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"], hard_fixes={"Spandom": "Spandam"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandom")
+    store = _store(orig, "I saw Spandam", "correct", text=correct)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    repair.process(conf_path)
+
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert correct in srt, "the human wording must ship verbatim, not the wrong original"
+    assert srt.count(" --> ") == 2, "one card for this line (no split) plus the next card"
+    assert not [e for e in unresolved.items(stem) if e["reason"] in ("decision_unfittable", "verdict_unfittable")]
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["verdict_unfittable"] == 0
+
+    repair.process(conf_path)
+
+    assert open(stem + repair.SRT_SUFFIX).read() == srt, "a second rebuild writes the same output"
+
+
+def test_a_force_over_reading_speed_ships_verbatim_without_a_split(tmp_path, monkeypatch):
+    """`force` is the human wording too: it may exceed reading speed, and ships verbatim."""
+    orig = "I saw Spandam standing by the gate"
+    forced = "I saw Spandam standing beside the gate"
+    stem, conf_path = _one_target(tmp_path, "ep_force_fast", text=orig, end=1.797)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_force_fast.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"], hard_fixes={"Spandom": "Spandam"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandom standing beside the gate")
+    store = _store(orig, forced, "force")
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    repair.process(conf_path)
+
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert forced in srt, "the forced wording must ship verbatim"
+    assert srt.count(" --> ") == 1, "ships on its own card, no split"
+    assert not [e for e in unresolved.items(stem) if e["reason"] in ("decision_unfittable", "verdict_unfittable")]
+
+
+def test_a_rescued_correction_over_reading_speed_ships_verbatim(tmp_path, monkeypatch):
+    """The legacy skipped-card rescue path is a writer too: over-reading-speed correct
+    wording ships, not refused."""
+    orig = "I saw Spandam standing by the gate"
+    correct = "I saw Spandam standing beside the gate"
+    stem = str(tmp_path / "ep_rescue_over_cps")
+    conf_path = stem + repair.CONF_SUFFIX
+    srt_path = stem + repair.SRT_SUFFIX
+    _write_conf(
+        conf_path,
+        srt_path,
+        [{"start": 100.0, "end": 101.797, "text": orig, "avg_logprob": -0.9, "no_speech_prob": 0.1}],
+    )
+    store = _store(orig, "I saw Spandam", "correct", text=correct)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "REPAIR_UNANCHORED", False)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_rescue_over_cps.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
+    monkeypatch.setattr(
+        repair, "llm", lambda prompt, model=None: (_ for _ in ()).throw(AssertionError("no anchor -> the LLM must not be called"))
+    )
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(srt_path).read()
+    assert correct in srt
+    assert srt.count(" --> ") == 1
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["verdict_rescued"] == 1 and summary["verdict_unfittable"] == 0
+    assert not [e for e in unresolved.items(stem) if e["reason"] in ("decision_unfittable", "verdict_unfittable")]
+
+
+def test_a_skipped_card_own_episode_ruling_over_reading_speed_ships_verbatim(tmp_path, monkeypatch):
+    """The own-episode branch of apply_human_text also accepts over-reading-speed wording."""
+    orig = "I saw Spandam standing by the gate"
+    correct = "I saw Spandam standing beside the gate"
+    stem = str(tmp_path / "ep_own_over_cps")
+    conf_path = stem + repair.CONF_SUFFIX
+    srt_path = stem + repair.SRT_SUFFIX
+    _write_conf(
+        conf_path,
+        srt_path,
+        [{"start": 100.0, "end": 101.797, "text": orig, "avg_logprob": -0.9, "no_speech_prob": 0.1}],
+    )
+    store = decisions.record({}, orig, "I saw Spandam", "correct", text=correct, episode=stem, line_start=100.0)
+    _seed_resolved_queue(stem, orig, "I saw Spandam", source_start=100.0)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "REPAIR_UNANCHORED", False)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_own_over_cps.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"]))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [])
+
+    assert repair.process(conf_path) == "repaired"
+    srt = open(srt_path).read()
+    assert correct in srt
+    assert srt.count(" --> ") == 1
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["verdict_rescued"] == 1 and summary["verdict_unfittable"] == 0
+    assert not [e for e in unresolved.items(stem) if e["reason"] in ("decision_unfittable", "verdict_unfittable")]
+
+
+def test_a_too_long_human_correction_splits_even_when_the_halves_are_fast(tmp_path, monkeypatch):
+    """A wording over MAX_CHARS (and unwrappable at MAX_LINE) still splits when the
+    duration allows, even when both halves are over MAX_CPS themselves: reading speed must
+    not refuse the halves."""
+    too_long = "The captain ordered everyone to abandon ship at once. Nobody thought twice about it."
+    assert len(too_long) == reflow.MAX_CHARS and reflow.layout_faults(reflow.wrap_balance(too_long), 2.0)
+    stem, conf_path = _one_target(tmp_path, "ep_fast_split")
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_fast_split.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"], hard_fixes={"Spandom": "Spandam"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 2.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandom")
+    store = _store("I saw spondum", "I saw Spandam", "correct", text=too_long)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    repair.process(conf_path)
+
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert "ordered everyone to abandon" in srt and "thought twice about it" in srt
+    assert srt.count(" --> ") == 2, "the wording splits across two cards"
+    assert not [e for e in unresolved.items(stem) if e["reason"] in ("decision_unfittable", "verdict_unfittable")]
+
+    repair.process(conf_path)
+
+    assert open(stem + repair.SRT_SUFFIX).read() == srt, "the split re-derives byte-identically"
+
+
+def test_a_human_correction_over_the_card_character_limit_stays_refused(tmp_path, monkeypatch):
+    """The 84-char card limit still applies: 200 characters cannot fit even two legal
+    cards, so the original stays and the refusal is recorded."""
+    too_long = "I saw Spandam standing over there beside the harbour gate. " * 4
+    assert len(too_long.replace("\n", " ")) > 2 * reflow.MAX_CHARS
+    stem, conf_path = _one_target(tmp_path, "ep_over_chars", end=10.0)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_over_chars.mkv"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"], hard_fixes={"Spandom": "Spandam"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 10.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "I saw Spandom")
+    store = _store("I saw spondum", "I saw Spandam", "correct", text=too_long.strip())
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+
+    repair.process(conf_path)
+
+    srt = open(stem + repair.SRT_SUFFIX).read()
+    assert "harbour" not in srt, "the over-limit wording must not be forced onto a card"
+    assert "I saw spondum" in srt, "the original stands"
+    assert [e for e in unresolved.items(stem) if e["reason"] == "decision_unfittable"], "the refusal is recorded"
+
+
 def _run_force_case(tmp_path, monkeypatch, name, store):
     """One episode whose proposal accept_repair REFUSES (30 chars against 13 is a 2.3 length
     ratio, outside the 0.6-1.5 band) but which renders fine in the 2.0s card (15 cps)."""
@@ -1985,17 +2179,19 @@ def test_a_force_verdict_admits_a_repair_the_gate_refused(tmp_path, monkeypatch)
 
 
 def test_a_forced_repair_that_cannot_be_rendered_is_still_refused(tmp_path, monkeypatch):
-    """The boundary of `force`: it overrules judgement, never timing.
+    """The boundary of `force`: it overrules judgement and may exceed reading speed, but
+    never line length, card character limits or card timing.
 
-    accept_repair is a heuristic and a human may overrule it. fits_card is not a heuristic
-    -- it is whether the line can be put on screen for the seconds the card lasts. C1 holds
-    timing immutable, so there is no verdict that admits an unrenderable line, and the
+    accept_repair is a heuristic and a human may overrule it. Here the forced wording is
+    over MAX_CHARS on a 1.0s card: too long for one card, and too short a duration for any
+    two-card split (each half needs MIN_DUR), so the wording cannot be displayed and the
     reviewer is told rather than having their force silently ignored."""
-    stem, conf_path = _one_target(tmp_path, "ep_force_unfit")
+    stem, conf_path = _one_target(tmp_path, "ep_force_unfit", end=1.0)
     monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_force_unfit.mkv"))
     monkeypatch.setattr(repair, "glossary_for", lambda video: gl(names=["Spandam"], hard_fixes={"Spandom": "Spandam"}))
     monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
-    unrenderable = "I saw Spandam standing over there beside the harbour gate"
+    unrenderable = "I saw Spandam standing over there beside the harbour gate and the ship had already left port before dawn"
+    assert len(unrenderable) > reflow.MAX_CHARS
     monkeypatch.setattr(repair, "llm", lambda prompt, model=None: unrenderable)
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (_store("I saw spondum", unrenderable, "force"), "Show"))
 
@@ -2155,7 +2351,7 @@ def test_the_summary_still_accounts_for_every_target_once_verdicts_fire(tmp_path
         stem + repair.SRT_SUFFIX,
         [
             {"start": 0.0, "end": 2.0, "text": "I saw spondum", "avg_logprob": -0.6, "no_speech_prob": 0.1},
-            {"start": 2.0, "end": 4.0, "text": "he went thataway", "avg_logprob": -0.6, "no_speech_prob": 0.1},
+            {"start": 2.0, "end": 3.0, "text": "he went thataway", "avg_logprob": -0.6, "no_speech_prob": 0.1},
             {"start": 4.0, "end": 6.0, "text": "the ship sailed", "avg_logprob": -0.6, "no_speech_prob": 0.1},
         ],
     )
@@ -2174,7 +2370,11 @@ def test_the_summary_still_accounts_for_every_target_once_verdicts_fire(tmp_path
     monkeypatch.setattr(repair, "llm", fake_llm)
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
     store = decisions.record(
-        store, "he went thataway", "he went that way", "correct", text="he went off along that road over there somewhere"
+        store,
+        "he went thataway",
+        "he went that way",
+        "correct",
+        text="he went off along that road over there somewhere and he did not come back until the next morning",
     )
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
 
@@ -2182,7 +2382,7 @@ def test_the_summary_still_accounts_for_every_target_once_verdicts_fire(tmp_path
     s = json.load(open(stem + ".dubtitles.repair-summary.json"))
 
     assert s["verdict_reject"] == 1, "a reject verdict must be counted, not silently dropped from the accounting"
-    assert s["verdict_unfittable"] == 1, "a verdict refused on timing must be counted too"
+    assert s["verdict_unfittable"] == 1, "a verdict refused on length/card limits must be counted too"
     counted = (
         s["repaired"] + s["skipped_no_ref"] + s["llm_empty"] + s["rejected_guard"] + s["verdict_reject"] + s["verdict_unfittable"]
     )
@@ -2596,9 +2796,9 @@ def test_a_rescued_correction_too_wide_for_one_line_ships_as_two_cues(tmp_path, 
 
 
 def test_a_rescued_correction_that_cannot_be_rendered_is_still_refused(tmp_path, monkeypatch):
-    """C1 is not relaxed for this path. Card timing is immutable for humans too, so a stored
-    correction that cannot be displayed in the card's own duration is refused and counted --
-    exactly as `fits_card` refuses one on the ordinary verdict path.
+    """Card timing and the card character limit are not relaxed for this path. A stored
+    correction over them that also cannot be split in the card's own duration is refused
+    and counted -- exactly as `fits_card` refuses one on the ordinary verdict path.
 
     Breaks if the rescue writes c["text"] before consulting fits_card."""
     stem = str(tmp_path / "ep_rescue_unfit")
@@ -2609,7 +2809,11 @@ def test_a_rescued_correction_that_cannot_be_rendered_is_still_refused(tmp_path,
         srt_path,
         [{"start": 0.0, "end": 1.0, "text": "I saw spondum", "avg_logprob": -0.9, "no_speech_prob": 0.1}],
     )
-    too_long = "I saw Spandam standing right over there by the gate and he was not alone at all."
+    too_long = (
+        "I saw Spandam standing right over there by the gate and he was not alone at all "
+        "because the whole crew was waiting behind him"
+    )
+    assert len(too_long) > reflow.MAX_CHARS
     store = _store("I saw spondum", "I saw Spandam", "correct", text=too_long)
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
     monkeypatch.setattr(repair, "REPAIR_UNANCHORED", False)

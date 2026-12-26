@@ -61,9 +61,11 @@ from common import MEDIA_GID, MEDIA_UID, SIDECAR_MODE, STAMP_SUFFIX, find_video,
 # The SAME fits_card repair.py applies, imported rather than reimplemented. Two writers of
 # the shipped srt that disagreed about C1 would mean a `correct` refused on a re-run and
 # applied by a sweep, and the drift would be invisible until an episode shipped an
-# unreadable card. Importing costs a module load and buys the guarantee. card_split is the
-# same guarantee for the split path: a correction split here and refused by repair.py's
-# next run (or vice versa) is the identical drift, one card_split.find_legal_split call.
+# unreadable card. Since #309 a human's own `correct`/`force` wording may exceed reading
+# speed, while line length, line count, card characters and card timing still apply.
+# Importing costs a module load and buys the guarantee. card_split is the same guarantee
+# for the split path: a correction split here and refused by repair.py's next run (or vice
+# versa) is the identical drift, one card_split.find_legal_split call.
 # Imported inside apply_episode(): waiting_state() is a pure filesystem check the merge pass
 # calls directly, and a module-level import would pull the whole repair pipeline in.
 
@@ -274,16 +276,21 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             # made against different proposals and the LATER one is the human's current
             # wording (decisions.py:184). Picking by list order shipped whichever was
             # written first, and disagreed with repair.py about which human decision is
-            # authoritative -- the drift this module exists to avoid.
-            human = decisions.corrected_text(store, orig) or ""
-            # C1: card timing is immutable, for a human too. repair.py refuses an
-            # unrenderable `correct` and queues the refusal; here the ASR text simply
-            # stands, and repair.py re-records the refusal on its next pass -- UNLESS a
-            # legal split exists, in which case both writers must agree it does.
-            if human and fits_card(human, end - start, orig):
+            # authoritative -- the drift this module exists to avoid. `forced_text` is the
+            # sibling for a forced wording, matching repair.apply_human_text.
+            human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            # C1: card timing is immutable, for a human too. A human's own `correct`/`force`
+            # wording may exceed reading speed (#309); line length, line count and card
+            # characters still apply, so repair.py refuses an over-limit wording and queues
+            # the refusal. Here the ASR text simply stands and repair.py re-records the
+            # refusal on its next pass -- UNLESS a legal split exists, in which case both
+            # writers must agree it does.
+            if human and fits_card(human, end - start, orig, allow_over_cps=True):
                 want = human
             elif human:
-                split = card_split.find_legal_split(human, start, end, card_split.card_words(words_doc, start, end))
+                split = card_split.find_legal_split(
+                    human, start, end, card_split.card_words(words_doc, start, end), allow_over_cps=True
+                )
                 if split is not None:
                     want = split
         out_rows.append(c)
