@@ -35,8 +35,6 @@ Untouched: card timing, machine proposals, `accept` and `reject` handling, `TEXT
 
 ## Result
 
-## Result
-
 ### What changed
 
 - `reflow.py` — `layout_faults(..., check_cps=True)` keeps the single display-profile definition and can omit `over_cps` for a human's own wording; line length, line count and card characters are still reported.
