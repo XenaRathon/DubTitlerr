@@ -78,6 +78,8 @@ Untouched: card timing, machine proposals, `accept` and `reject` handling, `TEXT
 
 Review evidence: `../DubTitlerr/.venv/bin/python -m pytest -o addopts='' -q tests/test_card_split.py tests/test_review_apply.py tests/test_repair.py` → `384 passed in 2.93s`. Full suite with `../DubTitlerr/.venv/bin/python -m pytest -q` (Python 3.13 with `pysubs2`/`jellyfish`) → exit 0, only pre-existing thread-exception warnings. `procoder check` → `3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 278 hygiene finding(s) (0 blocking)`. `procoder test` → `ok python pass (0 test(s))`. A system Python 3.14 run had 3 unrelated failures (missing `pysubs2` and 3.14 deep-JSON behavior); all 3 pass under the Python 3.13 venv.
 
+Merge resolution: docs/AGENT-GUIDE.md kept main's 0.5.1 Timing sentence and added main's Human rulings bullet, with #309 wording qualified "since 0.5.2"; docs/wiki/Reference.md kept main's 0.5.1 reason table and added a #309 note qualified "since 0.5.2" (0.5.1 refused reading speed); touched tests after merge: 384 passed, docs tests 73 passed.
+
 ## Review
 
 4fa1597 reviewer @ code-reviewer: REJECT, verdict file reviews/20261225-human-reading-speed/reviewer-4fa1597.json
