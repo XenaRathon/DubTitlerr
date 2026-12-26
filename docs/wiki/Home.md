@@ -75,28 +75,24 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.0` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.1` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.0
+## What's new in 0.5.1
 
-0.5.0 adds Gemini as an optional hosted speech service. Speech recognition stays on local faster-whisper unless you turn it on, and existing subtitles and stamps are unchanged. The subtitle publisher does change, see the Subtitle publisher item. If you run the subtitle publisher and are coming from 0.4.7 or earlier, convert your checkout first ([how to](How-To-Guides.md#read-or-convert-the-published-subtitles)).
+0.5.1 is a patch release. Speech recognition defaults to local faster-whisper, and existing subtitles and stamps are unchanged. Coming from 0.4.8 or earlier? Read the [0.5.0 changelog section](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) too: 0.5.0 added opt-in Gemini speech recognition and changed the subtitle publisher.
 
-- **Gemini speech recognition, opt-in.** Set **ASR backend** to `gemini` in Settings > Transcription with a key and a short test clip. **Your episode audio is sent to Google**, about $0.07 per 22-minute episode at the paid-tier list price ([how to](How-To-Guides.md#use-gemini-as-the-speech-model)).
-- **A monthly spending limit** of $5.00 by default (`ASR_MONTHLY_LIMIT_USD`, `0` turns it off). A request that would pass it, or whose price is unknown, is refused and the log says why.
-- **Failures are your choice.** A failed hosted call writes no subtitle and the log says why. `ASR_FALLBACK_TO_LOCAL=1` uses local faster-whisper instead.
-- **Switching backend does not redo finished episodes.** To redo one, delete its `.dubtitles.done` and both `.eng.dubtitles.ass` and `.eng.dubtitles.srt` if present (the leftover `.srt` counts while `SKIP_IF_SRT` is at its default of `1`; [Redo an episode from scratch](How-To-Guides.md#redo-an-episode-from-scratch)).
-- **Subtitle publisher.** It now publishes episodes delivered as sidecars (a sidecar `.srt` goes out alone) and lists an episode as partially reviewed when any line has been judged.
-- **Review: Remove line**, with an optional reason, drops one line from one episode. It has no undo in the review page yet.
-- **Known issues.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
+- **Review decisions survive a rebuild.** When the model proposes different wording, a rebuild in the episode where you made a ruling ships your saved outcome (typed correction, forced or accepted wording, or the original text after a rejection). An exact match of the ruled pair still applies across the show as before. The model's new proposal is queued as `verdict_stale_proposal` (all-reasons view). A correction too long for its card keeps the original text: flagged as `decision_unfittable` in the default view, or `verdict_unfittable` in the all-reasons view when repair skipped that card.
+- **Rebuilt on 0.5.0?** Upgrading does not fix an episode 0.5.0 already rebuilt. On 0.5.1 press **Apply decisions to this episode** for that episode again and wait for the merge pass. Lines whose review queue row is still marked resolved get their saved ruling back. If a row was reopened or superseded, save your verdict on that line again first. If the page says no rebuild was queued, queue the episode from the Runs page.
+- **Publisher fix.** The subtitle publisher and its helper scripts close stdin for child processes, so ffmpeg/ffprobe can no longer read show names from the publisher's loop and drop shows ([#303](https://github.com/XenaRathon/DubTitlerr/issues/303)).
+- **Unchanged pipeline versions.** `TRANSCRIBE_VERSION` stays 4 and `TEXT_VERSION` stays 12, so stamps and subtitles stay valid.
+- **Known issues.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned).
 
-The [changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) has the full list.
-
----
+The [0.5.1 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) has the full list.
 
 ## Roadmap
 

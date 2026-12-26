@@ -337,7 +337,7 @@ reply where the audio has speech is refused and handled by the failure setting, 
 
 **If Gemini fails.** A failed call writes no subtitle and the log says why. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper instead; a fallback transcript is judged as local. A request that would take the month over the limit is refused and the log says why.
 
-**Known issues in 0.5.0.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
+**Known issues in 0.5.1.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned for a patch release).
 
 ---
 
@@ -483,6 +483,10 @@ rejections no acceptable fix needed more than that. Show them with the all-reaso
 `REPAIR_AUTO_DISMISS_WORDS` to see more by default, or set it to `off` to see all.
 
 **Remove a line.** Choose **Remove line** (shortcut `D`) on a line that should not be in the subtitles at all, such as song lyrics or something that is not speech, pick a reason if you like, add a note, and save. The line leaves that episode's rebuilt subtitles only; the same text in another episode keeps its card. **There is no undo in the review page yet**, so remove only lines you are sure about. If the line later moves or can no longer be matched to exactly one card, nothing is deleted and the line comes back for you to decide again, unless another verdict already settles that text.
+
+**Rebuilding and your saved verdicts (0.5.1).** When the model proposes different wording on a rebuild, your ruling keeps the outcome in the episode where you made it (your typed correction, the accepted or forced wording, or the original text for a rejection), and the model's proposal goes to `verdict_stale_proposal` in the all-reasons view. An exact match of the ruled `(original, proposed)` pair still applies across the show as before. A correction too long for its card with no legal two-card split keeps the original text: cards the repair loop processes are flagged `decision_unfittable` (default view), and cards repair skipped (no fansub anchor, empty reply or unreachable backend) are flagged `verdict_unfittable` (all-reasons view).
+
+If an episode was already rebuilt on 0.5.0 and lost your wording, upgrading alone leaves it as it is. On 0.5.1 press **Apply decisions to this episode** and let the next merge pass run. That drops the completion stamp and queues a rebuild for that episode. If the page says no rebuild was queued, queue the episode from the **Runs** page (choose the show and put the episode number or a matching filter in **Episode filter**). That works when the file name has no season and episode number, but not when the page said the show folder was not found, because the Runs page checks the same thing. Lines whose review queue row is still resolved to you get their saved ruling back. If a row was reopened or superseded, rule on that line and save again before pressing Apply.
 
 **What to expect.** On the Wano run, about four in five rejections were right, so the queue is
 mostly confirming a guard. The ones worth finding are casing, punctuation and single-name
@@ -813,7 +817,7 @@ A manifest entry for a mux or `.ass` sidecar delivery lists both files under `fi
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.5.0 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.1 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.

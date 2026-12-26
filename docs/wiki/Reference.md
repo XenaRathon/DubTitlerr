@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.0`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.1`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -104,15 +104,18 @@ are resolved; the review view filters them. Keys: `stage`, `reason`, `original_t
 `proposed_text`, `avg_logprob`, `resolved`, and since this release `guard` (the check that refused
 a repair) and, for dismissed entries, `dismissed` and `changes`.
 
-| Reason                   | Stage       | Meaning                                                                                                                                                                                    |
-| ------------------------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `no_reference`           | repair      | No fansub anchor overlapped the card. Not in the primary view                                                                                                                              |
-| `rejected_guard`         | repair      | The model proposed an edit and `accept_repair` refused it. `guard` names the check: `length_ratio`, `fits_card`, `invents_name`, `vouched_name`, `ref_borrow`, `terminal_punct` and others |
-| `rejected_name_invented` | repair      | The model substituted a proper noun that is in neither the glossary nor the original                                                                                                       |
-| `rejected_name_part`     | repair      | The repair added or dropped part of a multi-word name the line already had a piece of                                                                                                      |
-| `decision_unfittable`    | repair      | A human verdict whose text does not fit the card. The transcript text stands and the reviewer is told                                                                                      |
-| `llm_empty`              | repair      | The model answered with nothing                                                                                                                                                            |
-| `rejected_guard`         | punctuation | The punctuation-restore stage's own guard refused a proposal                                                                                                                               |
+| Reason                   | Stage       | Meaning                                                                                                                                                                                      |
+| ------------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `no_reference`           | repair      | No fansub anchor overlapped the card. Not in the primary view                                                                                                                                |
+| `rejected_guard`         | repair      | The model proposed an edit and `accept_repair` refused it. `guard` names the check: `length_ratio`, `fits_card`, `invents_name`, `vouched_name`, `ref_borrow`, `terminal_punct` and others   |
+| `rejected_name_invented` | repair      | The model substituted a proper noun that is in neither the glossary nor the original                                                                                                         |
+| `rejected_name_part`     | repair      | The repair added or dropped part of a multi-word name the line already had a piece of                                                                                                        |
+| `decision_unfittable`    | repair      | Saved wording for a card the model re-proposed does not fit the card and has no legal split. Original text stands; shown in the default view                                                 |
+| `verdict_unfittable`     | repair      | Saved wording for a card repair skipped (no fansub anchor, empty or unreachable reply) does not fit the card and has no legal split. Original text stands; all-reasons view only             |
+| `verdict_owed`           | repair      | Repair skipped a card that has a stored verdict it could not apply here (for example a `reject` or `accept` outside the episode's resolved queue, or an unresolved ruling). All-reasons view |
+| `verdict_stale_proposal` | repair      | The repair model proposed different wording from a saved human ruling. The human outcome ships; the new proposal is queued for review (all-reasons view only)                                |
+| `llm_empty`              | repair      | The model answered with nothing                                                                                                                                                              |
+| `rejected_guard`         | punctuation | The punctuation-restore stage's own guard refused a proposal                                                                                                                                 |
 
 A rejected repair that changes more than `REPAIR_AUTO_DISMISS_WORDS` words carries
 `"dismissed": true` and a `changes` count. The review page's default view and
@@ -293,10 +296,27 @@ to every backend, not only `openai`.
 
 #### Stored verdicts and prompt changes
 
-A human verdict is keyed on the pair of original line and proposed text. Anything that changes
-what the model proposes can therefore leave an approved verdict that no longer matches. The line
-is then recorded as `verdict_stale_proposal` and the new proposal is judged on its own merits.
-Rejected verdicts are untouched, and an approved verdict that still matches keeps applying.
+Every stored verdict is keyed on the pair of original line and proposed text. New rulings from
+the episode review page also record the episode and the line start of each card they cover (one
+entry per occurrence); an entry has no line start only when the line's card start could not be found.
+
+When a rebuild proposes different wording for a line in an episode whose own review queue still
+has a resolved row for that line, `decisions.ruling_for` ships the newest dated ruling that applies
+there: the typed `correct` text, the stored `accept` or `force` wording, or the original text after
+`reject`. A line-specific entry only breaks an exact tie at the newest date. The differing proposal
+is recorded as `verdict_stale_proposal` (all-reasons view) and never ships on that line. If rulings
+cannot be ordered (for example undated ties) or lack verbatim approved wording, the original text
+stays and the line is queued.
+
+A verdict stored by an older release with no episode applies only when a resolved queue row in that
+episode (at that card's `source_start`, when the row records one) names the verdict's `(original, proposal)` pair; an episode-scoped
+ruling with no line start covers every occurrence of that line in that episode. Lines in episodes
+whose own queue has not resolved that original fall back to the exact `(original, proposed)` lookup.
+
+Applying saved wording still has to pass `fits_card` or have a legal two-card split (`repair.py`
+and `review_apply.py`). When neither fits, the original text stays and `repair.py` records
+`decision_unfittable` (default view) for a card the model re-proposed, or `verdict_unfittable`
+(all-reasons view) for a card repair skipped in `apply_human_text` (`repair.py:1329`).
 
 `REPAIR_KEEP_NAME_PARTS=1` adds a sentence to the repair prompt whenever the glossary lists names,
 so the first repair of an already-reviewed episode can produce proposals that differ from the ones
@@ -659,7 +679,15 @@ fingerprint includes the delivered sidecar's recorded identity so a correction r
 `$DECISIONS_DIR/<Show folder name>.json`. One store per show, intended to be committed to
 git.
 
-An entry is keyed on the **normalised text pair**, never on episode or line number:
+Each entry is matched on the **normalised text pair**; entries saved from the episode review page
+also carry `episode` and the line start of each card the ruling covered (one entry per occurrence,
+written with `line_start`; only when no card start is found is `line_start` omitted). A Shared lines
+verdict likewise writes one entry per episode and occurrence it lists. `record` replaces an
+existing entry only when the pair, episode and `line_start` all match (within 0.001 s), so one
+`(orig, proposed)` pair can have several entries. Among the rulings that apply to a line in an
+episode, `ruling_for` picks the newest `at` (a single line-specific entry breaks an exact tie, and
+unresolved ties or missing approved text keep the original and queue); `lookup` for an exact pair
+also picks the newest `at` (later file entry on a tie):
 
 ```json
 {
