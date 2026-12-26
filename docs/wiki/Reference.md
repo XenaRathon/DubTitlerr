@@ -85,10 +85,46 @@ A `.stale` suffix is appended to prior-version output during a version upgrade, 
 credited to SaxxyToo/DubTitlerr (GPL-3.0). It lives at `STATE_DB` (default `$CONFIG_DIR/state.db`)
 and refuses a network or FUSE filesystem, a corrupt database, or an unknown schema version with an
 error naming `STATE_DB`. Keys are canonical NFC POSIX paths relative to the library root (no
-absolute paths or `..`). Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds,
-each in a `live` or `parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI
-skeleton provides `init` and `backup DEST` (both take `--db`); nothing in the pipeline reads or
-writes the store yet, so sidecar files and all existing behaviour stay unchanged.
+absolute paths or `..`); paths resolving through a symlink outside the library root are refused.
+Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each in a `live` or
+`parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI provides `init` and
+`backup DEST`, plus the migration commands `census ROOT`, `import ROOT`, `export ROOT` and
+`prune ROOT` (all take `--db`; `import`/`export`/`prune` are dry-run unless `--apply` is given,
+`export` accepts `--kind`, `prune` accepts `--force`, and `--json` prints a machine-readable
+result). Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
+until the pipeline reads the store it still reads the sidecar files that import moves out of the
+tree, and removing `.done` stamps can start re-transcription. The apply commands refuse to
+start if any affected episode has an unexpired row in `episode_leases`; a still-running or
+hard-killed migration can leave its `state-migrate` row behind, so a rerun refuses for up to
+`MIGRATION_LEASE_TTL` (300 s) naming the other migration run (still running or crashed) and
+when it expires -- wait for it to finish or expire, or delete that row to retry immediately.
+Otherwise they take each episode's
+migration lease row only when the loop reaches that episode, renew and re-check its token
+immediately before the destructive action (unlink, export write or prune delete), and release it
+when the episode is done; a long run across episodes therefore does not fail when the lease TTL
+passes. If another owner holds or replaces an episode's lease mid-run, that episode is skipped
+and reported, the rest complete, and the command exits non-zero. Import commits each row before
+unlinking its legacy file, verifies the file's
+inode, size and mtime and re-reads its current bytes to confirm the imported payload before
+unlinking, imports dependencies first with `.dubtitles.done` last, resumes after a crash, stops on
+a conflict with a newer or different file, and never touches deliverables, mux backups, recovery
+markers or foreign `.bak`/`.tmp` files; symlinked state files and symlinked directories are
+reported as skipped, names that are not valid UTF-8 are skipped rather than crashing,
+unreadable directories are reported as skipped (and make `census`/`import` exit non-zero),
+and a file that vanishes before its read is recorded as an error while the run continues with
+the rest. Export
+restores every moved sidecar byte for byte at its original path spelling (including NFD names)
+with its recorded modification time, mode and ownership, and restores parent directory mtimes;
+it exits non-zero when any row is skipped. `prune` drops episodes whose video is gone, matching
+extensions case-insensitively and NFD/NFC names, reporting paths that escape the library root as
+skipped instead of pruning them, and refusing to run when no episode video is found or more than
+10% of episodes would be removed unless `--force` is passed. Dry-run planning opens an idle WAL
+database with SQLite's `immutable` flag so it creates no `-wal`/`-shm` sidecars and works on a
+read-only config directory; if a writer has left uncheckpointed WAL bytes it falls back to
+`mode=ro` and may create the shared-memory sidecar, and it refuses a network or FUSE `STATE_DB`
+like `connect`. Nothing in the pipeline reads or writes the store yet, so sidecar files and all
+existing behaviour stay unchanged. `state_store.py` is copied into the container image so
+`census`/`import`/`export`/`prune` can run there.
 
 Per **show** rather than per episode: `.lastrun.json` and the glossary's
 `.acquire-cache.json`.
