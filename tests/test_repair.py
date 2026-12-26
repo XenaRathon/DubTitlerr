@@ -1216,6 +1216,20 @@ def test_fits_card_without_orig_stays_absolute():
     assert repair.fits_card("z" * 60, 1.0) is False
 
 
+@pytest.mark.parametrize("dur", [1.0, 10.0])
+def test_a_human_edit_on_an_already_over_length_card_keeps_the_non_worsening_allowance(dur):
+    """allow_over_cps drops only reading speed from the absolute check. The orig
+    non-worsening allowance every other verdict gets applies to line length, line count
+    and card characters too: an edit that leaves an already-over-length card no worse
+    stays on one card instead of being refused on a short card or split on a long one."""
+    orig = "a" * 42 + " " + "b" * 43
+    same = "a" * 42 + " " + "c" * 43
+    worse = "a" * 43 + " " + "b" * 43
+    assert repair.fits_card(same, dur, orig) is True
+    assert repair.fits_card(same, dur, orig, allow_over_cps=True) is True
+    assert repair.fits_card(worse, dur, orig, allow_over_cps=True) is False
+
+
 def test_repair_backend_defaults_to_llamacpp_when_unset(monkeypatch):
     """Asserted independently of whatever the ambient environment sets.
 
@@ -1928,11 +1942,12 @@ def test_accept_repair_never_splits_a_machine_proposal():
 
 def test_a_correct_too_wide_for_one_line_but_splittable_ships_as_two_cues(tmp_path, monkeypatch):
     """.procoder/todo/20260829-split-a-card-so-a-human-correction-fits.md: an over_line_len
-    refusal (NOT over_cps -- that stays out of scope and unsplittable, see
-    test_a_correct_that_does_not_fit_the_card_is_refused_and_recorded) now ships as two
-    cues instead of being thrown away. Fixture verified directly against reflow: at 10.0s
-    the 84-char correction wraps to a 44-char second line (over_line_len only), and the
-    sentence-boundary split gives two individually legal single-line halves."""
+    wording now ships as two cues instead of being thrown away (over MAX_CHARS with no
+    legal split stays refused, see
+    test_a_human_correction_over_the_card_character_limit_stays_refused). Fixture verified
+    directly against reflow: at 10.0s the 84-char correction wraps to a 44-char second line
+    (over_line_len only), and the sentence-boundary split gives two individually legal
+    single-line halves."""
     half1 = "The captain ordered everyone to abandon ship at once."
     half2 = "Nobody thought twice about it."
     full_text = f"{half1} {half2}"

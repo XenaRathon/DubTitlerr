@@ -39,7 +39,7 @@ Untouched: card timing, machine proposals, `accept` and `reject` handling, `TEXT
 
 - `reflow.py` — `layout_faults(..., check_cps=True)` keeps the single display-profile definition and can omit `over_cps` for a human's own wording; line length, line count and card characters are still reported.
 - `card_split.py` — `find_legal_split(..., allow_over_cps=False)`; when enabled, prefers a split passing every limit and falls back to a split whose halves pass length/characters and `MIN_DUR` even if over `MAX_CPS`. Machine/`accept` callers keep the strict default.
-- `repair.py` — `fits_card(..., allow_over_cps=False)`; `correct` and `force` wording use reading-speed relief on all writers in this module (verdict path, own-episode `apply_human_text`, legacy skipped-card rescue, and ruled non-targets), while `accept` and machine proposals still enforce the full profile. `force` now ships its stored verbatim wording in the exact-pair lookup path too. Comments/docs updated.
+- `repair.py` — `fits_card(..., allow_over_cps=False)`; `correct` and `force` wording use reading-speed relief on all writers in this module (verdict path, own-episode `apply_human_text`, legacy skipped-card rescue, and ruled non-targets), while `accept` and machine proposals still enforce the full profile. With `allow_over_cps=True` the orig non-worsening allowance still compares line count, longest line and visible chars (only cps is dropped). `force` now ships its stored verbatim wording in the exact-pair lookup path too. Comments/docs updated.
 - `review_apply.py` — write-back applies `corrected_text` or `forced_text` with reading-speed relief; comment updated. Kept the change small for open PRs #291/#294.
 - `decisions.py`, `docs/wiki/Reference.md`, `docs/wiki/How-To-Guides.md`, `docs/AGENT-GUIDE.md` — stale statements that nothing overrides the card fit corrected; documented the `correct`/`force` reading-speed exception and line/card limits.
 - `changelog.d/human-reading-speed.md` — Fixed fragment for #309 (no contract change).
@@ -67,6 +67,16 @@ Untouched: card timing, machine proposals, `accept` and `reject` handling, `TEXT
 ### Escalation
 
 - **Commit blocked by the Pi procoder commit hook's 120s ceiling, not by a finding.** Every `git commit` in this Python repo runs the gate, whose suite takes 5m46s here (the earlier `procoder check` took several minutes); the Pi hook aborts at 2m before the shell runs (`procoder gate: the gate did not finish within 2m0s`). This is the same host limitation recorded on 2026-12-16 in the sandbox session. Changes are staged/ready on `fix/human-reading-speed` for the lead to commit; no `.procoder/config.toml` weakening was made.
+
+
+### Review follow-up (reviewer-4fa1597: S1, S2, N1)
+
+- [x] **S1 — `fits_card(..., allow_over_cps=True)` keeps the orig non-worsening allowance on non-CPS dimensions.** `repair.py:633-643` now checks `layout_faults(wrapped, dur, check_cps=not allow_over_cps)` and, when `orig` is present and faults remain, compares `before[:3]`/`after[:3]` (line count, longest line, visible chars), dropping only cps. Docstring updated. Failing test written first: `tests/test_repair.py::test_a_human_edit_on_an_already_over_length_card_keeps_the_non_worsening_allowance` failed at `dur=1.0` and `dur=10.0` (`assert False is True`) before the fix; passes after.
+- [x] **S2 — strict split preference test now exercises the strict first pass.** `tests/test_card_split.py::test_find_legal_split_prefers_a_split_that_passes_every_limit` uses a word-timed fixture where the top-ranked sentence split has a 25-char half in 0.89s (over `MAX_CPS`, above `MIN_DUR`) and the lower-ranked clause split passes `MAX_CPS` on both halves. Mutation check: removing the `check_cps=True` first pass from `find_legal_split` makes the test fail (`allowed[0]` becomes `"First sentence goes here."`), then `card_split.py` was restored unchanged and the test passes.
+- [x] **N1 — stale docstring corrected.** `tests/test_repair.py::test_a_correct_too_wide_for_one_line_but_splittable_ships_as_two_cues` no longer says over-cps stays out of scope; it points to `test_a_human_correction_over_the_card_character_limit_stays_refused` for the still-refused case.
+- I1 (info only) left unchanged as instructed.
+
+Review evidence: `../DubTitlerr/.venv/bin/python -m pytest -o addopts='' -q tests/test_card_split.py tests/test_review_apply.py tests/test_repair.py` → `384 passed in 2.93s`. Full suite with `../DubTitlerr/.venv/bin/python -m pytest -q` (Python 3.13 with `pysubs2`/`jellyfish`) → exit 0, only pre-existing thread-exception warnings. `procoder check` → `3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 278 hygiene finding(s) (0 blocking)`. `procoder test` → `ok python pass (0 test(s))`. A system Python 3.14 run had 3 unrelated failures (missing `pysubs2` and 3.14 deep-JSON behavior); all 3 pass under the Python 3.13 venv.
 
 ## Review
 

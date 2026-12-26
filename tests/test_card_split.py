@@ -145,10 +145,27 @@ def test_find_legal_split_can_allow_reading_speed_for_human_wording():
 
 def test_find_legal_split_prefers_a_split_that_passes_every_limit():
     """With reading-speed relief allowed, a split that passes every limit (including CPS)
-    still wins over an earlier-ranked one that only passes length and MIN_DUR; cards that
-    split today produce the same output."""
-    text = "The captain ordered everyone to abandon ship at once. Nobody thought twice about it."
-    strict = cs.find_legal_split(text, start=100.0, end=110.0, words=None)
-    allowed = cs.find_legal_split(text, start=100.0, end=110.0, words=None, allow_over_cps=True)
+    still wins over an earlier-ranked one that only passes length and MIN_DUR.
+
+    The first ranked sentence cut gives the 25-char first half only 0.89s (over MAX_CPS,
+    still above MIN_DUR), while the lower-ranked clause cut at "Wait," gives both halves
+    under MAX_CPS. Without the strict first pass in find_legal_split, the sentence cut
+    would win and this assertion would fail."""
+    text = "First sentence goes here. Wait, the second part is longer than the tail."
+    tokens = text.split()
+    ends = [0.22, 0.44, 0.66, 0.90, 2.50, 3.4375, 4.375, 5.3125, 6.25, 7.1875, 8.125, 9.0625, 10.0]
+    words = []
+    start = 0.0
+    for token, end in zip(tokens, ends, strict=True):
+        words.append({"text": token, "start": start, "end": end})
+        start = end
+
+    relaxed = cs._first_legal_split(text, 0.0, 10.0, words, check_cps=False)
+    assert relaxed is not None and relaxed[0]["text"] == "First sentence goes here."
+
+    strict = cs.find_legal_split(text, start=0.0, end=10.0, words=words)
+    allowed = cs.find_legal_split(text, start=0.0, end=10.0, words=words, allow_over_cps=True)
     assert strict is not None
     assert allowed == strict
+    assert allowed[0]["text"] == "First sentence goes here. Wait,"
+    assert allowed[1]["text"] == "the second part is longer than the tail."
