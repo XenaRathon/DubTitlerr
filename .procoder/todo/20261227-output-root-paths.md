@@ -33,3 +33,60 @@ Gate before Result: `procoder check` 0 BLOCKING and `python -m pytest -q` with `
 - [ ] A leftover build is never delivered or silently deleted; `.ass` and `.srt`, and a custom `OUTPUT_SUFFIX`, are covered.
 - [ ] An end-to-end test with `OUTPUT_ROOT` in a separate tree passes, and the existing tests pass with `OUTPUT_ROOT` empty.
 - [ ] The docs describe a separate `OUTPUT_ROOT` tree as supported and no longer call #107 an open gap, a `changelog.d/` fragment is added, and `procoder check` and the full test suite pass.
+
+## Evidence
+
+## Result
+
+### Outcome
+
+A separate `OUTPUT_ROOT` tree is supported end to end. Commit `b3741a74` on branch `fix/output-root-paths` (`20261227-output-root-paths: support a separate OUTPUT_ROOT tree`). `procoder check` is clean (0 blocking) and the full suite passes with `.venv/bin` first on `PATH`.
+
+### Verdict list (every reader/writer found)
+
+Fixed (wrong under a separate `OUTPUT_ROOT`; each has a test in `tests/test_output_root_paths.py` that exercises the separated tree):
+
+- `common.delivery_state` / `common.delivery_hold_reason`: checked only the raw `.eng.dubtitles.ass`/`.srt` beside the video, so a leftover build under `OUTPUT_ROOT` read as `work` and could be delivered after a version bump. Now uses `common.existing_subtitle_sidecar`, covering the built writer path, raw legacy path, and the delivered sidecar beside the video (current `OUTPUT_SUFFIX` and the stamp's recorded name).
+- `common.out_path` prefix match: `p.startswith(MEDIA_ROOT)` also redirected `/media2` for `/media`. Replaced with `_swap_root` (root-boundary match, trailing-slash safe) and added the inverse `common.media_path`.
+- `common.read_text_build_version`: read only the `OUTPUT_ROOT` marker. Now falls back to a pre-`OUTPUT_ROOT` raw marker beside the video.
+- `repair._process_episode` / `repair.main`: read `conf.json`/`.srt` raw and skipped every episode; main walked only `ROOTS`. Now resolves the writer paths through `out_path`, falls back to legacy raw conf/srt, and walks both trees mapping found stems back to the media path (deduped).
+- `dub_signs_merge.process_one` / `main`: looked for the redundant `.srt` raw and walked only `ROOTS`. Now prefers the `OUTPUT_ROOT` copy, falls back to a raw legacy copy, and walks both trees mapping stems to media (deduped so a legacy + mirrored copy is one episode).
+- `generate._has_sidecar` / `_tier_for_file` / `_held_unverified_reason` / `_preflight_video` skip checks (`already-ass`, `already-srt`, `needs_work`): raw built-name checks missed delivered sidecars at a custom `OUTPUT_SUFFIX` and output-root builds. Now uses shared `common.subtitle_sidecar_paths` / `has_subtitle_sidecar` (built writer path, raw legacy, delivered current/recorded suffix).
+- `merge_pass.sh`: `find`/tests used raw names; the output tree was invisible and output paths were never mapped to media stems. Now scans media + `OUTPUT_ROOT`, maps found paths to media stems (`media_rel_of`), uses `out_path_for` for built `.ass`/`.srt` checks, converts to absolute media paths for Python readers only when `OUTPUT_ROOT` differs (empty `OUTPUT_ROOT` behavior unchanged), dedupes stage scans, and passes the media root to `waiting_state`.
+- `gen_loop.sh`: crash-resume progress count walked `$ANIME` only, so a crash after writing a built `.srt` under `OUTPUT_ROOT` looked stalled. `progress_count` now counts built `.srt` files under both media and `OUTPUT_ROOT` (plus `.dubtitles.fail` beside media).
+- `mine_glossary._mine`: raw `.eng.dubtitles.srt` existence check re-mined a delivered library. Now uses `has_subtitle_sidecar(stem, read_stamp(...))`, covering custom/recorded delivered names.
+- `glossary_acquire._iter_episode_texts`: walked only the media show dir. Now walks both trees, maps stems to media, keeps one source per stem with conf preferred over srt.
+- `recreate_srt.recreate`: raw conf/srt paths. Now reads `OUTPUT_ROOT` conf first, falls back to legacy raw conf, and writes the srt through `out_for`.
+- `review_apply.waiting_state` / `queue_waiting` / `apply_episode` / `_walk` / CLI target: raw conf/srt/ass paths and media-only walks. Now maps stems via `media_path`, reads conf from output or raw fallback, writes `.srt` through `out_for`, removes `.ass` via `out_path`, removes our own stamp-vouched delivered sidecar before dropping the stamp, and walks both trees.
+- `review_status._inspect_episode`: raw artifact probe missed output-root leftovers. Now uses `existing_subtitle_sidecar`, so the status page reports the awaiting-regeneration hold.
+- `tools/reapply_glossary.py`: `find_confs`/`process` used raw paths. Now walks both trees, maps stems to media, reads output conf (raw fallback), writes output conf/srt, removes output `.ass`, writes pending, removes own delivered sidecar, drops the raw stamp last.
+- `tools/reopen_for_signs.py`: same raw walk/conf/ass issues. Now walks both trees, resolves conf/srt/ass through `out_path` (legacy fallback), removes the output stale `.ass`, writes pending, removes own delivered sidecar, drops the stamp.
+- `tools/recover_dub_srt.py`: wrote the recovered `.srt` raw. Now writes through `out_for`.
+- `tools/timing_compare.py`: read raw conf. Now reads `out_path` conf with raw legacy fallback.
+- `mux.sub_source`: checked only `out_path` built names, missing a delivered sidecar beside the video at a custom/recorded suffix after a version bump (reported `no-sub` instead of `awaiting-regeneration`). Now checks built writer paths first, then delivered current/recorded paths, then raw legacy.
+- `mux._move_into_place` cross-device copy: `shutil.copyfile` dropped mode and the preceding chown. Now `shutil.copy2` plus `os.chown` of the temp file to the source owner/mode before atomic replace.
+- `mux._keep_foreign_subtitle`: now also recognises a file matching the stored `.dubtitles.delivered` bytes as our own earlier delivery when a tool dropped the stamp, preventing a self `.bak`; Bazarr/hand-made files with different bytes are still kept as `.bak`.
+- `tests/test_mux_sub_source.py`: updated three legacy tests that expected delivery of an unstamped built sidecar to write the pending marker (required by the existing #279 contract once `delivery_state` sees the output tree correctly).
+
+Already correct / intentionally raw (no change needed):
+
+- `generate.SIDECAR_SUFFIXES` parking (`generate._sidecar_paths`) already mapped `out_path` + raw legacy before this branch.
+- `mux.held_for_review` conf existence already checked `out_path(conf)` or raw.
+- `mux` raw-by-design files: `.dubtitles.done`, `.dubtitles.fail`, `.dubtitles.mux.log`, `.dubtitles.mux-recovery`, mux backups, and the delivered sidecar in sidecar mode stay beside the video per the existing contract and docs.
+- `common` pending/text-build/stage/repair-summary/delivered-copy helpers, `mux.drop_built_subtitles`, `review_server` stem cache/conf lookup, and `publish_gate.py` already used `out_path`/`out_for` (outside this task's `Owns`, left untouched).
+
+Old files left beside the video from the old single-tree behavior:
+
+- Readers prefer the `OUTPUT_ROOT` mirror and fall back to a legacy raw file when the mirror is absent (`repair`, `dub_signs_merge`, `recreate_srt`, `reapply_glossary`, `reopen_for_signs`, `review_apply`, `timing_compare`, `mux.sub_source`).
+- Writes always go to the mirror under `OUTPUT_ROOT`; the old raw file is left in place (never silently deleted). Generate parks stale/replaced sidecars as `.stale`; merge_pass holds a leftover raw build as `awaiting-regeneration` unless a pending marker or valid stamp proves it is fresh. A pre-`OUTPUT_ROOT` raw build with a fresh pending marker remains deliverable; an old raw `.ass` beside a new output `.srt` is not preferred over the output build and is not deleted.
+
+### Evidence
+
+- `PATH="$PWD/.venv/bin:$PATH" procoder check` → rc 0, 0 blocking (final tree: `procoder gate: 1 clean, 0 unformatted, 0 unchecked, 0 out of scope, 31 hygiene finding(s) (0 blocking)`; the same check over the full changed set reported `21 clean ... 0 blocking`).
+- `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q -o addopts=""` → `7368 passed, 1 skipped, 4 warnings in 412.10s` (run after the final commit).
+- `PATH="$PWD/.venv/bin:$PATH" python -m pytest -q tests/test_output_root_paths.py` → `31 passed` (covers delivery hold/version bump, `.ass`/`.srt`/custom `OUTPUT_SUFFIX`, cross-device owner+mode, generate skip, mine skip, glossary harvest, repair/recreate/reapply/reopen/recover/timing, review status/pickup/Apply delivered+Bazarr+hand-made, merge_pass end-to-end + leftover hold, gen_loop crash-resume progress).
+- `git status` before writing this Result: only `.procoder/todo/20261227-output-root-paths.md` modified; commit `b3741a74` contains the 21 changed code/doc/test/changelog files.
+
+### Escalations
+
+- None.
