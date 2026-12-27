@@ -1,6 +1,6 @@
 # feat: on/off switches for the verify and repair stages (#44)
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-27
 Type: code
 Review: full
@@ -61,10 +61,38 @@ Out of scope: a Runs-page "holding N" display (the run-status task adds it), mux
 
 ## Acceptance criteria
 
-- [ ] Each switch is an admin-only runtime setting, default on; off skips that stage with a log line, and on behaves exactly as before (tests).
-- [ ] A `changelog.d/` fragment is added, user docs are updated where behaviour changes, and `procoder check` and the tests of the touched files pass.
+- [x] Each switch is an admin-only runtime setting, default on; off skips that stage with a log line, and on behaves exactly as before (tests).
+- [x] A `changelog.d/` fragment is added, user docs are updated where behaviour changes, and `procoder check` and the tests of the touched files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=f3e4036df0c974f31b5a266e2e631322e0902a52e1e4470f5ffffb8b383f0c4a -->
+
+Head: 0abca317881a4694b6182509359b1fd61205ef9d
+Criteria sha256: b770871f8369406e5ff4a8d97ae741dd439f510928bdc54e524d1614384adae1
+
+- reviewer: code-reviewer; review_sha 399ce2be2671256377902076174a73222a5a36dd; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-stage-switches/reviewer-399ce2b.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+- critic: critic; review_sha 399ce2be2671256377902076174a73222a5a36dd; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-stage-switches/critic-399ce2b.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160114012/job/161290828587 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160114012/job/161290828610 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160114012/job/161290828295 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161291053118                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160116120/job/161290829038 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160116270/job/161290829563 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160116270/job/161290829588 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160116270/job/161290829326 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160116270/job/161290829539 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160116270/job/161290829612 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52160116270/job/161290829600 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -101,6 +129,7 @@ Outcome: `VERIFY` and `REPAIR` are implemented as admin-editable, default-on run
 
 399ce2b reviewer @ code-reviewer: PASS, verdict file reviews/20261227-stage-switches/reviewer-399ce2b.json
 criteria 2/2 met
+
 1. [I1] `gen_loop.sh:204` — info: One mutant survives and is equivalent: adding 'return 0' after the VERIFY-off log line changes nothing, because verify is the last step of prep_show before '_prep_gloss=' and 'return 0'. If a later change adds a step after verify, a test for 'later steps still run with VERIFY=0' would guard it.
 2. [I2] `.procoder/todo/20261227-stage-switches.md:69` — info: For the lead: (a) The coder's escalation stands: the epic's Outcome draft (.procoder/backlog/epics/runtime-kill-switches.md) is outside Owns and was not written. (b) The Result says the changes are 'staged ... nothing committed', but commit 399ce2be holds them. (c) During this review the worktree gained an uncommitted edit to this task file that removes the checkboxes from the issue-text criteria subsection; it is not in REVIEW_SHA, and the criteria hash still matches. (d) Held stems stay in the 'work' state, so they show as waiting until REPAIR is on again; the Runs-page 'holding N' display is out of scope (run-status task). (e) review_apply.py documents its own repair.py re-run path; this task scopes REPAIR to the merge pass only, as the issue specifies. Other checks: git-ro HEAD = 399ce2be2671256377902076174a73222a5a36dd = REVIEW_SHA; close-gate --criteria-hash = b770871f... matches; one feature commit on top of the dispatch commit.
 
