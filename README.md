@@ -106,12 +106,12 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 ## What's new in 0.5.2
 
-0.5.2 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.0? Read the [0.5.1 notes](CHANGELOG.md#051---2026-12-26) too.
+0.5.2 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.0 or earlier? Read the [0.5.1](CHANGELOG.md#051---2026-12-26) and [0.5.0](CHANGELOG.md#050---2026-12-25) notes too.
 
 - **Your own wording is not refused for reading speed.** A correction or forced wording you type in the review page may read faster than the usual limit, because it has to say what the audio says. Line length, line count and the card's character limit still apply. Machine proposals are still held to the reading-speed limit ([#309](https://github.com/XenaRathon/DubTitlerr/issues/309)).
-- **An old subtitle is never passed off as current.** If a video is replaced, or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until it is rebuilt. The rebuild reuses stored words when they are usable, so no GPU is used. When they are missing, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again. Libraries you already delivered need no migration ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279)).
+- **An old subtitle is never passed off as current.** If a video is replaced or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until `generate.py` replaces it. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again. Libraries you already delivered need no migration ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279)).
 - **The review server stops promptly.** It now exits on `docker stop` in about a second, including in a review-only container ([#311](https://github.com/XenaRathon/DubTitlerr/issues/311)).
-- **No credentials in the settings report.** A URL value that cannot be parsed, or that carries a user name or password, shows as `[unparseable url]` instead of crashing the report or echoing the secret ([#164](https://github.com/XenaRathon/DubTitlerr/issues/164)).
+- **No credentials in the settings report.** A URL value with a user name or password has the credentials removed and the rest shown. A value it cannot parse, or one that carries user info without `scheme://`, shows as `[unparseable url]` instead of crashing the report ([#164](https://github.com/XenaRathon/DubTitlerr/issues/164)).
 - **Known issue.** Gemini may log "the tail may be missing" on ending songs or other non-dialogue audio; the episode still completes.
 
 ## Status

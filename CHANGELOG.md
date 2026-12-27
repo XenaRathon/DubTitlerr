@@ -10,7 +10,7 @@ that shipped since.
 
 ## 0.5.2 - 2026-12-27
 
-`TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Before you upgrade: a subtitle beside a replaced video, or one whose stamp was removed, is no longer delivered as current. It is held as `awaiting regeneration` until `generate.py` rebuilds it. That rebuild reuses the stored words when they are usable, so it needs no GPU and re-transcribes nothing in bulk. When the words are missing, the log says `HELD` and the status page tells you to remove the sidecar so the episode is transcribed again. Delivered libraries need no migration.
+`TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Before you upgrade: a subtitle beside a replaced video, or one whose stamp was removed, is no longer delivered as current. It is held as `awaiting regeneration` until `generate.py` replaces it. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again. Delivered libraries need no migration.
 
 ### Contract changes
 

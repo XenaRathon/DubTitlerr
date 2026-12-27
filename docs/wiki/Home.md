@@ -84,12 +84,12 @@ the default output changed from muxing to a sidecar file.
 
 ## What's new in 0.5.2
 
-0.5.2 is a patch release. Speech recognition defaults to local faster-whisper, and existing subtitles and stamps are unchanged. Coming from 0.5.0? Read the [0.5.1 changelog section](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) too: it changed how a rebuild treats your review decisions.
+0.5.2 is a patch release. Speech recognition defaults to local faster-whisper, and existing subtitles and stamps are unchanged. Coming from 0.5.0 or earlier? Read the [0.5.1](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) and [0.5.0](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) changelog sections too: 0.5.1 changed how a rebuild treats your review decisions, and 0.5.0 added opt-in Gemini speech recognition.
 
 - **Your own wording is not refused for reading speed.** A correction or forced wording you type may read faster than the usual limit. Line length, line count and the card's character limit still apply, and machine proposals keep the reading-speed limit.
-- **An old subtitle is never passed off as current.** After a video is replaced or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until it is rebuilt from stored words (no GPU). If the words are missing, the log says `HELD` and the status page says to remove the sidecar so the episode is transcribed again.
+- **An old subtitle is never passed off as current.** If a video is replaced or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until it is replaced. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again.
 - **The review server stops promptly** on `docker stop`, including in a review-only container.
-- **No credentials in the settings report.** A URL value it cannot parse, or one that carries a user name or password, shows as `[unparseable url]`.
+- **No credentials in the settings report.** A URL value with a user name or password has the credentials removed and the rest shown. A value it cannot parse, or one that carries user info without `scheme://`, shows as `[unparseable url]`.
 - **Known issue.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
 
 The [0.5.2 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#052---2026-12-27) has the full list.
