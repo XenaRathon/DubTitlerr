@@ -63,12 +63,15 @@ from common import (
     STAMP_SUFFIX,
     TRACK_NAME,
     adopt_words_video_identity,
+    atomic_write,
     clear_pending,
     delivered_sidecar_paths,
     delivery_hold_reason,
     delivery_state,
     is_our_track,
     log,
+    missing_delivered_sidecar,
+    out_for,
     out_path,
     output_mode,
     output_suffix,
@@ -80,6 +83,7 @@ from common import (
     sidecar_target,
     stamp_mode,
     stamp_valid,
+    ts_srt,
     write_stage,
     write_stamp,
 )
@@ -87,7 +91,7 @@ from common import (
 # Imported as a NAME so "which show is this path in" has exactly one definition, shared
 # with the decision store. A second answer here would gate one show while storing verdicts
 # under another, and the two would only disagree for the shows an operator actually listed.
-from decisions import decisions_for, show_for
+from decisions import decisions_for, match_removals_to_cards, removals_for, show_for
 
 ROOTS = os.environ.get("MUX_ROOTS", "/data/Media/Anime Library").split(":")
 # [S-6] Shows whose episodes wait for a human before they are released. Colon list, the
@@ -881,6 +885,142 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
         return "sidecar-write-failed"
 
 
+def _stored_repaired_lines(stem):
+    """The repaired text the last repair run shipped, from its summary, or [] when none/unreadable."""
+    try:
+        with open(repair_summary_path(stem), encoding="utf-8") as f:
+            doc = json.load(f)
+        lines = doc.get("repaired_lines") if isinstance(doc, dict) else None
+    except (OSError, ValueError):
+        return []
+    return [line for line in lines if isinstance(line, dict)] if isinstance(lines, list) else []
+
+
+def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
+    """Rebuild and deliver the source artifact for a valid sidecar stamp whose delivered file is gone.
+
+    Uses only data already stored for the episode: `conf.json` (the pipeline's record of every card), the repair
+    summary's accepted replacements and line removals, and for an `.ass` delivery the video's embedded fansub signs
+    through the deterministic signs stage. It never runs repair (a model call) or generate (GPU transcription).
+    """
+    import card_split
+    import reflow
+
+    conf_path = out_path(stem + ".dubtitles.conf.json")
+    try:
+        with open(conf_path, encoding="utf-8") as f:
+            cards = json.load(f)
+    except (OSError, ValueError) as e:
+        log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: no readable {os.path.basename(conf_path)} ({e})")
+        return False
+    if not isinstance(cards, list) or not cards:
+        log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: {os.path.basename(conf_path)} holds no cards")
+        return False
+    removed: set = set()
+    try:
+        store, _ = decisions_for(video)
+        removed, _ = match_removals_to_cards(removals_for(store, stem), cards)
+    except Exception:  # noqa: BLE001 - an unreadable decision store must not block a recovery
+        removed = set()
+    repairs = _stored_repaired_lines(stem)
+    words_doc = read_words(stem)
+    srt_out = out_for(stem + ".eng.dubtitles.srt")
+
+    def render(f):
+        written = 0
+        repair_index = 0
+        for index, card in enumerate(cards):
+            if index in removed or not isinstance(card, dict):
+                continue
+            start, end, text = card.get("start"), card.get("end"), card.get("text")
+            if not isinstance(start, (int, float)) or not isinstance(end, (int, float)) or not isinstance(text, str):
+                continue
+            changed = False
+            if (
+                repair_index < len(repairs)
+                and isinstance(repairs[repair_index].get("orig"), str)
+                and repairs[repair_index]["orig"] == text
+            ):
+                replacement = repairs[repair_index].get("repaired")
+                if isinstance(replacement, str) and replacement:
+                    text = replacement
+                    changed = True
+                repair_index += 1
+            dur = max(0.0, float(end) - float(start))
+            pieces = [(start, end, text)]
+            if changed and reflow.layout_faults(reflow.wrap_balance(text), dur, check_cps=False):
+                # A human's stored correction may have been split across two cards; re-derive the same deterministic split.
+                words = card_split.card_words(words_doc, start, end)
+                split = card_split.find_legal_split(text, start, end, words, allow_over_cps=True)
+                if split is not None:
+                    pieces = [(p["start"], p["end"], p["text"]) for p in split]
+            for a, b, t in pieces:
+                written += 1
+                f.write(f"{written}\n{ts_srt(a)} --> {ts_srt(b)}\n{reflow.wrap_balance(t)}\n\n")
+        if written == 0:
+            raise ValueError("no cards to render")
+
+    try:
+        atomic_write(srt_out, render)
+        try:
+            os.chown(srt_out, MEDIA_UID, MEDIA_GID)
+        except OSError:
+            pass
+    except (OSError, ValueError) as e:
+        log(f"  WARNING: cannot rebuild the subtitle of {os.path.basename(stem)} ({e})")
+        return False
+    wanted = os.path.basename(recorded_sidecar_path(stem, stamp) or "")
+    if wanted.endswith(".ass"):
+        # The delivered file had signs; rebuild them deterministically from the video's embedded fansub tracks.
+        try:
+            import dub_signs_merge
+        except Exception as e:  # noqa: BLE001
+            log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: signs stage unavailable ({e})")
+            return False
+        ass_out = out_for(stem + ".eng.dubtitles.ass")
+        part = ass_out + ".part"
+        try:
+            res, _signs, dub = dub_signs_merge.build(video, srt_out, part)
+        except Exception as e:  # noqa: BLE001
+            res, dub = "build-error", 0
+            log(f"  signs rebuild error for {os.path.basename(stem)}: {e}")
+        if res == "ok" and dub > 0:
+            try:
+                os.replace(part, ass_out)
+                try:
+                    os.chown(ass_out, MEDIA_UID, MEDIA_GID)
+                except OSError:
+                    pass
+                try:
+                    os.remove(srt_out)
+                except OSError:
+                    pass
+                write_stage(stem, "signs", "ok")
+            except OSError as e:
+                log(f"  WARNING: could not install rebuilt signs for {os.path.basename(stem)} ({e})")
+                try:
+                    os.remove(part)
+                except OSError:
+                    pass
+                return False
+        elif res == "no-signs":
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            write_stage(stem, "signs", "ok", "no-signs")
+        else:
+            try:
+                os.remove(part)
+            except OSError:
+                pass
+            write_stage(stem, "signs", "build-error", res if res != "ok" else "empty-dub-track")
+            log(f"  WARNING: could not rebuild signs for {os.path.basename(stem)} ({res})")
+            return False
+    log(f"  rebuilt the missing sidecar of {os.path.basename(stem)} from stored data")
+    return True
+
+
 def _free_bytes(path):
     try:
         s = os.statvfs(os.path.dirname(path) or ".")
@@ -1036,6 +1176,17 @@ def process(orig, apply):
     if apply:
         cleanup_old_temps(stem)
     stamp = stem + STAMP_SUFFIX
+    mode = output_mode()
+    previous_stamp = read_stamp(stamp)
+    missing_sidecar = (
+        mode == "sidecar" and stamp_valid(previous_stamp, orig) and missing_delivered_sidecar(stem, previous_stamp) is not None
+    )
+    if missing_sidecar:
+        if not apply:
+            log(f"  PLAN re-deliver the deleted sidecar of {os.path.basename(stem)} from stored data")
+            return "plan"
+        if not _rebuild_deleted_sidecar(stem, orig, previous_stamp):
+            return "no-stored-subtitle"
     src = sub_source(stem)
     if src is None:
         return "no-sub"
@@ -1055,8 +1206,7 @@ def process(orig, apply):
         if signs_outcome not in (None, "ok"):
             write_stage(stem, "mux", "build-error", "signs-regression-refused")
             return "signs-regression-refused"
-    mode = output_mode()
-    if stamp_valid(read_stamp(stamp), orig):
+    if not missing_sidecar and stamp_valid(previous_stamp, orig):
         clear_pending(stem)  # a valid stamp always wins over any leftover marker
         return "already-muxed" if mode == "mux" else "already-sidecar"  # stat-only, version-aware stamp is the ONLY guard
     # AFTER the stamp check, not before it (the plan sketched the reverse). An episode that

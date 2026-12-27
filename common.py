@@ -1131,13 +1131,32 @@ def superseded_stamp(stamp: dict | None, video: str) -> bool:
     return bool(stamp and stamp.get("muxed")) and not stamp_valid(stamp, video)
 
 
+def missing_delivered_sidecar(stem: str, stamp: dict | None) -> str | None:
+    """The delivered sidecar path a current sidecar stamp names when that file is gone, else None.
+
+    Only a named delivery is considered: a stamp from before the stamp recorded its sidecar (or a hand-written stamp
+    without one) is never treated as missing, which would try to re-deliver a whole legacy library. A file that still
+    exists is left alone here even when somebody else rewrote it -- delivered_sidecar_paths already refuses to own it."""
+    if not isinstance(stamp, dict) or stamp_mode(stamp) != "sidecar":
+        return None
+    path = recorded_sidecar_path(stem, stamp)
+    if path is None or os.path.exists(path):
+        return None
+    return path
+
+
 def delivery_state(stem: str) -> str:
     """What the merge pass should do with an episode whose subtitle sits beside it.
 
-    "delivered": a stamp that is current for the video, in both tiers and in the running OUTPUT_MODE. Nothing to do. Sidecar
-    mode makes this the common case: the delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the
-    finder sees it on every pass, and without this answer each pass would run repair (LLM calls), signs and mux over it
-    again. A valid stamp also clears any leftover pending marker so a later stamp removal cannot republish the subtitle.
+    "delivered": a stamp that is current for the video, in both tiers and in the running OUTPUT_MODE, and (in sidecar mode)
+    the delivered file the stamp names is still there. Nothing to do. Sidecar mode makes this the common case: the
+    delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the finder sees it on every pass, and
+    without this answer each pass would run repair (LLM calls), signs and mux over it again. A valid stamp also clears
+    any leftover pending marker so a later stamp removal cannot republish the subtitle.
+
+    "redeliver": a valid sidecar stamp whose recorded delivered file is gone. The merge pass rebuilds it from the
+    episode's stored data (conf.json, its repair summary and the video's signs) and delivers it again without running
+    repair or transcription -- a deleted subtitle is never a reason for a model call or GPU work.
 
     "awaiting-regeneration": a sidecar exists (the .ass, else the .srt) but neither a valid stamp nor a pending marker bound
     to the current video proves it is fresh work. That covers a missing/removed stamp, a version bump, a mode switch, a
@@ -1153,6 +1172,8 @@ def delivery_state(stem: str) -> str:
     stamp = read_stamp(stem + STAMP_SUFFIX)
     if stamp_valid(stamp, video):
         clear_pending(stem)
+        if missing_delivered_sidecar(stem, stamp) is not None:
+            return "redeliver"
         return "delivered"
     artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
     if artifact is not None:
