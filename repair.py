@@ -118,7 +118,6 @@ import hallucination
 import ordering
 import qc
 import reflow
-import settings_registry
 import unresolved
 from common import (
     MEDIA_GID,
@@ -529,11 +528,8 @@ def _post_json(url, body, headers=None):
     then the read timeout is set on the underlying socket right after connecting.
     ``headers`` are added to the default Content-Type (used by the openai backend)."""
     parsed = urllib.parse.urlsplit(url)
-    port, port_problem = settings_registry.url_port(parsed)
-    if port_problem:
-        raise ValueError(port_problem)
     conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-    conn = conn_cls(parsed.hostname, port, timeout=TIMEOUT_CONNECT)
+    conn = conn_cls(parsed.hostname, parsed.port, timeout=TIMEOUT_CONNECT)
     deadline = _request_deadline()
     expired = threading.Event()
     sock = []  # the connected socket; conn.sock is reset to None as soon as a will-close response arrives

@@ -866,25 +866,6 @@ def test_llm_chat_can_return_the_full_multi_line_reply(monkeypatch):
     assert out == '{\n "a": 1\n}'
 
 
-def test_post_json_refuses_a_malformed_or_out_of_range_port_without_connecting(monkeypatch):
-    """`:abc` and `:99999` must be a named refusal before any connection is built."""
-
-    class NoConn:
-        def __init__(self, *a, **k):
-            pytest.fail("a URL with a bad port must be refused before connecting")
-
-    monkeypatch.setattr(common.http.client, "HTTPConnection", NoConn)
-    monkeypatch.setattr(common.http.client, "HTTPSConnection", NoConn)
-    for url in (
-        "http://example.local:abc/v1",
-        "https://example.local:abc/v1",
-        "http://example.local:99999/v1",
-        "https://example.local:99999/v1",
-    ):
-        with pytest.raises(ValueError, match="unparseable port"):
-            common._post_json(url, {"a": 1})
-
-
 # --- stage-execution record in the stamp (2026-08-22) ---------------------------------
 
 

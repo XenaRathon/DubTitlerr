@@ -1,3 +1,3 @@
 ### Fixed
 
-- **Malformed or out-of-range ports in a configured URL are refused instead of crashing (#164).** The repair and glossary HTTP posts refuse an unparseable port before connecting, and the effective-env report redacts that URL as `[unparseable url]`.
+- **The effective-env report redacts URLs it cannot parse instead of crashing or echoing credentials (#164).** A malformed or out-of-range port, a bracketed bad host, or an empty host now yields `[unparseable url]` in the report, with no user name or password.

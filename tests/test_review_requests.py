@@ -1261,6 +1261,22 @@ def test_write_effective_env_redacts_a_url_with_a_malformed_or_out_of_range_port
     assert "user:pass" not in text
 
 
+def test_write_effective_env_redacts_urls_whose_parse_fails_without_leaking_credentials(tmp_path):
+    """A bracketed bad host or an empty host fails URL parsing; credentials must not reach the report."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(
+        str(out_file),
+        env={
+            "REPAIR_LLAMACPP_URL": "https://dummy-user:dummy-pass@[bad/v1",
+            "VERIFY_OPENAI_URL": "https://dummy-user:dummy-pass@:8080/v1",
+        },
+    )
+    text = out_file.read_text()
+    assert "REPAIR_LLAMACPP_URL=[unparseable url]\n" in text
+    assert "VERIFY_OPENAI_URL=[unparseable url]\n" in text
+    assert "dummy-user" not in text and "dummy-pass" not in text
+
+
 def _req(rdir, sub, name, show, status):
     d = rdir / sub if sub else rdir
     d.mkdir(parents=True, exist_ok=True)

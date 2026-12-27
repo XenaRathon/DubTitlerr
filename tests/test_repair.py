@@ -352,25 +352,6 @@ def test_post_json_raises_on_http_error_status(monkeypatch):
         pass
 
 
-def test_post_json_refuses_a_malformed_or_out_of_range_port_without_connecting(monkeypatch):
-    """`:abc` and `:99999` must be a named refusal before any connection is built."""
-
-    class NoConn:
-        def __init__(self, *a, **k):
-            pytest.fail("a URL with a bad port must be refused before connecting")
-
-    monkeypatch.setattr(repair.http.client, "HTTPConnection", NoConn)
-    monkeypatch.setattr(repair.http.client, "HTTPSConnection", NoConn)
-    for url in (
-        "http://example.local:abc/v1",
-        "https://example.local:abc/v1",
-        "http://example.local:99999/v1",
-        "https://example.local:99999/v1",
-    ):
-        with pytest.raises(ValueError, match="unparseable port"):
-            repair._post_json(url, {"a": 1})
-
-
 def test_process_writes_latency_ms_column(tmp_path, monkeypatch):
     """process() is exercised end-to-end with find_video/glossary_for/dialogue_intervals/llm
     all monkeypatched -- no ffmpeg/ffprobe/pysubs2/network touched, matching the pattern

@@ -1062,17 +1062,17 @@ _MIN_SECRET_LEN = 8  # shorter values are too common to match against other line
 def _strip_url_userinfo(val: str) -> str:
     """Strip user info by rebuilding netloc from urlsplit().hostname and port.
 
-    A raw @ in the password must not leak a fragment.
-    """
+    A raw @ in the password must not leak a fragment. Any URL that cannot be parsed or rebuilt is
+    replaced by "[unparseable url]", never returned raw, so credentials cannot slip through."""
     if "://" not in val:
         return val
     try:
         parts = urllib.parse.urlsplit(val)
+        host = parts.hostname
     except ValueError:
-        return val
-    if not parts.scheme or not parts.netloc or not parts.hostname:
-        return val
-    host = parts.hostname
+        return "[unparseable url]"
+    if not parts.scheme or not parts.netloc or not host:
+        return "[unparseable url]"
     try:
         import settings_registry
     except ImportError:  # a minimal app directory without the registry
