@@ -182,6 +182,103 @@ def test_verify_gives_candidates_the_cached_aliases_and_page_types(tmp_path, mon
     assert seen["Luffy"].index("Monkey D. Luffy") < seen["Luffy"].index("Luffy, Law")
 
 
+def test_fetch_aliases_flattens_a_two_hop_redirect_chain(monkeypatch):
+    """A redirect chain (Old -> Mid -> Final) must resolve to the page title in the title list, not the
+    intermediate redirect title that is itself a redirect."""
+
+    def fake(url):
+        if "apfilterredir=redirects" in url:
+            return {"query": {"allpages": [{"title": "Old Name"}, {"title": "Mid Name"}]}}
+        if "redirects=1" in url:
+            return {
+                "query": {
+                    "redirects": [
+                        {"from": "Old Name", "to": "Mid Name"},
+                        {"from": "Mid Name", "to": "Final Name"},
+                    ]
+                }
+            }
+        raise AssertionError(url)
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    assert gv.fetch_aliases("https://x/api.php") == {"Old Name": "Final Name", "Mid Name": "Final Name"}
+
+
+def test_fetch_page_types_merges_categories_across_continuation_rounds(monkeypatch):
+    """S1: MediaWiki's categories continuation repeats every page in the chunk but only pages with more
+    categories to come carry a categories key. Round 2 must not wipe round 1's categories to 'other'."""
+    calls = []
+
+    def fake(url):
+        calls.append(url)
+        if "clcontinue" not in url:
+            return {
+                "continue": {"clcontinue": "round2", "continue": "||"},
+                "query": {
+                    "pages": {
+                        "1": {
+                            "title": "Monkey D. Luffy",
+                            "categories": [{"title": "Category:Male Characters"}, {"title": "Category:Humans"}],
+                        },
+                        "2": {
+                            "title": "Luffy, Law",
+                            "categories": [{"title": "Category:One Piece Featurettes"}],
+                        },
+                        "3": {
+                            "title": "Black Island",
+                            "categories": [{"title": "Category:Mentioned Only Totto Land Islands"}],
+                        },
+                    }
+                },
+            }
+        return {
+            "query": {
+                "pages": {
+                    "1": {"title": "Monkey D. Luffy"},
+                    "2": {"title": "Luffy, Law"},
+                    "3": {"title": "Black Island"},
+                }
+            }
+        }
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    out = gv.fetch_page_types("https://x/api.php", ["Monkey D. Luffy", "Luffy, Law", "Black Island"])
+    assert len(calls) == 2 and "clcontinue=round2" in calls[1]
+    assert out == {"Monkey D. Luffy": "character", "Luffy, Law": "other", "Black Island": "place"}
+
+
+def test_candidates_filter_an_other_whole_word_page_from_the_slots():
+    """N1(c): a non-entity whole-word title must not take one of the whole-word slots (and is not fuzzy here)."""
+    titles = ["Amber Fox Company", "Amber Short Feature"]
+    page_types = {"Amber Fox Company": "character", "Amber Short Feature": "other"}
+    c = gv.candidates("Amber", titles, page_types=page_types)
+    assert "Amber Fox Company" in c
+    assert "Amber Short Feature" not in c
+
+
+def test_candidate_score_ranks_entity_above_unknown_above_other():
+    """N1(d): the entity band and unknown band must stay distinct from each other and from the floor."""
+    entity = gv.candidate_score("Amber", "Amber Fox Company", page_types={"Amber Fox Company": "character"})
+    unknown = gv.candidate_score("Amber", "Amber Fox Company", page_types={})
+    other = gv.candidate_score("Amber", "Amber Fox Company", page_types={"Amber Fox Company": "other"})
+    assert entity > unknown > other
+    assert unknown > gv.CAND_CUTOFF
+
+
+def test_candidates_use_all_four_whole_word_slots():
+    """N1(e): four whole-word matches are offered in their own slots when no fuzzy hits exist."""
+    titles = [
+        "Amber Expedition Alpha",
+        "Amber Expedition Bravo",
+        "Amber Expedition Charlie",
+        "Amber Expedition Delta",
+        "Amber Expedition Echo",
+    ]
+    c = gv.candidates("Amber", titles)
+    assert len(c) == 4
+    assert "Amber Expedition Echo" not in c
+
+
 # --- T3: apply_results -------------------------------------------------------
 
 

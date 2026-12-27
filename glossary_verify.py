@@ -1789,16 +1789,18 @@ def fetch_page_types(wiki_api: str, titles: list[str]) -> dict[str, str]:
             "format": "json",
             "titles": "|".join(chunk),
         }
+        chunk_cats: dict[str, list[str]] = {}
+        chunk_complete = True
         for _ in range(12):
             url = wiki_api + "?" + urllib.parse.urlencode(params)
             try:
                 resp = _http_json(url)
             except Exception:
-                complete = False
+                chunk_complete = False
                 break
             query = resp.get("query") if isinstance(resp, dict) and "error" not in resp else None
             if not isinstance(query, dict):
-                complete = False
+                chunk_complete = False
                 break
             pages = query.get("pages", {})
             if isinstance(pages, dict):
@@ -1808,17 +1810,23 @@ def fetch_page_types(wiki_api: str, titles: list[str]) -> dict[str, str]:
                     title = page.get("title")
                     if not isinstance(title, str):
                         continue
+                    # Continuation rounds repeat every page in the chunk, but only pages with more
+                    # categories to come carry a categories key; merge instead of overwriting.
+                    cats = chunk_cats.setdefault(title, [])
                     categories = page.get("categories")
-                    cats = (
-                        [c.get("title") for c in categories if isinstance(c, dict) and isinstance(c.get("title"), str)]
-                        if isinstance(categories, list)
-                        else []
-                    )
-                    out[title] = page_type(cats)
+                    if isinstance(categories, list):
+                        cats.extend(c.get("title") for c in categories if isinstance(c, dict) and isinstance(c.get("title"), str))
             cont = resp.get("continue")
             if not isinstance(cont, dict) or not cont:
                 break
             params.update({str(k): str(v) for k, v in cont.items()})
+        else:
+            chunk_complete = False
+        if chunk_complete:
+            for title, cats in chunk_cats.items():
+                out[title] = page_type(cats)
+        else:
+            complete = False
     if not complete:
         log(f"wiki page types: {len(out)} of {len(items)} pages classified; the rest rank by title alone")
     return out
