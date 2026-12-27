@@ -74,7 +74,6 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import difflib
 import json
 import os
 import random
@@ -133,9 +132,9 @@ def wiki_cache_path(wiki_dir, show):
     return os.path.join(wiki_dir, re.sub(r"[^A-Za-z0-9]+", "_", show) + ".json")
 
 
-def _score(term, title):
-    """difflib's ratio exactly as get_close_matches computes it (a = candidate, b = the word)."""
-    return round(difflib.SequenceMatcher(None, title.lower(), term.lower()).ratio(), 4)
+def _score(term, title, aliases=None, page_types=None):
+    """Production's candidate rank score, so the bake-off reports what verify ordered by."""
+    return glossary_verify.candidate_score(term, title, aliases=aliases, page_types=page_types)
 
 
 def _glossary_files(gloss_dir):
@@ -222,7 +221,7 @@ def _snapshot_time(wiki_dir):
     return best
 
 
-def verify_items(gloss, show, titles, stale=False):
+def verify_items(gloss, show, titles, stale=False, aliases=None, page_types=None):
     """One item per name/phrase, candidates from the PRODUCTION function in production order, each followed by its
     synthetic negative when it has one."""
     names, phrases = gloss.get("names", []), gloss.get("phrases", [])
@@ -233,7 +232,11 @@ def verify_items(gloss, show, titles, stale=False):
     mismatch = _wiki_mismatch(gloss, titles)
     # pending_terms with nothing verified == names then phrases, deduplicated: what `verify --force` sends.
     for term in glossary_verify.pending_terms({"names": names, "phrases": phrases}):
-        cand_titles = glossary_verify.candidates(term, titles)
+        cand_titles = (
+            glossary_verify.candidates(term, titles, aliases=aliases, page_types=page_types)
+            if (aliases or page_types)
+            else glossary_verify.candidates(term, titles)
+        )
         gold, kind, ambiguous, accept = _gold(term, cand_titles, gloss, titles)
         item = {
             "id": f"verify:{show}:{term}",
@@ -244,7 +247,7 @@ def verify_items(gloss, show, titles, stale=False):
             "verified": term in verified,
             "flagged": flagged.get(term),
             "acquired": term in acquired,
-            "candidates": [{"title": t, "score": _score(term, t)} for t in cand_titles],
+            "candidates": [{"title": t, "score": _score(term, t, aliases=aliases, page_types=page_types)} for t in cand_titles],
             "no_call": not cand_titles,
             "would_ask": term not in verified and not mismatch,
             "wiki_cache_stale": stale,
@@ -350,7 +353,16 @@ def build_set(gloss_dir, wiki_dir, filters=(), as_of=None):
                     skipped.append((show, "wiki cache empty: no titles (verify items skipped)"))
                 else:
                     titles = [t for t in titles if isinstance(t, str)]
-                    vi = verify_items(gloss, show, titles, _wiki_stale(doc, as_of, gloss))
+                    doc_aliases = doc.get("aliases") if isinstance(doc, dict) else None
+                    doc_types = doc.get("page_types") if isinstance(doc, dict) else None
+                    vi = verify_items(
+                        gloss,
+                        show,
+                        titles,
+                        _wiki_stale(doc, as_of, gloss),
+                        aliases=doc_aliases if isinstance(doc_aliases, dict) else None,
+                        page_types=doc_types if isinstance(doc_types, dict) else None,
+                    )
                     items += vi
                     real = [i for i in vi if not i.get("negative")]
                     row["verify"] = len(real)

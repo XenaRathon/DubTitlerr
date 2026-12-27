@@ -410,7 +410,9 @@ variable. The episode is tried again on the next pass.
 **Problem:** the local model that checks glossary names against the wiki picks wrong titles. On a
 rebuild of the One Pace glossary it wrote 106 expansions, 13 of them right. A decision model picks
 among the wiki's candidates and reports how confident it is; on the same audit it wrote 87
-expansions, 38 of them right.
+expansions, 38 of them right. The candidates include whole-word matches from multi-word titles and
+redirect aliases, and entity pages rank above disambiguation and episode pages; see
+[Reference](Reference.md#glossary-mining-acquisition-and-verification).
 
 **Know where your text goes.** Each decision sends the **show name, the term and the candidate
 wiki titles** to the provider; with a local llama.cpp server they stay on your machine. No

@@ -1279,6 +1279,7 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
         return {"show": show, "wiki": api, "note": f"titles-failed: {e}", "files": files}
     if not titles:
         return {"show": show, "wiki": api, "note": "no titles fetched", "files": files}
+    aliases, page_types = glossary_verify.wiki_metadata(api, show)
     norm_titles = {normalize_title(t) for t in titles if normalize_title(t)}
     # C2: skip anything a human or an earlier sweep already settled, so an unattended
     # rerun can never re-propose (and re-apply) a term someone already rejected.
@@ -1393,11 +1394,13 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
             log(f"stop requested: leaving tier-b after {done_terms} terms")
             return {"show": show, "wiki": api, "note": "stopped", "files": files}
         try:
-            cands_b = glossary_verify.candidates(term, titles)
-            # acquire may run on a different backend than verify (ACQUIRE_BACKEND, or local under decision verify)
-            adj = glossary_verify.adjudicate_journaled(
-                term, cands_b, show, journal, backend=glossary_verify.acquire_backend()
+            cands_b = (
+                glossary_verify.candidates(term, titles, aliases=aliases, page_types=page_types)
+                if (aliases or page_types)
+                else glossary_verify.candidates(term, titles)
             )
+            # acquire may run on a different backend than verify (ACQUIRE_BACKEND, or local under decision verify)
+            adj = glossary_verify.adjudicate_journaled(term, cands_b, show, journal, backend=glossary_verify.acquire_backend())
         except Exception as e:
             log("acquire: adjudicate failed:", term, e)
             continue
@@ -1674,7 +1677,7 @@ def main():
             if item["canonical"]:
                 effect = accept_effect(item["term"], item)
                 if effect == "hard_fix":
-                    log(f"  y rewrites every \"{item['term']}\" in this show")
+                    log(f'  y rewrites every "{item["term"]}" in this show')
                 elif effect == "additive":
                     log("  y adds it as a name only")
                 ans = input("  accept this fix? [y/N/q] ").strip().lower()
