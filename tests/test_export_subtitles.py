@@ -2951,6 +2951,40 @@ def test_a_removal_verdict_after_delivery_does_not_publish_an_older_text_version
     assert es.completed_episodes("One Pace", str(tmp_path), store=store) == []
 
 
+def test_a_scoped_verdict_for_another_episode_does_not_mark_this_episode(tmp_path):
+    import decisions
+    import tools.export_subtitles as es
+
+    first = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    second = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    for stem in (first, second):
+        _conf(stem, [{"start": 0.0, "end": 2.0, "text": "same line"}])
+    store = decisions.record({}, "same line", "same fix", "correct", text="Human wording", episode=second)
+    assert es.episode_verdict_count(second, store) == 1
+    assert es.episode_verdict_count(first, store) == 0
+
+
+def test_a_scoped_verdict_on_another_episode_does_not_publish_an_older_text_version(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    other = ep.replace("S31E01", "S31E02")
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording", episode=other)
+    _redeliver_old_sidecar(ep)
+    assert es.episode_text_changed_by_review(ep, store) is False
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == []
+
+
+def test_a_scoped_verdict_for_this_episode_still_publishes_an_older_text_version(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording", episode=ep)
+    _redeliver_old_sidecar(ep)
+    assert es.episode_text_changed_by_review(ep, store) is True
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [ep]
+
+
 def test_an_older_text_version_episode_with_a_fail_marker_is_never_published(tmp_path):
     import tools.export_subtitles as es
 
@@ -2984,6 +3018,19 @@ def test_backfill_sidecar_with_a_finished_mux_stage_is_published(tmp_path):
     assert len(rows) == 1 and rows[0]["status"] == "unreviewed"
     entries, stats = es.plan_backfill(rows, str(tmp_path / "out"), {}, store={}, probe=lambda video: 700.0)
     assert entries and entries[0]["status"] == "unreviewed" and stats["new"] == 1
+
+
+def test_backfill_skips_a_sidecar_with_a_pending_delivery_marker_for_the_current_video(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _no_stamp_episode(tmp_path)
+    assert common.write_pending(ep, ep + ".mkv")
+    rows = es.backfill_candidates("One Pace", str(tmp_path), {}, stream_probe=lambda video: [])
+    assert len(rows) == 1 and rows[0]["status"] == "skipped"
+    assert "pending" in rows[0]["why"].lower()
+    entries, stats = es.plan_backfill(rows, str(tmp_path / "out"), {}, store={})
+    assert entries == [] and stats["skipped"] == 1
+    assert not (tmp_path / "out").exists()
 
 
 def test_backfill_sidecar_rewritten_after_delivery_for_rebuild_is_skipped_and_listed(tmp_path):

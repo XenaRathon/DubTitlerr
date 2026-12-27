@@ -77,6 +77,7 @@ from common import (
     is_our_track,
     out_path,
     output_suffix,
+    pending_matches,
     read_stages,
     read_stamp,
     stamp_mode,
@@ -636,7 +637,7 @@ def export_episode(
             return None
         status = _backfill_status(stem, store)
         sidecar_path = _backfill_sidecar(stem)
-        blocked = _backfill_blocked_reason(stem, sidecar_path)
+        blocked = _backfill_blocked_reason(stem, sidecar_path, video)
         if blocked is not None:
             print(f"export: {episode_title}: refusing backfill: {blocked}", file=sys.stderr)
             return None
@@ -859,15 +860,55 @@ def _episode_card_texts(stem: str) -> list:
     ]
 
 
+def _episode_tail(identity) -> tuple:
+    """The season/episode suffix that identifies an episode inside one show's store."""
+    raw = str(identity or "").replace("\\", "/").rstrip("/")
+    parts = [part for part in raw.split("/") if part not in ("", ".")]
+    if not parts:
+        return ()
+    return tuple(parts[-2:]) if len(parts) >= 2 else (parts[0],)
+
+
+def _entry_applies_to_episode(entry: dict, stem: str) -> bool:
+    """Whether a stored verdict entry names this episode, or is a legacy show-wide ruling.
+
+    New verdicts carry `episode`; legacy entries without one keep their text match across
+    the show (the same scoping rule as `decisions._same_episode`)."""
+    if not isinstance(entry, dict):
+        return False
+    episode = str(entry.get("episode") or "").strip()
+    if not episode:
+        return True
+    tail = _episode_tail(episode)
+    return bool(tail) and tail == _episode_tail(stem)
+
+
+def _entry_line_start(entry: dict) -> float | None:
+    value = entry.get("line_start") if isinstance(entry, dict) else None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def _entry_applies_to_card(entry: dict, stem: str, start: float | None) -> bool:
+    if not _entry_applies_to_episode(entry, stem):
+        return False
+    entry_start = _entry_line_start(entry)
+    if entry_start is None or start is None:
+        return True
+    return abs(entry_start - float(start)) <= 0.001
+
+
 def episode_verdict_count(stem: str, store: dict) -> int:
     """How many lines a human has judged in this episode.
 
-    ANY episode containing a line she ruled on counts: a show-wide verdict applies by
-    ORIGINAL text (`decisions.for_orig`) to every card in the episode's conf.json and every
-    queued line, so it counts even when the verdict settled the line before any queue entry
-    existed, or when she never opened that episode. An episode-scoped removal counts only
-    for the episode it names. Kept as the single rule for this question so it can change
-    without touching the export path."""
+    A legacy show-wide verdict (no `episode`) applies by ORIGINAL text (`decisions.for_orig`)
+    to every card in the episode's conf.json and every queued line, so it counts even when
+    the verdict settled the line before any queue entry existed, or when she never opened
+    that episode. A verdict scoped to an episode counts only in that episode, and an
+    episode-scoped removal counts only for the episode it names. Kept as the single rule for
+    this question so it can change without touching the export path."""
     if not isinstance(store, dict):
         return 0
     texts = _episode_card_texts(stem)
@@ -878,7 +919,11 @@ def episode_verdict_count(stem: str, store: dict) -> int:
         for text in [entry.get("original_text")]
         if isinstance(text, str) and text.strip()
     )
-    judged_lines = {decisions.key(text) for text in texts if decisions.for_orig(store, text)}
+    judged_lines = {
+        decisions.key(text)
+        for text in texts
+        if any(_entry_applies_to_episode(entry, stem) for entry in decisions.for_orig(store, text))
+    }
     return len(judged_lines) + len(decisions.removals_for(store, stem))
 
 
@@ -1096,6 +1141,7 @@ def episode_text_changed_by_review(
         if any(
             _verdict_applies(entry, text, delivered_time, delivered_events, start, end)
             for entry in decisions.for_orig(store, text)
+            if _entry_applies_to_card(entry, stem, start)
         ):
             return True
     removals = decisions.removals_for(store, stem)
@@ -1210,16 +1256,19 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
     return entries, stats
 
 
-def _backfill_blocked_reason(stem: str, sidecar_path: str | None) -> str | None:
+def _backfill_blocked_reason(stem: str, sidecar_path: str | None, video: str | None = None) -> str | None:
     """Why an otherwise-candidate backfill episode is not provably a finished DubTitlerr
     delivery, or None when the evidence holds.
 
-    A fail marker or a failed/refused stage blocks every candidate. A sidecar additionally
-    needs the pipeline's own finished `mux: ok` stage, must not be newer than that record
-    (a queued rebuild after review_apply/reopen/reapply_glossary), and must have no pending
-    unresolved queue entries. An embedded own track is its own finished-delivery proof."""
+    A fail marker, a pending-delivery marker for the current video, or a failed/refused stage
+    blocks every candidate. A sidecar additionally needs the pipeline's own finished `mux: ok`
+    stage, must not be newer than that record (a queued rebuild after review_apply/reopen/
+    reapply_glossary), and must have no pending unresolved queue entries. An embedded own
+    track is its own finished-delivery proof."""
     if os.path.lexists(stem + FAIL_SUFFIX):
         return f"episode has a {FAIL_SUFFIX} marker; skipped"
+    if video is not None and pending_matches(stem, video):
+        return "episode has a pending-delivery marker for the current video; skipped"
     bad = failed_stage(stem)
     if bad:
         rec = read_stages(stem).get(bad, {})
@@ -1282,7 +1331,7 @@ def backfill_candidates(show: str, media_root: str, store: dict | None = None, *
         episode = published_title(os.path.basename(stem))
         sidecar = _backfill_sidecar(stem)
         if sidecar is not None:
-            blocked = _backfill_blocked_reason(stem, sidecar)
+            blocked = _backfill_blocked_reason(stem, sidecar, videos[stem])
             if blocked is not None:
                 why = f"no .dubtitles.done record; {blocked}"
                 rows.append(_backfill_row(show, episode, why, "skipped", stem))
@@ -1290,7 +1339,7 @@ def backfill_candidates(show: str, media_root: str, store: dict | None = None, *
             why = f"no .dubtitles.done record; finished own sidecar {os.path.basename(sidecar)}"
             rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
             continue
-        blocked = _backfill_blocked_reason(stem, None)
+        blocked = _backfill_blocked_reason(stem, None, videos[stem])
         if blocked is not None:
             why = f"no .dubtitles.done record; {blocked}"
             rows.append(_backfill_row(show, episode, why, "skipped", stem))

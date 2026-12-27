@@ -1245,6 +1245,67 @@ def test_write_effective_env_never_reports_any_extra_body(tmp_path):
     assert "EXTRA_BODY" not in text and "leak" not in text and "VERIFY_MODEL=m" in text
 
 
+def test_write_effective_env_redacts_a_url_with_a_malformed_or_out_of_range_port(tmp_path):
+    """A bad URL port must not crash the exporter or leak the URL's user info into the report."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(
+        str(out_file),
+        env={
+            "REPAIR_LLAMACPP_URL": "https://user:pass@host:abc/v1",
+            "VERIFY_OPENAI_URL": "https://user:pass@host:99999/v1",
+        },
+    )
+    text = out_file.read_text()
+    assert "REPAIR_LLAMACPP_URL=[unparseable url]\n" in text
+    assert "VERIFY_OPENAI_URL=[unparseable url]\n" in text
+    assert "user:pass" not in text
+
+
+def test_write_effective_env_redacts_urls_whose_parse_fails_without_leaking_credentials(tmp_path):
+    """A bracketed bad host or an empty host fails URL parsing; credentials must not reach the report."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(
+        str(out_file),
+        env={
+            "REPAIR_LLAMACPP_URL": "https://dummy-user:dummy-pass@[bad/v1",
+            "VERIFY_OPENAI_URL": "https://dummy-user:dummy-pass@:8080/v1",
+        },
+    )
+    text = out_file.read_text()
+    assert "REPAIR_LLAMACPP_URL=[unparseable url]\n" in text
+    assert "VERIFY_OPENAI_URL=[unparseable url]\n" in text
+    assert "dummy-user" not in text and "dummy-pass" not in text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https:/dummyuser:dummypw@host/v1",
+        "dummyuser:dummypw@host:8080",
+        "//dummyuser:dummypw@host/v1",
+        "https:dummyuser:dummypw@host/v1",
+        "dummyuser@host:8080",
+    ],
+)
+def test_write_effective_env_redacts_userinfo_whatever_the_url_shape(tmp_path, value):
+    """Any shape carrying user info is redacted, even when it lacks the scheme:// separator."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(str(out_file), env={"REPAIR_LLAMACPP_URL": value})
+    text = out_file.read_text()
+    assert text == "REPAIR_LLAMACPP_URL=[unparseable url]\n"
+    assert "dummyuser" not in text and "dummypw" not in text
+
+
+def test_write_effective_env_keeps_plain_non_url_values_readable(tmp_path):
+    """Values that are not URL-shaped and carry no user info stay verbatim in the report."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(
+        str(out_file),
+        env={"REPAIR_BACKEND": "llamacpp", "REPAIR_MODEL": "qwen3:4b", "REPAIR_PATH": "/config/model.bin"},
+    )
+    assert out_file.read_text() == ("REPAIR_BACKEND=llamacpp\nREPAIR_MODEL=qwen3:4b\nREPAIR_PATH=/config/model.bin\n")
+
+
 def _req(rdir, sub, name, show, status):
     d = rdir / sub if sub else rdir
     d.mkdir(parents=True, exist_ok=True)

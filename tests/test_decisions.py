@@ -6,8 +6,11 @@ verdicts lived only as prose in `docs/Adversarial Reviews/`. These tests cover t
 that makes them software.
 """
 
+import random
 import threading
 import time
+
+import pytest
 
 import decisions
 
@@ -35,6 +38,24 @@ def test_lookup_matches_the_pair_and_only_the_pair():
     assert hit is not None
     assert hit["verdict"] == "reject"
     assert decisions.lookup(store, "It's a VIVRA card?", "It's a Vivre card?") is None
+
+
+def test_lookup_returns_the_newest_dated_ruling_for_a_pair_with_undated_oldest_and_file_order_tie():
+    """B3: one pair can now hold several episode-scoped entries, so lookup resolves them
+    the way origin/main did by replacing: newest dated wins, undated is oldest, and a tie
+    at the newest date goes to the later entry in file order."""
+    orig, proposed = "I saw spondum", "I saw Spandam"
+    key = decisions.key
+    older = {"orig": key(orig), "proposed": key(proposed), "verdict": "correct", "text": "older", "at": 100.0}
+    newer = {"orig": key(orig), "proposed": key(proposed), "verdict": "reject", "at": 200.0}
+    undated = {"orig": key(orig), "proposed": key(proposed), "verdict": "accept", "text": proposed}
+    assert decisions.lookup({"decisions": [older, newer]}, orig, proposed) is newer
+    assert decisions.lookup({"decisions": [newer, older]}, orig, proposed) is newer
+    assert decisions.lookup({"decisions": [undated, older]}, orig, proposed) is older
+    assert decisions.lookup({"decisions": [older, undated]}, orig, proposed) is older
+    tied_later = {"orig": key(orig), "proposed": key(proposed), "verdict": "reject", "at": 200.0}
+    assert decisions.lookup({"decisions": [newer, tied_later]}, orig, proposed) is tied_later
+    assert decisions.lookup({"decisions": [tied_later, newer]}, orig, proposed) is newer
 
 
 def test_record_refuses_an_empty_side_of_the_pair():
@@ -512,9 +533,17 @@ def test_a_force_entry_written_before_verbatim_storage_is_owed_not_mangled():
     """An entry from before `record` kept the verbatim wording has only the folded match
     key. Shipping that would lowercase the line into the subtitle, which is worse than the
     bug forced_text fixes -- so it refuses, and the caller reports it as still owed."""
-    legacy = {"decisions": [{"orig": "hammy rat network is online!",
-                             "proposed": "hammy-rat network is online!",
-                             "verdict": "force", "run": "review", "at": 1788356796.7}]}
+    legacy = {
+        "decisions": [
+            {
+                "orig": "hammy rat network is online!",
+                "proposed": "hammy-rat network is online!",
+                "verdict": "force",
+                "run": "review",
+                "at": 1788356796.7,
+            }
+        ]
+    }
     assert decisions.forced_text(legacy, "Hammy Rat Network is online!") is None
     assert decisions.for_orig(legacy, "Hammy Rat Network is online!"), "visible as owed"
 
@@ -541,3 +570,706 @@ def test_an_accept_records_the_verbatim_wording_for_the_review_queue():
     assert e["proposed"] == "i saw spondum" or True  # key folding is asserted elsewhere
     assert e["text"] == "I saw Spandam"
     assert decisions.forced_text(store, "I saw spondum") is None, "still not rescuable"
+
+
+def test_ruling_for_returns_none_without_a_ruling():
+    assert decisions.ruling_for({}, "a line nobody ruled on") is None
+    assert decisions.ruling_for({"decisions": []}, "a line nobody ruled on") is None
+
+
+def test_ruling_for_picks_the_latest_dated_ruling_across_verdict_types():
+    store = {
+        "decisions": [
+            {
+                "orig": decisions.key("the line"),
+                "proposed": decisions.key("p1"),
+                "verdict": "accept",
+                "text": "older",
+                "at": 100.0,
+            },
+            {
+                "orig": decisions.key("the line"),
+                "proposed": decisions.key("p2"),
+                "verdict": "correct",
+                "text": "newer",
+                "at": 200.0,
+            },
+        ]
+    }
+    got = decisions.ruling_for(store, "  The  Line ")
+    assert got["resolved"] is True
+    assert got["verdict"] == "correct"
+    assert got["text"] == "newer"
+    assert got["entry"] is store["decisions"][1]
+
+    store["decisions"].reverse()
+    assert decisions.ruling_for(store, "the line")["text"] == "newer", "file order must not decide it"
+
+    dated_beats_undated = {
+        "decisions": [
+            {
+                "orig": decisions.key("x"),
+                "proposed": decisions.key("p1"),
+                "verdict": "correct",
+                "text": "legacy",
+            },
+            {
+                "orig": decisions.key("x"),
+                "proposed": decisions.key("p2"),
+                "verdict": "reject",
+                "at": 5.0,
+            },
+        ]
+    }
+    got = decisions.ruling_for(dated_beats_undated, "x")
+    assert got["resolved"] is True and got["verdict"] == "reject"
+
+
+def test_ruling_for_refuses_undated_conflicts_and_tied_latest_dates():
+    both_undated = {
+        "decisions": [
+            {"orig": decisions.key("y"), "proposed": decisions.key("p1"), "verdict": "accept", "text": "one"},
+            {"orig": decisions.key("y"), "proposed": decisions.key("p2"), "verdict": "correct", "text": "two"},
+        ]
+    }
+    got = decisions.ruling_for(both_undated, "y")
+    assert got["resolved"] is False, "undated conflicting rulings have no order to guess"
+
+    tied = {
+        "decisions": [
+            {
+                "orig": decisions.key("z"),
+                "proposed": decisions.key("p1"),
+                "verdict": "accept",
+                "text": "one",
+                "at": 100.0,
+            },
+            {
+                "orig": decisions.key("z"),
+                "proposed": decisions.key("p2"),
+                "verdict": "reject",
+                "at": 100.0,
+            },
+        ]
+    }
+    assert decisions.ruling_for(tied, "z")["resolved"] is False, "a tie at the newest date is ambiguous"
+
+
+def test_ruling_for_requires_verbatim_wording_for_correct_accept_and_force():
+    orig = decisions.key("the line")
+    accept_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "accept", "at": 100.0}]}
+    assert decisions.ruling_for(accept_no_text, "the line")["resolved"] is False
+
+    force_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "force", "at": 100.0}]}
+    assert decisions.ruling_for(force_no_text, "the line")["resolved"] is False
+
+    correct_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "correct", "at": 100.0}]}
+    assert decisions.ruling_for(correct_no_text, "the line")["resolved"] is False
+
+    reject_no_text = {"decisions": [{"orig": orig, "proposed": decisions.key("p1"), "verdict": "reject", "at": 100.0}]}
+    got = decisions.ruling_for(reject_no_text, "the line")
+    assert got["resolved"] is True
+    assert got["verdict"] == "reject"
+    assert got["text"] == ""
+
+
+def test_a_single_undated_ruling_is_still_resolved():
+    store = {
+        "decisions": [{"orig": decisions.key("x"), "proposed": decisions.key("p"), "verdict": "accept", "text": "I saw Spandam"}]
+    }
+    got = decisions.ruling_for(store, "x")
+    assert got["resolved"] is True
+    assert got["verdict"] == "accept"
+    assert got["text"] == "I saw Spandam"
+
+
+def test_record_keeps_episode_and_line_start_and_replaces_only_same_scope():
+    """New text-pair rulings carry episode and line_start; the replace key includes both,
+    so a ruling in another episode does not overwrite the first."""
+    a = "/media/Show/Season 1/E01"
+    b = "/media/Show/Season 1/E02"
+    store = decisions.record({}, "same line", "same prop", "correct", text="A wording", episode=a, line_start=0.0)
+    assert len(store["decisions"]) == 1
+    assert store["decisions"][0]["episode"] == a
+    assert store["decisions"][0]["line_start"] == 0.0
+
+    store = decisions.record(store, "same line", "same prop", "correct", text="B wording", episode=b, line_start=0.0)
+    assert len(store["decisions"]) == 2, "another episode's ruling must not overwrite A"
+    store = decisions.record(store, "same line", "same prop", "reject", episode=a, line_start=0.0)
+    assert len(store["decisions"]) == 2, "re-recording the same scope replaces it"
+    by_ep = {d["episode"]: d for d in store["decisions"]}
+    assert by_ep[a]["verdict"] == "reject"
+    assert by_ep[b]["text"] == "B wording"
+
+
+def test_ruling_for_scopes_new_rulings_to_episode_and_line_and_legacy_to_queue_pair():
+    """WHICH: an own episode/line ruling wins; an older ruling with no episode may only use
+    the (original, proposed) pair from this episode's resolved queue entry, never the newest
+    show-wide ruling; no own resolved queue entry means no original-only ruling."""
+    orig = "the short line"
+    a = "/media/Show/Season 1/E01"
+    b = "/media/Show/Season 1/E02"
+    store = {
+        "decisions": [
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("old proposal"),
+                "verdict": "correct",
+                "text": "old pair wording",
+                "at": 100.0,
+            },
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("newest proposal"),
+                "verdict": "correct",
+                "text": "newest showwide wording",
+                "at": 200.0,
+            },
+            {
+                "orig": decisions.key(orig),
+                "proposed": decisions.key("old proposal"),
+                "verdict": "correct",
+                "text": "own A wording",
+                "at": 50.0,
+                "episode": a,
+                "line_start": 0.0,
+            },
+        ]
+    }
+    queue_a = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 0.0}]
+    queue_b = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 0.0}]
+
+    got_a = decisions.ruling_for(store, orig, episode=a, line_start=0.0, queue=queue_a, source_start=0.0)
+    assert got_a["resolved"] is True and got_a["text"] == "own A wording"
+    got_b = decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=queue_b, source_start=0.0)
+    assert got_b["resolved"] is True and got_b["text"] == "old pair wording", "must not pick the newest show-wide pair"
+    assert decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=[], source_start=0.0) is None
+    mismatched = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 5.0}]
+    assert decisions.ruling_for(store, orig, episode=b, line_start=0.0, queue=mismatched, source_start=0.0) is None
+
+
+def test_ruling_for_requires_a_resolved_queue_row_even_for_an_own_scoped_ruling():
+    """N2: a stored episode/line verdict alone must not decide a card when this episode's
+    own queue never resolved that line (for example the store write landed but the queue
+    resolve failed). The resolved-queue gate is what keeps it from counting as review."""
+    orig = "the line"
+    ep = "/media/Show/Season 1/E01"
+    store = decisions.record({}, orig, "old proposal", "correct", text="human wording", episode=ep, line_start=5.0)
+    pending = [{"resolved": False, "original_text": orig, "proposed_text": "old proposal", "source_start": 5.0}]
+    assert decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=pending, source_start=5.0) is None
+    unrelated = [{"resolved": True, "original_text": "another line", "proposed_text": "x", "source_start": 5.0}]
+    assert decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=unrelated, source_start=5.0) is None
+
+
+def test_ruling_for_lets_an_own_scoped_repeat_survive_the_rows_first_source_start():
+    """S3: one resolved queue row can stand for a line repeated at several starts. Its
+    source_start names the first card, while the review decision records one scoped entry
+    per occurrence; an own scoped entry satisfies the gate for its own start."""
+    orig = "the line"
+    ep = "/media/Show/Season 1/E01"
+    store = decisions.record({}, orig, "old proposal", "correct", text="human wording", episode=ep, line_start=5.0)
+    queue = [{"resolved": True, "original_text": orig, "proposed_text": "old proposal", "source_start": 0.0}]
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert got is not None and got["resolved"] is True and got["text"] == "human wording"
+
+
+_SHAPED_VERDICTS = ("accept", "correct", "force", "reject")
+
+
+def _shape_entry(orig, proposed, verdict, *, episode=None, line_start=None):
+    """Build the store entry through record() in one of the three recorded shapes."""
+    text = "human wording" if verdict == "correct" else ""
+    kwargs = {}
+    if episode is not None:
+        kwargs["episode"] = episode
+    if line_start is not None:
+        kwargs["line_start"] = line_start
+    store = decisions.record({}, orig, proposed, verdict, text=text, **kwargs)
+    entry = store["decisions"][0]
+    entry["at"] = 100.0
+    return {"decisions": [entry]}
+
+
+def _old_resolved_queue_row(orig, proposed, *, source_start=None):
+    """The resolved repair_applied row v0.4.8/v0.5.0 wrote: no source_start unless given."""
+    row = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "resolved": True,
+        "accepted": True,
+        "ts": "2026-12-25T00:00:00Z",
+        "original_text": orig,
+        "proposed_text": proposed,
+        "reference": "the fansub line",
+        "avg_logprob": -0.2,
+    }
+    if source_start is not None:
+        row["source_start"] = source_start
+    return [row]
+
+
+def _assert_expected_ruling(got, verdict, proposed):
+    assert got is not None and got["resolved"] is True
+    assert got["verdict"] == verdict
+    assert got["text"] == ("" if verdict == "reject" else ("human wording" if verdict == "correct" else proposed))
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+def test_a_no_episode_ruling_with_a_resolved_queue_row_keeps_every_occurrence(verdict):
+    """v0.4.8/v0.5.0/origin/main wrote show-wide entries (no episode, no line_start) and
+    resolved queue rows with no source_start. The ruling stays in its episode and on every
+    occurrence of the line there."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, verdict)
+    queue = _old_resolved_queue_row(orig, proposed)
+    for start in (0.0, 5.0):
+        got = decisions.ruling_for(store, orig, episode=ep, line_start=start, queue=queue, source_start=start)
+        _assert_expected_ruling(got, verdict, proposed)
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+def test_an_episode_ruling_without_line_start_keeps_every_occurrence(verdict):
+    """B2: entries with episode set and no line_start (the earlier page shape, and what our
+    server writes when card_starts has no start) keep the human outcome on every occurrence
+    in that episode, not only the first."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, verdict, episode=ep)
+    assert "episode" in store["decisions"][0] and "line_start" not in store["decisions"][0]
+    queue = _old_resolved_queue_row(orig, proposed, source_start=0.0)
+    for start in (0.0, 5.0):
+        got = decisions.ruling_for(store, orig, episode=ep, line_start=start, queue=queue, source_start=start)
+        _assert_expected_ruling(got, verdict, proposed)
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+def test_an_episode_ruling_with_line_start_keeps_its_occurrence(verdict):
+    """The episode + line_start shape applies to the occurrence it names and not the line's
+    twin at another start."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, verdict, episode=ep, line_start=5.0)
+    queue = _old_resolved_queue_row(orig, proposed)
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    _assert_expected_ruling(got, verdict, proposed)
+    other = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    assert other is None, "the twin at another start keeps origin/main behaviour"
+
+
+def test_the_latest_dated_own_ruling_wins_and_line_specific_only_breaks_an_exact_tie():
+    """S4 + brief: inside an episode the newest dated ruling that applies to the card wins,
+    whether line-specific or episode-wide. A line-specific ruling only breaks an exact tie
+    at the newest date, not a newer episode-wide ruling."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    queue = _old_resolved_queue_row(orig, proposed)
+
+    def _store_with(episode_at, episode_text, specific_at, specific_text):
+        store = _shape_entry(orig, proposed, "correct", episode=ep)
+        store["decisions"][0]["text"] = episode_text
+        store["decisions"][0]["at"] = episode_at
+        specific = _shape_entry(orig, proposed, "correct", episode=ep, line_start=0.0)["decisions"][0]
+        specific["text"] = specific_text
+        specific["at"] = specific_at
+        store["decisions"].append(specific)
+        return store
+
+    # Newer episode-wide beats older line-specific on every occurrence.
+    store = _store_with(200.0, "episode-wide wording", 50.0, "first occurrence wording")
+    first = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    twin = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert first is not None and first["text"] == "episode-wide wording"
+    assert twin is not None and twin["text"] == "episode-wide wording"
+
+    # Newer line-specific still applies to its own occurrence; the twin keeps episode-wide.
+    store = _store_with(50.0, "episode-wide wording", 200.0, "first occurrence wording")
+    first = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    twin = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert first is not None and first["text"] == "first occurrence wording"
+    assert twin is not None and twin["text"] == "episode-wide wording"
+
+    # Exact tie at the newest date: the line-specific entry breaks it for its occurrence.
+    store = _store_with(200.0, "episode-wide wording", 200.0, "first occurrence wording")
+    first = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=queue, source_start=0.0)
+    twin = decisions.ruling_for(store, orig, episode=ep, line_start=5.0, queue=queue, source_start=5.0)
+    assert first is not None and first["text"] == "first occurrence wording"
+    assert twin is not None and twin["text"] == "episode-wide wording"
+
+
+def test_an_episode_ruling_without_line_start_does_not_leak_to_another_episode():
+    orig, proposed = "the repeated line", "The repeated line."
+    ep_a = "/media/Show/Season 1/E01"
+    ep_b = "/media/Show/Season 1/E02"
+    store = _shape_entry(orig, proposed, "correct", episode=ep_a)
+    queue_b = _old_resolved_queue_row(orig, proposed)
+    assert decisions.ruling_for(store, orig, episode=ep_b, line_start=0.0, queue=queue_b, source_start=0.0) is None
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        {
+            "stage": "repair_applied",
+            "reason": "accepted",
+            "resolved": True,
+            "accepted": True,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+        },
+        {
+            "stage": "repair_applied",
+            "reason": "accepted",
+            "resolved": True,
+            "accepted": True,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "source_start": 0.0,
+            "source_end": 2.0,
+            "avg_logprob": -0.2,
+        },
+        {
+            "stage": "repair",
+            "reason": "rejected_guard",
+            "resolved": True,
+            "accepted": False,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+            "guard": "borrow",
+        },
+        {
+            "stage": "repair",
+            "reason": "rejected_name_invented",
+            "resolved": True,
+            "accepted": True,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+            "guard": "name",
+            "note": "reviewer accepted it",
+        },
+        {
+            "stage": "repair",
+            "reason": "decision_unfittable",
+            "resolved": True,
+            "accepted": False,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "avg_logprob": -0.2,
+        },
+        {
+            "stage": "repair_applied",
+            "reason": "accepted",
+            "resolved": True,
+            "accepted": True,
+            "reopened": 1,
+            "ts": "2026-12-25T00:00:00Z",
+            "original_text": "the repeated line",
+            "proposed_text": "The repeated line.",
+            "reference": "the fansub line",
+            "avg_logprob": -0.2,
+            "note": "decided after reopening",
+        },
+    ],
+    ids=[
+        "repair_applied_v050",
+        "repair_applied_scoped",
+        "rejected_guard_v050",
+        "name_invented_note",
+        "decision_unfittable",
+        "reopened_resolved",
+    ],
+)
+def test_resolved_queue_row_shapes_from_earlier_releases_open_the_own_gate(row):
+    """Every resolved repair queue-row shape the earlier releases wrote -- accepted repairs
+    with and without source timing, guard/name refusals with and without note, unfittable
+    decisions -- opens the own-queue gate for an episode-scoped ruling."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, proposed, "correct", episode=ep)
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=[row], source_start=0.0)
+    assert got is not None and got["resolved"] is True and got["text"] == "human wording"
+
+
+def test_a_resolved_row_without_proposed_text_does_not_invent_a_legacy_pair():
+    """no_reference / llm_empty rows can be resolved by the CLI but carry no proposal.
+    They may open the own-queue gate, yet a show-wide legacy entry still needs the queue
+    row's (original, proposed) pair and must not be guessed."""
+    orig = "the repeated line"
+    ep = "/media/Show/Season 1/E01"
+    store = _shape_entry(orig, "The repeated line.", "correct")
+    no_proposal = {
+        "stage": "repair",
+        "reason": "no_reference",
+        "resolved": True,
+        "accepted": True,
+        "ts": "2026-12-25T00:00:00Z",
+        "original_text": orig,
+        "source_start": 0.0,
+        "source_end": 2.0,
+        "avg_logprob": -0.2,
+    }
+    got = decisions.ruling_for(store, orig, episode=ep, line_start=0.0, queue=[no_proposal], source_start=0.0)
+    assert got is None
+
+
+@pytest.mark.parametrize("verdict", _SHAPED_VERDICTS)
+@pytest.mark.parametrize("newest", ("no_episode", "episode_no_line", "episode_line"))
+def test_a_mixed_store_keeps_the_newest_ruling_in_each_shape(verdict, newest):
+    """Test table row 4: a mixed store carrying all three entry shapes, with the newest
+    dated entry in each shape in turn keeps the expected scope rules: a line-specific ruling
+    decides its occurrence, an episode-wide ruling covers twins without one, and a show-wide
+    legacy ruling applies only where no own-episode ruling and its queue pair fit."""
+    orig, proposed = "the repeated line", "The repeated line."
+    ep_a = "/media/Show/Season 1/E01"
+    ep_b = "/media/Show/Season 1/E02"
+    others = [v for v in _SHAPED_VERDICTS if v != verdict]
+    shapes = ("no_episode", "episode_no_line", "episode_line")
+    dates = (100.0, 200.0, 300.0)
+    texts = {"accept": proposed, "force": proposed, "correct": "human wording", "reject": ""}
+    store = {"decisions": []}
+    for i, shape in enumerate(shapes):
+        entry_verdict = verdict if shape == newest else others[i % len(others)]
+        kwargs = {}
+        if shape == "episode_no_line":
+            kwargs["episode"] = ep_b if newest == "episode_no_line" else ep_a
+        elif shape == "episode_line":
+            kwargs["episode"] = ep_a
+            kwargs["line_start"] = 0.0
+        entry = decisions.record(
+            {},
+            orig,
+            proposed,
+            entry_verdict,
+            text=texts[entry_verdict],
+            **kwargs,
+        )["decisions"][0]
+        entry["at"] = dates[i]
+        store["decisions"].append(entry)
+    # Re-date so the target shape is newest, with no tie.
+    for entry in store["decisions"]:
+        if entry.get("verdict") == verdict and (
+            (newest == "no_episode" and not entry.get("episode"))
+            or (newest == "episode_no_line" and entry.get("episode") and "line_start" not in entry)
+            or (newest == "episode_line" and entry.get("line_start") is not None)
+        ):
+            entry["at"] = 500.0
+
+    queue = _old_resolved_queue_row(orig, proposed)
+    if newest == "no_episode":
+        episode, line_start = ep_b, 0.0
+    elif newest == "episode_no_line":
+        episode, line_start = ep_b, 5.0
+    else:
+        episode, line_start = ep_a, 0.0
+    got = decisions.ruling_for(store, orig, episode=episode, line_start=line_start, queue=queue, source_start=line_start)
+    _assert_expected_ruling(got, verdict, proposed)
+
+
+_DIFF_ORIGINALS = ("same original line", "another original line")
+_DIFF_PROPOSALS = ("proposal one", "proposal two")
+_ORIGIN_EPISODES = (
+    "/media/Show/Season 1/E01",
+    "/media/Show/Season 1/E02",
+    "/media/Show/Season 1/E03",
+)
+
+
+def _origin_main_lookup(store, orig, proposed):
+    """origin/main's exact-pair lookup: first match in file order.
+
+    Its record() replaced a pair globally, so its store held at most one entry per pair and
+    the first match was the only match. Vendored here so the differential test compares the
+    branch against the pre-fix logic rather than against itself."""
+    o, p = decisions.key(orig), decisions.key(proposed)
+    for e in store.get("decisions", []):
+        if e.get("orig") == o and e.get("proposed") == p:
+            return e
+    return None
+
+
+def _origin_main_store(history):
+    """The store origin/main's pair-wide replace would hold after these rulings."""
+    store = {"decisions": []}
+    for ruling in history:
+        entry = {
+            "orig": decisions.key(ruling["orig"]),
+            "proposed": decisions.key(ruling["proposed"]),
+            "verdict": ruling["verdict"],
+            "run": "review",
+        }
+        if ruling["text"]:
+            entry["text"] = ruling["text"]
+        if ruling["at"] is not None:
+            entry["at"] = ruling["at"]
+        for i, old in enumerate(store["decisions"]):
+            if old["orig"] == entry["orig"] and old["proposed"] == entry["proposed"]:
+                store["decisions"][i] = entry
+                break
+        else:
+            store["decisions"].append(entry)
+    return store
+
+
+def _record_differential_history(rng):
+    history = []
+    store = {}
+    seen_original = set()
+    dated_clock = 0
+    for _ in range(rng.randint(10, 18)):
+        orig = rng.choice(_DIFF_ORIGINALS)
+        proposed = rng.choice(_DIFF_PROPOSALS)
+        verdict = rng.choice(_SHAPED_VERDICTS)
+        text = f"human wording {len(history)}" if verdict == "correct" else (proposed if verdict in ("accept", "force") else "")
+        episode = rng.choice(tuple(_ORIGIN_EPISODES) + (None,))
+        line_start = rng.choice((None, 0.0, 5.0)) if episode is not None else None
+        at = None
+        if orig not in seen_original and rng.random() < 0.25:
+            at = None  # a pre-timestamp ruling, older than every dated one
+        else:
+            dated_clock += 1
+            at = 1000.0 + dated_clock
+        seen_original.add(orig)
+        history.append(
+            {
+                "orig": orig,
+                "proposed": proposed,
+                "verdict": verdict,
+                "text": text,
+                "at": at,
+                "episode": episode,
+                "line_start": line_start,
+            }
+        )
+        kwargs = {}
+        if episode is not None:
+            kwargs["episode"] = episode
+        if line_start is not None:
+            kwargs["line_start"] = line_start
+        store = decisions.record(store, orig, proposed, verdict, text=text, **kwargs)
+        entry = decisions.lookup_scoped(store, orig, proposed, episode, line_start)
+        assert entry is not None
+        if at is None:
+            entry.pop("at", None)
+        else:
+            entry["at"] = at
+    return store, history
+
+
+def _origin_exact_outcome(orig, proposal, hit):
+    """What repair.py ships from an exact-pair lookup hit (origin/main's shape)."""
+    if hit is None:
+        return proposal
+    verdict = hit.get("verdict")
+    if verdict == "reject":
+        return orig
+    if verdict == "correct":
+        return hit.get("text") or proposal
+    return proposal  # accept / force keep the exact proposal the model returned
+
+
+def _own_applicable_entries(store, orig, episode, line_start):
+    out = []
+    for entry in store.get("decisions", []):
+        if entry.get("orig") != decisions.key(orig):
+            continue
+        if str(entry.get("episode") or "").strip() != episode:
+            continue
+        stored_start = decisions._optional_number(entry.get("line_start"))
+        if stored_start is None or abs(stored_start - line_start) <= 0.001:
+            out.append(entry)
+    return out
+
+
+def _expected_own_outcome(orig, own):
+    dated = []
+    for entry in own:
+        when = decisions._optional_number(entry.get("at"))
+        if when is not None:
+            dated.append((when, entry))
+    if dated:
+        newest = max(when for when, _ in dated)
+        top = [entry for when, entry in dated if when == newest]
+        assert len(top) == 1, "the generator gives dated rulings unique times"
+        winner = top[0]
+    else:
+        assert len(own) == 1, "the generator gives an original at most one undated ruling"
+        winner = own[0]
+    return orig if winner.get("verdict") == "reject" else winner.get("text", "")
+
+
+def test_random_histories_match_origin_main_unreviewed_and_use_the_episode_latest():
+    """B3 differential test: random histories of same pairs and originals across episodes,
+    with and without line starts, dated and undated, all built through record(). In an
+    episode with no own ruling the shipped outcome must equal origin/main's (vendored old
+    lookup on the store its pair-wide replace would have left); in an episode with own
+    rulings it must be that episode's newest dated ruling. Fixed seed, no model, fast."""
+    rng = random.Random(20261225)
+    saw_undated = saw_own = saw_no_own = False
+    for history_index in range(80):
+        store, history = _record_differential_history(rng)
+        if any(ruling["at"] is None for ruling in history):
+            saw_undated = True
+        old_store = _origin_main_store(history)
+        for orig in _DIFF_ORIGINALS:
+            rulings = [ruling for ruling in history if ruling["orig"] == orig]
+            if not rulings:
+                continue
+            ruled_pairs = [ruling["proposed"] for ruling in rulings]
+            repeated = [p for p in _DIFF_PROPOSALS if ruled_pairs.count(p) > 1]
+            proposal = rng.choice(repeated or ruled_pairs)
+            hit = decisions.lookup(store, orig, proposal)
+            old_hit = _origin_main_lookup(old_store, orig, proposal)
+            assert _origin_exact_outcome(orig, proposal, hit) == _origin_exact_outcome(orig, proposal, old_hit), (
+                f"history {history_index}: {orig!r} -> {proposal!r} lookup returned {hit} not origin/main's {old_hit}"
+            )
+            for episode in tuple(_ORIGIN_EPISODES) + ("/media/Show/Season 1/E99",):
+                for line_start in (0.0, 5.0):
+                    if _own_applicable_entries(store, orig, episode, line_start):
+                        continue
+                    saw_no_own = True
+                    resolved = decisions.ruling_for(
+                        store, orig, episode=episode, line_start=line_start, queue=[], source_start=line_start
+                    )
+                    assert resolved is None
+                    assert _origin_exact_outcome(orig, proposal, hit) == _origin_exact_outcome(orig, proposal, old_hit), (
+                        f"history {history_index}: {orig!r} in unreviewed {episode} at {line_start} diverged from origin/main"
+                    )
+            for episode in _ORIGIN_EPISODES:
+                for line_start in (0.0, 5.0):
+                    own = _own_applicable_entries(store, orig, episode, line_start)
+                    if not own:
+                        continue
+                    saw_own = True
+                    expected = _expected_own_outcome(orig, own)
+                    queue = [
+                        {
+                            "resolved": True,
+                            "original_text": orig,
+                            "proposed_text": _DIFF_PROPOSALS[0],
+                            "source_start": line_start,
+                        }
+                    ]
+                    got = decisions.ruling_for(
+                        store, orig, episode=episode, line_start=line_start, queue=queue, source_start=line_start
+                    )
+                    assert got is not None and got["resolved"] is True, (
+                        f"history {history_index}: own ruling in {episode} at {line_start} did not resolve: {own}"
+                    )
+                    shipped = orig if got["verdict"] == "reject" else got["text"]
+                    assert shipped == expected, (
+                        f"history {history_index}: {orig!r} in {episode} at {line_start} "
+                        f"shipped {shipped!r}, expected {expected!r}"
+                    )
+    assert saw_undated and saw_own and saw_no_own

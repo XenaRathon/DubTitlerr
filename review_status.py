@@ -205,6 +205,11 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
     failed_stg = common.failed_stage(stem) if stages else None
 
     # Stage classification
+    hold_reason = None
+    if stamp is None or is_stale:
+        artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
+        if artifact is not None:
+            hold_reason = common.delivery_hold_reason(stem)
     if has_fail:
         stage = "failed"
         last_outcome = "crashed"
@@ -213,7 +218,10 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
         last_outcome = stages.get(failed_stg, {}).get("outcome", "unknown")
     elif stamp is not None and is_stale:
         stage = "stale"
-        last_outcome = _determine_outcome(stages, default="ok" if stamp else "unknown")
+        last_outcome = hold_reason or _determine_outcome(stages, default="ok" if stamp else "unknown")
+    elif hold_reason is not None:
+        stage = "stale"
+        last_outcome = hold_reason
     elif pending_count > 0:
         stage = "pending-review"
         last_outcome = _determine_outcome(stages, default="ok" if stamp else "unknown")

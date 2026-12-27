@@ -1,0 +1,3 @@
+### Fixed
+
+- **The review server stops on SIGTERM (#311), including when it runs as PID 1.** A review-only container started with `--entrypoint python3 /app/review_server.py` has Python as PID 1, where the kernel drops a SIGTERM the process has no handler for, so it ignored the stop and waited out the whole grace period. `serve()` now installs SIGTERM/SIGINT handlers before startup work, stops accepting connections, lets a write already in its handler finish (bounded at 10 seconds), does not wait for idle or long-lived read connections, and exits 0. The shipped all-in-one container stops it cleanly in about a second and waits for that exit before PID 1 finishes.
