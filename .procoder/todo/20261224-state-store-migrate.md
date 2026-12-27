@@ -1,6 +1,6 @@
 # feat(state): census, import, export and prune with byte-exact rollback
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-24
 Type: code
 Review: full
@@ -20,11 +20,39 @@ Test first. Gate: module tests, full suite once, `git diff --name-only origin/ma
 
 ## Acceptance criteria
 
-- [ ] Import then export reproduces every file byte for byte, with modification times.
-- [ ] An interrupted import resumes; deliverables, backups and recovery markers are never touched.
-- [ ] After import and export, no episode is re-transcribed.
+- [x] Import then export reproduces every file byte for byte, with modification times.
+- [x] An interrupted import resumes; deliverables, backups and recovery markers are never touched.
+- [x] After import and export, no episode is re-transcribed.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=282a2feb300450f0aa2be74ccd3fb5a57a4a586d4644e36ba54f877ec85479fa -->
+
+Head: ce03feccfd3caf6e85cb443f199b7945662ed166
+Criteria sha256: fd356b2bc26cbb20ac8f5887f2a0301f04a42476520b426898fe893a60dee150
+
+- reviewer: code-reviewer; review_sha 4c0a526293c7370ac5fea5fdbf62fd6a44660e96; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-state-store-migrate/reviewer-4c0a526.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+- critic: critic; review_sha 4c0a526293c7370ac5fea5fdbf62fd6a44660e96; verdict PASS; file /home/xena/work/code/.team/reviews/20261224-state-store-migrate/critic-4c0a526.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142538062/job/161234607968 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142538062/job/161234608385 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142538062/job/161234608464 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161234824439                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142539290/job/161234606660 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142539431/job/161234606990 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142539431/job/161234606734 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142539431/job/161234607004 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142539431/job/161234607117 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142539431/job/161234606970 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52142539431/job/161234606997 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -243,11 +271,13 @@ prior findings: reviewer-9fbe75f/I1 confirmed
 
 4c0a526 reviewer @ code-reviewer: PASS, verdict file reviews/20261224-state-store-migrate/reviewer-4c0a526.json
 criteria 3/3 met
+
 1. [I1] `state_store.py:39` — info: For the lead, on the pr295-refresh escalation: main added .dubtitles.pending.json, which KINDS/KIND_SUFFIXES (state_store.py:39-72) and Reference.md:99 ('the twelve sidecar kinds') do not cover. Today that is safe. Census, import, export and prune ignore the marker, so it stays in the media tree, and the probe round trip is byte- and mtime-exact with delivery states unchanged. Between import and export, an episode with a sidecar and a matching marker reads as 'work' to merge_pass, while delivered episodes read as 'awaiting-regeneration' with no words to replay, so they are held, not re-transcribed. The gap matters only when a later story makes STATE_DB the source of truth: the marker would be the one per-episode state file left in the tree. Recommend recording that as an issue against the switch-over story rather than widening this PR's schema now.
 2. [I2] `.procoder/todo/20261224-state-store-migrate.md:1` — info: Checks: git-ro HEAD = 4c0a526293c7370ac5fea5fdbf62fd6a44660e96 = REVIEW_SHA; status clean; close-gate --criteria-hash = fd356b2b... matches. Since 7c24281 the first-parent history is two origin/main merges (6d761b84, 4c0a5262) plus task-file commits. show --remerge-diff shows no hunk resolution in either merge (only the pr295-refresh task file differs). Reference.md keeps the branch's State store section (line 91) beside main's pending-marker rows, with no conflict markers. diff origin/main HEAD is the branch's 8 files. Full suite on the merged head with the project venv: 7266 passed, 1 skipped, 402 s. procoder check was not re-run here; it hung on the two reviews before this one today, and the refresh coder's commit hook also timed out at 2 min. The refresh coder's own gate run on a temporary copy reported 0 blocking. Open critic-7c24281 nits N1 (walk_error reason for a vanished directory) and N2 (prune exit code ignores skips) are unchanged and still open.
 
 4c0a526 critic @ critic: PASS, verdict file reviews/20261224-state-store-migrate/critic-4c0a526.json
 criteria 3/3 met
 prior findings: reviewer-4c0a526/I1 confirmed, reviewer-4c0a526/I2 confirmed
+
 1. [N1] `state_store.py:789` — nit: Carry-over of critic-7c24281/N1, still open (state_store.py unchanged): walk_error labels every os.walk error, including FileNotFoundError for a directory removed mid-walk, as 'unreadable directory' and forces census/import exit 1. Fail-closed; naming a vanished directory separately would avoid confusing exits during library curation.
 2. [N2] `state_store.py:1763` — nit: Carry-over of critic-7c24281/N2, still open (state_store.py unchanged): prune exits 0 even when skipped entries report unreadable or cannot-scan parent directories, so an exit-code check treats an incomplete scan as complete. Suggest exit 1 when skipped holds scan/permission failures.
