@@ -319,3 +319,34 @@ def write_outputs(summary, details, json_path=None, markdown_path=None, detail_p
         with open(detail_path, "w", encoding="utf-8", newline="\n") as f:
             for row in details:
                 f.write(json.dumps({DETAIL_MARKER: True, **row}, ensure_ascii=False) + "\n")
+
+
+def name_list_entries(name_list):
+    """NameEntry list from a frozen name-list document.
+
+    A frozen name list is separate from the pipeline glossary: a JSON object with a ``names``
+    list of ``{"name": "Alder", "aliases": ["Aeldor"]}`` objects (a bare string is one name).
+    The canonical name is always an alias; the extra aliases are the reference spellings."""
+    doc = name_list if isinstance(name_list, dict) else {"names": name_list}
+    entries = []
+    for item in doc.get("names") or []:
+        if isinstance(item, str):
+            item = {"name": item}
+        if not isinstance(item, dict):
+            continue
+        raw_name = item.get("name")
+        if not isinstance(raw_name, str) or not raw_name.strip():
+            continue
+        aliases = []
+        _add_alias(aliases, raw_name)
+        raw_aliases = item.get("aliases")
+        if isinstance(raw_aliases, str):
+            raw_aliases = [raw_aliases]
+        if not isinstance(raw_aliases, list):
+            raw_aliases = []
+        for alias in raw_aliases:
+            if isinstance(alias, str):
+                _add_alias(aliases, alias)
+        if aliases:
+            entries.append(NameEntry(raw_name.strip(), tuple(aliases)))
+    return entries
