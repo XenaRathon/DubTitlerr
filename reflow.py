@@ -65,11 +65,15 @@ def is_short(dur: float) -> bool:
     return dur < MIN_DUR - EPS
 
 
-def layout_faults(text: str, dur: float) -> list[str]:
+def layout_faults(text: str, dur: float, *, check_cps: bool = True) -> list[str]:
     """Which display-profile constraints ``text`` violates at ``dur`` seconds; an empty
     list means valid. THE single definition of the profile -- generate.py and repair.py
     both call it, so a repair cannot be accepted against one set of rules and then
-    rejected by another. Line lengths are integer character counts, so only cps needs EPS."""
+    rejected by another. Line lengths are integer character counts, so only cps needs EPS.
+
+    ``check_cps=False`` omits the reading-speed fault for a human's own wording
+    (`correct`/`force`), which may exceed MAX_CPS because it has to say what the audio
+    says. Line length, line count and card character limits are still reported."""
     lines = text.split("\n")
     out = []
     if len(lines) > MAX_LINES:
@@ -78,7 +82,7 @@ def layout_faults(text: str, dur: float) -> list[str]:
         out.append("over_line_len")
     if len(text.replace("\n", " ")) > MAX_CHARS:
         out.append("over_chars")
-    if card_cps(text, dur) > MAX_CPS + EPS:
+    if check_cps and card_cps(text, dur) > MAX_CPS + EPS:
         out.append("over_cps")
     return out
 

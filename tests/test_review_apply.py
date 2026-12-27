@@ -143,16 +143,20 @@ def test_a_missing_conf_json_is_refused_by_name_and_leaves_the_stamp(tmp_path):
 
 
 def test_a_correct_verdict_supplies_the_humans_text_and_still_obeys_fits_card(tmp_path):
-    """C1 in the second actor that writes this file. repair.py refuses an unrenderable
-    `correct`; if the write-back did not, the two writers of the shipped srt would disagree
-    about the one rule that is not negotiable. Sprint 004's lesson: enumerate every actor
-    that writes the same value."""
-    rows = [{"start": 0.0, "end": 2.0, "text": "I saw spondum"}]
-    fits = _muxed(tmp_path, "ep_fit", rows)
-    unfit = _muxed(tmp_path, "ep_unfit", rows)
+    """C1 in the second actor that writes this file. repair.py refuses a `correct` that
+    cannot be displayed (line length, line count, card character limit, or card timing);
+    if the write-back did not, the two writers of the shipped srt would disagree. The unfit
+    card is 1.0s, too short for a two-card split, so the over-length wording cannot ship.
+    Sprint 004's lesson: enumerate every actor that writes the same value."""
+    fits = _muxed(tmp_path, "ep_fit", [{"start": 0.0, "end": 2.0, "text": "I saw spondum"}])
+    unfit = _muxed(tmp_path, "ep_unfit", [{"start": 0.0, "end": 1.0, "text": "I saw spondum"}])
     ok = decisions.record({}, "I saw spondum", "I saw Spandam", "correct", text="I saw Spandam over there")
     too_long = decisions.record(
-        {}, "I saw spondum", "I saw Spandam", "correct", text="I saw Spandam standing over there beside the harbour gate"
+        {},
+        "I saw spondum",
+        "I saw Spandam",
+        "correct",
+        text=("I saw Spandam standing over there beside the harbour gate and the ship had already left port before dawn"),
     )
 
     review_apply.apply_episode(fits, ok, apply=True)
@@ -160,6 +164,58 @@ def test_a_correct_verdict_supplies_the_humans_text_and_still_obeys_fits_card(tm
 
     assert "I saw Spandam over there" in open(fits + SRT).read(), "a renderable correction is written"
     assert "harbour" not in open(unfit + SRT).read(), "the write-back cannot widen a card either"
+
+
+def test_a_correct_over_reading_speed_ships_verbatim_from_the_write_back(tmp_path):
+    """Issue #309 in the write-back writer: a 38-char correction on a 1.797s card
+    (21.1 cps) ships verbatim on its own cue, not refused for reading speed."""
+    orig = "I saw Spandam standing by the gate"
+    correct = "I saw Spandam standing beside the gate"
+    stem = _muxed(
+        tmp_path,
+        "ep_over_cps",
+        [
+            {"start": 100.0, "end": 101.797, "text": orig},
+            {"start": 101.797 + 0.083, "end": 103.0, "text": "The next card."},
+        ],
+    )
+    store = decisions.record({}, orig, "I saw Spandam", "correct", text=correct)
+
+    review_apply.apply_episode(stem, store, apply=True)
+
+    cues = _cues(stem + SRT)
+    assert len(cues) == 2, "one cue for the corrected card plus the next card, no split"
+    assert cues[0][1] == correct, "the human wording ships verbatim"
+    assert cues[0][0] == "00:01:40,000 --> 00:01:41,797", "card timing is untouched"
+
+
+def test_a_force_over_reading_speed_ships_verbatim_from_the_write_back(tmp_path):
+    """The write-back applies a forced human wording too, and reading speed does not refuse it."""
+    orig = "I saw Spandam standing by the gate"
+    forced = "I saw Spandam standing beside the gate"
+    stem = _muxed(tmp_path, "ep_force_over_cps", [{"start": 100.0, "end": 101.797, "text": orig}])
+    store = decisions.record({}, orig, "I saw Spandam standing beside the gate", "force")
+
+    review_apply.apply_episode(stem, store, apply=True)
+
+    cues = _cues(stem + SRT)
+    assert len(cues) == 1
+    assert cues[0][1] == forced
+
+
+def test_a_correct_too_wide_whose_halves_are_fast_still_splits_in_the_write_back(tmp_path):
+    """Line and card-character limits still apply, and the split halves are not refused
+    for reading speed."""
+    too_long = "The captain ordered everyone to abandon ship at once. Nobody thought twice about it."
+    stem = _muxed(tmp_path, "ep_fast_split", [{"start": 0.0, "end": 2.0, "text": "I saw spondum"}])
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "correct", text=too_long)
+
+    review_apply.apply_episode(stem, store, apply=True)
+
+    cues = _cues(stem + SRT)
+    assert len(cues) == 2, "the too-long wording splits across two cues"
+    joined = "\n".join(t for _, t in cues)
+    assert "ordered everyone to abandon" in joined and "thought twice about it" in joined
 
 
 def test_a_correct_too_wide_for_one_line_but_splittable_ships_as_two_cues(tmp_path):

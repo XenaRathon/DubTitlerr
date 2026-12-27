@@ -509,6 +509,8 @@ def _stale_stamped(tmp_path, monkeypatch, leftovers=(), fresh=()):
         p = tmp_path / name
         p.write_text("freshly transcribed, awaiting mux")
         os.utime(p, (stamp_mtime + 60, stamp_mtime + 60))  # written after the stamp
+    if fresh:
+        common.write_pending(str(tmp_path / "ep"), str(v))  # proof this sidecar is fresh work for this video
     monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
     return v
 
@@ -561,13 +563,17 @@ def test_stale_version_file_keeps_a_sidecar_newer_than_its_stamp(monkeypatch, tm
 
 def test_stale_version_file_discards_only_the_leftovers_not_the_fresh_work(monkeypatch, tmp_path):
     """Mid-regeneration state: the old .ass is still lying around from the interrupted
-    previous mux, while the .srt is what this run just transcribed. The old assembly must
-    go (or mux would embed it) and the new transcription must stay -- so the episode ends
-    up correctly waiting on assemble, not re-transcribing."""
-    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"], fresh=["ep.eng.dubtitles.srt"])
+    previous mux; generate parks it first, then writes the fresh .srt with its pending marker.
+    The old assembly must go (or mux would embed it) and the new transcription must stay."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"])
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
+    assert generate.process(str(v)) == "no-eng-dub"  # parks the old .ass
+    assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
+    (tmp_path / "ep.eng.dubtitles.srt").write_text("freshly transcribed, awaiting mux")
+    common.write_pending(str(tmp_path / "ep"), str(v))
     assert generate.process(str(v)) == "already-srt"
-    assert not (tmp_path / "ep.eng.dubtitles.ass").exists()  # last version's assembly
     assert (tmp_path / "ep.eng.dubtitles.srt").exists()  # this run's transcription
+    assert (tmp_path / "ep.dubtitles.pending.json").exists()
 
 
 def test_poison_marked_stale_file_keeps_its_sidecars(monkeypatch, tmp_path):
@@ -1868,8 +1874,16 @@ def test_zero_audio_start_preserves_pre_change_outputs_byte_for_byte(monkeypatch
     monkeypatch.setattr(generate, "audio_start_time", lambda video, idx: 0.0)
     assert generate.process(str(zero)) == "ok"
 
-    for suffix in (generate.SUFFIX, ".dubtitles.conf.json", generate.WORDS_SUFFIX):
+    for suffix in (generate.SUFFIX, ".dubtitles.conf.json"):
         assert (tmp_path / ("baseline" + suffix)).read_bytes() == (tmp_path / ("zero" + suffix)).read_bytes()
+    # The words cache records its own video's size+mtime, so the two files' identities
+    # differ by mtime; everything the zero-offset probe controls must still be identical.
+    baseline_doc = json.loads((tmp_path / ("baseline" + generate.WORDS_SUFFIX)).read_text())
+    zero_doc = json.loads((tmp_path / ("zero" + generate.WORDS_SUFFIX)).read_text())
+    assert baseline_doc.pop("video_mtime") >= 0 and zero_doc.pop("video_mtime") >= 0
+    assert baseline_doc.pop("video_size") == (tmp_path / "baseline.mkv").stat().st_size
+    assert zero_doc.pop("video_size") == (tmp_path / "zero.mkv").stat().st_size
+    assert baseline_doc == zero_doc
 
 
 def test_subframe_audio_start_does_not_shift_or_log(monkeypatch, tmp_path, capsys):
@@ -1999,10 +2013,132 @@ def test_read_words_counts_a_transcribe_version_ahead_of_current_as_a_mismatch(t
     assert rec.counters["words_version_mismatch"] == 1
 
 
+def test_write_words_records_the_video_size_and_mtime(tmp_path):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"original-video-bytes")
+    st = os.stat(video)
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(video))
+    doc = json.load(open(stem + generate.WORDS_SUFFIX))
+    assert doc["video_size"] == st.st_size
+    assert doc["video_mtime"] == pytest.approx(st.st_mtime, abs=1e-6)
+
+
+def test_write_words_finds_the_episode_video_for_identity_when_not_passed(tmp_path):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"original-video-bytes")
+    st = os.stat(video)
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT)
+    doc = json.load(open(stem + generate.WORDS_SUFFIX))
+    assert doc["video_size"] == st.st_size
+    assert doc["video_mtime"] == pytest.approx(st.st_mtime, abs=1e-6)
+    rec = qc.Recorder()
+    assert common.read_words(stem, rec=rec) is not None
+    assert rec.counters["words_reused"] == 1
+
+
+def test_read_words_rejects_words_recorded_for_a_previous_video(tmp_path):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"original-video-bytes")
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(video))
+    video.write_bytes(b"replacement-with-a-different-size")
+    rec = qc.Recorder()
+    assert common.read_words(stem, rec=rec) is None
+    assert rec.counters["words_video_mismatch"] == 1
+
+
+def test_read_words_rejects_words_when_only_the_video_mtime_moved(tmp_path):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"same-size-video-bytes")
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(video))
+    st = os.stat(video)
+    os.utime(video, (st.st_atime, st.st_mtime + 10))
+    rec = qc.Recorder()
+    assert common.read_words(stem, rec=rec) is None
+    assert rec.counters["words_video_mismatch"] == 1
+
+
+def test_read_words_accepts_mtime_jitter_within_the_stamp_tolerance(tmp_path):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"same-size-video-bytes")
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(video))
+    st = os.stat(video)
+    os.utime(video, (st.st_atime, st.st_mtime + 0.5))
+    assert common.read_words(stem) is not None
+
+
+@pytest.mark.parametrize("strip", [("video_size", "video_mtime"), ("video_size",), ("video_mtime",)])
+def test_read_words_treats_missing_or_partial_video_identity_as_legacy_unknown(tmp_path, strip):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"original-video-bytes")
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(video))
+    path = stem + generate.WORDS_SUFFIX
+    doc = json.load(open(path))
+    for key in strip:
+        del doc[key]
+    with open(path, "w") as f:
+        json.dump(doc, f)
+    video.write_bytes(b"replacement-with-a-different-size")
+    rec = qc.Recorder()
+    result = common.read_words(stem, rec=rec)
+    assert result is not None
+    assert rec.counters["words_video_unknown"] == 1
+    assert rec.counters.get("words_video_mismatch", 0) == 0
+
+
+def test_words_recorded_for_a_previous_video_send_that_episode_to_transcribe(tmp_path, monkeypatch):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"original-video-bytes")
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(video))
+    (tmp_path / ("ep.eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:01,000\nOld.\n")
+    video.write_bytes(b"replacement-with-a-different-size")
+    assert generate._tier_for_file(str(video)) == "transcribe"
+    assert generate.process_text(str(video)) == "no-words"
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    pre = generate._preflight_video(str(video))
+    assert isinstance(pre, tuple)
+    assert (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+
+
+def test_legacy_words_without_identity_still_rebuild_on_the_text_tier_after_replacement(tmp_path):
+    words, segments = _clamped_fixture()
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"original-video-bytes")
+    stem = str(tmp_path / "ep")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(video))
+    path = stem + generate.WORDS_SUFFIX
+    doc = json.load(open(path))
+    del doc["video_size"]
+    del doc["video_mtime"]
+    with open(path, "w") as f:
+        json.dump(doc, f)
+    (tmp_path / ("ep.eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:01,000\nOld.\n")
+    video.write_bytes(b"replacement-with-a-different-size")
+    assert common.read_words(stem) is not None
+    assert generate._tier_for_file(str(video)) == "text"
+
+
 def test_partition_todo_and_process_text_request_the_decoder_identity():
     src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "generate.py")).read()
-    assert "read_words(stem, expect=decoder_identity())" in src
-    assert "read_words(stem, rec=rec, expect=decoder_identity())" in src
+    call = "read_words(stem, rec=rec, expect=decoder_identity())"
+    assert src.count(call) >= 2, "both the tier partition and the text replay must pass decoder_identity()"
+    for line in src.splitlines():
+        if "read_words(" in line and "import" not in line and "#" not in line:
+            assert "expect=decoder_identity()" in line
 
 
 def test_build_lastrun_reports_the_words_counters():

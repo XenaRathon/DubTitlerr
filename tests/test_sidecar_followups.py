@@ -91,6 +91,8 @@ def test_park_leaves_this_runs_newer_sidecars_under_output_root(roots):
     media, _ = roots
     stem = str(media / "Show" / "ep02")
     _stamp(stem)
+    video = _write(stem + ".mkv", "video")
+    common.write_pending(stem, video)
     qc = _write(common.out_for(stem + generate.QC_SUFFIX), mtime=NEW)
     generate.park_stale_sidecars(stem)
     assert os.path.exists(qc) and not os.path.exists(qc + generate.STALE_SUFFIX)
