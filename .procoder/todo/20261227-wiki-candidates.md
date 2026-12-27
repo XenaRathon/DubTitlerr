@@ -1,6 +1,6 @@
 # fix(glossary): wiki candidates for multi-word pages and aliases (#166, #167)
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-27
 Type: code
 Review: full
@@ -34,14 +34,41 @@ Found while hand-judging glossary decisions (2026-12-17). The wiki page "Luffy, 
 
 Fix: down-rank or filter candidates whose page is not a character/place/organisation entry (use the wiki's categories or infobox type where available), and never treat a title that only contains the term as a match for a bare name when a page for the name itself exists. Tests with invented titles.
 
-
 ## Acceptance criteria
 
-- [ ] A whole-word match in a multi-word title or alias is offered as a candidate (#166).
-- [ ] A title that only contains a bare name is not chosen over the page for the name itself, shown on real wiki titles including the S1 cases (#167).
-- [ ] A `changelog.d/` fragment is added, user docs are updated where behaviour changes, and `procoder check` and the tests of the touched files pass.
+- [x] A whole-word match in a multi-word title or alias is offered as a candidate (#166).
+- [x] A title that only contains a bare name is not chosen over the page for the name itself, shown on real wiki titles including the S1 cases (#167).
+- [x] A `changelog.d/` fragment is added, user docs are updated where behaviour changes, and `procoder check` and the tests of the touched files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=54636d8cc563d921438a827545c8ab223299d5c870cf8e0b31a7089414a39926 -->
+
+Head: daf1b010b6b1ce3b603f96a79cf7bf87c0eef5c0
+Criteria sha256: ae73f1fa366070962e1447187c4c8c41452dada3607cf63ad98002a27bf26b74
+
+- reviewer: code-reviewer; review_sha 69152401808cd6bfacef46ce82ab78943c5c27d9; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-wiki-candidates/reviewer-6915240.json; findings: 0 blocker, 0 should-fix, 0 nit, 2 info
+- critic: critic; review_sha 69152401808cd6bfacef46ce82ab78943c5c27d9; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-wiki-candidates/critic-6915240.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163385625/job/161301337692 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163385625/job/161301337374 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163385625/job/161301337679 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161301494453                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163387779/job/161301339564 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163387809/job/161301339921 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163387809/job/161301339943 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163387809/job/161301339674 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163387809/job/161301339827 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163387809/job/161301339864 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52163387809/job/161301339839 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -74,10 +101,12 @@ Both issues implemented and the reviewer findings S1 and N1 fixed. Current main 
 
 6915240 reviewer @ code-reviewer: PASS, verdict file reviews/20261227-wiki-candidates/reviewer-6915240.json
 criteria 3/3 met
+
 1. [I1] `glossary_verify.py:1826` — info: reviewer-e7618d9 S1 is fixed. Categories accumulate per title across a chunk's continuation rounds, and each page is classified once, only when the chunk completes. A chunk that fails, or runs out its 12 rounds, leaves its pages unclassified (they rank by title alone) and logs the 'N of M pages classified' line, rather than writing partial types. reviewer-e7618d9 N1 (a) to (e) are fixed: with a fail-loud mutant script (an unapplied mutant now reports NOT APPLIED), the alias chain, acquire wiring, 'other' filter, entity band and slot-count mutants each fail 1 test. Checks: git-ro HEAD = 69152401808cd6bfacef46ce82ab78943c5c27d9 = REVIEW_SHA; status clean; close-gate --criteria-hash = ae73f1fa... matches. Since e7618d9 there are two commits, the lead's review trail ac901a6a and fix 69152401, and the fix touches only glossary_verify.py, the two test files and the Result. Still open for the lead from e7618d9 I2: confirm that Knight of the Sky -> Gan Fall is the page the hand-judged 'Knight' decision meant. The coder's gate run reports '1 out of scope'; which path that is was not checked.
 2. [I2] `.procoder/todo/20261227-wiki-candidates.md:1` — info: For the lead: fix commit 69152401 deleted the task file's whole Review section, including the rendered reviewer-e7618d9 REJECT block (S1, N1, I1, I2). That is outside the coder's 'Result only' scope, and it erases the review trail from the task file. The verdict JSON reviews/20261227-wiki-candidates/reviewer-e7618d9.json is intact. I re-added the Review heading for this verdict; the lead may want to restore the e7618d9 block from ac901a6a's parent and tell the coder to leave Review alone.
 
 6915240 critic @ critic: PASS, verdict file reviews/20261227-wiki-candidates/critic-6915240.json
 criteria 3/3 met
 prior findings: reviewer-6915240/I1 confirmed, reviewer-6915240/I2 confirmed
+
 1. [N1] `tests/test_glossary_verify.py:207` — nit: The continuation test pins that round-2 pages WITHOUT a categories key do not wipe round-1 categories, but not that categories arriving ONLY in round 2 are merged. Verified on a /tmp archive copy: a mutant ignoring categories whenever 'clcontinue' is in params (`if isinstance(categories, list) and "clcontinue" not in params:`) passes all 106 test_glossary_verify.py tests; page_type(cats[:1]) also passed all 106. Production code at glossary_verify.py:1818 correctly extends cats on every round, so this is a test gap only. Let round 2 return one extra category that changes a page's type (e.g. add a non-entity or location category in round 2) and assert the merged classification.
