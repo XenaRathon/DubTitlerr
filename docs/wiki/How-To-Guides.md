@@ -844,7 +844,7 @@ exact copy of an episode does not need to be transcribed again.
 
 1. Open the episode on the review page and choose **Find shared subtitle** under the episode's title.
 2. The page shows the matching entry: the repository and branch, the manifest path, show, season, release title,
-   running time and its difference from your file, the manifest's review status (`reviewed` or `unreviewed`), and
+   running time and its difference from your file, the manifest's review status (`reviewed`, `partially_reviewed` or `unreviewed`), and
    the published paths. A near match is not offered; the page says why (for example, the running time differs).
 3. An **admin** account can choose **Download .ass (signs and songs)** or **Download .srt (dialogue only)**. An
    entry whose manifest has `files.ass: null` offers only the `.srt` button; no `.ass.xz` path is built from the
@@ -879,7 +879,7 @@ does not record matches your encode (the current manifests carry no release fiel
 manifest release is matched on show, episode title, and running time only), that the entry comes from the same source
 file as your video, or that the subtitle text fits your audio (retiming and text fit are #222). The manifest's `source`
 is a size-and-mtime stamp from the publisher's install and is never used to compare your video; the manifest comes from
-a moving branch, not a pinned commit (its content hash is recorded); and the `reviewed`/`unreviewed` status is the
+a moving branch, not a pinned commit (its content hash is recorded); and the `reviewed`/`partially_reviewed`/`unreviewed` status is the
 publisher's label, not a check by this install.
 
 **In the pipeline:** the stamp is a valid `.dubtitles.done` for this exact video (size and mtime) and carries
