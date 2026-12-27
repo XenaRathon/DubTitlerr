@@ -114,8 +114,9 @@ def process(conf_path: str, apply: bool) -> dict:
     # existing marker when the stamp has no identity), never to a freshly statted video.
     old_stamp = read_stamp(stamp)
     write_pending(stem, stamp=old_stamp)
-    remove_own_delivered_sidecar(stem, old_stamp)
     os.remove(stamp)  # LAST -- see the module docstring
+    # After the stamp drop: a failed stamp removal leaves the delivered sidecar guarded by the valid stamp.
+    remove_own_delivered_sidecar(stem, old_stamp)
     return res
 
 

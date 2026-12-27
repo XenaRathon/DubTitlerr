@@ -495,7 +495,10 @@ list_sidecars "$@" |
 	fi
 	_built_ass=$(out_path_for "$stem.eng.dubtitles.ass")
 	_built_srt=$(out_path_for "$stem.eng.dubtitles.srt")
-	if [ ! -f "$_built_ass" ] && [ -f "$_built_srt" ]; then
+	_legacy_srt="$stem.eng.dubtitles.srt"
+	# A pre-OUTPUT_ROOT raw .srt with a fresh pending marker is still work: repair/signs must run before mux delivers it,
+	# not be skipped just because the mirrored .srt does not exist yet.
+	if [ ! -f "$_built_ass" ] && { [ -f "$_built_srt" ] || [ -f "$_legacy_srt" ]; }; then
 		echo "### assemble $stem"
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see
 		# THIS run's outcome (a stale "ok" would otherwise hide a repair that died silently).

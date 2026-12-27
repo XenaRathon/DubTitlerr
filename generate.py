@@ -1635,7 +1635,10 @@ def _preflight_video(video):
         needs_park = _marker_for_another_video(stem, video) or _stored_words_state(stem) == "mismatch"
     if needs_park and not os.path.exists(fail):
         park_stale_sidecars(stem)
-    sidecars = common.subtitle_sidecar_paths(stem, stamp)
+    # "Is there a build?" counts built artifacts (writer path + raw legacy) and ownership-vouched deliveries only.
+    # An unvouched file at the current OUTPUT_SUFFIX may be Bazarr/hand-made, and a pre-#280 sidecar stamp cannot vouch
+    # its file: treating those as already-ass/already-srt deadlocked regeneration after a version bump.
+    sidecars = common.built_subtitle_paths(stem) + common.delivered_sidecar_paths(stem, stamp)
     if any(p.endswith(".ass") and os.path.exists(p) for p in sidecars):  # assembled already -> skip (idempotent)
         return "already-ass"
     if os.environ.get("SKIP_IF_SRT", "1") == "1" and any(p.endswith(".srt") and os.path.exists(p) for p in sidecars):

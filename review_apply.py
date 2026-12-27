@@ -169,7 +169,9 @@ def waiting_state(stem: str, root: str | None = None) -> str:
         return "not-waiting"
     if os.path.exists(safe_stem + STAMP_SUFFIX):
         return "stamped"
-    if common.built_subtitle_exists(safe_stem, ASS_SUFFIX):
+    # Only the writer-path .ass counts, matching merge_pass.sh's assemble check. A legacy raw .ass beside the video
+    # must not hide a newer video from the age guard when the OUTPUT_ROOT .srt is the sidecar merge_pass would build.
+    if os.path.exists(common.out_path(safe_stem + ASS_SUFFIX)):
         return "has-ass"
     video = find_video(safe_stem)
     if video is None:
@@ -362,13 +364,15 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     # Before the stamp is gone, remove the delivered sidecar it proves is ours: once the stamp is dropped mux would
     # see it as a foreign file at the destination and rename our own subtitle to .bak (or leave a second one beside
     # the new delivery when the extension or OUTPUT_SUFFIX changed). A file somebody else rewrote is left alone.
-    common.remove_own_delivered_sidecar(stem, old_stamp)
     # Stamp LAST, and only once the sidecar and marker are on disk. mux.py treats a valid stamp as its
     # only skip guard, so dropping it is what re-opens the episode; dropping it earlier would leave a
-    # window with no stamp AND no sidecar, which merge_pass cannot even find.
+    # window with no stamp AND no sidecar, which merge_pass cannot even find. Remove our old delivered
+    # sidecar AFTER the stamp is gone: if removing the stamp fails, the valid stamp still guards the
+    # delivered file; once the stamp is gone mux._keep_foreign_subtitle matches the delivered copy bytes.
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True
+    common.remove_own_delivered_sidecar(stem, old_stamp)
     return res
 
 

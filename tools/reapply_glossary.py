@@ -194,10 +194,12 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
     stamp = stem + STAMP_SUFFIX
     old_stamp = read_stamp(stamp)
     write_pending(stem, stamp=old_stamp)
-    remove_own_delivered_sidecar(stem, old_stamp)
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True
+    # After the stamp drop: if removing the stamp fails the delivered sidecar stays guarded by the valid stamp;
+    # once the stamp is gone mux._keep_foreign_subtitle still recognises the delivered copy bytes.
+    remove_own_delivered_sidecar(stem, old_stamp)
     return res
 
 

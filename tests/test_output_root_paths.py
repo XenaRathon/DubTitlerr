@@ -158,26 +158,55 @@ def test_sidecar_cross_device_copy_keeps_owner_and_mode(tree, monkeypatch):
     assert tmp_calls[-1][1:] == (os.stat(dest).st_uid, os.stat(dest).st_gid)
 
 
-# --- generate: delivered sidecar with a custom suffix is not re-transcribed --------------------------------------
+# --- generate / mine_glossary: ownership matters, not just the current OUTPUT_SUFFIX -------------------------------
 
 
-@pytest.mark.parametrize("ext, expected", [(".ass", "already-ass"), (".srt", "already-srt")])
-def test_generate_skips_a_delivered_custom_suffix_sidecar_under_separate_output_root(tree, monkeypatch, ext, expected):
+def test_generate_does_not_deadlock_on_a_pre_280_custom_suffix_sidecar_stamp(tree, monkeypatch):
+    """C4a: a stale pre-#280 sidecar stamp records the name but no size/mtime; it cannot vouch the file for parking,
+    but it must not make _preflight_video report already-ass forever."""
     generate = _generate()
     monkeypatch.setenv("OUTPUT_SUFFIX", ".dub.en")
-    _write(tree.stem + ".dub.en" + ext)
-    monkeypatch.setattr(generate, "eng_audio_index", lambda v: (_ for _ in ()).throw(AssertionError("must not probe audio")))
-    assert generate.process(tree.video) == expected
+    _write(tree.stem + ".dub.en.ass")
+    common.write_stamp(tree.stem + STAMP, tree.video, mode="sidecar", sidecar="ep01.dub.en.ass")
+    doc = common.read_stamp(tree.stem + STAMP)
+    del doc["sidecar_size"], doc["sidecar_mtime"]
+    doc["text_version"] = doc["version"] = common.TEXT_VERSION - 1
+    with open(tree.stem + STAMP, "w") as f:
+        json.dump(doc, f)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: None)
+    assert generate.process(tree.video) == "no-eng-dub", "must get past the already-ass guard"
+    assert os.path.exists(tree.stem + ".dub.en.ass"), "the unvouched file is not silently deleted"
 
 
-# --- mine_glossary: a delivered subtitle beside the video skips mining --------------------------------------------
+@pytest.mark.parametrize("suffix, name", [("", "ep01.srt"), (".en", "ep01.en.srt")])
+def test_generate_does_not_skip_a_bazarr_subtitle_at_a_player_suffix(tree, monkeypatch, suffix, name):
+    """C4b: a hand-made/Bazarr file matching OUTPUT_SUFFIX is not our build or a stamped delivery."""
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_SUFFIX", suffix)
+    _write(str(tree.season / name))
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: None)
+    assert generate.process(tree.video) == "no-eng-dub"
+    assert common.delivery_state(tree.stem) == "work"
 
 
-def test_mine_glossary_skips_a_delivered_custom_suffix_sidecar_under_separate_output_root(tree, monkeypatch):
+@pytest.mark.parametrize("suffix, name", [("", "ep01.srt"), (".en", "ep01.en.srt")])
+def test_mine_glossary_does_not_skip_a_bazarr_subtitle_at_a_player_suffix(tree, monkeypatch, suffix, name):
+    import mine_glossary
+
+    monkeypatch.setenv("OUTPUT_SUFFIX", suffix)
+    _write(str(tree.season / name))
+    seen = []
+    monkeypatch.setattr(mine_glossary, "eng_sub_text", lambda v: seen.append(v) or "")
+    mine_glossary._mine(str(tree.media / "Show"), "Show", str(tree.tmp / "Show.json"))
+    assert seen == [tree.video]
+
+
+def test_mine_glossary_skips_our_delivered_custom_suffix_sidecar_recorded_in_the_stamp(tree, monkeypatch):
     import mine_glossary
 
     monkeypatch.setenv("OUTPUT_SUFFIX", ".dub.en")
     _write(tree.stem + ".dub.en.srt")
+    common.write_stamp(tree.stem + STAMP, tree.video, mode="sidecar", sidecar="ep01.dub.en.srt")
     monkeypatch.setattr(mine_glossary, "eng_sub_text", lambda v: (_ for _ in ()).throw(AssertionError("must not mine")))
     mine_glossary._mine(str(tree.media / "Show"), "Show", str(tree.tmp / "Show.json"))
 
@@ -291,6 +320,19 @@ def test_recreate_srt_reads_a_legacy_raw_conf_and_writes_to_output_root(tree):
     _write(tree.stem + CONF, json.dumps([{"start": 0.0, "end": 2.0, "text": "Short."}]))
     out = recreate_srt.recreate(tree.stem + CONF)
     assert out == _out(tree, "ep01" + SRT) and os.path.exists(out)
+
+
+def test_recreate_srt_prefers_the_output_root_conf_over_a_stale_legacy_raw_one(tree):
+    """C2: both confs kept; the mirrored one is the record of truth, not the legacy file beside the video."""
+    import recreate_srt
+
+    _write(tree.stem + CONF, json.dumps([{"start": 0.0, "end": 2.0, "text": "STALE LEGACY"}]))
+    _write(_out(tree, "ep01" + CONF), json.dumps([{"start": 0.0, "end": 2.0, "text": "FRESH OUTPUT"}]))
+    out = recreate_srt.recreate(tree.stem + CONF)
+    assert out == _out(tree, "ep01" + SRT)
+    body = open(out).read()
+    assert "FRESH OUTPUT" in body and "STALE LEGACY" not in body
+    assert open(tree.stem + CONF).read().find("STALE LEGACY") >= 0, "legacy conf is left in place"
 
 
 def test_reapply_glossary_finds_and_rewrites_conf_under_output_root(tree, monkeypatch):
@@ -584,3 +626,105 @@ def test_repair_main_walks_the_output_root_and_maps_the_stem_to_media(tree, monk
     monkeypatch.setattr(sys, "argv", ["repair.py"])
     repair.main()
     assert seen == [tree.stem + CONF]
+
+
+# --- review findings: stamp-drop order, legacy raw assemble, waiting_state/merge_pass agreement -------------------
+
+
+def _delivered_with_conf(tree, cards, srt_text="1\n00:00:01,000 --> 00:00:02,000\nI saw spondum\n\n"):
+    _write(_out(tree, "ep01" + SRT), srt_text)
+    _write(_out(tree, "ep01" + CONF), json.dumps(cards))
+    common.write_pending(tree.stem, tree.video)
+    assert mux.process(tree.video, apply=True) == "sidecar"
+    return tree.stem + SRT
+
+
+def test_apply_stamp_removal_failure_keeps_the_delivered_sidecar(tree, monkeypatch):
+    """C1: a failed os.remove(stamp) must not leave a valid stamp with the delivered sidecar already deleted."""
+    delivered = _delivered_with_conf(tree, [{"start": 0.0, "end": 2.0, "text": "I saw spondum"}])
+    store = decisions.record({}, "I saw spondum", "I saw Spandam", "correct", text="I saw Spandam")
+    stamp = tree.stem + STAMP
+    real_remove = os.remove
+
+    def fail_stamp(path, *a, **k):
+        if os.path.abspath(path) == os.path.abspath(stamp):
+            raise OSError("read-only")
+        return real_remove(path, *a, **k)
+
+    monkeypatch.setattr(review_apply.os, "remove", fail_stamp)
+    with pytest.raises(OSError):
+        review_apply.apply_episode(tree.stem, store, apply=True, root=str(tree.media))
+    assert os.path.exists(delivered), "delivered sidecar survives the failed stamp removal"
+    assert os.path.exists(stamp)
+    assert os.path.exists(common.out_path(tree.stem + common.PENDING_SUFFIX))
+
+
+def test_reapply_glossary_stamp_removal_failure_keeps_the_delivered_sidecar(tree, monkeypatch):
+    from tools import reapply_glossary as rg
+
+    gdir = tree.tmp / "glossaries"
+    gdir.mkdir()
+    _write(str(gdir / "Show.json"), json.dumps({"show": "Show", "names": ["Haki"], "hard_fixes": {"hockey": "Haki"}}))
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
+    delivered = _delivered_with_conf(tree, [{"text": "He used hockey", "start": 0.0, "end": 1.0}])
+    stamp = tree.stem + STAMP
+    real_remove = os.remove
+
+    def fail_stamp(path, *a, **k):
+        if os.path.abspath(path) == os.path.abspath(stamp):
+            raise OSError("read-only")
+        return real_remove(path, *a, **k)
+
+    monkeypatch.setattr(rg.os, "remove", fail_stamp)
+    with pytest.raises(OSError):
+        rg.process(tree.stem + CONF, apply=True, samples=[])
+    assert os.path.exists(delivered)
+    assert os.path.exists(stamp)
+    assert os.path.exists(common.out_path(tree.stem + common.PENDING_SUFFIX))
+
+
+def test_reopen_for_signs_stamp_removal_failure_keeps_the_delivered_sidecar(tree, monkeypatch):
+    from tools import reopen_for_signs as rfs
+
+    delivered = _delivered_with_conf(tree, [{"start": 0.0, "end": 2.0, "text": "I saw Spandam"}])
+    stamp = tree.stem + STAMP
+    real_remove = os.remove
+
+    def fail_stamp(path, *a, **k):
+        if os.path.abspath(path) == os.path.abspath(stamp):
+            raise OSError("read-only")
+        return real_remove(path, *a, **k)
+
+    monkeypatch.setattr(rfs.os, "remove", fail_stamp)
+    with pytest.raises(OSError):
+        rfs.process(tree.stem + CONF, apply=True)
+    assert os.path.exists(delivered)
+    assert os.path.exists(stamp)
+    assert os.path.exists(common.out_path(tree.stem + common.PENDING_SUFFIX))
+
+
+def test_waiting_state_ignores_a_legacy_raw_ass_when_the_output_srt_is_older_than_the_video(tree):
+    """C5: waiting_state must agree with merge_pass's writer-path .ass check, so video-newer still refuses."""
+    srt = _write(_out(tree, "ep01" + SRT))
+    _write(tree.stem + ASS)
+    os.utime(srt, (1_700_000_000, 1_700_000_000))
+    assert review_apply.waiting_state(tree.stem, str(tree.media)) == "video-newer"
+    out = review_apply.queue_waiting(str(tree.media), apply=False)
+    assert out["waiting"] == 0
+    assert out["stale"] == [{"stem": "Show/Season 1/ep01", "reason": "video-newer"}]
+
+
+def test_merge_pass_assembles_a_legacy_raw_srt_with_a_fresh_pending_marker(tree):
+    """C3: a pre-OUTPUT_ROOT raw .srt with a fresh pending marker must go through repair and signs before delivery."""
+    app, bindir = _merge_app(tree.tmp)
+    calls = tree.tmp / "calls.log"
+    _write(tree.stem + SRT)
+    common.write_pending(tree.stem, tree.video)
+    os.replace(common.out_path(tree.stem + common.PENDING_SUFFIX), tree.stem + common.PENDING_SUFFIX)
+    res, logged = _merge_pass(tree, app, bindir, calls)
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert logged == [
+        f"repair {tree.stem}.dubtitles.conf.json",
+        f"signs {tree.stem}.eng.dubtitles.srt",
+    ], (logged, res.stdout)
+    assert os.path.exists(tree.stem + STAMP)

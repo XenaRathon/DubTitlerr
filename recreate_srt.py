@@ -22,9 +22,14 @@ def recreate(conf: str) -> str | None:
     srt = common.out_path(stem + ".eng.dubtitles.srt")
     if os.path.exists(srt):
         return None
-    conf_path = conf if os.path.exists(conf) else common.out_path(stem + CONF_SUFFIX)
-    if not os.path.exists(conf_path) and os.path.exists(stem + CONF_SUFFIX):
-        conf_path = stem + CONF_SUFFIX  # pre-OUTPUT_ROOT conf left beside the video
+    # Prefer the OUTPUT_ROOT conf: a legacy raw conf beside the video is kept (never silently deleted), but once a
+    # newer mirrored conf exists it is the record of truth. Fall back to the passed/raw path only when no mirror copy exists.
+    conf_path = common.out_path(stem + CONF_SUFFIX)
+    if not os.path.exists(conf_path):
+        if os.path.exists(conf):
+            conf_path = conf
+        elif os.path.exists(stem + CONF_SUFFIX):
+            conf_path = stem + CONF_SUFFIX  # pre-OUTPUT_ROOT conf left beside the video
     d = json.load(open(conf_path))
     # conf.json stores text FLATTENED (generate.py replaces '\n' with ' '), so re-wrap
     # here -- same defect, same fix as repair.py's srt rewrite. Without it every episode

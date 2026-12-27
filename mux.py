@@ -72,7 +72,6 @@ from common import (
     clear_pending,
     delivered_copy_path,
     delivered_sidecar_paths,
-    delivered_subtitle_paths,
     delivery_hold_reason,
     delivery_state,
     find_video,
@@ -751,7 +750,8 @@ def sub_source(stem):
     always was. The returned path is where the file is, which is not necessarily beside the video."""
     paths = [out_path(stem + suff) for suff in (ASS_SUFFIX, SRT_SUFFIX)]
     stamp = read_stamp(stem + STAMP_SUFFIX)
-    for path in delivered_subtitle_paths(stem, stamp) + [stem + ASS_SUFFIX, stem + SRT_SUFFIX]:
+    recorded = recorded_sidecar_path(stem, stamp)
+    for path in ([recorded] if recorded else []) + [stem + ASS_SUFFIX, stem + SRT_SUFFIX]:
         if path not in paths:
             paths.append(path)
     for path in paths:

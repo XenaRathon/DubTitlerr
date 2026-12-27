@@ -312,33 +312,21 @@ def built_subtitle_paths(stem: str) -> list[str]:
     return paths
 
 
-def delivered_subtitle_paths(stem: str, stamp: dict | None = None) -> list[str]:
-    """Sidecars delivered beside the video: the current OUTPUT_SUFFIX names, plus any name the stamp recorded."""
-    paths = []
-    try:
-        for suffix in BUILT_SUBTITLE_SUFFIXES:
-            p = sidecar_target(stem, stem + suffix)
-            if p not in paths:
-                paths.append(p)
-    except ValueError:
-        pass  # invalid OUTPUT_SUFFIX is refused by the delivery stages; readers keep the built names
+def subtitle_sidecar_paths(stem: str, stamp: dict | None = None) -> list[str]:
+    """Paths that prove this episode has our subtitle: built paths plus the delivered path the stamp claims it shipped.
+
+    A file that merely matches the current OUTPUT_SUFFIX is NOT included: that name may belong to Bazarr or a hand-made
+    subtitle (especially with OUTPUT_SUFFIX empty or a player suffix). Use delivered_sidecar_paths to vouch a recorded
+    delivery by size+mtime; use built_subtitle_paths to ask only whether a build exists."""
+    paths = built_subtitle_paths(stem)
     recorded = recorded_sidecar_path(stem, stamp)
     if recorded and recorded not in paths:
         paths.append(recorded)
     return paths
 
 
-def subtitle_sidecar_paths(stem: str, stamp: dict | None = None) -> list[str]:
-    """Every path that can hold this episode's subtitle: built (writer then raw legacy) and delivered beside the video."""
-    paths = built_subtitle_paths(stem)
-    for p in delivered_subtitle_paths(stem, stamp):
-        if p not in paths:
-            paths.append(p)
-    return paths
-
-
 def existing_subtitle_sidecar(stem: str, stamp: dict | None = None) -> str | None:
-    """The first existing subtitle path for this episode (built or delivered), or None."""
+    """The first existing subtitle path for this episode (built, or the delivered path the stamp claims), or None."""
     for p in subtitle_sidecar_paths(stem, stamp):
         if os.path.exists(p):
             return p
@@ -346,7 +334,7 @@ def existing_subtitle_sidecar(stem: str, stamp: dict | None = None) -> str | Non
 
 
 def has_subtitle_sidecar(stem: str, stamp: dict | None = None) -> bool:
-    """Whether this episode already has a subtitle, built under OUTPUT_ROOT or delivered beside the video."""
+    """Whether this episode already has a subtitle: built under OUTPUT_ROOT/legacy, or delivered as the stamp records."""
     return existing_subtitle_sidecar(stem, stamp) is not None
 
 
