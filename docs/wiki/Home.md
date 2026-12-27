@@ -75,24 +75,24 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.1` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.2` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.1
+## What's new in 0.5.2
 
-0.5.1 is a patch release. Speech recognition defaults to local faster-whisper, and existing subtitles and stamps are unchanged. Coming from 0.4.8 or earlier? Read the [0.5.0 changelog section](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) too: 0.5.0 added opt-in Gemini speech recognition and changed the subtitle publisher.
+0.5.2 is a patch release. Speech recognition defaults to local faster-whisper, and existing subtitles and stamps are unchanged. Coming from 0.5.0 or earlier? Read the [0.5.1](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) and [0.5.0](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) changelog sections too: 0.5.1 changed how a rebuild treats your review decisions, and 0.5.0 added opt-in Gemini speech recognition.
 
-- **Review decisions survive a rebuild.** When the model proposes different wording, a rebuild in the episode where you made a ruling ships your saved outcome (typed correction, forced or accepted wording, or the original text after a rejection). An exact match of the ruled pair still applies across the show as before. The model's new proposal is queued as `verdict_stale_proposal` (all-reasons view). A correction too long for its card keeps the original text: flagged as `decision_unfittable` in the default view, or `verdict_unfittable` in the all-reasons view when repair skipped that card.
-- **Rebuilt on 0.5.0?** Upgrading does not fix an episode 0.5.0 already rebuilt. On 0.5.1 press **Apply decisions to this episode** for that episode again and wait for the merge pass. Lines whose review queue row is still marked resolved get their saved ruling back. If a row was reopened or superseded, save your verdict on that line again first. If the page says no rebuild was queued, queue the episode from the Runs page.
-- **Publisher fix.** The subtitle publisher and its helper scripts close stdin for child processes, so ffmpeg/ffprobe can no longer read show names from the publisher's loop and drop shows ([#303](https://github.com/XenaRathon/DubTitlerr/issues/303)).
-- **Unchanged pipeline versions.** `TRANSCRIBE_VERSION` stays 4 and `TEXT_VERSION` stays 12, so stamps and subtitles stay valid.
-- **Known issues.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes. An old subtitle can be delivered as current after a video is replaced or its completion stamp is removed ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279); a fix is planned).
+- **Your own wording is not refused for reading speed.** A correction or forced wording you type may read faster than the usual limit. Line length, line count and the card's character limit still apply, and machine proposals keep the reading-speed limit.
+- **An old subtitle is never passed off as current.** If a video is replaced or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until it is replaced. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again.
+- **The review server stops promptly** on `docker stop`, including in a review-only container.
+- **No credentials in the settings report.** A URL value with a user name or password has the credentials removed and the rest shown. A value it cannot parse, or one that carries user info without `scheme://`, shows as `[unparseable url]`.
+- **Known issue.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
 
-The [0.5.1 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) has the full list.
+The [0.5.2 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#052---2026-12-27) has the full list.
 
 ## Roadmap
 
