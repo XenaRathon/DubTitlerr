@@ -7,17 +7,21 @@ Review: full
 Route: none
 Assigned: coder2 (code-coder2), reviewer: (code-critic), critic: (code-critic2)
 Reason: approved overnight run (user 2026-12-26).
-Owns: generate.py, merge_pass.sh and the delivery code they call, their tests, docs, changelog.d/, this file (Result only)
+Owns: generate.py, merge_pass.sh, mux.py and the delivery code they call, review_server.py, web/, their tests, docs, changelog.d/, this file (Result only)
 Checkout: /home/xena/work/code/DubTitlerr-sidecar (worktree, branch `fix/deleted-sidecar`)
 
 ## Description
 
 Read the repo AGENTS.md first. Issue #280 (https://github.com/XenaRathon/DubTitlerr/issues/280): found by code reading, not reproduced. Write a failing test first; if it does not reproduce, change nothing and show why. Re-deliver only from data already stored for the episode: never start a transcription or a model call because a file is missing, and never for more than the episodes whose sidecar is gone. Under Result, say what a user who deleted a subtitle on purpose would see.
 
+User decision 2026-12-27: a deleted subtitle is made again ONLY when asked for on the review page, never automatically. This replaces the automatic re-delivery built earlier on this branch; keep what still serves the on-request action and remove the rest. Findings to fix: /home/xena/work/code/.team/reviews/20261227-deleted-sidecar/critic-fe86ca6.json. Reuse the existing button and request patterns in web/; no new visual style.
+
 ## Acceptance criteria
 
-- [ ] A test that fails on main shows a deleted sidecar is delivered again in sidecar mode.
+- [ ] No pass re-delivers a deleted sidecar on its own (test).
+- [ ] The review page shows that an episode's delivered sidecar is missing and offers an action to make it again, behind the same login and role as other write actions; it delivers from stored data with every human correction (tests).
 - [ ] No transcription or model call is triggered by it, and mux mode is unchanged (tests).
+- [ ] A failed re-delivery leaves no new file beside the video, and a stale stored copy or a size-only match never ships text that lacks a correction (tests; critic-fe86ca6.json S1, N1, N2).
 - [ ] A `changelog.d/` fragment is added and `procoder check` and the tests of the touched files pass.
 
 ## Evidence
@@ -78,3 +82,16 @@ Outcome: resolved reviewer B1 and N1. Re-delivery now restores a byte-exact copy
 #### Escalations
 
 - None.
+
+fe86ca6 reviewer @ code-critic: PASS, verdict file reviews/20261227-deleted-sidecar/reviewer-fe86ca6.json
+criteria 3/3 met
+1. [N1] `mux.py:924` — nit: A failed copy write leaves the previous delivery's copy in place, and the warning text is wrong about what happens next. _store_delivered_copy runs after the new stamp is written; on OSError it only logs 'a later delete will use stored data'. In fact the stale copy is restored if its size equals the new stamp's. Reproduced with dummy text: v1 'Zolo.' is delivered and copied; v2 'Zoro.' is delivered while the copy write raises OSError; after deleting the .srt, mux.process returns 'sidecar' and ships 'Zolo.'. This needs a copy write that fails after an earlier one worked (for example a disk filling up), so it is rare. Fix: on failure, remove the old copy, so the legacy rebuild and its size check run instead, or write the copy before the stamp.
+2. [N2] `mux.py:1160` — nit: The legacy rebuild (deliveries from before this change, which is every existing install's library) proves it matches the shipped file by byte size alone. Most subtitle fixes keep the length: a name respelled ('Zolo' to 'Zoro'), a case change, a swapped punctuation mark. So a rebuild that misses a shipped correction of the same length still passes. Old stamps record only size and mtime, so nothing stronger is available for them. But the changelog's 'raw ASR is never shipped over what was delivered' claims more than the check proves; say 'refuses when the size differs' instead.
+3. [I1] `mux.py:1160` — info: Not measured: how often the legacy rebuild of an already-delivered episode matches the stamped size on a real library. Episodes whose repair returned 'clean' shipped the .srt that generate wrote, not repair's render, so they may always be refused. The outcome is safe (a logged refusal, no subtitle), but for existing libraries #280 may only partly go away until each episode is delivered again. Worth one dry run on her library after release.
+
+fe86ca6 critic @ code-critic2: REJECT, verdict file reviews/20261227-deleted-sidecar/critic-fe86ca6.json
+criteria 3/3 met
+prior findings: N1 confirmed, N2 confirmed, I1 refuted
+1. [S1] `mux.py:1153` — should-fix: A failed legacy .ass rebuild leaves its intermediate dialogue-only .srt beside the video even though re-delivery reports failure. In _rebuild_deleted_sidecar, srt_out is removed on the success path (line 1129) and on the final size mismatch (line 1161), but the early returns when dub_signs_merge cannot be imported (line 1114) or returns non-ok/build-error (line 1153) leave stem.eng.dubtitles.srt in place. Reproduced at fe86ca6: legacy .ass delivery (stored copy removed), delete the .ass, dub_signs_merge.build returns ('build-error', 0, 0) -> mux.process returns 'no-stored-subtitle' and logs a WARNING, yet <stem>.eng.dubtitles.srt exists beside the video (and .ass does not). Players/Bazarr can pick that file up as the episode's English subtitle -- the demoted dialogue-only .srt outcome mux.py's own signs-regression guard (line 1345) exists to prevent -- and it sits there on every failing retry. Fix: remove srt_out (and any part file) on those early failure returns too, as the size-mismatch refusal already does.
+2. [N1] `mux.py:924` — nit: Confirmed reviewer N1 by independent reproduction: _store_delivered_copy runs after write_stamp and leaves the old copy on OSError. Delivered v1 ('Zolo.'), re-delivered same-length v2 ('Zoro.') with the copy write raising OSError('disk full'), deleted the .srt, and mux.process restored 'Zolo.' from the stale copy (its byte size equals the new stamp's sidecar_size). Removing the old copy on failure or writing it before the stamp fixes both the stale restore and the misleading warning text.
+3. [N2] `mux.py:1160` — nit: Confirmed reviewer N2 and made the missed-correction case concrete: on a legacy rebuild where repair-summary.json is unreadable/corrupt, the model repair is not replayed, yet a same-length correction ('Zolo is here.' shipped as 'Zoro is here.') passes the byte-size check and delivers 'Zolo is here.' (reproduced: mux.process returned 'sidecar' and wrote the raw text). The changelog's closing claim 'so raw ASR is never shipped over what was delivered' overstates what a size-only check proves; reword to say it refuses when the size differs.
