@@ -14,5 +14,6 @@ A reviewer can open every card of an episode, not only the ones repair queued, a
 - [ ] Any card of an episode can be given a verdict from the review page, and the next apply uses it.
 - [ ] The declare button is available only when no queued line is open, and asks for confirmation before it records anything.
 - [ ] A declared episode is marked fully reviewed when shared; any other is not.
+- [ ] The declaration is dropped if the pipeline later changes any card (new transcription, repair or glossary pass).
 
 ## Evidence
