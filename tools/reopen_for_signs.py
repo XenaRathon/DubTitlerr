@@ -48,7 +48,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import recreate_srt  # noqa: E402
-from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, log  # noqa: E402
+from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, log, read_stamp, write_pending  # noqa: E402
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
@@ -96,6 +96,9 @@ def process(conf_path: str, apply: bool) -> dict:
     if res["stale_ass"]:
         os.remove(ass)
 
+    # Marker before the stamp drop; bound to the video the old stamp described (or an
+    # existing marker when the stamp has no identity), never to a freshly statted video.
+    write_pending(stem, stamp=read_stamp(stamp))
     os.remove(stamp)  # LAST -- see the module docstring
     return res
 
