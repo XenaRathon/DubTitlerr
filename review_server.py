@@ -631,6 +631,48 @@ def shared_id(show: str, key_orig: str, key_prop: str) -> str:
     return hashlib.sha256(json.dumps([show, key_orig, key_prop]).encode()).hexdigest()[:16]
 
 
+def _shared_rows_with_targets():
+    """Build the shared rows and map each row id to the sorted episode stems it lists."""
+    groups: dict = {}
+    stores: dict = {}
+    for stem in known_stems():
+        show = show_for(stem)
+        if not show:
+            continue  # a decision has nowhere to go without one, so there is nothing to offer
+        for e in unresolved.undecided(open_entries(stem), _store_for(stem, stores)):
+            if e.get("stage") != "repair_applied":
+                continue
+            orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
+            g = groups.setdefault((show, decisions.key(orig), decisions.key(prop)), {"stems": set(), "e": e})
+            g["stems"].add(stem)
+    rows = []
+    targets = {}
+    for (show, _ko, _kp), g in groups.items():
+        if len(g["stems"]) < 2:
+            continue  # a line in one episode is that episode's question, not a shared one
+        e = g["e"]
+        sid = shared_id(show, _ko, _kp)
+        rows.append(
+            {
+                "id": sid,
+                "show": show,
+                "original_text": e.get("original_text", ""),
+                "proposed_text": e.get("proposed_text", ""),
+                "episodes": len(g["stems"]),
+                "risk": risk_class(e.get("original_text", ""), e.get("proposed_text", "")),
+                "offered": list(OFFERED[("repair_applied", "accepted")]),
+            }
+        )
+        targets[sid] = sorted(g["stems"])
+    # Deterministic display order (most-repeated first clears the most work per decision). `pair` is only the row's position in
+    # THIS rendering, for the page's sort tie-break: it moves whenever another row disappears, so nothing is ever written by it.
+    # What a verdict names is `id`, the hash of the exact text pair, which does not move.
+    rows.sort(key=lambda r: (-r["episodes"], RISK_ORDER.get(r["risk"], 1), r["show"], r["original_text"]))
+    for i, r in enumerate(rows):
+        r["pair"] = i
+    return rows, targets
+
+
 def handle_shared() -> dict:
     """Every still-open line that appears in MORE than one episode, listed once.
 
@@ -647,51 +689,16 @@ def handle_shared() -> dict:
 
     Only `repair_applied`. A guard refusal left the ASR text in place and asks the separate
     audit question; batching those across episodes would hide which release they came from."""
-    groups: dict = {}
-    stores: dict = {}
-    for stem in known_stems():
-        show = show_for(stem)
-        if not show:
-            continue  # a decision has nowhere to go without one, so there is nothing to offer
-        for e in unresolved.undecided(open_entries(stem), _store_for(stem, stores)):
-            if e.get("stage") != "repair_applied":
-                continue
-            orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
-            g = groups.setdefault((show, decisions.key(orig), decisions.key(prop)), {"stems": set(), "e": e})
-            g["stems"].add(stem)
-    rows = []
-    for (show, _ko, _kp), g in groups.items():
-        if len(g["stems"]) < 2:
-            continue  # a line in one episode is that episode's question, not a shared one
-        e = g["e"]
-        rows.append(
-            {
-                "id": shared_id(show, _ko, _kp),
-                "show": show,
-                "original_text": e.get("original_text", ""),
-                "proposed_text": e.get("proposed_text", ""),
-                "episodes": len(g["stems"]),
-                "risk": risk_class(e.get("original_text", ""), e.get("proposed_text", "")),
-                "offered": list(OFFERED[("repair_applied", "accepted")]),
-            }
-        )
-    # Deterministic display order (most-repeated first clears the most work per decision). `pair` is only the row's position in
-    # THIS rendering, for the page's sort tie-break: it moves whenever another row disappears, so nothing is ever written by it.
-    # What a verdict names is `id`, the hash of the exact text pair, which does not move.
-    rows.sort(key=lambda r: (-r["episodes"], RISK_ORDER.get(r["risk"], 1), r["show"], r["original_text"]))
-    for i, r in enumerate(rows):
-        r["pair"] = i
+    rows, _targets = _shared_rows_with_targets()
     return {"pairs": rows}
 
 
 def handle_shared_decide(verdicts: list) -> dict:
     """Record verdicts from the shared list. One store write per show.
 
-    NO QUEUE FILE IS TOUCHED, and that is the design rather than an omission: the verdict is
-    show-wide, and unresolved.undecided already hides a settled line wherever it appears --
-    including in mux.held_for_review, which has trusted the verdict over the queue flag since
-    [S-6]. Marking 24 episodes' rows resolved would be 24 rewrites to reach a state the
-    pipeline already agrees on.
+    A Shared lines ruling records scoped entries for every episode and occurrence the shared
+    list shows -- and for no other episode -- and resolves those listed queue rows, so a
+    rebuild's own-resolved-queue gate accepts the ruling for every occurrence it names.
 
     The client sends the stable `id` of a pair this module issued, never the text and never a list offset. A client is not a trust
     boundary, and accepting raw text here would let it write a decision for any line in the show -- including one nobody was ever
@@ -701,13 +708,14 @@ def handle_shared_decide(verdicts: list) -> dict:
     errors: list = []
     by_show: dict = {}
     with _WRITE_LOCK:
-        rows = {r["id"]: r for r in handle_shared()["pairs"]}
+        rows, targets = _shared_rows_with_targets()
+        rows_by_id = {r["id"]: r for r in rows}
         for d in verdicts if isinstance(verdicts, list) else []:
             if not isinstance(d, dict):
                 errors.append({"id": None, "error": "not a verdict"})
                 continue
             sid, verdict = d.get("id"), str(d.get("verdict", ""))
-            if not isinstance(sid, str) or sid not in rows:
+            if not isinstance(sid, str) or sid not in rows_by_id:
                 errors.append(
                     {
                         "id": sid if isinstance(sid, str) else None,
@@ -715,26 +723,68 @@ def handle_shared_decide(verdicts: list) -> dict:
                     }
                 )
                 continue
-            r = rows[sid]
+            r = rows_by_id[sid]
             if verdict not in r["offered"]:
                 errors.append({"id": sid, "error": "verdict not offered for this entry"})
                 continue
             if verdict == "correct" and decisions.is_blank(d.get("text", "")):
                 errors.append({"id": sid, "error": "a correction needs text; the line stays on the page"})
                 continue
-            by_show.setdefault(r["show"], []).append((r, verdict, str(d.get("text", ""))))
+            by_show.setdefault(r["show"], []).append((r, verdict, str(d.get("text", "")), targets.get(sid, [])))
         saved, ddir = 0, decisions.DECISIONS_DIR
         for show, wanted in by_show.items():
             with decisions.locked(show, ddir):
                 store = decisions.load(show, ddir)
-                for r, verdict, text in wanted:
-                    store = decisions.record(store, r["original_text"], r["proposed_text"], verdict, text=text)
+                stored_rows = []
+                for r, verdict, text, stems in wanted:
+                    orig, prop = r["original_text"], r["proposed_text"]
+                    ok = True
+                    for stem in stems:
+                        starts = unresolved.card_starts(stem).get(decisions.key(orig), [])
+                        for line_start in starts or [None]:
+                            store = decisions.record(
+                                store,
+                                orig,
+                                prop,
+                                verdict,
+                                text=text,
+                                episode=stem,
+                                line_start=line_start,
+                                clear_removals=False,
+                            )
+                            if decisions.lookup_scoped(store, orig, prop, episode=stem, line_start=line_start) is None:
+                                ok = False
+                                errors.append(
+                                    {"id": r["id"], "error": f"the verdict for {os.path.basename(stem)} could not be stored"}
+                                )
+                    stored_rows.append((r, verdict, stems, ok))
                 if not decisions.save(store, show, ddir):
                     # Named per show, not swallowed: with two shows on the page one store
                     # can fail while the other lands, and the reviewer must know which.
                     errors.append({"id": None, "error": f"the decisions for {show} could not be saved"})
                     continue
-                saved += len(wanted)
+                saved += sum(1 for _r, _v, _stems, ok in stored_rows if ok)
+                for r, verdict, stems, ok in stored_rows:
+                    if not ok:
+                        continue
+                    orig, prop = r["original_text"], r["proposed_text"]
+                    okey, pkey = decisions.key(orig), decisions.key(prop)
+                    for stem in stems:
+                        qitems = unresolved.items(stem)
+                        updates = [
+                            (i, verdict != "reject", "")
+                            for i, e in enumerate(qitems)
+                            if e.get("stage") == "repair_applied"
+                            and not e.get("resolved")
+                            and decisions.key(e.get("original_text", "")) == okey
+                            and decisions.key(e.get("proposed_text", "")) == pkey
+                        ]
+                        if updates and not unresolved.resolve_many(stem, updates):
+                            errors.append(
+                                {"id": r["id"], "error": f"the queue entry for {os.path.basename(stem)} could not be resolved"}
+                            )
+                        if updates:
+                            forget(stem)
     return {"saved": saved, "errors": errors}
 
 
@@ -878,6 +928,12 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     if not remaining_starts(store, orig, prop):
                         updates.append((index, False, note))
                     continue
+                # New text-pair rulings record their episode and line start so a rebuild can
+                # match this episode's own line rather than applying the pair show-wide.
+                # The client omits line_start for ordinary verdicts; when the queue row
+                # stands for several remaining starts, record one scoped entry per start
+                # so every occurrence keeps the ruling (S3).
+                scopes = [line_start] if line_start is not None else (remaining_starts(store, orig, prop) or [None])
                 active_removals = [
                     r
                     for r in decisions.removals_for(store, ep)
@@ -886,24 +942,31 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 # A verdict on a repeated line's twin must not clear another occurrence's
                 # removal. Without an explicit line_start, leave active removals intact; with
                 # one, decisions.record clears only a removal on that same line.
-                clear_episode = ep if (line_start is not None or not active_removals) else ""
-                store = decisions.record(
-                    store,
-                    orig,
-                    prop,
-                    verdict,
-                    text=text,
-                    note=note,
-                    episode=clear_episode,
-                    line_start=line_start,
-                )
-                stored = decisions.lookup(store, orig, prop)
-                if stored is None:
+                stored_entries = []
+                for scope_start in scopes:
+                    clear_removals = scope_start is not None or not active_removals
+                    store = decisions.record(
+                        store,
+                        orig,
+                        prop,
+                        verdict,
+                        text=text,
+                        note=note,
+                        episode=ep,
+                        line_start=scope_start,
+                        clear_removals=clear_removals,
+                    )
+                    stored = decisions.lookup_scoped(store, orig, prop, episode=ep, line_start=scope_start)
+                    if stored is None:
+                        stored_entries = []
+                        break
+                    stored_entries.append(stored)
+                if not stored_entries:
                     # Counted as saved only once the verdict is in the store (record() refuses an unusable pair or verdict).
                     errors.append({"index": index, "error": "the verdict could not be stored; the entry stays pending"})
                     continue
                 saved_count += 1
-                updates.append((index, stored.get("verdict") != "reject", note))
+                updates.append((index, stored_entries[0].get("verdict") != "reject", note))
             if not saved_count:
                 return {"saved": 0, "show": show, "errors": errors, "queue_cleared": False}
             if not decisions.save(store, show, ddir):

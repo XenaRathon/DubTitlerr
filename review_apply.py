@@ -13,23 +13,31 @@ of the shipped dialogue is inside the mkv. A write-back that tried to EDIT the e
 would therefore refuse every episode in the population it was written for.
 
 So this does not edit; it re-opens. merge_pass.sh finds work by globbing for
-`*.eng.dubtitles.srt`/`.ass` (merge_pass.sh:56), and with an srt present and no ass it
-re-runs repair.py (merge_pass.sh:59) -- which consults the decision store and settles every
-reviewed line. Writing a fresh srt from conf.json and dropping the stamp is exactly what
-puts the episode back in that queue. Reproducing repair's output here would be both
-redundant and a second place for the verdict logic to drift.
+`*.eng.dubtitles.srt`/`.ass`, and with an srt present and no ass it re-runs repair.py --
+which consults the decision store and resolves every line this episode's own queue has
+resolved to its human outcome (the newest dated own ruling that applies, whether
+line-specific or episode-wide; a line-specific ruling only breaks an exact tie, and an
+episode-scoped ruling without a line start covers every occurrence in that episode; for
+older rulings with no episode only the pair named by this episode's resolved queue entry),
+independent of the model's new proposed wording. Writing a fresh srt from conf.json and dropping the stamp is
+exactly what puts the episode back in that queue. Reproducing repair's output here would be
+both redundant and a second place for the verdict logic to drift.
 
-That is also why rebuilding from conf.json does not lose the LLM repairs: repair.py re-runs
-immediately afterwards and re-derives them, applying the stored verdicts as it goes.
+That is also why rebuilding from conf.json does not lose the LLM repairs or the human
+rulings: repair.py re-runs immediately afterwards, re-derives the machine repairs, ships the
+stored human outcome in the episode whose queue resolved the line, and records any
+unwelcome new proposal as `verdict_stale_proposal` for review instead of letting it ship.
+Other episodes keep origin/main's exact-pair and skipped-card behavior.
 
 A stale `.ass` is REMOVED. mux.sub_source prefers it over the srt (mux.py:296-302) and
 merge_pass only re-runs repair when no ass is present, so leaving one behind would re-mux
 the old text and silently drop the verdict on the floor.
 
-WHAT IT DOES NOT DO. No LLM call, no network, no re-judging: `repair.process()` would also
-rebuild this srt, and would also be free to reach a different conclusion than the one the
-human reviewed. An episode with no conf.json is refused by name -- tools/recover_dub_srt.py
-is the tool for that case, and it reads the muxed track.
+WHAT IT DOES NOT DO. No LLM call, no network, no re-judging: `repair.process()` rebuilds
+this srt afterwards, but in an episode whose own queue resolved the line the stored human
+outcome decides it rather than the model's new proposal. An episode with no conf.json is
+refused by name -- tools/recover_dub_srt.py is the tool for that case, and it reads the
+muxed track.
 
 Env:
   DECISIONS_DIR  default /config/decisions   (see decisions.py)
@@ -64,9 +72,11 @@ from common import (
 # The SAME fits_card repair.py applies, imported rather than reimplemented. Two writers of
 # the shipped srt that disagreed about C1 would mean a `correct` refused on a re-run and
 # applied by a sweep, and the drift would be invisible until an episode shipped an
-# unreadable card. Importing costs a module load and buys the guarantee. card_split is the
-# same guarantee for the split path: a correction split here and refused by repair.py's
-# next run (or vice versa) is the identical drift, one card_split.find_legal_split call.
+# unreadable card. Since #309 a human's own `correct`/`force` wording may exceed reading
+# speed, while line length, line count, card characters and card timing still apply.
+# Importing costs a module load and buys the guarantee. card_split is the same guarantee
+# for the split path: a correction split here and refused by repair.py's next run (or vice
+# versa) is the identical drift, one card_split.find_legal_split call.
 # Imported inside apply_episode(): waiting_state() is a pure filesystem check the merge pass
 # calls directly, and a module-level import would pull the whole repair pipeline in.
 
@@ -238,7 +248,9 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     "Names one of its lines" is matched on the ORIGINAL text only, which is all conf.json
     holds -- the proposal that was actually applied lives in the muxed track and is gone
     from disk. That is enough to decide ELIGIBILITY, and eligibility is all this decides:
-    repair.py re-runs afterwards and applies the verdicts through the full pair key."""
+    repair.py re-runs afterwards and resolves each line this episode's own queue resolved
+    to its own episode/line ruling (or its resolved queue pair for older rulings),
+    independent of the model's new proposed wording."""
     from repair import fits_card
 
     res = {"stem": stem, "changed": 0}
@@ -275,16 +287,21 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             # made against different proposals and the LATER one is the human's current
             # wording (decisions.py:184). Picking by list order shipped whichever was
             # written first, and disagreed with repair.py about which human decision is
-            # authoritative -- the drift this module exists to avoid.
-            human = decisions.corrected_text(store, orig) or ""
-            # C1: card timing is immutable, for a human too. repair.py refuses an
-            # unrenderable `correct` and queues the refusal; here the ASR text simply
-            # stands, and repair.py re-records the refusal on its next pass -- UNLESS a
-            # legal split exists, in which case both writers must agree it does.
-            if human and fits_card(human, end - start, orig):
+            # authoritative -- the drift this module exists to avoid. `forced_text` is the
+            # sibling for a forced wording, matching repair.apply_human_text.
+            human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            # C1: card timing is immutable, for a human too. A human's own `correct`/`force`
+            # wording may exceed reading speed (#309); line length, line count and card
+            # characters still apply, so repair.py refuses an over-limit wording and queues
+            # the refusal. Here the ASR text simply stands and repair.py re-records the
+            # refusal on its next pass -- UNLESS a legal split exists, in which case both
+            # writers must agree it does.
+            if human and fits_card(human, end - start, orig, allow_over_cps=True):
                 want = human
             elif human:
-                split = card_split.find_legal_split(human, start, end, card_split.card_words(words_doc, start, end))
+                split = card_split.find_legal_split(
+                    human, start, end, card_split.card_words(words_doc, start, end), allow_over_cps=True
+                )
                 if split is not None:
                     want = split
         out_rows.append(c)
