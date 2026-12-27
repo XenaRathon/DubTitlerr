@@ -1,6 +1,6 @@
 # fix: a separate OUTPUT_ROOT is read and written at the right paths (#107)
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-27
 Type: code
 Review: full
@@ -26,15 +26,43 @@ Gate before Result: `procoder check` 0 BLOCKING and `python -m pytest -q` with `
 
 ## Acceptance criteria
 
-- [ ] Each reader or writer found is listed with its verdict; every wrong one is fixed with a test that fails on 2938738d.
-- [ ] Under a separate `OUTPUT_ROOT`, a leftover built subtitle is held as awaiting regeneration and is not delivered after a version bump.
-- [ ] With separate trees, a second sweep over a delivered library does no mining, transcription or repair.
-- [ ] With separate trees, Apply on a delivered episode leaves exactly one current DubTitlerr subtitle and no `.bak` of our own file; a Bazarr or hand-made subtitle beside the video stays byte-identical or is kept as `.bak`.
-- [ ] A leftover build is never delivered or silently deleted; `.ass` and `.srt`, and a custom `OUTPUT_SUFFIX`, are covered.
-- [ ] An end-to-end test with `OUTPUT_ROOT` in a separate tree passes, and the existing tests pass with `OUTPUT_ROOT` empty.
-- [ ] The docs describe a separate `OUTPUT_ROOT` tree as supported and no longer call #107 an open gap, a `changelog.d/` fragment is added, and `procoder check` and the full test suite pass.
+- [x] Each reader or writer found is listed with its verdict; every wrong one is fixed with a test that fails on 2938738d.
+- [x] Under a separate `OUTPUT_ROOT`, a leftover built subtitle is held as awaiting regeneration and is not delivered after a version bump.
+- [x] With separate trees, a second sweep over a delivered library does no mining, transcription or repair.
+- [x] With separate trees, Apply on a delivered episode leaves exactly one current DubTitlerr subtitle and no `.bak` of our own file; a Bazarr or hand-made subtitle beside the video stays byte-identical or is kept as `.bak`.
+- [x] A leftover build is never delivered or silently deleted; `.ass` and `.srt`, and a custom `OUTPUT_SUFFIX`, are covered.
+- [x] An end-to-end test with `OUTPUT_ROOT` in a separate tree passes, and the existing tests pass with `OUTPUT_ROOT` empty.
+- [x] The docs describe a separate `OUTPUT_ROOT` tree as supported and no longer call #107 an open gap, a `changelog.d/` fragment is added, and `procoder check` and the full test suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d818de4a3696ce105ab3cbb518b8b74cc8a5c0cea5779776eaf1aa7cf69a49b7 -->
+
+Head: e2dd4a77020ad5e2cd448f6d144a973f85ec1641
+Criteria sha256: d099ff66096599d3a83a2be590b35666895940aa9599f6baa24187b6382f8f86
+
+- reviewer: dubtitlerr-reviewer; review_sha 87472d3efa85ceb6102582244703cfab52676dc7; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-output-root-paths/reviewer-87472d3.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 87472d3efa85ceb6102582244703cfab52676dc7; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-output-root-paths/critic-87472d3.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187248810/job/161378414024 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187248810/job/161378413718 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187248810/job/161378414073 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161378628734                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187251695/job/161378418005 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187251643/job/161378417635 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187251643/job/161378418002 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187251643/job/161378418057 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187251643/job/161378418019 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187251643/job/161378418127 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52187251643/job/161378418282 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -122,4 +150,5 @@ criteria 7/7 met
 
 87472d3 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261227-output-root-paths/critic-87472d3.json
 criteria 7/7 met
+
 1. [C7] `publish_gate.py:192` — info: Out of this task's Owns (carried from 582d82f): artifact_names (used by load_cues at line 257) still checks raw stem + '.eng.dubtitles.{srt,ass}' and stem + suffix + ext without common.out_path.
