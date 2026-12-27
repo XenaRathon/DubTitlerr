@@ -1,6 +1,6 @@
 # feat(tools): measure names right in the finished subtitle, rerunnably (#229)
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-27
 Type: code
 Review: single
@@ -24,13 +24,40 @@ Gate before Result: `procoder check` 0 BLOCKING and `python -m pytest -q` with `
 
 ## Acceptance criteria
 
-- [ ] Names right, wrong names and names added that were not spoken are reported per source and pooled, for the finished text of every card, with tests written first.
-- [ ] Scoring uses a frozen per-source name list, not the pipeline glossary: a test shows that changing the glossary changes the result only through the subtitle text. Coverage is reported and a mismatched reference is flagged.
-- [ ] One command reruns the measurement; a saved reply is reused only for an identical request, tested with a glossary change that alters the prompt. Two reports can be compared.
-- [ ] Each report states wall time, tokens and estimated cost per 22-minute episode, and no key appears in output or files.
-- [ ] Result gives the exact command for the run on the server and what each input must be.
+- [x] Names right, wrong names and names added that were not spoken are reported per source and pooled, for the finished text of every card, with tests written first.
+- [x] Scoring uses a frozen per-source name list, not the pipeline glossary: a test shows that changing the glossary changes the result only through the subtitle text. Coverage is reported and a mismatched reference is flagged.
+- [x] One command reruns the measurement; a saved reply is reused only for an identical request, tested with a glossary change that alters the prompt. Two reports can be compared.
+- [x] Each report states wall time, tokens and estimated cost per 22-minute episode, and no key appears in output or files.
+- [x] Result gives the exact command for the run on the server and what each input must be.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=d80683ee60a65b27c18d57a7905105bb8a06fb0a999e3289e34765a7d5ae1cc8 -->
+
+Head: 334015da29b9bcf229984baf21ebe5ca5cb1ec74
+Criteria sha256: 12f854b1ae124bb2f728b284b46620e3eeff7715548e453423d8b92ff68a3edc
+
+- reviewer: code-reviewer; review_sha 67112f84c0165a90533111d25ceb5697c10d7902; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-name-accuracy-measure/reviewer-67112f8.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181554453/job/161360010019 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181554453/job/161360010370 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181554453/job/161360010359 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161360250520                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181556792/job/161360012615 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181556770/job/161360013227 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181556770/job/161360012938 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181556770/job/161360013444 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181556770/job/161360013487 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181556770/job/161360013395 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52181556770/job/161360013386 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -116,4 +143,5 @@ What each input must be:
 
 67112f8 reviewer @ code-reviewer: PASS, verdict file reviews/20261227-name-accuracy-measure/reviewer-67112f8.json
 criteria 5/5 met
+
 1. [N1] `tools/name_accuracy.py:326` — nit: reference_mismatches skips a show entry if its canonical spelling occurs anywhere in the reference. Probe with glossary names [Alder, Bramble] and lines ['Alder walks in.', 'The guard Aeldor holds the gate.'] returned [] (whereas the Aeldor line alone flags). A reference mixing one correct spelling with variant spellings elsewhere will not be flagged.
