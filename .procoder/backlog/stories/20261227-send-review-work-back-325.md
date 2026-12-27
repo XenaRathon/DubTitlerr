@@ -12,5 +12,6 @@ Corrections to a downloaded shared subtitle reach other users. Partial reviews a
 ## Acceptance criteria
 
 - [ ] Corrections and checked lines from a partial review can be submitted, and the next download shows which lines are already checked.
+- [ ] A checked line changes only when a second, separate install submits the same change; one submission alone changes nothing on it.
 
 ## Evidence
