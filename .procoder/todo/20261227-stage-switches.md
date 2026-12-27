@@ -52,6 +52,7 @@ Out of scope: a Runs-page "holding N" display (the run-status task adds it), mux
 - No AI co-author trailers. Open a PR against main; never merge it. Finish without waiting for confirmation.
 
 ### Acceptance criteria
+
 - [ ] `VERIFY` and `REPAIR` exist in the registry as specified, admin-only, and show the right takes-effect text (test).
 - [ ] VERIFY=0 skips only the verify step and logs it; arc tags are unaffected (test).
 - [ ] REPAIR=0 holds: no repair, signs or mux runs, no stamp or stage record is written, and the pass logs each held stem and the count (test, using merge_pass fixtures). Turning it back on processes the held episodes (test).
@@ -64,3 +65,34 @@ Out of scope: a Runs-page "holding N" display (the run-status task adds it), mux
 - [ ] A `changelog.d/` fragment is added, user docs are updated where behaviour changes, and `procoder check` and the tests of the touched files pass.
 
 ## Evidence
+
+## Result
+
+Outcome: `VERIFY` and `REPAIR` are implemented as admin-editable, default-on runtime switches and tested. Changes are staged on `feat/stage-switches` as requested; nothing is committed.
+
+### What changed
+
+- `settings_registry.py`: added `VERIFY` (`bool`, default `True`, `glossary`, scope `gen`, applies `next_show`) and `REPAIR` (`bool`, default `True`, `repair`, scope `merge`, applies `next_merge_pass`) with the specified labels and help text.
+- `gen_loop.sh`: added `verify_enabled()` (same explicit off spellings as the registry); `prep_show` now logs `gen_loop: VERIFY off, skipping verify on <show>` and skips only the per-show `glossary_verify.py` step, leaving arc tagging and every other step unchanged.
+- `merge_pass.sh`: added `repair_enabled()`; with `REPAIR` off each work stem is held before `clear_stage`, assembly, signs and mux, logs `merge_pass: REPAIR off, holding <stem>`, writes no stage record or stamp, and the pass logs `merge_pass: REPAIR off, held <N> episodes` at the end. The no-`set -e` style and rc capture are unchanged.
+- `tests/test_settings_registry.py`: added both keys to the first-wave coverage table and a test for type, default, category, scope, applies, editable/admin-only status, help text and boolean validation.
+- `tests/test_gen_loop_runtime_env.py`: tests `VERIFY=0` skips verify and logs it while arc tags still run, `VERIFY=1` runs verify, and a stored `VERIFY=False` reaches the next show.
+- `tests/test_merge_pass.py`: tests `REPAIR=0` holds two work stems without running repair/signs/mux and without writing an `.ass`, stamp or stages file, logs each stem and the held count, and that `REPAIR=1` then processes them; also tests a delivered episode is not counted as held.
+- `tests/test_merge_pass_runtime_env.py`: test for a stored `REPAIR=False` holding the episode and a later `REPAIR=True` processing it.
+- `docs/wiki/Reference.md`: added `VERIFY` and `REPAIR` rows to the environment-variable tables.
+- `changelog.d/stage-switches.md`: added Added and Contract changes fragments.
+- `.procoder/todo/20261227-stage-switches.md`: this Result only.
+
+### Evidence
+
+- RED before implementation: `python3 -m pytest -q tests/test_settings_registry.py tests/test_gen_loop_runtime_env.py tests/test_merge_pass.py -k 'verify_and_repair or verify_off or verify_on or repair_off'` failed 4 tests (`KeyError: 'VERIFY'`, verify still ran with `VERIFY=0`, repair/signs/mux still ran with `REPAIR=0`, held count absent). Tests run harnesses only on temporary copies under `tmp_path`; no repo file was replaced with a stub.
+- Targeted suites after implementation: `python3 -m pytest -q tests/test_settings_registry.py tests/test_settings_registry_scan.py tests/test_gen_loop_runtime_env.py tests/test_merge_pass.py -k '...'` -> `8 passed`; `python3 -m pytest -q tests/test_merge_pass.py tests/test_gen_loop_runtime_env.py tests/test_settings_registry.py tests/test_settings_registry_scan.py tests/test_glossary_arcs.py tests/test_soft_stop.py tests/test_run_status.py` -> all passed.
+- Full suite: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" python -m pytest -q` -> exit 0 (all tests passed, one skip shown in progress output; `-qq` suppresses the summary line).
+- Gate: `PATH="$PWD/../DubTitlerr/.venv/bin:$PATH" procoder check --paths-from <(git status --porcelain | awk '{print $2}')` -> `procoder gate: 9 clean, 0 unformatted, 0 unchecked, 0 out of scope, 95 hygiene finding(s) (0 blocking)`, exit 0.
+- Acceptance criteria: registry entries and admin-only status verified by `test_verify_and_repair_stage_switches_are_admin_editable_default_on` plus existing admin route test in `tests/test_settings_api.py`; `VERIFY=0`/`VERIFY=1` by `test_verify_off_skips_verify_and_logs_it_but_arc_tags_still_run` and `test_verify_on_runs_verify_after_arc_tags`; `REPAIR=0` hold and re-enable by `test_repair_off_holds_every_work_stem_without_running_or_writing` and `test_repair_off_logs_zero_held_when_only_delivered_episodes_exist`; stored-setting paths by `test_a_stored_verify_false_skips_verify_for_the_next_show` and `test_a_stored_repair_off_holds_the_episode_and_a_later_on_runs_it`; unchanged `VERIFY=1`/`REPAIR=1` by the existing suites (full suite exit 0). Takes-effect text uses the existing `applies` mapping tested in `web/tests/settingsRows.test.mjs`.
+- Scope: `git diff --cached --stat` lists only Owns paths (registry, loops, their tests, `docs/wiki/Reference.md`, `changelog.d/`, and this task file).
+
+### Escalations
+
+- The issue text asks to update epics `runtime-kill-switches` with an `## Outcome` draft, but `.procoder/backlog/epics/runtime-kill-switches.md` is outside `Owns:`; per the House rules I did not edit it. The lead should add the Outcome draft and status.
+- The worktree has no `.venv` link despite the Checkout note; I used `../DubTitlerr/.venv/bin` on PATH for pytest and the gate. This is an environment note, not a code failure.

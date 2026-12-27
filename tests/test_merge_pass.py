@@ -277,6 +277,49 @@ def test_repair_and_signs_passing_runs_mux(tmp_path):
     assert calls == ["repair ep01", "signs ep01", "mux ep01"], (calls, res.stdout, res.stderr)
 
 
+def test_repair_off_holds_every_work_stem_without_running_or_writing(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    root, stem = _episode(tmp_path)
+    _second_episode(root)
+    res, calls = _gated_run(tmp_path, root, extra_env={"REPAIR": "0"})
+    assert calls == [], (calls, res.stdout, res.stderr)
+    out = res.stdout + res.stderr
+    assert "merge_pass: REPAIR off, holding ./Show/ep01" in out
+    assert "merge_pass: REPAIR off, holding ./Show/ep02" in out
+    assert "merge_pass: REPAIR off, held 2 episodes" in out
+    for ep in ("ep01", "ep02"):
+        stem_path = root / "Show" / ep
+        assert not (stem_path.parent / (ep + ".eng.dubtitles.ass")).exists()
+        assert not (stem_path.parent / (ep + ".dubtitles.done")).exists()
+        assert not (stem_path.parent / (ep + ".dubtitles.stages.json")).exists()
+
+    # Turning the switch back on processes the held episodes normally.
+    res2, calls2 = _gated_run(tmp_path, root, extra_env={"REPAIR": "1"})
+    assert calls2 == [
+        "repair ep01",
+        "signs ep01",
+        "mux ep01",
+        "repair ep02",
+        "signs ep02",
+        "mux ep02",
+    ], (calls2, res2.stdout, res2.stderr)
+    assert "REPAIR off, held" not in res2.stdout
+    for ep in ("ep01", "ep02"):
+        assert (root / "Show" / (ep + ".eng.dubtitles.ass")).exists(), ep
+        assert common.read_stages(str(root / "Show" / ep))["repair"]["outcome"] == "ok", ep
+
+
+def test_repair_off_logs_zero_held_when_only_delivered_episodes_exist(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    root, stem = _episode(tmp_path)
+    res, calls = _gated_run(tmp_path, root)
+    assert calls == ["repair ep01", "signs ep01", "mux ep01"]
+    common.write_stamp(stem + common.STAMP_SUFFIX, stem + ".mkv")
+    res2, calls2 = _gated_run(tmp_path, root, extra_env={"REPAIR": "off"})
+    assert calls2 == ["repair ep01", "signs ep01", "mux ep01"], calls2
+    assert "merge_pass: REPAIR off, held 0 episodes" in res2.stdout
+
+
 def test_existing_ass_runs_mux_even_with_an_old_failure_record(tmp_path, monkeypatch):
     """Guard: stale records must never block mux when the assemble block did not run, or the
     episode would be stuck forever with no retry path."""
