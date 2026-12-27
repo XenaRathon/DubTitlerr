@@ -146,7 +146,7 @@
     sortEpisodes(
       episodes.filter(
         (ep) =>
-          (showRefused || ep.admitted > 0) &&
+          (showRefused || ep.admitted > 0 || ep.missing_sidecar) &&
           (show === 'all' || ep.show === show) &&
           `${ep.show} ${ep.name} ${ep.season}`.toLowerCase().includes(query.toLowerCase()),
       ),
@@ -912,7 +912,9 @@
                       <strong>{ep.name}</strong><small>
                         {ep.season}{ep.refused ? ` · ${ep.refused} turned down` : ''}
                       </small>
-                    </span><span class="episode-pill">{ep.pending} left</span>
+                    </span><span class="episode-pill">
+                      {ep.missing_sidecar ? 'subtitle missing' : `${ep.pending} left`}
+                    </span>
                   </button>{:else}<div class="empty-small">
                     <Inbox size={28} />
                     <p>No episodes match.</p>

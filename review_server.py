@@ -139,6 +139,12 @@ _QUEUE_CACHE: dict = {}
 # stem -> queue sidecar mtime as ISO 8601 UTC (None when unreadable). Filled and dropped with _QUEUE_CACHE: a stat per episode
 # on every index call is exactly the touch that cache exists to avoid.
 _QUEUE_MTIME: dict = {}
+# stem -> missing delivered sidecar path (or None). Filled during the same cached stems walk as the
+# queue cache, so a warm /api/episodes does not touch the media tree per episode; cleared with that
+# walk and for one stem by forget(). The walk uses its directory listing to skip the stamp read when
+# a sidecar at the current suffix is present; only an episode without one reads its stamp.
+_MISSING_SIDECARS: dict = {}
+_MISSING_KEY = None
 CONF_SUFFIX = ".dubtitles.conf.json"
 
 
@@ -309,9 +315,10 @@ def open_entries(stem: str) -> list:
 
 
 def forget(stem: str) -> None:
-    """Drop one episode's cached queue, after writing to it."""
+    """Drop one episode's cached queue and sidecar state, after writing to it."""
     _QUEUE_CACHE.pop(stem, None)
     _QUEUE_MTIME.pop(stem, None)
+    _MISSING_SIDECARS.pop(stem, None)
 
 
 def _stems_cache_key():
@@ -319,12 +326,27 @@ def _stems_cache_key():
     return (tuple(ROOTS), common.MEDIA_ROOT, common.OUTPUT_ROOT)
 
 
+def _missing_sidecar_path(stem: str) -> str | None:
+    """The delivered sidecar a valid current stamp names when that file is gone, else None.
+
+    Sidecar mode only (mux mode is unchanged). Used by the episode page and by the index during
+    the cached stems walk, so callers share one definition of "missing and askable".
+    """
+    if common.current_output_mode() != "sidecar":
+        return None
+    stamp = common.read_stamp(stem + common.STAMP_SUFFIX)
+    video = common.find_video(stem)
+    if not (isinstance(stamp, dict) and video and common.stamp_valid(stamp, video)):
+        return None
+    return common.missing_delivered_sidecar(stem, stamp)
+
+
 def known_stems() -> list:
     """Every episode stem this process can see, discovered by walking MERGE_ROOTS.
 
     The allow-list for every route. A stem is a FILE PATH, so honouring one from a request
     would let any caller read or overwrite anything this root process can reach."""
-    global _STEMS_CACHE
+    global _STEMS_CACHE, _MISSING_SIDECARS, _MISSING_KEY
     now = time.monotonic()
     key = _stems_cache_key()
     # An EXPIRY, not a stamp: how long this list stays good depends on what it cost, and the
@@ -332,6 +354,13 @@ def known_stems() -> list:
     if _STEMS_CACHE and getattr(_STEMS_CACHE, "key", key) == key and now < _STEMS_CACHE[0]:
         return _STEMS_CACHE[1]
     out = []
+    missing: dict = {}
+    sidecar_suffix = None
+    if common.current_output_mode() == "sidecar":
+        try:
+            sidecar_suffix = common.output_suffix()
+        except ValueError:
+            sidecar_suffix = None
     for root in ROOTS:
         # generate.py writes conf.json through out_for(), so with OUTPUT_ROOT set it sits under the mirrored tree, not beside
         # the video. Walk both; a stem is always the MEDIA path (what unresolved.py and every route key on).
@@ -344,6 +373,7 @@ def known_stems() -> list:
                 continue
             real_root = os.path.realpath(walk_root)
             for dp, _dns, fs in os.walk(walk_root):
+                names = set(fs)
                 for f in fs:
                     if not f.endswith(CONF_SUFFIX):
                         continue
@@ -358,11 +388,23 @@ def known_stems() -> list:
                     if mirror:  # back from the OUTPUT_ROOT copy to the media path
                         stem = common.MEDIA_ROOT + stem[len(common.OUTPUT_ROOT) :]
                     out.append(stem)
+                    if sidecar_suffix is None or mirror:
+                        continue
+                    base = os.path.basename(stem)
+                    if base + common.STAMP_SUFFIX not in names:
+                        missing[stem] = None
+                    elif any(base + sidecar_suffix + ext in names for ext in (".ass", ".srt")):
+                        # A current-suffix sidecar is present: no stamp read needed.
+                        missing[stem] = None
+                    else:
+                        missing[stem] = _missing_sidecar_path(stem)
     stems = sorted(set(out))
     # Filled together, dropped together. Nothing else expires a queue entry, so a re-repaired
     # episode would otherwise keep its old queue until the container restarted.
     _QUEUE_CACHE.clear()
     _QUEUE_MTIME.clear()
+    _MISSING_SIDECARS = missing
+    _MISSING_KEY = key
     # One tuple, one assignment: a reader never sees a list paired with another fill's timestamp. ``now`` is the
     # walk START -- the list describes the tree as the walk saw it from then on, not as of when it finished.
     _STEMS_CACHE = _StemsCache(time.monotonic() + _stems_ttl(time.monotonic() - now), stems, now, key)
@@ -400,7 +442,7 @@ def queue_written_at(stem: str):
 
 
 def handle_index() -> dict:
-    """Every episode with something pending, split by what kind of question it is.
+    """Every episode with something pending or a missing delivered sidecar, split by what kind of question it is.
 
     ADMITTED and REFUSED are not the same job and one number for both misleads. An admitted
     repair is a change nothing checked the meaning of -- it SHIPPED, and `factory -> needle`
@@ -408,21 +450,39 @@ def handle_index() -> dict:
     text shipped, which is the safe outcome, and reviewing it asks the audit question of
     whether the guard was too strict. Measured on the live library 2026-08-27: 8,662 pending
     items, every one of them a refusal and none an admitted repair -- a single count read as
-    thousands of the urgent kind."""
+    thousands of the urgent kind.
+
+    A delivered episode whose sidecar was deleted is listed too, with pending 0, so the review
+    page's Make subtitle again action is reachable even when nothing is left to rule on. Its
+    missing state comes from the cached stems walk (one stamp read at most per walk, only for
+    stems without a current-suffix sidecar), so warm index requests add no per-file work."""
     out, stores = [], {}
-    for stem in known_stems():
+    stems = known_stems()
+    snap = _STEMS_CACHE
+    cache_key = getattr(snap, "key", None)
+    cached = snap is not None and cache_key == _stems_cache_key() and _MISSING_KEY == cache_key and stems is snap[1]
+    sidecar_mode = common.current_output_mode() == "sidecar"
+    for stem in stems:
         live = open_entries(stem)
         # A verdict settles the LINE, show-wide, not the one queue row that raised it. The
         # opening song is 24 episodes of the same question; without this the count here
         # keeps promising work that the episode page no longer has.
         live = unresolved.undecided(live, _store_for(stem, stores))
-        if not live:
+        missing_path = None
+        if sidecar_mode:
+            if cached and stem in _MISSING_SIDECARS:
+                missing_path = _MISSING_SIDECARS[stem]
+            else:
+                missing_path = _missing_sidecar_path(stem)
+                if cached:
+                    _MISSING_SIDECARS[stem] = missing_path
+        if not live and missing_path is None:
             continue
         admitted = sum(1 for e in live if e.get("stage") == "repair_applied")
         season = os.path.basename(os.path.dirname(stem))
         # Entries written before they were stamped have no ts; the sidecar's mtime stands in only when none of these has one.
         stamps = [e["ts"] for e in live if isinstance(e.get("ts"), str) and e["ts"]]
-        oldest_at = min(stamps) if stamps else queue_written_at(stem)
+        oldest_at = (min(stamps) if stamps else queue_written_at(stem)) if live else None
         out.append(
             {
                 "stem": stem,
@@ -437,6 +497,8 @@ def handle_index() -> dict:
                 "admitted": admitted,
                 "refused": len(live) - admitted,
                 "oldest_pending_at": oldest_at,
+                "missing_sidecar": missing_path is not None,
+                "missing_sidecar_name": os.path.basename(missing_path) if missing_path else "",
             }
         )
     # Most admitted first. With everything at 0 the flat list had no meaningful order at all,
@@ -615,13 +677,7 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     entries.sort(key=_triage_key)
     # A deleted delivered sidecar still has a valid stamp, so the merge pass leaves it alone. The
     # episode page is the only place to ask for it again, and only in sidecar mode (mux mode is unchanged).
-    stamp = common.read_stamp(ep + common.STAMP_SUFFIX)
-    video = common.find_video(ep)
-    missing = (
-        common.missing_delivered_sidecar(ep, stamp)
-        if common.current_output_mode() == "sidecar" and video and common.stamp_valid(stamp, video)
-        else None
-    )
+    missing = _missing_sidecar_path(ep)
     # Named, not silently dropped -- the same reason the index's toggle names the backlog it
     # conceals. A queue that quietly shrank would read as work lost, not work already done.
     return {
@@ -1673,27 +1729,37 @@ def render_page(stem: str = "") -> str:
     for show, seasons in sorted(groups.items(), key=lambda kv: -sum(e["admitted"] for s in kv[1].values() for e in s)):
         eps_all = [e for s in seasons.values() for e in s]
         adm, ref = sum(e["admitted"] for e in eps_all), sum(e["refused"] for e in eps_all)
+        missing_show = sum(1 for e in eps_all if e.get("missing_sidecar"))
         inner = []
         for season, eps in sorted(seasons.items()):
             sa, sr = sum(e["admitted"] for e in eps), sum(e["refused"] for e in eps)
+            missing_season = sum(1 for e in eps if e.get("missing_sidecar"))
             lis = []
             for ep in eps:
                 href = "/?stem=" + html.escape(quote(ep["stem"], safe="/"))
-                # data-adm drives the toggle client-side: hiding server-side would make the
-                # count on the toggle a claim the page could not back up.
+                missing_ep = bool(ep.get("missing_sidecar"))
+                # data-adm drives the toggle client-side; data-missing keeps a missing-sidecar
+                # episode visible there too, so it is reachable with zero lines left to review.
+                missing_label = " <span class=ref>subtitle missing</span>" if missing_ep else ""
                 lis.append(
-                    f'<li class=ep data-adm="{ep["admitted"]}"><a href="{href}">{html.escape(ep["name"])}</a> '
+                    f'<li class=ep data-adm="{ep["admitted"]}" data-missing="{1 if missing_ep else 0}">'
+                    f'<a href="{href}">{html.escape(ep["name"])}</a> '
                     f"<span class=adm>{ep['admitted']} admitted</span> "
-                    f"<span class=ref>{ep['refused']} refused</span></li>"
+                    f"<span class=ref>{ep['refused']} refused</span>{missing_label}</li>"
                 )
+            missing_season_label = f", {missing_season} missing" if missing_season else ""
             inner.append(
-                f'<details class=season data-adm="{sa}"><summary>{html.escape(season)} — '
-                f"<b>{sa}</b> admitted, {sr} refused</summary><ul>{''.join(lis)}</ul></details>"
+                f'<details class=season data-adm="{sa}" data-missing="{1 if missing_season else 0}"'
+                f"{' open' if missing_season else ''}><summary>{html.escape(season)} — "
+                f"<b>{sa}</b> admitted, {sr} refused{missing_season_label}</summary>"
+                f"<ul>{''.join(lis)}</ul></details>"
             )
+        missing_show_label = f", {missing_show} missing" if missing_show else ""
         rows.append(
-            f'<details class=show data-adm="{adm}"{" open" if adm else ""}>'
+            f'<details class=show data-adm="{adm}" data-missing="{1 if missing_show else 0}"'
+            f"{' open' if adm or missing_show else ''}>"
             f"<summary>{html.escape(show)} — <b>{adm}</b> admitted (shipped unchecked), "
-            f"{ref} refused by the guard</summary>{''.join(inner)}</details>"
+            f"{ref} refused by the guard{missing_show_label}</summary>{''.join(inner)}</details>"
         )
     # Only on an episode page. A verdict already changes what the NEXT repair run ships;
     # this is for an episode that has ALREADY been muxed, where nothing would re-trigger it.
@@ -1838,8 +1904,8 @@ def render_page(stem: str = "") -> str:
         "const F=document.getElementById('filter'),SA=document.getElementById('showall');"
         "function apply(){const q=(F&&F.value||'').toLowerCase(),all=SA&&SA.checked;"
         "document.querySelectorAll('#list li.ep').forEach(li=>{"
-        "const t=li.textContent.toLowerCase(),adm=+li.dataset.adm;"
-        "li.style.display=((all||adm>0)&&(!q||t.includes(q)))?'':'none'});"
+        "const t=li.textContent.toLowerCase(),adm=+li.dataset.adm,miss=li.dataset.missing==='1';"
+        "li.style.display=((all||adm>0||miss)&&(!q||t.includes(q)))?'':'none'});"
         "document.querySelectorAll('#list details').forEach(d=>{"
         "const vis=[...d.querySelectorAll('li.ep')].some(li=>li.style.display!=='none');"
         "d.style.display=vis?'':'none';if(q&&vis)d.open=true});}"

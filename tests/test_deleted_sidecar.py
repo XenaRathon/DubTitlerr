@@ -214,6 +214,60 @@ def test_the_review_page_reports_the_missing_sidecar_and_offers_make_it_again(tm
     assert "transcription" in page.lower() and "model call" in page.lower()
 
 
+def test_the_index_lists_a_missing_sidecar_episode_with_no_open_lines(tmp_path, monkeypatch):
+    import review_server
+
+    video, stem, _shipped = _delivered(tmp_path, monkeypatch, name="Zqxprobe S01E07")
+    os.remove(stem + SRT)
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+
+    eps = review_server.handle_index()["episodes"]
+    assert [e["stem"] for e in eps] == [stem]
+    ep = eps[0]
+    assert ep["missing_sidecar"] is True
+    assert ep["pending"] == 0 and ep["admitted"] == 0 and ep["refused"] == 0
+    assert ep["missing_sidecar_name"] == os.path.basename(stem + SRT)
+
+    page = review_server.render_page()
+    assert "Zqxprobe S01E07" in page
+    assert "subtitle missing" in page
+    assert 'data-missing="1"' in page
+    assert "?stem=" in page
+    episode_page = review_server.render_page(stem)
+    assert 'id="redeliver"' in episode_page
+    assert "Make subtitle again" in episode_page
+
+    res = review_server.handle_redeliver(stem)
+    assert res["ok"] is True and res["redelivered"] is True, res
+    assert review_server.handle_index()["episodes"] == []
+    assert "subtitle missing" not in review_server.render_page()
+
+
+def test_missing_sidecar_state_is_cached_with_the_stems_walk(tmp_path, monkeypatch):
+    import review_server
+
+    video, stem, _shipped = _delivered(tmp_path, monkeypatch)
+    os.remove(stem + SRT)
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "_MISSING_SIDECARS", {})
+    monkeypatch.setattr(review_server, "_MISSING_KEY", None)
+    reads = []
+    real_read_stamp = common.read_stamp
+
+    def watch(path):
+        reads.append(path)
+        return real_read_stamp(path)
+
+    monkeypatch.setattr(common, "read_stamp", watch)
+
+    assert [e["stem"] for e in review_server.handle_index()["episodes"]] == [stem]
+    assert len(reads) == 1, "the cold stems walk reads the stamp once for the missing episode"
+    assert [e["stem"] for e in review_server.handle_index()["episodes"]] == [stem]
+    assert len(reads) == 1, "a warm index request reuses the cached missing-sidecar state"
+
+
 def test_the_review_action_makes_the_sidecar_again_from_stored_data(tmp_path, monkeypatch):
     import review_server
 
@@ -500,6 +554,60 @@ def test_a_size_only_match_never_ships_an_unreplayed_correction(tmp_path, monkey
     assert mux.redeliver_deleted_sidecar(stem, apply=True) == "no-stored-subtitle"
     assert not os.path.exists(stem + SRT)
     assert not (raw in open(stem + SRT).read() if os.path.exists(stem + SRT) else False)
+
+
+def test_legacy_rebuild_refuses_when_decisions_apply_is_off(tmp_path, monkeypatch, capsys):
+    video, stem, _shipped = _delivered(tmp_path, monkeypatch)
+    _summary(stem, [])
+    os.remove(common.delivered_copy_path(stem))
+    os.remove(stem + SRT)
+    monkeypatch.setenv("DECISIONS_APPLY", "0")
+
+    assert mux.redeliver_deleted_sidecar(stem, apply=True) == "no-stored-subtitle"
+    assert not os.path.exists(stem + SRT)
+    out = capsys.readouterr().out
+    assert "DECISIONS_APPLY" in out and "refusing" in out
+
+
+def test_a_pending_recovery_marker_refuses_redelivery_before_process(tmp_path, monkeypatch):
+    video, stem, _shipped = _delivered(tmp_path, monkeypatch)
+    os.remove(stem + SRT)
+    with open(stem + mux.RECOVERY_SUFFIX, "w") as f:
+        f.write("{}")
+    monkeypatch.setattr(
+        mux, "process", lambda *a, **k: (_ for _ in ()).throw(AssertionError("process must not run while recovery is pending"))
+    )
+
+    assert mux.redeliver_deleted_sidecar(stem, apply=True) == "recovery-pending"
+    assert not os.path.exists(stem + SRT)
+
+
+def test_a_successful_mux_removes_the_delivered_copy(tmp_path, monkeypatch):
+    video, stem, _shipped = _delivered(tmp_path, monkeypatch)
+    copy_path = common.delivered_copy_path(stem)
+    assert os.path.exists(copy_path)
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    common.write_pending(stem, video)
+    monkeypatch.setattr(mux, "verify", lambda orig, out: "ok")
+    monkeypatch.setattr(
+        mux,
+        "identify",
+        lambda p: {"tracks": [{"id": 0, "type": "audio", "properties": {"language": "eng", "default_track": True}}]},
+    )
+    real_run = subprocess.run
+
+    def fake_mkvmerge(cmd, **kw):
+        if "-o" in cmd:
+            out = cmd[cmd.index("-o") + 1]
+            with open(out, "wb") as f:
+                f.write(b"muxed-episode-bytes")
+            return 0
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(mux.subprocess, "run", fake_mkvmerge)
+
+    assert mux.process(video, apply=True) == "muxed"
+    assert not os.path.exists(copy_path), "a switched-to-mux library must not keep a stale delivered copy"
 
 
 def test_a_legacy_delivery_without_a_stored_copy_refuses_to_ship_different_bytes(tmp_path, monkeypatch, capsys):
