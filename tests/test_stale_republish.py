@@ -1116,3 +1116,59 @@ def test_mux_delivery_stays_successful_when_the_words_identity_update_cannot_loc
     assert common.stamp_valid(common.read_stamp(stem + STAMP), final)
     monkeypatch.setattr(common, "out_for", real_out_for)
     assert common.read_words(stem, video=final) is None, "the failed identity refresh leaves the pre-mux identity"
+
+
+def test_a_replaced_video_in_mux_mode_retranscribes_only_that_episode(tmp_path, monkeypatch):
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    _stub_mux_rewrite(monkeypatch)
+    finals = []
+    for name in ("ep0", "ep1", "ep2"):
+        video, stem = _episode(tmp_path, name=name)
+        common.write_pending(stem, video)
+        generate.write_words(
+            stem,
+            [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+            [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+            1.0,
+            initial_prompt=generate.INITIAL_PROMPT,
+            video=video,
+        )
+        assert mux.process(video, apply=True) == "muxed"
+        finals.append(str(tmp_path / (name + ".mkv")))
+
+    _replace_video(finals[0], b"a-different-release-entirely")
+
+    assert generate.partition_todo(finals) == ([finals[0]], []), "only the replaced episode may re-transcribe"
+
+
+def test_a_text_version_bump_in_mux_mode_needs_no_transcription_for_the_library(tmp_path, monkeypatch):
+    generate = _generate()
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    monkeypatch.setenv("PUBLISH_GATE", "off")
+    _stub_mux_rewrite(monkeypatch)
+    episodes = []
+    for name in ("ep0", "ep1", "ep2"):
+        video, stem = _episode(tmp_path, name=name)
+        common.write_pending(stem, video)
+        generate.write_words(
+            stem,
+            [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+            [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+            1.0,
+            initial_prompt=generate.INITIAL_PROMPT,
+            video=video,
+        )
+        assert mux.process(video, apply=True) == "muxed"
+        final = str(tmp_path / (name + ".mkv"))
+        stamp_path = stem + STAMP
+        doc = common.read_stamp(stamp_path)
+        doc["text_version"] = common.TEXT_VERSION - 1
+        doc["version"] = common.TEXT_VERSION - 1
+        with open(stamp_path, "w") as f:
+            json.dump(doc, f)
+        assert common.read_words(stem, video=final, expect=generate.decoder_identity()) is not None
+        episodes.append(final)
+
+    assert generate.partition_todo(episodes) == ([], episodes), "a TEXT_VERSION bump replays every episode on CPU"
