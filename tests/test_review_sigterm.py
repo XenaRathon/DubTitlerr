@@ -1,9 +1,12 @@
 """Shutdown of the review server on SIGTERM (#311).
 
-The server is startable from the shipped compose file (``container_run.sh`` as PID 1 with
-the review server as a child of its restart loop). On SIGTERM it must stop accepting,
-let a mutating request already in its handler finish its files, and exit cleanly in a
-few seconds -- without a stalled or long-lived GET connection holding the process open.
+The shipped compose container runs ``container_run.sh`` as PID 1 with the review server as
+a child of its restart loop. A review-only container can also run it directly with
+``--entrypoint python3 /app/review_server.py``, which makes Python PID 1 -- and the kernel
+discards a SIGTERM that a PID-1 process has no handler for. In both shapes it must stop
+accepting, let a mutating request already in its handler finish its files, and exit
+cleanly in a few seconds -- without a stalled or long-lived GET connection holding the
+process open.
 """
 
 import http.client
@@ -15,6 +18,10 @@ import subprocess
 import sys
 import threading
 import time
+
+import pytest
+
+import review_server
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -90,8 +97,9 @@ def _reap(proc):
 
 
 def test_idle_review_server_exits_cleanly_on_sigterm(tmp_path):
-    """Started the way compose starts it (a separate Python server process), SIGTERM
-    ends it with exit status 0 within the 10 s budget."""
+    """A directly started Python server process (the shape inside the shipped compose
+    container, and the PID-1 entrypoint of a review-only container) ends with exit
+    status 0 within the 10 s budget on SIGTERM."""
     port = _free_port()
     proc = _start_script(tmp_path, port, "import review_server; review_server.serve(port=int(__import__('os').environ['PORT']))")
     try:
@@ -190,13 +198,155 @@ def _container_app(tmp_path, review_script):
     return app
 
 
+def _unshare_pid_available() -> bool:
+    try:
+        probe = subprocess.run(
+            ["unshare", "--user", "--pid", "--fork", "--map-root-user", "true"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
+
+
+def _direct_children(pid: int) -> list:
+    try:
+        with open(f"/proc/{pid}/task/{pid}/children", encoding="utf-8") as f:
+            return [int(x) for x in f.read().split()]
+    except OSError:
+        return []
+
+
+def test_review_server_as_pid_1_exits_on_sigterm(tmp_path):
+    """python3 /app/review_server.py as PID 1: an unhandled SIGTERM is dropped by the
+    kernel for PID 1, so serve() must install its handler before startup work."""
+    if not _unshare_pid_available():
+        pytest.skip("user/PID namespaces with unshare are unavailable here")
+    port = _free_port()
+    env = _server_env(tmp_path)
+    env["PORT"] = str(port)
+    marker = tmp_path / "startup"
+    script = f"""
+import os, time
+import review_server
+
+_marker = {str(marker)!r}
+_orig = review_server.resolve_token
+
+def _slow(*a, **k):
+    open(_marker, "w").write("startup")
+    time.sleep(2)
+    return _orig(*a, **k)
+
+review_server.resolve_token = _slow
+review_server.serve(port=int(os.environ["PORT"]))
+"""
+    proc = subprocess.Popen(
+        [
+            "unshare",
+            "--user",
+            "--pid",
+            "--fork",
+            "--map-root-user",
+            sys.executable,
+            "-c",
+            script,
+        ],
+        cwd=REPO,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    inner = None
+    try:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                raise AssertionError(f"PID 1 container exited early (rc={proc.returncode}): {proc.stdout.read()}")
+            children = _direct_children(proc.pid)
+            if children:
+                inner = children[0]
+                break
+            time.sleep(0.05)
+        assert inner is not None, "unshare never forked the PID-1 child"
+        assert _wait_file(marker), "PID-1 server never reached startup"
+        started = time.monotonic()
+        os.kill(inner, signal.SIGTERM)
+        try:
+            out, _ = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("PID-1 server did not exit within 10 s of SIGTERM") from None
+        assert time.monotonic() - started < 10
+        assert proc.returncode == 0, f"PID-1 server did not exit cleanly: rc={proc.returncode}\n{out}"
+    finally:
+        if inner is not None:
+            try:
+                os.kill(inner, signal.SIGKILL)
+            except OSError:
+                pass
+        if proc.poll() is None:
+            proc.kill()
+            proc.communicate(timeout=5)
+
+
+def test_serve_from_a_non_main_thread_restores_only_handlers_it_installed(monkeypatch, tmp_path):
+    """signal.signal() fails off the main thread; recording the previous handler before the
+    call made the finally-block restore raise ValueError on shutdown (reviewer S1)."""
+    built = {}
+
+    class _Fake:
+        def __init__(self, addr, handler):
+            built["srv"] = self
+
+        def serve_forever(self):
+            built["served"] = True
+
+    monkeypatch.setenv("REVIEW_TOKEN", "t")
+    monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "BoundedHTTPServer", _Fake)
+    monkeypatch.setattr(review_server, "_warm_cache_forever", lambda: None)
+    errors = []
+
+    def _run():
+        try:
+            review_server.serve(port=1)
+        except BaseException as exc:  # noqa: BLE001 -- the test records what serve raised
+            errors.append(exc)
+
+    thread = threading.Thread(target=_run)
+    thread.start()
+    thread.join(timeout=10)
+    assert not thread.is_alive()
+    assert not errors, f"serve() raised off the main thread: {errors!r}"
+    assert built.get("served") is True
+
+
+def test_container_run_traps_before_launch_and_caps_the_wait_above_the_server_drain():
+    """Reviewer S2: PID 1's safety cap must outlast SHUTDOWN_DRAIN_S plus the 0.5 s
+    serve_forever poll and log if it expires; the subshell trap must already be installed
+    before the server starts, so a TERM cannot orphan it."""
+    src = open(os.path.join(REPO, "container_run.sh")).read()
+    lines = [ln.strip() for ln in src.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+    launch = next(i for i, ln in enumerate(lines) if ln == "run_review_server &")
+    loop = max(i for i in range(launch) if lines[i].startswith("while"))
+    assert any(lines[i].startswith("trap ") for i in range(loop, launch)), "trap must be installed before launch"
+    assert '[ "$_waited" -lt 75 ]' in src
+    assert 75 * 0.2 > review_server.SHUTDOWN_DRAIN_S + 0.5
+    assert "review server still alive after 15s" in src
+
+
 def test_container_run_waits_for_the_review_servers_graceful_exit(tmp_path):
     """PID 1 stops the review server on SIGTERM and waits for its in-flight drain before
     exiting, rather than exiting first and cutting the drain off."""
     done = tmp_path / "review.done"
+    started = tmp_path / "review.started"
     app = _container_app(
         tmp_path,
         f"""import os, signal, sys, time
+open({str(started)!r}, 'w').write('up')
 def _stop(_s, _f):
     time.sleep(1.2)
     open({str(done)!r}, 'w').write('done')
@@ -217,13 +367,8 @@ while True:
         start_new_session=True,
     )
     try:
-        # Wait for the server child to be up before stopping the container.
-        deadline = time.monotonic() + 10
-        while time.monotonic() < deadline:
-            out_pids = subprocess.run(["pgrep", "-P", str(proc.pid)], capture_output=True, text=True).stdout.split()
-            if len(out_pids) >= 3:
-                break
-            time.sleep(0.05)
+        # Wait for the stub server to be running (and its trap installed) before stopping.
+        assert _wait_file(started), "review stub never started"
         proc.send_signal(signal.SIGTERM)
         out, _ = proc.communicate(timeout=15)
         assert proc.returncode == 0, out

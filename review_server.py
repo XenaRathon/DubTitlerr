@@ -2187,55 +2187,61 @@ SHUTDOWN_DRAIN_S = 10.0
 
 
 def serve(port: int = 0):
-    # Checked before ANYTHING else, including resolve_token() (which would otherwise
-    # mint/print a token nobody needs). A fail-closed opt-in for an unattended deploy:
-    # REQUIRE_TOKEN=1 means "never start wide open", so a REVIEW_AUTH=off left behind
-    # in an old .env is caught at start, not discovered later by whoever finds the
-    # port open.
-    if os.environ.get("REQUIRE_TOKEN") == "1" and not auth_required():
-        log("review server: REQUIRE_TOKEN=1 but auth is disabled (REVIEW_AUTH=off)")
-        raise SystemExit(2)
-    resolve_token()  # generates and prints the VALUE on first start, before anything is served
-    announce_token()  # and on every start, says where to find it
-    startup_auth()
-    srv = BoundedHTTPServer((REVIEW_BIND, port or REVIEW_PORT), Handler)
-    log(f"review server: listening on {REVIEW_BIND}:{port or REVIEW_PORT}")
-    # Started BEFORE serve_forever and as a daemon: the port must open immediately either
-    # way, and a warm that is still running must not hold up a shutdown.
-    threading.Thread(target=_warm_cache_forever, name="warm", daemon=True).start()
     stopping = threading.Event()
+    previous = {}
 
     def _request_stop(_signum, _frame):
         stopping.set()
 
-    def _watch_stop():
-        stopping.wait()
-        stop_writes = getattr(srv, "stop_accepting_writes", None)
-        if stop_writes is not None:
-            stop_writes()
-        log("review server: stopping")
-        srv.shutdown()
-
-    previous = {}
+    # Installed BEFORE any startup work: when python3 is PID 1, the kernel drops SIGTERM
+    # for a process still at the default disposition, so a signal during token/auth setup
+    # would otherwise be lost. record only handlers whose installation succeeded so a
+    # non-main-thread serve() never fails while restoring a handler it did not install.
     for signum in (signal.SIGTERM, signal.SIGINT):
         try:
-            previous[signum] = signal.getsignal(signum)
-            signal.signal(signum, _request_stop)
+            previous[signum] = signal.signal(signum, _request_stop)
         except (OSError, ValueError):
             pass
-    threading.Thread(target=_watch_stop, name="shutdown", daemon=True).start()
+    srv = None
     try:
+        # Checked before ANYTHING else, including resolve_token() (which would otherwise
+        # mint/print a token nobody needs). A fail-closed opt-in for an unattended deploy:
+        # REQUIRE_TOKEN=1 means "never start wide open", so a REVIEW_AUTH=off left behind
+        # in an old .env is caught at start, not discovered later by whoever finds the
+        # port open.
+        if os.environ.get("REQUIRE_TOKEN") == "1" and not auth_required():
+            log("review server: REQUIRE_TOKEN=1 but auth is disabled (REVIEW_AUTH=off)")
+            raise SystemExit(2)
+        resolve_token()  # generates and prints the VALUE on first start, before anything is served
+        announce_token()  # and on every start, says where to find it
+        startup_auth()
+        srv = BoundedHTTPServer((REVIEW_BIND, port or REVIEW_PORT), Handler)
+        log(f"review server: listening on {REVIEW_BIND}:{port or REVIEW_PORT}")
+        # Started BEFORE serve_forever and as a daemon: the port must open immediately
+        # either way, and a warm that is still running must not hold up a shutdown.
+        threading.Thread(target=_warm_cache_forever, name="warm", daemon=True).start()
+
+        def _watch_stop():
+            stopping.wait()
+            stop_writes = getattr(srv, "stop_accepting_writes", None)
+            if stop_writes is not None:
+                stop_writes()
+            log("review server: stopping")
+            srv.shutdown()
+
+        threading.Thread(target=_watch_stop, name="shutdown", daemon=True).start()
         srv.serve_forever()
     finally:
-        stop_writes = getattr(srv, "stop_accepting_writes", None)
-        if stop_writes is not None:
-            stop_writes()
-        wait_writes = getattr(srv, "wait_for_writes", None)
-        if wait_writes is not None:
-            wait_writes(SHUTDOWN_DRAIN_S)
-        close = getattr(srv, "server_close", None)
-        if close is not None:
-            close()
+        if srv is not None:
+            stop_writes = getattr(srv, "stop_accepting_writes", None)
+            if stop_writes is not None:
+                stop_writes()
+            wait_writes = getattr(srv, "wait_for_writes", None)
+            if wait_writes is not None:
+                wait_writes(SHUTDOWN_DRAIN_S)
+            close = getattr(srv, "server_close", None)
+            if close is not None:
+                close()
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 

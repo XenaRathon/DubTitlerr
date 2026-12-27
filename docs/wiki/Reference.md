@@ -37,9 +37,11 @@ creates the stop flag file (`STOP_FLAG`, default `/tmp/dubtitlerr.stop`) and pri
 or mux. The review server is the exception: the entrypoint sends it SIGTERM, and the server
 stops accepting connections, lets a write already in its handler finish (bounded at 10
 seconds), does not wait for idle or long-lived read connections, and exits 0. The entrypoint
-waits for that exit before printing `soft stop complete` and exiting 0. The flag is deleted
-at startup, so a stopped container that you start again runs normally. `docker stop` sends
-SIGKILL once its `-t` grace period is over (10 seconds by
+waits for that exit before printing `soft stop complete` and exiting 0. This also covers a
+review-only container started with `--entrypoint python3 /app/review_server.py`, where Python
+is PID 1 and an unhandled SIGTERM would otherwise be dropped by the kernel. The flag is
+deleted at startup, so a stopped container that you start again runs normally. `docker stop`
+sends SIGKILL once its `-t` grace period is over (10 seconds by
 default), so set `-t` above your longest single unit of work. Inside the glossary steps,
 `mine_glossary.py`, `glossary_acquire.py` and `glossary_verify.py` also check the flag between
 episodes, terms and escalation pairs. Releases up to 0.2.2 check it only before a glossary step
