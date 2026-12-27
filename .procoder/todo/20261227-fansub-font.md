@@ -1,6 +1,6 @@
 # feat: recognise fansub fonts by their family name (#40)
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-27
 Type: code
 Review: single
@@ -38,9 +38,9 @@ Read AGENTS.md first and follow its conventions (Conventional Commits with a sco
 
 ## Evidence
 
-<!-- close-gate:begin sha256=f438e33ba4ba11c35e3168cc118ed4620a42deb08cc4a772c4032861012e1f11 -->
+<!-- close-gate:begin sha256=a03babf7a0417f51c5f5c41ae13980e2b91f1302c6e246faf28884878855e044 -->
 
-Head: b4666c082f3ff03491a4103cd9976f5336c156bf
+Head: 07f2a972dc43924a693105180776976ac0de7ad5
 Criteria sha256: b3e4e23275a494d0d65412acbfdec14f0ec5a25b6419ee356813fc0d382f6bab
 
 - reviewer: code-reviewer; review_sha 1452b01369742019b108c2e62ae2089dbdba36c7; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-fansub-font/reviewer-1452b01.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
@@ -51,17 +51,17 @@ CI source: gh api XenaRathon/DubTitlerr
 
 | Check                           | Conclusion | URL                                                                                |
 | ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
-| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151256683/job/161262479682 |
-| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151256683/job/161262479911 |
-| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151256683/job/161262479986 |
-| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161262669706                         |
-| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261549/job/161262491288 |
-| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491800 |
-| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491795 |
-| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491452 |
-| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491905 |
-| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491643 |
-| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491889 |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153154251/job/161268571098 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153154251/job/161268571405 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153154251/job/161268571528 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161268775388                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153161170/job/161268588056 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153160975/job/161268588094 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153160975/job/161268588155 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153160975/job/161268587809 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153160975/job/161268588196 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153160975/job/161268588291 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52153160975/job/161268588194 |
 
 <!-- close-gate:end -->
 
