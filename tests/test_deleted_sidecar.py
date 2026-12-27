@@ -288,6 +288,55 @@ def test_forget_drops_the_cached_missing_sidecar_state_on_a_real_walk(tmp_path, 
     assert review_server.handle_index()["episodes"] == [], "a warm index must not keep listing the restored episode"
 
 
+def test_a_crafted_stem_is_refused_before_any_path_use(tmp_path, monkeypatch):
+    import review_server
+
+    video, stem, _shipped = _delivered(tmp_path, monkeypatch)
+    os.remove(stem + SRT)
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    crafted = [
+        stem + "/../../etc/passwd",
+        str(tmp_path / "sibling") + "/ep",
+        "",
+    ]
+    for bad in crafted:
+        assert review_server.handle_redeliver(bad).get("error") == "unknown episode"
+
+    # Even a traversal string mistakenly present in the discovered list is refused by containment.
+    traversal = str(tmp_path / "lib" / ".." / "outside" / "ep")
+    monkeypatch.setattr(review_server, "known_stems", lambda: [traversal])
+    assert review_server._resolve(traversal) is None
+    assert review_server.handle_redeliver(traversal).get("error") == "unknown episode"
+
+
+def test_redelivery_still_works_with_output_root_set(tmp_path, monkeypatch):
+    import review_server
+
+    media = tmp_path / "media" / "Show"
+    out = tmp_path / "out" / "Show"
+    media.mkdir(parents=True)
+    out.mkdir(parents=True)
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(tmp_path / "media"))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(tmp_path / "out"))
+    video = media / "ep.mkv"
+    video.write_bytes(VIDEO_BYTES)
+    stem = str(media / "ep")
+    body = "1\n00:00:01,000 --> 00:00:02,000\nHello.\n\n"
+    srt = media / "ep.eng.dubtitles.srt"
+    srt.write_text(body)
+    common.write_stamp(stem + STAMP, str(video), mode="sidecar", sidecar=srt.name, stages={"repair": True})
+    copy_path = common.delivered_copy_path(stem, create=True)
+    with open(copy_path, "w") as f:
+        f.write(body)
+    srt.unlink()
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **k: None)
+
+    res = review_server.handle_redeliver(stem)
+    assert res["ok"] is True and res["redelivered"] is True, res
+    assert srt.read_bytes() == body.encode()
+
+
 def test_the_review_action_makes_the_sidecar_again_from_stored_data(tmp_path, monkeypatch):
     import review_server
 

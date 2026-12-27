@@ -29,32 +29,30 @@ User decision 2026-12-27: a deleted subtitle is made again ONLY when asked for o
 
 ## Result
 
-Outcome: resolved reviewer-5f68140 S1 and N1 on top of the accepted on-request behaviour. `web/.prettierrc.json` and the `npm` format scripts are restored byte-for-byte to `origin/main` (Svelte plugin back in the shared config), so editors and plain `./node_modules/.bin/prettier --check src/App.svelte` format `.svelte` files again.
+Outcome: fixed the CodeQL #316 path-injection alerts at the root of every request flow: a request-supplied stem can now only select a stem the server itself discovered, and the returned path is normalised through `common.contain_under` before any path expression uses it. No suppression comments were added; no web or prettier config changed in this round.
 
-**How procoder check handles web `.ts` without breaking the config:** the repository keeps its normal prettier config. For the local gate run only, the repo-root `node_modules` was temporarily symlinked to `web/node_modules` (the same environment workaround used for the glossary task) so `prettier-plugin-svelte` resolves from the root config; the symlink was removed after the check and is not staged. This is a gate-environment limitation, not a repo change; no config or npm script workaround is committed.
+**Trace from request input (all listed alerts):**
 
-**N1 tests added:**
+- `POST /api/redeliver` body `stem` -> `route` -> `handle_redeliver(stem)` -> `_resolve(stem)` -> `mux.redeliver_deleted_sidecar(ep)` -> `process(redeliver=True)`, `_rebuild_deleted_sidecar`, `_revive_stored_copy`, `_store_delivered_copy`, `_copy_file_atomic`, `_redeliver_candidates`, `deliver_sidecar`/`write_stamp`. This is the source of every `mux.py` alert (902-1273: mkstemp/open/chmod/replace/unlink/chown, delivered-copy stat/open/remove, repair summary open, rebuild/cleanup/signs/chown/stat, candidate existence checks) and `common.py:885,888` (`write_stamp` stat/hash of the delivered sidecar). `_resolve` no longer returns the request string at all: it returns `common.contain_under(os.path.dirname(known) or os.sep, known)` for a `known` entry from `known_stems()` that equals the request. The request value is used only for the equality match, never in a path expression.
+- `GET /api/episode` query `stem` -> `handle_episode(stem)` -> `_resolve(stem)` -> `_missing_sidecar_path(ep)` -> `common.missing_delivered_sidecar(ep, stamp)` -> `common.py:1159` `os.path.exists(path)`. Same sanitised `ep`; the recorded sidecar path is built from the contained discovered stem. `handle_redeliver` also reaches this alert through `missing_delivered_sidecar`.
+- Crafted stems therefore fail closed: unknown stems, sibling-prefix paths, empty strings, and dot-segment traversal strings (even if mistakenly present in the discovered list) return `unknown episode` before any path operation.
 
-- `test_forget_drops_the_cached_missing_sidecar_state_on_a_real_walk` drives a real cached `known_stems` walk, verifies `_MISSING_SIDECARS[stem]` is set, redelivers via `handle_redeliver`, asserts `forget()` removed the stem from the cache, and asserts the warm index no longer lists it. Removing `_MISSING_SIDECARS.pop(stem, None)` makes it fail.
-- A Playwright classic-index test patches the rendered zero-admitted episode's `data-missing` to `1`, types the episode into the classic filter, and asserts the row is visible; removing the client filter's `||miss` term makes it fail.
+**OUTPUT_ROOT:** `contain_under` is lexical (`abspath` + prefix), not `realpath`, so a delivered stem under the media root with sidecars redirected under `OUTPUT_ROOT` keeps the same spelling and still re-delivers; `out_for`/`out_path` do the output redirect as before.
 
 ### What changed
 
-- `web/.prettierrc.json`, `web/package.json`: restored to `origin/main` (plugins in config, npm scripts unchanged).
-- `tests/test_deleted_sidecar.py`: added the real-walk `forget()` cache test.
-- `web/tests/browser/missing-sidecar.spec.ts`: added the classic-index client-filter test.
+- `review_server.py`: `_resolve()` now matches the requested string against the server-discovered `known_stems()` list and returns the contained/normalised discovered path via `common.contain_under` (all listed request paths use `_resolve`).
+- `tests/test_deleted_sidecar.py`: added `test_a_crafted_stem_is_refused_before_any_path_use` (unlisted, sibling-prefix, empty, and traversal/dot-segment stems refused) and `test_redelivery_still_works_with_output_root_set`.
 
 ### Evidence
 
-- **S1 config/editor check:** `./node_modules/.bin/prettier --check src/App.svelte` in `web/` -> `All matched files use Prettier code style!`; `npm run format:check` also passes.
-- **N1(a):** `python3 -m pytest -p no:cacheprovider -o addopts="" -q tests/test_deleted_sidecar.py tests/test_review_apply_role.py` -> `30 passed in 1.88s`.
-- **N1(b):** `npx playwright test tests/browser/missing-sidecar.spec.ts` -> `4 passed` (desktop+mobile: Svelte list/action and classic-index filter).
-- **Web:** `npm run check` clean, `npm run build` succeeds.
-- **Gate:** `procoder check --paths-from /tmp/final-paths-r3.txt` (venv pytest on PATH, temporary root `node_modules -> web/node_modules` symlink for prettier resolution, removed afterward) -> `gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 29 hygiene finding(s) (0 blocking)`, exit 0.
+- **Crafted stem refusal + OUTPUT_ROOT:** `python3 -m pytest -p no:cacheprovider -o addopts="" -q tests/test_deleted_sidecar.py tests/test_review_apply_role.py` -> `32 passed in 1.82s`.
+- **Related Python suites:** `python3 -m pytest -p no:cacheprovider -o addopts="" -q tests/test_deleted_sidecar.py tests/test_review_apply_role.py tests/test_review_server.py tests/test_review_classic_pages.py tests/test_review_dispatch.py tests/test_review_csrf.py tests/test_review_status.py tests/test_review_status_route.py tests/test_review_login.py tests/test_review_remove_line.py` -> `323 passed in 18.92s`.
+- **Lint/gate:** `ruff check review_server.py tests/test_deleted_sidecar.py` -> `All checks passed!`; `ruff format --check review_server.py tests/test_deleted_sidecar.py` -> `2 files already formatted`; `PATH=/tmp/testbin:$PATH procoder check --paths-from /tmp/final-paths-r4.txt` -> `gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 38 hygiene finding(s) (0 blocking)`, exit 0.
 
 ### Escalations
 
-- None: the gate-environment root `node_modules` resolution issue is a local tooling limitation; repo prettier config was restored as requested and the workaround was temporary only.
+- None; CodeQL itself cannot run locally, so the fix follows the `contain_under` form the repo's prior CodeQL-clean path guards use, with no suppressions.
 
 ## Review
 
@@ -119,6 +117,7 @@ criteria 5/5 met
 
 890a236 reviewer @ code-reviewer: PASS, verdict file reviews/20261227-deleted-sidecar/reviewer-890a236.json
 criteria 5/5 met
+
 1. [I1] `web/.prettierrc.json:2` — info: reviewer-5f68140/S1 is fixed: git diff origin/main HEAD for web/.prettierrc.json and web/package.json is empty. In web/, './node_modules/.bin/prettier --check src/App.svelte tests/browser/missing-sidecar.spec.ts' passes with the shared config and no flag. Checks: git-ro HEAD = 890a2361ccd31b2ebead8098a2b1cab1bf9b2c01 = REVIEW_SHA; status clean; close-gate --criteria-hash = 5f96b816... matches. The commits since 5f68140 are 91a4d06a (the lead's review trail, which also adds the header line recording pre-approval of extra rounds) and 890a2361 (prettier revert, the forget() test, the Playwright classic-filter test and the Result). The Playwright test injects data-missing=1 into a real zero-admitted row and checks the row stays visible under the filter, so it pins the client filter, not the server's data-missing value. The Python index tests cover the server side. Not re-run here: Playwright and procoder check.
 
 890a236 critic @ critic: PASS, verdict file reviews/20261227-deleted-sidecar/critic-890a236.json

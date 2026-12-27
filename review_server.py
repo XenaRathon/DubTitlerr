@@ -412,8 +412,21 @@ def known_stems() -> list:
 
 
 def _resolve(stem: str):
-    """The stem, only if it is one we already knew about. Never trust the client's path."""
-    return stem if stem in known_stems() else None
+    """The normalised stem, only when it is one the server itself discovered.
+
+    A request string only selects an entry from known_stems(); the returned path comes from the
+    discovered stem and is passed through common.contain_under against that stem's own directory,
+    the abspath-plus-prefix form CodeQL's path-injection query recognises. Crafted stems, dot
+    segments and paths outside the discovered entry are refused before any path expression uses
+    them, and the normalisation is lexical so OUTPUT_ROOT symlinked layouts keep working.
+    """
+    for known in known_stems():
+        if stem == known:
+            try:
+                return common.contain_under(os.path.dirname(known) or os.sep, known)
+            except ValueError:
+                return None
+    return None
 
 
 def _store_for(stem: str, cache: dict) -> dict:
