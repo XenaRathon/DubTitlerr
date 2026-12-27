@@ -9,6 +9,8 @@ export interface Episode {
   admitted: number;
   refused: number;
   oldest_pending_at?: string | null;
+  missing_sidecar?: boolean;
+  missing_sidecar_name?: string;
 }
 export interface Entry {
   id: string;

@@ -72,6 +72,7 @@ import qc
 import reflow
 import spend_ledger
 from common import (
+    DELIVERED_COPY_SUFFIX,
     STAMP_SUFFIX,
     TRANSCRIBE_VERSION,
     VIDEO_EXTS,
@@ -831,7 +832,14 @@ STALE_SUFFIX = ".stale"  # parked, not deleted -- see park_stale_sidecars
 # WORDS_SUFFIX is parked with the rest: a words.json left behind by a superseded
 # pipeline would otherwise be READ by the cached text-tier path, replaying an older
 # run's transcript into a current-version episode.
-SIDECAR_SUFFIXES = (".eng.dubtitles.ass", ".eng.dubtitles.srt", ".dubtitles.conf.json", QC_SUFFIX, WORDS_SUFFIX)
+SIDECAR_SUFFIXES = (
+    ".eng.dubtitles.ass",
+    ".eng.dubtitles.srt",
+    ".dubtitles.conf.json",
+    QC_SUFFIX,
+    WORDS_SUFFIX,
+    DELIVERED_COPY_SUFFIX,
+)
 
 
 def write_words(

@@ -8,6 +8,7 @@ project modules, so any pipeline stage can import this without dragging in the r
 of the pipeline (and without risking a circular import).
 """
 
+import hashlib
 import http.client
 import json
 import math
@@ -427,12 +428,20 @@ def out_for(p):
 
 
 REPAIR_SUMMARY_SUFFIX = ".dubtitles.repair-summary.json"
+# Byte-exact copy of the subtitle a sidecar delivery shipped, written beside conf.json under out_path. It is what a
+# deleted delivered sidecar is restored from, so human verdicts, model repairs and signs all come back exactly as shipped.
+DELIVERED_COPY_SUFFIX = ".dubtitles.delivered"
 
 
 def repair_summary_path(stem: str, create: bool = False) -> str:
     """Repair's per-episode summary, for its writer (create=True: out_for, which makes the directory) and every reader
     (out_path, which creates nothing), so the two cannot disagree under OUTPUT_ROOT."""
     return (out_for if create else out_path)(stem + REPAIR_SUMMARY_SUFFIX)
+
+
+def delivered_copy_path(stem: str, create: bool = False) -> str:
+    """The shipped-sidecar copy, for its writer (create=True: out_for) and readers (out_path, which creates nothing)."""
+    return (out_for if create else out_path)(stem + DELIVERED_COPY_SUFFIX)
 
 
 def ts_srt(t):
@@ -871,9 +880,15 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
         doc["sidecar"] = sidecar
         # What the file was when we delivered it. A file at this name that no longer matches was rewritten by somebody else
         # (Bazarr writes the same names), and is not ours to overwrite or delete (delivered_sidecar_paths).
+        sidecar_path = os.path.join(os.path.dirname(path), sidecar)
         try:
-            sst = os.stat(os.path.join(os.path.dirname(path), sidecar))
+            sst = os.stat(sidecar_path)
             doc["sidecar_size"], doc["sidecar_mtime"] = sst.st_size, sst.st_mtime
+            h = hashlib.sha256()
+            with open(sidecar_path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            doc["sidecar_sha256"] = h.hexdigest()
         except OSError:
             pass
     atomic_write(path, lambda f: json.dump(doc, f))
@@ -1131,6 +1146,21 @@ def superseded_stamp(stamp: dict | None, video: str) -> bool:
     return bool(stamp and stamp.get("muxed")) and not stamp_valid(stamp, video)
 
 
+def missing_delivered_sidecar(stem: str, stamp: dict | None) -> str | None:
+    """The delivered sidecar path a current sidecar stamp names when that file is gone, else None.
+
+    For the review page's on-request "make it again" action, never an automatic merge-pass re-delivery. Only a named
+    delivery is considered: a stamp from before the stamp recorded its sidecar (or a hand-written stamp without one) is
+    not treated as missing, which would offer a whole legacy library. A file that still exists is left alone here even
+    when somebody else rewrote it -- delivered_sidecar_paths already refuses to own it."""
+    if not isinstance(stamp, dict) or stamp_mode(stamp) != "sidecar":
+        return None
+    path = recorded_sidecar_path(stem, stamp)
+    if path is None or os.path.exists(path):
+        return None
+    return path
+
+
 def delivery_state(stem: str) -> str:
     """What the merge pass should do with an episode whose subtitle sits beside it.
 
@@ -1138,6 +1168,7 @@ def delivery_state(stem: str) -> str:
     mode makes this the common case: the delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the
     finder sees it on every pass, and without this answer each pass would run repair (LLM calls), signs and mux over it
     again. A valid stamp also clears any leftover pending marker so a later stamp removal cannot republish the subtitle.
+    A deleted delivered sidecar still reads "delivered": it is made again only when asked for on the review page.
 
     "awaiting-regeneration": a sidecar exists (the .ass, else the .srt) but neither a valid stamp nor a pending marker bound
     to the current video proves it is fresh work. That covers a missing/removed stamp, a version bump, a mode switch, a
