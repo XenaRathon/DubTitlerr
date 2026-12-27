@@ -445,16 +445,18 @@ Every wiki fetch is https-only. A redirect to another scheme is refused before t
 
 ### Mux
 
-| Var                       | Default              | Meaning                                                                                           |
-| ------------------------- | -------------------- | ------------------------------------------------------------------------------------------------- |
-| `KEEP_LANGS`              | `eng,en,und,`        | Mux mode: audio and subtitle languages kept (Dutch was dropped from the default in 0.4.0)         |
-| `SUB_LANGS`               | `eng,en,und,`        | Subtitle languages considered as a reference                                                      |
-| `MIN_FREE_GB`             | `5`                  | Skip a mux below this free space rather than failing                                              |
-| `DUR_TOL`                 | `2`                  | Seconds of duration mismatch tolerated                                                            |
-| `DUB_SUFFIX`              | `.eng.dubtitles.srt` | Sidecar the merge step looks for                                                                  |
-| `REVIEW_GATE_SHOWS`       | _(empty)_            | Show folder names whose episodes are held back from delivery while repairs wait for review        |
-| `REVIEW_GATE_STALE_DAYS`  | `7`                  | A hold older than this is reported loudly and **stays held**. It buys a log line, never a release |
-| `MEDIA_UID` / `MEDIA_GID` | `1000` / `100`       | Ownership set on written files                                                                    |
+| Var                       | Default              | Meaning                                                                                                                                                                                                  |
+| ------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `KEEP_LANGS`              | `eng,en,und,`        | Mux mode: audio and subtitle languages kept (Dutch was dropped from the default in 0.4.0)                                                                                                                |
+| `SUB_LANGS`               | `eng,en,und,`        | Subtitle languages considered as a reference                                                                                                                                                             |
+| `MIN_FREE_GB`             | `5`                  | Skip a mux below this free space rather than failing                                                                                                                                                     |
+| `DUR_TOL`                 | `2`                  | Seconds of duration mismatch tolerated                                                                                                                                                                   |
+| `DUB_SUFFIX`              | `.eng.dubtitles.srt` | Sidecar the merge step looks for                                                                                                                                                                         |
+| `DUB_FANSUB_FONT`         | `1`                  | Reuse the fansub dialogue font on the merged `Dubtitles` style when an attachment's filename or real family name matches, or the font is in the safe set; `0` forces `Trebuchet MS` and the default look |
+| `DUB_FANSUB_LOOK`         | `1`                  | When the fansub font is used, carry its bold/italic flags and its `PlayResY`-scaled, clamped font size; outline, shadow, colours and margins stay as the dub defaults. `0` keeps the default look        |
+| `REVIEW_GATE_SHOWS`       | _(empty)_            | Show folder names whose episodes are held back from delivery while repairs wait for review                                                                                                               |
+| `REVIEW_GATE_STALE_DAYS`  | `7`                  | A hold older than this is reported loudly and **stays held**. It buys a log line, never a release                                                                                                        |
+| `MEDIA_UID` / `MEDIA_GID` | `1000` / `100`       | Ownership set on written files                                                                                                                                                                           |
 
 Mux mode only: the muxed `Dubtitles` track is appended last and flagged default, so the relative order of the other subtitle tracks is unchanged while players pick it up through the default flag. An MP4 or M4V source is removed only after the remuxed MKV verifies and the stamp writes. If the stamp write itself fails, the new MKV is rolled back and the original file is left untouched, so a failed run always leaves something complete on disk. Plex reads `.ass` sidecars and renders styling and positioning on direct-play clients; transcoding clients burn them in.
 

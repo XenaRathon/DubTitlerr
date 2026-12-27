@@ -103,6 +103,17 @@ _wave('REPAIR_AUTO_DISMISS_WORDS', 'repair', 'Auto-dismiss word change', 'Word-c
 _wave('REPAIR_KEEP_NAME_PARTS', 'repair', 'Keep name parts', 'Stop repair from dropping part of a multi-word name the glossary knows.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('REPAIR_EPISODE_DEADLINE', 'repair', 'Episode repair deadline (s)', 'Seconds repair may spend on one episode before giving up; 0 disables the limit.', 'int', 3600, 'merge', 'next_merge_pass', advanced=True, min=0, max=604800)
 _wave('DUB_FANSUB_FONT', 'output', 'Match the fansub font', 'Reuse the font the original fansub track asked for on merged signs.', 'bool', True, 'merge', 'next_merge_pass')
+_add(
+    "DUB_FANSUB_LOOK",
+    "output",
+    "Carry the fansub look",
+    "Reuse the fansub dialogue style's bold, italic and scaled font size when its font is used.",
+    "bool",
+    True,
+    "merge",
+    "next_merge_pass",
+    advanced=True,
+)
 _wave('SIGNS_CROSS_TRACK_DEDUP', 'output', 'Drop duplicate signs across tracks', 'Remove a sign that two fansub tracks both carry.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('OUTPUT_MODE', 'output', 'Output mode', 'Where the finished subtitle goes. sidecar (the default) leaves it beside the video as a subtitle file and never rewrites the video; mux embeds it in the video as the Dubtitles track and keeps a backup of the original for 14 days. Changing the mode re-delivers every finished episode in the new mode.', 'enum', 'sidecar', ['gen', 'merge', 'server'], 'next_merge_pass', enum=['sidecar', 'mux'])
 _wave('OUTPUT_SUFFIX', 'output', 'Sidecar file suffix', 'Sidecar mode names the subtitle file <video name><suffix>.ass or .srt (.ass when signs and songs were merged). The default is the pipeline\'s own file name; change it to the name your player picks up. Empty, or starting with a dot (for example .eng.dubtitles); then letters, digits, dots, dashes and underscores, up to 64 characters in all.', 'string', '.eng.dubtitles', ['gen', 'merge'], 'next_merge_pass', pattern=r"(?:\.[.A-Za-z0-9_-]{0,63})?", pattern_help='start with a dot, then letters, digits, dots, dashes and underscores (up to 64 characters)')

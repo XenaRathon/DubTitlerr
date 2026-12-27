@@ -37,6 +37,7 @@ import difflib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -62,6 +63,13 @@ SAFE_FONTS = {
 }
 SAFE_FONTS_LOWER = {f.lower() for f in SAFE_FONTS}
 DEFAULT_DUB_FONT = "Trebuchet MS"
+# Reading attached fonts must never stall or break the merge on a huge or damaged file.
+MAX_ATTACHMENT_BYTES = 64 * 1024 * 1024
+MAX_ATTACHMENTS = 64
+MAX_FONT_READ_BYTES = 4 * 1024 * 1024
+# The carried fansub dialogue size is clamped to a readable range on the output canvas.
+FANSUB_LOOK_MIN_FS_FRACTION = 0.02
+FANSUB_LOOK_MAX_FS_FRACTION = 0.12
 
 _STYLE_WORDS = {
     "regular",
@@ -83,6 +91,11 @@ def fansub_font_enabled():
     return val not in {"0", "no", "false", "off"}
 
 
+def fansub_look_enabled():
+    val = os.environ.get("DUB_FANSUB_LOOK", "1").strip().lower()
+    return val not in {"0", "no", "false", "off"}
+
+
 def _normalize_font_token(s):
     if not s:
         return ""
@@ -95,8 +108,10 @@ def _normalize_font_token(s):
     return "".join(words)
 
 
-def list_attachment_filenames(video):
-    """List attachment filenames carried by the video file via mkvmerge or ffprobe."""
+def _list_attachment_entries(video):
+    """Attachment metadata from mkvmerge (id/size) or ffprobe (stream index/name)."""
+    if not video or not os.path.isfile(video):
+        return []
     try:
         r = subprocess.run(
             ["mkvmerge", "-J", video],
@@ -106,10 +121,14 @@ def list_attachment_filenames(video):
             timeout=30,
         )
         if r.returncode == 0:
-            data = json.loads(r.stdout)
-            atts = [att.get("file_name", "") for att in data.get("attachments", []) if att.get("file_name")]
-            if atts:
-                return atts
+            atts = json.loads(r.stdout).get("attachments", [])
+            entries = [
+                {"id": att.get("id"), "file_name": att.get("file_name", ""), "size": att.get("size")}
+                for att in atts
+                if isinstance(att, dict) and att.get("file_name")
+            ]
+            if entries:
+                return entries
     except Exception:
         pass
     try:
@@ -133,13 +152,208 @@ def list_attachment_filenames(video):
         )
         if r.returncode == 0:
             streams = json.loads(r.stdout).get("streams", [])
-            return [(st.get("tags") or {}).get("filename", "") for st in streams if (st.get("tags") or {}).get("filename")]
+            return [
+                {
+                    "stream_index": st.get("index"),
+                    "file_name": (st.get("tags") or {}).get("filename", ""),
+                    "size": None,
+                }
+                for st in streams
+                if (st.get("tags") or {}).get("filename")
+            ]
     except Exception:
         pass
     return []
 
 
-def _track_dialogue_font(track):
+def list_attachment_filenames(video):
+    """List attachment filenames carried by the video file via mkvmerge or ffprobe."""
+    return [e["file_name"] for e in _list_attachment_entries(video) if e.get("file_name")]
+
+
+def _extract_attachment(video, entry, dest):
+    """Extract one attachment to dest, trying mkvextract then ffmpeg's attachment dump."""
+    try:
+        att_id = entry.get("id")
+        if att_id is not None:
+            r = subprocess.run(
+                ["mkvextract", "attachments", video, f"{att_id}:{dest}"],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+            )
+            if r.returncode == 0 and os.path.isfile(dest) and os.path.getsize(dest) > 0:
+                return True
+        idx = entry.get("stream_index")
+        if idx is not None:
+            try:
+                os.remove(dest)
+            except OSError:
+                pass
+            r = subprocess.run(
+                [
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-nostdin",
+                    "-y",
+                    f"-dump_attachment:{idx}",
+                    dest,
+                    "-i",
+                    video,
+                    "-f",
+                    "null",
+                    "-",
+                ],
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=30,
+            )
+            if r.returncode == 0 and os.path.isfile(dest) and os.path.getsize(dest) > 0:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _decode_font_name(platform_id, encoding_id, raw):
+    try:
+        if platform_id in (0, 3):
+            value = raw.decode("utf-16-be", errors="ignore")
+        elif platform_id == 1:
+            if encoding_id == 0:
+                value = raw.decode("mac_roman", errors="ignore")
+            elif b"\x00" in raw and len(raw) % 2 == 0:
+                value = raw.decode("utf-16-be", errors="ignore")
+            else:
+                value = raw.decode("latin-1", errors="ignore")
+        elif len(raw) % 2 == 0 and b"\x00" in raw:
+            value = raw.decode("utf-16-be", errors="ignore")
+        else:
+            value = raw.decode("utf-8", errors="ignore")
+    except Exception:
+        return ""
+    return value.replace("\x00", "").strip()
+
+
+def _parse_name_table(raw):
+    """Family names (nameID 1) and typographic family names (nameID 16)."""
+    if len(raw) < 6:
+        return []
+    _format, count, string_offset = struct.unpack_from(">HHH", raw, 0)
+    available = max(0, (len(raw) - 6) // 12)
+    count = min(count, available, 4096)
+    families = []
+    for i in range(count):
+        platform_id, encoding_id, _language, name_id, length, offset = struct.unpack_from(">HHHHHH", raw, 6 + 12 * i)
+        if name_id not in (1, 16):
+            continue
+        start = string_offset + offset
+        if start < 0 or start >= len(raw) or length <= 0:
+            continue
+        name = _decode_font_name(platform_id, encoding_id, raw[start : start + length])
+        if name:
+            families.append(name)
+    return families
+
+
+def read_font_families(path, max_bytes=MAX_FONT_READ_BYTES):
+    """Read the OpenType/TrueType name table's family names (including TTC faces), capped bytes read."""
+    families = []
+
+    def read_sfnt_face(read_at, base):
+        header = read_at(base, 12)
+        if len(header) < 12 or header[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true", b"typ1"):
+            return []
+        num_tables = int.from_bytes(header[4:6], "big")
+        if num_tables <= 0 or num_tables > 1024:
+            return []
+        directory = read_at(base + 12, num_tables * 16)
+        if len(directory) < num_tables * 16:
+            return []
+        for i in range(num_tables):
+            record = directory[i * 16 : (i + 1) * 16]
+            if record[:4] != b"name":
+                continue
+            offset = int.from_bytes(record[8:12], "big")
+            length = int.from_bytes(record[12:16], "big")
+            if length <= 0:
+                return []
+            return _parse_name_table(read_at(offset, length))
+        return []
+
+    try:
+        with open(path, "rb") as fh:
+            remaining = [max(0, int(max_bytes))]
+
+            def read_at(offset, length):
+                length = min(int(length), remaining[0])
+                if length <= 0 or offset < 0:
+                    return b""
+                try:
+                    fh.seek(offset)
+                except (OSError, ValueError):
+                    return b""
+                data = fh.read(length)
+                remaining[0] -= len(data)
+                return data or b""
+
+            head = read_at(0, 12)
+            if len(head) < 12:
+                return []
+            if head[:4] == b"ttcf":
+                num_fonts = min(int.from_bytes(head[8:12], "big"), 256)
+                offsets_raw = read_at(12, 4 * num_fonts)
+                for i in range(len(offsets_raw) // 4):
+                    offset = int.from_bytes(offsets_raw[i * 4 : (i + 1) * 4], "big")
+                    families.extend(read_sfnt_face(read_at, offset))
+            else:
+                families.extend(read_sfnt_face(read_at, 0))
+    except (OSError, ValueError, OverflowError):
+        return []
+    return list(dict.fromkeys(f for f in families if f))
+
+
+def read_attachment_families(video):
+    """Extract attached fonts into a temp dir and return their real family names."""
+    families = []
+    try:
+        entries = _list_attachment_entries(video)[:MAX_ATTACHMENTS]
+    except Exception:
+        return families
+    if not entries:
+        return families
+    try:
+        with tempfile.TemporaryDirectory(prefix="dubtitlerr-fonts-") as td:
+            for i, entry in enumerate(entries):
+                dest = os.path.join(td, f"attachment-{i}")
+                try:
+                    size = entry.get("size")
+                    if isinstance(size, (int, float)) and size > MAX_ATTACHMENT_BYTES:
+                        continue
+                    if not _extract_attachment(video, entry, dest):
+                        continue
+                    try:
+                        if os.path.getsize(dest) > MAX_ATTACHMENT_BYTES:
+                            continue
+                    except OSError:
+                        continue
+                    families.extend(read_font_families(dest))
+                except Exception:
+                    continue
+                finally:
+                    try:
+                        os.remove(dest)
+                    except OSError:
+                        pass
+    except Exception:
+        pass
+    return families
+
+
+def _track_dialogue_style(track):
     dialogue_events = [
         ev
         for ev in track["src_events"]
@@ -151,27 +365,64 @@ def _track_dialogue_font(track):
     if not counts:
         return None
     top_style = counts.most_common(1)[0][0]
-    raw_font = track["subs"].styles[top_style].fontname or ""
+    return track["subs"].styles.get(top_style)
+
+
+def _track_dialogue_font_and_style(track):
+    sty = _track_dialogue_style(track)
+    if not sty:
+        return None, None
+    raw_font = sty.fontname or ""
     clean_font = raw_font.lstrip("@").strip()
-    return clean_font if clean_font else None
+    if not clean_font:
+        return None, None
+    return clean_font, sty
 
 
-def resolve_dialogue_font(video, loaded_tracks, primary_track):
+def _track_dialogue_font(track):
+    return _track_dialogue_font_and_style(track)[0]
+
+
+def _scaled_fansub_fontsize(source_size, source_play_y, target_play_y):
+    try:
+        size = float(source_size)
+    except (TypeError, ValueError):
+        return None
+    if size <= 0:
+        return None
+    source_y = source_play_y if source_play_y > 0 else 288
+    target_y = target_play_y if target_play_y > 0 else 288
+    scaled = size * target_y / source_y
+    low = max(8.0, target_y * FANSUB_LOOK_MIN_FS_FRACTION)
+    high = max(low, target_y * FANSUB_LOOK_MAX_FS_FRACTION)
+    return round(max(low, min(high, scaled)), 1)
+
+
+def _resolve_dialogue_font_choice(video, loaded_tracks, primary_track):
+    """Return (font, reason, source_style, source_play_y) and log one reason line."""
     if not fansub_font_enabled():
-        return DEFAULT_DUB_FONT
+        log(f"  font: '{DEFAULT_DUB_FONT}' (fallback) — fansub font reuse is off")
+        return DEFAULT_DUB_FONT, "fallback", None, 0
 
     candidate_font = None
+    source_style = None
+    source_track = None
     if primary_track:
-        candidate_font = _track_dialogue_font(primary_track)
+        candidate_font, source_style = _track_dialogue_font_and_style(primary_track)
+        if candidate_font:
+            source_track = primary_track
     if not candidate_font:
         for t in loaded_tracks:
             if t is not primary_track:
-                candidate_font = _track_dialogue_font(t)
+                candidate_font, source_style = _track_dialogue_font_and_style(t)
                 if candidate_font:
+                    source_track = t
                     break
-
     if not candidate_font:
-        return DEFAULT_DUB_FONT
+        log(f"  font: '{DEFAULT_DUB_FONT}' (fallback) — no fansub dialogue style — falling back to {DEFAULT_DUB_FONT}")
+        return DEFAULT_DUB_FONT, "fallback", None, 0
+
+    source_play_y = _parse_playres(source_track["subs"].info.get("PlayResY"), 288) if source_track else 288
 
     # A sidecar is read from beside the video by whichever player opens it. mux ships the video's attached fonts with the track
     # it embeds; a sidecar ships none, so "this font is attached to the mkv" says nothing about what the viewer's player can
@@ -180,25 +431,37 @@ def resolve_dialogue_font(video, loaded_tracks, primary_track):
     if not sidecar:
         attachments = list_attachment_filenames(video)
         norm_font = _normalize_font_token(candidate_font)
-        font_attached = False
         if norm_font:
             for att in attachments:
                 norm_att = _normalize_font_token(att)
-                if norm_att and (norm_font in norm_att):
-                    font_attached = True
-                    break
-
-        if font_attached:
-            return candidate_font
+                if norm_att and norm_font in norm_att:
+                    log(f"  font: '{candidate_font}' (attached-by-filename)")
+                    return candidate_font, "attached-by-filename", source_style, source_play_y
+            if attachments:
+                families = read_attachment_families(video)
+                if any(_normalize_font_token(family) == norm_font for family in families if _normalize_font_token(family)):
+                    log(f"  font: '{candidate_font}' (attached-by-family)")
+                    return candidate_font, "attached-by-family", source_style, source_play_y
 
     if candidate_font.lower() in SAFE_FONTS_LOWER:
-        return candidate_font
+        log(f"  font: '{candidate_font}' (safe set)")
+        return candidate_font, "safe set", source_style, source_play_y
 
     if sidecar:
-        log(f"  sidecar output: font '{candidate_font}' not in safe set — falling back to {DEFAULT_DUB_FONT}")
+        log(
+            f"  font: '{DEFAULT_DUB_FONT}' (fallback) — sidecar output: font '{candidate_font}' not in safe set — "
+            f"falling back to {DEFAULT_DUB_FONT}"
+        )
     else:
-        log(f"  font '{candidate_font}' not attached and not in safe set — falling back to {DEFAULT_DUB_FONT}")
-    return DEFAULT_DUB_FONT
+        log(
+            f"  font: '{DEFAULT_DUB_FONT}' (fallback) — font '{candidate_font}' not attached and not in safe set — "
+            f"falling back to {DEFAULT_DUB_FONT}"
+        )
+    return DEFAULT_DUB_FONT, "fallback", None, 0
+
+
+def resolve_dialogue_font(video, loaded_tracks, primary_track):
+    return _resolve_dialogue_font_choice(video, loaded_tracks, primary_track)[0]
 
 
 ROOTS = os.environ.get("MERGE_ROOTS", "/data/Media/Anime Library").split(":")
@@ -620,9 +883,16 @@ def build(video, dub_srt, out_ass):
     ref = play_y / 720
     fs = max(round(32 * ref), round(play_y / 17))
     st = pysubs2.SSAStyle()
-    st.fontname = resolve_dialogue_font(video, loaded_tracks, primary_track)
+    chosen_font, font_reason, source_style, source_play_y = _resolve_dialogue_font_choice(video, loaded_tracks, primary_track)
+    st.fontname = chosen_font
     st.fontsize = fs
     st.bold = True
+    if font_reason != "fallback" and fansub_look_enabled() and source_style is not None:
+        st.bold = bool(source_style.bold)
+        st.italic = bool(source_style.italic)
+        scaled_size = _scaled_fansub_fontsize(source_style.fontsize, source_play_y, play_y)
+        if scaled_size is not None:
+            st.fontsize = scaled_size
     st.primarycolor = pysubs2.Color(255, 255, 255)
     st.outlinecolor = pysubs2.Color(0, 0, 0)
     st.outline = max(1.5 * ref, fs / 22)
