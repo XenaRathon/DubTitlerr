@@ -7,11 +7,12 @@ Sprint: -
 
 ## Description
 
-A reviewer can open every card of an episode, not only the ones repair queued, and give any of them a verdict. The finished criteria for an episode are settled with the user before this is planned; until then a published episode is at most "partially reviewed".
+A reviewer can open every card of an episode, not only the ones repair queued, and give any of them a verdict. Finished criteria (user, 2026-12-27): once no queued line is open, the reviewer presses a button declaring the episode fully reviewed and corrected, and confirms it in a popup. Without that declaration a published episode is at most "partially reviewed".
 
 ## Acceptance criteria
 
 - [ ] Any card of an episode can be given a verdict from the review page, and the next apply uses it.
-- [ ] An episode meeting the agreed finished criteria is marked fully reviewed when shared; any other is not.
+- [ ] The declare button is available only when no queued line is open, and asks for confirmation before it records anything.
+- [ ] A declared episode is marked fully reviewed when shared; any other is not.
 
 ## Evidence
