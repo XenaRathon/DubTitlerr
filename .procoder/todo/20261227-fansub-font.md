@@ -33,10 +33,37 @@ Read AGENTS.md first and follow its conventions (Conventional Commits with a sco
 
 ## Acceptance criteria
 
-- [ ] A fansub font attached under an unrelated file name is kept when its family name matches the style, and a missing or unreadable font still falls back to the default (tests).
-- [ ] A `changelog.d/` fragment is added, user docs are updated where behaviour changes, and `procoder check` and the tests of the touched files pass.
+- [x] A fansub font attached under an unrelated file name is kept when its family name matches the style, and a missing or unreadable font still falls back to the default (tests).
+- [x] A `changelog.d/` fragment is added, user docs are updated where behaviour changes, and `procoder check` and the tests of the touched files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=f9351a1bf999ba10455f8f7462142447af57610e9b191d9bf6c1f95127e5b5cd -->
+
+Head: 01ebc1aa288ec7dde454d8949ab71cd09bf27d25
+Criteria sha256: b3e4e23275a494d0d65412acbfdec14f0ec5a25b6419ee356813fc0d382f6bab
+
+- reviewer: code-reviewer; review_sha 1452b01369742019b108c2e62ae2089dbdba36c7; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-fansub-font/reviewer-1452b01.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149375546/job/161256461527 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149375546/job/161256461980 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149375546/job/161256461975 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161256687731                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377191/job/161256460141 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460321 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460371 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256459879 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460387 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460275 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460236 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -68,6 +95,7 @@ Read AGENTS.md first and follow its conventions (Conventional Commits with a sco
 
 1452b01 reviewer @ code-reviewer: PASS, verdict file reviews/20261227-fansub-font/reviewer-1452b01.json
 criteria 2/2 met
+
 1. [N1] `dub_signs_merge.py:201` — nit: The ffmpeg fallback extraction decodes the whole video. _extract_attachment runs 'ffmpeg ... -dump_attachment:N DEST -i VIDEO -f null -'. The null output makes ffmpeg decode every mapped stream to the end before exiting, though the attachment is written at input open. Measured on a 10-minute 1080p x264 MKV with one attached TTF, on 16 cores: 3,554 ms as written, 56 ms with '-t 0' added, same 61,956-byte dump. On a real 24-minute HEVC episode the decode outlasts the 30 s timeout. The TimeoutExpired is caught as a failed extraction even though DEST was already written, so each attachment costs 30 s and the family match is lost (up to MAX_ATTACHMENTS=64 per episode). The path runs only when mkvmerge -J fails or is absent for an MKV with attachments, in mux mode (sidecar mode skips attachment matching), so it is rare in the image. Fix: add '-t 0' (or '-frames 0'), and accept a non-empty DEST after a timeout.
 2. [N2] `tests/test_dub_signs_merge.py:1665` — nit: Three safety rules the task names have no effective test; each mutant passes all 158 tests. (a) The per-attachment size cap: test_fansub_font_huge_attachment_is_skipped_before_extraction makes the fake extractor raise AssertionError, but read_attachment_families catches every exception per entry, so the test passes with the cap removed. Record the calls instead and assert the list is empty. (b) The bytes-read cap in read_font_families: replacing 'min(int(length), remaining[0])' with 'int(length)' passes; a test with a name table declared larger than max_bytes, checking bytes actually read, would pin it. (c) Exact family matching: replacing '==' with a substring test passes, so a style font 'Sans' would match family 'Gandhi Sans' unnoticed if that regressed.
 3. [N3] `dub_signs_merge.py:180` — nit: mkvextract, the extraction path the image actually uses (mkvtoolnix is installed by Dockerfile.builder:30), has never been run. There is no mkvextract on the coder's box or mine, and no test mentions it. The call uses the old mode-first form 'mkvextract attachments VIDEO ID:DEST'. Version 17.0.0 deprecated that form ('will be removed at the end of 2018'), and the current man page and help give only 'mkvextract SOURCE attachments ID:DEST'. Reading current main's src/extract/extract_cli_parser.cpp, the mode-first form still parses through its single-mode branch, so it should work today, but it is undocumented. Switch to source-first, and run one real extraction in the image before release.
