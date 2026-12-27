@@ -3,7 +3,7 @@
 Status: open
 Created: 2026-12-27
 Epic: review-every-line
-Sprint: -
+Sprint: 018-0-6-0-step-1-measure-name-accuracy-show-all-lines-checked
 
 ## Description
 

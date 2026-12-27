@@ -3,7 +3,8 @@
 Status: open
 Created: 2026-12-23
 Epic: community-sharing
-Sprint: 017-use-what-others-already-made
+Sprint: -
+Carried: 017-use-what-others-already-made — 0.6.0 step 2: held PR #293
 Issue: #81
 
 ## Description
