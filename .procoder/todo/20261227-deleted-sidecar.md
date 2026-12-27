@@ -24,8 +24,6 @@ Read the repo AGENTS.md first. Issue #280 (https://github.com/XenaRathon/DubTitl
 
 ## Result
 
-## Result
-
 Outcome: reproduced #280 and fixed it. In sidecar mode a deleted delivered subtitle now comes back on the next merge pass, rebuilt only from data already stored for that episode (no transcription, no model call). Episodes whose sidecar still exists and mux mode are unchanged.
 
 **What a user who deleted a subtitle on purpose sees:** in sidecar mode the next merge pass logs `rebuilt the missing sidecar of <ep>` and `sidecar kept: <file>` and writes the subtitle back beside the video. It keeps returning as long as the `.dubtitles.done` stamp and readable stored data remain. If `.dubtitles.conf.json` cannot be read, the pass instead logs `WARNING: cannot re-deliver <ep>: ...` each pass and leaves the subtitle gone, still without starting a transcription or model call. Deleting the completion stamp and `conf.json` too (the documented "redo from scratch" path) still queues a normal regeneration; there is no per-episode opt-out for deletion.
@@ -34,7 +32,7 @@ Outcome: reproduced #280 and fixed it. In sidecar mode a deleted delivered subti
 
 - `common.py`: added `missing_delivered_sidecar()` and a `delivery_state()` answer `redeliver` for a valid sidecar stamp whose recorded delivered file is gone; stamps with no recorded sidecar and files someone else rewrote are not treated as missing.
 - `merge_pass.sh`: in sidecar mode enumerates `.dubtitles.done` stamps and feeds only `redeliver` stems into the loop; a `redeliver` stem skips the repair/signs assemble block and goes straight to mux delivery.
-- `mux.py`: `process()` detects the deleted sidecar before its stamp skip, rebuilds the source artifact from stored `conf.json` (replaying stored `repair-summary.json` replacements, decision-store removals and deterministic card splits), and for a former `.ass` delivery runs the deterministic `dub_signs_merge.build` signs merge; then normal sidecar delivery stamps and records the new file. Draft run reports a plan only. No repair import/model call and no transcription path.
+- `mux.py`: `process()` detects the deleted sidecar before its stamp skip, rebuilds the source artifact from stored `conf.json` (replaying stored `repair-summary.json` replacements, decision-store removals and deterministic card splits), and for a former `.ass` delivery runs the deterministic `dub_signs_merge.build` signs merge; then normal sidecar delivery stamps and records the new file. Dry run reports a plan only. No repair import/model call and no transcription path.
 - `tests/test_deleted_sidecar.py`: 7 tests covering merge-pass re-delivery with no stage calls, scope to only the missing-sidecar episode, generate not queueing/loading a model, stored repair replay, `.ass` signs rebuild, and mux mode unchanged.
 - `docs/wiki/{Reference,How-To-Guides,Why-It-Works-This-Way}.md` and `changelog.d/deleted-sidecar.md`: documented the re-delivery behavior and what an intentional deletion sees.
 
