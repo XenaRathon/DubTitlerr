@@ -80,6 +80,8 @@
   let episodes = $state<Episode[]>([]);
   let selected = $state<Episode | null>(null);
   let entries = $state<Entry[]>([]);
+  let sidecarMissing = $state(false);
+  let sidecarName = $state('');
   let shared = $state<Shared[]>([]);
   let drafts = $state<Record<string, Draft>>({});
   let activeId = $state('');
@@ -378,10 +380,15 @@
     }
   }
   async function loadEpisode(ep: Episode) {
-    const data = await api<{ entries: Entry[]; name: string }>(
-      '/api/episode?stem=' + encodeURIComponent(ep.stem),
-    );
+    const data = await api<{
+      entries: Entry[];
+      name: string;
+      missing_sidecar?: boolean;
+      missing_sidecar_name?: string;
+    }>('/api/episode?stem=' + encodeURIComponent(ep.stem));
     entries = data.entries;
+    sidecarMissing = !!data.missing_sidecar;
+    sidecarName = data.missing_sidecar_name ?? '';
     selected = ep;
     activeId = entries[0]?.id ?? '';
     saveError = '';
@@ -403,6 +410,8 @@
     saveError = '';
     drafts = {};
     stopAudio();
+    sidecarMissing = false;
+    sidecarName = '';
     try {
       await loadEpisode(ep);
       order = storedLineSort();
@@ -564,6 +573,22 @@
       loading = false;
     }
   }
+  async function redeliver() {
+    if (!selected || saving || loading) return;
+    saving = true;
+    error = '';
+    message = '';
+    try {
+      const result = await api<{ ok: boolean; message?: string }>('/api/redeliver', { stem: selected.stem });
+      sidecarMissing = false;
+      sidecarName = '';
+      message = result.message || 'The missing subtitle was made again from stored data.';
+    } catch (exc) {
+      report(exc);
+    } finally {
+      saving = false;
+    }
+  }
   async function apply() {
     if (!selected || saving || loading) return;
     if (staged) {
@@ -689,6 +714,8 @@
     stopAudio();
     drafts = {};
     entries = [];
+    sidecarMissing = false;
+    sidecarName = '';
     shared = [];
     episodes = [];
     selected = null;
@@ -909,6 +936,18 @@
                 <h2>{view === 'shared' ? 'Repeated changes' : 'Choose an episode'}</h2>
               {/if}
             </div>
+            {#if view === 'inbox' && selected && sidecarMissing}
+              <div class="notice info-notice">
+                <span>
+                  <strong>The delivered subtitle is missing.</strong>
+                  {sidecarName || 'The subtitle'} can be made again from stored data, with no transcription and
+                  no model call.
+                </span>
+                <button class="secondary apply-button" onclick={redeliver} disabled={saving || loading}>
+                  Make subtitle again
+                </button>
+              </div>
+            {/if}
             {#if loading}<div class="empty-state">
                 <LoaderCircle size={32} class="spin" />
                 <h3>Loading review evidence…</h3>

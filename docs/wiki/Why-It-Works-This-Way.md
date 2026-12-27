@@ -284,11 +284,13 @@ The stamp records which mode delivered the episode. A stamp from a different mod
 done, so switching modes delivers the library again instead of silently leaving some episodes in
 the old way. A delivered sidecar is never assembled again, and a different subtitle file that
 was already at the sidecar's name is moved to `<name>.bak` instead of being overwritten. If the delivered
-sidecar itself is deleted while its stamp stays, the next merge pass restores the byte-exact copy kept at delivery
-time (or, for an older delivery without that copy, re-renders from stored `conf.json`, repair replacements, human
-rulings/removals and embedded signs and refuses unless the byte count matches the stamp) and delivers it again, without
-starting a transcription or a model call. Only an episode whose delivered sidecar is gone is re-delivered; one whose
-sidecar is still there is untouched, and mux mode is unchanged.
+sidecar itself is deleted while its stamp stays, nothing happens on its own: no merge pass or generate run brings it
+back. The review page reports the missing sidecar and offers **Make subtitle again**, which restores the byte-exact
+copy kept at delivery time (or, for an older delivery without that copy, re-renders from stored `conf.json`, repair
+summary replacements, human rulings/removals and embedded signs, refusing when the summary is missing/unreadable or
+the byte count differs from the stamp), without starting a transcription or a model call and leaving no new file
+beside the video when it fails. Only the episode asked for is touched; one whose sidecar is still there is untouched,
+and mux mode is unchanged.
 
 File age is not proof of freshness: a download replacement or a clock skew can leave an old
 subtitle newer than a stale stamp. So a sidecar is delivered only when a valid stamp describes it

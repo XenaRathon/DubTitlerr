@@ -74,7 +74,7 @@ from common import log
 from decisions import show_for
 
 review_auth.register_routes(settings_api.ROLE_ENTRIES)
-review_auth.register_routes({("GET", "/api/runs/current"): "user"})
+review_auth.register_routes({("GET", "/api/runs/current"): "user", ("POST", "/api/redeliver"): "user"})
 
 REVIEW_PORT = int(os.environ.get("REVIEW_PORT", "8842"))
 UI_DIST = Path(__file__).resolve().parent / "web" / "dist"
@@ -613,9 +613,25 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     # Sorted for the READER only: index still addresses the jsonl row, so a verdict posted
     # from the page lands on the same entry whatever order it was displayed in.
     entries.sort(key=_triage_key)
+    # A deleted delivered sidecar still has a valid stamp, so the merge pass leaves it alone. The
+    # episode page is the only place to ask for it again, and only in sidecar mode (mux mode is unchanged).
+    stamp = common.read_stamp(ep + common.STAMP_SUFFIX)
+    video = common.find_video(ep)
+    missing = (
+        common.missing_delivered_sidecar(ep, stamp)
+        if common.current_output_mode() == "sidecar" and video and common.stamp_valid(stamp, video)
+        else None
+    )
     # Named, not silently dropped -- the same reason the index's toggle names the backlog it
     # conceals. A queue that quietly shrank would read as work lost, not work already done.
-    return {"stem": ep, "name": os.path.basename(ep), "entries": entries, "settled_elsewhere": seen - len(wanted)}
+    return {
+        "stem": ep,
+        "name": os.path.basename(ep),
+        "entries": entries,
+        "settled_elsewhere": seen - len(wanted),
+        "missing_sidecar": missing is not None,
+        "missing_sidecar_name": os.path.basename(missing) if missing else "",
+    }
 
 
 # One writer at a time. Both writes below are read-modify-write over a WHOLE file -- the
@@ -1038,6 +1054,47 @@ def _queue_rebuild(stem: str) -> dict:
     return {"queued": False, "queue_error": str(payload.get("error") or "the run request was refused")}
 
 
+def handle_redeliver(stem: str) -> dict:
+    """POST /api/redeliver: make an episode's deleted delivered sidecar again, on request only.
+
+    Delegates to mux's stored-data rebuild; no repair model or generate transcription is invoked and
+    an episode with its sidecar still present (or one delivered in mux mode) is refused."""
+    ep = _resolve(stem)
+    if ep is None:
+        return {"error": "unknown episode"}
+    try:
+        import mux
+
+        result = mux.redeliver_deleted_sidecar(ep, apply=True)
+    except Exception as e:  # noqa: BLE001 - a failed request must report, not crash the server
+        log(f"review server: re-deliver {os.path.basename(ep)} failed ({type(e).__name__}: {e})")
+        return {"ok": False, "redelivered": False, "status": "error", "error": f"re-delivery failed ({type(e).__name__})"}
+    if result == "sidecar":
+        forget(ep)
+        return {
+            "ok": True,
+            "redelivered": True,
+            "status": result,
+            "message": f"Made {os.path.basename(ep)}'s subtitle again from stored data.",
+        }
+    messages = {
+        "mux-mode": "this episode is delivered in mux mode; a sidecar is not made",
+        "not-missing": "this episode has no missing delivered sidecar to make again",
+        "no-video": "no video is beside this episode's stem",
+        "no-stored-subtitle": "the subtitle could not be rebuilt from stored data",
+        "recovery-pending": "the episode has a pending mux recovery; resolve it first",
+        "held-for-review": "the episode is held for review",
+        "publish-gate-refused": "the publish gate refused the subtitle",
+        "signs-regression-refused": "the signs stage refused the dialogue-only subtitle",
+    }
+    return {
+        "ok": False,
+        "redelivered": False,
+        "status": result,
+        "error": messages.get(result, f"the subtitle was not made again ({result})"),
+    }
+
+
 def handle_apply(stem: str) -> dict:
     """Push this episode's stored decisions into the video, via [S-5], then queue its rebuild."""
     ep = _resolve(stem)
@@ -1343,6 +1400,8 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
         return 200, handle_shared_decide(d if isinstance(d, list) else [])
     if method == "POST" and path == "/api/apply":
         return 200, handle_apply(str(body.get("stem", "")))
+    if method == "POST" and path == "/api/redeliver":
+        return 200, handle_redeliver(str(body.get("stem", "")))
     if method == "GET" and bare in ("/api/requests", "/api/schedule"):
         return review_requests.handle("GET", bare, body, anime_root=_anime_root())
     if bare in ("/api/settings", "/api/settings/schema", "/api/settings/reset", "/api/settings/test", "/api/system/restart"):
@@ -1657,6 +1716,15 @@ def render_page(stem: str = "") -> str:
         if stem
         else ""
     )
+    missing_html = ""
+    if stem and doc.get("missing_sidecar"):
+        missing_html = (
+            '<hr><div id="missing-sidecar"><p><b>The delivered subtitle is missing.</b> '
+            f"<code>{html.escape(doc.get('missing_sidecar_name') or 'subtitle')}</code> "
+            "can be made again from stored data, with no transcription and no model call.</p>"
+            '<button id="redeliver">Make subtitle again</button> '
+            '<small id="redeliver-status"></small></div>'
+        )
     zero_adm = sum(1 for e in doc.get("episodes", []) if not e["admitted"])
     hidden_refusals = sum(e["refused"] for e in doc.get("episodes", []) if not e["admitted"])
     counts: dict = {}
@@ -1705,6 +1773,7 @@ def render_page(stem: str = "") -> str:
         f"<style>{_CSS}</style>"
         "<h1>Review</h1>"
         f"{controls}"
+        f"{missing_html}"
         f"<div id=list>{''.join(rows)}</div>"
         f"{apply_html}"
         "<script>"
@@ -1751,6 +1820,12 @@ def render_page(stem: str = "") -> str:
         "r.errors.map(x=>'entry '+x.index+': '+x.error).join('\\n'))}"
         "else if(r.warning){alert(r.warning)}"
         "location.reload()})}"
+        "const RD=document.getElementById('redeliver'),RS=document.getElementById('redeliver-status');"
+        "if(RD){RD.addEventListener('click',async()=>{RD.disabled=true;if(RS)RS.textContent='';"
+        "try{const r=await post('/api/redeliver',{stem:STEM});"
+        "if(r.error){if(RS)RS.textContent=r.error;RD.disabled=false;}"
+        "else if(RS)RS.textContent=r.message||'The subtitle was made again.';}"
+        "catch(e){if(RS)RS.textContent='Request failed';RD.disabled=false;}})}"
         "const ap=document.getElementById('apply');"
         "if(ap){ap.addEventListener('click',async()=>{ap.disabled=true;"
         "const r=await post('/api/apply',{stem:STEM});"

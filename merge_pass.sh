@@ -207,36 +207,6 @@ $_exact_targets
 EOF
 }
 
-list_redeliver() {
-	{
-		if [ "$#" -gt 0 ]; then
-			find "$@" -type f -name "*.dubtitles.done"
-		fi
-		while IFS= read -r _target; do
-			[ -n "$_target" ] || continue
-			[ -f "$_target.dubtitles.done" ] && printf '%s\n' "$_target.dubtitles.done"
-		done <<EOF
-$_exact_targets
-EOF
-	} | python3 -c 'import sys
-stamps = [line.rstrip("\n") for line in sys.stdin if line.strip()]
-try:
-    import common
-except Exception as e:
-    for stamp in stamps:
-        stem = stamp[: -len(".dubtitles.done")]
-        print(f"redeliver check failed for {stem}: cannot import common: {e}", file=sys.stderr)
-    sys.exit(0)
-for stamp in stamps:
-    stem = stamp[: -len(common.STAMP_SUFFIX)]
-    try:
-        if common.delivery_state(stem) == "redeliver":
-            print(stem)
-    except Exception as e:
-        print(f"redeliver check failed for {stem}: {e}", file=sys.stderr)
-'
-}
-
 list_done() {
 	if [ "$#" -gt 0 ]; then
 		find "$@" -type f -name "*.dubtitles.done"
@@ -351,13 +321,8 @@ elif [ "$_prune_rc" -ne 0 ]; then
 fi
 
 before=$(list_done "$@" | wc -l)
-# episodes with a sidecar (srt or ass), plus in sidecar mode a stamped episode whose delivered subtitle is gone -> dedup to the stem
-{
-	list_sidecars "$@"
-	if [ "${OUTPUT_MODE:-sidecar}" = sidecar ]; then
-		list_redeliver "$@"
-	fi
-} |
+# episodes with a sidecar (srt or ass) -> dedup to the stem
+list_sidecars "$@" |
 	grep -ivE "/$PATTERN/" |
 	sed -E 's/\.eng\.dubtitles\.(srt|ass)$//' | sort -u | while IFS= read -r stem; do
 	# window closed (container_run.sh got SIGTERM): start no new stem. This loop is a pipe
@@ -393,10 +358,6 @@ before=$(list_done "$@" | wc -l)
 	state=$(delivery_state "$stem")
 	case "$state" in
 	delivered) continue ;;
-	redeliver)
-		# The delivered sidecar is gone but the stamp is current: mux rebuilds it from stored data (conf.json, repair
-		# summary, embedded signs) and delivers it again. Never run repair (a model call) or transcribe for this.
-		;;
 	awaiting-regeneration)
 		# the subtitle beside the video is old output with neither a valid stamp nor a pending marker for this exact video
 		# (a version bump, a mode switch, a replaced video, a removed stamp): generate.py replaces it; assembling it now
@@ -421,7 +382,7 @@ before=$(list_done "$@" | wc -l)
 		echo "skip: $stem publish gate refusal holds (subtitle and settings unchanged)"
 		continue
 	fi
-	if [ "$state" != redeliver ] && [ ! -f "$stem.eng.dubtitles.ass" ] && [ -f "$stem.eng.dubtitles.srt" ]; then
+	if [ ! -f "$stem.eng.dubtitles.ass" ] && [ -f "$stem.eng.dubtitles.srt" ]; then
 		echo "### assemble $stem"
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see
 		# THIS run's outcome (a stale "ok" would otherwise hide a repair that died silently).

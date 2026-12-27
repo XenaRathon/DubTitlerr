@@ -45,6 +45,7 @@ Requires mkvtoolnix (mkvmerge) + ffprobe.  Built with help of Claude (Anthropic)
 
 import argparse
 import errno
+import hashlib
 import json
 import math
 import os
@@ -73,6 +74,7 @@ from common import (
     delivered_sidecar_paths,
     delivery_hold_reason,
     delivery_state,
+    find_video,
     is_our_track,
     log,
     missing_delivered_sidecar,
@@ -867,8 +869,8 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
             except OSError as e:
                 log(f"  WARNING: could not set ownership on {os.path.basename(src)} ({e})")
             _move_into_place(src, dest)  # atomic; a copy first when src is under OUTPUT_ROOT on another filesystem
-        write_stamp(stamp, orig, stages=stages, mode="sidecar", sidecar=os.path.basename(dest))
         _store_delivered_copy(stem, dest)
+        write_stamp(stamp, orig, stages=stages, mode="sidecar", sidecar=os.path.basename(dest))
         # One English sidecar, never two: what the last delivery left under another name or extension (.ass -> .srt, a changed
         # OUTPUT_SUFFIX) is out of date now.
         _remove_old_deliveries(stem, previous, keep=dest)
@@ -883,6 +885,7 @@ def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
                     _move_into_place(dest, src)
             except OSError:
                 pass
+        _remove_delivered_copy(stem)
         log(f"  ERROR: sidecar delivery failed ({e}); video untouched, retried next pass")
         try:
             write_stage(stem, "mux", "unwritable", str(e))
@@ -910,19 +913,31 @@ def _copy_file_atomic(src, dest):
                 pass
 
 
-def _store_delivered_copy(stem, dest):
-    """Keep a byte-exact copy of what the sidecar delivery just shipped, for a later deleted-sidecar restore."""
+def _store_delivered_copy(stem, dest) -> bool:
+    """Keep a byte-exact copy of what the sidecar delivery just shipped, for a later on-request restore.
+
+    On failure the previous copy is removed too: a stale copy must never be restored over a newer delivery."""
+    old = {delivered_copy_path(stem), stem + DELIVERED_COPY_SUFFIX}
     try:
         path = delivered_copy_path(stem, create=True)
+        old.add(path)
         _copy_file_atomic(dest, path)
         try:
             os.chown(path, MEDIA_UID, MEDIA_GID)
         except OSError:
             pass
+        return True
     except OSError as e:
+        for p in old:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
         log(
-            f"  WARNING: could not store the delivered copy of {os.path.basename(stem)} ({e}); a later delete will use stored data"
+            f"  WARNING: could not store the delivered copy of {os.path.basename(stem)} ({e}); "
+            "a later delete will rebuild from stored data"
         )
+        return False
 
 
 def _remove_delivered_copy(stem):
@@ -937,14 +952,24 @@ def _remove_delivered_copy(stem):
 
 
 def _stored_repaired_lines(stem):
-    """The repaired text the last repair run shipped, from its summary, or [] when none/unreadable."""
+    """The repaired text the last repair run shipped, from its summary.
+
+    None when no summary file exists; a list of line records when it is readable; ValueError when the file is
+    unreadable or corrupt, so a legacy rebuild refuses instead of silently dropping a stored model repair."""
     try:
         with open(repair_summary_path(stem), encoding="utf-8") as f:
             doc = json.load(f)
-        lines = doc.get("repaired_lines") if isinstance(doc, dict) else None
-    except (OSError, ValueError):
-        return []
-    return [line for line in lines if isinstance(line, dict)] if isinstance(lines, list) else []
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise ValueError(f"repair summary unreadable ({e})") from e
+    lines = doc.get("repaired_lines") if isinstance(doc, dict) else None
+    if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
+        raise ValueError("repair summary has no repaired_lines list")
+    repaired = doc.get("repaired")
+    if isinstance(repaired, int) and not isinstance(repaired, bool) and repaired != len(lines):
+        raise ValueError(f"repair summary says repaired={repaired} but records {len(lines)} repaired line(s)")
+    return lines
 
 
 def _revive_stored_copy(stem, stamp):
@@ -966,6 +991,22 @@ def _revive_stored_copy(stem, stamp):
             f"stamp recorded {expected}; refusing to deliver different bytes"
         )
         return False
+    expected_sha = stamp.get("sidecar_sha256") if isinstance(stamp, dict) else None
+    if isinstance(expected_sha, str) and expected_sha:
+        h = hashlib.sha256()
+        try:
+            with open(copy_path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+        except OSError as e:
+            log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: stored delivered copy unreadable ({e})")
+            return False
+        if h.hexdigest() != expected_sha:
+            log(
+                f"  WARNING: cannot re-deliver {os.path.basename(stem)}: stored delivered copy does not match the "
+                "stamp's recorded bytes; refusing to deliver a stale copy"
+            )
+            return False
     wanted = os.path.basename(recorded_sidecar_path(stem, stamp) or "")
     ext = ".ass" if wanted.endswith(".ass") else ".srt"
     dest = out_for(stem + ".eng.dubtitles" + ext)
@@ -1001,6 +1042,23 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
         return False
     wanted = os.path.basename(recorded_sidecar_path(stem, stamp) or "")
     is_ass = wanted.endswith(".ass")
+    try:
+        repairs = _stored_repaired_lines(stem)
+    except ValueError as e:
+        log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: {e}")
+        return False
+    if repairs is None:
+        log(
+            f"  WARNING: cannot re-deliver {os.path.basename(stem)}: repair summary is missing; refusing a size-only "
+            "rebuild that could drop a stored repair"
+        )
+        return False
+    if os.environ.get("DECISIONS_APPLY", "1") in ("", "0"):
+        log(
+            f"  WARNING: cannot re-deliver {os.path.basename(stem)}: DECISIONS_APPLY is off, so stored human "
+            "corrections cannot be applied; refusing to ship text that may lack them"
+        )
+        return False
     conf_path = out_path(stem + ".dubtitles.conf.json")
     try:
         with open(conf_path, encoding="utf-8") as f:
@@ -1017,11 +1075,17 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
     except Exception as e:  # noqa: BLE001 - cannot prove what was shipped without the decision store
         log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: decision store unreadable ({e})")
         return False
-    decisions_apply = os.environ.get("DECISIONS_APPLY", "1") not in ("", "0")
+    decisions_apply = True
     queued = unresolved.items(stem)
-    repairs = _stored_repaired_lines(stem)
     words_doc = read_words(stem)
     srt_out = out_for(stem + ".eng.dubtitles.srt")
+
+    def cleanup(*paths):
+        for path in set(paths):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
     def render(f):
         written = 0
@@ -1102,6 +1166,7 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
         except OSError:
             pass
     except (OSError, ValueError) as e:
+        cleanup(srt_out)
         log(f"  WARNING: cannot rebuild the subtitle of {os.path.basename(stem)} ({e})")
         return False
     ass_out = out_for(stem + ".eng.dubtitles.ass")
@@ -1110,6 +1175,7 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
         try:
             import dub_signs_merge
         except Exception as e:  # noqa: BLE001
+            cleanup(srt_out, ass_out, ass_out + ".part")
             log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: signs stage unavailable ({e})")
             return False
         part = ass_out + ".part"
@@ -1131,23 +1197,16 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
                     pass
                 write_stage(stem, "signs", "ok")
             except OSError as e:
+                cleanup(part, srt_out, ass_out)
                 log(f"  WARNING: could not install rebuilt signs for {os.path.basename(stem)} ({e})")
-                try:
-                    os.remove(part)
-                except OSError:
-                    pass
                 return False
         elif res == "no-signs":
-            try:
-                os.remove(part)
-            except OSError:
-                pass
+            cleanup(part, srt_out, ass_out)
             write_stage(stem, "signs", "ok", "no-signs")
+            log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: signs rebuild found no signs for the .ass delivery")
+            return False
         else:
-            try:
-                os.remove(part)
-            except OSError:
-                pass
+            cleanup(part, srt_out, ass_out)
             write_stage(stem, "signs", "build-error", res if res != "ok" else "empty-dub-track")
             log(f"  WARNING: could not rebuild signs for {os.path.basename(stem)} ({res})")
             return False
@@ -1158,11 +1217,7 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
     except OSError:
         actual = None
     if not isinstance(expected, int) or isinstance(expected, bool) or actual != expected:
-        for path in {srt_out, ass_out}:
-            try:
-                os.remove(path)
-            except OSError:
-                pass
+        cleanup(srt_out, ass_out, ass_out + ".part")
         log(
             f"  WARNING: cannot re-deliver {os.path.basename(stem)}: the rebuilt subtitle is {actual} bytes but the stamp "
             f"recorded {expected}; refusing to deliver a different subtitle"
@@ -1170,6 +1225,70 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
         return False
     log(f"  rebuilt the missing sidecar of {os.path.basename(stem)} from stored data")
     return True
+
+
+def _redeliver_candidates(stem, stamp) -> set:
+    src = {out_for(stem + SRT_SUFFIX), out_for(stem + ASS_SUFFIX)}
+    out = set(src) | {p + ".part" for p in src}
+    recorded = recorded_sidecar_path(stem, stamp)
+    if recorded:
+        out.add(recorded)
+    out.add(sidecar_target(stem, stem + SRT_SUFFIX))
+    out.add(sidecar_target(stem, stem + ASS_SUFFIX))
+    return out
+
+
+def redeliver_deleted_sidecar(stem, apply=True) -> str:
+    """Make an episode's deleted delivered sidecar again, on request only.
+
+    Nothing in a merge pass calls this. It rebuilds the source artifact only from stored data (the byte-exact
+    delivered copy, else conf.json with the repair summary and every stored human decision), never runs repair or
+    generate (no model call, no transcription), and leaves no new file beside the video when delivery fails."""
+    video = find_video(stem)
+    if video is None:
+        return "no-video"
+    try:
+        mode = output_mode()
+    except ValueError as e:
+        log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: {e}")
+        return "gate-error"
+    if mode != "sidecar":
+        return "mux-mode"
+    stamp = read_stamp(stem + STAMP_SUFFIX)
+    if not stamp_valid(stamp, video) or missing_delivered_sidecar(stem, stamp) is None:
+        return "not-missing"
+    if os.path.exists(stem + RECOVERY_SUFFIX):
+        log(f"  WARNING: {os.path.basename(video)}: recovery pending — not re-delivering")
+        return "recovery-pending"
+    if not apply:
+        log(f"  PLAN re-deliver the deleted sidecar of {os.path.basename(stem)} from stored data")
+        return "plan"
+    candidates = _redeliver_candidates(stem, stamp)
+    before = {p for p in candidates if os.path.exists(p)}
+    copy_path = delivered_copy_path(stem)
+    copy_before = os.path.exists(copy_path)
+
+    def drop_new_files():
+        for p in candidates:
+            if p not in before and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+        if not copy_before and os.path.exists(copy_path):
+            try:
+                os.remove(copy_path)
+            except OSError:
+                pass
+
+    try:
+        result = process(video, apply=True, redeliver=True)
+    except Exception:
+        drop_new_files()
+        raise
+    if result != "sidecar":
+        drop_new_files()
+    return result
 
 
 def _free_bytes(path):
@@ -1309,7 +1428,7 @@ def cleanup_old_temps(stem: str, now: float | None = None) -> None:
                 pass
 
 
-def process(orig, apply):
+def process(orig, apply, redeliver=False):
     global _premeasured_orig_duration
     stem, ext = os.path.splitext(orig)
     marker = stem + RECOVERY_SUFFIX
@@ -1330,7 +1449,10 @@ def process(orig, apply):
     mode = output_mode()
     previous_stamp = read_stamp(stamp)
     missing_sidecar = (
-        mode == "sidecar" and stamp_valid(previous_stamp, orig) and missing_delivered_sidecar(stem, previous_stamp) is not None
+        redeliver
+        and mode == "sidecar"
+        and stamp_valid(previous_stamp, orig)
+        and missing_delivered_sidecar(stem, previous_stamp) is not None
     )
     if missing_sidecar:
         if not apply:
