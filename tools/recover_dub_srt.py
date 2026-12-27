@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pysubs2  # noqa: E402
 
-from common import TRACK_NAME, extract_sub, log, stream_title, ts_srt  # noqa: E402
+from common import TRACK_NAME, extract_sub, log, out_for, stream_title, ts_srt  # noqa: E402
 from common import subprocess as _sp  # noqa: E402
 
 
@@ -148,7 +148,7 @@ def main():
     counts = {}
     for video in args:
         stem = os.path.splitext(video)[0]
-        out = stem + ".eng.dubtitles.srt"
+        out = out_for(stem + ".eng.dubtitles.srt")
         if not apply:
             res = (
                 "exists"

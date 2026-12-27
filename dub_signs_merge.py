@@ -45,7 +45,18 @@ from collections import Counter
 
 import pysubs2
 
-from common import MEDIA_GID, MEDIA_UID, find_video, log, out_for, output_mode, signs_sub_streams, write_stage
+from common import (
+    MEDIA_GID,
+    MEDIA_UID,
+    find_video,
+    log,
+    media_path,
+    out_for,
+    out_path,
+    output_mode,
+    signs_sub_streams,
+    write_stage,
+)
 from common import extract_sub as extract
 
 SAFE_FONTS = {
@@ -944,7 +955,11 @@ def build(video, dub_srt, out_ass):
 
 
 def process_one(srt):
-    stem = srt[: -len(SUFFIX)]
+    stem = media_path(srt)[: -len(SUFFIX)]
+    written = out_path(stem + SUFFIX)
+    srt = written if os.path.exists(written) else srt
+    if not os.path.exists(srt) and os.path.exists(stem + SUFFIX):
+        srt = stem + SUFFIX  # pre-OUTPUT_ROOT build left beside the video
     out_ass = out_for(stem + ".eng.dubtitles.ass")
     video = find_video(stem)
     if not video:
@@ -1007,12 +1022,16 @@ def main():
     srts = list(args) if args else []  # explicit .srt paths, else walk roots
     if not srts:
         for root in ROOTS:
-            if not os.path.isdir(root):
-                continue
-            for dp, _, files in os.walk(root):
-                for f in files:
-                    if f.endswith(SUFFIX):
-                        srts.append(os.path.join(dp, f))
+            for walk_root in dict.fromkeys((root, out_path(root))):
+                if not os.path.isdir(walk_root):
+                    continue
+                for dp, _, files in os.walk(walk_root):
+                    for f in files:
+                        if f.endswith(SUFFIX):
+                            # Map every found path back to its media spelling so a pre-OUTPUT_ROOT copy and its
+                            # OUTPUT_ROOT mirror are one episode, not two runs of the same signs build.
+                            srts.append(media_path(os.path.join(dp, f)))
+        srts = sorted(set(srts))
     counts = {}
     for s in sorted(srts):
         res = process_one(s)

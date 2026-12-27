@@ -56,7 +56,19 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import glossary  # noqa: E402
-from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, read_stamp, read_words, ts_srt, write_pending  # noqa: E402
+from common import (  # noqa: E402
+    MEDIA_GID,
+    MEDIA_UID,
+    STAMP_SUFFIX,
+    media_path,
+    out_for,
+    out_path,
+    read_stamp,
+    read_words,
+    remove_own_delivered_sidecar,
+    ts_srt,
+    write_pending,
+)
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
@@ -80,13 +92,17 @@ def glossary_for(stem: str) -> dict:
 
 
 def find_confs(target: str) -> list[str]:
-    """A conf.json path, or every conf.json under a directory, sorted."""
+    """A conf.json path, or every conf.json under a directory, sorted (media tree and OUTPUT_ROOT mirror)."""
     if os.path.isfile(target):
-        return [target]
-    out = []
-    for dp, _, fns in os.walk(target):
-        out += [os.path.join(dp, f) for f in fns if f.endswith(CONF_SUFFIX)]
-    return sorted(out)
+        return [media_path(target)]
+    target = media_path(target)
+    found = set()
+    for walk_root in dict.fromkeys((target, out_path(target))):
+        if not os.path.isdir(walk_root):
+            continue
+        for dp, _, fns in os.walk(walk_root):
+            found.update(media_path(os.path.join(dp, f)) for f in fns if f.endswith(CONF_SUFFIX))
+    return sorted(found)
 
 
 def render_srt(cards: list[dict]) -> str:
@@ -105,10 +121,13 @@ def _chown(path: str) -> None:
 
 
 def process(conf_path: str, apply: bool, samples: list) -> dict:
-    stem = conf_path[: -len(CONF_SUFFIX)]
+    stem = media_path(conf_path)[: -len(CONF_SUFFIX)]
     gloss = glossary_for(stem)
+    read_conf = out_path(stem + CONF_SUFFIX)
+    if not os.path.exists(read_conf) and os.path.exists(stem + CONF_SUFFIX):
+        read_conf = stem + CONF_SUFFIX
     try:
-        cards = json.load(open(conf_path))
+        cards = json.load(open(read_conf))
     except Exception as e:
         return {"stem": stem, "error": str(e)}
 
@@ -145,13 +164,14 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
     # Write conf first: it is the record of truth. If we die between the two writes the
     # episode still has a valid stamp and its old muxed track -- consistent, just not yet
     # improved. The reverse order would leave a corrected sidecar next to a stale conf.
-    tmp = conf_path + ".tmp"
+    conf_write = out_for(stem + CONF_SUFFIX)
+    tmp = conf_write + ".tmp"
     with open(tmp, "w") as f:
         json.dump(cards, f)
-    os.replace(tmp, conf_path)
-    _chown(conf_path)
+    os.replace(tmp, conf_write)
+    _chown(conf_write)
 
-    srt = stem + SRT_SUFFIX
+    srt = out_for(stem + SRT_SUFFIX)
     tmp = srt + ".tmp"
     with open(tmp, "w") as f:
         f.write(render_srt(cards))
@@ -161,17 +181,20 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
     # A stale .ass wins over the corrected srt in mux.sub_source (and merge_pass skips
     # repair while an ass exists), so it must go or the glossary fix never lands.
     try:
-        os.remove(stem + ASS_SUFFIX)
+        os.remove(out_path(stem + ASS_SUFFIX))
         res["ass_dropped"] = True
     except OSError:
         pass
 
     # The marker binds the video the OLD stamp described, or an existing marker when the
     # stamp is gone; with no identity it writes nothing and the episode stays held. Write it,
-    # then drop the stamp LAST. mux.py treats a valid stamp as its only skip guard, so dropping
-    # it is what re-opens the episode; the marker proves the rebuilt sidecar is fresh work.
+    # then remove our own old delivered sidecar and drop the stamp LAST. mux.py treats a valid
+    # stamp as its only skip guard, so dropping it is what re-opens the episode; the marker
+    # proves the rebuilt sidecar is fresh work.
     stamp = stem + STAMP_SUFFIX
-    write_pending(stem, stamp=read_stamp(stamp))
+    old_stamp = read_stamp(stamp)
+    write_pending(stem, stamp=old_stamp)
+    remove_own_delivered_sidecar(stem, old_stamp)
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True

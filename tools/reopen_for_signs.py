@@ -48,7 +48,17 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import recreate_srt  # noqa: E402
-from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, log, read_stamp, write_pending  # noqa: E402
+from common import (  # noqa: E402
+    MEDIA_GID,
+    MEDIA_UID,
+    STAMP_SUFFIX,
+    log,
+    media_path,
+    out_path,
+    read_stamp,
+    remove_own_delivered_sidecar,
+    write_pending,
+)
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
@@ -56,19 +66,23 @@ ASS_SUFFIX = ".eng.dubtitles.ass"
 
 
 def find_confs(target: str) -> list[str]:
-    """A conf.json path, or every conf.json under a directory, sorted."""
+    """A conf.json path, or every conf.json under a directory, sorted (media tree and OUTPUT_ROOT mirror)."""
     if os.path.isfile(target):
-        return [target]
-    out = []
-    for dp, _, fns in os.walk(target):
-        out += [os.path.join(dp, f) for f in fns if f.endswith(CONF_SUFFIX)]
-    return sorted(out)
+        return [media_path(target)]
+    target = media_path(target)
+    found = set()
+    for walk_root in dict.fromkeys((target, out_path(target))):
+        if not os.path.isdir(walk_root):
+            continue
+        for dp, _, fns in os.walk(walk_root):
+            found.update(media_path(os.path.join(dp, f)) for f in fns if f.endswith(CONF_SUFFIX))
+    return sorted(found)
 
 
 def process(conf_path: str, apply: bool) -> dict:
     """Re-open one episode. `skip` names why nothing was done, so a run that changes
     nothing says which reason applied rather than reporting a silent success."""
-    stem = conf_path[: -len(CONF_SUFFIX)]
+    stem = media_path(conf_path)[: -len(CONF_SUFFIX)]
     res = {"stem": stem, "skip": None, "stale_ass": False}
     stamp = stem + STAMP_SUFFIX
     if not os.path.exists(stamp):
@@ -77,14 +91,14 @@ def process(conf_path: str, apply: bool) -> dict:
         res["skip"] = "no stamp -- already open"
         return res
 
-    ass = stem + ASS_SUFFIX
+    ass = out_path(stem + ASS_SUFFIX)
     # Counted BEFORE the dry-run return, or a dry run reports "0 stale .ass" when it means
     # "did not look" -- a count that reads as a fact and is not one.
     res["stale_ass"] = os.path.exists(ass)
     if not apply:
         return res
 
-    srt = stem + SRT_SUFFIX
+    srt = out_path(stem + SRT_SUFFIX)
     if recreate_srt.recreate(conf_path) is None and not os.path.exists(srt):
         res["skip"] = "conf.json produced no srt"
         return res
@@ -98,7 +112,9 @@ def process(conf_path: str, apply: bool) -> dict:
 
     # Marker before the stamp drop; bound to the video the old stamp described (or an
     # existing marker when the stamp has no identity), never to a freshly statted video.
-    write_pending(stem, stamp=read_stamp(stamp))
+    old_stamp = read_stamp(stamp)
+    write_pending(stem, stamp=old_stamp)
+    remove_own_delivered_sidecar(stem, old_stamp)
     os.remove(stamp)  # LAST -- see the module docstring
     return res
 

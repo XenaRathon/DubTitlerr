@@ -297,6 +297,64 @@ def sidecar_target(stem: str, src: str) -> str:
     return stem + output_suffix() + (".ass" if src.endswith(".ass") else ".srt")
 
 
+BUILT_SUBTITLE_SUFFIXES = (".eng.dubtitles.ass", ".eng.dubtitles.srt")
+
+
+def built_subtitle_paths(stem: str) -> list[str]:
+    """Where a built subtitle can sit: the writer's path (out_path), then the raw path when it differs."""
+    paths = []
+    for suffix in BUILT_SUBTITLE_SUFFIXES:
+        raw = stem + suffix
+        written = out_path(raw)
+        paths.append(written)
+        if written != raw:
+            paths.append(raw)
+    return paths
+
+
+def delivered_subtitle_paths(stem: str, stamp: dict | None = None) -> list[str]:
+    """Sidecars delivered beside the video: the current OUTPUT_SUFFIX names, plus any name the stamp recorded."""
+    paths = []
+    try:
+        for suffix in BUILT_SUBTITLE_SUFFIXES:
+            p = sidecar_target(stem, stem + suffix)
+            if p not in paths:
+                paths.append(p)
+    except ValueError:
+        pass  # invalid OUTPUT_SUFFIX is refused by the delivery stages; readers keep the built names
+    recorded = recorded_sidecar_path(stem, stamp)
+    if recorded and recorded not in paths:
+        paths.append(recorded)
+    return paths
+
+
+def subtitle_sidecar_paths(stem: str, stamp: dict | None = None) -> list[str]:
+    """Every path that can hold this episode's subtitle: built (writer then raw legacy) and delivered beside the video."""
+    paths = built_subtitle_paths(stem)
+    for p in delivered_subtitle_paths(stem, stamp):
+        if p not in paths:
+            paths.append(p)
+    return paths
+
+
+def existing_subtitle_sidecar(stem: str, stamp: dict | None = None) -> str | None:
+    """The first existing subtitle path for this episode (built or delivered), or None."""
+    for p in subtitle_sidecar_paths(stem, stamp):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def has_subtitle_sidecar(stem: str, stamp: dict | None = None) -> bool:
+    """Whether this episode already has a subtitle, built under OUTPUT_ROOT or delivered beside the video."""
+    return existing_subtitle_sidecar(stem, stamp) is not None
+
+
+def built_subtitle_exists(stem: str, suffix: str) -> bool:
+    """Whether the built subtitle with ``suffix`` exists at its writer path or the raw legacy path."""
+    return any(os.path.exists(p) for p in built_subtitle_paths(stem) if p.endswith(suffix))
+
+
 # TRACK_NAME: the mkv subtitle-track name mux.py stamps on our own generated dubtitle.
 # It is self-authored and used nowhere else, so it doubles as the marker that keeps the
 # pipeline from reading its OWN previous output as if it were the human fansub -- every
@@ -409,11 +467,38 @@ def log(*a):
     print(*a, flush=True)
 
 
+def _swap_root(p, src, dst):
+    """Swap a leading root prefix lexically, refusing a partial-name match (/media vs /media2)."""
+    src = src.rstrip(os.sep) or os.sep
+    dst = dst.rstrip(os.sep) or os.sep
+    if src == os.sep:
+        if not p.startswith(os.sep):
+            return p
+        rest = p[1:]
+    else:
+        if p != src and not p.startswith(src + os.sep):
+            return p
+        rest = p[len(src) :].lstrip(os.sep)
+    if not rest:
+        return dst
+    return (dst if dst == os.sep else dst + os.sep) + rest
+
+
 def out_path(p):
     """Where out_for() puts ``p``, without creating anything: the path a READER of an out_for()-written sidecar opens.
     A reader that opens the bare path instead misses the file whenever OUTPUT_ROOT is set (issue #48)."""
-    if OUTPUT_ROOT and p.startswith(MEDIA_ROOT):
-        return OUTPUT_ROOT + p[len(MEDIA_ROOT) :]
+    if OUTPUT_ROOT and MEDIA_ROOT:
+        return _swap_root(p, MEDIA_ROOT, OUTPUT_ROOT)
+    return p
+
+
+def media_path(p):
+    """Map a path written under OUTPUT_ROOT back to its MEDIA_ROOT spelling; identity otherwise.
+
+    The stem derived from a file found under OUTPUT_ROOT must be the media path before the video and the stamp are
+    looked up: those stay beside the video, not under OUTPUT_ROOT."""
+    if OUTPUT_ROOT and MEDIA_ROOT:
+        return _swap_root(p, OUTPUT_ROOT, MEDIA_ROOT)
     return p
 
 
@@ -709,9 +794,14 @@ def write_text_build(stem: str) -> None:
 def read_text_build_version(stem: str) -> int | None:
     """The TEXT_VERSION that built this episode's cards, or None when no marker exists (every build before the marker) or it is
     unreadable. Never raises: a marker must not block a delivery."""
-    doc = read_stamp(out_path(stem + TEXT_BUILD_SUFFIX))  # where write_text_build put it
-    v = doc.get("text_version") if isinstance(doc, dict) else None
-    return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION else None
+    written = out_path(stem + TEXT_BUILD_SUFFIX)
+    candidates = [written] + ([stem + TEXT_BUILD_SUFFIX] if written != stem + TEXT_BUILD_SUFFIX else [])
+    for path in candidates:
+        doc = read_stamp(path)  # where write_text_build put it, then a pre-OUTPUT_ROOT copy beside the video
+        v = doc.get("text_version") if isinstance(doc, dict) else None
+        if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION:
+            return v
+    return None
 
 
 def _pending_paths(stem: str) -> list[str]:
@@ -919,6 +1009,22 @@ def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
     if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
         return []
     return [path]
+
+
+def remove_own_delivered_sidecar(stem: str, stamp: dict | None) -> list[str]:
+    """Remove the delivered sidecar a stamp proves we shipped, before dropping the stamp to reopen the episode.
+
+    Only a file delivered_sidecar_paths vouches for (recorded name plus recorded size and mtime) is removed; a file
+    somebody else rewrote, or one no stamp names, is left alone for the next delivery to keep as .bak. Removing our
+    own old file here is what keeps mux from mistaking it for a foreign subtitle once the stamp is gone."""
+    removed = []
+    for path in delivered_sidecar_paths(stem, stamp):
+        try:
+            os.remove(path)
+            removed.append(path)
+        except OSError:
+            pass
+    return removed
 
 
 def read_stamp(path: str) -> dict | None:
@@ -1185,8 +1291,7 @@ def delivery_state(stem: str) -> str:
     if stamp_valid(stamp, video):
         clear_pending(stem)
         return "delivered"
-    artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
-    if artifact is not None:
+    if existing_subtitle_sidecar(stem, stamp) is not None:
         if pending_matches(stem, video):
             return "work"
         return "awaiting-regeneration"
@@ -1201,8 +1306,7 @@ def delivery_hold_reason(stem: str) -> str | None:
     stamp = read_stamp(stem + STAMP_SUFFIX)
     if stamp_valid(stamp, video):
         return None
-    artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
-    if artifact is None or pending_matches(stem, video):
+    if existing_subtitle_sidecar(stem, stamp) is None or pending_matches(stem, video):
         return None
     if not superseded_stamp(stamp, video):
         return (

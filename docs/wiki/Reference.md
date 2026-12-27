@@ -242,10 +242,11 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 
 #### Output root
 
-`OUTPUT_ROOT` redirects the files the pipeline writes (the stage record, repair summary, quality counters, the `.srt` and `.ass` it builds) onto another branch of the same pooled filesystem, so they land on a disk with space. The video and the stamp stay at the media path. Know its limits in 0.4.0:
+`OUTPUT_ROOT` redirects the files the pipeline writes (the stage record, repair summary, quality counters, words, pending markers, `conf.json` and the `.srt`/`.ass` it builds) onto a mirror of `MEDIA_ROOT`, which may be a separate disk or mount rather than another branch of a pooled filesystem, so they land on a disk with space. The video, the `.dubtitles.done` stamp, the `.dubtitles.fail` poison marker, mux backups and the delivered subtitle in sidecar mode stay beside the video at the media path. A file found under `OUTPUT_ROOT` maps back to its media path before the video and stamp are looked up, and every reader follows the writers across both trees.
 
-- Reads follow writes for the sidecars listed above, but it is built for a mergerfs-style pool where both paths name one file. On two unrelated mounts, a delivered sidecar is moved across with a copy and an atomic replace.
-- One check still looks only at the media path: the "awaiting regeneration" hold in `common.delivery_state`. After a failed cleanup under `OUTPUT_ROOT`, a leftover built subtitle can be delivered and stamped current after a version bump. This is open as [#107](https://github.com/XenaRathon/DubTitlerr/issues/107).
+- Reads follow writes for the built sidecars listed above. When a sidecar is delivered from `OUTPUT_ROOT` onto another filesystem, it is moved with a copy that keeps its owner and mode, then an atomic replace.
+- The "awaiting regeneration" hold checks both the built subtitle under `OUTPUT_ROOT` and the delivered subtitle beside the video, so a leftover build is held and never delivered or stamped current after a version bump. A leftover build is never silently deleted.
+- Files left beside the video from before `OUTPUT_ROOT` was set are still read as legacy fallbacks: a reader uses them when the mirrored file does not exist yet, writes new builds under `OUTPUT_ROOT`, and leaves the old file in place. Generate parks stale or replaced sidecars as `.stale`; a held leftover is not delivered until it is proven fresh.
 
 ### Transcription
 

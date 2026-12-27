@@ -1,0 +1,7 @@
+### Fixed
+
+- **`OUTPUT_ROOT` now works as a separate tree or filesystem, not only as a mergerfs branch of `MEDIA_ROOT` (#107).** Every reader and writer of built sidecars, `conf.json`, words, stage records, pending markers and review rework paths maps between the media tree and the `OUTPUT_ROOT` mirror: the merge pass and generate loop scan both trees and map found stems back to the media path before video and stamp lookups; the stall detector counts built subtitles under `OUTPUT_ROOT`; repair, signs merge, generate's already-subtitled checks, glossary mining and acquisition, `recreate_srt`, review status/apply, the rework tools and the review page agree on both trees. The awaiting-regeneration hold now sees a leftover built subtitle under `OUTPUT_ROOT`, so it is held and never delivered or stamped current after a version bump, and an existing build is never silently deleted. A cross-filesystem sidecar delivery copies with the source owner and mode before the atomic replace. Files left beside the video from the old single-tree behaviour are still read as legacy fallbacks, written to the new tree, and never silently deleted.
+
+### Contract changes
+
+- `OUTPUT_ROOT` is supported as a separate tree outside a pooled filesystem, not only as another branch of `MEDIA_ROOT`. The video, `.dubtitles.done`, `.dubtitles.fail`, mux backups and the delivered sidecar in sidecar mode stay beside the video; built sidecars and pipeline JSON artifacts move to the mirror under `OUTPUT_ROOT`.

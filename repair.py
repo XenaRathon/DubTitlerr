@@ -125,7 +125,9 @@ from common import (
     atomic_write,
     dialogue_intervals,
     find_video,
+    media_path,
     out_for,
+    out_path,
     read_words,
     repair_summary_path,
     stop_requested,
@@ -1578,8 +1580,15 @@ def _reopen_unmatched_removals(stem, unmatched_removals, store):
 
 
 def _process_episode(conf_path):
-    stem = conf_path[: -len(CONF_SUFFIX)]
-    srt = stem + SRT_SUFFIX
+    # A conf path found under OUTPUT_ROOT maps back to the media stem before the video and
+    # stamp are looked up; a media path maps forward to where the writer put the sidecars.
+    stem = media_path(conf_path)[: -len(CONF_SUFFIX)]
+    srt = out_path(stem + SRT_SUFFIX)
+    if not os.path.exists(srt) and os.path.exists(stem + SRT_SUFFIX):
+        srt = stem + SRT_SUFFIX  # pre-OUTPUT_ROOT build left beside the video: read it, write the new one under OUTPUT_ROOT
+    conf_path = out_path(stem + CONF_SUFFIX)
+    if not os.path.exists(conf_path) and os.path.exists(stem + CONF_SUFFIX):
+        conf_path = stem + CONF_SUFFIX  # pre-OUTPUT_ROOT conf left beside the video
     video = find_video(stem)
     # No conf.json is a normal state, not an error: tools/recover_dub_srt.py rebuilds the
     # sidecar straight out of the already-muxed track for episodes whose conf was long
@@ -2202,13 +2211,18 @@ def main():
     args = sys.argv[1:]
     confs = list(args) if args else []  # explicit .conf.json paths, else walk roots
     if not confs:
+        seen = set()
         for root in ROOTS:
-            if not os.path.isdir(root):
-                continue
-            for dp, _, files in os.walk(root):
-                for f in files:
-                    if f.endswith(CONF_SUFFIX):
-                        confs.append(os.path.join(dp, f))
+            for walk_root in dict.fromkeys((root, out_path(root))):
+                if not os.path.isdir(walk_root):
+                    continue
+                for dp, _, files in os.walk(walk_root):
+                    for f in files:
+                        if f.endswith(CONF_SUFFIX):
+                            stem = media_path(os.path.join(dp, f))
+                            if stem not in seen:
+                                seen.add(stem)
+                                confs.append(stem)
     counts = {}
     for cp in sorted(confs):
         res = process(cp)

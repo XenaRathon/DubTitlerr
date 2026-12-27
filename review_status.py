@@ -207,8 +207,7 @@ def _inspect_episode(stem: str, open_entries, stores: dict) -> dict:
     # Stage classification
     hold_reason = None
     if stamp is None or is_stale:
-        artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
-        if artifact is not None:
+        if common.existing_subtitle_sidecar(stem, stamp) is not None:
             hold_reason = common.delivery_hold_reason(stem)
     if has_fail:
         stage = "failed"

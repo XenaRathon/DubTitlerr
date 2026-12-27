@@ -72,6 +72,7 @@ from common import (
     clear_pending,
     delivered_copy_path,
     delivered_sidecar_paths,
+    delivered_subtitle_paths,
     delivery_hold_reason,
     delivery_state,
     find_video,
@@ -718,7 +719,8 @@ def held_for_review(stem):
     # where this must fail CLOSED -- so the SET is shared and the direction is not. An
     # unreadable conf.json means an orphan cannot be told from a live entry, and here the
     # cost of guessing wrong is releasing an unreviewed repair.
-    if os.path.exists(stem + unresolved.CONF_SUFFIX):
+    conf_path = stem + unresolved.CONF_SUFFIX
+    if os.path.exists(out_path(conf_path)) or os.path.exists(conf_path):
         pend = unresolved.live_only(stem, pend)
         if not pend:
             return False
@@ -742,12 +744,17 @@ def sub_source(stem):
     """The subtitle sidecar to embed: the merged .ass (mkv w/ signs) else the terminal
     .srt (mp4, dialogue only). None if neither exists yet.
 
-    Looked up where the writers put it. generate.py, repair.py and dub_signs_merge.py all write through ``out_for``, which
-    redirects onto OUTPUT_ROOT when that is set, so the lookup goes through ``out_path`` (the reader's twin of ``out_for``).
-    With OUTPUT_ROOT empty, or a stem outside MEDIA_ROOT, ``out_path`` is the identity and this is the plain beside-the-video
-    lookup it always was. The returned path is where the file is, which is not necessarily beside the video."""
-    for suff in (ASS_SUFFIX, SRT_SUFFIX):
-        path = out_path(stem + suff)
+    Looked up where the writers put it first (``out_path``: generate.py, repair.py and dub_signs_merge.py all write
+    through ``out_for``, which redirects onto OUTPUT_ROOT). Then the delivered sidecar beside the video (current
+    OUTPUT_SUFFIX and the name the stamp recorded) and finally a pre-OUTPUT_ROOT copy left beside the video. With
+    OUTPUT_ROOT empty, or a stem outside MEDIA_ROOT, all of these collapse to the plain beside-the-video lookup it
+    always was. The returned path is where the file is, which is not necessarily beside the video."""
+    paths = [out_path(stem + suff) for suff in (ASS_SUFFIX, SRT_SUFFIX)]
+    stamp = read_stamp(stem + STAMP_SUFFIX)
+    for path in delivered_subtitle_paths(stem, stamp) + [stem + ASS_SUFFIX, stem + SRT_SUFFIX]:
+        if path not in paths:
+            paths.append(path)
+    for path in paths:
         if os.path.exists(path):
             return path
     return None
@@ -775,7 +782,12 @@ def _move_into_place(src, dest):
             raise
     tmp = dest + ".tmp"
     try:
-        shutil.copyfile(src, tmp)
+        shutil.copy2(src, tmp)
+        try:
+            st = os.stat(src)
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
         os.replace(tmp, dest)
     except OSError:
         try:
@@ -784,6 +796,22 @@ def _move_into_place(src, dest):
             pass
         raise
     os.remove(src)
+
+
+def _same_bytes(a, b):
+    """True when both files exist and hold identical bytes; False on any difference or I/O error."""
+    try:
+        if os.path.getsize(a) != os.path.getsize(b):
+            return False
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            while True:
+                ca, cb = fa.read(1 << 20), fb.read(1 << 20)
+                if ca != cb:
+                    return False
+                if not ca:
+                    return True
+    except OSError:
+        return False
 
 
 def _keep_foreign_subtitle(dest, stamp, video_stat):
@@ -795,14 +823,18 @@ def _keep_foreign_subtitle(dest, stamp, video_stat):
     if not os.path.exists(dest):
         return
     prev = read_stamp(stamp)
+    stem = stamp[: -len(STAMP_SUFFIX)]
     ours = False
     if isinstance(prev, dict) and stamp_mode(prev) == "sidecar":
-        stem = stamp[: -len(STAMP_SUFFIX)]
         if recorded_sidecar_path(stem, prev):
             # the stamp says exactly which file it delivered, and what it was: ours only while it still is that file
             ours = os.path.abspath(dest) in [os.path.abspath(p) for p in delivered_sidecar_paths(stem, prev)]
         else:  # a stamp that names none: fall back to "describes this very video"
             ours = prev.get("size") == video_stat.st_size and prev.get("mtime") == video_stat.st_mtime
+    if not ours:
+        # A tool that drops the stamp to reopen the episode leaves the delivered copy behind; matching its bytes
+        # still proves the file at dest is our own earlier delivery, not somebody else's subtitle.
+        ours = _same_bytes(dest, delivered_copy_path(stem))
     if ours:
         return
     try:
