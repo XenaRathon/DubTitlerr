@@ -1,6 +1,6 @@
 # fix: review_server stops on SIGTERM (#311)
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-26
 Type: code
 Review: full
@@ -18,12 +18,40 @@ Trace how the review service is started (entrypoint, shell wrappers, which proce
 
 ## Acceptance criteria
 
-- [ ] The review server, started the way the shipped compose file starts it, exits within 10 s of SIGTERM while idle; a test that fails without the fix covers it.
-- [ ] A write request in flight at SIGTERM completes or leaves its files unchanged, and an open long-lived connection (audio or a kept-alive socket) does not hold the exit.
-- [ ] The builder service stops as before.
-- [ ] A `changelog.d/` fragment is added, and `procoder check` and the test suite pass.
+- [x] The review server, started the way the shipped compose file starts it, exits within 10 s of SIGTERM while idle; a test that fails without the fix covers it.
+- [x] A write request in flight at SIGTERM completes or leaves its files unchanged, and an open long-lived connection (audio or a kept-alive socket) does not hold the exit.
+- [x] The builder service stops as before.
+- [x] A `changelog.d/` fragment is added, and `procoder check` and the test suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=8aebbfac5014a3bfaa5f289284f3c674e98b0b6d554524bc281c248a9053bd88 -->
+
+Head: d41cbb2ec72a53cec6ab409fcdbfbbf015607fef
+Criteria sha256: 3588c2c10b9fea48f5bc6bf0ddc88fc47ee59aeada1638c4f795d7b9685e19a0
+
+- reviewer: code-reviewer; review_sha 1327064b23956d790bfd424ef6b3663fd7c45651; verdict PASS; file /home/xena/work/code/.team/reviews/20261226-review-sigterm/reviewer-1327064.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: code-critic2; review_sha 773036ea820ffc4ab4a9cdcf7f4b305a2b8b76f6; verdict PASS; file /home/xena/work/code/.team/reviews/20261226-review-sigterm/critic-773036e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053569396/job/160950039337 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053569396/job/160950039610 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053569396/job/160950039630 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/160950204009                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053572285/job/160950044974 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053572141/job/160952953326 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053572141/job/160952952938 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053572141/job/160953003288 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053572141/job/160953009481 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053572141/job/160952953852 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52053572141/job/160952951637 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -78,6 +106,7 @@ criteria 3/4 met; not met: 2 (The write drain works: test_a_write_in_flight_at_s
 
 1327064 reviewer @ code-reviewer: PASS, verdict file reviews/20261226-review-sigterm/reviewer-1327064.json
 criteria 4/4 met
+
 1. [I1] `container_run.sh:101` — info: Prior findings at 542c6b1: S1 fixed (previous[] holds only handlers that were installed; new non-main-thread test), S2 fixed, N1 fixed, N2 fixed (the PID-1 test exists and catches both the base hang and the late-handler gap), N3 fixed (handlers go in before startup work; shutdown() racing ahead of serve_forever() is safe in socketserver). The 'docker stop -t 30' timing from the earlier brief still has not run, because this seat cannot reach the Docker socket. The unshare-based PID-1 test gives the same kernel evidence locally. Residual, accepted: the trap now uses $!, which, after a server crash and during the restart sleep, names the dead server's PID. A TERM then could, in principle, hit a process that has reused that PID. That needs PID wrap-around inside the container plus a stop landing in that sleep.
 
 773036e critic @ code-critic2: PASS, verdict file reviews/20261226-review-sigterm/critic-773036e.json
