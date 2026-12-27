@@ -1245,6 +1245,22 @@ def test_write_effective_env_never_reports_any_extra_body(tmp_path):
     assert "EXTRA_BODY" not in text and "leak" not in text and "VERIFY_MODEL=m" in text
 
 
+def test_write_effective_env_redacts_a_url_with_a_malformed_or_out_of_range_port(tmp_path):
+    """A bad URL port must not crash the exporter or leak the URL's user info into the report."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(
+        str(out_file),
+        env={
+            "REPAIR_LLAMACPP_URL": "https://user:pass@host:abc/v1",
+            "VERIFY_OPENAI_URL": "https://user:pass@host:99999/v1",
+        },
+    )
+    text = out_file.read_text()
+    assert "REPAIR_LLAMACPP_URL=[unparseable url]\n" in text
+    assert "VERIFY_OPENAI_URL=[unparseable url]\n" in text
+    assert "user:pass" not in text
+
+
 def _req(rdir, sub, name, show, status):
     d = rdir / sub if sub else rdir
     d.mkdir(parents=True, exist_ok=True)

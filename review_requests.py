@@ -1073,9 +1073,20 @@ def _strip_url_userinfo(val: str) -> str:
     if not parts.scheme or not parts.netloc or not parts.hostname:
         return val
     host = parts.hostname
+    try:
+        import settings_registry
+    except ImportError:  # a minimal app directory without the registry
+        try:
+            port, port_problem = parts.port, ""
+        except ValueError:
+            port, port_problem = None, "unparseable port"
+    else:
+        port, port_problem = settings_registry.url_port(parts)
+    if port_problem:
+        return "[unparseable url]"
     if ":" in host:
         host = f"[{host}]"
-    netloc = host + (f":{parts.port}" if parts.port else "")
+    netloc = host + (f":{port}" if port else "")
     return urllib.parse.urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 

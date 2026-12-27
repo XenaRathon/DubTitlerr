@@ -1507,8 +1507,13 @@ def _post_json(url, body, timeout=None):
     unreachable host. Going one layer lower via http.client lets the connect timeout stay
     short while a slow model still gets its full read budget."""
     parsed = urllib.parse.urlsplit(url)
+    import settings_registry  # lazy: common stays importable from a minimal app directory without the registry
+
+    port, port_problem = settings_registry.url_port(parsed)
+    if port_problem:
+        raise ValueError(port_problem)
     cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
-    conn = cls(parsed.hostname, parsed.port, timeout=LLM_TIMEOUT_CONNECT)
+    conn = cls(parsed.hostname, port, timeout=LLM_TIMEOUT_CONNECT)
     try:
         conn.connect()
         conn.sock.settimeout(timeout or LLM_TIMEOUT_READ)
