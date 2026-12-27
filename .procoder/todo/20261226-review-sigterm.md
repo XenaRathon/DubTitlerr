@@ -79,3 +79,7 @@ criteria 3/4 met; not met: 2 (The write drain works: test_a_write_in_flight_at_s
 1327064 reviewer @ code-reviewer: PASS, verdict file reviews/20261226-review-sigterm/reviewer-1327064.json
 criteria 4/4 met
 1. [I1] `container_run.sh:101` — info: Prior findings at 542c6b1: S1 fixed (previous[] holds only handlers that were installed; new non-main-thread test), S2 fixed, N1 fixed, N2 fixed (the PID-1 test exists and catches both the base hang and the late-handler gap), N3 fixed (handlers go in before startup work; shutdown() racing ahead of serve_forever() is safe in socketserver). The 'docker stop -t 30' timing from the earlier brief still has not run, because this seat cannot reach the Docker socket. The unshare-based PID-1 test gives the same kernel evidence locally. Residual, accepted: the trap now uses $!, which, after a server crash and during the restart sleep, names the dead server's PID. A TERM then could, in principle, hit a process that has reused that PID. That needs PID wrap-around inside the container plus a stop landing in that sleep.
+
+773036e critic @ code-critic2: PASS, verdict file reviews/20261226-review-sigterm/critic-773036e.json
+criteria 4/4 met
+prior findings: I1 confirmed
