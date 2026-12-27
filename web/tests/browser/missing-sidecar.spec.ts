@@ -59,3 +59,36 @@ test('a missing-sidecar episode with no open lines is listed, openable and resto
   );
   await expect(page.getByText('The delivered subtitle is missing.')).toHaveCount(0);
 });
+
+test('classic index keeps a missing-sidecar episode visible with zero admitted repairs', async ({
+  page,
+  request,
+}) => {
+  await reset(request);
+  await openSignedIn(page, '');
+  await page.route(
+    (url) => url.pathname === '/',
+    async (route) => {
+      const response = await route.fetch();
+      const body = await response.text();
+      const at = body.indexOf('Paper Moon - S02E04');
+      expect(at).toBeGreaterThan(-1);
+      const start = body.lastIndexOf('<li class=ep', at);
+      const end = body.indexOf('>', start);
+      const tag = body.slice(start, end);
+      expect(tag).toContain('data-adm="0"');
+      expect(tag).toContain('data-missing="0"');
+      const patched =
+        body.slice(0, start) + tag.replace('data-missing="0"', 'data-missing="1"') + body.slice(end);
+      return route.fulfill({
+        response,
+        body: patched,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      });
+    },
+  );
+  await page.goto('/');
+  await page.locator('#filter').fill('Paper Moon - S02E04');
+  const row = page.locator('li.ep', { hasText: 'Paper Moon - S02E04' });
+  await expect(row).toBeVisible();
+});

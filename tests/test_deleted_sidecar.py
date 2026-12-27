@@ -268,6 +268,26 @@ def test_missing_sidecar_state_is_cached_with_the_stems_walk(tmp_path, monkeypat
     assert len(reads) == 1, "a warm index request reuses the cached missing-sidecar state"
 
 
+def test_forget_drops_the_cached_missing_sidecar_state_on_a_real_walk(tmp_path, monkeypatch):
+    import review_server
+
+    video, stem, _shipped = _delivered(tmp_path, monkeypatch)
+    os.remove(stem + SRT)
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "_MISSING_SIDECARS", {})
+    monkeypatch.setattr(review_server, "_MISSING_KEY", None)
+
+    assert [e["stem"] for e in review_server.handle_index()["episodes"]] == [stem]
+    assert review_server._MISSING_SIDECARS.get(stem), "the real cached walk recorded the missing sidecar"
+
+    res = review_server.handle_redeliver(stem)
+    assert res["ok"] is True and res["redelivered"] is True, res
+    assert stem not in review_server._MISSING_SIDECARS, "forget() must drop the one stem it changed"
+    assert review_server.handle_index()["episodes"] == [], "a warm index must not keep listing the restored episode"
+
+
 def test_the_review_action_makes_the_sidecar_again_from_stored_data(tmp_path, monkeypatch):
     import review_server
 
