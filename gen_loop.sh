@@ -60,6 +60,14 @@ check_output_mode() {
 		;;
 	esac
 }
+# verify_enabled: false only for the registry's explicit off spellings (0, false, no, off, dry-run; any case, surrounding
+# whitespace ignored), like ACQUIRE_APPLY and LIBRARY_SWEEP; unset, empty or anything else keeps the per-show verify step on.
+verify_enabled() {
+	case "$(printf '%s' "${VERIFY:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in
+	0 | false | no | off | dry-run) return 1 ;;
+	*) return 0 ;;
+	esac
+}
 if [ -f "$APP_DIR/shell/lib.sh" ]; then
 	# shellcheck disable=SC1091
 	. "$APP_DIR/shell/lib.sh"
@@ -192,7 +200,10 @@ prep_show() {
 	fi
 	# wiki-verify the (mined/updated) glossary: canonical, dub-preferred spellings. Incremental +
 	# cached, and timeout-bounded + failure-swallowed so a slow/down wiki never stalls the sweep.
-	if [ -n "$_ps_gloss" ]; then
+	# VERIFY off skips only this step; arc tagging above keeps its own switch and skipped terms stay pending.
+	if ! verify_enabled; then
+		echo "gen_loop: VERIFY off, skipping verify on $_ps_show"
+	elif [ -n "$_ps_gloss" ]; then
 		if stop_requested; then
 			echo "gen_loop: soft stop, not starting VERIFY on $_ps_show"
 			_prep_stopped=1

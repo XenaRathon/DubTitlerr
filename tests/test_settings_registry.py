@@ -24,6 +24,7 @@ FIRST_WAVE = {
     "glossary": [
         "ACQUIRE",
         "ACQUIRE_APPLY",
+        "VERIFY",
         "GLOSSARY_ARC_TAGS",
         "VERIFY_ARC_GATE",
         "MINE_MIN_COUNT",
@@ -31,6 +32,7 @@ FIRST_WAVE = {
         "VERIFY_DECISION_TAU",
     ],
     "repair": [
+        "REPAIR",
         "DECISIONS_APPLY",
         "REPAIR_UNANCHORED",
         "RESTORE_PUNCTUATION",
@@ -238,6 +240,32 @@ def test_library_sweep_is_an_editable_bool_read_by_the_builder_and_the_merge_pas
     assert entry["label"] == "Sweep the whole library"
     assert "only runs queued requests" in entry["help"]
     assert reg.from_env("LIBRARY_SWEEP", "off") == (False, True)
+
+
+def test_verify_and_repair_stage_switches_are_admin_editable_default_on():
+    verify = reg.REGISTRY["VERIFY"]
+    assert (verify["category"], verify["type"], verify["default"], verify["scope"], verify["applies"]) == (
+        "glossary",
+        "bool",
+        True,
+        ["gen"],
+        "next_show",
+    )
+    assert verify["label"] == "Verify glossary" and verify["editable"] is True and verify["secret"] is False
+    assert "Off skips" in verify["help"] and "arc tagging" in verify["help"].lower()
+    repair = reg.REGISTRY["REPAIR"]
+    assert (repair["category"], repair["type"], repair["default"], repair["scope"], repair["applies"]) == (
+        "repair",
+        "bool",
+        True,
+        ["merge"],
+        "next_merge_pass",
+    )
+    assert repair["label"] == "Repair" and repair["editable"] is True and repair["secret"] is False
+    assert "Off holds episodes before repair; nothing is muxed or stamped until it is back on" in repair["help"]
+    for key in ("VERIFY", "REPAIR"):
+        assert reg.validate(key, True) is True and reg.validate(key, False) is False
+        assert reg.from_env(key, "off") == (False, True) and reg.from_env(key, "1") == (True, True)
 
 
 def test_keep_langs_default_drops_dutch_in_the_registry_and_in_mux():

@@ -83,7 +83,11 @@ def _prep_env(tmp_path, order_text, stubs):
         (anime / name).mkdir(parents=True)
     order = tmp_path / "order.txt"
     order.write_text(order_text)
-    env = {k: v for k, v in os.environ.items() if k not in ("REQUIRE_ENG", "WATCH_QUEUE_WINDOW_DAYS", "ACQUIRE", "ACQUIRE_APPLY")}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("REQUIRE_ENG", "WATCH_QUEUE_WINDOW_DAYS", "ACQUIRE", "ACQUIRE_APPLY", "VERIFY", "GLOSSARY_ARC_TAGS")
+    }
     env.update(
         APP_DIR=str(app),
         ANIME_ROOT=str(anime),
@@ -119,6 +123,56 @@ def test_a_run_request_runs_mine_acquire_verify_then_generate(tmp_path):
     # The request's own pass comes first and is the full sweep recipe (acquire applies by default); then the sweep runs Show1.
     assert stages[:4] == ["mine Frieren", "acquire Frieren apply", "verify Frieren", "generate Frieren"]
     assert json.loads((req.parent / "done" / req.name).read_text())["status"] == "done"
+
+
+def test_verify_off_skips_verify_and_logs_it_but_arc_tags_still_run(tmp_path):
+    env, log_file, _ = _prep_env(tmp_path, "Frieren\n", {"generate": "pathlib.Path(os.environ['STOP_FLAG']).touch()"})
+    app = Path(env["APP_DIR"])
+    (app / "glossary_verify.py").write_text(
+        f"""\
+import os, sys
+log = r'{log_file}'
+stage = 'arc-tags' if '--tag-arcs' in sys.argv else 'verify'
+open(log, 'a').write(stage + ' ' + os.path.basename(sys.argv[1])[:-5] + '\\n')
+"""
+    )
+    env["VERIFY"] = "0"
+    env["GLOSSARY_ARC_TAGS"] = "1"
+    proc = _run_gen_loop(env)
+    assert log_file.read_text().splitlines() == ["mine Frieren", "acquire Frieren apply", "arc-tags Frieren", "generate Frieren"]
+    assert "gen_loop: VERIFY off, skipping verify on Frieren" in proc.stdout
+
+
+def test_a_stored_verify_false_skips_verify_for_the_next_show(tmp_path):
+    env, log_file, _ = _prep_env(tmp_path, "Frieren\n", {"generate": "pathlib.Path(os.environ['STOP_FLAG']).touch()"})
+    _store(Path(env["CONFIG_DIR"]), {"VERIFY": False})
+    proc = _run_gen_loop(env)
+    assert log_file.read_text().splitlines() == ["mine Frieren", "acquire Frieren apply", "generate Frieren"]
+    assert "gen_loop: VERIFY off, skipping verify on Frieren" in proc.stdout
+
+
+def test_verify_on_runs_verify_after_arc_tags(tmp_path):
+    env, log_file, _ = _prep_env(tmp_path, "Frieren\n", {"generate": "pathlib.Path(os.environ['STOP_FLAG']).touch()"})
+    app = Path(env["APP_DIR"])
+    (app / "glossary_verify.py").write_text(
+        f"""\
+import os, sys
+log = r'{log_file}'
+stage = 'arc-tags' if '--tag-arcs' in sys.argv else 'verify'
+open(log, 'a').write(stage + ' ' + os.path.basename(sys.argv[1])[:-5] + '\\n')
+"""
+    )
+    env["VERIFY"] = "1"
+    env["GLOSSARY_ARC_TAGS"] = "1"
+    proc = _run_gen_loop(env)
+    assert log_file.read_text().splitlines() == [
+        "mine Frieren",
+        "acquire Frieren apply",
+        "arc-tags Frieren",
+        "verify Frieren",
+        "generate Frieren",
+    ]
+    assert "VERIFY off" not in proc.stdout
 
 
 def test_a_soft_stop_during_a_requests_prep_requeues_it_without_generating(tmp_path):
@@ -225,8 +279,6 @@ pathlib.Path(os.environ["STOP_FLAG"]).touch()
     assert json.loads(runs_file.read_text().splitlines()[0])["beam"] == "5"
     for root in (work, config_dir, tmp_path, app):
         assert not (root / "PWNED").exists()
-
-
 
 
 # --- stored settings (settings.json) reach the loop at its boundaries -----------------------------------------------------
@@ -394,8 +446,6 @@ def test_a_saved_acquire_apply_true_applies_and_an_empty_store_means_apply(tmp_p
     env, log_file, _ = _prep_env(tmp_path, "Frieren\n", {"generate": "pathlib.Path(os.environ['STOP_FLAG']).touch()"})
     _run_gen_loop(env)
     assert "acquire Frieren apply" in log_file.read_text()
-
-
 
 
 def test_the_sweep_exits_zero_on_a_soft_stop_with_stored_settings(tmp_path):

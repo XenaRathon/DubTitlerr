@@ -42,6 +42,16 @@ fi
 if [ -d "${CONFIG_DIR:-/config}" ] && [ -f "$APP/review_requests.py" ]; then
 	python3 "$APP/review_requests.py" write-effective-env "${CONFIG_DIR:-/config}/merge-effective.env" || true
 fi
+# repair_enabled: false only for the registry's explicit off spellings (0, false, no, off, dry-run; any case, surrounding
+# whitespace ignored), like LIBRARY_SWEEP and ACQUIRE_APPLY; unset, empty or anything else keeps the merge pass on.
+repair_enabled() {
+	case "$(printf '%s' "${REPAIR:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in
+	0 | false | no | off | dry-run) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+_repair_off=0
+if ! repair_enabled; then _repair_off=1; fi
 # A wrong APP_DIR is a configuration error, not a stage failure: without this check the first episode records a
 # repair "crashed" stage (python3 cannot open repair.py) that keeps every later pass INCOMPLETE until cleared by hand.
 for _stage in repair.py dub_signs_merge.py mux.py; do
@@ -320,6 +330,12 @@ elif [ "$_prune_rc" -ne 0 ]; then
 	echo "WARNING: backup pruning failed (rc=$_prune_rc); continuing"
 fi
 
+_held_file=""
+if [ "$_repair_off" -eq 1 ]; then
+	_held_file="/tmp/merge_pass-held.$$"
+	: >"$_held_file" || _held_file=""
+fi
+
 before=$(list_done "$@" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
 list_sidecars "$@" |
@@ -382,6 +398,15 @@ list_sidecars "$@" |
 		echo "skip: $stem publish gate refusal holds (subtitle and settings unchanged)"
 		continue
 	fi
+	# REPAIR off holds the episode before any stage: no repair, signs or mux, no stage record and no stamp. The
+	# episode stays a work stem and is processed normally when the switch is turned back on at a later pass.
+	if [ "$_repair_off" -eq 1 ]; then
+		echo "merge_pass: REPAIR off, holding $stem"
+		if [ -n "$_held_file" ]; then
+			echo "$stem" >>"$_held_file" || true
+		fi
+		continue
+	fi
 	if [ ! -f "$stem.eng.dubtitles.ass" ] && [ -f "$stem.eng.dubtitles.srt" ]; then
 		echo "### assemble $stem"
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see
@@ -438,6 +463,15 @@ list_sidecars "$@" |
 	fi
 done
 after=$(list_done "$@" | wc -l)
+
+if [ "$_repair_off" -eq 1 ]; then
+	_held_n=0
+	if [ -n "$_held_file" ] && [ -f "$_held_file" ]; then
+		_held_n=$(wc -l <"$_held_file" | tr -d ' ')
+	fi
+	echo "merge_pass: REPAIR off, held ${_held_n:-0} episodes"
+	[ -n "$_held_file" ] && rm -f "$_held_file"
+fi
 
 if [ "$after" -gt "$before" ] && [ -n "${PLEX_TOKEN:-}" ]; then
 	echo "muxed $((after - before)) new episode(s) -> refreshing Plex"
