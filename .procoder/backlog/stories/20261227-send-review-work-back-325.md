@@ -7,10 +7,10 @@ Sprint: -
 
 ## Description
 
-Corrections to a downloaded shared subtitle reach other users. What exactly is sent and how progress accumulates is settled with the user before this is planned.
+Corrections to a downloaded shared subtitle reach other users. Partial reviews are sent too: the shared copy records which lines a person has checked, so the next reviewer only does the rest, and it can be declared fully reviewed once none are left (user, 2026-12-27). Submission and publishing are #223 and #224, both required for 0.6.0.
 
 ## Acceptance criteria
 
-- [ ] Corrections made to a downloaded subtitle can be submitted to the shared repository.
+- [ ] Corrections and checked lines from a partial review can be submitted, and the next download shows which lines are already checked.
 
 ## Evidence
