@@ -1277,6 +1277,35 @@ def test_write_effective_env_redacts_urls_whose_parse_fails_without_leaking_cred
     assert "dummy-user" not in text and "dummy-pass" not in text
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        "https:/dummyuser:dummypw@host/v1",
+        "dummyuser:dummypw@host:8080",
+        "//dummyuser:dummypw@host/v1",
+        "https:dummyuser:dummypw@host/v1",
+        "dummyuser@host:8080",
+    ],
+)
+def test_write_effective_env_redacts_userinfo_whatever_the_url_shape(tmp_path, value):
+    """Any shape carrying user info is redacted, even when it lacks the scheme:// separator."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(str(out_file), env={"REPAIR_LLAMACPP_URL": value})
+    text = out_file.read_text()
+    assert text == "REPAIR_LLAMACPP_URL=[unparseable url]\n"
+    assert "dummyuser" not in text and "dummypw" not in text
+
+
+def test_write_effective_env_keeps_plain_non_url_values_readable(tmp_path):
+    """Values that are not URL-shaped and carry no user info stay verbatim in the report."""
+    out_file = tmp_path / "effective.env"
+    write_effective_env(
+        str(out_file),
+        env={"REPAIR_BACKEND": "llamacpp", "REPAIR_MODEL": "qwen3:4b", "REPAIR_PATH": "/config/model.bin"},
+    )
+    assert out_file.read_text() == ("REPAIR_BACKEND=llamacpp\nREPAIR_MODEL=qwen3:4b\nREPAIR_PATH=/config/model.bin\n")
+
+
 def _req(rdir, sub, name, show, status):
     d = rdir / sub if sub else rdir
     d.mkdir(parents=True, exist_ok=True)

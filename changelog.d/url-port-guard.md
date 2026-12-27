@@ -1,3 +1,3 @@
 ### Fixed
 
-- **The effective-env report redacts URLs it cannot parse instead of crashing or echoing credentials (#164).** A malformed or out-of-range port, a bracketed bad host, or an empty host now yields `[unparseable url]` in the report, with no user name or password.
+- **The effective-env report redacts URLs it cannot parse or rebuild instead of crashing or echoing credentials (#164).** A malformed or out-of-range port, a bracketed bad host, an empty host, or a URL-shaped value carrying user info without `scheme://` now yields `[unparseable url]`; plain non-URL values stay readable and no user name or password is reported.
