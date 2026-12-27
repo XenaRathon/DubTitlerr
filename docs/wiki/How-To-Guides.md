@@ -804,6 +804,19 @@ Community glossaries live in their own repository with a pull-request path for c
 
 ---
 
+## Download a show's community glossary
+
+**Problem:** you want the shared spellings and fixes for a show without rebuilding them by hand, and you do not want a download to undo your own edits.
+
+1. Open **Glossary**, pick the show, and find the **Community glossaries** panel.
+2. Choose the shared glossary for the show. Matching uses the show's TVDB id first, then the normalised title with year and the index aliases; the show field inside a glossary is never enough on its own.
+3. Select **Preview merge**. The preview lists exactly what would be added automatically (names, phrases, arc aliases/waived seasons, and empty wiki/prompt fields), any new shared hard fixes separately with a checkbox each (they are never added automatically), shared names skipped with the reason (when running `glossary._fix_token` with the merged names would change a word of your local names, phrases or hard-fix values; the reason shows the before and after word), conflicts where your local value wins, and fields rejected from the shared file with the reason. Nothing is written until you apply.
+4. An admin ticks any shared hard fixes to add (none are ticked automatically), then selects **Download / update**. The app re-reads the glossary under the glossary lock, refuses with a version conflict if the local file changed since the preview, and refuses with a conflict if the shared index's sha256 for the entry changed since the preview (nothing is fetched or written for an unpreviewed version). Otherwise it backs up the old file and writes the merged glossary atomically. The download only adds: names and phrases (except skipped shared names), the ticked hard fixes, and the other missing fields; existing local names, phrases, hard fixes, wiki settings and review state are left exactly as they were. The applied source id and sha256 are stored in the local-only `_community` key so a later index change is offered as an update; your own edits do not change that record.
+
+Shared hard fixes are never added automatically; each new shared fix is listed in the preview and added only if you tick it before applying. If the network is offline, the server answers with an error, the file is over the size cap, the checksum does not match the index, or the index or shared file has an invalid schema, the app shows the reason (including "nothing changed") and leaves local glossary files untouched. Only the fixed glossary repository host is fetched, redirects off it are refused, and the size limits come from the app (256 KiB raw, 64 KiB shared JSON).
+
+---
+
 ## Read or convert the published subtitles
 
 **Problem:** since 0.4.8 the subtitle publisher stores each episode's `.ass` file compressed as `<Episode>.ass.xz` (an episode delivered as a sidecar `.srt` has no `.ass` and publishes the `.srt` alone), so you either need to read one, or you run the publisher and your checkout still holds plain `.ass` files. The `.srt` files stay plain text.

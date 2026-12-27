@@ -114,3 +114,76 @@ export function describeError(status, payload) {
     return detail ? `Invalid request: ${detail}.` : 'Invalid request. Check the term and try again.';
   return detail ? `${detail}.` : `Request failed (${status}).`;
 }
+
+/**
+ * Exact list of additions shown in the community glossary preview, one line per entry.
+ * @param {{ added?: { names?: string[], phrases?: string[], hard_fixes?: Record<string, string>, arc_aliases?: Record<string, string>, arc_waived?: string[], fields?: Record<string, unknown> } } | null} preview
+ * @returns {string[]}
+ */
+export function previewAddedSummary(preview) {
+  const added = preview?.added ?? {};
+  const lines = [];
+  for (const name of added.names ?? []) lines.push(`Name: ${name}`);
+  for (const phrase of added.phrases ?? []) lines.push(`Phrase: ${phrase}`);
+  for (const [key, value] of Object.entries(added.arc_aliases ?? {}))
+    lines.push(`Arc alias: ${key} → ${value}`);
+  for (const item of added.arc_waived ?? []) lines.push(`Arc waived: ${item}`);
+  for (const [key, value] of Object.entries(added.fields ?? {})) {
+    lines.push(`Field ${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`);
+  }
+  return lines;
+}
+
+/**
+ * Shared hard fixes offered as opt-in checkboxes in the preview; never added automatically.
+ * @param {{ available_hard_fixes?: Record<string, string> } | null} preview
+ * @returns {Array<{ key: string, value: string, label: string }>}
+ */
+export function previewHardFixChoices(preview) {
+  return Object.entries(preview?.available_hard_fixes ?? {}).map(([key, value]) => ({
+    key,
+    value,
+    label: `Fix: ${key} → ${value}`,
+  }));
+}
+
+/**
+ * Exact list of skipped entries with their reasons, shown before applying a community glossary.
+ * @param {{ skipped_reasons?: Array<{ field?: string, key?: string, reason?: string }> } | null} preview
+ * @returns {string[]}
+ */
+export function previewSkippedSummary(preview) {
+  const reasons = preview?.skipped_reasons ?? [];
+  return reasons.map((item) => {
+    const key = item?.key ? ` ${item.key}` : '';
+    return `Skipped: ${item?.field ?? 'entry'}${key} — ${item?.reason ?? ''}`;
+  });
+}
+
+/**
+ * Label for one index entry in the community glossary picker.
+ * @param {{ id?: string, slug?: string, title?: string, year?: number }} entry
+ * @param {boolean} matched
+ * @returns {string}
+ */
+export function communityEntryLabel(entry, matched) {
+  const title = entry?.title || entry?.slug || entry?.id || 'Shared glossary';
+  const year = typeof entry?.year === 'number' ? ` (${entry.year})` : '';
+  return `${title}${year}${matched ? ' — matches this show' : ''}`;
+}
+
+/**
+ * Plain-sentence failure for a preview or apply request; every failure leaves the local glossary unchanged.
+ * @param {number} status
+ * @param {{ error?: string } | undefined} payload
+ * @returns {string}
+ */
+export function describeDownloadError(status, payload) {
+  if (status === 403) return 'Only an admin can apply a community glossary.';
+  if (status === 409) return 'Version conflict — reloaded the latest glossary. Review and try again.';
+  const raw = typeof payload?.error === 'string' ? payload.error.trim() : '';
+  const detail = raw.replace(/\.+$/, '');
+  if (detail && /nothing changed/i.test(detail)) return `${detail}.`;
+  if (detail) return `Nothing changed: ${detail}.`;
+  return `Nothing changed: request failed (${status}).`;
+}

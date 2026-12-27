@@ -196,3 +196,92 @@ test('filterTerms and sortTerms tolerate duplicates and non-string entries from 
   assert.equal(sorted.length, 5);
   assert.deepEqual(messy, ['Luffy', 'Luffy', 5, null, 'zoro'], 'the input is not mutated');
 });
+
+test('community preview summary lists every added kind exactly', async () => {
+  const { previewAddedSummary } = await import('../src/lib/glossary.js');
+  const lines = previewAddedSummary({
+    added: {
+      names: ['Nami', 'Chopper'],
+      phrases: ['Gear Two'],
+      hard_fixes: {},
+      arc_aliases: { A: 'Alpha' },
+      arc_waived: ['S1'],
+      fields: { wiki: 'https://example.fandom.com', initial_prompt: 'Prompt' },
+    },
+  });
+  assert.deepEqual(lines, [
+    'Name: Nami',
+    'Name: Chopper',
+    'Phrase: Gear Two',
+    'Arc alias: A → Alpha',
+    'Arc waived: S1',
+    'Field wiki: https://example.fandom.com',
+    'Field initial_prompt: Prompt',
+  ]);
+  assert.deepEqual(previewAddedSummary({ added: {} }), []);
+  assert.deepEqual(previewAddedSummary(null), []);
+});
+
+test('community hard fix choices are listed separately for the user to tick', async () => {
+  const { previewHardFixChoices } = await import('../src/lib/glossary.js');
+  assert.deepEqual(
+    previewHardFixChoices({
+      available_hard_fixes: { luffy: 'Monkey D. Luffy', the: 'teh' },
+    }),
+    [
+      { key: 'luffy', value: 'Monkey D. Luffy', label: 'Fix: luffy → Monkey D. Luffy' },
+      { key: 'the', value: 'teh', label: 'Fix: the → teh' },
+    ],
+  );
+  assert.deepEqual(previewHardFixChoices({ available_hard_fixes: {} }), []);
+  assert.deepEqual(previewHardFixChoices(null), []);
+});
+
+test('community skipped summary lists skipped shared names with the reason', async () => {
+  const { previewSkippedSummary } = await import('../src/lib/glossary.js');
+  assert.deepEqual(
+    previewSkippedSummary({
+      skipped_reasons: [
+        {
+          field: 'names',
+          key: 'Sanjo',
+          reason: "would change the local hard-fix value word 'Sanji' to 'Sanjo'",
+        },
+        { field: 'names', key: 'Strow', reason: "would change the local phrase word 'Straw' to 'Strow'" },
+      ],
+    }),
+    [
+      "Skipped: names Sanjo — would change the local hard-fix value word 'Sanji' to 'Sanjo'",
+      "Skipped: names Strow — would change the local phrase word 'Straw' to 'Strow'",
+    ],
+  );
+  assert.deepEqual(previewSkippedSummary({ skipped_reasons: [] }), []);
+  assert.deepEqual(previewSkippedSummary(null), []);
+});
+
+test('community entry labels show title, year and whether it matches', async () => {
+  const { communityEntryLabel } = await import('../src/lib/glossary.js');
+  assert.equal(
+    communityEntryLabel({ title: 'Neon Harbor', year: 2020 }, true),
+    'Neon Harbor (2020) — matches this show',
+  );
+  assert.equal(communityEntryLabel({ title: 'One Pace' }, false), 'One Pace');
+});
+
+test('download errors say nothing changed except conflict and admin-only', async () => {
+  const { describeDownloadError } = await import('../src/lib/glossary.js');
+  assert.equal(
+    describeDownloadError(403, { error: 'admin only' }),
+    'Only an admin can apply a community glossary.',
+  );
+  assert.match(describeDownloadError(409, { error: 'version conflict' }), /conflict/i);
+  assert.match(
+    describeDownloadError(502, { error: 'offline, nothing changed: connection refused' }),
+    /nothing changed/i,
+  );
+  assert.equal(
+    describeDownloadError(502, { error: 'checksum mismatch' }),
+    'Nothing changed: checksum mismatch.',
+  );
+  assert.equal(describeDownloadError(500, {}), 'Nothing changed: request failed (500).');
+});
