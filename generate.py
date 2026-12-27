@@ -1444,8 +1444,14 @@ def text_stages(
     return "ok"
 
 
-def _has_sidecar(stem):
-    return os.path.exists(stem + ".eng.dubtitles.ass") or os.path.exists(stem + ".eng.dubtitles.srt")
+def _has_sidecar(stem, stamp=None):
+    """Whether this episode already has a subtitle: built under OUTPUT_ROOT or delivered beside the video.
+
+    The delivered sidecar stays beside the video at sidecar_target(), so asking only about the built names (or only
+    about the output tree) makes a delivered library look untouched and re-transcribes it."""
+    if stamp is None:
+        stamp = read_stamp(stem + STAMP_SUFFIX)
+    return common.has_subtitle_sidecar(stem, stamp)
 
 
 def _stored_words_state(stem):
@@ -1476,11 +1482,11 @@ def _tier_for_file(v):
     stale = stale_tiers(stamp, v)
     if not stale:
         return None
-    if _has_sidecar(stem) and common.pending_matches(stem, v):
+    if _has_sidecar(stem, stamp) and common.pending_matches(stem, v):
         return None  # fresh work proven by the marker: merge pass delivers it, not generate
     words_state = _stored_words_state(stem)
     old_marker = _marker_for_another_video(stem, v)
-    if _has_sidecar(stem) and not superseded_stamp(stamp, v):
+    if _has_sidecar(stem, stamp) and not superseded_stamp(stamp, v):
         # Upgrade gap: a sidecar with no stamp and no pending marker is NOT proven fresh. A mismatch in the words'
         # recorded video identity, or an old marker for another video, is positive evidence this episode changed:
         # re-transcribe this one episode. Legacy words (no recorded identity) and words for this video replay on CPU;
@@ -1500,9 +1506,9 @@ def _tier_for_file(v):
 def _held_unverified_reason(video):
     """Why an unstamped, unmarked sidecar is held without being transcribed, or None when it is not."""
     stem = os.path.splitext(video)[0]
-    if not _has_sidecar(stem):
-        return None
     stamp = read_stamp(stem + STAMP_SUFFIX)
+    if not _has_sidecar(stem, stamp):
+        return None
     if stamp_valid(stamp, video) or superseded_stamp(stamp, video):
         return None
     if common.pending_matches(stem, video):
@@ -1625,13 +1631,17 @@ def _preflight_video(video):
     # Also when the stamp describes a video that has since been replaced, or the sidecar's
     # words/marker were recorded for a different video: that sidecar was built for the OLD file.
     needs_park = superseded_stamp(stamp, video)
-    if not needs_park and _has_sidecar(stem):
+    if not needs_park and _has_sidecar(stem, stamp):
         needs_park = _marker_for_another_video(stem, video) or _stored_words_state(stem) == "mismatch"
     if needs_park and not os.path.exists(fail):
         park_stale_sidecars(stem)
-    if os.path.exists(stem + ".eng.dubtitles.ass"):  # assembled already -> skip (idempotent)
+    # "Is there a build?" counts built artifacts (writer path + raw legacy) and ownership-vouched deliveries only.
+    # An unvouched file at the current OUTPUT_SUFFIX may be Bazarr/hand-made, and a pre-#280 sidecar stamp cannot vouch
+    # its file: treating those as already-ass/already-srt deadlocked regeneration after a version bump.
+    sidecars = common.built_subtitle_paths(stem) + common.delivered_sidecar_paths(stem, stamp)
+    if any(p.endswith(".ass") and os.path.exists(p) for p in sidecars):  # assembled already -> skip (idempotent)
         return "already-ass"
-    if os.environ.get("SKIP_IF_SRT", "1") == "1" and os.path.exists(stem + ".eng.dubtitles.srt"):
+    if os.environ.get("SKIP_IF_SRT", "1") == "1" and any(p.endswith(".srt") and os.path.exists(p) for p in sidecars):
         return "already-srt"  # generated, awaiting (a retry of) assemble
     if os.path.exists(fail):  # a previous attempt hard-crashed on this
         return "skip-prior-crash"  # file -> skip it (rm the .fail to retry)
@@ -2524,13 +2534,13 @@ def main():
             return False  # poison marker wins
         if _hosted_retry_capped(stem, v):
             return False  # three billed hosted failures -> wait until the crash record is deleted
-        if _has_sidecar(stem) and common.pending_matches(stem, v):
+        if _has_sidecar(stem, stamp) and common.pending_matches(stem, v):
             return False  # fresh work proven by its marker: merge_pass delivers it, not generate
         # Superseded output: its leftover sidecars are stale, so the checks below must not
         # read them as "done" -- process() discards them and re-transcribes.
         if superseded_stamp(stamp, v):
             return True
-        if _has_sidecar(stem):
+        if _has_sidecar(stem, stamp):
             # No matching stamp/marker for this sidecar: never treat it as done. A words/video
             # mismatch or an old marker forces a re-transcription of this one episode; usable
             # (or legacy) words replay; SKIP_IF_SRT=0 forces fresh; otherwise hold.

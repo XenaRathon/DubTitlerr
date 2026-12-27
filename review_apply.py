@@ -163,12 +163,15 @@ def waiting_state(stem: str, root: str | None = None) -> str:
     escaping the library is refused with ValueError."""
     roots = _library_roots(root)
     safe_stem = _contained_roots(roots, stem)
-    srt = _contained_roots(roots, safe_stem + SRT_SUFFIX)
-    if not os.path.exists(srt):
+    built = common.built_subtitle_paths(safe_stem)
+    srt = next((p for p in built if p.endswith(SRT_SUFFIX) and os.path.exists(p)), None)
+    if srt is None:
         return "not-waiting"
-    if os.path.exists(_contained_roots(roots, safe_stem + STAMP_SUFFIX)):
+    if os.path.exists(safe_stem + STAMP_SUFFIX):
         return "stamped"
-    if os.path.exists(_contained_roots(roots, safe_stem + ASS_SUFFIX)):
+    # Only the writer-path .ass counts, matching merge_pass.sh's assemble check. A legacy raw .ass beside the video
+    # must not hide a newer video from the age guard when the OUTPUT_ROOT .srt is the sidecar merge_pass would build.
+    if os.path.exists(common.out_path(safe_stem + ASS_SUFFIX)):
         return "has-ass"
     video = find_video(safe_stem)
     if video is None:
@@ -201,9 +204,15 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
         "stale": [],
         "errors": [],
     }
-    stems = []
-    for dp, _dns, fs in os.walk(root):
-        stems += [os.path.join(dp, f[: -len(SRT_SUFFIX)]) for f in fs if f.endswith(SRT_SUFFIX)]
+    root = common.media_path(root)
+    stems = set()
+    for walk_root in dict.fromkeys((root, common.out_path(root))):
+        if not os.path.isdir(walk_root):
+            continue
+        for dp, _dns, fs in os.walk(walk_root):
+            for f in fs:
+                if f.endswith(SRT_SUFFIX):
+                    stems.add(common.media_path(os.path.join(dp, f[: -len(SRT_SUFFIX)])))
     for stem in sorted(stems):
         rel = os.path.relpath(stem, root).replace(os.sep, "/")
         try:
@@ -253,9 +262,13 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     independent of the model's new proposed wording."""
     from repair import fits_card
 
+    stem = common.media_path(stem)
     res = {"stem": stem, "changed": 0}
+    conf_path = common.out_path(stem + CONF_SUFFIX)
+    if not os.path.exists(conf_path) and os.path.exists(stem + CONF_SUFFIX):
+        conf_path = stem + CONF_SUFFIX
     try:
-        rows = json.load(open(stem + CONF_SUFFIX, encoding="utf-8"))
+        rows = json.load(open(conf_path, encoding="utf-8"))
     except (OSError, ValueError):
         res["error"] = "no conf.json"
         return res
@@ -333,12 +346,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["error"] = "the loose subtitle is older than the video; refusing to apply an old subtitle to a new release"
         return res
 
-    _write_srt(stem + SRT_SUFFIX, out_rows, texts)
+    _write_srt(common.out_for(stem + SRT_SUFFIX), out_rows, texts)
     # The stale .ass must go, or mux embeds it and ignores the srt just written -- and
     # merge_pass skips repair.py, so the verdict never reaches the video. Silent, because
     # every other part of the run still reports success.
     try:
-        os.remove(stem + ASS_SUFFIX)
+        os.remove(common.out_path(stem + ASS_SUFFIX))
         res["ass_dropped"] = True
     except OSError:
         pass
@@ -346,13 +359,20 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     # marker when the stamp is gone (never a freshly statted replacement), and is written before
     # the stamp is dropped. mux writes the new stamp first and clears the marker after it.
     stamp = stem + STAMP_SUFFIX
-    write_pending(stem, stamp=read_stamp(stamp))
+    old_stamp = read_stamp(stamp)
+    write_pending(stem, stamp=old_stamp)
+    # Before the stamp is gone, remove the delivered sidecar it proves is ours: once the stamp is dropped mux would
+    # see it as a foreign file at the destination and rename our own subtitle to .bak (or leave a second one beside
+    # the new delivery when the extension or OUTPUT_SUFFIX changed). A file somebody else rewrote is left alone.
     # Stamp LAST, and only once the sidecar and marker are on disk. mux.py treats a valid stamp as its
     # only skip guard, so dropping it is what re-opens the episode; dropping it earlier would leave a
-    # window with no stamp AND no sidecar, which merge_pass cannot even find.
+    # window with no stamp AND no sidecar, which merge_pass cannot even find. Remove our old delivered
+    # sidecar AFTER the stamp is gone: if removing the stamp fails, the valid stamp still guards the
+    # delivered file; once the stamp is gone mux._keep_foreign_subtitle matches the delivered copy bytes.
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True
+    common.remove_own_delivered_sidecar(stem, old_stamp)
     return res
 
 
@@ -385,8 +405,10 @@ def main(argv=None):
     if not a.target:
         ap.error("a target episode or directory is required (or use --pickup-waiting ROOT)")
 
-    stems = [a.target] if os.path.exists(a.target + CONF_SUFFIX) else _walk(a.target)
-    root = os.path.dirname(a.target) if stems == [a.target] else a.target
+    target = common.media_path(a.target)
+    has_conf = os.path.exists(common.out_path(target + CONF_SUFFIX)) or os.path.exists(target + CONF_SUFFIX)
+    stems = [target] if has_conf else _walk(target)
+    root = os.path.dirname(target) if stems == [target] else target
     # Resolved PER EPISODE, cached per show. Resolving once from the first episode found is
     # wrong the moment a sweep spans two shows -- and wrong in silence, because episodes
     # checked against another show's store report 0 changed, which reads exactly like
@@ -427,9 +449,15 @@ def main(argv=None):
 
 
 def _walk(root: str) -> list:
-    out = []
-    for dp, _dns, fs in os.walk(root):
-        out += [os.path.join(dp, f[: -len(CONF_SUFFIX)]) for f in fs if f.endswith(CONF_SUFFIX)]
+    root = common.media_path(root)
+    out = set()
+    for walk_root in dict.fromkeys((root, common.out_path(root))):
+        if not os.path.isdir(walk_root):
+            continue
+        for dp, _dns, fs in os.walk(walk_root):
+            for f in fs:
+                if f.endswith(CONF_SUFFIX):
+                    out.add(common.media_path(os.path.join(dp, f[: -len(CONF_SUFFIX)])))
     return sorted(out)
 
 

@@ -22,7 +22,18 @@ from collections.abc import Collection
 
 import pysubs2
 
-from common import NON_DIALOGUE_STYLE, SIGNS_TITLE, is_our_track, load_extras, stop_requested, stream_title, write_json_atomic
+from common import (
+    NON_DIALOGUE_STYLE,
+    SIGNS_TITLE,
+    STAMP_SUFFIX,
+    has_subtitle_sidecar,
+    is_our_track,
+    load_extras,
+    read_stamp,
+    stop_requested,
+    stream_title,
+    write_json_atomic,
+)
 
 EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
 
@@ -364,8 +375,9 @@ def _mine(show_dir, show, gpath):
             if not fn.lower().endswith((".mkv", ".mp4")) or SKIP_FILE_RE.search(fn):
                 continue
             stem = os.path.splitext(os.path.join(dp, fn))[0]
-            # only NEW episodes (no dubtitle yet) -> each episode mined exactly once, additively
-            if os.path.exists(stem + ".eng.dubtitles.ass") or os.path.exists(stem + ".eng.dubtitles.srt"):
+            # only NEW episodes (no dubtitle yet) -> each episode mined exactly once, additively.
+            # "Already subtitled" is the built sidecar under OUTPUT_ROOT OR the delivered sidecar beside the video.
+            if has_subtitle_sidecar(stem, read_stamp(stem + STAMP_SUFFIX)):
                 continue
             # Soft stop (SIGTERM at window close). Between episodes is the safe point: nothing
             # is persisted until the whole walk is counted, so leave WITHOUT writing -- a

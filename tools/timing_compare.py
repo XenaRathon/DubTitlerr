@@ -647,7 +647,9 @@ def process_episode(
     vad_aggressiveness: int = 2,
 ) -> dict:
     stem, _ext = os.path.splitext(video)
-    conf_path = stem + ".dubtitles.conf.json"
+    conf_path = common.out_path(stem + ".dubtitles.conf.json")
+    if not os.path.exists(conf_path) and os.path.exists(stem + ".dubtitles.conf.json"):
+        conf_path = stem + ".dubtitles.conf.json"  # pre-OUTPUT_ROOT conf left beside the video
     status, rows = load_conf(conf_path)
     if status in ("no-conf", "bad-conf"):
         return {"video": video, "status": status}

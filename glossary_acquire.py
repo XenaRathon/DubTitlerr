@@ -37,7 +37,7 @@ import glossary
 import glossary_verify
 import mine_glossary
 import ordering
-from common import find_video, llm_chat, log, stop_requested
+from common import find_video, llm_chat, log, media_path, out_path, stop_requested
 
 _DISAMBIG_RE = re.compile(r"\s*\([^)]*\)\s*$")
 _REDUCE_RE = re.compile("[\\s" + chr(0x27) + chr(0x2019) + "-]")
@@ -223,20 +223,31 @@ def _srt_text(path: str) -> str:
 def _iter_episode_texts(show_dir: str):
     """(stem, text) for each episode, conf.json preferred over the SRT fallback.
 
-    One source per episode stem, never both: sorted(fs) puts '.dubtitles.conf.json'
-    before '.eng.dubtitles.srt' for a shared stem because 'd' < 'e'."""
-    stems_done = set()
-    for dp, _dns, fs in os.walk(show_dir):
-        for fn in sorted(fs):
-            if fn.endswith(CONF_SUFFIX):
-                stem, text = os.path.join(dp, fn[: -len(CONF_SUFFIX)]), _conf_text(os.path.join(dp, fn))
-            elif fn.endswith(SRT_SUFFIX):
-                stem, text = os.path.join(dp, fn[: -len(SRT_SUFFIX)]), _srt_text(os.path.join(dp, fn))
-            else:
-                continue
-            if stem in stems_done or not text:
-                continue
-            stems_done.add(stem)
+    One source per episode stem, never both: a conf.json wins over an SRT for the same stem. The media tree and its
+    OUTPUT_ROOT mirror are both walked, and every found stem is mapped back to the media path so the show and video
+    lookups stay on the media side."""
+    found: dict[str, list[str | None]] = {}
+    for walk_root in dict.fromkeys((show_dir, out_path(show_dir))):
+        if not os.path.isdir(walk_root):
+            continue
+        for dp, _dns, fs in os.walk(walk_root):
+            for fn in sorted(fs):
+                if fn.endswith(CONF_SUFFIX):
+                    path = os.path.join(dp, fn)
+                    stem = media_path(path[: -len(CONF_SUFFIX)])
+                    slot, text = 0, _conf_text(path)
+                elif fn.endswith(SRT_SUFFIX):
+                    path = os.path.join(dp, fn)
+                    stem = media_path(path[: -len(SRT_SUFFIX)])
+                    slot, text = 1, _srt_text(path)
+                else:
+                    continue
+                if text:
+                    found.setdefault(stem, [None, None])[slot] = text
+    for stem in sorted(found):
+        conf_text, srt_text = found[stem]
+        text = conf_text or srt_text
+        if text:
             yield stem, text
 
 
