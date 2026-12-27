@@ -33,6 +33,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from functools import lru_cache
 
 import adjudication_journal
 import common
@@ -43,8 +44,10 @@ def log(*a):
     print(*a, flush=True)
 
 
-TOPK = 6  # candidate titles per term handed to the LLM
+TOPK = 6  # fuzzy candidate titles per term handed to the LLM
+WHOLE_WORD_SLOTS = 4  # whole-word/alias matches are offered in slots of their own; they never displace a fuzzy hit
 CAND_CUTOFF = 0.62  # min similarity for a candidate (0.5 let junk like blarghxyzqq->Largo in)
+WHOLE_WORD_CUTOFF = 0.3  # a whole-word match must still be a plausible variant of the term
 VERIFY_MODEL = os.environ.get("VERIFY_MODEL", "qwen3:8b")
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434/api/generate")
 # VERIFY_BACKEND (llamacpp|ollama|openai|decision) picks what adjudicates, for verify AND acquire's LLM calls:
@@ -264,13 +267,302 @@ def llm_settings(backend=None):
     return kw
 
 
-def candidates(term: str, titles: list[str], k: int = TOPK) -> list[str]:
-    """Top-k wiki titles most similar to `term` (>= CAND_CUTOFF). Pure/deterministic."""
+_WORDS_RE = re.compile(r"[^\W_]+(?:'[^\W_]+)*", re.UNICODE)
+# Titles that name several things ('Luffy, Law' is an animated short, not the character): no whole-word lift.
+_NAMES_SEPARATORS_RE = re.compile(r"[,;/]|\s+and\s+|\s*&\s+|\s+vs\.?\s*", re.IGNORECASE)
+_NON_ENTITY_CATEGORY_WORDS = frozenset(
+    {
+        "disambiguation",
+        "redirect",
+        "redirects",
+        "subpage",
+        "subpages",
+        "gallery",
+        "galleries",
+        "episode",
+        "episodes",
+        "featurette",
+        "featurettes",
+        "special",
+        "specials",
+        "film",
+        "films",
+        "movie",
+        "movies",
+        "chapter",
+        "chapters",
+        "volume",
+        "volumes",
+        "song",
+        "songs",
+        "music",
+        "soundtrack",
+        "soundtracks",
+        "game",
+        "games",
+        "merchandise",
+        "omake",
+        "recap",
+        "recaps",
+        "ending",
+        "endings",
+        "media",
+        "list",
+        "lists",
+        "ship",
+        "ships",
+    }
+)
+_CHARACTER_CATEGORY_WORDS = frozenset(
+    {
+        "character",
+        "characters",
+        "human",
+        "humans",
+        "people",
+        "fish-man",
+        "fish-men",
+        "merfolk",
+        "lunarians",
+        "skypieans",
+        "mink",
+        "minks",
+        "giant",
+        "giants",
+        "deities",
+    }
+)
+_ORGANIZATION_CATEGORY_WORDS = frozenset(
+    {
+        "organization",
+        "organizations",
+        "organisation",
+        "organisations",
+        "group",
+        "groups",
+        "crew",
+        "crews",
+        "team",
+        "teams",
+        "faction",
+        "factions",
+        "army",
+        "armies",
+        "forces",
+        "alliance",
+        "alliances",
+        "family",
+        "families",
+        "tribe",
+        "tribes",
+        "military",
+        "government",
+        "revolutionaries",
+    }
+)
+_PLACE_CATEGORY_WORDS = frozenset(
+    {
+        "island",
+        "islands",
+        "location",
+        "locations",
+        "place",
+        "places",
+        "kingdom",
+        "kingdoms",
+        "country",
+        "countries",
+        "city",
+        "cities",
+        "town",
+        "towns",
+        "village",
+        "villages",
+        "region",
+        "regions",
+        "sea",
+        "seas",
+        "ocean",
+        "oceans",
+        "prison",
+        "prisons",
+        "district",
+        "districts",
+    }
+)
+
+
+@lru_cache(maxsize=1 << 15)
+def _title_words(text: str) -> tuple[str, ...]:
+    """The words of a title or a term, casefolded: 'Monkey D. Luffy' -> ('monkey', 'd', 'luffy').
+
+    Punctuation separates ('Miss All-Sunday' -> miss, all, sunday), while a possessive or elision stays one word
+    ('Luffy's' -> luffy's, so it is not a whole-word match for 'Luffy')."""
+    return tuple(_WORDS_RE.findall(text.casefold()))
+
+
+def _has_word_run(words: tuple[str, ...], term_words: tuple[str, ...]) -> bool:
+    """True when `term_words` occur in `words` as a contiguous whole-word run: 'sunday' in
+    ('miss', 'all', 'sunday'), but not 'vex' in ('vexation',)."""
+    n = len(term_words)
+    return bool(n) and len(words) >= n and any(words[i : i + n] == term_words for i in range(len(words) - n + 1))
+
+
+def _at_title_edge(words: tuple[str, ...], term_words: tuple[str, ...]) -> bool:
+    """True when the whole-word run is the title's first or last run ('Sky Knight', 'Monkey D. Luffy')."""
+    n = len(term_words)
+    return bool(n) and len(words) >= n and (words[:n] == term_words or words[-n:] == term_words)
+
+
+def _ratio(a: str, b: str) -> float:
+    return round(difflib.SequenceMatcher(None, a.lower(), b.lower()).ratio(), 4)
+
+
+def page_type(categories: list[str]) -> str:
+    """'character', 'place', 'organization' or 'other', from a page's MediaWiki categories.
+
+    Categories are what the allpages index does not carry but the wiki's pages do; they separate an entity page
+    ('Monkey D. Luffy' -> Male Characters, 'Black Cat Pirates' -> Antagonist Groups) from an animated short
+    ('Luffy, Law' -> One Piece Featurettes) or a disambiguation. Unknown shapes fall to 'other', never to an entity."""
+    names = [str(c).split(":", 1)[-1].casefold() for c in categories or []]
+    tokens = [set(re.findall(r"[a-z]+(?:-[a-z]+)*", name)) for name in names]
+    if any(not words.isdisjoint(_NON_ENTITY_CATEGORY_WORDS) for words in tokens):
+        return "other"
+    if any("character" in name for name in names) or any(not words.isdisjoint(_CHARACTER_CATEGORY_WORDS) for words in tokens):
+        return "character"
+    if any(not words.isdisjoint(_ORGANIZATION_CATEGORY_WORDS) for words in tokens):
+        return "organization"
+    if any(not words.isdisjoint(_PLACE_CATEGORY_WORDS) for words in tokens):
+        return "place"
+    return "other"
+
+
+def _exact_score(page_kind: str | None) -> float:
+    """The page for the name itself ranks first, unless its type says it is not an entity (e.g. a disambiguation)."""
+    return CAND_CUTOFF if page_kind == "other" else 1.0
+
+
+def _whole_word_score(term: str, match: str, page_kind: str | None, alias_match: bool) -> float:
+    """Score for a whole-word match: entity pages beat unknown types, which beat non-entities; an edge match beats
+    a match in the middle, and a direct title match beats an alias that resolves to the same page."""
+    if _NAMES_SEPARATORS_RE.search(match):
+        return CAND_CUTOFF
+    if page_kind == "other":
+        return CAND_CUTOFF
+    edge = _at_title_edge(_title_words(match), _title_words(term))
+    if page_kind in ("character", "place", "organization"):
+        value = 0.90 if edge else 0.87
+    else:
+        value = 0.80 if edge else 0.77
+    if alias_match:
+        value -= 0.01
+    return round(value, 4)
+
+
+def candidate_score(term: str, title: str, aliases: dict | None = None, page_types: dict | None = None) -> float:
+    """The deterministic rank score `candidates` orders by, and the score the bake-off records for a candidate.
+
+    A page for the name itself (title or exact alias) scores 1.0 unless its type is non-entity; a whole-word match
+    in a multi-word title or alias scores in the entity band (0.86-0.90), the unknown band (0.76-0.80) when page
+    types are unavailable, or CAND_CUTOFF when the page is not a character/place/organisation; anything else keeps
+    difflib's ratio. Pure/deterministic."""
+    ww = _title_words(term)
+    tw = _title_words(title)
+    page_kind = page_types.get(title) if isinstance(page_types, dict) else None
+    scores: list[float] = []
+    if ww:
+        if tw == ww:
+            scores.append(_exact_score(page_kind))
+        elif _has_word_run(tw, ww) and not _NAMES_SEPARATORS_RE.search(title) and _ratio(title, term) >= WHOLE_WORD_CUTOFF:
+            scores.append(_whole_word_score(term, title, page_kind, alias_match=False))
+        if isinstance(aliases, dict):
+            for alias, target in aliases.items():
+                if target != title or not isinstance(alias, str):
+                    continue
+                aw = _title_words(alias)
+                if aw == ww:
+                    scores.append(_exact_score(page_kind))
+                elif (
+                    _has_word_run(aw, ww) and not _NAMES_SEPARATORS_RE.search(alias) and _ratio(alias, term) >= WHOLE_WORD_CUTOFF
+                ):
+                    scores.append(_whole_word_score(term, alias, page_kind, alias_match=True))
+    if scores:
+        return max(scores)
+    return _ratio(title, term)
+
+
+def candidates(
+    term: str,
+    titles: list[str],
+    k: int = TOPK,
+    aliases: dict | None = None,
+    page_types: dict | None = None,
+) -> list[str]:
+    """Wiki titles offered to adjudication for `term`, best first. Pure/deterministic.
+
+    The fuzzy look-alikes at or above CAND_CUTOFF are kept exactly as before, and up to WHOLE_WORD_SLOTS titles
+    that carry the term as a whole word -- directly or through a redirect alias -- are ADDED in slots of their
+    own, so the fuzzy hits a misheard name relies on are never displaced (#166). Titles are scored by
+    candidate_score: an entity page (from the wiki's categories) ranks above a disambiguation, episode or
+    animated short, and the name's own page ranks first (#167)."""
     lower_map: dict[str, str] = {}
     for t in titles:
-        lower_map.setdefault(t.lower(), t)
-    hits = difflib.get_close_matches(term.lower(), list(lower_map), n=k, cutoff=CAND_CUTOFF)
-    return [lower_map[h] for h in hits]
+        if isinstance(t, str):
+            lower_map.setdefault(t.lower(), t)
+    fuzzy_keys = difflib.get_close_matches(term.lower(), list(lower_map), n=k, cutoff=CAND_CUTOFF)
+    fuzzy = [lower_map[h] for h in fuzzy_keys]
+    ww = _title_words(term)
+    term_cf = term.casefold()
+    exact: list[str] = []
+    match_scores: dict[str, float] = {}
+    if ww:
+        for t in lower_map.values():
+            seen_words = _title_words(t)
+            page_kind = page_types.get(t) if isinstance(page_types, dict) else None
+            if t.casefold() == term_cf:
+                exact.append(t)
+                match_scores[t] = max(match_scores.get(t, 0.0), _exact_score(page_kind))
+            elif _has_word_run(seen_words, ww) and not _NAMES_SEPARATORS_RE.search(t) and _ratio(t, term) >= WHOLE_WORD_CUTOFF:
+                score = _whole_word_score(term, t, page_kind, alias_match=False)
+                match_scores[t] = max(match_scores.get(t, 0.0), score)
+        if isinstance(aliases, dict):
+            for alias, target in aliases.items():
+                if not isinstance(alias, str) or not isinstance(target, str):
+                    continue
+                alias_words = _title_words(alias)
+                page_kind = page_types.get(target) if isinstance(page_types, dict) else None
+                if alias.casefold() == term_cf:
+                    if target not in exact:
+                        exact.append(target)
+                    match_scores[target] = max(match_scores.get(target, 0.0), _exact_score(page_kind))
+                elif (
+                    _has_word_run(alias_words, ww)
+                    and not _NAMES_SEPARATORS_RE.search(alias)
+                    and _ratio(alias, term) >= WHOLE_WORD_CUTOFF
+                ):
+                    score = _whole_word_score(term, alias, page_kind, alias_match=True)
+                    match_scores[target] = max(match_scores.get(target, 0.0), score)
+    fuzzy_set = set(fuzzy)
+    exact_set = set(exact)
+    extras = [
+        (t, score)
+        for t, score in match_scores.items()
+        if t not in fuzzy_set and t not in exact_set and not (isinstance(page_types, dict) and page_types.get(t) == "other")
+    ]
+    extras.sort(key=lambda pair: (-pair[1], pair[0].casefold()))
+    picked = [t for t, _score in extras[:WHOLE_WORD_SLOTS]]
+    selected: list[str] = []
+    seen: set[str] = set()
+    for t in [*fuzzy, *exact, *picked]:
+        if t not in seen:
+            seen.add(t)
+            selected.append(t)
+
+    def score_of(t: str) -> float:
+        return match_scores[t] if t in match_scores else _ratio(t, term)
+
+    selected.sort(key=lambda t: (-score_of(t), t.casefold()))
+    return selected
 
 
 def pending_terms(gloss: dict) -> list[str]:
@@ -1417,13 +1709,156 @@ def redirect_targets(wiki_api: str, titles) -> tuple[dict[str, str], bool]:
     return out, complete
 
 
+def _wiki_cache_path(show_key: str) -> str:
+    """Where fetch_titles keeps a show's wiki index (same filename rule the bake-off mirrors)."""
+    return os.path.join(CACHE_DIR, re.sub(r"[^A-Za-z0-9]+", "_", show_key) + ".json")
+
+
+def fetch_aliases(wiki_api: str) -> dict[str, str]:
+    """{redirect title: target page title} for the wiki, best-effort.
+
+    Redirects are the wiki's aliases ('Miss All Sunday' -> 'Nico Robin', 'World Nobles' -> 'World Noble'); the
+    allpages index excluded them, so a heard word that is only in an alias had no candidate. Any failure leaves
+    the alias map partial or empty and logs it; titles and page types still work without it."""
+    redirect_titles: list[str] = []
+    cont = None
+    pages = 0
+    complete = True
+    while True:
+        if pages >= 80:  # generous cap: One Piece's ~7.3k redirects take 31 pages, a giant wiki stops here
+            complete = False
+            break
+        pages += 1
+        url = wiki_api + "?action=query&list=allpages&apnamespace=0&aplimit=500&apfilterredir=redirects&format=json"
+        if cont:
+            url += "&apcontinue=" + urllib.parse.quote(cont)
+        try:
+            ts, cont = parse_allpages(_http_json(url))
+        except Exception:
+            complete = False
+            break
+        redirect_titles += ts
+        if not cont:
+            break
+    if not complete:
+        log("wiki aliases: redirect page index incomplete; alias candidates skipped")
+        return {}
+    aliases: dict[str, str] = {}
+    complete = True
+    for i in range(0, len(redirect_titles), 50):
+        chunk = redirect_titles[i : i + 50]
+        url = wiki_api + "?action=query&redirects=1&format=json&titles=" + urllib.parse.quote("|".join(chunk))
+        try:
+            resp = _http_json(url)
+        except Exception:
+            complete = False
+            continue
+        query = resp.get("query") if isinstance(resp, dict) and "error" not in resp else None
+        if not isinstance(query, dict):
+            complete = False
+            continue
+        for redirect in query.get("redirects", []) or []:
+            if isinstance(redirect, dict) and isinstance(redirect.get("from"), str) and isinstance(redirect.get("to"), str):
+                aliases[redirect["from"]] = redirect["to"]
+    for alias in list(aliases):
+        seen = {alias}
+        target = aliases[alias]
+        while target in aliases and target not in seen:
+            seen.add(target)
+            target = aliases[target]
+        aliases[alias] = target
+    if not complete:
+        log(f"wiki aliases: {len(aliases)} of {len(redirect_titles)} redirects resolved; alias candidates may be missing")
+    return aliases
+
+
+def fetch_page_types(wiki_api: str, titles: list[str]) -> dict[str, str]:
+    """{page title: page_type(categories)} for the wiki titles, best-effort.
+
+    One categories query per 50 titles (cllimit=max); a failed chunk is skipped and logged, and those pages rank
+    by title alone (unknown type) instead of failing the verify run."""
+    out: dict[str, str] = {}
+    items = [t for t in titles if isinstance(t, str)]
+    complete = True
+    for i in range(0, len(items), 50):
+        chunk = items[i : i + 50]
+        params: dict[str, str] = {
+            "action": "query",
+            "prop": "categories",
+            "cllimit": "max",
+            "format": "json",
+            "titles": "|".join(chunk),
+        }
+        chunk_cats: dict[str, list[str]] = {}
+        chunk_complete = True
+        for _ in range(12):
+            url = wiki_api + "?" + urllib.parse.urlencode(params)
+            try:
+                resp = _http_json(url)
+            except Exception:
+                chunk_complete = False
+                break
+            query = resp.get("query") if isinstance(resp, dict) and "error" not in resp else None
+            if not isinstance(query, dict):
+                chunk_complete = False
+                break
+            pages = query.get("pages", {})
+            if isinstance(pages, dict):
+                for page in pages.values():
+                    if not isinstance(page, dict) or "missing" in page:
+                        continue
+                    title = page.get("title")
+                    if not isinstance(title, str):
+                        continue
+                    # Continuation rounds repeat every page in the chunk, but only pages with more
+                    # categories to come carry a categories key; merge instead of overwriting.
+                    cats = chunk_cats.setdefault(title, [])
+                    categories = page.get("categories")
+                    if isinstance(categories, list):
+                        cats.extend(c.get("title") for c in categories if isinstance(c, dict) and isinstance(c.get("title"), str))
+            cont = resp.get("continue")
+            if not isinstance(cont, dict) or not cont:
+                break
+            params.update({str(k): str(v) for k, v in cont.items()})
+        else:
+            chunk_complete = False
+        if chunk_complete:
+            for title, cats in chunk_cats.items():
+                out[title] = page_type(cats)
+        else:
+            complete = False
+    if not complete:
+        log(f"wiki page types: {len(out)} of {len(items)} pages classified; the rest rank by title alone")
+    return out
+
+
+def wiki_metadata(wiki_api: str, show_key: str) -> tuple[dict[str, str], dict[str, str]]:
+    """(aliases, page_types) cached beside the title list by fetch_titles; ({}, {}) when absent or stale API."""
+    try:
+        doc = json.load(open(_wiki_cache_path(show_key)))
+    except (OSError, ValueError):
+        return {}, {}
+    if not isinstance(doc, dict) or doc.get("api") != wiki_api:
+        return {}, {}
+    aliases = doc.get("aliases")
+    page_types = doc.get("page_types")
+    if not isinstance(aliases, dict) or not isinstance(page_types, dict):
+        log(f"wiki cache for {show_key} has no aliases/page_types yet; candidates rank by title alone until it refreshes")
+    return (
+        aliases if isinstance(aliases, dict) else {},
+        page_types if isinstance(page_types, dict) else {},
+    )
+
+
 def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
-    """Cached main-namespace (ns=0) page-title list for the wiki.
+    """Cached main-namespace (ns=0) page-title list for the wiki, with redirect aliases and page types.
 
     A pagination is all-or-nothing: an error, API error object or malformed reply on ANY page makes the result incomplete,
-    so it is neither cached nor returned (the caller then has no titles and verifies nothing)."""
+    so it is neither cached nor returned (the caller then has no titles and verifies nothing). Aliases and page types
+    are fetched best-effort beside the titles and cached in the same file; a failure there leaves their maps empty
+    (and logs it) without costing the titles."""
     os.makedirs(CACHE_DIR, exist_ok=True)
-    cache = os.path.join(CACHE_DIR, re.sub(r"[^A-Za-z0-9]+", "_", show_key) + ".json")
+    cache = _wiki_cache_path(show_key)
     try:
         c = json.load(open(cache))
         if c.get("api") == wiki_api and (time.time() - c.get("fetched_at", 0)) < WIKI_TTL:
@@ -1451,7 +1886,14 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
     if not complete:
         return []
     if titles:
-        common.write_json_atomic(cache, {"api": wiki_api, "fetched_at": time.time(), "titles": titles})
+        aliases = fetch_aliases(wiki_api)
+        page_types = fetch_page_types(wiki_api, titles)
+        doc: dict = {"api": wiki_api, "fetched_at": time.time(), "titles": titles}
+        if aliases:
+            doc["aliases"] = aliases
+        if page_types:
+            doc["page_types"] = page_types
+        common.write_json_atomic(cache, doc)
     return titles
 
 
@@ -1841,6 +2283,7 @@ def _verify(gloss_path: str, override: str | None = None, force: bool = False) -
     titles = fetch_titles(api, show)
     if not titles:
         return {**rep, "wiki": api, "note": "no titles fetched"}
+    aliases, page_types = wiki_metadata(api, show)
     # sanity gate (auto-resolved only): if NONE of the known names exist on this wiki, it's
     # almost certainly the wrong wiki — refuse to verify rather than corrupt the glossary.
     if not pinned and len(gloss.get("names", [])) >= 3:
@@ -1864,7 +2307,10 @@ def _verify(gloss_path: str, override: str | None = None, force: bool = False) -
     def _one(t):
         if stop_requested():
             return _STOPPED
-        return adjudicate_journaled(t, candidates(t, titles), show, journal)
+        cands = (
+            candidates(t, titles, aliases=aliases, page_types=page_types) if (aliases or page_types) else candidates(t, titles)
+        )
+        return adjudicate_journaled(t, cands, show, journal)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count()) as ex:
         adjudications = list(ex.map(_one, terms))

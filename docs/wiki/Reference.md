@@ -405,6 +405,8 @@ new wording. Set `REPAIR_KEEP_NAME_PARTS=0` to restore the old prompt.
 | `WIKI_CACHE_TTL`     | `2592000`                          | 30 days, in seconds                                                                                      |
 | `WORDLIST_PATH`      | `/usr/share/dict/american-english` | The real-English-word gate                                                                               |
 
+Verify and acquire build candidates from the cached wiki index. Alongside fuzzy matches on the heard term, they add up to four pages whose multi-word title or redirect alias contains the term as a whole word (`Black` → `Black Cat Pirates`, `Sunday` → `Nico Robin` through `Miss All Sunday`). A page's wiki categories mark it as a character, place, organisation or other: entity pages rank above disambiguation, episode, ship and other non-entity pages, and a page for the name itself ranks first (`Luffy` → `Monkey D. Luffy` before `Luffy, Law`). The wiki cache stores redirect aliases and page types beside the titles; if either lookup fails, or an older cache lacks them, those parts are skipped and logged and candidates rank by title alone until the cache refreshes after `WIKI_CACHE_TTL` (or is cleared).
+
 ### Glossary write guards and the review queue
 
 Verify turns a model's pick into one of three outcomes: a name written to the glossary, a flag

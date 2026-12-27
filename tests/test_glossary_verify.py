@@ -37,6 +37,248 @@ def test_candidates_topk_and_cutoff():
     assert gv.candidates("zzzzxxxxqq", titles) == []  # nothing similar -> empty
 
 
+def test_candidates_offer_a_whole_word_match_from_a_multi_word_title():
+    """#166: the heard word is one word of the page's title, so no fuzzy ratio reaches it ('amber' vs
+    'the amber fox crew' is under the 0.62 floor) and the page was never a candidate. Invented titles."""
+    titles = ["The Amber Fox Crew", "Amberjack", "Nami"]
+    c = gv.candidates("Amber", titles)
+    assert "The Amber Fox Crew" in c
+    assert "Amberjack" in c  # the fuzzy look-alike main offered is not lost
+
+
+def test_candidates_offer_a_whole_word_match_at_either_edge_and_mid_title():
+    assert "Sky Knight" in gv.candidates("Knight", ["Sky Knight", "Knightfall"])
+    assert "Dame Sable Nightingale of the North" in gv.candidates("Dame Sable", ["Dame Sable Nightingale of the North", "Nami"])
+
+
+def test_candidates_offer_a_redirect_alias_as_its_target_page():
+    """#166's aliases: the heard word is in a redirect title, so the candidate offered is the canonical target."""
+    aliases = {"Miss All Sunday": "Nico Robin", "World Nobles": "World Noble"}
+    page_types = {"Nico Robin": "character", "World Noble": "organization", "Sandayu": "other"}
+    titles = ["Nico Robin", "World Noble", "Sandayu"]
+    assert "Nico Robin" in gv.candidates("Sunday", titles, aliases=aliases, page_types=page_types)
+    assert "World Noble" in gv.candidates("Nobles", titles, aliases=aliases, page_types=page_types)
+
+
+def test_candidates_do_not_treat_a_substring_or_a_sentence_as_a_whole_word_match():
+    assert gv.candidates("Vex", ["Vexation"]) == []
+    titles = ["Kento Nanami", "Nanami Is My Cousin And Also A Very Long Page Title Indeed"]
+    assert gv.candidates("Nanami", titles) == ["Kento Nanami"]
+
+
+def test_candidates_rank_the_name_page_above_a_title_that_only_contains_it():
+    """#167: 'Luffy, Law' is an animated short (page type other), not a character; the character's page ranks
+    first and the list title is down-ranked, never above it."""
+    titles = ["Luffy, Law", "Monkey D. Luffy"]
+    page_types = {"Monkey D. Luffy": "character", "Luffy, Law": "other"}
+    c = gv.candidates("Luffy", titles, page_types=page_types)
+    assert c[0] == "Monkey D. Luffy"
+    assert c.index("Monkey D. Luffy") < c.index("Luffy, Law")
+
+
+def test_candidates_keep_the_exact_page_for_the_bare_name_first():
+    c = gv.candidates("Luffy", ["Luffy, Law", "Luffy", "Nami"], page_types={"Luffy": "character", "Luffy, Law": "other"})
+    assert c[0] == "Luffy"
+
+
+def test_page_type_reads_entities_and_non_entities_from_real_categories():
+    assert gv.page_type(["Category:Male Characters", "Category:Humans"]) == "character"
+    assert gv.page_type(["Category:Antagonist Groups", "Category:East Blue Pirate Crews"]) == "organization"
+    assert gv.page_type(["Category:Mentioned Only Totto Land Islands"]) == "place"
+    assert gv.page_type(["Category:One Piece Featurettes", "Category:Episodes Written by Tomohiro Nakayama"]) == "other"
+    assert gv.page_type(["Category:Character Subpages"]) == "other"
+
+
+def _onepiece_fixture():
+    fixture = json.load(open("tests/fixtures/onepiece_wiki_candidates.json", encoding="utf-8"))
+    page_types = {t: gv.page_type(cs) for t, cs in fixture["categories"].items()}
+    return fixture["titles"], fixture["aliases"], page_types
+
+
+def test_real_onepiece_wiki_titles_offer_the_s1_pages():
+    """S1 on the recorded real One Piece title list: 'Black' reaches Black Cat Pirates (was crowded out),
+    'Luffy' offers Monkey D. Luffy first, and the alias cases resolve to their target pages."""
+    titles, aliases, page_types = _onepiece_fixture()
+    black = gv.candidates("Black", titles, aliases=aliases, page_types=page_types)
+    assert "Black Cat Pirates" in black
+    assert black.index("Black Cat Pirates") < black.index("Black (Disambiguation)")
+    assert "Mont Blanc Cricket" in gv.candidates("Mont", titles, aliases=aliases, page_types=page_types)
+    assert "World Noble" in gv.candidates("Nobles", titles, aliases=aliases, page_types=page_types)
+    assert "Nico Robin" in gv.candidates("Sunday", titles, aliases=aliases, page_types=page_types)
+    assert "Gan Fall" in gv.candidates("Knight", titles, aliases=aliases, page_types=page_types)
+    luffy = gv.candidates("Luffy", titles, aliases=aliases, page_types=page_types)
+    assert luffy[0] == "Monkey D. Luffy"
+    assert "Luffy, Law" in luffy  # the S1 case is still offered, just below the character's own page
+    assert luffy.index("Monkey D. Luffy") < luffy.index("Luffy, Law")
+
+
+def test_fetch_titles_caches_aliases_and_page_types_for_the_verify_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(gv, "CACHE_DIR", str(tmp_path / "wiki_cache"))
+
+    def fake(url):
+        if "apfilterredir=redirects" in url:
+            return {"query": {"allpages": [{"title": "Luffy"}]}}
+        if "list=allpages" in url:
+            return {"query": {"allpages": [{"title": "Monkey D. Luffy"}, {"title": "Luffy, Law"}]}}
+        if "redirects=1" in url and "prop=categories" not in url:
+            return {"query": {"redirects": [{"from": "Luffy", "to": "Monkey D. Luffy"}]}}
+        if "prop=categories" in url:
+            return {
+                "query": {
+                    "pages": {
+                        "1": {"title": "Monkey D. Luffy", "categories": [{"title": "Category:Male Characters"}]},
+                        "2": {"title": "Luffy, Law", "categories": [{"title": "Category:One Piece Featurettes"}]},
+                    }
+                }
+            }
+        raise AssertionError(url)
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    assert gv.fetch_titles("https://x/api.php", "Show") == ["Monkey D. Luffy", "Luffy, Law"]
+    aliases, page_types = gv.wiki_metadata("https://x/api.php", "Show")
+    assert aliases == {"Luffy": "Monkey D. Luffy"}
+    assert page_types == {"Monkey D. Luffy": "character", "Luffy, Law": "other"}
+    cached = json.load(open(tmp_path / "wiki_cache" / "Show.json"))
+    assert cached["aliases"] == aliases and cached["page_types"] == page_types
+
+
+def test_verify_gives_candidates_the_cached_aliases_and_page_types(tmp_path, monkeypatch):
+    api = "https://x.fandom.com/api.php"
+    show = "One Piece"
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / "One_Piece.json").write_text(
+        json.dumps(
+            {
+                "api": api,
+                "fetched_at": time.time(),
+                "titles": ["Nico Robin", "Monkey D. Luffy", "Luffy, Law", "Sandayu"],
+                "aliases": {"Miss All Sunday": "Nico Robin", "Luffy": "Monkey D. Luffy"},
+                "page_types": {
+                    "Nico Robin": "character",
+                    "Monkey D. Luffy": "character",
+                    "Luffy, Law": "other",
+                    "Sandayu": "other",
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(gv, "CACHE_DIR", str(cache))
+    gloss_path = tmp_path / "g.json"
+    gloss_path.write_text(json.dumps(gl(names=["Sunday", "Luffy"], show=show)))
+    monkeypatch.setattr(gv, "resolve_wiki", lambda *a, **k: api)
+    monkeypatch.setattr(gv, "fetch_titles", lambda *a, **k: ["Nico Robin", "Monkey D. Luffy", "Luffy, Law", "Sandayu"])
+    monkeypatch.setattr(gv, "backend_problem", lambda *a, **k: "")
+    seen = {}
+
+    def fake_adjudicate(term, cands, show):
+        seen[term] = cands
+        return {"canonical": "", "confidence": "none", "dub_note": ""}
+
+    monkeypatch.setattr(gv, "adjudicate", fake_adjudicate)
+    gv._verify(str(gloss_path))
+    assert "Nico Robin" in seen["Sunday"]
+    assert seen["Luffy"][0] == "Monkey D. Luffy"
+    assert seen["Luffy"].index("Monkey D. Luffy") < seen["Luffy"].index("Luffy, Law")
+
+
+def test_fetch_aliases_flattens_a_two_hop_redirect_chain(monkeypatch):
+    """A redirect chain (Old -> Mid -> Final) must resolve to the page title in the title list, not the
+    intermediate redirect title that is itself a redirect."""
+
+    def fake(url):
+        if "apfilterredir=redirects" in url:
+            return {"query": {"allpages": [{"title": "Old Name"}, {"title": "Mid Name"}]}}
+        if "redirects=1" in url:
+            return {
+                "query": {
+                    "redirects": [
+                        {"from": "Old Name", "to": "Mid Name"},
+                        {"from": "Mid Name", "to": "Final Name"},
+                    ]
+                }
+            }
+        raise AssertionError(url)
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    assert gv.fetch_aliases("https://x/api.php") == {"Old Name": "Final Name", "Mid Name": "Final Name"}
+
+
+def test_fetch_page_types_merges_categories_across_continuation_rounds(monkeypatch):
+    """S1: MediaWiki's categories continuation repeats every page in the chunk but only pages with more
+    categories to come carry a categories key. Round 2 must not wipe round 1's categories to 'other'."""
+    calls = []
+
+    def fake(url):
+        calls.append(url)
+        if "clcontinue" not in url:
+            return {
+                "continue": {"clcontinue": "round2", "continue": "||"},
+                "query": {
+                    "pages": {
+                        "1": {
+                            "title": "Monkey D. Luffy",
+                            "categories": [{"title": "Category:Male Characters"}, {"title": "Category:Humans"}],
+                        },
+                        "2": {
+                            "title": "Luffy, Law",
+                            "categories": [{"title": "Category:One Piece Featurettes"}],
+                        },
+                        "3": {
+                            "title": "Black Island",
+                            "categories": [{"title": "Category:Mentioned Only Totto Land Islands"}],
+                        },
+                    }
+                },
+            }
+        return {
+            "query": {
+                "pages": {
+                    "1": {"title": "Monkey D. Luffy"},
+                    "2": {"title": "Luffy, Law"},
+                    "3": {"title": "Black Island"},
+                }
+            }
+        }
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    out = gv.fetch_page_types("https://x/api.php", ["Monkey D. Luffy", "Luffy, Law", "Black Island"])
+    assert len(calls) == 2 and "clcontinue=round2" in calls[1]
+    assert out == {"Monkey D. Luffy": "character", "Luffy, Law": "other", "Black Island": "place"}
+
+
+def test_candidates_filter_an_other_whole_word_page_from_the_slots():
+    """N1(c): a non-entity whole-word title must not take one of the whole-word slots (and is not fuzzy here)."""
+    titles = ["Amber Fox Company", "Amber Short Feature"]
+    page_types = {"Amber Fox Company": "character", "Amber Short Feature": "other"}
+    c = gv.candidates("Amber", titles, page_types=page_types)
+    assert "Amber Fox Company" in c
+    assert "Amber Short Feature" not in c
+
+
+def test_candidate_score_ranks_entity_above_unknown_above_other():
+    """N1(d): the entity band and unknown band must stay distinct from each other and from the floor."""
+    entity = gv.candidate_score("Amber", "Amber Fox Company", page_types={"Amber Fox Company": "character"})
+    unknown = gv.candidate_score("Amber", "Amber Fox Company", page_types={})
+    other = gv.candidate_score("Amber", "Amber Fox Company", page_types={"Amber Fox Company": "other"})
+    assert entity > unknown > other
+    assert unknown > gv.CAND_CUTOFF
+
+
+def test_candidates_use_all_four_whole_word_slots():
+    """N1(e): four whole-word matches are offered in their own slots when no fuzzy hits exist."""
+    titles = [
+        "Amber Expedition Alpha",
+        "Amber Expedition Bravo",
+        "Amber Expedition Charlie",
+        "Amber Expedition Delta",
+        "Amber Expedition Echo",
+    ]
+    c = gv.candidates("Amber", titles)
+    assert len(c) == 4
+    assert "Amber Expedition Echo" not in c
+
+
 # --- T3: apply_results -------------------------------------------------------
 
 

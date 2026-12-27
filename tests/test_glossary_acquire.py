@@ -761,6 +761,36 @@ def test_acquire_reports_tier_b_adjudications(tmp_path, monkeypatch):
     assert rep["tier_b"] == {"Kasumi": "Misty"}
 
 
+def test_acquire_passes_cached_aliases_and_page_types_to_tier_b_candidates(tmp_path, monkeypatch):
+    gp = tmp_path / "One Pace.json"
+    gp.write_text(json.dumps({"show": "One Pace"}))
+    _write_conf(tmp_path, "Ep01", ["I saw Sunday walk.", "I saw Sunday again.", "I saw Sunday thrice."] * 3)
+    aliases = {"Miss All Sunday": "Robin"}
+    page_types = {"Robin": "character"}
+    monkeypatch.setattr(ga.glossary_verify, "resolve_wiki", lambda *a, **k: "https://x/api.php")
+    monkeypatch.setattr(ga.glossary_verify, "fetch_titles", lambda *a, **k: ["Robin"])
+    monkeypatch.setattr(ga.glossary_verify, "wiki_metadata", lambda *a, **k: (aliases, page_types))
+    real_candidates = ga.glossary_verify.candidates
+    calls = []
+
+    def recording(term, titles, k=ga.glossary_verify.TOPK, aliases=None, page_types=None):
+        calls.append((term, aliases, page_types))
+        return real_candidates(term, titles, k=k, aliases=aliases, page_types=page_types)
+
+    monkeypatch.setattr(ga.glossary_verify, "candidates", recording)
+    seen_cands = {}
+
+    def fake_adjudicate(term, cands, show):
+        seen_cands[term] = list(cands)
+        return {"canonical": "Robin", "confidence": "high", "dub_note": ""}
+
+    monkeypatch.setattr(ga.glossary_verify, "adjudicate", fake_adjudicate)
+    rep = ga.acquire(str(gp), str(tmp_path), apply=False)
+    assert calls == [("Sunday", aliases, page_types)]
+    assert "Robin" in seen_cands["Sunday"]
+    assert rep["tier_b"] == {"Sunday": "Robin"}
+
+
 def test_c1_acquire_rejects_a_tier_b_canonical_that_is_not_a_real_wiki_title(tmp_path, monkeypatch):
     # C1 reproduction: the reviewer's exact scenario. adjudicate() returns free-form model
     # text carrying a parenthetical -- never a real title on this wiki -- and it must NOT
@@ -1862,6 +1892,7 @@ def test_a_human_accepting_a_conflict_flag_overrides_the_curated_fix():  # guard
     assert g["acquired"]["Edimon"]["run"] == "review"
     assert "Edimon" not in g.get("flagged", {})
     assert "Edimon" not in g.get("known", [])
+
 
 # --- round 2: case-insensitive keys, human-approved fixes, both-states, hand edits ---------
 
