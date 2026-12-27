@@ -51,6 +51,7 @@ import math
 import os
 import re
 import secrets
+import signal
 import string
 import subprocess
 import tempfile
@@ -2008,14 +2009,29 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 body = None if strict else {}
             if body is not None and not isinstance(body, dict):
                 body = None if strict else {}  # None reaches route(), which answers 400 once the caller is authorised
-        status, payload, extra = route_full(
-            method,
-            self.path,
-            body,
-            None,
-            client=self._client(),
-            headers=dict(self.headers.items()),
-        )
+        # A write request (POST/PUT/DELETE) is tracked so a graceful stop can let one
+        # already in the handler finish its files instead of cutting it off. GET requests
+        # -- including a stalled keep-alive socket or an audio preview -- are NOT tracked,
+        # so a long-lived read connection can never hold the process open on shutdown.
+        write_started = False
+        if method != "GET":
+            begin = getattr(self.server, "begin_write", None)
+            if begin is not None:
+                if not begin():
+                    return self._send(503, {"error": "server is shutting down"})
+                write_started = True
+        try:
+            status, payload, extra = route_full(
+                method,
+                self.path,
+                body,
+                None,
+                client=self._client(),
+                headers=dict(self.headers.items()),
+            )
+        finally:
+            if write_started:
+                self.server.end_write()
         self._send(status, payload, extra=extra)
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - the base class names it this
@@ -2037,7 +2053,40 @@ class BoundedHTTPServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, *a, **k):
         self._slots = threading.Semaphore(MAX_CONCURRENT)
+        self._write_cond = threading.Condition()
+        self._writes_in_flight = 0
+        self._stopping = False
         super().__init__(*a, **k)
+
+    def begin_write(self) -> bool:
+        """Admit a mutating request, unless shutdown has already begun."""
+        with self._write_cond:
+            if self._stopping:
+                return False
+            self._writes_in_flight += 1
+            return True
+
+    def end_write(self) -> None:
+        with self._write_cond:
+            self._writes_in_flight -= 1
+            if self._writes_in_flight <= 0:
+                self._writes_in_flight = 0
+                self._write_cond.notify_all()
+
+    def stop_accepting_writes(self) -> None:
+        with self._write_cond:
+            self._stopping = True
+
+    def wait_for_writes(self, timeout: float) -> bool:
+        """Wait for in-flight mutating requests to finish, up to ``timeout`` seconds."""
+        deadline = time.monotonic() + timeout
+        with self._write_cond:
+            while self._writes_in_flight:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._write_cond.wait(remaining)
+            return True
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
@@ -2131,24 +2180,70 @@ def startup_auth() -> None:
     review_auth.dummy_hash()  # built now, so the first login for an unknown name costs one scrypt like every other
 
 
+# How long a graceful stop waits for mutating requests already in their handler.
+# Idle connections and long-lived GET sockets are never waited on; daemon handler
+# threads die with the process, and writes are atomic where their file format allows.
+SHUTDOWN_DRAIN_S = 10.0
+
+
 def serve(port: int = 0):
-    # Checked before ANYTHING else, including resolve_token() (which would otherwise
-    # mint/print a token nobody needs). A fail-closed opt-in for an unattended deploy:
-    # REQUIRE_TOKEN=1 means "never start wide open", so a REVIEW_AUTH=off left behind
-    # in an old .env is caught at start, not discovered later by whoever finds the
-    # port open.
-    if os.environ.get("REQUIRE_TOKEN") == "1" and not auth_required():
-        log("review server: REQUIRE_TOKEN=1 but auth is disabled (REVIEW_AUTH=off)")
-        raise SystemExit(2)
-    resolve_token()  # generates and prints the VALUE on first start, before anything is served
-    announce_token()  # and on every start, says where to find it
-    startup_auth()
-    srv = BoundedHTTPServer((REVIEW_BIND, port or REVIEW_PORT), Handler)
-    log(f"review server: listening on {REVIEW_BIND}:{port or REVIEW_PORT}")
-    # Started BEFORE serve_forever and as a daemon: the port must open immediately either
-    # way, and a warm that is still running must not hold up a shutdown.
-    threading.Thread(target=_warm_cache_forever, name="warm", daemon=True).start()
-    srv.serve_forever()
+    stopping = threading.Event()
+    previous = {}
+
+    def _request_stop(_signum, _frame):
+        stopping.set()
+
+    # Installed BEFORE any startup work: when python3 is PID 1, the kernel drops SIGTERM
+    # for a process still at the default disposition, so a signal during token/auth setup
+    # would otherwise be lost. record only handlers whose installation succeeded so a
+    # non-main-thread serve() never fails while restoring a handler it did not install.
+    for signum in (signal.SIGTERM, signal.SIGINT):
+        try:
+            previous[signum] = signal.signal(signum, _request_stop)
+        except (OSError, ValueError):
+            pass
+    srv = None
+    try:
+        # Checked before ANYTHING else, including resolve_token() (which would otherwise
+        # mint/print a token nobody needs). A fail-closed opt-in for an unattended deploy:
+        # REQUIRE_TOKEN=1 means "never start wide open", so a REVIEW_AUTH=off left behind
+        # in an old .env is caught at start, not discovered later by whoever finds the
+        # port open.
+        if os.environ.get("REQUIRE_TOKEN") == "1" and not auth_required():
+            log("review server: REQUIRE_TOKEN=1 but auth is disabled (REVIEW_AUTH=off)")
+            raise SystemExit(2)
+        resolve_token()  # generates and prints the VALUE on first start, before anything is served
+        announce_token()  # and on every start, says where to find it
+        startup_auth()
+        srv = BoundedHTTPServer((REVIEW_BIND, port or REVIEW_PORT), Handler)
+        log(f"review server: listening on {REVIEW_BIND}:{port or REVIEW_PORT}")
+        # Started BEFORE serve_forever and as a daemon: the port must open immediately
+        # either way, and a warm that is still running must not hold up a shutdown.
+        threading.Thread(target=_warm_cache_forever, name="warm", daemon=True).start()
+
+        def _watch_stop():
+            stopping.wait()
+            stop_writes = getattr(srv, "stop_accepting_writes", None)
+            if stop_writes is not None:
+                stop_writes()
+            log("review server: stopping")
+            srv.shutdown()
+
+        threading.Thread(target=_watch_stop, name="shutdown", daemon=True).start()
+        srv.serve_forever()
+    finally:
+        if srv is not None:
+            stop_writes = getattr(srv, "stop_accepting_writes", None)
+            if stop_writes is not None:
+                stop_writes()
+            wait_writes = getattr(srv, "wait_for_writes", None)
+            if wait_writes is not None:
+                wait_writes(SHUTDOWN_DRAIN_S)
+            close = getattr(srv, "server_close", None)
+            if close is not None:
+                close()
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
 
 
 if __name__ == "__main__":
