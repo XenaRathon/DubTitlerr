@@ -27,9 +27,9 @@ Tests: family-name match with a mismatched filename (fixture font with a known f
 
 Read AGENTS.md first and follow its conventions (Conventional Commits with a scope, tests next to the existing ones under tests/). Gate: `python3 -m pytest -q` passes in full; keep the existing behaviour everywhere else. Commits `20261110-dt-fansub-font-family: <type>: <what>` are fine too, but no AI co-author trailers. Open a PR against main; never merge it. Finish without waiting for confirmation.
 
-### Acceptance criteria
+### What the issue asked for
 
-- [ ] Implemented as described with the tests listed; the full suite passes.
+- Implemented as described with the tests listed; the full suite passes.
 
 ## Acceptance criteria
 
@@ -38,9 +38,9 @@ Read AGENTS.md first and follow its conventions (Conventional Commits with a sco
 
 ## Evidence
 
-<!-- close-gate:begin sha256=f9351a1bf999ba10455f8f7462142447af57610e9b191d9bf6c1f95127e5b5cd -->
+<!-- close-gate:begin sha256=f438e33ba4ba11c35e3168cc118ed4620a42deb08cc4a772c4032861012e1f11 -->
 
-Head: 01ebc1aa288ec7dde454d8949ab71cd09bf27d25
+Head: b4666c082f3ff03491a4103cd9976f5336c156bf
 Criteria sha256: b3e4e23275a494d0d65412acbfdec14f0ec5a25b6419ee356813fc0d382f6bab
 
 - reviewer: code-reviewer; review_sha 1452b01369742019b108c2e62ae2089dbdba36c7; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-fansub-font/reviewer-1452b01.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
@@ -51,17 +51,17 @@ CI source: gh api XenaRathon/DubTitlerr
 
 | Check                           | Conclusion | URL                                                                                |
 | ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
-| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149375546/job/161256461527 |
-| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149375546/job/161256461980 |
-| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149375546/job/161256461975 |
-| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161256687731                         |
-| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377191/job/161256460141 |
-| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460321 |
-| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460371 |
-| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256459879 |
-| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460387 |
-| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460275 |
-| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52149377188/job/161256460236 |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151256683/job/161262479682 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151256683/job/161262479911 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151256683/job/161262479986 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161262669706                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261549/job/161262491288 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491800 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491795 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491452 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491905 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491643 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52151261597/job/161262491889 |
 
 <!-- close-gate:end -->
 
