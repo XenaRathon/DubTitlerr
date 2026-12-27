@@ -111,3 +111,9 @@ What each input must be:
 
 - **Commit blocked by pi's 120 s gate wall.** `git commit -m "20261227-name-accuracy-measure: feat(tools): measure finished-subtitle name accuracy (#229)"` was denied by the pi procoder PreToolUse hook: `procoder gate: the gate did not finish within 2m0s, so this commit was NOT checked — run procoder check directly.` Running `procoder check` directly passed (exit 0, 0 blocking) but took 374 s; the hook (`internal/hook/commit.go`, `gateDeadline = 120s`) runs the same gate and therefore cannot finish a commit in this repo from inside the pi session. I did not use `--no-verify`, change `[git] commit_gate`, or bypass the hook. The changes are staged; the lead can commit from outside the pi hook (or raise the hook deadline) and push.
 - **LongCat-2.6-Flash-Preview price is an estimate.** The published pricing page lists only LongCat-2.5; the report labels the price table and supports overrides. Confirm the Flash-Preview rate or pass `--input-price-per-mtok`/`--output-price-per-mtok` on the server run if it differs.
+
+## Review
+
+67112f8 reviewer @ code-reviewer: PASS, verdict file reviews/20261227-name-accuracy-measure/reviewer-67112f8.json
+criteria 5/5 met
+1. [N1] `tools/name_accuracy.py:326` — nit: reference_mismatches skips a show entry if its canonical spelling occurs anywhere in the reference. Probe with glossary names [Alder, Bramble] and lines ['Alder walks in.', 'The guard Aeldor holds the gate.'] returned [] (whereas the Aeldor line alone flags). A reference mixing one correct spelling with variant spellings elsewhere will not be flagged.
