@@ -1,0 +1,3 @@
+### Fixed
+
+- **A person's wording is no longer refused for reading speed (#309).** A `correct` or `force` wording may exceed the reading-speed limit (`MAX_CPS`), because a correction has to say what the audio says; it ships verbatim on its card. Line length, line count and the card character limit still apply: a too-long wording is split across two cards when the card timing allows (without refusing the halves for reading speed, while still preferring a split that passes every limit), and otherwise the original stays and the refusal is recorded. Machine proposals and `accept` verdicts are unchanged.

@@ -51,6 +51,7 @@ export DT_CONTAINER_BOOT_ID
 echo "==== dubtitle-builder up $(date) — merge_interval=${MERGE_INTERVAL}s rescan=${RESCAN_INTERVAL}s ===="
 
 if [ -f "$APP_DIR/shell/lib.sh" ]; then
+	# shellcheck disable=SC1091 # sourced from $APP_DIR at runtime, not beside this checkout
 	. "$APP_DIR/shell/lib.sh"
 else # lib missing (misbuilt image): never stop, plain sleeps
 	stop_requested() { return 1; }
@@ -95,9 +96,11 @@ run_review_server() {
 (
 	while :; do
 		if stop_requested; then break; fi
+		# Installed before the server starts, so a TERM during launch cannot kill the
+		# subshell and orphan the server. $! is the just-started child in the trap.
+		trap 'kill -TERM "$!" 2>/dev/null; wait "$!" 2>/dev/null; exit 0' TERM
 		run_review_server &
 		c=$!
-		trap 'kill $c 2>/dev/null; exit 0' TERM
 		wait "$c" || echo "review_server exited (restarting in ${REVIEW_RESTART}s)"
 		if stop_requested; then break; fi
 		sleep_unless_stopped "$REVIEW_RESTART"
@@ -126,6 +129,16 @@ if stop_requested; then
 		wait "$merge_pid"
 		kill -0 "$merge_pid" 2>/dev/null || break
 	done
+	# The review server drains its in-flight writes and exits on its own bound; do not let
+	# PID 1 exit first, which would cut that drain off. This cap is only a safety net.
+	_waited=0
+	while kill -0 "$review_pid" 2>/dev/null && [ "$_waited" -lt 75 ]; do
+		sleep 0.2
+		_waited=$((_waited + 1))
+	done
+	if kill -0 "$review_pid" 2>/dev/null; then
+		echo "review server still alive after 15s — continuing soft stop"
+	fi
 	echo "soft stop complete $(date)"
 	exit 0
 fi
