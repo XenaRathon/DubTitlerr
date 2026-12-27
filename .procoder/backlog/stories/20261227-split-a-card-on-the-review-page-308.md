@@ -13,6 +13,7 @@ A correction has to say what the audio says, so a reviewer whose wording does no
 
 - [ ] A card can be split from the review page, each part with its own text and timing, and the next apply writes the parts.
 - [ ] No part overlaps a neighbouring card; the split point and times are prefilled from the word timings.
+- [ ] A word or two can be moved off a card onto the previous or next card; only the boundary between those two cards moves, and the joined card meets the card limits.
 - [ ] A correction that did not fit its card is on screen after the split.
 
 ## Evidence
