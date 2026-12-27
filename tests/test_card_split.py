@@ -3,9 +3,10 @@ repairing is too narrow to hold it, but a legal split exists.
 
 .procoder/todo/20260829-split-a-card-so-a-human-correction-fits.md. Scope settled
 2026-09-02: human `correct`/`force` verdicts only (never a machine repair proposal,
-which stays refused by fits_card exactly as today); `over_cps` refusals (the card was
-already too fast before the human touched it) are explicitly OUT of scope and never
-reach this module -- only `over_line_len`/`over_chars` shapes are fixed by splitting."""
+which stays refused by fits_card exactly as today). Since #309 a human's own wording
+may exceed reading speed, so `allow_over_cps=True` prefers a split passing every limit
+and otherwise accepts a split whose halves pass line/card limits and MIN_DUR; the
+default strict call keeps the every-limit check for machine and `accept` paths."""
 
 import pytest
 
@@ -124,3 +125,47 @@ def test_duration_split_falls_back_when_a_word_has_no_timing():
     total_chars = len("one") + len("two")
     assert dur1 == pytest.approx(avail * len("one") / total_chars)
     assert dur2 == pytest.approx(avail * len("two") / total_chars)
+
+
+def test_find_legal_split_can_allow_reading_speed_for_human_wording():
+    """Issue #309: a human wording over MAX_CHARS (and over_line_len when wrapped) splits
+    even when both halves are over MAX_CPS themselves -- reading speed must not refuse the
+    halves. A 2.0s card holds two MIN_DUR halves, and the 84-char wording splits into two
+    legal-length halves that are both over MAX_CPS, so the default (machine/accept) call
+    still returns None."""
+    text = "The captain ordered everyone to abandon ship at once. Nobody thought twice about it."
+    assert cs.find_legal_split(text, start=0.0, end=2.0, words=None) is None
+    result = cs.find_legal_split(text, start=0.0, end=2.0, words=None, allow_over_cps=True)
+    assert result is not None
+    first, second = result
+    assert first["text"] + " " + second["text"] == text
+    assert first["start"] == 0.0 and second["end"] == 2.0
+    assert len(first["text"].replace("\n", " ")) <= 84 and len(second["text"].replace("\n", " ")) <= 84
+
+
+def test_find_legal_split_prefers_a_split_that_passes_every_limit():
+    """With reading-speed relief allowed, a split that passes every limit (including CPS)
+    still wins over an earlier-ranked one that only passes length and MIN_DUR.
+
+    The first ranked sentence cut gives the 25-char first half only 0.89s (over MAX_CPS,
+    still above MIN_DUR), while the lower-ranked clause cut at "Wait," gives both halves
+    under MAX_CPS. Without the strict first pass in find_legal_split, the sentence cut
+    would win and this assertion would fail."""
+    text = "First sentence goes here. Wait, the second part is longer than the tail."
+    tokens = text.split()
+    ends = [0.22, 0.44, 0.66, 0.90, 2.50, 3.4375, 4.375, 5.3125, 6.25, 7.1875, 8.125, 9.0625, 10.0]
+    words = []
+    start = 0.0
+    for token, end in zip(tokens, ends, strict=True):
+        words.append({"text": token, "start": start, "end": end})
+        start = end
+
+    relaxed = cs._first_legal_split(text, 0.0, 10.0, words, check_cps=False)
+    assert relaxed is not None and relaxed[0]["text"] == "First sentence goes here."
+
+    strict = cs.find_legal_split(text, start=0.0, end=10.0, words=words)
+    allowed = cs.find_legal_split(text, start=0.0, end=10.0, words=words, allow_over_cps=True)
+    assert strict is not None
+    assert allowed == strict
+    assert allowed[0]["text"] == "First sentence goes here. Wait,"
+    assert allowed[1]["text"] == "the second part is longer than the tail."

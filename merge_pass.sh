@@ -332,24 +332,6 @@ list_sidecars "$@" |
 		break
 	fi
 	[ -f "$stem.dubtitles.fail" ] && continue # generate crashed on it -> skip
-	# Sidecar mode leaves the delivered subtitle beside the video for good (at the default OUTPUT_SUFFIX under the pipeline's own
-	# name), so finding one proves nothing about work waiting. The stamp says which it is. A stem that is already delivered
-	# is skipped without a word; a check that cannot run skips the stem too: assembling and stamping blind is the worse error.
-	state=$(delivery_state "$stem")
-	case "$state" in
-	delivered) continue ;;
-	awaiting-regeneration)
-		# the subtitle beside the video is what an earlier delivery left under a stamp that is no longer current (a version
-		# bump, a mode switch, a replaced video): generate.py replaces it; assembling it now would stamp it current
-		echo "skip: $stem is awaiting regeneration"
-		continue
-		;;
-	work) ;;
-	*)
-		echo "skip: cannot tell whether $stem is delivered ($state)"
-		continue
-		;;
-	esac
 	# The .srt beside the video may not belong to it: an Apply rebuild runs at the next window,
 	# possibly hours later. Never assemble an old subtitle onto a newer (or vanished) release.
 	# Scoped to a request that named the stem exactly; a sweep's own stems keep their behaviour.
@@ -370,6 +352,30 @@ list_sidecars "$@" |
 			;;
 		esac
 	fi
+	# Sidecar mode leaves the delivered subtitle beside the video for good (at the default OUTPUT_SUFFIX under the pipeline's own
+	# name), so finding one proves nothing about work waiting. The stamp says which it is. A stem that is already delivered
+	# is skipped without a word; a check that cannot run skips the stem too: assembling and stamping blind is the worse error.
+	state=$(delivery_state "$stem")
+	case "$state" in
+	delivered) continue ;;
+	awaiting-regeneration)
+		# the subtitle beside the video is old output with neither a valid stamp nor a pending marker for this exact video
+		# (a version bump, a mode switch, a replaced video, a removed stamp): generate.py replaces it; assembling it now
+		# would stamp the old bytes current. Say WHY it is held and what to do.
+		reason=$(python3 -c "import common,sys; print(common.delivery_hold_reason(sys.argv[1]) or '')" "$stem" </dev/null 2>/dev/null)
+		if [ -n "$reason" ]; then
+			echo "skip: $stem is awaiting regeneration — $reason"
+		else
+			echo "skip: $stem is awaiting regeneration"
+		fi
+		continue
+		;;
+	work) ;;
+	*)
+		echo "skip: cannot tell whether $stem is delivered ($state)"
+		continue
+		;;
+	esac
 	# An enforce refusal is keyed on the subtitle bytes and the gate settings; while it holds, skip assembly
 	# (no repair/signs re-run) and mux (no re-gate) until the subtitle, mode or a threshold changes.
 	if [ "${PUBLISH_GATE:-report}" = enforce ] && python3 -c "import publish_gate,sys; sys.exit(0 if publish_gate.refusal_holds(sys.argv[1]) else 1)" "$stem" </dev/null >/dev/null 2>&1; then

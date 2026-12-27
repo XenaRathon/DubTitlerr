@@ -46,6 +46,7 @@ def _episode(tmp_path, name="ep.mkv"):
     video.write_bytes(ORIG)
     stem = str(tmp_path / os.path.splitext(name)[0])
     (tmp_path / (os.path.basename(stem) + ".eng.dubtitles.srt")).write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(stem, str(video))
     return str(video), stem
 
 
@@ -100,6 +101,7 @@ def test_a_remux_replaces_the_backup_so_there_is_one_slot_per_video(tmp_path):
     assert mux.process(video, apply=True) == "muxed"
     os.remove(stem + common.STAMP_SUFFIX)  # reopened
     (tmp_path / "ep.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nagain\n")
+    common.write_pending(stem, video)
     assert mux.process(video, apply=True) == "muxed"
     assert sorted(p.name for p in tmp_path.iterdir() if p.name.endswith(".dubtitlerr-orig")) == [".ep.mkv.dubtitlerr-orig"]
     assert _backup(tmp_path).read_bytes() == MUXED
@@ -286,6 +288,7 @@ def test_muxing_removes_the_sidecar_a_previous_sidecar_delivery_left(tmp_path, m
     assert (tmp_path / "ep.en.srt").exists()
     os.utime(stem + common.STAMP_SUFFIX, (old, old))
     (tmp_path / "ep.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nnew\n")  # generate's rebuild
+    common.write_pending(stem, video)
     monkeypatch.setenv("OUTPUT_MODE", "mux")
     assert mux.process(video, apply=True) == "muxed"
     assert not (tmp_path / "ep.en.srt").exists()
@@ -593,6 +596,7 @@ def test_the_pass_hands_its_root_to_the_per_episode_mux_call_only(tmp_path, monk
     show.mkdir(parents=True)
     (show / "ep01.mkv").write_bytes(ORIG)
     (show / "ep01.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nhi\n")
+    common.write_pending(str(show / "ep01"), str(show / "ep01.mkv"))
     old, other = show / ".old.mkv.dubtitlerr-orig", show / ".other.mkv.dubtitlerr-orig"
     old.write_bytes(b"x")
     time.sleep(0.02)

@@ -27,7 +27,7 @@ APP_DIR="${APP_DIR:-/app}"
 # long-running loop without a restart and a crashing exporter cannot leave the previous show's stored value in force.
 # If the exporter is missing or fails here, nothing is restored and nothing is applied: the loop keeps the container environment.
 if [ -f "$APP_DIR/review_settings_write.py" ]; then
-	eval "$(python3 "$APP_DIR/review_settings_write.py" snapshot --scope gen 2>/dev/null)" || true
+	eval "$(python3 "$APP_DIR/review_settings_write.py" snapshot --scope gen </dev/null 2>/dev/null)" || true
 fi
 
 # Stored settings (settings.json / secrets.json) for the generate loop, applied at every boundary where a value may change:
@@ -37,7 +37,7 @@ apply_runtime_env() {
 	if [ -f "$APP_DIR/review_settings_write.py" ]; then
 		if command -v restore_runtime_env >/dev/null 2>&1; then restore_runtime_env; fi
 		_exp_err_file="${CONFIG_DIR:-/config}/.exporter.err"
-		_exp_out=$(python3 "$APP_DIR/review_settings_write.py" export --scope gen --reset-to-init 2>"$_exp_err_file") || true
+		_exp_out=$(python3 "$APP_DIR/review_settings_write.py" export --scope gen --reset-to-init </dev/null 2>"$_exp_err_file") || true
 		if [ -s "$_exp_err_file" ] && [ "${_EXPORTER_LOGGED_THIS_SWEEP:-0}" -eq 0 ]; then
 			cat "$_exp_err_file" >&2
 			_EXPORTER_LOGGED_THIS_SWEEP=1
@@ -88,7 +88,7 @@ gen_status() {
 
 check_window_open() {
 	_win_err_file="${CONFIG_DIR:-/config}/.window.err"
-	is_open=$(python3 "$APP_DIR"/review_requests.py window-open "$SCHEDULE_FILE" 2>"$_win_err_file") && rc=0 || rc=$?
+	is_open=$(python3 "$APP_DIR"/review_requests.py window-open "$SCHEDULE_FILE" </dev/null 2>"$_win_err_file") && rc=0 || rc=$?
 	if [ -s "$_win_err_file" ] && [ "${_WINDOW_WARN_LOGGED:-0}" -eq 0 ]; then
 		cat "$_win_err_file" >&2
 		_WINDOW_WARN_LOGGED=1
@@ -158,8 +158,8 @@ prep_show() {
 		ACQ_FLAGS=""
 		# 0, false, no, off, dry-run (any case, surrounding whitespace ignored) = dry run; unset, empty or anything else = apply
 		case "$(printf '%s' "${ACQUIRE_APPLY:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in
-			0 | false | no | off | dry-run) ;;
-			*) ACQ_FLAGS="--apply" ;;
+		0 | false | no | off | dry-run) ;;
+		*) ACQ_FLAGS="--apply" ;;
 		esac
 		# acquire_cache only memoises escalate()'s LLM adjudication now, never a
 		# proposal's final verdict, so a dry run and a later --apply run always
@@ -233,18 +233,18 @@ drain_requests() {
 		check_window_open
 		[ "$is_open" = "open" ] || break
 
-		req_json=$(python3 "$APP_DIR"/review_requests.py next "$REQUESTS_DIR" 2>/dev/null) && req_rc=0 || req_rc=$?
+		req_json=$(python3 "$APP_DIR"/review_requests.py next "$REQUESTS_DIR" </dev/null 2>/dev/null) && req_rc=0 || req_rc=$?
 		[ "$req_rc" -eq 0 ] && [ -n "$req_json" ] || break
 
-		req_out=$(python3 "$APP_DIR"/review_requests.py unpack "$req_json" 2>/dev/null) || break
+		req_out=$(python3 "$APP_DIR"/review_requests.py unpack "$req_json" </dev/null 2>/dev/null) || break
 
 		req_path="" req_show="" req_gen_re="" req_req_eng=""
 		while IFS='=' read -r k v; do
 			case "$k" in
-				PATH) [ -z "$req_path" ] && req_path="$v" ;;
-				SHOW) [ -z "$req_show" ] && req_show="$v" ;;
-				GENERATE_ONLY_RE) [ -z "$req_gen_re" ] && req_gen_re="$v" ;;
-				REQUIRE_ENG) [ -z "$req_req_eng" ] && req_req_eng="$v" ;;
+			PATH) [ -z "$req_path" ] && req_path="$v" ;;
+			SHOW) [ -z "$req_show" ] && req_show="$v" ;;
+			GENERATE_ONLY_RE) [ -z "$req_gen_re" ] && req_gen_re="$v" ;;
+			REQUIRE_ENG) [ -z "$req_req_eng" ] && req_req_eng="$v" ;;
 			esac
 		done <<EOF
 $req_out
@@ -475,7 +475,7 @@ while :; do
 			last_check="$elapsed"
 			check_window_open
 			if [ "$is_open" = "open" ] && [ "$_gpu_config_stop" -eq 0 ]; then
-				req_pending=$(python3 "$APP_DIR"/review_requests.py next "$REQUESTS_DIR" 2>/dev/null) && req_rc=0 || req_rc=$?
+				req_pending=$(python3 "$APP_DIR"/review_requests.py next "$REQUESTS_DIR" </dev/null 2>/dev/null) && req_rc=0 || req_rc=$?
 				if [ "$req_rc" -eq 0 ] && [ -n "$req_pending" ]; then
 					echo "gen_loop: pending request detected during idle wait"
 					drain_requests
