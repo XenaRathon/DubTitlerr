@@ -1,6 +1,6 @@
 # fix: a deleted sidecar subtitle is made again (#280)
 
-Status: open
+Status: closed 2026-12-27
 Created: 2026-12-27
 Type: code
 Review: full
@@ -19,13 +19,41 @@ User decision 2026-12-27: a deleted subtitle is made again ONLY when asked for o
 
 ## Acceptance criteria
 
-- [ ] No pass re-delivers a deleted sidecar on its own (test).
-- [ ] The review page shows that an episode's delivered sidecar is missing and offers an action to make it again, behind the same login and role as other write actions; it delivers from stored data with every human correction (tests).
-- [ ] No transcription or model call is triggered by it, and mux mode is unchanged (tests).
-- [ ] A failed re-delivery leaves no new file beside the video, and a stale stored copy or a size-only match never ships text that lacks a correction (tests; critic-fe86ca6.json S1, N1, N2).
-- [ ] A `changelog.d/` fragment is added and `procoder check` and the tests of the touched files pass.
+- [x] No pass re-delivers a deleted sidecar on its own (test).
+- [x] The review page shows that an episode's delivered sidecar is missing and offers an action to make it again, behind the same login and role as other write actions; it delivers from stored data with every human correction (tests).
+- [x] No transcription or model call is triggered by it, and mux mode is unchanged (tests).
+- [x] A failed re-delivery leaves no new file beside the video, and a stale stored copy or a size-only match never ships text that lacks a correction (tests; critic-fe86ca6.json S1, N1, N2).
+- [x] A `changelog.d/` fragment is added and `procoder check` and the tests of the touched files pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=f94d06f88590ffd33b8d14192e4800f285b672a73609de61b0cda331abbc7a38 -->
+
+Head: 7b9db3edd30509377a447eb51dceacf80d18a51d
+Criteria sha256: 5f96b816b12ae60343dcf33252e0a0155dcb197d29d813433495b3500d563822
+
+- reviewer: code-reviewer; review_sha bf32c7f0d1b4daf05a78e89c36cbd32d98f463a0; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-deleted-sidecar/reviewer-bf32c7f.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: critic; review_sha bf32c7f0d1b4daf05a78e89c36cbd32d98f463a0; verdict PASS; file /home/xena/work/code/.team/reviews/20261227-deleted-sidecar/critic-bf32c7f.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157097639/job/161281191787 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157097639/job/161281192069 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157097639/job/161281192008 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161281470205                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157099513/job/161281191022 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157099592/job/161281191764 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157099592/job/161281191742 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157099592/job/161281191733 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157099592/job/161281191367 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157099592/job/161281191649 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52157099592/job/161281191708 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -126,10 +154,12 @@ prior findings: reviewer-890a236/I1 confirmed, reviewer-5f68140/S1 fixed, review
 
 bf32c7f reviewer @ code-reviewer: PASS, verdict file reviews/20261227-deleted-sidecar/reviewer-bf32c7f.json
 criteria 5/5 met
+
 1. [N1] `review_server.py:426` — nit: _resolve now refuses or rewrites stems that known_stems() discovered under an unusual but working MERGE_ROOTS spelling, because the walk keeps the root's spelling (review_server.py:99 splits the env value without normalising it). Probed directly: a root with a '.' segment, such as '/data/./Media', makes contain_under raise on every stem, so every review route answers 'unknown episode' where main served it. A doubled slash ('/data//Media/...') or a relative root comes back normalised or made absolute. The files are the same, but the string differs from the index's key, so forget(ep) at 1068/1142 does not pop the walk's _MISSING_SIDECARS entry, and 'subtitle missing' lingers until the stems cache expires. The default and the container's absolute roots are unaffected. Fix in one line: normalise ROOTS once at load with os.path.abspath, so walked stems are already in contain_under's form.
 2. [I1] `.procoder/todo/20261227-deleted-sidecar.md:30` — info: Checks: git-ro HEAD = bf32c7f0d1b4daf05a78e89c36cbd32d98f463a0 = REVIEW_SHA; status clean; close-gate --criteria-hash = 5f96b816... matches. Since the 890a236 PASS there are two commits: 7c835bd9 (the critic trail) and bf32c7f0 (the CodeQL #316 path-injection fix in _resolve, two tests and the Result). The new Result replaces the earlier rounds' evidence (the prettier revert, the forget() and Playwright tests) rather than adding to it; those still stand in the 890a236 verdicts. Not re-run here: Playwright (web unchanged this round), procoder check and CodeQL.
 
 bf32c7f critic @ critic: PASS, verdict file reviews/20261227-deleted-sidecar/critic-bf32c7f.json
 criteria 5/5 met
 prior findings: reviewer-bf32c7f/N1 confirmed, reviewer-bf32c7f/I1 confirmed
+
 1. [N1] `review_server.py:426` — nit: Confirmed reviewer N1 by direct probes: _resolve now passes the matched walk stem through common.contain_under, which refuses '.' segments and returns abspath-normalised paths. With MERGE_ROOTS root '/tmp/..././Media', known_stems() yields stems containing '/./' and _resolve returns None for every one, so all review routes answer 'unknown episode' where main served them. With MERGE_ROOTS '/tmp/...//Media' (doubled slash), known_stems() keys _MISSING_SIDECARS with '//' while _resolve returns a single-slash path (strings unequal), so forget(ep) misses the cache key and 'subtitle missing' lingers until the stems cache TTL. Default and container roots are clean absolute paths and unaffected. Normalising ROOTS with os.path.abspath at load fixes both.
