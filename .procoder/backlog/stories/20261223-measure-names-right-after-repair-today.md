@@ -3,7 +3,7 @@
 Status: open
 Created: 2026-12-23
 Epic: glossary-quality
-Sprint: -
+Sprint: 018-0-6-0-step-1-measure-name-accuracy-show-all-lines-checked
 Issue: #229
 
 ## Description

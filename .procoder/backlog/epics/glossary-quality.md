@@ -3,6 +3,7 @@
 Status: open
 Created: 2026-12-23
 Issue: #228
+Milestone: 0-6-0
 
 ## Description
 
