@@ -51,13 +51,13 @@ Out of scope: a Runs-page "holding N" display (the run-status task adds it), mux
 - Keep to the files listed under Owns; anything else you notice goes in the PR description.
 - No AI co-author trailers. Open a PR against main; never merge it. Finish without waiting for confirmation.
 
-### Acceptance criteria
+### What the issue asked for
 
-- [ ] `VERIFY` and `REPAIR` exist in the registry as specified, admin-only, and show the right takes-effect text (test).
-- [ ] VERIFY=0 skips only the verify step and logs it; arc tags are unaffected (test).
-- [ ] REPAIR=0 holds: no repair, signs or mux runs, no stamp or stage record is written, and the pass logs each held stem and the count (test, using merge_pass fixtures). Turning it back on processes the held episodes (test).
-- [ ] REPAIR=1 and VERIFY=1 behaviour is unchanged (existing suites pass).
-- [ ] Gate and suites pass; `git diff --stat origin/main...HEAD` lists only Owns files.
+- `VERIFY` and `REPAIR` exist in the registry as specified, admin-only, and show the right takes-effect text (test).
+- VERIFY=0 skips only the verify step and logs it; arc tags are unaffected (test).
+- REPAIR=0 holds: no repair, signs or mux runs, no stamp or stage record is written, and the pass logs each held stem and the count (test, using merge_pass fixtures). Turning it back on processes the held episodes (test).
+- REPAIR=1 and VERIFY=1 behaviour is unchanged (existing suites pass).
+- Gate and suites pass; `git diff --stat origin/main...HEAD` lists only Owns files.
 
 ## Acceptance criteria
 
@@ -96,3 +96,14 @@ Outcome: `VERIFY` and `REPAIR` are implemented as admin-editable, default-on run
 
 - The issue text asks to update epics `runtime-kill-switches` with an `## Outcome` draft, but `.procoder/backlog/epics/runtime-kill-switches.md` is outside `Owns:`; per the House rules I did not edit it. The lead should add the Outcome draft and status.
 - The worktree has no `.venv` link despite the Checkout note; I used `../DubTitlerr/.venv/bin` on PATH for pytest and the gate. This is an environment note, not a code failure.
+
+## Review
+
+399ce2b reviewer @ code-reviewer: PASS, verdict file reviews/20261227-stage-switches/reviewer-399ce2b.json
+criteria 2/2 met
+1. [I1] `gen_loop.sh:204` — info: One mutant survives and is equivalent: adding 'return 0' after the VERIFY-off log line changes nothing, because verify is the last step of prep_show before '_prep_gloss=' and 'return 0'. If a later change adds a step after verify, a test for 'later steps still run with VERIFY=0' would guard it.
+2. [I2] `.procoder/todo/20261227-stage-switches.md:69` — info: For the lead: (a) The coder's escalation stands: the epic's Outcome draft (.procoder/backlog/epics/runtime-kill-switches.md) is outside Owns and was not written. (b) The Result says the changes are 'staged ... nothing committed', but commit 399ce2be holds them. (c) During this review the worktree gained an uncommitted edit to this task file that removes the checkboxes from the issue-text criteria subsection; it is not in REVIEW_SHA, and the criteria hash still matches. (d) Held stems stay in the 'work' state, so they show as waiting until REPAIR is on again; the Runs-page 'holding N' display is out of scope (run-status task). (e) review_apply.py documents its own repair.py re-run path; this task scopes REPAIR to the merge pass only, as the issue specifies. Other checks: git-ro HEAD = 399ce2be2671256377902076174a73222a5a36dd = REVIEW_SHA; close-gate --criteria-hash = b770871f... matches; one feature commit on top of the dispatch commit.
+
+399ce2b critic @ critic: PASS, verdict file reviews/20261227-stage-switches/critic-399ce2b.json
+criteria 2/2 met
+prior findings: reviewer-399ce2b/I1 confirmed, reviewer-399ce2b/I2 confirmed
