@@ -427,12 +427,20 @@ def out_for(p):
 
 
 REPAIR_SUMMARY_SUFFIX = ".dubtitles.repair-summary.json"
+# Byte-exact copy of the subtitle a sidecar delivery shipped, written beside conf.json under out_path. It is what a
+# deleted delivered sidecar is restored from, so human verdicts, model repairs and signs all come back exactly as shipped.
+DELIVERED_COPY_SUFFIX = ".dubtitles.delivered"
 
 
 def repair_summary_path(stem: str, create: bool = False) -> str:
     """Repair's per-episode summary, for its writer (create=True: out_for, which makes the directory) and every reader
     (out_path, which creates nothing), so the two cannot disagree under OUTPUT_ROOT."""
     return (out_for if create else out_path)(stem + REPAIR_SUMMARY_SUFFIX)
+
+
+def delivered_copy_path(stem: str, create: bool = False) -> str:
+    """The shipped-sidecar copy, for its writer (create=True: out_for) and readers (out_path, which creates nothing)."""
+    return (out_for if create else out_path)(stem + DELIVERED_COPY_SUFFIX)
 
 
 def ts_srt(t):

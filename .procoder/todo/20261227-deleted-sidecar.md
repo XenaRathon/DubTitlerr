@@ -47,3 +47,34 @@ Outcome: reproduced #280 and fixed it. In sidecar mode a deleted delivered subti
 ### Escalations
 
 - None.
+
+## Review
+
+4d2aed6 reviewer @ code-critic: REJECT, verdict file reviews/20261227-deleted-sidecar/reviewer-4d2aed6.json
+criteria 3/3 met
+1. [B1] `mux.py:925` — blocker: The rebuild loses a reviewer's stored correction and ships raw ASR in its place, without any warning. _rebuild_deleted_sidecar replays only the repair summary's repaired_lines and the decision store's removals. But repair.py:1984 records in repaired_lines only the repairs that went through the model loop. A human 'correct', 'force' or 'accept' wording applied to a ruled card that is not a model target (repair.py:2050-2085) is not in that list, and neither is a skipped card rescued by apply_human_text (repair.py:1342-1418, the verdict_rescued count). Yet that wording is what repair.py shipped. Reproduced at 4d2aed6 with the coder's own test helpers. conf.json holds 'hello again raw'; the store holds decisions.record(store, 'hello again raw', '', 'correct', text='Hello again, Zoro.'); the delivered .srt said 'Hello again, Zoro.'; the summary has repaired_lines=[] and verdict_rescued=1. After deleting the .srt, mux.process(video, apply=True) returns 'sidecar' and writes 'hello again raw'. The episode ends up worse than what was delivered, and the stamp now marks it as delivered and current, so nothing ever repairs it. Fix: the easiest exact fix is to keep a copy of the delivered file at delivery time, beside conf.json under out_path, and restore that copy; it is also byte-exact for an .ass. Otherwise, apply the stored human rulings the way repair.py's render pass does (_card_ruling, corrected_text, forced_text) instead of re-implementing a subset of it. Add this scenario as a test.
+2. [N1] `merge_pass.sh:230` — nit: list_redeliver drops errors without a trace: the per-stem 'except Exception: pass' and the '2>/dev/null' on the python3 call. If common fails to import, or a stamp cannot be read, deleted sidecars are silently never re-delivered and the pass still prints MERGE PASS COMPLETE. The workspace rule is that a fallback logs that it happened. Print one line to stderr per stem that fails, and leave stderr visible.
+
+### Result (round 2)
+
+Outcome: resolved reviewer B1 and N1. Re-delivery now restores a byte-exact copy of what sidecar delivery shipped, or for a pre-copy delivery re-renders from stored data (including human rulings and rescued skipped cards) and refuses with a warning unless its byte size matches the stamp — so raw ASR is never shipped over delivered text. `list_redeliver` reports one stderr line per stem that fails and no longer discards stderr.
+
+#### What changed
+
+- `common.py`: added `DELIVERED_COPY_SUFFIX = ".dubtitles.delivered"` and `delivered_copy_path()` (beside `conf.json`, writer through `out_for`, reader through `out_path`).
+- `mux.py`: sidecar delivery stores a byte-exact copy of the shipped file (`_store_delivered_copy`), mux success removes it (`_remove_delivered_copy`), and deleted-sidecar recovery restores that copy first (`_revive_stored_copy`). For a legacy delivery without the copy, the rebuild now replays `DECISIONS_APPLY` human rulings via `decisions.ruling_for` / `corrected_text` / `forced_text` (covering ruled cards outside model targets and rescued skipped cards) plus summary repairs and removals; after rebuilding it compares the artifact's size to the stamp's `sidecar_size` and refuses with a clear log line (removing the rebuilt file) on mismatch.
+- `merge_pass.sh`: `list_redeliver` catches `common` import failures and per-stem exceptions, prints one `redeliver check failed for <stem>: ...` line to stderr each, and keeps stderr visible (removed `2>/dev/null`).
+- `generate.py`: added `DELIVERED_COPY_SUFFIX` to `SIDECAR_SUFFIXES` so a replaced video's leftover copy is parked/dropped with the other sidecars.
+- `tests/test_deleted_sidecar.py`: added the two B1 red-first tests (ruled card outside model targets, rescued skipped card, both with the stored copy removed to exercise legacy replay), a legacy no-copy byte-mismatch refusal test, and an N1 stderr-per-stem test; updated prior re-delivery tests to assert exact bytes.
+- `docs/wiki/{Reference,How-To-Guides,Why-It-Works-This-Way}.md`, `docs/AGENT-GUIDE.md`, `changelog.d/deleted-sidecar.md`: updated for the delivered copy, exact restoration, size-checked refusal and stderr reporting.
+
+#### Evidence (B1/N1)
+
+- **Red first:** on the previous code, `tests/test_deleted_sidecar.py` with the two human-ruling tests + legacy refusal test gave `3 failed, 7 passed` (ruled card and rescued card both shipped `hello again raw`; legacy delivery shipped raw ASR as `sidecar` instead of refusing).
+- **B1 fixed:** final `pytest -p no:cacheprovider -o addopts="" -q tests/test_deleted_sidecar.py` (repo venv, temp copy, touched test file only) -> `11 passed in 5.24s`. `test_a_ruled_card_outside_the_model_targets_keeps_its_human_wording_after_deletion` and `test_a_skipped_rescued_card_keeps_its_human_wording_after_deletion` assert the re-delivered file is byte-identical to what was shipped; `test_a_legacy_delivery_without_a_stored_copy_refuses_to_ship_different_bytes` asserts `no-stored-subtitle`, no file written, and the `refusing to deliver a different subtitle` warning.
+- **N1 fixed:** `test_list_redeliver_reports_a_failure_per_stem_on_stderr` runs the real merge pass with a broken `common.py` and two stamps, asserting two `redeliver check failed for ...: cannot import common` stderr lines.
+- **Format/syntax:** `procoder format` clean on `common.py`, `mux.py`, `generate.py`, `tests/test_deleted_sidecar.py`; `py_compile` and `sh -n merge_pass.sh` clean. Full suite and gate not rerun per instruction to run only the touched test files.
+
+#### Escalations
+
+- None.

@@ -107,7 +107,7 @@ rm "Show - S01E05".dubtitles.done \
 
 The next sweep re-transcribes it.
 
-Deleting only the delivered subtitle is not a way to get rid of it in sidecar mode: while `.dubtitles.done` and `.dubtitles.conf.json` remain, the next merge pass rebuilds and re-delivers it from stored data, with no GPU transcription or model call, and logs `rebuilt the missing sidecar`. Delete the completion stamp and `conf.json` too (as in the command above) to rebuild from scratch.
+Deleting only the delivered subtitle is not a way to get rid of it in sidecar mode: while `.dubtitles.done` and the stored `.dubtitles.delivered` copy (or `conf.json` for older deliveries) remain, the next merge pass re-delivers exactly what was shipped, with no GPU transcription or model call. Delete the completion stamp and `conf.json` too (as in the command above) to rebuild from scratch.
 
 **To redo only the text, not the audio pass**, keep `.dubtitles.words.json`. Word-level
 confidences live there, so the text tier replays without the GPU.

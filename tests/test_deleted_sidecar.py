@@ -141,12 +141,13 @@ def test_a_deleted_sidecar_is_delivered_again_without_running_repair_or_signs(tm
     res, calls = _pass(tmp_path, root)
     assert calls == ["repair ep01", "signs ep01"], (calls, res.stdout, res.stderr)
     assert os.path.exists(stem + SRT)
+    shipped = open(stem + SRT, "rb").read()
     os.remove(stem + SRT)
     (tmp_path / "calls.log").write_text("")
 
     res, calls = _pass(tmp_path, root)
     assert os.path.exists(stem + SRT), res.stdout + res.stderr
-    assert "Hello again." in open(stem + SRT).read()
+    assert open(stem + SRT, "rb").read() == shipped, "re-delivery must reproduce exactly what was shipped"
     assert calls == [], "re-delivery must not re-run repair (a model call) or signs: " + res.stdout
     assert "MERGE PASS COMPLETE" in res.stdout
 
@@ -195,11 +196,14 @@ def test_generate_does_not_queue_or_load_a_model_for_a_deleted_sidecar(tmp_path,
 
 def test_a_deleted_sidecar_is_rebuilt_from_stored_repairs_without_a_model(tmp_path, monkeypatch):
     video, stem = _episode(tmp_path)
-    assert mux.process(video, apply=True) == "sidecar"
-    # The delivered subtitle carried a stored repair; deleting it must bring that repaired text back, not raw ASR.
+    # A legacy delivery (before the stored copy existed): conf holds raw ASR, the summary holds the shipped repair.
     _conf(stem, "hello again raw")
     with open(stem + ".dubtitles.repair-summary.json", "w") as f:
         json.dump({"repaired": 1, "repaired_lines": [{"orig": "hello again raw", "repaired": "Hello again."}]}, f)
+    with open(stem + SRT, "w") as f:
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nHello again.\n\n")
+    assert mux.process(video, apply=True) == "sidecar"
+    os.remove(common.delivered_copy_path(stem))
     os.remove(stem + SRT)
     monkeypatch.setattr(mux.os, "chown", lambda *a, **k: None)
 
@@ -216,6 +220,7 @@ def test_a_deleted_ass_sidecar_is_rebuilt_with_the_signs_stage(tmp_path, monkeyp
     assert mux.process(video, apply=True) == "sidecar"
     delivered = stem + ASS
     assert os.path.exists(delivered)
+    os.remove(common.delivered_copy_path(stem))  # force the legacy rebuild path through the signs stage
     os.remove(delivered)
     calls = []
 
@@ -264,3 +269,86 @@ def test_mux_mode_merge_pass_leaves_a_muxed_episode_alone(tmp_path):
     assert calls == [], (calls, res.stdout, res.stderr)
     assert not os.path.exists(stem + SRT) and not os.path.exists(stem + ASS)
     assert "MERGE PASS COMPLETE" in res.stdout
+
+
+# --- B1: re-delivery must reproduce what was shipped, not raw ASR -------------------------------------------------------
+
+
+def _patch_store(monkeypatch, store):
+    import decisions
+
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(mux, "decisions_for", lambda *a, **k: (store, "Show"))
+
+
+def _deliver_then_delete(tmp_path, monkeypatch, store, delivered_text):
+    video, stem = _episode(tmp_path)
+    _conf(stem, "hello again raw")
+    with open(stem + SRT, "w") as f:
+        f.write(f"1\n00:00:01,000 --> 00:00:02,000\n{delivered_text}\n\n")
+    _patch_store(monkeypatch, store)
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **k: None)
+    assert mux.process(video, apply=True) == "sidecar"
+    shipped = open(stem + SRT, "rb").read()
+    os.remove(common.delivered_copy_path(stem))  # exercise the legacy decision replay, not just the byte copy
+    os.remove(stem + SRT)
+    assert mux.process(video, apply=True) == "sidecar"
+    return stem, shipped
+
+
+def test_a_ruled_card_outside_the_model_targets_keeps_its_human_wording_after_deletion(tmp_path, monkeypatch):
+    import decisions
+    import unresolved
+
+    orig, proposed, wording = "hello again raw", "hello again model", "Hello again, Zoro."
+    video_stem = str(tmp_path / "ep")
+    store = decisions.record({}, orig, proposed, "correct", text=wording, episode=video_stem, line_start=1.0)
+    unresolved.record(video_stem, "repair_applied", "accepted", original_text=orig, proposed_text=proposed, source_start=1.0)
+    unresolved.resolve(video_stem, len(unresolved.items(video_stem)) - 1, True)
+    stem, shipped = _deliver_then_delete(tmp_path, monkeypatch, store, wording)
+    assert wording in open(stem + SRT).read()
+    assert open(stem + SRT, "rb").read() == shipped
+
+
+def test_a_skipped_rescued_card_keeps_its_human_wording_after_deletion(tmp_path, monkeypatch):
+    import decisions
+
+    orig, wording = "hello again raw", "Hello again, Zoro."
+    store = decisions.record({}, orig, "a model proposal it never made", "correct", text=wording)
+    stem, shipped = _deliver_then_delete(tmp_path, monkeypatch, store, wording)
+    assert wording in open(stem + SRT).read()
+    assert open(stem + SRT, "rb").read() == shipped
+
+
+def test_a_legacy_delivery_without_a_stored_copy_refuses_to_ship_different_bytes(tmp_path, monkeypatch, capsys):
+    """A delivery from before the copy existed cannot be proven exact: refuse and say why instead of shipping raw ASR."""
+    video, stem = _episode(tmp_path)
+    _conf(stem, "hello again raw")
+    with open(stem + SRT, "w") as f:
+        f.write("1\n00:00:01,000 --> 00:00:02,000\nHello again, Zoro.\n")
+    common.write_stamp(stem + STAMP, video, mode="sidecar", sidecar=os.path.basename(stem + SRT))
+    os.remove(stem + SRT)  # no delivered copy and no stored repair/decision exists
+    monkeypatch.setattr(mux.os, "chown", lambda *a, **k: None)
+
+    assert mux.process(video, apply=True) == "no-stored-subtitle"
+    assert not os.path.exists(stem + SRT), "a different (raw ASR) subtitle must never be shipped as current"
+    out = capsys.readouterr().out
+    assert "refusing" in out and "bytes" in out
+
+
+def test_list_redeliver_reports_a_failure_per_stem_on_stderr(tmp_path):
+    root = tmp_path / "library"
+    show = root / "Show"
+    show.mkdir(parents=True)
+    for name in ("ep01", "ep02"):
+        (show / (name + STAMP)).write_text("{}")
+    broken = tmp_path / "broken"
+    broken.mkdir()
+    (broken / "common.py").write_text("raise ImportError('boom')\n")
+    (tmp_path / "calls.log").write_text("")
+
+    res, _calls = _pass(tmp_path, root, PYTHONPATH=str(broken))
+    errors = [line for line in res.stderr.splitlines() if "redeliver check failed for" in line]
+    assert len(errors) == 2, res.stderr
+    assert any("ep01" in line and "cannot import common" in line for line in errors)
+    assert any("ep02" in line and "cannot import common" in line for line in errors)

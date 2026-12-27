@@ -218,18 +218,23 @@ list_redeliver() {
 		done <<EOF
 $_exact_targets
 EOF
-	} | python3 -c 'import common,sys
-for line in sys.stdin:
-    stamp = line.rstrip("\n")
-    if not stamp:
-        continue
+	} | python3 -c 'import sys
+stamps = [line.rstrip("\n") for line in sys.stdin if line.strip()]
+try:
+    import common
+except Exception as e:
+    for stamp in stamps:
+        stem = stamp[: -len(".dubtitles.done")]
+        print(f"redeliver check failed for {stem}: cannot import common: {e}", file=sys.stderr)
+    sys.exit(0)
+for stamp in stamps:
     stem = stamp[: -len(common.STAMP_SUFFIX)]
     try:
         if common.delivery_state(stem) == "redeliver":
             print(stem)
-    except Exception:
-        pass
-' 2>/dev/null
+    except Exception as e:
+        print(f"redeliver check failed for {stem}: {e}", file=sys.stderr)
+'
 }
 
 list_done() {
