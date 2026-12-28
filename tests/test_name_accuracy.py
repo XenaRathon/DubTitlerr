@@ -614,3 +614,129 @@ def test_empty_reply_is_not_a_repair_and_is_cached(tmp_path, monkeypatch):
     assert second["replies"] == {"reused": 1, "called": 0}
     assert second["sources"]["ep"]["empties"] == 1
     assert len(calls) == 1
+
+
+def test_caption_labels_and_sound_cues_do_not_count_in_measurement(tmp_path, monkeypatch):
+    def no_calls(*args, **kwargs):
+        raise AssertionError("caption-only reference text must not call the model")
+
+    monkeypatch.setattr(na, "call_model", no_calls)
+    cards = [
+        _card(0, 2, "Someone waits."),
+        _card(3, 5, "Someone leaves."),
+        _card(6, 8, "Someone runs."),
+    ]
+    cues = [
+        (0, 2, "[Alder] waits."),
+        (3, 5, "(Alder sighs)"),
+        (6, 8, "Alder: Bramble runs."),
+    ]
+    src = _source(tmp_path, "ep", cards, {"names": ["Alder", "Bramble"]}, {"names": [{"name": "Alder"}]}, cues)
+    report = _run(tmp_path, _manifest(tmp_path, [src]))
+    assert report["sources"]["ep"]["counts"] == {
+        "fixed": 0,
+        "broken": 0,
+        "inserted": 0,
+        "missed": 0,
+        "unchanged_correct": 0,
+        "net": 0,
+        "names_right": 0,
+        "names_wrong": 0,
+        "names_added_not_spoken": 0,
+    }
+
+
+def test_overlapping_reference_line_counts_a_spoken_name_once_across_the_cards(tmp_path, monkeypatch):
+    def no_calls(*args, **kwargs):
+        raise AssertionError("non-target cards must not call the model")
+
+    monkeypatch.setattr(na, "call_model", no_calls)
+    held = _source(
+        tmp_path,
+        "held",
+        [_card(0, 4, "Alder waits."), _card(4, 8, "Someone waits.")],
+        {"names": ["Alder"]},
+        {"names": [{"name": "Alder"}]},
+        [(0, 8, "Alder waits.")],
+    )
+    missing = _source(
+        tmp_path,
+        "missing",
+        [_card(0, 4, "Someone waits."), _card(4, 8, "Someone else waits.")],
+        {"names": ["Alder"]},
+        {"names": [{"name": "Alder"}]},
+        [(0, 8, "Alder waits.")],
+    )
+    report = _run(tmp_path, _manifest(tmp_path, [held, missing]))
+    assert report["sources"]["held"]["counts"]["unchanged_correct"] == 1
+    assert report["sources"]["held"]["counts"]["missed"] == 0
+    assert report["sources"]["held"]["counts"]["names_right"] == 1
+    assert report["sources"]["missing"]["counts"]["missed"] == 1
+    assert report["sources"]["missing"]["counts"]["names_wrong"] == 1
+    assert report["pooled"]["counts"]["missed"] == 1
+
+
+def test_a_neighbouring_reference_lines_name_is_not_an_insertion(tmp_path, monkeypatch):
+    def reply(model, prompt, settings, key_env):
+        assert _asr_line(prompt) == "The ship is here."
+        return "The Alder ship is here.", 0.2, None
+
+    monkeypatch.setattr(na, "call_model", reply)
+    src = _source(
+        tmp_path,
+        "ep",
+        [
+            _card(0, 2, "Alder waits."),
+            _card(3, 5, "The ship is here.", avg_logprob=-0.8),
+        ],
+        {"names": ["Alder"]},
+        {"names": [{"name": "Alder"}]},
+        [(0, 2, "Alder waits."), (3, 5, "The ship is here.")],
+    )
+    report = _run(tmp_path, _manifest(tmp_path, [src]))
+    s = report["sources"]["ep"]
+    assert s["repaired"] == 1
+    assert s["counts"]["inserted"] == 0
+    assert s["counts"]["names_added_not_spoken"] == 0
+    assert s["counts"]["unchanged_correct"] == 1
+
+
+def test_report_carries_a_scoring_version_and_compare_refuses_mixed_versions(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        na,
+        "call_model",
+        lambda model, prompt, settings, key_env: ("Bramble runs.", 0.1, None),
+    )
+    src = _source(
+        tmp_path,
+        "ep",
+        [_card(0, 6, "Bramble runs.")],
+        {"names": ["Bramble"]},
+        {"names": [{"name": "Bramble"}]},
+        [(0, 6, "Bramble runs.")],
+    )
+    report = _run(tmp_path, _manifest(tmp_path, [src]))
+    assert report["scoring_version"] == na.SCORING_VERSION
+    assert "scoring version" in na.format_markdown(report).lower()
+
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({**report, "scoring_version": na.SCORING_VERSION - 1}), encoding="utf-8")
+    new = tmp_path / "new.json"
+    new.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        na.main(["compare", str(old), str(new)])
+    assert "scoring version" in str(exc.value)
+
+    legacy = tmp_path / "legacy.json"
+    legacy.write_text(json.dumps({k: v for k, v in report.items() if k != "scoring_version"}), encoding="utf-8")
+    with pytest.raises(SystemExit) as exc:
+        na.main(["compare", str(legacy), str(new)])
+    assert "scoring version" in str(exc.value)
+    capsys.readouterr()
+
+
+def test_mismatch_check_ignores_ordinary_words_and_caption_labels():
+    show = glossary.load_dict({"names": ["Diam", "Hame"]})
+    assert na.reference_mismatches(show, ["Damn it, stay here.", "Go HOME now."]) == []
+    show_alder = glossary.load_dict({"names": ["Alder"]})
+    assert na.reference_mismatches(show_alder, ["[Aeldor] is here.", "(Aeldor sighs)"]) == []

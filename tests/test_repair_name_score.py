@@ -228,3 +228,31 @@ def test_rescoring_a_run_dir_that_holds_its_detail_file_gives_the_same_counts(tm
         "unchanged_correct": 0,
         "net": -1,
     }
+
+
+def test_caption_labels_and_sound_cues_never_count_as_spoken_names():
+    entries = _entries(_gloss(names=("Alder", "Bramble", "Cinder")))
+    totals, details = rns.score_rows(
+        [
+            {"ref": "[Alder laughs] (Bramble sighs) Cinder runs.", "orig": "Cinder runs.", "out": "Cinder runs."},
+            {"ref": "Alder: Nobody is here.", "orig": "Nobody is here.", "out": "Nobody is here."},
+            {"ref": "(Alder) [Bramble] waits.", "orig": "Someone waits.", "out": "Someone waits."},
+        ],
+        entries,
+    )
+    assert totals == {
+        "fixed": 0,
+        "broken": 0,
+        "inserted": 0,
+        "missed": 0,
+        "unchanged_correct": 1,
+        "net": 0,
+    }
+    assert details[0]["names"] == {"Cinder": "unchanged_correct"}
+    assert details[1]["names"] == {}
+    assert details[2]["names"] == {}
+
+
+def test_spoken_text_strips_brackets_parentheses_and_a_leading_speaker_label():
+    assert rns.spoken_text("[Alder laughing] Alder: (sighs) Alder waits.") == "Alder waits."
+    assert rns.spoken_text("Alder says: wait.") == "Alder says: wait."
