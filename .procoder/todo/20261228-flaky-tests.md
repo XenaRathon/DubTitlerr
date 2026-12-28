@@ -7,7 +7,7 @@ Review: single
 Route: none
 Assigned: coder (dubtitlerr-coder2), reviewer: (dubtitlerr-reviewer)
 Reason: they have failed CI on unrelated pull requests.
-Owns: tests/, state_store.py (only if the flake is a real bug there), changelog.d/, this file (Result only)
+Owns: tests/, state_store.py and review_server.py (where a flake is a real bug; scope widened by the lead 2026-12-28), changelog.d/, this file (Result only)
 Checkout: /home/xena/work/dubtitlerr/DubTitlerr-flaky (worktree, branch `fix/flaky-tests`, from origin/main)
 
 ## Description
@@ -61,3 +61,9 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 - **Out-of-Owns production edit:** `review_server.py` is not in the task's `Owns:` list. Both reproduced causes are real defects in `review_server.py` (the drain ending before `_send`, and daemon warm/shutdown logging racing interpreter finalization); there is no honest test-only fix that keeps the `returncode == 0` assertion. Flagging for the lead/reviewer to confirm scope; `state_store.py` was not changed.
 - **Other silent test-thread leaks (not fixed, not printing):** `tests/test_repair_transport_retry.py` CountingServer threads, `tests/test_settings_api_connections.py` HTTP server threads, `tests/test_wiki_url_guard.py` watch/serve sockets, and the `shutdown` watcher left by `test_serve_from_a_non_main_thread_restores_only_handlers_it_installed` stay alive after their tests but do not write to stdout and are not the #343 leak.
 - **Issue access unavailable:** `gh issue view 343/340` returned HTTP 401 (unauthenticated), and `with-secret GH_TOKEN=GITHUB_PAT` failed with missing `/home/xena/.config/bao/seats/seat-coder.role_id`; worked from the task text and reproduced CI failures locally.
+
+## Review
+
+df39235 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-flaky-tests/reviewer-df39235.json
+criteria 2/2 met
+1. [F1] `review_server.py:2308` — info: review_server.py is outside the task's Owns list; the coder flagged this in the Result escalations for lead sign-off. Reviewer verified the production fix and its regression coverage; lead to confirm the scope expansion at close.
