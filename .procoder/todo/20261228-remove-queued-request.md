@@ -78,3 +78,11 @@ criteria 5/5 met
 3. [N3] `web/src/pages/Runs.svelte:426` — nit: disabled={removing === req.id} disables only the clicked row's button while removeRequest() silently ignores clicks on other rows via `if (removing) return;` (line 169); using `disabled={removing !== null}` matches the guard.
 4. [N4] `review_requests.py:641` — nit: list_requests() docstring still lists only requests_dir, done/, and failed/ and omits removed/.
 5. [I1] `gen_loop.sh:284` — info: Reviewer verdict reviewer-64a7046.json confirmed against REVIEW_SHA 64a704602c4d90f0ebd9924fc6f6f649cc8eb077 and criteria_sha256; it carried 0 findings so prior is empty. Note: if a show directory is missing and an admin removes that request between `next` and `finish` at line 284, finish exits 1 and stops the drain until the next pass.
+
+adbf342 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-remove-queued-request/reviewer-adbf342.json
+criteria 5/5 met
+
+adbf342 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-remove-queued-request/critic-adbf342.json
+criteria 5/5 met
+1. [N1] `review_requests.py:1028` — nit: find_file() iterates os.scandir(directory) without a `with` statement, relying on garbage collection to close the directory file descriptor. Use `with os.scandir(directory) as entries:`.
+2. [I1] `review_requests.py:1026` — info: Reviewer verdict reviewer-adbf342.json confirmed against REVIEW_SHA adbf34269d4aeb65ee586ea3e0fad48e5f18a910 and criteria_sha256; it carried 0 findings so prior is empty. All five prior critic-64a7046 findings (N1-N4, I1) are verified fixed.
