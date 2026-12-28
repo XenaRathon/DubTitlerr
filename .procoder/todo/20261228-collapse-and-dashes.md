@@ -1,6 +1,6 @@
 # fix: distant repeats must not merge into one card, and a dash change must not drop or double words
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -21,12 +21,39 @@ Tests first, with invented lines. Say whether already processed episodes are aff
 
 ## Acceptance criteria
 
-- [ ] Identical cards far apart stay separate, a real repetition loop still collapses, each with a test.
-- [ ] A dash added or removed never drops, doubles or reorders a word, shown over many inputs.
-- [ ] Result states the effect on existing episodes; no version is bumped.
-- [ ] `procoder check` and the Python suite pass.
+- [x] Identical cards far apart stay separate, a real repetition loop still collapses, each with a test.
+- [x] A dash added or removed never drops, doubles or reorders a word, shown over many inputs.
+- [x] Result states the effect on existing episodes; no version is bumped.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=5ca041a3003f3447c1783a2f583dfbec180d5c2027675657502c92c4f097aa7c -->
+
+Head: 2c9776a49c9640a0a96d233e3011869cebe8e654
+Criteria sha256: 04241674f48d54f1c886d69abff9bfd1327f318cdc84c979fdea654ad40c31ca
+
+- reviewer: dubtitlerr-reviewer; review_sha 4f54de26822a4e9c6eaecc65e61eb8cbad5b33db; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-collapse-and-dashes/reviewer-4f54de2.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 4f54de26822a4e9c6eaecc65e61eb8cbad5b33db; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-collapse-and-dashes/critic-4f54de2.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385274675/job/162035814395 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385274675/job/162035814040 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385274675/job/162035814501 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162036199528                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385280153/job/162035827158 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385280153/job/162035826642 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385280153/job/162035827204 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385280153/job/162035827160 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385280153/job/162035827040 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52385280153/job/162035827091 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -75,6 +102,7 @@ criteria 4/4 met
 4f54de2 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-collapse-and-dashes/critic-4f54de2.json
 criteria 4/4 met
 prior findings: C1 fixed, C2 fixed, C3 fixed, C4 fixed, C5 confirmed
+
 1. [C6] `punctuation.py:143` — nit: _split_dashes is now dead production code after switching accept_restoration and _apply to _scan_tokens/_tokens. git grep finds zero production callers; only tests/test_punctuation.py:401 calls it (and unresolved.py:111 mentions it in a comment). Safe follow-up cleanup.
 2. [C7] `punctuation.py:166` — nit: _scan_tokens stores raw between text whenever it contains an en/em dash, so if a model reply places a newline adjacent to a dash inside a multi-word dict (e.g. w=[{'text':'alpha bravo'}], new_text='Alpha\n\u2014bravo.'), _apply writes the literal newline into w['text'] and reflow preserves it inside a short card ('Alpha\n\u2014bravo.'). Normal prompts keep line breaks at segment boundaries (separate dicts), so reachability is low; collapsing whitespace in between (e.g. '\n' -> ' ') avoids it. (5,270 of 50,000 adversarial fuzz trials with injected newlines hit this.)
 3. [C8] `tests/test_soft_stop.py:282` — info: Seat discrepancy vs reviewer-4f54de2: reviewer reported '6 clean, 0 unformatted, 0 blocking' for scoped procoder check and '7512 passed, 1 skipped' via review-run. On this seat, scoped procoder check exited 1 (8m37s) with missing prettier/semgrep and 'BLOCKING python tests: FAILED (0 passed, 0 failed)', and full direct pytest gave 1 failed, 7510 passed, 2 skipped — solely test_supervisor_fails_loud_when_gen_loop_dies_on_its_own (_pgroup_alive assertion, reproduced standalone in sandbox, zero references to hallucination or punctuation). No code change in this diff failed.
