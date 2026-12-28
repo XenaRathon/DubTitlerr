@@ -13,6 +13,7 @@ exists, so the first run must fail at import.
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 
@@ -854,6 +855,7 @@ def _run_publish(subs, tmp_path, **extra_env):
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "publish_subtitles.sh")
     media = tmp_path / "media"
     media.mkdir(exist_ok=True)
+    cwd = extra_env.pop("cwd", None)
     env = {
         "PATH": os.environ["PATH"],
         "SUBS_REPO": str(subs),
@@ -862,7 +864,7 @@ def _run_publish(subs, tmp_path, **extra_env):
         "HOME": str(tmp_path),
         **extra_env,
     }
-    return subprocess.run(["sh", script], env=env, capture_output=True, text=True)
+    return subprocess.run(["sh", script], env=env, capture_output=True, text=True, cwd=cwd)
 
 
 def _write_fake_publish_tool(tmp_path, name, paths=()):
@@ -1008,6 +1010,8 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
         "os.makedirs(season, exist_ok=True)\n"
         "with open(os.path.join(season, 'Good.srt'), 'w', encoding='utf-8') as handle:\n"
         "    handle.write('good')\n"
+        "with open(os.path.join(season, '.Good.srt.AbCd1234.tmp'), 'wb') as handle:\n"
+        "    handle.write(b'partial temp')\n"
         "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
         "print('  republish needed: 1 episode(s)')\n",
         encoding="utf-8",
@@ -1084,6 +1088,26 @@ def test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_fil
         path.write_bytes(b"user-owned temp")
     worktree_log = tmp_path / "worktrees.log"
     (tmp_path / "tools").mkdir(exist_ok=True)
+    (tmp_path / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "repo = os.path.dirname(out)\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "with open(os.path.join(season, 'Good.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('good')\n"
+        "with open(os.path.join(season, '.Good.srt.AbCd1234.tmp'), 'wb') as fh:\n"
+        "    fh.write(b'partial temp')\n"
+        "with open(os.path.join(repo, 'manifest', '.Good Show.json.AbCd1234.tmp'), 'wb') as fh:\n"
+        "    fh.write(b'partial temp')\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n",
+        encoding="utf-8",
+    )
     (tmp_path / "tools" / "render_readme_table.py").write_text(
         "import os, sys\n"
         "readme = sys.argv[sys.argv.index('--readme') + 1]\n"
@@ -1092,14 +1116,14 @@ def test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_fil
         "    fh.write(repo + '\\n')\n"
         "with open(os.path.join(repo, 'README.md.FakeTemp.tmp'), 'wb') as fh:\n"
         "    fh.write(b'partial temp')\n"
-        "raise SystemExit(9)\n",
+        "raise SystemExit(0)\n",
         encoding="utf-8",
     )
 
-    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", FAKE_WORKTREE_LOG=str(worktree_log))
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", FAKE_WORKTREE_LOG=str(worktree_log), SHOWS="Good Show")
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "nothing changed" in proc.stdout, proc.stdout
+    assert "pushed" in proc.stdout, proc.stdout
     head_after = subprocess.run(
         ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
@@ -1116,18 +1140,20 @@ def test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_fil
     worktrees = worktree_log.read_text(encoding="utf-8").splitlines()
     assert worktrees and all(not os.path.exists(path) for path in worktrees), worktrees
     assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
-    assert (
-        subprocess.run(["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-        == head_before
-    )
+    remote_head = subprocess.run(
+        ["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert remote_head != head_before
     remote_files = subprocess.run(
         ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.splitlines()
+    assert "subtitles/Good Show/Season 1/Good.srt" in remote_files, remote_files
     assert "README.md.FakeTemp.tmp" not in remote_files, remote_files
     assert ".Show - S01E01.ass.xz.AbCd1234.tmp" not in remote_files, remote_files
+    assert ".Good.srt.AbCd1234.tmp" not in remote_files, remote_files
     for rel, data in unrelated.items():
         path = subs / rel
         assert path.exists(), f"unrelated file {rel} must not be deleted"
@@ -3427,3 +3453,106 @@ def test_a_second_publish_builds_on_the_remote_tip_when_the_local_branch_is_behi
         == local_before
     )
     assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
+
+
+def test_publish_does_not_prune_unrelated_linked_worktrees(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    other = tmp_path / "other-worktree"
+    subprocess.run(["git", "-C", str(subs), "worktree", "add", "-q", "--detach", str(other), "HEAD"], check=True)
+    # Simulate an unmounted drive: the linked worktree's directory is absent while its
+    # administrative entry is still registered on the checkout.
+    shutil.rmtree(other)
+    app = _successful_export_app(tmp_path)
+
+    proc = _run_publish(subs, tmp_path, APP_DIR=str(app), SHOWS="One Pace")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    paths = _worktree_paths(subs)
+    assert str(other) in paths, paths
+    assert len(paths) == 2, paths
+    assert (subs / ".git" / "worktrees" / "other-worktree").is_dir()
+
+
+def test_publish_fetch_uses_the_github_pat_credential_helper(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    app = _successful_export_app(tmp_path)
+    real_git = shutil.which("git")
+    assert real_git
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    wrapper = fakebin / "git"
+    wrapper.write_text(
+        "#!/bin/sh\n"
+        f"REAL_GIT={real_git!r}\n"
+        'for arg in "$@"; do\n'
+        '  if [ "$arg" = fetch ]; then\n'
+        '    for a in "$@"; do\n'
+        '      case "$a" in\n'
+        '      credential.helper=*) exec "$REAL_GIT" "$@" ;;\n'
+        "      esac\n"
+        "    done\n"
+        "    echo 'fatal: authentication required' >&2\n"
+        "    exit 128\n"
+        "  fi\n"
+        "done\n"
+        'exec "$REAL_GIT" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    env_path = f"{fakebin}{os.pathsep}{os.environ['PATH']}"
+
+    first = _run_publish(
+        subs,
+        tmp_path,
+        PUBLISH_APPLY="1",
+        APP_DIR=str(app),
+        SHOWS="One Pace",
+        PATH=env_path,
+        GITHUB_USER="u",
+        GITHUB_PAT="not-a-real-token",
+    )
+    out = first.stdout + first.stderr
+    assert first.returncode == 0, out
+    second = _run_publish(
+        subs,
+        tmp_path,
+        PUBLISH_APPLY="1",
+        APP_DIR=str(app),
+        SHOWS="Second Show",
+        PATH=env_path,
+        GITHUB_USER="u",
+        GITHUB_PAT="not-a-real-token",
+    )
+    out = second.stdout + second.stderr
+    assert second.returncode == 0, out
+    tree = subprocess.run(
+        ["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "subtitles/One Pace/Season 1/One Pace - S01E01.srt" in tree, tree
+    assert "subtitles/Second Show/Season 1/Second Show - S01E01.srt" in tree, tree
+
+
+def test_publish_with_a_relative_subs_repo_cleans_up_its_worktree(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    app = _successful_export_app(tmp_path)
+
+    proc = _run_publish(
+        subs,
+        tmp_path,
+        PUBLISH_APPLY="1",
+        APP_DIR=str(app),
+        SHOWS="One Pace",
+        SUBS_REPO="subs",
+        cwd=str(tmp_path),
+    )
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    paths = _worktree_paths(subs)
+    assert paths == [str(subs)], paths
+    admin = subs / ".git" / "worktrees"
+    assert not admin.exists() or not list(admin.iterdir()), list(admin.iterdir()) if admin.exists() else None

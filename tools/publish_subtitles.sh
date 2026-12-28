@@ -46,6 +46,8 @@ DECISIONS_DIR="${DECISIONS_DIR:-/config/decisions}"
 	echo "publish: $SUBS_REPO is not a git checkout — refusing" >&2
 	exit 2
 }
+# cleanup runs from / so git -C still finds the checkout; keep the path absolute.
+SUBS_REPO=$(cd "$SUBS_REPO" && pwd)
 
 # git is what publishes, and it is checked HERE rather than at the commit -- the library
 # walk takes minutes, and a run that discovers its missing tool at the end has already
@@ -64,8 +66,15 @@ worktree=""
 cleanup() {
 	cd / 2>/dev/null || true
 	if [ -n "${worktree:-}" ]; then
-		git -C "$SUBS_REPO" worktree remove --force "$worktree" >/dev/null 2>&1 || rm -rf -- "$worktree"
-		git -C "$SUBS_REPO" worktree prune >/dev/null 2>&1 || true
+		if ! git -C "$SUBS_REPO" worktree remove --force "$worktree" >/dev/null 2>&1; then
+			rm -rf -- "$worktree" >/dev/null 2>&1 || true
+			# Remove only our own administrative entry; never prune other linked
+			# worktrees (their missing directory can be an unmounted drive).
+			admin="$SUBS_REPO/.git/worktrees/${worktree##*/}"
+			if [ -d "$admin" ]; then
+				rm -rf -- "$admin" >/dev/null 2>&1 || true
+			fi
+		fi
 		worktree=""
 	fi
 	[ -n "${failed_file:-}" ] && rm -f -- "$failed_file"
@@ -127,7 +136,19 @@ if [ -z "$local_head" ]; then
 fi
 
 base=$local_head
-if GIT_TERMINAL_PROMPT=0 git -C "$SUBS_REPO" fetch -q "$remote" "$remote_branch" </dev/null 2>/dev/null; then
+fetch_rc=0
+if [ -n "${GITHUB_PAT:-}" ]; then
+	# Same credential helper as push: a repo requiring GITHUB_PAT to fetch must not
+	# silently fall back to a stale local HEAD and later reject the push.
+	# shellcheck disable=SC2016
+	GIT_TERMINAL_PROMPT=0 git -C "$SUBS_REPO" \
+		-c credential.helper='!f() { printf "username=%s\npassword=%s\n" "${GITHUB_USER:-x-access-token}" "$GITHUB_PAT"; }; f' \
+		fetch -q "$remote" "$remote_branch" </dev/null || fetch_rc=$?
+else
+	GIT_TERMINAL_PROMPT=0 git -C "$SUBS_REPO" \
+		fetch -q "$remote" "$remote_branch" </dev/null || fetch_rc=$?
+fi
+if [ "$fetch_rc" -eq 0 ]; then
 	remote_tip=$(git -C "$SUBS_REPO" rev-parse --verify FETCH_HEAD 2>/dev/null || true)
 	if [ -n "$remote_tip" ] && [ "$remote_tip" != "$local_head" ]; then
 		if git -C "$SUBS_REPO" merge-base --is-ancestor "$remote_tip" "$local_head" 2>/dev/null; then
