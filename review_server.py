@@ -1511,6 +1511,14 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
             list_requests=review_requests.list_requests,
             anime_root=_anime_root(),
         )
+    if method == "DELETE" and bare.startswith("/api/requests/"):
+        p = decision.principal
+        actor = (p.name if p is not None and p.name else "") or "anonymous"
+        status, payload = review_requests.handle("DELETE", bare, body, anime_root=_anime_root(), actor=actor)
+        if status == 200:
+            req_id = payload.get("id", bare.rsplit("/", 1)[-1]) if isinstance(payload, dict) else bare.rsplit("/", 1)[-1]
+            log(f"review server: request {req_id} removed by {actor}")
+        return status, payload
     admin_handler = ADMIN_ROUTES.get((method, bare))
     if admin_handler is not None:
         return (400, {"error": "invalid JSON"}) if body is None else admin_handler(body)

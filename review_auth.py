@@ -621,6 +621,7 @@ register_routes(
         ("POST", "/api/logout"): "user",
         ("POST", "/api/glossary/wiki-test"): "admin",
         ("POST", "/api/requests"): "admin",
+        ("DELETE", "/api/requests/*"): "admin",
         ("PUT", "/api/schedule"): "admin",
         ("PUT", "/api/settings"): "admin",
         ("POST", "/api/settings/reset"): "admin",

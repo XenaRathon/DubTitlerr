@@ -1,6 +1,7 @@
 """/api/requests and /api/schedule through route(): review token for reads, review token plus admin token for writes."""
 
 import json
+import os
 
 import pytest
 
@@ -105,3 +106,51 @@ def test_the_http_layer_serves_put_with_the_admin_header(env):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# --- removing a queued request before it starts (#45) --------------------------------------------------------------
+
+
+def test_delete_request_is_admin_only_and_removes_a_pending_request(env, capsys):
+    _, made = rs.route("POST", "/api/requests", BODY, TOKEN)
+    req_id = made["id"]
+    capsys.readouterr()
+
+    assert rs.route("DELETE", f"/api/requests/{req_id}", {}, None)[0] == 401
+    assert rs.route("DELETE", f"/api/requests/{req_id}", {}, "wrong")[0] == 401
+    status, payload = rs.route("DELETE", f"/api/requests/{req_id}", {}, TOKEN)
+    assert status == 200, payload
+    assert payload["status"] == "removed" and payload["removed_by"] == "api key"
+
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.strip()]
+    assert len(lines) == 1, lines
+    assert req_id in lines[0] and "removed" in lines[0] and "api key" in lines[0]
+
+    _, listed = rs.route("GET", "/api/requests", {}, TOKEN)
+    assert [(r["id"], r["status"]) for r in listed] == [(req_id, "removed")]
+
+    # A second delete is no longer pending: 409, and no extra audit line.
+    assert rs.route("DELETE", f"/api/requests/{req_id}", {}, TOKEN)[0] == 409
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "bad_id",
+    ["../escape", "bad%20id", "preflight", "20261012T100000Z-12345678", "20261012T100000.000000Z-12345678%0A"],
+)
+def test_delete_request_malformed_id_is_400(env, bad_id):
+    status, payload = rs.route("DELETE", f"/api/requests/{bad_id}", {}, TOKEN)
+    assert status == 400 and "invalid request id" in payload["error"]
+
+
+def test_delete_request_done_or_running_is_409(env):
+    import review_requests
+
+    _, made = rs.route("POST", "/api/requests", BODY, TOKEN)
+    req_id = made["id"]
+    req_dir = review_requests.REQUESTS_DIR
+    os.makedirs(os.path.join(req_dir, "done"), exist_ok=True)
+    os.rename(os.path.join(req_dir, f"{req_id}.json"), os.path.join(req_dir, f"{req_id}.running"))
+    assert rs.route("DELETE", f"/api/requests/{req_id}", {}, TOKEN)[0] == 409
+    os.rename(os.path.join(req_dir, f"{req_id}.running"), os.path.join(req_dir, "done", f"{req_id}.json"))
+    assert rs.route("DELETE", f"/api/requests/{req_id}", {}, TOKEN)[0] == 409

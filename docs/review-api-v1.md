@@ -40,6 +40,7 @@ and must not treat HTTP 200 alone as a saved batch.
 | POST `/api/login`           | JSON `{"username","password"}`, `Content-Type: application/json`, at most 4 KiB                                                                                                                        | 200 `{"token"}`; 401 `{"error":"wrong username or password"}`; 404 when password login is not configured; 413/415 for a large body or another content type; 429 `{"error","retry_after"}` with a `Retry-After` header                                                                              |
 | POST `/api/restore`         | `{"stem","id"}` where `id` is a `RemovedLine.id` from `/api/episode`                                                                                                                                   | 200 `{"restored":true,"show":string,"id":string}`; an unknown episode, an id from another episode, or a stale/repeated id changes nothing and answers `{"error":string}` (with `restored:false` for no such removal)                                                                               |
 | POST `/api/apply`           | `{"stem"}`                                                                                                                                                                                             | Existing apply report including `changed`, optional `restored`, `stamp_dropped`, `ass_dropped`, or `error`                                                                                                                                                                                         |
+| DELETE `/api/requests/<id>` | Admin only; `<id>` is a request id from `GET /api/requests`                                                                                                                                            | 200 `{"id","status":"removed","removed_by","removed_at",...}` with the full stored request; 400 malformed id; 404 unknown id; 409 when the request is running, done, failed or already removed; 401/403 without an admin credential                                                                |
 | GET `/api/audio`            | Query `stem`, `index`, `id`, optional `occurrence`                                                                                                                                                     | `audio/wav` on 200; JSON error otherwise                                                                                                                                                                                                                                                           |
 | GET `/healthz`              | None                                                                                                                                                                                                   | Unauthenticated `{"ok":true}` on 200, or `{"ok":false,"reasons":[]}` on 503                                                                                                                                                                                                                        |
 
@@ -102,6 +103,18 @@ with `Retry-After: 60` (the credentials are not compared during the lockout); a 
 clears the count. The counter lives in memory, tracks a bounded number of addresses and
 resets on restart. An empty configured username or password disables the login instead of
 opening it. Neither the password nor which field was wrong is ever logged.
+
+## Run requests
+
+A queued run request is one `<id>.json` under the requests directory. `GET /api/requests` lists
+pending, running, done, failed and removed requests; `POST /api/requests` is admin only. Removing
+a pending request with `DELETE /api/requests/<id>` renames that file into `removed/` in one
+operation; the worker's claim renames the same pending file to `.running` in one operation, so
+whichever runs first wins and the other fails with 409 (removal) or FileNotFoundError (claim).
+A removed request is kept with status `removed`, `removed_by`, `removed_at` and `finished_at`,
+is pruned with done and failed requests after seven days, and writes one audit-log line naming
+the request and the actor. A malformed id (anything but the `YYYYmmddTHHMMSS.ffffffZ-hex8` request id form) is refused with 400; a request that is running, done,
+failed or already removed answers 409.
 
 ## Audio evidence
 
