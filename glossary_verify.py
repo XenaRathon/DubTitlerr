@@ -759,6 +759,13 @@ def _whole_word(term: str, canon: str) -> bool:
     return bool(t) and any(c[i : i + len(t)] == t for i in range(len(c) - len(t) + 1))
 
 
+def _canonical_title(title: str) -> str:
+    """Strip a wiki disambiguator or subpage from a canonical spelling, reusing acquire's normalise_title."""
+    from glossary_acquire import normalize_title  # call time: glossary_acquire imports this module at module scope
+
+    return normalize_title(title)
+
+
 def auto_writes(term: str, canon: str) -> bool:
     """Whether a high-confidence ``canon`` for ``term`` is WRITTEN (True) or flagged for review (False).
 
@@ -883,22 +890,30 @@ def skip_common_words() -> bool:
     return os.environ.get("VERIFY_SKIP_COMMON_WORDS", "1") != "0"
 
 
-def write_decision(term: str, canon: str, universe) -> str:
-    """'write', 'respelling', 'common-word', or 'not-in-arc-pages'. ONE place for apply_results and the report's counts.
+def write_decision(term: str, canon: str, universe, candidates=None) -> str:
+    """'write', 'respelling', 'common-word', 'not-in-arc-pages', or 'not-a-wiki-candidate'. ONE place for apply_results
+    and the report's counts.
 
     Check order:
       1. Not an expansion (is_expansion / whole-word guard) -> 'respelling'.
-      2. skip_common_words() (VERIFY_SKIP_COMMON_WORDS, default ON) AND the term is a single token AND the word list spells it
+      2. When `candidates` (the wiki titles offered to adjudication for this term) is given, a canonical that is not
+         one of them after normalisation -> 'not-a-wiki-candidate', flagged, never auto-written.
+      3. skip_common_words() (VERIFY_SKIP_COMMON_WORDS, default ON) AND the term is a single token AND the word list spells it
          in LOWERCASE
          (glossary.is_ordinary_word: 'castle', 'government' yes; 'Hancock', 'Rayleigh', which wamerican spells capitalised,
          no) -> 'common-word', flagged for review, nothing deleted (a reviewer's 'y' in glossary_acquire --review writes it).
          The one exception is VERIFY_COMMON_WORD_ARC_RESCUE=1 (default off, and it needs VERIFY_ARC_GATE=1: the universe
          exists only with the gate) with the canonical in the arc universe: the arc page wins and the write goes on.
          Off by default because it is measured to let back 58 of the 99 wrong writes the guard blocks.
-      3. VERIFY_ARC_GATE=1 AND canonical not in the arc universe -> 'not-in-arc-pages'.
-      4. Otherwise -> 'write'."""
+      4. VERIFY_ARC_GATE=1 AND canonical not in the arc universe -> 'not-in-arc-pages'.
+      5. Otherwise -> 'write'."""
+    canon = _canonical_title(canon)
     if not auto_writes(term, canon):
         return "respelling"
+    if candidates is not None:
+        allowed = {_canonical_title(c) for c in candidates if isinstance(c, str)}
+        if canon not in allowed:
+            return "not-a-wiki-candidate"
     # Common-word guard (default on, VERIFY_SKIP_COMMON_WORDS=0 turns it off).
     if skip_common_words() and " " not in term.strip():
         import glossary
@@ -957,14 +972,15 @@ def is_no_match(adj) -> bool:
     return (conf != "high" or not canon) and not (conf == "low" and canon)
 
 
-def _blocked_report(changed, results, universe) -> dict:
+def _blocked_report(changed, results, universe, candidates=None) -> dict:
     """The report's blocked_expansions fields: only while VERIFY_QUEUE_BLOCKED_EXPANSIONS=0 (the default report is unchanged)."""
     if queue_blocked_expansions():
         return {}
     kinds = [
-        blocked_kind(t, results[t]["canonical"], d)
+        blocked_kind(t, _canonical_title(results[t]["canonical"]), d)
         for t in changed
-        if (d := write_decision(t, results[t]["canonical"], universe)) != "write"
+        if (d := write_decision(t, results[t]["canonical"], universe, None if candidates is None else candidates.get(t, [])))
+        != "write"
     ]
     by_reason = {k: kinds.count(k) for k in BLOCKED_EXPANSION_KINDS if kinds.count(k)}
     return {"blocked_expansions": sum(by_reason.values()), "blocked_expansions_by_reason": by_reason}
@@ -995,7 +1011,7 @@ def clean_adjudication(adj) -> tuple[dict, bool]:
     return {"canonical": canon, "confidence": conf}, bad
 
 
-def apply_results(gloss: dict, results: dict) -> dict:
+def apply_results(gloss: dict, results: dict, candidates=None) -> dict:
     """Apply per-term adjudications. Pure; preserves unknown fields (curated hard_fixes,
     initial_prompt, wiki, …) by deep-copying the input.
 
@@ -1025,7 +1041,11 @@ def apply_results(gloss: dict, results: dict) -> dict:
     463-episode transcript corpus it lands 2 of 8, and it fails toward APPLYing wrong names
     (`Arabasta` outnumbers `Alabasta` 108 to 35 in the transcripts). The corpus is Whisper's
     own output, so it votes for its own mishearing. See
-    docs/superpowers/specs/2026-08-21-glossary-integrity-design.md."""
+    docs/superpowers/specs/2026-08-21-glossary-integrity-design.md.
+
+    #384: every canonical is normalised (a raw wiki disambiguator or subpage is stripped), and when `candidates` (the
+    offered wiki titles per term, as _verify passes) is given, a high-confidence canonical that is not one of them is
+    flagged 'not-a-wiki-candidate' rather than written."""
     g = json.loads(json.dumps(gloss))
     names, phrases = g.setdefault("names", []), g.setdefault("phrases", [])
     verified = set(g.get("verified", []))
@@ -1034,17 +1054,14 @@ def apply_results(gloss: dict, results: dict) -> dict:
     for term, adj in results.items():
         verified.add(term)
         adj, _bad = clean_adjudication(adj)
-        canon = adj["canonical"]
+        canon = _canonical_title(adj["canonical"])
         conf = adj["confidence"]
         # NOTE (Sol F13, kept on purpose): a high-confidence answer that AFFIRMS the term (canon == term) takes neither branch
         # below, so an earlier flag for it (copied from `flagged` above) stays in the review queue. Clearing it would let a fresh
         # model answer erase evidence another stage or an earlier run put there; see the CHANGELOG note.
         if conf == "high" and canon and canon != term:
-            # Imported at call time, NOT at module scope: glossary_acquire imports this
-            # module, so a top-level import is a hard cycle (ImportError on the
-            # acquire-first order only -- verify-first appears to work, which is exactly
-            # how it would reach production unnoticed).
-            decision = write_decision(term, canon, universe)
+            term_candidates = None if candidates is None else candidates.get(term, [])
+            decision = write_decision(term, canon, universe, term_candidates)
             if decision == "write":
                 dest = _shape_list(names, phrases, canon)
                 if canon not in dest:
@@ -1714,12 +1731,13 @@ def _wiki_cache_path(show_key: str) -> str:
     return os.path.join(CACHE_DIR, re.sub(r"[^A-Za-z0-9]+", "_", show_key) + ".json")
 
 
-def fetch_aliases(wiki_api: str) -> dict[str, str]:
-    """{redirect title: target page title} for the wiki, best-effort.
+def _fetch_aliases_checked(wiki_api: str) -> tuple[dict[str, str], bool]:
+    """({redirect title: target page title}, complete) for the wiki, best-effort.
 
     Redirects are the wiki's aliases ('Miss All Sunday' -> 'Nico Robin', 'World Nobles' -> 'World Noble'); the
-    allpages index excluded them, so a heard word that is only in an alias had no candidate. Any failure leaves
-    the alias map partial or empty and logs it; titles and page types still work without it."""
+    allpages index excluded them, so a heard word that is only in an alias had no candidate. `complete` is False when
+    the redirect index or any resolution chunk failed (the returned map is then empty or partial); titles and page
+    types still work without it."""
     redirect_titles: list[str] = []
     cont = None
     pages = 0
@@ -1742,7 +1760,7 @@ def fetch_aliases(wiki_api: str) -> dict[str, str]:
             break
     if not complete:
         log("wiki aliases: redirect page index incomplete; alias candidates skipped")
-        return {}
+        return {}, False
     aliases: dict[str, str] = {}
     complete = True
     for i in range(0, len(redirect_titles), 50):
@@ -1769,7 +1787,16 @@ def fetch_aliases(wiki_api: str) -> dict[str, str]:
         aliases[alias] = target
     if not complete:
         log(f"wiki aliases: {len(aliases)} of {len(redirect_titles)} redirects resolved; alias candidates may be missing")
-    return aliases
+    return aliases, complete
+
+
+def fetch_aliases(wiki_api: str) -> dict[str, str]:
+    """{redirect title: target page title} for the wiki, best-effort.
+
+    Redirects are the wiki's aliases ('Miss All Sunday' -> 'Nico Robin', 'World Nobles' -> 'World Noble'); the
+    allpages index excluded them, so a heard word that is only in an alias had no candidate. Any failure leaves
+    the alias map partial or empty and logs it; titles and page types still work without it."""
+    return _fetch_aliases_checked(wiki_api)[0]
 
 
 def fetch_page_types(wiki_api: str, titles: list[str]) -> dict[str, str]:
@@ -1855,13 +1882,14 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
 
     A pagination is all-or-nothing: an error, API error object or malformed reply on ANY page makes the result incomplete,
     so it is neither cached nor returned (the caller then has no titles and verifies nothing). Aliases and page types
-    are fetched best-effort beside the titles and cached in the same file; a failure there leaves their maps empty
-    (and logs it) without costing the titles."""
+    are fetched best-effort beside the titles and cached in the same file; a failed alias fetch still returns the titles
+    for this run but leaves them uncached, so the next run retries the alias index instead of serving alias-less titles
+    for the whole TTL."""
     os.makedirs(CACHE_DIR, exist_ok=True)
     cache = _wiki_cache_path(show_key)
     try:
         c = json.load(open(cache))
-        if c.get("api") == wiki_api and (time.time() - c.get("fetched_at", 0)) < WIKI_TTL:
+        if c.get("api") == wiki_api and (time.time() - c.get("fetched_at", 0)) < WIKI_TTL and isinstance(c.get("aliases"), dict):
             return c["titles"]
     except (OSError, ValueError):
         pass
@@ -1886,14 +1914,15 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
     if not complete:
         return []
     if titles:
-        aliases = fetch_aliases(wiki_api)
+        aliases, aliases_complete = _fetch_aliases_checked(wiki_api)
         page_types = fetch_page_types(wiki_api, titles)
-        doc: dict = {"api": wiki_api, "fetched_at": time.time(), "titles": titles}
-        if aliases:
-            doc["aliases"] = aliases
-        if page_types:
-            doc["page_types"] = page_types
-        common.write_json_atomic(cache, doc)
+        if aliases_complete:
+            doc: dict = {"api": wiki_api, "fetched_at": time.time(), "titles": titles, "aliases": aliases}
+            if page_types:
+                doc["page_types"] = page_types
+            common.write_json_atomic(cache, doc)
+        else:
+            log(f"wiki index for {show_key} not cached: aliases incomplete; the next run will retry")
     return titles
 
 
@@ -2306,19 +2335,25 @@ def _verify(gloss_path: str, override: str | None = None, force: bool = False) -
 
     def _one(t):
         if stop_requested():
-            return _STOPPED
+            return _STOPPED, []
         cands = (
             candidates(t, titles, aliases=aliases, page_types=page_types) if (aliases or page_types) else candidates(t, titles)
         )
-        return adjudicate_journaled(t, cands, show, journal)
+        return adjudicate_journaled(t, cands, show, journal), cands
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=worker_count()) as ex:
-        adjudications = list(ex.map(_one, terms))
-    # None = the decision backend could not answer (fallback none): that term stays pending like a stopped one, but is not a stop.
-    # ex.map returns exactly one adjudication per term, so strict=True cannot raise here
-    done = {t: a for t, a in zip(terms, adjudications, strict=True) if a is not None and a is not _STOPPED}
+        outcomes = list(ex.map(_one, terms))
+    # None (decision backend could not answer) and "unavailable" (the backend returned nothing or no JSON object could
+    # be decoded) both leave the term pending. ex.map returns one (adjudication, candidates) pair per term.
+    adjudications = [a for a, _c in outcomes]
+    candidates_by_term = {t: c for t, (_a, c) in zip(terms, outcomes, strict=True)}
+    done = {
+        t: a
+        for t, (a, _c) in zip(terms, outcomes, strict=True)
+        if a is not None and a is not _STOPPED and not (isinstance(a, dict) and a.get("unavailable"))
+    }
     stopped = any(a is _STOPPED for a in adjudications)
-    pending = sum(1 for a in adjudications if a is None)
+    pending = sum(1 for a in adjudications if a is None or (isinstance(a, dict) and a.get("unavailable")))
     if stopped:
         log(f"stop requested: leaving verify after {len(done)} terms")
         if not done:
@@ -2331,7 +2366,7 @@ def _verify(gloss_path: str, override: str | None = None, force: bool = False) -
     for t, a in done.items():
         results[t], bad = clean_adjudication(a)  # a list, a string or a non-string canonical is a no-match, counted below
         malformed += bad
-    new = apply_results(gloss, results)
+    new = apply_results(gloss, results, candidates=candidates_by_term)
     new.setdefault("wiki", api)
     # Imported at call time for the same cycle reason as is_expansion below.
     from glossary_acquire import _write_json
@@ -2350,9 +2385,13 @@ def _verify(gloss_path: str, override: str | None = None, force: bool = False) -
     # high-confidence changed term was written straight into names/phrases, so "proposed"
     # and "applied" were the same number. They no longer are: a respelling is escalated,
     # not applied, and reporting it as applied would hide the escalation entirely.
-    changed = [t for t, a in results.items() if a["confidence"] == "high" and a["canonical"] and a["canonical"] != t]
+    changed = [
+        t
+        for t, a in results.items()
+        if a["confidence"] == "high" and _canonical_title(a["canonical"]) and _canonical_title(a["canonical"]) != t
+    ]
     universe = arc_universe(gloss)
-    decisions = [write_decision(t, results[t]["canonical"], universe) for t in changed]
+    decisions = [write_decision(t, results[t]["canonical"], universe, candidates_by_term.get(t, [])) for t in changed]
     applied = decisions.count("write")
     blocked = decisions.count("not-in-arc-pages")
     common_word_blocked = decisions.count("common-word")
@@ -2365,7 +2404,7 @@ def _verify(gloss_path: str, override: str | None = None, force: bool = False) -
         "escalated": len(changed) - applied,
         **({"arc_gate": {"blocked": blocked, "universe": len(universe)}} if universe is not None else {}),
         **({"no_match": sum(1 for a in results.values() if is_no_match(a))} if not queue_no_match() else {}),
-        **_blocked_report(changed, results, universe),
+        **_blocked_report(changed, results, universe, candidates_by_term),
         **({"common_word": _common_word_block(common_word_blocked)} if cw_on else {}),
         "flagged": len(new.get("flagged", {})),
         **({"pending": pending} if pending else {}),
