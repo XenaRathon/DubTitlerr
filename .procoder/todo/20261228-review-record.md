@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-28
 Type: code
 Review: full
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder3), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: step 1 of the approved 0.6.0 order; the format has to exist before the download and publishing pull requests (#271, #294) merge.
 Owns: review_record.py (new), its tests, Dockerfile (only if modules are listed there), docs/ (one new page for the format), changelog.d/, this file (Result only)
@@ -84,3 +84,11 @@ criteria 4/5 met; not met: 3 (Core edit/split/move_words confirmation and stale 
 5. [N2] `review_record.py:340` — nit: is_safe_record_path() checks only ord(char) < 0x20 or ord(char) == 0x7F and only trims the final segment. Reproduced: 'subtitles/Show/S1/Ep\u202e.review.json' and 'subtitles/ /S1/Ep.review.json' both return True. Reject Unicode Cf/bidi controls and whitespace-only segments.
 6. [N3] `review_record.py:1116` — nit: declare_reviewed() on a 0-line record yields manifest_status() == 'reviewed' because all([]) is True (reproduced). Confirm whether an empty subtitle should be refused for declaration before wiring #270/#294.
 7. [I1] `review_record.py:1` — info: Reviewer verdict reviewer-eb3d518.json confirmed against REVIEW_SHA eb3d518c56a83f7677a4107458bfd635d78c3a3b and criteria_sha256; it carried 0 findings so prior is empty.
+
+cf879f9 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-review-record/reviewer-cf879f9.json
+criteria 5/5 met
+
+cf879f9 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-review-record/critic-cf879f9.json
+criteria 5/5 met
+1. [N1] `review_record.py:680` — nit: Asymmetric conflict check for add with after_line_id=None: _referenced_existing_ids() treats the last line as the anchor (so S2 holds the add in pending), but _op_line_ids() records only op['id'] when after_line_id is None. Reproduced: submitting add(after_line_id=None) first and then edit(last_line) puts both entries in pending on the same base (whereas edit-first then add-null raises PendingConflictError). Neither applies until confirmed, and confirming one makes the other stale, so this is non-blocking; docs/review-record-format.md already states this behavior.
+2. [I1] `review_record.py:1` — info: Reviewer verdict reviewer-cf879f9.json confirmed against REVIEW_SHA cf879f99a63dd99247154a12e0082a9a179870c6 and criteria_sha256; it carried 0 findings so prior is empty. All six prior critic-eb3d518 findings (S1, S2, S3, N1, N2, N3) are verified fixed.
