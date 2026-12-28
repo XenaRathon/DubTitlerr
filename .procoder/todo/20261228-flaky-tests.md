@@ -1,6 +1,6 @@
 # fix(tests): flaky state-migrate and SIGTERM tests (#343, #340)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: single
@@ -18,10 +18,36 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 
 ## Acceptance criteria
 
-- [ ] The cause of each flake is stated with evidence, or said to be not reproduced, with what was tried.
-- [ ] Fixed causes have no retry or skip, and the tests pass repeatedly under load.
+- [x] The cause of each flake is stated with evidence, or said to be not reproduced, with what was tried.
+- [x] Fixed causes have no retry or skip, and the tests pass repeatedly under load.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=875cbcf9e6d21429ef15695784e8fa99dc77342a0783925489764425caa45015 -->
+
+Head: 367e7fa07e2f3cf7d189363d6794806a74e52bfc
+Criteria sha256: 691c95dab1b110fc7fb838738b0651cbefe653dc64dafaeb2f2a021d718603b9
+
+- reviewer: dubtitlerr-reviewer; review_sha ffbfc6d0a743efbdc5f149afa3ded8d871b0f7ec; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-flaky-tests/reviewer-ffbfc6d.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355300330/job/161933092318 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355300330/job/161933092961 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355300330/job/161933092809 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161933426267                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355311559/job/161933123915 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355311559/job/161933123974 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355311559/job/161933124014 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355311559/job/161933123939 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355311559/job/161933124037 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52355311559/job/161933123590 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -113,5 +139,6 @@ criteria 2/2 met
 ffbfc6d critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-flaky-tests/critic-ffbfc6d.json
 criteria 2/2 met
 prior findings: F1 fixed, C1 fixed, C2 fixed, C3 confirmed, C4 fixed, C5 fixed, C6 fixed, C7 fixed, C8 fixed
-1. [C9] `review_server.py:2545` — nit: In the __main__ block, sys.stdout.flush() and sys.stderr.flush() run unguarded before os._exit(0). Previously, when stdout or stderr is None (detached process or pythonw), print() silently no-opped and exit was 0; now None.flush() raises AttributeError and exits 1 (reproduced: rc=1, AttributeError: 'NoneType' object has no attribute 'flush'). Guard with if sys.stdout is not None / if sys.stderr is not None. Docker runs with pipes, so this is a nit (same class as removed C8).
-2. [C10] `review_server.py:2535` — info: Residual tradeoff documented in Result: serve() only bounded-joins warm_thread (1.0s) and watch_thread (1.0s if stopping.is_set()), and only __main__ calls os._exit(0). Non-__main__ callers (including tests/test_review_sigterm.py) still run interpreter finalization, so a daemon thread writing to stdio after serve() returns (untracked GET, handle_error, or warm_cache exceeding 1.0s) can still trigger -6 (verified mechanism: 20/20 -6 on normal exit with daemon stdout spam vs 0/20 with os._exit(0)). Also, a SIGTERM arriving in finally after line 2537 skips joining watch_thread. Accepted after rejecting global stream wrapping; 64/64 SIGTERM stress runs passed at ffbfc6d0.
+
+1. [C9] `review_server.py:2545` — nit: In the **main** block, sys.stdout.flush() and sys.stderr.flush() run unguarded before os._exit(0). Previously, when stdout or stderr is None (detached process or pythonw), print() silently no-opped and exit was 0; now None.flush() raises AttributeError and exits 1 (reproduced: rc=1, AttributeError: 'NoneType' object has no attribute 'flush'). Guard with if sys.stdout is not None / if sys.stderr is not None. Docker runs with pipes, so this is a nit (same class as removed C8).
+2. [C10] `review_server.py:2535` — info: Residual tradeoff documented in Result: serve() only bounded-joins warm_thread (1.0s) and watch_thread (1.0s if stopping.is_set()), and only **main** calls os._exit(0). Non-**main** callers (including tests/test_review_sigterm.py) still run interpreter finalization, so a daemon thread writing to stdio after serve() returns (untracked GET, handle_error, or warm_cache exceeding 1.0s) can still trigger -6 (verified mechanism: 20/20 -6 on normal exit with daemon stdout spam vs 0/20 with os._exit(0)). Also, a SIGTERM arriving in finally after line 2537 skips joining watch_thread. Accepted after rejecting global stream wrapping; 64/64 SIGTERM stress runs passed at ffbfc6d0.
