@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-27
 Type: code
 Review: single
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder3), reviewer: (dubtitlerr-reviewer)
 Reason: the first real run of tools/name_accuracy.py scores caption artefacts as missed names, so its figure cannot set a target.
 Owns: tools/name_accuracy.py, tools/repair_name_score.py, their tests, changelog.d/, this file (Result only)
@@ -63,3 +63,8 @@ Before finishing, run `procoder format` on this task file via a temp file, then 
 
 - `docs/AGENT-GUIDE.md` still carries its earlier one-line description of `tools/name_accuracy.py` (outside `Owns:`); `procoder check` mentions the changed tool as an info-level docs note. No blocking findings remain.
 - Commit: `git commit` was refused by the gate's 2-minute time limit (`procoder gate: the gate did not finish within 2m0s, so this commit was NOT checked`); the direct `procoder check` above is clean (0 blocking, 0 unformatted), and all changes are left staged.
+
+## Review
+
+38ff685 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261227-name-score-captions/reviewer-38ff685.json
+criteria 4/4 met
