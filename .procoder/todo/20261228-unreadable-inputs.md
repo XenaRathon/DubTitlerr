@@ -1,6 +1,6 @@
 # fix: an unreadable glossary or a failed probe must not be treated as empty
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -21,11 +21,38 @@ Tests first, with invented data. Say what happens to episodes already recorded a
 
 ## Acceptance criteria
 
-- [ ] An existing glossary that fails to load is never overwritten, with a test (including a temporarily unreadable file).
-- [ ] A probe or extraction failure is not recorded as "no signs" and is retried later, with tests for failure and for a genuinely empty result.
-- [ ] `procoder check` and the Python suite pass.
+- [x] An existing glossary that fails to load is never overwritten, with a test (including a temporarily unreadable file).
+- [x] A probe or extraction failure is not recorded as "no signs" and is retried later, with tests for failure and for a genuinely empty result.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=6f7bf4df1965426874322b0ab6420dd1d1a2562f86e15c4564a0e202e243ba54 -->
+
+Head: 5542e2d3e827affa4864c5e001c14b055bc0bfe7
+Criteria sha256: 929b132b9eb44fe0bff1d7175c3ed7c6d845089f5cf44b4bdee1c12a39279a76
+
+- reviewer: dubtitlerr-reviewer; review_sha e2d4797830bd24712118dec089d85fe5475faaf0; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-unreadable-inputs/reviewer-e2d4797.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: dubtitlerr-critic; review_sha e2d4797830bd24712118dec089d85fe5475faaf0; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-unreadable-inputs/critic-e2d4797.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387663194/job/162043938482 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387663194/job/162043937698 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387663194/job/162043938370 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162044378497                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387664624/job/162043933959 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387664624/job/162043933844 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387664624/job/162043933329 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387664624/job/162043933901 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387664624/job/162043934036 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52387664624/job/162043934113 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -79,11 +106,13 @@ criteria 2/3 met; not met: 2 (common.py:1769 (_run_extract) drops subprocess.run
 
 e2d4797 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-unreadable-inputs/reviewer-e2d4797.json
 criteria 3/3 met
+
 1. [f1] `repair.py:1681` — info: Carried over from critic f3 (outside Owns, escalated by coder): SubtitleProbeError from eng_sub_tracks is uncaught in repair.py:1681 (via dialogue_intervals) and tools/timing_compare.py:232 (via select_reference_track in its multi-episode loop), so direct multi-episode runs of those scripts abort on the first ffprobe failure; merge_pass.sh per-episode runs fail closed. Lead decision on adding those files to Owns.
 
 e2d4797 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-unreadable-inputs/critic-e2d4797.json
 criteria 3/3 met
 prior findings: f1 confirmed
+
 1. [f1] `common.py:1472` — nit: The loop over streams in eng_sub_tracks remains outside the try block, so malformed stream dicts still escape instead of raising SubtitleProbeError. Reproduced directly: missing 'index' raises KeyError, non-dict 'tags' raises AttributeError, integer 'language' raises AttributeError, and integer 'title' raises AttributeError in stream_title (common.py:1404). dub_signs_merge.build catches Exception and still returns ('probe-failed', 0, 0), so this never records no-signs; only callers catching SubtitleProbeError specifically miss it.
 2. [f2] `common.py:1790` — nit: _run_extract logs 'ffmpeg exited {rc}' without stderr (unlike eng_sub_tracks at common.py:1464 and _extract_sub_ssh_attempt at common.py:1731), losing the ffmpeg failure reason on unattended runs.
 3. [f3] `tools/name_accuracy.py:237` — info: Additional uncaught SubtitleProbeError caller not listed in the Result blast-radius escalation: load_reference_tracks calls common.eng_sub_tracks without catching SubtitleProbeError (invoked from lines 855 and 1127). Outside Owns; consistent with its existing fail-closed _die() handling on unreadable subtitle and glossary inputs.
