@@ -395,15 +395,90 @@ def _json_sha(value) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _saved_change_record(item: dict) -> dict:
+    """One saved human change (a correction or a removal) with the card identity it names."""
+    orig = item.get("original_text")
+    if orig is None:
+        orig = item.get("text", "")
+    return {
+        "kind": str(item.get("kind", "")),
+        "episode": str(item.get("episode", "") or ""),
+        "original_text": str(orig or ""),
+        "start": item.get("start"),
+        "end": item.get("end"),
+        "text": str(item.get("text", "") or ""),
+    }
+
+
+def _saved_change_identity(entry: dict):
+    if not isinstance(entry, dict):
+        return None
+    orig = entry.get("original_text")
+    if orig is None:
+        orig = entry.get("text", "")
+    return decisions.card_identity(entry.get("episode", ""), orig, entry.get("start"), entry.get("end"))
+
+
+def _saved_change_key(entry: dict) -> str:
+    ident = _saved_change_identity(entry)
+    card = None if ident is None else [list(ident[0]), ident[1], ident[2], ident[3]]
+    return json.dumps(
+        {"card": card, "kind": str(entry.get("kind", "")), "text": str(entry.get("text", "") or "")},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _canonical_saved_changes(entries: list) -> list:
+    return sorted(_saved_change_key(entry) for entry in entries if isinstance(entry, dict))
+
+
+def _applied_saved_changes(record, stem: str, rows: list):
+    """The last Apply's saved changes that still name a current card, canonically sorted.
+
+    A saved change whose card the pipeline changed (or that was discarded as stale) no longer
+    matches any current card and is not compared: the current saved changes say what still has
+    to be applied. A reverted or re-worded change on a card that still exists stays in the
+    comparison and keeps declaring blocked until another Apply. None for an older record with
+    no saved_changes list."""
+    if not isinstance(record, dict):
+        return None
+    changes = record.get("saved_changes")
+    if not isinstance(changes, list):
+        return None
+    current = set()
+    for card in rows:
+        if isinstance(card, dict):
+            ident = decisions.card_identity(stem, card.get("text", ""), card.get("start"), card.get("end"))
+            if ident is not None:
+                current.add(ident)
+    kept = [entry for entry in changes if _saved_change_identity(entry) in current]
+    return _canonical_saved_changes(kept)
+
+
+def _saved_changes_covered(record, stem: str, rows: list, expectations: list):
+    applied = _applied_saved_changes(record, stem, rows)
+    if applied is None:
+        return None
+    return applied == _canonical_saved_changes(expectations)
+
+
 def _apply_signature(rows: list, expectations: list) -> dict:
     """What an Apply covered: the card rows it read and the saved human changes it wrote.
 
-    The card hash invalidates the record when the pipeline rebuilds/changes conf.json; the
-    change hash invalidates it when a further correction or removal is saved. The record is
-    kept in the show decision store, so mux deleting the .srt cannot erase it."""
+    ``saved_changes`` is the canonical list of corrections/removals (with their card
+    identities) that declaring compares against the saved changes currently matching a card;
+    the hashes are kept for older records and display. The record is kept in the show decision
+    store, so mux deleting the .srt cannot erase it."""
     cards = [{"start": c.get("start"), "end": c.get("end"), "text": c.get("text", "")} for c in rows if isinstance(c, dict)]
-    changes = [{"kind": item["kind"], "start": item["start"], "end": item["end"], "text": item["text"]} for item in expectations]
-    return {"cards_sha256": _json_sha(cards), "changes_sha256": _json_sha(changes)}
+    changes = [_saved_change_record(item) for item in expectations]
+    changes.sort(key=_saved_change_key)
+    return {
+        "cards_sha256": _json_sha(cards),
+        "changes_sha256": _json_sha(_canonical_saved_changes(changes)),
+        "saved_changes": changes,
+    }
 
 
 def _apply_record_matches(store: dict, key: str, signature: dict):
@@ -523,6 +598,8 @@ def plan_lines(
                 disk_expect.append(
                     {
                         "kind": "removed",
+                        "episode": stem,
+                        "original_text": str(c.get("text", "")),
                         "start": float(c.get("start", 0)),
                         "end": float(c.get("end", 0)),
                         "text": str(c.get("text", "")),
@@ -583,7 +660,16 @@ def plan_lines(
             if not ok:
                 unfittable.append({"index": index, "start": start, "end": end, "text": orig, "correction": desired})
         if human_correction and fits and desired != orig:
-            disk_expect.append({"kind": "present", "start": start, "end": end, "text": desired})
+            disk_expect.append(
+                {
+                    "kind": "present",
+                    "episode": stem,
+                    "original_text": orig,
+                    "start": start,
+                    "end": end,
+                    "text": desired,
+                }
+            )
         source_start = decisions._optional_number(c.get("source_start"))
         source_end = decisions._optional_number(c.get("source_end"))
         if source_start is None:
@@ -610,14 +696,19 @@ def plan_lines(
     signature = _apply_signature(rows, disk_expect)
     unapplied = []
     if check_disk:
-        covered = _apply_record_matches(store, record_key or episode_key(stem), signature)
+        record_key = record_key or episode_key(stem)
+        record = _apply_record(store, record_key)
+        covered = _saved_changes_covered(record, stem, rows, disk_expect) if isinstance(record, dict) else None
+        if covered is None:
+            covered = _apply_record_matches(store, record_key, signature)
         if covered is True:
             unapplied = []
         elif covered is False:
-            # The last Apply (or its card snapshot) is stale: a new save, a reverted
-            # correction/restored removal, or a card rebuild invalidates it even if a
-            # leftover .srt happens to look right. With no current saved changes, the last
-            # Apply still wrote something the plan no longer asks for, so Apply again.
+            # The saved changes that still match a card differ from what the last Apply
+            # covered: a new save, a reverted correction/restored removal, or a show-wide
+            # decision changed while its old wording remains on disk. With no current saved
+            # change the last Apply still wrote something the plan no longer asks for, so
+            # Apply again.
             unapplied = list(disk_expect) or [{"kind": "stale_apply"}]
         elif disk_expect:
             # No Apply record yet (an older install): only the sidecar on disk can speak.
@@ -788,25 +879,30 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["error"] = "removing every card would leave the episode with no subtitle; refused"
         return res
     if not changed or not apply:
-        if apply and not changed and _apply_record_matches(store, episode_key(stem), applied_signature) is False:
-            previous = _apply_record(store, episode_key(stem))
-            empty_changes = _apply_signature([], [])["changes_sha256"]
-            previous_changes = previous.get("changes_sha256") if isinstance(previous, dict) else None
-            if (
-                unmatched_removals
-                or unmatched_restores
-                or unmatched_rulings
-                or applied_plan.get("unfittable")
-                or _missing_on_disk(stem, applied_plan["expectations"])
-                or (previous_changes not in (None, empty_changes) and previous_changes != applied_signature["changes_sha256"])
-            ):
-                return res
-            record = {
-                **applied_signature,
-                "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            }
-            store.setdefault("review_applies", {})[episode_key(stem)] = dict(record)
-            res["_review_apply"] = record
+        if apply and not changed:
+            record_key = episode_key(stem)
+            previous = _apply_record(store, record_key)
+            covered = _saved_changes_covered(previous, stem, rows, applied_plan["expectations"])
+            if covered is None:
+                covered = _apply_record_matches(store, record_key, applied_signature)
+            if covered is False:
+                previous_changes = _applied_saved_changes(previous, stem, rows)
+                current_changes = _canonical_saved_changes(applied_plan["expectations"])
+                if (
+                    unmatched_removals
+                    or unmatched_restores
+                    or unmatched_rulings
+                    or applied_plan.get("unfittable")
+                    or _missing_on_disk(stem, applied_plan["expectations"])
+                    or (previous_changes is not None and previous_changes != current_changes)
+                ):
+                    return res
+                record = {
+                    **applied_signature,
+                    "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+                store.setdefault("review_applies", {})[record_key] = dict(record)
+                res["_review_apply"] = record
         return res
     try:
         state = waiting_state(stem, root)

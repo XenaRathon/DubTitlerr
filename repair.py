@@ -1341,7 +1341,7 @@ def _card_ruling(c, store, stem, queued):
         episode=stem,
         line_start=c.get("start"),
         queue=queued,
-        source_start=c.get("source_start", c.get("start")),
+        source_start=decisions.card_source_times(c)[0],
         line_end=c.get("end"),
     )
 

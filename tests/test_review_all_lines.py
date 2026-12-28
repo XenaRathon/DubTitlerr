@@ -334,13 +334,15 @@ def test_apply_record_survives_mux_deleting_the_srt_but_not_a_later_card_change(
     assert opened["review"]["can_declare"] is True, opened["review"]
     assert rs.handle_declare(episode)["declared"] is True
 
-    # A pipeline card change invalidates the Apply record even while no .srt is present.
+    # A pipeline card change drops the declaration, but the saved correction on another,
+    # unchanged card is still covered by the last Apply, so declaring is allowed again
+    # without another Apply even while no .srt is present.
     rows = json.loads(Path(episode + rs.CONF_SUFFIX).read_text())
     rows[2]["text"] = "Bring the lantern now."
     Path(episode + rs.CONF_SUFFIX).write_text(json.dumps(rows))
     opened = rs.handle_episode(episode)
-    assert opened["review"]["can_declare"] is False
-    assert "last Apply" in opened["review"]["blocked_reason"]
+    assert opened["review"]["declared_reviewed"] is None
+    assert opened["review"]["can_declare"] is True, opened["review"]
 
 
 def test_a_new_correction_after_apply_needs_another_apply_even_when_muxed(episode, monkeypatch):
@@ -903,7 +905,12 @@ def test_accept_ruling_agrees_between_plan_and_apply(tmp_path, monkeypatch):
 
 
 def test_apply_after_a_card_change_with_nothing_left_to_apply_refreshes_the_record(tmp_path, monkeypatch):
-    """C1 and the whole walk: remove -> apply -> restore -> apply -> declare -> card change -> apply -> declare."""
+    """Walk: remove -> apply -> restore -> apply -> declare -> card change drops the declaration.
+
+    With no saved correction or removal left that still matches a card, what the last Apply
+    covered equals the current saved changes, so the new card can be declared without a
+    redundant Apply; Apply still succeeds if the reviewer presses it.
+    """
     cards = [
         {"start": 6.0, "end": 8.0, "text": "Yes."},
         {"start": 10.0, "end": 12.0, "text": "No."},
@@ -922,13 +929,9 @@ def test_apply_after_a_card_change_with_nothing_left_to_apply_refreshes_the_reco
     Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(rows))
     opened = rs.handle_episode(stem)
     assert opened["review"]["declared_reviewed"] is None
-    assert opened["review"]["can_declare"] is False
-    assert "last Apply" in opened["review"]["blocked_reason"]
-
+    assert opened["review"]["can_declare"] is True, opened["review"]
     applied = _apply(stem)
     assert not applied.get("error"), applied
-    opened = rs.handle_episode(stem)
-    assert opened["review"]["can_declare"] is True, opened["review"]
     assert rs.handle_declare(stem)["declared"] is True
 
 
@@ -936,7 +939,7 @@ def test_apply_after_a_card_change_with_nothing_left_to_apply_refreshes_the_reco
 
 
 def test_apply_does_not_refresh_record_while_a_saved_removal_is_unmatched(tmp_path, monkeypatch):
-    """K1(1): an unmatched removal must not clear the stale_apply blocker."""
+    """K1(1): an unmatched removal stays a stale saved change blocker until discarded."""
     cards = [
         {"start": 6.0, "end": 8.0, "text": "Yes."},
         {"start": 10.0, "end": 12.0, "text": "No."},
@@ -952,13 +955,13 @@ def test_apply_does_not_refresh_record_while_a_saved_removal_is_unmatched(tmp_pa
     assert applied["changed"] == 0 and applied["removals_unmatched"] == 1
     opened = rs.handle_episode(stem)
     assert opened["review"]["can_declare"] is False
-    assert "last Apply" in opened["review"]["blocked_reason"]
+    assert "discard before declaring" in opened["review"]["blocked_reason"]
     asserted = rs.handle_declare(stem)
     assert asserted["declared"] is False
 
 
 def test_apply_does_not_refresh_record_while_a_saved_restore_is_unmatched(tmp_path, monkeypatch):
-    """K1(2): a pending restore that matches no card must not clear stale_apply."""
+    """K1(2): a pending restore that matches no card stays a stale saved change blocker."""
     cards = [
         {"start": 6.0, "end": 8.0, "text": "Yes."},
         {"start": 10.0, "end": 12.0, "text": "No."},
@@ -976,13 +979,13 @@ def test_apply_does_not_refresh_record_while_a_saved_restore_is_unmatched(tmp_pa
     assert applied["changed"] == 0 and applied["restores_unmatched"] == 1
     opened = rs.handle_episode(stem)
     assert opened["review"]["can_declare"] is False
-    assert "last Apply" in opened["review"]["blocked_reason"]
+    assert "discard before declaring" in opened["review"]["blocked_reason"]
     asserted = rs.handle_declare(stem)
     assert asserted["declared"] is False
 
 
 def test_apply_does_not_refresh_record_while_a_saved_correction_is_unmatched_in_the_srt(tmp_path, monkeypatch):
-    """K1(3): a card text change leaves the old correction in the .srt; apply must not clear it."""
+    """K1(3): a card text change leaves the old correction in the .srt as a stale saved change."""
     cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
     stem = _setup_episode(tmp_path, monkeypatch, cards, [])
     line = rs.handle_episode(stem)["lines"][0]
@@ -994,7 +997,7 @@ def test_apply_does_not_refresh_record_while_a_saved_correction_is_unmatched_in_
     assert "Yes, sir." in Path(stem + ".eng.dubtitles.srt").read_text()
     opened = rs.handle_episode(stem)
     assert opened["review"]["can_declare"] is False
-    assert "last Apply" in opened["review"]["blocked_reason"]
+    assert "discard before declaring" in opened["review"]["blocked_reason"]
     asserted = rs.handle_declare(stem)
     assert asserted["declared"] is False
 
@@ -1193,3 +1196,201 @@ def test_discard_refuses_an_active_or_unknown_saved_change(tmp_path, monkeypatch
     assert refused["discarded"] is False and "no such stale" in refused["error"]
     assert len(_store()["card_rulings"]) == 1
     assert rs.handle_discard(stem, "not-a-stale-id")["discarded"] is False
+
+
+# --- phase 2: M1-M4 ---
+
+
+@pytest.mark.parametrize("stale_kind", ["correction", "removal"])
+def test_discarding_an_unrelated_stale_change_keeps_review_applies_blocking_reverted_wide_decision(
+    tmp_path, monkeypatch, stale_kind
+):
+    """M1: Discard only deletes the stale entry, never review_applies; can_declare follows
+    the saved changes that still match a card compared with what was last applied."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "No.",
+        "proposed_text": "No!",
+        "source_start": 10.0,
+        "source_end": 12.0,
+    }
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [entry])
+    lines = rs.handle_episode(stem)["lines"]
+    assert [line["queued"] for line in lines] == [False, True]
+    if stale_kind == "correction":
+        saved = rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "correct", "text": "Yes, sir."}])
+    else:
+        saved = rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "remove", "reason": "lyrics"}])
+    assert saved["saved"] == 1 and not saved["errors"], saved
+
+    queued = rs.handle_episode(stem)["entries"][0]
+    decided = rs.handle_decide_batch(
+        stem,
+        [{"index": queued["index"], "id": queued["id"], "verdict": "correct", "text": "No way.", "line_start": 10.0}],
+    )
+    assert decided["saved"] == 1 and not decided.get("errors"), decided
+    _apply(stem)
+    assert "No way." in Path(stem + ".eng.dubtitles.srt").read_text()
+
+    # The reviewer reverts Card 1 to "reject"; the old wording is still in the .srt.
+    store = _store()
+    store = decisions.record(store, "No.", "No!", "reject", episode=stem, line_start=10.0)
+    assert decisions.save(store, "Test Show", decisions.DECISIONS_DIR)
+    # The pipeline changes Card 0, making its saved change stale.
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.0, "end": 8.0, "text": "Yeah."}, {"start": 10.0, "end": 12.0, "text": "No."}])
+    )
+    opened = rs.handle_episode(stem)
+    assert [row["kind"] for row in opened["stale_changes"]] == [stale_kind]
+    assert opened["review"]["can_declare"] is False and "last Apply" in opened["review"]["blocked_reason"]
+
+    discarded = rs.handle_discard(stem, opened["stale_changes"][0]["id"])
+    assert discarded["discarded"] is True, discarded
+    after = rs.handle_episode(stem)
+    assert after["stale_changes"] == []
+    assert KEY in (_store().get("review_applies") or {}), "Discard must never drop review_applies"
+    assert after["review"]["can_declare"] is False
+    assert "last Apply" in after["review"]["blocked_reason"]
+    assert "No way." in Path(stem + ".eng.dubtitles.srt").read_text()
+
+    applied = _apply(stem)
+    assert applied["changed"] >= 1, applied
+    srt = Path(stem + ".eng.dubtitles.srt").read_text()
+    assert "No way." not in srt and "No." in srt
+    assert rs.handle_episode(stem)["review"]["can_declare"] is True
+    assert rs.handle_declare(stem)["declared"] is True
+
+
+def test_repair_card_ruling_uses_the_shared_source_time_fallback_for_null_source_start(monkeypatch):
+    """M2: explicit null source_start falls back to card start, matching mux."""
+    import repair
+
+    monkeypatch.setattr(repair, "DECISIONS_APPLY", True)
+    store = decisions.record({}, "Yes.", "Yes!", "correct", text="Yes, sir.")
+    queue = [
+        {
+            "resolved": True,
+            "original_text": "Yes.",
+            "proposed_text": "Yes!",
+            "source_start": 6.0,
+            "source_end": 8.0,
+        }
+    ]
+    card = {"start": 6.0, "end": 8.0, "source_start": None, "source_end": None, "text": "Yes."}
+    ruling = repair._card_ruling(card, store, "/media/Test Show/Season 01/Test Show - S01E01", queue)
+    assert ruling is not None and ruling["text"] == "Yes, sir."
+
+
+def test_stale_change_blocker_uses_singular_and_plural_grammar(tmp_path, monkeypatch):
+    """M3: one stale change is 'matches', several are 'match'."""
+    cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    _apply(stem)
+    Path(stem + rs.CONF_SUFFIX).write_text(json.dumps([{"start": 6.0, "end": 8.0, "text": "Yeah."}]))
+    opened = rs.handle_episode(stem)
+    assert "1 stale saved change no longer matches a card" in opened["review"]["blocked_reason"]
+
+    record = _store()["review_records"][KEY]
+    state = rs._review_state({"stale_changes": [{"id": "a"}, {"id": "b"}]}, record, 0, None)
+    assert "2 stale saved changes no longer match a card" in state["blocked_reason"]
+
+
+def test_removing_a_corrected_card_drops_its_superseded_correction(tmp_path, monkeypatch):
+    """M4: a removal on a card supersedes any earlier correction on that same card."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    lines = rs.handle_episode(stem)["lines"]
+    assert rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    lines = rs.handle_episode(stem)["lines"]
+    removed = rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "remove", "reason": "lyrics"}])
+    assert removed["saved"] == 1 and not removed["errors"], removed
+    store = _store()
+    assert not [entry for entry in store.get("card_rulings", []) if decisions._same_episode(entry.get("episode", ""), stem)]
+    opened = rs.handle_episode(stem)
+    assert [line["text"] for line in opened["lines"]] == ["No."]
+    assert opened["stale_changes"] == []
+
+    removal = opened["removals"][0]
+    assert rs.handle_restore(stem, removal["id"])["restored"] is True
+    restored = rs.handle_episode(stem)
+    assert [line["text"] for line in restored["lines"]] == ["Yes.", "No."]
+    assert restored["stale_changes"] == []
+
+
+def test_removing_a_corrected_card_leaves_only_the_removal_stale_after_a_pipeline_change(tmp_path, monkeypatch):
+    """M4: after a card change the superseded correction is gone, not listed as a second stale row."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    lines = rs.handle_episode(stem)["lines"]
+    assert rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    lines = rs.handle_episode(stem)["lines"]
+    assert rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    _apply(stem)
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.0, "end": 8.0, "text": "Yeah."}, {"start": 10.0, "end": 12.0, "text": "No."}])
+    )
+    opened = rs.handle_episode(stem)
+    assert [row["kind"] for row in opened["stale_changes"]] == ["removal"]
+
+
+def test_removing_a_corrected_card_after_apply_blocks_until_applied_again(tmp_path, monkeypatch):
+    """Unified rule: the current removal replaces the applied correction in the comparison."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    _apply(stem)
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    _apply(stem)
+    assert rs.handle_episode(stem)["review"]["can_declare"] is True
+    assert rs.handle_declare(stem)["declared"] is True
+
+
+def test_a_later_show_wide_correction_on_a_card_blocks_until_applied(tmp_path, monkeypatch):
+    """Unified rule: a show-wide edit that still matches a card counts as a saved change."""
+    cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    _apply(stem)
+    store = _store()
+    store = decisions.record(store, "Yes.", "Yes!", "correct", text="Yes, ma'am.", episode=stem, line_start=6.0)
+    assert decisions.save(store, "Test Show", decisions.DECISIONS_DIR)
+    opened = rs.handle_episode(stem)
+    # The card-scoped ruling wins over the show-wide edit, so the effective saved change is unchanged.
+    assert [row["text"] for row in opened["lines"]] == ["Yes, sir."]
+    assert opened["review"]["can_declare"] is True
+
+    # Without a card-scoped ruling, the show-wide edit is a new saved change and needs Apply.
+    cards2 = [{"start": 6.0, "end": 8.0, "text": "No."}]
+    stem2 = _setup_episode(tmp_path / "two", monkeypatch, cards2, [])
+    _apply(stem2)
+    store = _store()
+    store = decisions.record(store, "No.", "No!", "correct", text="No way.", episode=stem2, line_start=6.0)
+    assert decisions.save(store, "Test Show", decisions.DECISIONS_DIR)
+    opened = rs.handle_episode(stem2)
+    assert [row["text"] for row in opened["lines"]] == ["No way."]
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    _apply(stem2)
+    assert rs.handle_episode(stem2)["review"]["can_declare"] is True

@@ -337,6 +337,7 @@ def record_removal(
     if card_scoped and (ls is None or le is None):
         return store
     _clear_restores(store, o, p, ep, ls, le)
+    _clear_card_rulings(store, o, ep, ls, le)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
     if isinstance(orig, str) and orig.strip():
         entry["orig_text"] = orig
@@ -591,6 +592,42 @@ def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None, 
         store["removals"] = keep
     else:
         store.pop("removals", None)
+
+
+def _clear_card_rulings(store: dict, o: str, episode=None, line_start=None, line_end=None) -> None:
+    """A removal on a card supersedes any card-scoped correction on that same card.
+
+    Card-scoped rulings match by the shared four-part card identity, so a removal with no
+    end (or another card) leaves them untouched; a show-wide removal never runs this."""
+    entries = store.get("card_rulings")
+    if not entries or not episode:
+        return
+    ls = _optional_number(line_start)
+    le = _optional_number(line_end)
+    if ls is None or le is None:
+        return
+    keep = []
+    for e in entries:
+        same = (
+            isinstance(e, dict)
+            and e.get("orig") == o
+            and same_card(
+                e.get("episode"),
+                e.get("orig"),
+                e.get("line_start"),
+                e.get("line_end"),
+                episode,
+                o,
+                ls,
+                le,
+            )
+        )
+        if not same:
+            keep.append(e)
+    if keep:
+        store["card_rulings"] = keep
+    else:
+        store.pop("card_rulings", None)
 
 
 def _same_record_scope(entry: dict, episode, line_start) -> bool:

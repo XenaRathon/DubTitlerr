@@ -76,13 +76,18 @@ card change reconciles the record and drops the declaration, which the page show
 episode is declared again.
 
 Apply writes a small record under `review_applies[episode_key]` in the show decision store:
-`cards_sha256` (the conf.json card rows it read), `changes_sha256` (the saved human
-corrections/removals it covered) and `applied_at`. The decision store survives mux deleting
-the `.srt`, so a finished muxed episode can still be declared; a new save or a pipeline card
-change invalidates the hashes and blocks until another Apply. When no record exists (an
-older install), the on-disk `.srt` is the fallback check. Declaring means the reviewer signed
-off and the last Apply covered every saved correction and removal; in mux mode or before a
-queued rebuild/remux runs, it does not claim the video already contains them.
+`saved_changes` (the corrections and removals, each with its card identity, that it covered),
+`cards_sha256`, `changes_sha256` and `applied_at`. Declaring compares the saved changes that
+still match a card with the last Apply's `saved_changes`; an applied entry whose card no
+longer exists is ignored, so discarding a stale change never needs to touch the Apply record.
+A new or re-worded correction or removal, a revert to the original wording, or a later
+show-wide decision that changes a card's effective text blocks until another Apply. A plain
+pipeline card change drops the declaration but does not block declaring again when no saved
+change differs. The decision store survives mux deleting the `.srt`, so a finished muxed
+episode can still be declared. When no record exists (an older install), the on-disk `.srt`
+is the fallback check. Declaring means the reviewer signed off and the last Apply covered
+every saved correction and removal; in mux mode or before a queued rebuild/remux runs, it
+does not claim the video already contains them.
 
 `ReviewLine.queued` marks only the card an open queue entry names: when the entry records
 `source_start`/`source_end` (repair does for newer rows) it is matched against the card's
@@ -95,11 +100,12 @@ Verdicts made from the repair queue stay show-wide by original text as before. A
 removal or restore made from **Show all lines** is card-scoped: corrections are stored in their
 own `card_rulings` list and removals in `removals`, keyed by episode, card timing and text, and
 changing only that card occurrence — an identical line in the same episode or another episode
-of the show keeps its text and card. Show-wide readers (`lookup`, `corrected_text`,
-`forced_text`, `for_orig`, `undecided` and the export counts) never read `card_rulings`;
-`ruling_for`/`ruling_for_card` resolve it only for the named episode and timing, with priority
-over any show-wide verdict for that card, so a repair or mux rebuild reapplies a card-scoped
-correction to its own card and never to a twin.
+of the show keeps its text and card. A removal on a card supersedes any earlier card-scoped
+correction on that same card, so restoring it later shows the card's original text. Show-wide
+readers (`lookup`, `corrected_text`, `forced_text`, `for_orig`, `undecided` and the export
+counts) never read `card_rulings`; `ruling_for`/`ruling_for_card` resolve it only for the named
+episode and timing, with priority over any show-wide verdict for that card, so a repair or mux
+rebuild reapplies a card-scoped correction to its own card and never to a twin.
 
 The default `/api/episodes` list omits episodes with nothing to review (no queued line,
 removal, restore, missing sidecar or saved review record). `GET /api/episodes?all=1` adds

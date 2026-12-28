@@ -823,8 +823,10 @@ def _review_state(plan: dict, record: dict, open_count: int, notice) -> dict:
         blockers.append(f"Correction for the line at {hms(item.get('start', 0))} does not fit its card and is not on screen")
     stale = plan.get("stale_changes", [])
     if stale:
+        one = len(stale) == 1
         blockers.append(
-            f"{len(stale)} stale saved change{'s' if len(stale) != 1 else ''} no longer match a card; discard before declaring"
+            f"{len(stale)} stale saved change{'' if one else 's'} "
+            f"no longer match{'es' if one else ''} a card; discard before declaring"
         )
     if plan.get("unapplied"):
         blockers.append("Saved corrections or removals are not in the last Apply yet; apply saved decisions before declaring")
@@ -1729,8 +1731,9 @@ def handle_discard(stem: str, stale_id_value) -> dict:
 
     Only a stale entry (a saved correction, removal or restore that no longer names a card
     in the current conf) can be discarded, so an active ruling or removal is never removed
-    by this route. Nothing is dropped automatically; the last discard also clears a stale
-    Apply record when no saved changes remain so declaring is unblocked."""
+    by this route. Nothing is dropped automatically, and the Apply record is never touched:
+    ``can_declare`` compares the saved changes that still match a card with what the last
+    Apply covered, so discarding a stale entry cannot hide a reverted show-wide decision."""
     ep = _resolve(stem)
     if ep is None:
         return {"error": "unknown episode"}
@@ -1753,21 +1756,6 @@ def handle_discard(stem: str, stale_id_value) -> dict:
             kind = decisions.drop_stale_change(store, ep, stale_id_value)
             if kind is None:
                 return {"discarded": False, "error": "no such stale saved change for this episode; reload"}
-            remaining = (
-                decisions.removals_for(store, ep)
-                or decisions.restores_for(store, ep)
-                or [
-                    entry
-                    for entry in store.get("card_rulings", [])
-                    if isinstance(entry, dict) and decisions._same_episode(entry.get("episode", ""), ep)
-                ]
-            )
-            if not remaining:
-                records = store.get("review_applies")
-                if isinstance(records, dict):
-                    records.pop(record_key, None)
-                    if not records:
-                        store.pop("review_applies", None)
             if not decisions.save(store, show, ddir):
                 return {"discarded": False, "error": "the decisions could not be saved"}
         forget(ep)
