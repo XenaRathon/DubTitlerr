@@ -361,6 +361,43 @@ def _apply_record_matches(store: dict, key: str, signature: dict):
     return record.get("cards_sha256") == signature["cards_sha256"] and record.get("changes_sha256") == signature["changes_sha256"]
 
 
+def queued_card_indices(cards: list, queue: list) -> set:
+    """Indices of the cards an open queue entry actually names.
+
+    A queue entry carries ``source_start``/``source_end`` from the card it was recorded
+    for (repair.py since the timing fields were added). Match those against the card's
+    source timing, not just its text: two cards can say "Yes." at different times, and a
+    second one is NOT queued just because its wording matches. Legacy rows without timing
+    cannot say which occurrence they meant; they name only the first card with that text,
+    leaving any later duplicate editable. Returns a set of indices into ``cards``."""
+    queued: set = set()
+    for entry in queue or []:
+        if not isinstance(entry, dict):
+            continue
+        orig = decisions.key(entry.get("original_text", ""))
+        matches = [i for i, card in enumerate(cards) if decisions.key(card.get("original_text", "")) == orig]
+        if not matches:
+            continue
+        chosen = None
+        entry_start = decisions._optional_number(entry.get("source_start"))
+        entry_end = decisions._optional_number(entry.get("source_end"))
+        if entry_start is not None or entry_end is not None:
+            for i in matches:
+                card = cards[i]
+                starts = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
+                ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
+                if entry_start is not None and not any(v is not None and abs(v - entry_start) <= 0.001 for v in starts):
+                    continue
+                if entry_end is not None and not any(v is not None and abs(v - entry_end) <= 0.001 for v in ends):
+                    continue
+                chosen = i
+                break
+        if chosen is None:
+            chosen = matches[0]
+        queued.add(chosen)
+    return queued
+
+
 def plan_lines(
     stem: str,
     store: dict,
@@ -457,11 +494,19 @@ def plan_lines(
                 unfittable.append({"index": index, "start": start, "end": end, "text": orig, "correction": desired})
         if human_correction and fits and desired != orig:
             disk_expect.append({"kind": "present", "start": start, "end": end, "text": desired})
+        source_start = decisions._optional_number(c.get("source_start"))
+        source_end = decisions._optional_number(c.get("source_end"))
+        if source_start is None:
+            source_start = start
+        if source_end is None:
+            source_end = end
         cards.append(
             {
                 "index": index,
                 "start": start,
                 "end": end,
+                "source_start": source_start,
+                "source_end": source_end,
                 "start_ms": max(0, int(round(start * 1000))),
                 "end_ms": max(0, int(round(end * 1000))),
                 "original_text": orig,

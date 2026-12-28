@@ -19,21 +19,15 @@ CARDS = [
 ]
 
 
-@pytest.fixture
-def episode(tmp_path, monkeypatch):
+def _setup_episode(tmp_path, monkeypatch, cards, queue):
     show = tmp_path / "media" / "Test Show"
     season = show / "Season 01"
     season.mkdir(parents=True)
     stem = str(season / "Test Show - S01E01")
     Path(stem + ".mkv").write_bytes(b"fixture")
-    Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(CARDS))
-    unresolved.record(
-        stem,
-        "repair_applied",
-        "accepted",
-        original_text="We need a factory.",
-        proposed_text="We need a needle.",
-    )
+    Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+    for entry in queue:
+        unresolved.record(stem, **entry)
     gloss = tmp_path / "glossaries"
     gloss.mkdir()
     (gloss / "Test Show.json").write_text('{"show":"Test Show"}')
@@ -55,6 +49,33 @@ def episode(tmp_path, monkeypatch):
     monkeypatch.setenv("REVIEW_TOKEN", "fixture-token")
     monkeypatch.delenv("REVIEW_AUTH", raising=False)
     return stem
+
+
+@pytest.fixture
+def episode(tmp_path, monkeypatch):
+    return _setup_episode(
+        tmp_path,
+        monkeypatch,
+        CARDS,
+        [
+            {
+                "stage": "repair_applied",
+                "reason": "accepted",
+                "original_text": "We need a factory.",
+                "proposed_text": "We need a needle.",
+            }
+        ],
+    )
+
+
+REPEATED_CARDS = [
+    {"start": 6.0, "end": 8.0, "text": "Yes."},
+    {"start": 10.0, "end": 12.0, "text": "Yes."},
+]
+
+
+def _repeated_episode(tmp_path, monkeypatch, queue=()):
+    return _setup_episode(tmp_path, monkeypatch, REPEATED_CARDS, list(queue))
 
 
 def _store():
@@ -376,3 +397,68 @@ def test_the_inbox_keeps_an_episode_whose_record_exists(episode):
     assert [row["name"] for row in listing] == ["Test Show - S01E01"]
     assert listing[0]["pending"] == 0
     assert listing[0]["review_status"] == "reviewed"
+
+
+@pytest.mark.parametrize(
+    ("source_start", "queued"),
+    [(6.0, [True, False]), (10.0, [False, True]), (None, [True, False])],
+)
+def test_an_open_queue_entry_only_marks_its_own_repeated_card_queued(tmp_path, monkeypatch, source_start, queued):
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "Yes.",
+        "proposed_text": "Yes!",
+    }
+    if source_start is not None:
+        entry["source_start"] = source_start
+        entry["source_end"] = source_start + 2.0
+    stem = _repeated_episode(tmp_path, monkeypatch, [entry])
+    lines = rs.handle_episode(stem)["lines"]
+    assert [line["queued"] for line in lines] == queued
+    queued_line = next(line for line, is_queued in zip(lines, queued, strict=True) if is_queued)
+    refused = rs.handle_lines(stem, [{"id": queued_line["id"], "verdict": "accept"}])
+    assert refused["saved"] == 0 and "review queue" in refused["errors"][0]["error"]
+    editable = next(line for line, is_queued in zip(lines, queued, strict=True) if not is_queued)
+    saved = rs.handle_lines(stem, [{"id": editable["id"], "verdict": "correct", "text": "Yes, sir."}])
+    assert saved["saved"] == 1 and not saved["errors"], saved
+    assert "same text" in saved.get("warning", ""), saved
+
+
+def test_removing_one_repeated_line_leaves_and_restores_only_its_own_card(tmp_path, monkeypatch):
+    stem = _repeated_episode(tmp_path, monkeypatch)
+    lines = rs.handle_episode(stem)["lines"]
+    res = rs.handle_lines(stem, [{"id": lines[1]["id"], "verdict": "remove", "reason": "lyrics"}])
+    assert res["saved"] == 1 and not res["errors"], res
+    after = rs.handle_episode(stem)
+    assert [(line["start"], line["text"]) for line in after["lines"]] == [(6.0, "Yes.")]
+    assert [row["line_start"] for row in after["removals"]] == [10.0]
+    applied = _apply(stem)
+    assert applied["changed"] == 1 and applied["removed"] == 1, applied
+    srt = Path(stem + ".eng.dubtitles.srt").read_text()
+    assert srt.count("Yes.") == 1, srt
+
+    assert rs.route("POST", "/api/restore", {"stem": stem, "id": after["removals"][0]["id"]}, "fixture-token")[0] == 200
+    restored = rs.handle_episode(stem)
+    assert [line["start"] for line in restored["lines"]] == [6.0, 10.0]
+    assert _apply(stem)["changed"] == 1
+    srt = Path(stem + ".eng.dubtitles.srt").read_text()
+    assert srt.count("Yes.") == 2, srt
+
+
+def test_correcting_one_repeated_line_changes_both_and_the_response_and_page_say_so(tmp_path, monkeypatch):
+    stem = _repeated_episode(tmp_path, monkeypatch)
+    lines = rs.handle_episode(stem)["lines"]
+    assert [line["queued"] for line in lines] == [False, False]
+    res = rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "correct", "text": "Yes, sir."}])
+    assert res["saved"] == 1 and not res["errors"], res
+    assert "0:10" in res.get("warning", "") and "same text" in res.get("warning", ""), res
+    changed = rs.handle_episode(stem)
+    assert [line["text"] for line in changed["lines"]] == ["Yes, sir.", "Yes, sir."]
+    assert [line["original_text"] for line in changed["lines"]] == ["Yes.", "Yes."]
+    applied = _apply(stem)
+    assert applied["changed"] == 2, applied
+    srt = Path(stem + ".eng.dubtitles.srt").read_text()
+    assert srt.count("Yes, sir.") == 2, srt
+    assert rs.handle_episode(stem)["review"]["can_declare"] is True
+    assert rs.handle_declare(stem)["declared"] is True

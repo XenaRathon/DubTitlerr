@@ -121,6 +121,12 @@ def main():
             folder.mkdir(parents=True, exist_ok=True)
             stem = str(folder / f"{show} - {ep}")
             cards = [{"start": 2 + i * 3, "end": 4 + i * 3, "text": row[0]} for i, row in enumerate(rows)]
+            if ep == "S01E02":
+                # Two identical non-queued lines for the show-wide correction notice.
+                cards += [
+                    {"start": 8, "end": 10, "text": "Yes."},
+                    {"start": 11, "end": 13, "text": "Yes."},
+                ]
             Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
             original_cards[stem] = cards
             for orig, prop, stage, reason, ref in rows:

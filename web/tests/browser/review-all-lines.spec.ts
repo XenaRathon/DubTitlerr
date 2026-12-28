@@ -238,3 +238,28 @@ test('include episodes with nothing to review lists an untouched episode and its
   await expect(allLines).toContainText('Nothing is queued for this episode.');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('correcting one of two identical lines says it changes both', async ({ page }) => {
+  test.setTimeout(90_000);
+  const width = page.viewportSize()!.width;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await openSignedIn(page, '');
+  await neutraliseStickyForCapture(page);
+  await page.getByLabel('Search episodes').fill('Neon Harbor');
+  await page.getByRole('button', { name: /Neon Harbor.*S01E02/ }).click();
+  await expect(page.getByRole('heading', { name: 'Neon Harbor - S01E02' })).toBeVisible();
+  await page.getByRole('button', { name: 'Show all lines' }).click();
+  const allLines = page.getByTestId('all-lines');
+  await expect(allLines.locator('.all-line')).toHaveCount(4);
+  const repeated = allLines.locator('.all-line', { hasText: 'Yes.' });
+  await expect(repeated).toHaveCount(2);
+  await expect(repeated.locator('.all-line-actions')).toHaveCount(2);
+  await repeated.first().getByRole('button', { name: 'Write correction' }).click();
+  await page.getByLabel(/Correct line at/).fill('Yes, sir.');
+  await page.getByRole('button', { name: 'Save correction' }).click();
+  await expect(allLines.locator('.all-lines-notice')).toContainText('show-wide by text');
+  await expect(allLines.locator('.all-lines-notice')).toContainText('same text');
+  await expect(allLines.locator('.all-line', { hasText: 'Yes, sir.' })).toHaveCount(2);
+  await page.screenshot({ path: path.join(SHOTS, `review-repeated-lines-${width}.png`), fullPage: true });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});

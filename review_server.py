@@ -793,9 +793,9 @@ def _record_snapshot(stem: str, show: str, store: dict, plan: dict, queue, *, cr
     return rec, notice, key, needs_save
 
 
-def _line_rows(plan: dict, record: dict, queued_keys: set) -> list:
+def _line_rows(plan: dict, record: dict, queued_indices: set) -> list:
     lines = []
-    for card, line in zip(plan["cards"], record["lines"], strict=False):
+    for index, (card, line) in enumerate(zip(plan["cards"], record["lines"], strict=False)):
         lines.append(
             {
                 "id": line["id"],
@@ -804,7 +804,7 @@ def _line_rows(plan: dict, record: dict, queued_keys: set) -> list:
                 "text": card["text"],
                 "original_text": card["original_text"],
                 "checked": line["checked"],
-                "queued": decisions.key(card["original_text"]) in queued_keys,
+                "queued": index in queued_indices,
                 "correction": card.get("correction"),
                 "fits": card.get("fits", True),
             }
@@ -898,7 +898,7 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
                 if needs_save:
                     decisions.save(fresh, show, ddir)
                     forget(ep)
-    queued_keys = {decisions.key(e.get("original_text", "")) for e in wanted}
+    queued_indices = review_apply.queued_card_indices(plan["cards"], wanted)
     # Named, not silently dropped -- the same reason the index's toggle names the backlog it
     # conceals. A queue that quietly shrank would read as work lost, not work already done.
     return {
@@ -909,7 +909,7 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
         "missing_sidecar": missing is not None,
         "missing_sidecar_name": os.path.basename(missing) if missing else "",
         "removals": removed_lines,
-        "lines": _line_rows(plan, record, queued_keys),
+        "lines": _line_rows(plan, record, queued_indices),
         "review": _review_state(plan, record, len(wanted), notice),
     }
 
@@ -1310,6 +1310,7 @@ def handle_lines(stem: str, line_decisions) -> dict:
         return {"error": "cannot resolve a show for this episode"}
     actions = line_decisions if isinstance(line_decisions, list) else []
     errors: list = []
+    warnings: list = []
     saved = 0
     with _WRITE_LOCK:
         ddir = decisions.DECISIONS_DIR
@@ -1323,10 +1324,10 @@ def handle_lines(stem: str, line_decisions) -> dict:
                 plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
                 rec, notice, key, _needs = _record_snapshot(ep, show, store, plan, items, create=True)
                 queued = _open_queue(ep, store)
-                queued_keys = {decisions.key(e.get("original_text", "")) for e in queued}
-                return plan, rec, notice, key, queued, queued_keys
+                queued_indices = review_apply.queued_card_indices(plan["cards"], queued)
+                return plan, rec, notice, key, queued, queued_indices
 
-            plan, rec, notice, key, queued, queued_keys = compute()
+            plan, rec, notice, key, queued, queued_indices = compute()
 
             def persist_current():
                 store.setdefault("review_records", {})[key] = rec
@@ -1355,7 +1356,7 @@ def handle_lines(stem: str, line_decisions) -> dict:
                     errors.append({"id": line_id, "error": "stale review line; reload this episode"})
                     continue
                 card = plan["cards"][idx]
-                if decisions.key(card["original_text"]) in queued_keys:
+                if idx in queued_indices:
                     errors.append({"id": line_id, "error": "this line is in the review queue; decide it there"})
                     continue
                 verdict = str(action.get("verdict") or "")
@@ -1392,8 +1393,21 @@ def handle_lines(stem: str, line_decisions) -> dict:
                     if stored is None:
                         errors.append({"id": line_id, "error": "the correction could not be stored"})
                         continue
-                    plan, rec, notice, key, queued, queued_keys = compute()
+                    plan, rec, notice, key, queued, queued_indices = compute()
                     force_drop_declaration(old_rec, old_notice)
+                    also = [
+                        c["start"]
+                        for c in plan["cards"]
+                        if abs(c["start"] - card["start"]) > 0.001
+                        and decisions.key(c["original_text"]) == decisions.key(card["original_text"])
+                        and c["text"] != c["original_text"]
+                        and decisions.key(c["text"]) == decisions.key(text)
+                    ]
+                    if also:
+                        times = ", ".join(hms(start) for start in also)
+                        warnings.append(
+                            f"Corrections are show-wide by text: this also changes the line with the same text at {times}."
+                        )
                     new_idx = next(
                         (
                             i
@@ -1437,7 +1451,7 @@ def handle_lines(stem: str, line_decisions) -> dict:
                     if stored is None:
                         errors.append({"id": line_id, "error": "the removal could not be stored"})
                         continue
-                    plan, rec, notice, key, queued, queued_keys = compute()
+                    plan, rec, notice, key, queued, queued_indices = compute()
                     force_drop_declaration(old_rec, old_notice)
                     persist_current()
                     saved += 1
@@ -1449,7 +1463,10 @@ def handle_lines(stem: str, line_decisions) -> dict:
                 forget(ep)
             queued_now = _open_queue(ep, store)
             review = _review_state(plan, rec, len(queued_now), notice)
-            return {"saved": saved, "errors": errors, "show": show, "review": review}
+            out = {"saved": saved, "errors": errors, "show": show, "review": review}
+            if warnings:
+                out["warning"] = " ".join(warnings)
+            return out
 
 
 def handle_declare(stem: str) -> dict:

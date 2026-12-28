@@ -7,7 +7,7 @@ Review: full
 Route: none
 Assigned: coder (dubtitlerr-coder), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: step 1 of the approved 0.6.0 order (#320).
-Owns: review_server.py, review_auth.py, review_apply.py, decisions.py, review_record.py (only if a gap needs it), web/src/, web/tests/, tests/, docs/review-api-v1.md, docs/wiki/How-To-Guides.md, changelog.d/, this file (Result only)
+Owns: card_fit.py, repair.py and Dockerfile.builder (the shared fit check; approved by the lead 2026-12-28), review_server.py, review_auth.py, review_apply.py, decisions.py, review_record.py (only if a gap needs it), web/src/, web/tests/, tests/, docs/review-api-v1.md, docs/wiki/How-To-Guides.md, changelog.d/, this file (Result only)
 Checkout: /home/xena/work/dubtitlerr/DubTitlerr-alllines (worktree, branch `feat/review-all-lines`, from origin/main)
 
 ## Description
@@ -67,3 +67,18 @@ Latest round:
 - **A just-declared episode stays in the left list.** `filteredEpisodes` now includes rows with a saved `review_status`, so declaring no longer drops the open episode; the browser test asserts the pill reads `fully reviewed` after declaration.
 - **Mux-safe Apply record.** Apply writes `review_applies[episode_key]` (`cards_sha256`, `changes_sha256`, `applied_at`) in the show decision store. `plan_lines()` uses it first, so an applied correction survives mux deleting the `.srt`, while a later save or conf card change invalidates the hashes and blocks again; with no record the on-disk `.srt` remains the fallback. Tests cover applied-then-muxed-with-no-`.srt`, saved-without-Apply, a new correction after Apply, and a card change invalidating the record. **Declaring in applied-but-mux-not-yet-run means** the reviewer signed off and the last Apply covered every saved correction and removal; it does not mean the queued rebuild/remux or the mux has finished yet.
 - **Screenshots + checks.** Toggle off/on screenshots at 390 and 1440 px are saved as `review-empty-toggle-off-<width>.png` and `review-empty-toggle-on-<width>.png` in `.team/review/20261228-review-all-lines/`; the existing state screenshots were retaken. `procoder check` on all changed paths, the Python suite and the web checks/tests pass.
+
+Reviewer follow-up (F1, repeated lines):
+
+- **Queued cards are matched per occurrence.** `review_apply.queued_card_indices()` maps each open queue entry to its own card using the entry's `source_start`/`source_end` (matched against the card's source or display timing), with a legacy row that has no timing naming the first matching card. `_line_rows()` and `handle_lines()` now use those indices instead of a text-key set, so a second identical line elsewhere keeps its actions and is accepted by `POST /api/lines` while only the queued occurrence is refused. After a correction changes the line's text, line IDs change and the page reloads the fresh record.
+- **Removals, restores and Apply record checked.** Removals/restores match text plus their start/end window (tested with two identical lines: removing at 0:10 leaves the 0:06 twin and Apply writes one cue; restoring brings only that cue back). The Apply record hashes every card and expectation with its timing, not just text; a repeated-line correction covered both expected changes and declared after Apply.
+- **What a correction on one of two identical lines does:** corrections are show-wide by original text. Correcting one of two `"Yes."` cards changes both in the episode's plan and on Apply (and the same original text in other episodes of that show when they are applied). `POST /api/lines` now returns a `warning` naming the other affected start times, and the all-lines panel renders it (`all-lines-notice`). The browser test covers two identical lines and the notice; screenshots are `review-repeated-lines-390.png` and `review-repeated-lines-1440.png` in `.team/review/20261228-review-all-lines/`.
+- **Tests / checks:** repeated-line tests were added first (queue timing 6/10/none, removal/restore, correction warning + Apply); `tests/test_review_all_lines.py` passes (22 tests), the full Python suite and web checks/tests pass, and `procoder check` on changed paths shows 0 blocking and 0 unformatted.
+
+## Review
+
+c833ee4 reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20261228-review-all-lines/reviewer-c833ee4.json
+criteria 4/5 met; not met: 1 (All-lines listing, correct/remove/restore and API/web tests work in general, but a non-queued card whose text equals an open queued card is mislabelled queued and refused by handle_lines (F1).)
+
+1. [F1] `review_server.py:807` — should-fix: Line 807 and handle_lines line 1359 treat any card whose normalised original text matches an open queued entry as queued. Reproduced with cards 'Yes.' at 6.0s (only card in the open repair queue) and a non-queued 'Yes.' at 10.0s: the 10.0s card is reported queued=True, the UI hides its all-lines actions, and POST /api/lines correct returns 'this line is in the review queue; decide it there'. Match queued state by queue entry/line timing or keep non-queued duplicate cards editable.
+2. [F2] `card_fit.py:1` — info: Owns check: card_fit.py (new), repair.py:122 and Dockerfile.builder:81 are modified outside the task's Owns list without an updated Owns line (the extraction itself is justified: importing repair pulled model imports into the read-only review server and broke test_deleted_sidecar). Lead should widen Owns or note approval.
