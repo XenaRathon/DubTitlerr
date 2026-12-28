@@ -16,9 +16,11 @@ admitted repair replaces the card text. Non-target cards and refused repairs kee
 Human verdicts and the secondary-model pass are not part of this measurement. Scoring compares each
 spoken reference text (caption speaker labels and sound cues stripped) line by line against the
 cards overlapping that line taken together, so a name spoken once counts once and a neighbouring
-line's name is neither a miss nor an invention; the prompt and accept gate use production's exact
-truncated, S-6-gated reference. Reports carry a scoring version and ``compare`` refuses reports from
-different versions.
+line's name is neither a miss nor an invention. Exact duplicate reference cues at the same times are
+counted once, and a source's stated ``reference_offset_s`` is subtracted from reference cue times for
+scoring; the prompt and accept gate use production's exact truncated, S-6-gated reference unchanged.
+The report states the offset used per source and flags a track detected as not lining up. Reports
+carry a scoring version and ``compare`` refuses reports from different versions.
 
 Names are matched through the frozen per-source name list, never the pipeline glossary. The list
 is a JSON file (``{"names": [{"name": "Alder", "aliases": ["Aeldor"]}]}``) that a person builds or
@@ -55,8 +57,13 @@ Source manifest (JSON list, paths relative to the manifest file):
      "glossary": "/path/Show.json",
      "reference": "/path/Ep.mkv or /path/Ep.srt",
      "name_list": "/path/S23E09.names.json",
+     "reference_offset_s": 0.0,
      "video": "optional, for arc/episode weighting when reference is a subtitle file"}
   ]
+
+``reference_offset_s`` is optional (default 0): the seconds the reference cues sit later than the
+cards, subtracted from reference cue times for scoring only. Scoring never changes a model request;
+the offset is reported, and a detectable mismatch is flagged rather than silently guessed.
 """
 
 from __future__ import annotations
@@ -84,7 +91,7 @@ import tools.bakeoff as bakeoff  # noqa: E402
 import tools.repair_name_score as rns  # noqa: E402
 
 EPISODE_SECONDS = 22 * 60
-SCORING_VERSION = 2
+SCORING_VERSION = 3
 LEGACY_SCORING_VERSION = 1
 DEFAULT_MODEL = "LongCat-2.6-Flash-Preview"
 DEFAULT_OPENAI_URL = "https://api.longcat.chat/openai/v1/chat/completions"
@@ -160,6 +167,13 @@ def load_sources(path):
         seen.add(sid)
         raw_name_list = item.get("name_list")
         raw_video = item.get("video")
+        raw_offset = item.get("reference_offset_s", item.get("reference_offset"))
+        if raw_offset is None:
+            offset_s = 0.0
+        elif isinstance(raw_offset, (int, float)) and not isinstance(raw_offset, bool):
+            offset_s = float(raw_offset)
+        else:
+            _die(f"{path}: source {i} reference_offset_s must be a number")
         sources.append(
             {
                 "id": sid,
@@ -168,6 +182,8 @@ def load_sources(path):
                 "reference": _resolve(base, item["reference"]),
                 "video": _resolve(base, raw_video) if isinstance(raw_video, str) and raw_video.strip() else None,
                 "name_list": _resolve(base, raw_name_list) if isinstance(raw_name_list, str) and raw_name_list.strip() else None,
+                "reference_offset_s": offset_s,
+                "reference_offset_stated": raw_offset is not None,
             }
         )
     return sources
@@ -216,6 +232,111 @@ def load_reference_intervals(path):
         ivals.sort()
         return ivals
     return common.dialogue_intervals(path)
+
+
+def dedupe_reference_intervals(ivals):
+    """Reference intervals with exact duplicate cues at the same times counted once.
+
+    Two events with the same start and end and the same spoken text (after caption stripping) are
+    one cue; simultaneous cues with different text are kept."""
+    seen, unique = set(), []
+    for s, e, text in ivals:
+        key = (s, e, rns.spoken_text(text))
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append((s, e, text))
+    unique.sort(key=lambda row: (row[0], row[1]))
+    return unique
+
+
+def scoring_reference_intervals(ivals, offset_s=0.0):
+    """Reference intervals for scoring: duplicate cues dropped, then ``offset_s`` subtracted.
+
+    Positive ``reference_offset_s`` means the reference cues sit later than the cards."""
+    return [(s - offset_s, e - offset_s, text) for s, e, text in dedupe_reference_intervals(ivals)]
+
+
+def _alignment_tokens(text):
+    return frozenset(token for token in rns._tokens(rns.spoken_text(text)) if len(token) > 1)
+
+
+def _alignment_card_sample(cards, limit=120):
+    rows = []
+    for card in cards:
+        if not isinstance(card, dict):
+            continue
+        a = card.get("source_start", card.get("start"))
+        b = card.get("source_end", card.get("end"))
+        if not isinstance(a, (int, float)) or isinstance(a, bool) or not isinstance(b, (int, float)) or isinstance(b, bool):
+            continue
+        tokens = _alignment_tokens(card.get("text", ""))
+        if tokens:
+            rows.append((a, b, tokens))
+    if len(rows) > limit:
+        step = len(rows) / limit
+        rows = [rows[int(i * step)] for i in range(limit)]
+    return rows
+
+
+def _alignment_score(card_sample, refs, cut):
+    total = 0
+    for a, b, tokens in card_sample:
+        start, end = a + cut, b + cut
+        for s, e, ref_tokens in refs:
+            if e > start and s < end:
+                total += len(tokens & ref_tokens)
+    return total
+
+
+def detect_reference_offset(cards, ivals, max_shift=60.0):
+    """Estimates seconds the reference cues sit later than the cards, or None when unclear.
+
+    Shared words are correlated across candidate shifts; this only reports an estimate and never
+    moves cues by itself."""
+    refs = []
+    for s, e, text in ivals:
+        tokens = _alignment_tokens(text)
+        if tokens:
+            refs.append((s, e, tokens))
+    sample = _alignment_card_sample(cards)
+    if not refs or not sample:
+        return None
+    zero = _alignment_score(sample, refs, 0.0)
+    best_cut, best_score = 0.0, zero
+    for step in range(int(-max_shift), int(max_shift) + 1):
+        cut = float(step)
+        score = _alignment_score(sample, refs, cut)
+        if score > best_score:
+            best_cut, best_score = cut, score
+    if best_score <= 0:
+        return None
+    coarse = best_cut
+    for quarter in range(-4, 5):
+        cut = round(coarse + quarter * 0.25, 2)
+        score = _alignment_score(sample, refs, cut)
+        if score > best_score:
+            best_cut, best_score = cut, score
+    if abs(best_cut) > 2.0 and best_score < max(1.0, zero * 1.5):
+        return None
+    return round(best_cut, 2)
+
+
+def reference_alignment(cards, ivals, offset_s):
+    """(detected_offset_s, misaligned, note) for the reference track against the cards."""
+    detected = detect_reference_offset(cards, ivals)
+    if detected is None:
+        return None, False, "reference alignment could not be estimated from shared text"
+    if abs(detected - offset_s) > 2.0:
+        if offset_s:
+            note = f"reference cues still do not line up after the stated offset {offset_s:g} s (estimated offset {detected:g} s)"
+        else:
+            note = (
+                f"reference cues do not line up with the cards (estimated offset {detected:g} s; "
+                "state reference_offset_s on the source)"
+            )
+        return detected, True, note
+    return detected, False, "reference cues line up with the cards"
 
 
 def reference_name_candidates(lines):
@@ -719,21 +840,31 @@ def measure_source(source, model, settings, key_env, cache, price):
         _die(f"source {sid!r}: {source['glossary']!r} is not a glossary JSON object")
     gloss = glossary.load_dict(raw_gloss)
     entries = load_name_list(source["name_list"])
-    ivals = load_reference_intervals(source["reference"])
+    raw_ivals = load_reference_intervals(source["reference"])
+    offset_s = float(source.get("reference_offset_s") or 0.0)
+    unique_ivals = dedupe_reference_intervals(raw_ivals)
+    scoring_ivals = [(s - offset_s, e - offset_s, text) for s, e, text in unique_ivals]
     video = source.get("video") or source["reference"]
     arc = glossary.arc_for(video)
     episode = ordering.episode_key(video)
-    finished, refs, stats, meta = produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, key_env, cache)
-    counts, details = score_cards(cards, finished, refs, entries, ivals=ivals)
+    finished, _refs, stats, meta = produce_finished_texts(cards, gloss, raw_ivals, arc, episode, model, settings, key_env, cache)
+    scoring_refs = []
+    for card in cards:
+        card = card if isinstance(card, dict) else {}
+        a = card.get("source_start", card.get("start"))
+        b = card.get("source_end", card.get("end"))
+        scoring_refs.append(_overlap_text(scoring_ivals, a, b))
+    counts, details = score_cards(cards, finished, scoring_refs, entries, ivals=scoring_ivals)
     for row, m in zip(details, meta, strict=True):
         row.update({k: m[k] for k in ("target", "model_target", "admitted", "reused", "error", "empty")})
-    ref_lines = [text for _, _, text in ivals]
+    ref_lines = [text for _, _, text in unique_ivals]
     coverage = coverage_report(ref_lines, entries)
     mismatches = reference_mismatches(gloss, ref_lines)
+    detected_offset, misaligned, alignment_note = reference_alignment(cards, unique_ivals, offset_s)
     ends = [c.get("end") for c in cards if isinstance(c.get("end"), (int, float)) and not isinstance(c.get("end"), bool)]
     duration = max(ends) if ends else 0.0
-    if duration <= 0 and ivals:
-        duration = max(e for _, e, _ in ivals)
+    if duration <= 0 and raw_ivals:
+        duration = max(e for _, e, _ in raw_ivals)
     scale = (EPISODE_SECONDS / duration) if duration and duration > 0 else 1.0
     tokens = _tokens_block(stats)
     calls = stats["called"] + stats["reused"]
@@ -753,6 +884,11 @@ def measure_source(source, model, settings, key_env, cache, price):
         "reference": source["reference"],
         "name_list": source["name_list"],
         "name_list_sha256": _file_sha256(source["name_list"]),
+        "reference_offset_s": offset_s,
+        "reference_offset_stated": bool(source.get("reference_offset_stated")),
+        "reference_detected_offset_s": detected_offset,
+        "reference_misaligned": misaligned,
+        "reference_alignment_note": alignment_note,
         "cards": len(cards),
         "targets": stats["targets"],
         "model_targets": stats["model_targets"],
@@ -1084,6 +1220,10 @@ def _fmt_coverage(cov):
     return f"{cov['covered_names']}/{cov['reference_names']} ({cov['coverage'] * 100:.1f}%)"
 
 
+def _escape_md_cell(text):
+    return str(text).replace("|", "\\|")
+
+
 def format_markdown(report):
     lines = ["# Name accuracy in the finished subtitle", ""]
     lines.append(f"- model: `{report.get('model')}`")
@@ -1141,6 +1281,21 @@ def format_markdown(report):
         )
         for detail in (s.get("mismatch") or {}).get("details") or []:
             lines.append(f"  - MISMATCH: reference spells show name `{detail.get('show')}` as `{detail.get('reference')}`")
+    lines.append("")
+    lines.append("## Reference track timing")
+    lines.append("")
+    lines.append("- Offset used is seconds the reference cues sit later than the cards (subtracted from cue times).")
+    lines.append("")
+    lines.append("| scope | offset used s | detected offset s | alignment |")
+    lines.append("| --- | ---: | ---: | --- |")
+    for sid, s in sorted((report.get("sources") or {}).items()):
+        note = _escape_md_cell(s.get("reference_alignment_note") or "")
+        if s.get("reference_misaligned"):
+            note = "MISALIGNED: " + note
+        lines.append(
+            f"| {sid} | {_fmt_num(s.get('reference_offset_s', 0.0), 1)} | "
+            f"{_fmt_num(s.get('reference_detected_offset_s'), 1)} | {note} |"
+        )
     lines.append("")
     lines.append("## Wall time, tokens and estimated cost per 22-minute episode")
     lines.append("")

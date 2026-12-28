@@ -740,3 +740,93 @@ def test_mismatch_check_ignores_ordinary_words_and_caption_labels():
     assert na.reference_mismatches(show, ["Damn it, stay here.", "Go HOME now."]) == []
     show_alder = glossary.load_dict({"names": ["Alder"]})
     assert na.reference_mismatches(show_alder, ["[Aeldor] is here.", "(Aeldor sighs)"]) == []
+
+
+def test_identical_duplicate_reference_cues_count_once(tmp_path, monkeypatch):
+    def no_calls(*args, **kwargs):
+        raise AssertionError("non-target cards must not call the model")
+
+    monkeypatch.setattr(na, "call_model", no_calls)
+    missing = _source(
+        tmp_path,
+        "missing",
+        [_card(0, 5, "someone waits.")],
+        {"names": []},
+        {"names": [{"name": "Alder"}]},
+        [(0, 5, "Alder waits."), (0, 5, "Alder waits.")],
+    )
+    right = _source(
+        tmp_path,
+        "right",
+        [_card(0, 5, "alder waits.")],
+        {"names": []},
+        {"names": [{"name": "Alder"}]},
+        [(0, 5, "Alder waits."), (0, 5, "Alder waits.")],
+    )
+    report = _run(tmp_path, _manifest(tmp_path, [missing, right]))
+    assert report["sources"]["missing"]["counts"]["missed"] == 1
+    assert report["sources"]["missing"]["counts"]["names_wrong"] == 1
+    assert report["sources"]["right"]["counts"]["unchanged_correct"] == 1
+    assert report["sources"]["right"]["counts"]["names_right"] == 1
+    assert report["pooled"]["counts"]["missed"] == 1
+    assert report["pooled"]["counts"]["unchanged_correct"] == 1
+
+
+def test_reference_offset_is_applied_reported_and_misalignment_is_detected(tmp_path, monkeypatch):
+    def no_calls(*args, **kwargs):
+        raise AssertionError("non-target cards must not call the model")
+
+    monkeypatch.setattr(na, "call_model", no_calls)
+    src = _source(
+        tmp_path,
+        "ep",
+        [_card(100, 102, "alder waits at the gate.")],
+        {"names": []},
+        {"names": [{"name": "Alder"}]},
+        [(111, 113, "Alder waits at the gate.")],
+    )
+    plain = _run(tmp_path, _manifest(tmp_path, [src]), report_name="plain.json")
+    s = plain["sources"]["ep"]
+    assert s["reference_offset_s"] == 0.0
+    assert s["reference_misaligned"] is True
+    assert "line up" in s["reference_alignment_note"].lower()
+    assert s["reference_detected_offset_s"] == pytest.approx(11.0, abs=1.0)
+    assert s["counts"]["unchanged_correct"] == 0
+
+    shifted_src = {**src, "reference_offset_s": 11.0}
+    shifted = _run(tmp_path, _manifest(tmp_path, [shifted_src]), report_name="shifted.json")
+    s2 = shifted["sources"]["ep"]
+    assert s2["reference_offset_s"] == 11.0
+    assert s2["reference_misaligned"] is False
+    assert s2["reference_detected_offset_s"] == pytest.approx(11.0, abs=1.0)
+    assert s2["counts"]["unchanged_correct"] == 1
+    md = na.format_markdown(shifted)
+    assert "offset used" in md.lower() and "11" in md
+
+
+def test_name_list_form_variants_match_in_the_finished_text(tmp_path, monkeypatch):
+    def no_calls(*args, **kwargs):
+        raise AssertionError("non-target cards must not call the model")
+
+    monkeypatch.setattr(na, "call_model", no_calls)
+    src = _source(
+        tmp_path,
+        "ep",
+        [
+            _card(0, 4, "the beast folk wait."),
+            _card(5, 9, "the joestars arrive."),
+            _card(10, 14, "alder's gate opens."),
+        ],
+        {"names": []},
+        {"names": [{"name": "Beastfolk"}, {"name": "Joestar"}, {"name": "Alder"}]},
+        [
+            (0, 4, "Beastfolk waits."),
+            (5, 9, "Joestar arrives."),
+            (10, 14, "Alder's gate opens."),
+        ],
+    )
+    report = _run(tmp_path, _manifest(tmp_path, [src]))
+    s = report["sources"]["ep"]
+    assert s["counts"]["unchanged_correct"] == 3
+    assert s["counts"]["missed"] == 0
+    assert s["counts"]["names_right"] == 3
