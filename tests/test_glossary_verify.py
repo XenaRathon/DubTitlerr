@@ -6,6 +6,7 @@ import os
 import ssl
 import threading
 import time
+import urllib.parse
 import urllib.request
 
 import pytest
@@ -202,6 +203,72 @@ def test_fetch_aliases_flattens_a_two_hop_redirect_chain(monkeypatch):
 
     monkeypatch.setattr(gv, "_http_json", fake)
     assert gv.fetch_aliases("https://x/api.php") == {"Old Name": "Final Name", "Mid Name": "Final Name"}
+
+
+def test_fetch_titles_refetches_aliases_after_a_failed_redirect_request(tmp_path, monkeypatch):
+    """A failed redirect listing (run 1) and a failed redirect chunk (run 2) leave the alias result incomplete, so each
+    later run refetches aliases while the titles stay cached. Once a run completes (run 3) the result is cached for the
+    full TTL and run 4 makes no request at all."""
+    monkeypatch.setattr(gv, "CACHE_DIR", str(tmp_path / "wiki_cache"))
+    api = "https://x/api.php"
+    redirect_titles = ["Luffy"] + [f"Alias {n}" for n in range(50)]  # 51 redirects: two chunks of 50 and 1
+    state = {"listing_fails": True, "second_chunk_fails": False, "chunk_calls": 0}
+    title_list_calls = []
+
+    def fake(url):
+        if "list=allpages" in url and "apfilterredir=redirects" not in url:
+            title_list_calls.append(url)
+            return {"query": {"allpages": [{"title": "Monkey D. Luffy"}, {"title": "Luffy, Law"}]}}
+        if "apfilterredir=redirects" in url:
+            if state["listing_fails"]:
+                raise OSError("redirect listing down")
+            return {"query": {"allpages": [{"title": t} for t in redirect_titles]}}
+        if "prop=categories" in url:
+            return {
+                "query": {
+                    "pages": {
+                        "1": {"title": "Monkey D. Luffy", "categories": [{"title": "Category:Male Characters"}]},
+                        "2": {"title": "Luffy, Law", "categories": [{"title": "Category:One Piece Featurettes"}]},
+                    }
+                }
+            }
+        if "redirects=1" in url:
+            state["chunk_calls"] += 1
+            if state["second_chunk_fails"] and state["chunk_calls"] == 2:
+                raise OSError("redirect chunk down")
+            names = urllib.parse.unquote(url.split("titles=", 1)[1]).split("|")
+            return {"query": {"redirects": [{"from": n, "to": "Monkey D. Luffy"} for n in names if n in redirect_titles]}}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(gv, "_http_json", fake)
+    cache_file = tmp_path / "wiki_cache" / "Show.json"
+
+    # Run 1: the redirect listing fails. Titles are returned and cached, the alias result is not complete.
+    assert gv.fetch_titles(api, "Show") == ["Monkey D. Luffy", "Luffy, Law"]
+    assert json.load(open(cache_file))["metadata_complete"] is False
+    assert gv.wiki_metadata(api, "Show")[0] == {}
+
+    # Run 2: the listing is back, but the second redirect chunk fails: a partial alias map, still not complete.
+    state.update(listing_fails=False, second_chunk_fails=True, chunk_calls=0)
+    assert gv.fetch_titles(api, "Show") == ["Monkey D. Luffy", "Luffy, Law"]
+    assert len(gv.wiki_metadata(api, "Show")[0]) == 50
+    assert json.load(open(cache_file))["metadata_complete"] is False
+
+    # Run 3: everything succeeds, so the complete alias map is written and cached.
+    state.update(second_chunk_fails=False, chunk_calls=0)
+    assert gv.fetch_titles(api, "Show") == ["Monkey D. Luffy", "Luffy, Law"]
+    assert len(gv.wiki_metadata(api, "Show")[0]) == 51
+    assert json.load(open(cache_file))["metadata_complete"] is True
+
+    # Run 4: inside the TTL with complete metadata, nothing is requested; the titles were fetched only once.
+    calls_before = len(title_list_calls)
+
+    def no_requests(url):
+        raise AssertionError(f"complete cache should not refetch: {url}")
+
+    monkeypatch.setattr(gv, "_http_json", no_requests)
+    assert gv.fetch_titles(api, "Show") == ["Monkey D. Luffy", "Luffy, Law"]
+    assert len(title_list_calls) == calls_before == 1
 
 
 def test_fetch_page_types_merges_categories_across_continuation_rounds(monkeypatch):

@@ -1715,11 +1715,16 @@ def _wiki_cache_path(show_key: str) -> str:
 
 
 def fetch_aliases(wiki_api: str) -> dict[str, str]:
-    """{redirect title: target page title} for the wiki, best-effort.
+    """{redirect title: target page title} for the wiki, best-effort. See fetch_aliases_checked for the completeness flag."""
+    return fetch_aliases_checked(wiki_api)[0]
+
+
+def fetch_aliases_checked(wiki_api: str) -> tuple[dict[str, str], bool]:
+    """({redirect title: target page title}, complete) for the wiki, best-effort.
 
     Redirects are the wiki's aliases ('Miss All Sunday' -> 'Nico Robin', 'World Nobles' -> 'World Noble'); the
     allpages index excluded them, so a heard word that is only in an alias had no candidate. Any failure leaves
-    the alias map partial or empty and logs it; titles and page types still work without it."""
+    the alias map partial or empty and logs it, and turns the flag False; titles and page types still work without it."""
     redirect_titles: list[str] = []
     cont = None
     pages = 0
@@ -1742,7 +1747,7 @@ def fetch_aliases(wiki_api: str) -> dict[str, str]:
             break
     if not complete:
         log("wiki aliases: redirect page index incomplete; alias candidates skipped")
-        return {}
+        return {}, False
     aliases: dict[str, str] = {}
     complete = True
     for i in range(0, len(redirect_titles), 50):
@@ -1769,14 +1774,19 @@ def fetch_aliases(wiki_api: str) -> dict[str, str]:
         aliases[alias] = target
     if not complete:
         log(f"wiki aliases: {len(aliases)} of {len(redirect_titles)} redirects resolved; alias candidates may be missing")
-    return aliases
+    return aliases, complete
 
 
 def fetch_page_types(wiki_api: str, titles: list[str]) -> dict[str, str]:
-    """{page title: page_type(categories)} for the wiki titles, best-effort.
+    """{page title: page_type(categories)} for the wiki titles, best-effort. See fetch_page_types_checked."""
+    return fetch_page_types_checked(wiki_api, titles)[0]
+
+
+def fetch_page_types_checked(wiki_api: str, titles: list[str]) -> tuple[dict[str, str], bool]:
+    """({page title: page_type(categories)}, complete) for the wiki titles, best-effort.
 
     One categories query per 50 titles (cllimit=max); a failed chunk is skipped and logged, and those pages rank
-    by title alone (unknown type) instead of failing the verify run."""
+    by title alone (unknown type) instead of failing the verify run. The flag is False when any chunk was skipped."""
     out: dict[str, str] = {}
     items = [t for t in titles if isinstance(t, str)]
     complete = True
@@ -1829,7 +1839,7 @@ def fetch_page_types(wiki_api: str, titles: list[str]) -> dict[str, str]:
             complete = False
     if not complete:
         log(f"wiki page types: {len(out)} of {len(items)} pages classified; the rest rank by title alone")
-    return out
+    return out, complete
 
 
 def wiki_metadata(wiki_api: str, show_key: str) -> tuple[dict[str, str], dict[str, str]]:
@@ -1855,16 +1865,25 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
 
     A pagination is all-or-nothing: an error, API error object or malformed reply on ANY page makes the result incomplete,
     so it is neither cached nor returned (the caller then has no titles and verifies nothing). Aliases and page types
-    are fetched best-effort beside the titles and cached in the same file; a failure there leaves their maps empty
-    (and logs it) without costing the titles."""
+    are fetched best-effort beside the titles and cached in the same file; a failure there leaves their maps partial or
+    empty (and logs it) without costing the titles. A cache entry whose alias or page-type fetch was not complete keeps
+    its titles for the TTL but refetches those two maps on the next run, instead of serving the gap for 30 days."""
     os.makedirs(CACHE_DIR, exist_ok=True)
     cache = _wiki_cache_path(show_key)
+    stale_metadata = None
     try:
         c = json.load(open(cache))
         if c.get("api") == wiki_api and (time.time() - c.get("fetched_at", 0)) < WIKI_TTL:
-            return c["titles"]
+            if c.get("metadata_complete") is True:
+                return c["titles"]
+            stale_metadata = c  # titles are still good; only the alias and page-type maps are retried
     except (OSError, ValueError):
         pass
+    if stale_metadata is not None:
+        cached_titles = stale_metadata["titles"]
+        aliases, page_types, complete = _fetch_wiki_metadata(wiki_api, cached_titles)
+        _write_wiki_cache(cache, wiki_api, stale_metadata.get("fetched_at", 0), cached_titles, aliases, page_types, complete)
+        return cached_titles
     titles: list[str] = []
     cont = None
     complete = True
@@ -1886,15 +1905,35 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
     if not complete:
         return []
     if titles:
-        aliases = fetch_aliases(wiki_api)
-        page_types = fetch_page_types(wiki_api, titles)
-        doc: dict = {"api": wiki_api, "fetched_at": time.time(), "titles": titles}
-        if aliases:
-            doc["aliases"] = aliases
-        if page_types:
-            doc["page_types"] = page_types
-        common.write_json_atomic(cache, doc)
+        aliases, page_types, metadata_complete = _fetch_wiki_metadata(wiki_api, titles)
+        _write_wiki_cache(cache, wiki_api, time.time(), titles, aliases, page_types, metadata_complete)
     return titles
+
+
+def _fetch_wiki_metadata(wiki_api: str, titles: list[str]) -> tuple[dict[str, str], dict[str, str], bool]:
+    """(aliases, page_types, complete): both best-effort maps and whether BOTH fetches finished whole."""
+    aliases, aliases_complete = fetch_aliases_checked(wiki_api)
+    page_types, page_types_complete = fetch_page_types_checked(wiki_api, titles)
+    return aliases, page_types, aliases_complete and page_types_complete
+
+
+def _write_wiki_cache(
+    cache: str,
+    wiki_api: str,
+    fetched_at: float,
+    titles: list[str],
+    aliases: dict[str, str],
+    page_types: dict[str, str],
+    metadata_complete: bool,
+) -> None:
+    """Write the show's wiki cache document. ``metadata_complete`` is stored so a later run can tell a whole alias and
+    page-type result (cached for the TTL) from a partial one (retried on the next run); ``fetched_at`` is the titles' age."""
+    doc: dict = {"api": wiki_api, "fetched_at": fetched_at, "titles": titles, "metadata_complete": metadata_complete}
+    if aliases:
+        doc["aliases"] = aliases
+    if page_types:
+        doc["page_types"] = page_types
+    common.write_json_atomic(cache, doc)
 
 
 _STOPPED = object()  # _one's marker for a term skipped by the soft stop (None is "could not be adjudicated")
