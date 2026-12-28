@@ -1,6 +1,6 @@
 # fix(publisher): a failed or blind export must never damage the published repository
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -23,11 +23,39 @@ Tests first, with invented data. Do not run the publisher against the real subti
 
 ## Acceptance criteria
 
-- [ ] A failing episode leaves published files and manifest consistent, and a failed show is not committed, with tests.
-- [ ] A missing, corrupt or unreadable store downgrades nothing and the warning reaches the publish log, with tests; a `reviewed` entry is never lowered.
-- [ ] `procoder check` and the Python suite pass.
+- [x] A failing episode leaves published files and manifest consistent, and a failed show is not committed, with tests.
+- [x] A missing, corrupt or unreadable store downgrades nothing and the warning reaches the publish log, with tests; a `reviewed` entry is never lowered.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=cd0c6381114032d1ea3db4bef16933e38aa4748ce1b7400486dc177f4cad7c41 -->
+
+Head: bd0bb26f86d705d381d12cfc6fa836b44dbf990d
+Criteria sha256: f5a02aaff5142f7c1578d2ee50122c921c563478efb4742e17b3035b4aad19fb
+
+- reviewer: dubtitlerr-reviewer; review_sha bd0bb26f86d705d381d12cfc6fa836b44dbf990d; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-publisher-data-safety/reviewer-bd0bb26.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: dubtitlerr-critic; review_sha bd0bb26f86d705d381d12cfc6fa836b44dbf990d; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-publisher-data-safety/critic-bd0bb26.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410849300/job/162122249285 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410849300/job/162122249755 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410849300/job/162122249731 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162122541098                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410855254/job/162122262125 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410855249/job/162122261922 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410855249/job/162122262395 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410855249/job/162122262356 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410855249/job/162122262354 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410855249/job/162122262366 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52410855249/job/162122262434 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -169,3 +197,15 @@ criteria 3/3 met
 - Full suite: `PATH="$PWD/.venv/bin:$PATH" .venv/bin/python -m pytest -o addopts="" -q --disable-warnings` → `7541 passed, 1 skipped, 6 warnings in 85.03s` (exit 0).
 - `PATH="$PWD/.venv/bin:$PATH" procoder test` → `ok python pass (0 test(s))` (exit 0).
 - Task and test files formatted through temp files with `procoder format`; final `procoder check`: `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 122 hygiene finding(s) (0 blocking)` (exit 0).
+
+bd0bb26 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-publisher-data-safety/reviewer-bd0bb26.json
+criteria 3/3 met
+
+1. [R1] `tests/test_export_subtitles.py:1156` — nit: C16 follow-through: in test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_files (lines 1154-1156), the assertions use bare filenames with `not in remote_files`, but remote_files entries are full repo-relative paths. Verified by replacing the pre-staging find sweep's `-exec rm -f -- {} +` with `-exec true -- {} +` in a temp checkout: this test still passes (1 passed) even though remote_files contains 'subtitles/Good Show/Season 1/.Good.srt.AbCd1234.tmp' and the other temp files are outside the literal staging pathspecs. (test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging does catch it via endswith('.tmp'), so the sweep itself has one effective regression test.) Use e.g. `assert not any(n.endswith('.tmp') for n in remote_files)` so this test also checks the sweep rather than only pathspec scoping.
+
+bd0bb26 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-publisher-data-safety/critic-bd0bb26.json
+criteria 3/3 met
+prior findings: R1 confirmed
+
+1. [C17] `tools/publish_subtitles.sh:50` — nit: SUBS_REPO=$(cd "$SUBS_REPO" && pwd) does not clear CDPATH (or pass cd --), and line 183 passes --show "$show" instead of --show="$show". Verified live: with CDPATH set to a decoy parent containing subs, cd prints the decoy path twice and publish_subtitles.sh exits 2 cleanly ('has no checked-out branch — refusing'); with SHOWS='-dashshow', export_subtitles.py argparse rejects it as an option and exits 1 (both fail closed). Hardening with CDPATH='' cd -- "$SUBS_REPO" and --show="$show" avoids both edge cases.
+2. [C18] `tools/publish_subtitles.sh:145` — info: git -c credential.helper='!f()...' appends to any pre-existing credential.helper rather than resetting it first (-c credential.helper=). Verified with git credential fill: a prior failing helper falls through to our helper (rc=0, token matches), while a prior helper emitting stale credentials stops git before our helper runs (same pre-existing behavior as git push at line 297).
