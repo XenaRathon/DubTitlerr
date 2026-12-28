@@ -207,6 +207,8 @@ def test_fetch_titles_does_not_cache_a_partial_alias_map(tmp_path, monkeypatch):
     monkeypatch.setattr(gv, "_http_json", fake)
     assert gv.fetch_titles(API, "Invented Show") == ["Krelton"]
     assert not (tmp_path / "cache" / "Invented_Show.json").exists()
+    aliases, page_types = gv.wiki_metadata(API, "Invented Show")
+    assert len(aliases) == 50 and set(aliases.values()) == {"Krelton"} and page_types == {}
 
 
 def test_a_cached_index_without_aliases_is_refetched(tmp_path, monkeypatch):
@@ -218,3 +220,85 @@ def test_a_cached_index_without_aliases_is_refetched(tmp_path, monkeypatch):
 
     assert gv.fetch_titles(API, "Invented Show") == ["Krelton", "Zorvax"]
     assert json.loads((cache_dir / "Invented_Show.json").read_text())["aliases"] == {"Old Krelton": "Krelton"}
+
+
+# ---- critic fix round: non-candidate respellings, empty canonical, fresh metadata ----
+
+
+@pytest.mark.parametrize(
+    "term,canon,candidates",
+    [
+        ("Zorvax", "Zorvaks", ["Zorvax", "Zorvex"]),
+        ("Zorvax", "Zorvaxus", ["Zorvax"]),
+    ],
+)
+def test_a_non_candidate_one_token_answer_is_flagged_not_called_a_respelling(term, canon, candidates, monkeypatch):
+    monkeypatch.setenv("VERIFY_QUEUE_BLOCKED_EXPANSIONS", "0")
+    assert gv.write_decision(term, canon, None, candidates) == "not-a-wiki-candidate"
+    out = gv.apply_results(
+        _gloss(names=[term]),
+        {term: {"canonical": canon, "confidence": "high"}},
+        candidates={term: candidates},
+    )
+    assert canon not in out["names"] + out["phrases"]
+    assert out["flagged"][term] == {"reason": "not-a-wiki-candidate", "canonical": canon}
+    assert gv.blocked_kind(term, canon, "not-a-wiki-candidate") == "respelling"
+
+
+def test_verify_counts_a_canonical_that_normalises_to_empty_as_a_no_match(tmp_path, monkeypatch):
+    _offline(monkeypatch, tmp_path)
+    monkeypatch.setattr(gv, "fetch_titles", lambda api, show: ["Zorvax"])
+    monkeypatch.setattr(gv, "VERIFY_WORKERS", 1)
+    monkeypatch.setattr(
+        gv,
+        "adjudicate",
+        lambda term, cands, show: {"canonical": "(anime)", "confidence": "high", "dub_note": ""},
+    )
+    monkeypatch.delenv("VERIFY_QUEUE_NO_MATCH", raising=False)
+    path = tmp_path / "Invented Show.json"
+    path.write_text(json.dumps(_gloss(names=["Zorvax"])))
+
+    rep = gv.verify(str(path))
+    assert rep["no_match"] == 1
+
+
+def test_fetch_titles_returns_fresh_metadata_to_wiki_metadata_when_aliases_are_incomplete(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    stale = cache_dir / "Invented_Show.json"
+    stale.write_text(
+        json.dumps(
+            {
+                "api": API,
+                "fetched_at": 1,
+                "titles": ["OldT"],
+                "aliases": {},
+                "page_types": {"OldT": "entity"},
+            }
+        )
+    )
+
+    def fake(url):
+        if "apfilterredir=redirects" in url:
+            raise OSError("connection refused")
+        if "list=allpages" in url:
+            return {"query": {"allpages": [{"title": "NewT"}]}}
+        if "prop=categories" in url:
+            return {"query": {"pages": {"1": {"title": "NewT", "categories": [{"title": "Category:Male Characters"}]}}}}
+        raise AssertionError(url)
+
+    monkeypatch.setattr(gv, "CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(gv, "_http_json", fake)
+    assert gv.fetch_titles(API, "Invented Show") == ["NewT"]
+    aliases, page_types = gv.wiki_metadata(API, "Invented Show")
+    assert aliases == {}
+    assert page_types == {"NewT": "character"}
+
+
+def test_a_non_dict_wiki_cache_is_refetched_instead_of_crashing(tmp_path, monkeypatch):
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / "Invented_Show.json").write_text("[]")
+    monkeypatch.setattr(gv, "CACHE_DIR", str(cache_dir))
+    monkeypatch.setattr(gv, "_http_json", _wiki_fake(fail_aliases=False))
+    assert gv.fetch_titles(API, "Invented Show") == ["Krelton", "Zorvax"]

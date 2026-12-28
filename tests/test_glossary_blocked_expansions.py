@@ -137,9 +137,12 @@ def test_the_report_counts_blocked_expansions_with_a_breakdown_only_when_off(gua
     assert "blocked_expansions" not in rep and "blocked_expansions_by_reason" not in rep  # default report shape
     monkeypatch.setenv("VERIFY_QUEUE_BLOCKED_EXPANSIONS", "0")
     rep, saved = _verify(tmp_path, monkeypatch)
-    assert rep["blocked_expansions"] == 2
-    assert rep["blocked_expansions_by_reason"] == {"common-word": 1, "expansion-guarded": 1}
-    assert set(saved["flagged"]) == {"Raftel", "Usop"}  # the spelling fixes are queued
+    # D has no wiki candidate: since the candidate check runs first it is queued as not-a-wiki-candidate instead of
+    # being dropped as an expansion-guarded block; the real write guard left is Government's common-word block.
+    assert rep["blocked_expansions"] == 1
+    assert rep["blocked_expansions_by_reason"] == {"common-word": 1}
+    assert set(saved["flagged"]) == {"D", "Raftel", "Usop"}
+    assert saved["flagged"]["D"]["reason"] == "not-a-wiki-candidate"
     assert rep["applied"] == 1  # Zoro -> Roronoa Zoro
 
 

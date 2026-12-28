@@ -598,8 +598,8 @@ def build_adjudication_prompt(term: str, cands: list[str], show: str) -> str:
 def parse_adjudication_checked(text: str) -> tuple[dict, bool]:
     """(adjudication, decoded): the parsed reply, and whether a JSON object could actually be found AND decoded in it.
 
-    When ``decoded`` is False (no braces, or braces around something that is not JSON) the adjudication is the plain no-match it
-    always was, so a run behaves as before; the flag lets the caller keep it out of the journal as "unavailable".
+    When ``decoded`` is False (no braces, or braces around something that is not JSON) the adjudication has the plain no-match
+    shape and the flag is False; the caller marks it "unavailable", leaves the term pending, and keeps it out of the journal.
 
     The decoded ``canonical`` and ``confidence`` are passed through with their JSON types: a list or number there is malformed
     data, and clean_adjudication (which every consumer runs, and which counts the repair) turns it into a no-match. Coercing it
@@ -733,13 +733,12 @@ def adjudicate(term: str, cands: list[str], show: str, backend: str | None = Non
 
 def _adjudicate_llm(term: str, cands: list[str], show: str, backend: str) -> dict:
     out = llm_chat(build_adjudication_prompt(term, cands, show), **llm_settings(backend))
-    # "unavailable" = no real answer (the backend returned nothing, or nothing a JSON object could be found in). It
-    # still reads as a
-    # no-match to apply_results, exactly as before; the flag only keeps it out of the journal so it stays retryable.
+    # "unavailable" = no real answer (the backend returned nothing, or nothing a JSON object could be found in). _verify
+    # leaves the term pending instead of passing it to apply_results, and the journal refuses it so the next run retries.
     if not out:
         return {"canonical": "", "confidence": "none", "dub_note": "", "unavailable": True}
     parsed, decoded = parse_adjudication_checked(out)
-    if not decoded:  # nothing a JSON object could be decoded from: retryable, never journaled (still a no-match for this run)
+    if not decoded:  # nothing a JSON object could be decoded from: _verify leaves it pending, never journaled
         parsed["unavailable"] = True
     return parsed
 
@@ -895,9 +894,10 @@ def write_decision(term: str, canon: str, universe, candidates=None) -> str:
     and the report's counts.
 
     Check order:
-      1. Not an expansion (is_expansion / whole-word guard) -> 'respelling'.
-      2. When `candidates` (the wiki titles offered to adjudication for this term) is given, a canonical that is not
-         one of them after normalisation -> 'not-a-wiki-candidate', flagged, never auto-written.
+      1. When `candidates` (the wiki titles offered to adjudication for this term) is given, a canonical that is not
+         one of them after normalisation -> 'not-a-wiki-candidate', flagged, never auto-written. This comes before
+         the respelling check so a non-candidate respelling is not mislabelled as a spelling fix to review.
+      2. Not an expansion (is_expansion / whole-word guard) -> 'respelling'.
       3. skip_common_words() (VERIFY_SKIP_COMMON_WORDS, default ON) AND the term is a single token AND the word list spells it
          in LOWERCASE
          (glossary.is_ordinary_word: 'castle', 'government' yes; 'Hancock', 'Rayleigh', which wamerican spells capitalised,
@@ -908,12 +908,12 @@ def write_decision(term: str, canon: str, universe, candidates=None) -> str:
       4. VERIFY_ARC_GATE=1 AND canonical not in the arc universe -> 'not-in-arc-pages'.
       5. Otherwise -> 'write'."""
     canon = _canonical_title(canon)
-    if not auto_writes(term, canon):
-        return "respelling"
     if candidates is not None:
         allowed = {_canonical_title(c) for c in candidates if isinstance(c, str)}
         if canon not in allowed:
             return "not-a-wiki-candidate"
+    if not auto_writes(term, canon):
+        return "respelling"
     # Common-word guard (default on, VERIFY_SKIP_COMMON_WORDS=0 turns it off).
     if skip_common_words() and " " not in term.strip():
         import glossary
@@ -968,7 +968,7 @@ def queue_no_match() -> bool:
 def is_no_match(adj) -> bool:
     """The adjudication apply_results would flag 'no-match' (not a high confidence answer, and not low-with-a-candidate)."""
     adj, _bad = clean_adjudication(adj)
-    conf, canon = adj["confidence"], adj["canonical"]
+    conf, canon = adj["confidence"], _canonical_title(adj["canonical"])
     return (conf != "high" or not canon) and not (conf == "low" and canon)
 
 
@@ -1731,6 +1731,11 @@ def _wiki_cache_path(show_key: str) -> str:
     return os.path.join(CACHE_DIR, re.sub(r"[^A-Za-z0-9]+", "_", show_key) + ".json")
 
 
+# One-shot metadata from a fetch_titles call whose aliases were incomplete: the current run still needs the page types
+# and partial aliases it just fetched, while the disk cache stays unwritten so the next run retries (#396).
+_FRESH_WIKI_METADATA: dict[tuple[str, str], tuple[dict[str, str], dict[str, str]]] = {}
+
+
 def _fetch_aliases_checked(wiki_api: str) -> tuple[dict[str, str], bool]:
     """({redirect title: target page title}, complete) for the wiki, best-effort.
 
@@ -1860,7 +1865,11 @@ def fetch_page_types(wiki_api: str, titles: list[str]) -> dict[str, str]:
 
 
 def wiki_metadata(wiki_api: str, show_key: str) -> tuple[dict[str, str], dict[str, str]]:
-    """(aliases, page_types) cached beside the title list by fetch_titles; ({}, {}) when absent or stale API."""
+    """(aliases, page_types) from the fetch_titles call that just ran, else the cache beside the title list; ({}, {}) when
+    absent or stale API."""
+    fresh = _FRESH_WIKI_METADATA.pop((wiki_api, _wiki_cache_path(show_key)), None)
+    if fresh is not None:
+        return fresh
     try:
         doc = json.load(open(_wiki_cache_path(show_key)))
     except (OSError, ValueError):
@@ -1883,13 +1892,19 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
     A pagination is all-or-nothing: an error, API error object or malformed reply on ANY page makes the result incomplete,
     so it is neither cached nor returned (the caller then has no titles and verifies nothing). Aliases and page types
     are fetched best-effort beside the titles and cached in the same file; a failed alias fetch still returns the titles
-    for this run but leaves them uncached, so the next run retries the alias index instead of serving alias-less titles
-    for the whole TTL."""
+    for this run and hands the partial aliases and page types to wiki_metadata for that run, but leaves them uncached, so
+    the next run retries the alias index instead of serving alias-less titles for the whole TTL."""
     os.makedirs(CACHE_DIR, exist_ok=True)
     cache = _wiki_cache_path(show_key)
+    _FRESH_WIKI_METADATA.pop((wiki_api, cache), None)
     try:
         c = json.load(open(cache))
-        if c.get("api") == wiki_api and (time.time() - c.get("fetched_at", 0)) < WIKI_TTL and isinstance(c.get("aliases"), dict):
+        if (
+            isinstance(c, dict)
+            and c.get("api") == wiki_api
+            and (time.time() - c.get("fetched_at", 0)) < WIKI_TTL
+            and isinstance(c.get("aliases"), dict)
+        ):
             return c["titles"]
     except (OSError, ValueError):
         pass
@@ -1922,6 +1937,7 @@ def fetch_titles(wiki_api: str, show_key: str) -> list[str]:
                 doc["page_types"] = page_types
             common.write_json_atomic(cache, doc)
         else:
+            _FRESH_WIKI_METADATA[(wiki_api, cache)] = (aliases, page_types)
             log(f"wiki index for {show_key} not cached: aliases incomplete; the next run will retry")
     return titles
 

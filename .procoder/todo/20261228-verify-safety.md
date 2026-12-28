@@ -59,3 +59,40 @@ Read the repo AGENTS.md first. Fix audit items 31 (#383, names marked verified w
 
 - **Outside Owns:** `tools/glossary_consequences.py` calls `write_decision` without a candidate list, so its production-policy scoring can still classify a non-candidate canonical as a write; it needs the candidate data threaded in to mirror #384 fully. No production write path is affected.
 - **Outside Owns:** the new flag reason `not-a-wiki-candidate` is not in `glossary_acquire.REVIEW_PRIORITY` or `WRITE_BLOCKED_REASONS`; it still appears in the review queue (sorted after known reasons), and a human `y` on a non-candidate expansion is currently refused by `accept_effect` rather than applied as an additive write. That default is safe; the maintainer can decide whether to add the reason to those lists.
+
+### Fix round after critic e70ffcdd
+
+- **C1 (should-fix):** moved the `candidates` membership check in `write_decision` ahead of the `auto_writes` respelling check, so a high-confidence non-wiki respelling (`Zorvax` -> `Zorvaks`) and a same-token-count non-wiki expansion (`Zorvax` -> `Zorvaxus`) both return `not-a-wiki-candidate`; `apply_results` flags them with that reason and does not write them. Added tests for both shapes, including `blocked_kind` returning `respelling` for one-token terms so they stay queued.
+- **C1 test expectation update:** `tests/test_glossary_blocked_expansions.py::test_the_report_counts_blocked_expansions_with_a_breakdown_only_when_off` now expects `D` (no wiki candidate) to be queued as `not-a-wiki-candidate` rather than counted/dropped as an expansion-guarded block; the remaining blocked expansion is Government's common-word flag.
+- **C2 (nit):** `is_no_match` now normalises `canonical` with `_canonical_title` before testing it, matching `apply_results`; an empty-after-normalisation canonical such as `(anime)` is reported as `no_match` when `VERIFY_QUEUE_NO_MATCH=0`. Test added.
+- **C3 (nit):** corrected the stale `unavailable` comments/docstrings in `parse_adjudication_checked` and `_adjudicate_llm` to say the term stays pending and is never passed to `apply_results`.
+- **C4 (nit):** when `_fetch_aliases_checked` is incomplete, `fetch_titles` now hands the just-fetched partial aliases and page types to `wiki_metadata` for the current run (one-shot in-process handoff) instead of discarding them or reading stale cached metadata, while still leaving the disk cache unwritten so the next run retries. Tests added for a stale cache file and a partial alias map.
+- **C6 (info):** `fetch_titles` ignores a non-dict JSON cache document (for example `[]`) and refetches instead of raising `AttributeError`. Test added.
+- **C5/C7 (info):** left unchanged: the 80-page redirect cap is the intentional ceiling (One Piece's 31 pages stays below it), and the unavailable-all refusal keeps the documented exit-0 default unless `VERIFY_REFUSE_EXIT=1` and the note starts with `refused:`.
+- **Existing data:** unchanged; no glossaries, processed episodes or subtitles are migrated or rewritten. The wiki cache on disk is still not written when aliases are incomplete; existing stale cache files are ignored by the fresh current-run handoff and refetched when expired.
+- **Version:** still no bump.
+
+#### Fix-round evidence
+
+- Tests added first: `tests/test_verify_safety.py` initially showed 6 failures for the new C1/C2/C4/C6 cases, then passed after the code changes: `.venv/bin/python -m pytest tests/test_verify_safety.py -q` -> `16 passed`.
+- Targeted suite: `.venv/bin/python -m pytest tests/test_verify_safety.py tests/test_glossary_verify.py tests/test_glossary_blocked_expansions.py tests/test_glossary_acquire.py tests/test_glossary_bakeoff.py tests/test_resumable_verify.py tests/test_write_json_atomic.py tests/test_glossary_hardening.py` -> `587 passed in 4.78s` (exit 0).
+- Full Python suite: `.venv/bin/python -m pytest` -> `7518 passed, 1 skipped, 6 warnings in 88.44s` (exit 0).
+- Gate: `PATH="$PWD/.venv/bin:$PATH" procoder check` -> exit 0, `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 91 hygiene finding(s) (0 blocking)`.
+- `procoder format` on this task file via a temp file -> already formatted.
+- **Residual escalation (outside Owns, `glossary_verify.py` scope):** `glossary_acquire.accept_effect` still treats a normal non-expansion canonical as `hard_fix` before looking at the reason, so a human `y` on the non-wiki respelling flag (`Zorvax` -> `Zorvaks`) would still write `hard_fixes['Zorvax'] = 'Zorvaks'`. The same-token-count non-wiki expansion (`Zorvax` -> `Zorvaxus`) is now refused because `is_expansion` is true and the reason is not in `WRITE_BLOCKED_REASONS`. Closing the remaining respelling case needs a guard in `glossary_acquire.py` (outside this task's Owns).
+
+## Review
+
+e70ffcd critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261228-verify-safety/critic-e70ffcd.json
+criteria 3/3 met
+
+1. [C1] `glossary_verify.py:911` — should-fix: write_decision checks auto_writes(term, canon) before checking candidates membership. For a high-confidence non-wiki respelling (Zorvax -> Zorvaks with candidates ['Zorvax', 'Zorvex']) or same-token-count non-wiki expansion (Zorvax -> Zorvaxus with candidates ['Zorvax']), write_decision returns 'respelling' instead of 'not-a-wiki-candidate'. apply_results flags it 'respelling-needs-review', hiding that it was not offered by the wiki, and glossary_acquire.accept_effect/record_decision (which trusts the flag per glossary_acquire.py:1080) turns a reviewer 'y' into a show-wide hard_fix (reproduced: hard_fixes={'Zorvax': 'Zorvaks'} and {'Zorvax': 'Zorvaxus'}). Contrast: a multi-word non-wiki expansion is flagged 'not-a-wiki-candidate' and refused on 'y'. Move the `if candidates is not None:` check before `if not auto_writes(term, canon):` and add tests for both cases (1-token non-candidates still stay queued via blocked_kind returning 'respelling').
+2. [C2] `glossary_verify.py:2406` — nit: _verify computes no_match via is_no_match(a) on raw a['canonical'], while apply_results normalises via _canonical_title first. For canonical '(anime)' with confidence 'high', _canonical_title returns '': apply_results treats it as a no-match (flags 'no-match' when VERIFY_QUEUE_NO_MATCH=1), but with VERIFY_QUEUE_NO_MATCH=0 _verify reports no_match=0 (reproduced). Normalise canonical before checking is_no_match.
+3. [C3] `glossary_verify.py:736` — nit: Stale docstring/comment at lines 602 and 736-738 still claim an 'unavailable' adjudication 'still reads as a no-match to apply_results, exactly as before; the flag only keeps it out of the journal'. Since #383, _verify leaves unavailable terms pending and never passes them to apply_results.
+4. [C4] `glossary_verify.py:1925` — nit: When _fetch_aliases_checked returns complete=False, fetch_titles returns titles without caching, so _verify's follow-up wiki_metadata(api, show) (line 2315) either discards just-fetched page_types and partial aliases (no cache) or pairs fresh titles with an existing legacy/stale cache's metadata (reproduced: titles=['NewT'], meta=({}, {'OldT': 'entity'})).
+5. [C5] `glossary_verify.py:1744` — info: _fetch_aliases_checked marks complete=False at the 80-page redirect cap, so any wiki with >80 redirect pages will never cache in fetch_titles and will re-fetch allpages, 80 redirect pages, and page_types on every run (One Piece is noted as 31 pages, well below 80).
+6. [C6] `glossary_verify.py:893` — info: Sharp edge: candidates=None silently disables the wiki-candidate check (tools/glossary_consequences.py:77,170 already escalated by coder). Pre-existing: a non-dict JSON wiki cache (e.g. '[]') raises AttributeError at line 1892 (reproduced).
+7. [C7] `glossary_verify.py:2364` — info: When all terms are unavailable, _verify returns note 'no adjudications (decision backend unavailable)' and refusal_exit(rep) exits 0 while leaving the glossary untouched on disk (verified with force=True as well).
+
+e70ffcd reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-verify-safety/reviewer-e70ffcd.json
+criteria 3/3 met
