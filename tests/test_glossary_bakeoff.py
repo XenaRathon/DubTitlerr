@@ -206,7 +206,7 @@ def test_the_cache_file_mapping_is_the_one_fetch_titles_reads(tmp_path, monkeypa
     w = tmp_path / "w"
     w.mkdir()
     path = gb.wiki_cache_path(str(w), show)
-    _put(type(w)(path), {"api": "https://x/api.php", "fetched_at": time.time(), "titles": ["T1", "T2"]})
+    _put(type(w)(path), {"api": "https://x/api.php", "fetched_at": time.time(), "titles": ["T1", "T2"], "aliases": {}})
     monkeypatch.setattr(gv, "CACHE_DIR", str(w))
     monkeypatch.setattr(gv, "_http_json", lambda url: pytest.fail("must read the cache"))
     assert gv.fetch_titles("https://x/api.php", show) == ["T1", "T2"]
