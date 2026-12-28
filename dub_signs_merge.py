@@ -742,10 +742,20 @@ def build(video, dub_srt, out_ass):
     loaded_tracks = []
     resolutions = []
     failed_streams = 0
-    for idx in signs_sub_streams(video, SUB_LANGS):
+    try:
+        stream_indices = signs_sub_streams(video, SUB_LANGS)
+    except Exception as e:
+        log("  probe fail", e)
+        return ("probe-failed", 0, 0)
+    for idx in stream_indices:
         with tempfile.TemporaryDirectory() as td:
             ex = os.path.join(td, "s.ass")
-            if not extract(video, idx, ex):
+            try:
+                extracted = extract(video, idx, ex)
+            except Exception as e:
+                log("  extract fail", idx, e)
+                extracted = False
+            if not extracted:
                 failed_streams += 1
                 continue
             try:
@@ -776,8 +786,10 @@ def build(video, dub_srt, out_ass):
             }
         )
 
+    if failed_streams:
+        return ("extract-failed", 0, 0)
     if not loaded_tracks:
-        return ("extract-failed" if failed_streams else "no-signs"), 0, 0
+        return ("no-signs", 0, 0)
 
     if len(set(resolutions)) > 1:
         log("WARNING: resolution mismatch between subtitle tracks — signs may be mispositioned")

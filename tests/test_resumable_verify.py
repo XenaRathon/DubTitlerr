@@ -276,13 +276,14 @@ def test_an_undecodable_reply_is_unavailable_never_journaled_and_retried(run, re
     assert len(journal_lines(run)) == len(TERMS)
 
 
-def test_an_undecodable_reply_gives_the_same_glossary_as_before_the_journal(run, monkeypatch):
-    """For the run itself it is still a plain no-match: only the journaling and the 'unavailable' flag differ."""
+def test_an_undecodable_reply_leaves_every_term_pending(run, monkeypatch):
+    """#383: an undecodable reply is an unavailable answer, so every term stays pending and unverified."""
     monkeypatch.setenv("VERIFY_QUEUE_NO_MATCH", "1")
     run.state["llm"] = lambda prompt: "{canonical: Zoro}"
-    run(force=False)
-    flagged = json.loads(run.path.read_text()).get("flagged", {})
-    assert set(flagged) == set(TERMS) and set(flagged.values()) == {"no-match"}
+    rep = run(force=False)
+    saved = json.loads(run.path.read_text())
+    assert "flagged" not in saved and saved.get("verified", []) == []
+    assert rep["pending"] == len(TERMS) and rep["checked"] == 0
     adj = gv._adjudicate_llm("Zoro", ["Zorro"], "S", "llamacpp")
     assert adj["unavailable"] is True and adj["confidence"] == "none" and adj["canonical"] == ""
     assert gv.clean_adjudication(adj) == ({"canonical": "", "confidence": "none"}, False)
