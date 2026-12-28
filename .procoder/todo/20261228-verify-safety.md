@@ -22,8 +22,6 @@ Read the repo AGENTS.md first. Fix audit items 31 (#383, names marked verified w
 
 ## Evidence
 
-Lead check 2026-12-28: reviewer PASS and critic PASS on 89e949df; CI green on PR #418. Residual is #417.
-
 ## Result
 
 **Outcome:** all three audit items are fixed in `glossary_verify.py`, with failing-before tests in `tests/test_verify_safety.py`; the full Python suite and the procoder gate pass on the worktree. No version bump.
