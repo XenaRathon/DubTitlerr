@@ -29,6 +29,7 @@ import hmac
 import json
 import re
 import secrets
+import unicodedata
 import urllib.parse
 
 FORMAT = "dubtitlerr-review-lines"
@@ -304,15 +305,19 @@ def lines_digest(lines: list[dict]) -> str:
     return _hash_json(tuples)
 
 
+def _has_unsafe_path_char(text: str) -> bool:
+    return any(unicodedata.category(char) in ("Cc", "Cf") for char in text)
+
+
 def _episode_key(episode_key) -> str:
     if not isinstance(episode_key, str) or not episode_key or len(episode_key) > 512:
         raise ValidationError("episode_key must be a non-empty string of at most 512 characters")
-    if any(ord(char) < 0x20 or ord(char) == 0x7F or char == "\x00" for char in episode_key):
-        raise ValidationError("episode_key contains control characters")
+    if _has_unsafe_path_char(episode_key):
+        raise ValidationError("episode_key contains control or format characters")
     if "\\" in episode_key or episode_key.startswith("/"):
         raise ValidationError("episode_key must be a public show/season/episode key")
     parts = episode_key.split("/")
-    if len(parts) != 3 or any(part in ("", ".", "..") for part in parts):
+    if len(parts) != 3 or any(part in ("", ".", "..") or not part.strip() for part in parts):
         raise ValidationError("episode_key must have exactly show/season/episode segments")
     if not is_safe_record_path(f"subtitles/{episode_key}{REVIEW_SUFFIX}"):
         raise ValidationError("episode_key is not a safe public path")
@@ -337,7 +342,7 @@ def is_safe_record_path(path) -> bool:
         return False
     if path.startswith("/") or any(char in path for char in ("\\", "?", "#", "\x00")):
         return False
-    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in path):
+    if _has_unsafe_path_char(path):
         return False
     if not path.startswith("subtitles/") or not path.endswith(REVIEW_SUFFIX):
         return False
@@ -350,8 +355,10 @@ def is_safe_record_path(path) -> bool:
         return False
     if any(char in decoded for char in ("\\", "?", "#", "\x00")):
         return False
+    if _has_unsafe_path_char(decoded):
+        return False
     parts = decoded.split("/")
-    if any(part in ("", ".", "..") for part in parts):
+    if any(part in ("", ".", "..") or not part.strip() for part in parts):
         return False
     if parts[-1] == REVIEW_SUFFIX or not parts[-1][: -len(REVIEW_SUFFIX)].strip():
         return False
@@ -471,7 +478,7 @@ def _declaration_matches(declaration, lines_digest_value: str, subtitle_fp: str,
         return False
     if declaration.get("subtitle_fingerprint") != subtitle_fp:
         return False
-    return all(line["checked"] is True for line in lines)
+    return bool(lines) and all(line["checked"] is True for line in lines)
 
 
 def reconcile(record: dict, subtitle: dict, cards: list[dict]) -> dict:
@@ -607,8 +614,8 @@ def _validate_ops(ops) -> list[dict]:
         elif kind == "add":
             _require_keys(op, {"op", "id", "after_line_id", "line"}, where)
             line_id = _line_id(op["id"], f"{where}.id")
-            if not line_id.startswith("l_"):
-                raise ValidationError(f"{where}.id must be a fresh `l_` line ID")
+            if not line_id.startswith("l_") or "." in line_id:
+                raise ValidationError(f"{where}.id must be a fresh `l_` line ID without split children")
             after = op["after_line_id"]
             if after is not None:
                 _line_id(after, f"{where}.after_line_id")
@@ -670,6 +677,8 @@ def _op_line_ids(ops: list[dict]) -> list[str]:
             ids.update((op["from_line_id"], op["to_line_id"]))
         elif op["op"] == "add":
             ids.add(op["id"])
+            if op["after_line_id"] is not None:
+                ids.add(op["after_line_id"])
         elif op["op"] == "remove":
             ids.add(op["line_id"])
     return sorted(ids)
@@ -689,13 +698,19 @@ def proposal_change_sha256(base: dict, ops: list[dict]) -> str:
     return _hash_json({"base": normalized_base, "ops": normalized_ops})
 
 
-def _referenced_existing_ids(ops: list[dict]) -> set[str]:
+def _referenced_existing_ids(ops: list[dict], lines: list[dict]) -> set[str]:
     ids: set[str] = set()
+    last_id = lines[-1]["id"] if lines else None
     for op in ops:
         if op["op"] in ("edit", "split", "remove"):
             ids.add(op["line_id"])
         elif op["op"] == "move_words":
             ids.update((op["from_line_id"], op["to_line_id"]))
+        elif op["op"] == "add":
+            # An add touches its anchor: the explicit line it follows, or the last line.
+            anchor = op["after_line_id"] if op["after_line_id"] is not None else last_id
+            if anchor is not None:
+                ids.add(anchor)
     return ids
 
 
@@ -1000,7 +1015,7 @@ def _apply_to_record(record: dict, ops: list[dict], *, drop_declaration: bool) -
         record["subtitle"],
         lines,
         declared_reviewed=None if drop_declaration else copy.deepcopy(record["declared_reviewed"]),
-        pending=[],
+        pending=copy.deepcopy(record["pending"]),
         supersedes={
             "record_sha256": record_sha256(record),
             "subtitle_fingerprint": record["subtitle_fingerprint"],
@@ -1018,10 +1033,14 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
     - A change touching any checked line is held in `pending` with one confirmation; the
       checked line is untouched until a second, distinct peer submits the identical
       `change_sha256` against the same base, then the whole proposal applies atomically
-      (line IDs preserved, split children inherit checked state, declaration dropped).
+      (line IDs preserved, split children inherit checked state, declaration dropped). An
+      add touches its anchor line, so an add after a checked line (or anywhere on a
+      reviewed episode) is held too.
     - The same peer twice does not confirm.
     - A different change on the same checked line/base raises `PendingConflictError`.
-    - A proposal built on a stale base raises `StaleBaseError` and never partially applies.
+    - A proposal built on a stale base raises `StaleBaseError` and never partially applies;
+      a stored stale pending entry never blocks a fresh submission on the current base
+      (use `prune_stale_pending()` to drop stale entries).
     """
     rec = validate_record(record)
     _peer(peer, "peer")
@@ -1038,10 +1057,6 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
 
     # Per-op from-hashes must match the current record even for a first submission.
     _apply_ops(rec["lines"], normalized_ops)
-
-    for entry in rec["pending"]:
-        if entry["base"] != current_base and entry["ops"] == normalized_ops:
-            raise StaleBaseError("the identical pending proposal was built on a stale base")
 
     existing = next(
         (entry for entry in rec["pending"] if entry["change_sha256"] == change and entry["base"] == current_base),
@@ -1066,7 +1081,7 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
         )
         return validate_record(new)
 
-    touched = _referenced_existing_ids(normalized_ops)
+    touched = _referenced_existing_ids(normalized_ops, rec["lines"])
     checked_ids = {line["id"] for line in rec["lines"] if line["checked"]}
     checked_touched = touched & checked_ids
     if not checked_touched:
@@ -1105,14 +1120,24 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
     return validate_record(new)
 
 
+def prune_stale_pending(record: dict) -> dict:
+    """Return a validated record keeping only pending proposals built on the current base."""
+    rec = validate_record(record)
+    current = _current_base(rec)
+    return validate_record(dict(rec, pending=[entry for entry in rec["pending"] if entry["base"] == current]))
+
+
 def declare_reviewed(record: dict, peer: str, at: str) -> dict:
     """Confirm a review: marks every line checked and writes the declaration in the same write.
 
     Per the 2026-12-27 lead correction, a declaration is never refused because lines were
-    unchecked beforehand; it is the confirmation that checks them."""
+    unchecked beforehand; it is the confirmation that checks them. An empty record has no
+    lines to review and cannot be declared reviewed."""
     rec = validate_record(record)
     _peer(peer, "peer")
     _timestamp(at, "at")
+    if not rec["lines"]:
+        raise ValidationError("an empty record has no lines to declare reviewed")
     lines = [dict(line, checked=True) for line in rec["lines"]]
     declaration = {
         "by": peer,
@@ -1133,7 +1158,7 @@ def manifest_status(record: dict) -> str:
     `reviewed` only with a valid declaration and every line checked;
     `partially_reviewed` when at least one line is checked; `unreviewed` otherwise."""
     rec = validate_record(record)
-    if rec["declared_reviewed"] is not None and all(line["checked"] for line in rec["lines"]):
+    if rec["lines"] and rec["declared_reviewed"] is not None and all(line["checked"] for line in rec["lines"]):
         return "reviewed"
     if any(line["checked"] for line in rec["lines"]):
         return "partially_reviewed"

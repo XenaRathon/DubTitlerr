@@ -526,13 +526,19 @@ def test_a_stale_base_is_refused_for_both_new_and_pending_submissions():
 
     # An unchecked line changed in between, so the pending proposal's base is stale.
     other_op = edit_op(rec["lines"][2], text="We walk until the lights appear.")
-    moved = rr.submit_proposal(rec, [other_op], PEER_B, AT2)
-    stale_pending = dict(moved, pending=once["pending"])
-    with pytest.raises(rr.StaleBaseError):
-        rr.submit_proposal(rr.validate_record(stale_pending), [op], PEER_B, AT2)
+    moved = rr.submit_proposal(once, [other_op], PEER_B, AT2)
+    assert moved["pending"] == once["pending"]
 
     with pytest.raises(rr.StaleBaseError):
         rr.submit_proposal(moved, [op], PEER_B, AT2, base=old_base)
+    with pytest.raises(rr.StaleBaseError):
+        rr.submit_proposal(moved, [op], PEER_B, AT2, base=once["pending"][0]["base"])
+
+    # The stale pending entry does not poison a fresh submission on the new base.
+    fresh = rr.submit_proposal(moved, [op], PEER_B, AT2)
+    assert len(fresh["pending"]) == 2
+    assert fresh["pending"][0]["base"] == old_base
+    assert fresh["pending"][1]["base"] == base_of(moved)
 
 
 def test_a_proposal_built_against_an_earlier_checked_line_is_stale():
@@ -695,3 +701,172 @@ def test_tampered_pending_hash_and_duplicate_confirmations_fail_validation():
     bad["pending"][0]["confirmations"].append({"peer": PEER_A, "at": AT2})
     with pytest.raises(rr.ValidationError):
         rr.validate_record(bad)
+
+
+# --- critic fix round: pending preservation, add confirmation, stale entries -----------
+
+
+def test_an_immediate_change_preserves_unrelated_pending_proposals():
+    rec = json.loads(json.dumps(record()))
+    rec["lines"][0]["checked"] = True
+    rec = rr.validate_record(rec)
+    pending_op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    once = rr.submit_proposal(rec, [pending_op], PEER_A, AT)
+    assert len(once["pending"]) == 1
+    other_op = edit_op(rec["lines"][2], text="We walk until the lights appear.")
+    after = rr.submit_proposal(once, [other_op], PEER_B, AT2)
+    assert after["pending"] == once["pending"]
+    assert after["lines"][0] == once["lines"][0]
+    assert after["lines"][2]["text_sha256"] == rr.text_sha256("We walk until the lights appear.")
+
+
+def test_an_add_on_a_reviewed_episode_waits_for_a_second_distinct_peer():
+    rec = checked_record()
+    added_id = rr.new_line_id()
+    op = {
+        "op": "add",
+        "id": added_id,
+        "after_line_id": rec["lines"][0]["id"],
+        "line": {"start_ms": 8000, "end_ms": 9000, "text": "A new spoken line."},
+    }
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+    assert once["lines"] == rec["lines"]
+    assert once["declared_reviewed"] == rec["declared_reviewed"]
+    assert rr.manifest_status(once) == "reviewed"
+    assert len(once["pending"]) == 1
+    assert set(once["pending"][0]["line_ids"]) == {added_id, rec["lines"][0]["id"]}
+
+    same_peer = rr.submit_proposal(once, [op], PEER_A, AT2)
+    assert same_peer["lines"] == rec["lines"] and len(same_peer["pending"]) == 1
+
+    confirmed = rr.submit_proposal(once, [op], PEER_B, AT2)
+    assert confirmed["pending"] == []
+    assert len(confirmed["lines"]) == 4
+    added = next(line for line in confirmed["lines"] if line["id"] == added_id)
+    assert added["checked"] is False
+    assert confirmed["declared_reviewed"] is None
+    assert rr.manifest_status(confirmed) == "partially_reviewed"
+    assert [line["checked"] for line in confirmed["lines"] if line["id"] != added_id] == [True, True, True]
+
+
+def test_an_append_on_a_reviewed_episode_waits_for_confirmation():
+    rec = checked_record()
+    op = {
+        "op": "add",
+        "id": rr.new_line_id(),
+        "after_line_id": None,
+        "line": {"start_ms": 8000, "end_ms": 9000, "text": "A closing line."},
+    }
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+    assert once["lines"] == rec["lines"]
+    assert len(once["pending"]) == 1
+
+
+def test_an_add_after_a_checked_line_waits_but_after_an_unchecked_line_applies():
+    rec = json.loads(json.dumps(record()))
+    rec["lines"][0]["checked"] = True
+    rec = rr.validate_record(rec)
+    after_checked = {
+        "op": "add",
+        "id": rr.new_line_id(),
+        "after_line_id": rec["lines"][0]["id"],
+        "line": {"start_ms": 2000, "end_ms": 2400, "text": "Inserted line."},
+    }
+    assert len(rr.submit_proposal(rec, [after_checked], PEER_A, AT)["pending"]) == 1
+    after_unchecked = {
+        "op": "add",
+        "id": rr.new_line_id(),
+        "after_line_id": rec["lines"][2]["id"],
+        "line": {"start_ms": 7200, "end_ms": 7600, "text": "Appended line."},
+    }
+    applied = rr.submit_proposal(rec, [after_unchecked], PEER_A, AT)
+    assert applied["pending"] == [] and len(applied["lines"]) == 4
+
+
+def test_a_stale_pending_entry_does_not_block_resubmitting_after_a_sibling_confirmation():
+    rec = checked_record()
+    edit0 = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    edit1 = edit_op(rec["lines"][1], text="Bring the lantern and map.")
+    once = rr.submit_proposal(rec, [edit0], PEER_A, AT)
+    both = rr.submit_proposal(once, [edit1], PEER_A, AT)
+    assert len(both["pending"]) == 2
+    confirmed = rr.submit_proposal(both, [edit1], PEER_B, AT2)
+    assert len(confirmed["pending"]) == 1
+    assert confirmed["pending"][0]["base"] != base_of(confirmed)
+
+    fresh = rr.submit_proposal(confirmed, [edit0], PEER_B, AT2)
+    assert len(fresh["pending"]) == 2
+    assert fresh["pending"][-1]["base"] == base_of(confirmed)
+    assert fresh["pending"][-1]["ops"][0]["line_id"] == rec["lines"][0]["id"]
+    assert fresh["pending"][-1]["ops"][0]["to"]["text"] == "The ferry leaves at noon."
+
+
+def test_a_stale_pending_entry_does_not_block_resubmitting_after_reconciliation():
+    rec = checked_record()
+    edit0 = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    once = rr.submit_proposal(rec, [edit0], PEER_A, AT)
+    reconciled = rr.reconcile(once, SUBTITLE, [CARDS[0], dict(CARDS[1], text="Changed second line."), CARDS[2]])
+    assert reconciled["pending"][0]["base"] != base_of(reconciled)
+
+    fresh = rr.submit_proposal(reconciled, [edit0], PEER_B, AT2)
+    assert fresh["pending"][-1]["base"] == base_of(reconciled)
+
+
+def test_prune_stale_pending_drops_entries_built_on_an_old_base():
+    rec = checked_record()
+    edit0 = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    edit1 = edit_op(rec["lines"][1], text="Bring the lantern and map.")
+    once = rr.submit_proposal(rec, [edit0], PEER_A, AT)
+    both = rr.submit_proposal(once, [edit1], PEER_A, AT)
+    confirmed = rr.submit_proposal(both, [edit1], PEER_B, AT2)
+    resubmitted = rr.submit_proposal(confirmed, [edit0], PEER_A, AT2)
+    assert len(resubmitted["pending"]) == 2
+
+    pruned = rr.prune_stale_pending(resubmitted)
+    assert len(pruned["pending"]) == 1
+    assert pruned["pending"][0]["base"] == base_of(confirmed)
+    assert pruned["pending"][0]["ops"][0]["line_id"] == rec["lines"][0]["id"]
+
+
+def test_an_add_with_a_dotted_child_line_id_is_refused():
+    rec = record()
+    dotted = f"{rec['lines'][0]['id']}.1"
+    op = {
+        "op": "add",
+        "id": dotted,
+        "after_line_id": rec["lines"][0]["id"],
+        "line": {"start_ms": 8000, "end_ms": 9000, "text": "A new spoken line."},
+    }
+    with pytest.raises(rr.ValidationError):
+        rr.submit_proposal(rec, [op], PEER_A, AT)
+
+
+def test_record_paths_refuse_bidi_controls_and_whitespace_only_segments():
+    assert not rr.is_safe_record_path("subtitles/Show/Season 01/Episode\u202e.review.json")
+    assert not rr.is_safe_record_path("subtitles/Show\u200e/Season 01/Episode.review.json")
+    assert not rr.is_safe_record_path("subtitles/ /Season 01/Episode.review.json")
+    assert not rr.is_safe_record_path("subtitles/Show/   /Episode.review.json")
+    pointer = {"path": "subtitles/Show/Season 01/Episode\u202e.review.json", "sha256": "33" * 32}
+    with pytest.raises(rr.ValidationError):
+        rr.validate_review_pointer(pointer)
+    with pytest.raises(rr.ValidationError):
+        rr.record_path("Maple Harbor Chronicles/Season 01/\u200e")
+    with pytest.raises(rr.ValidationError):
+        rr.record_path("Maple Harbor Chronicles/   /Maple Harbor Chronicles - S01E01")
+
+
+def test_an_empty_record_cannot_be_declared_reviewed():
+    rec = rr.new_record(EPISODE, SUBTITLE, [])
+    assert rec["lines"] == []
+    assert rr.manifest_status(rec) == "unreviewed"
+    with pytest.raises(rr.ValidationError):
+        rr.declare_reviewed(rec, PEER_A, AT)
+    claimed = json.loads(json.dumps(rec))
+    claimed["declared_reviewed"] = {
+        "by": PEER_A,
+        "at": AT,
+        "lines_digest": rec["lines_digest"],
+        "subtitle_fingerprint": rec["subtitle_fingerprint"],
+    }
+    assert rr.validate_record(claimed)["declared_reviewed"] is None
+    assert rr.manifest_status(claimed) == "unreviewed"

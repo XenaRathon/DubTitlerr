@@ -54,3 +54,33 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 ### Escalations
 
 None. The Linux worktree's `procoder check` runs the Python suite serially unless `.venv/bin` is prepended to `PATH`; with `PATH="$PWD/.venv/bin:$PATH"` the gate completed in 62.8s.
+
+### Critic fix round (eb3d518)
+
+Addressed all six findings (S1, S2, S3, N1, N2, N3), each with a test written first that failed before the fix:
+
+- S1: `_apply_to_record()` now preserves unrelated pending proposals instead of wiping `pending`; test `test_an_immediate_change_preserves_unrelated_pending_proposals`.
+- S2: `_referenced_existing_ids()` now counts an add's anchor (`after_line_id`, or the last line when null), so an add after a checked line or on a reviewed episode is held for a second distinct peer; tests `test_an_add_on_a_reviewed_episode_waits_for_a_second_distinct_peer`, `test_an_append_on_a_reviewed_episode_waits_for_confirmation`, `test_an_add_after_a_checked_line_waits_but_after_an_unchecked_line_applies`.
+- S3: removed the stale-pending poison check in `submit_proposal()` (stale explicit bases still raise `StaleBaseError`), added `prune_stale_pending()`, and updated the stale-base test; tests `test_a_stale_pending_entry_does_not_block_resubmitting_after_a_sibling_confirmation`, `test_a_stale_pending_entry_does_not_block_resubmitting_after_reconciliation`, `test_prune_stale_pending_drops_entries_built_on_an_old_base`.
+- N1: add ops reject dotted line IDs; test `test_an_add_with_a_dotted_child_line_id_is_refused`.
+- N2: `is_safe_record_path()` and `_episode_key()` reject Unicode Cc/Cf characters and whitespace-only segments; test `test_record_paths_refuse_bidi_controls_and_whitespace_only_segments`.
+- N3: empty records refuse declaration and drop a hand-written declaration, staying `unreviewed`; test `test_an_empty_record_cannot_be_declared_reviewed`. Chosen behaviour is refusal; flagged for confirmation before wiring #270/#294.
+- Docs updated: `docs/review-record-format.md`.
+
+Evidence: `.venv/bin/pytest -o addopts="" tests/test_review_record.py tests/test_dockerfile_copy.py -q` -> `57 passed in 1.04s`; `.venv/bin/pytest -q` -> exit 0. `PATH="$PWD/.venv/bin:$PATH" procoder check review_record.py tests/test_review_record.py docs/review-record-format.md` -> `procoder gate: 3 clean, 0 unformatted, 0 unchecked, 0 out of scope, 62 hygiene finding(s) (0 blocking)`, exit 0 (hygiene infos only: missing test docstrings and maintain complexity advisories). Final gate including this task file is run after formatting.
+
+## Review
+
+eb3d518 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-review-record/reviewer-eb3d518.json
+criteria 5/5 met
+
+eb3d518 critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261228-review-record/critic-eb3d518.json
+criteria 4/5 met; not met: 3 (Core edit/split/move_words confirmation and stale explicit-base refusal work, but three bugs break real pending/confirmation flows: S1 (_apply_to_record wipes unrelated pending proposals on checked lines), S2 (a single peer submitting an add op on a reviewed episode bypasses confirmation, drops declared_reviewed, wipes pending, and downgrades status to partially_reviewed), and S3 (a stale pending entry permanently blocks re-submitting the same ops on a new current base after sibling confirmation or reconcile).)
+
+1. [S1] `review_record.py:1003` — should-fix: _apply_to_record() hard-codes pending=[], so any immediate edit/split/add/remove on an unchecked line silently wipes all unrelated pending proposals on checked lines (inconsistent with the confirm path at line 1061 and reconcile() at line 525, which preserve pending). Reproduced: L0 checked with 1 pending edit, L1 unchecked edited by peer 2 -> len(pending) == 0. Notably tests/test_review_record.py:530 had to manually splice once['pending'] back onto moved to test stale pending handling. Preserve pending (or explicitly document and test pruning stale entries).
+2. [S2] `review_record.py:692` — should-fix: _referenced_existing_ids() inspects only edit, split, remove, and move_words, ignoring add (and after_line_id). Reproduced on a fully reviewed 2-line episode: a single peer submitting an add op after L0 applied immediately (pending=0, lines=3), dropped declared_reviewed, wiped pending, and downgraded manifest_status from reviewed to partially_reviewed. An add on a reviewed episode (or after a checked line) should require a second distinct peer or be held in pending; also note check_loss(rec, after_add) reports 'the reviewed declaration is gone'.
+3. [S3] `review_record.py:1042` — should-fix: submit_proposal() raises StaleBaseError whenever any entry in rec['pending'] has entry['base'] != current_base and entry['ops'] == normalized_ops, even when the caller submits against the NEW current_base (base=None or explicit current_base). Reproduced both after confirming a sibling pending edit on L1 and after reconcile() changed L1: the leftover stale pending entry for L0 permanently blocks re-submitting L0's edit on the new base, and the module exposes no helper to clear stale pending entries. Only a submission carrying a stale explicit base (or trying to confirm a stale pending entry) should fail; stale pending entries should not permanently poison fresh submissions on the current base.
+4. [N1] `review_record.py:610` — nit: For add ops, _validate_ops() checks only line_id.startswith('l_'), allowing dotted split-child IDs. Reproduced: an add op on a reviewed episode created line '<checked_id>.1', colliding with the deterministic split-child ID namespace. Reject '.' in newly added line IDs.
+5. [N2] `review_record.py:340` — nit: is_safe_record_path() checks only ord(char) < 0x20 or ord(char) == 0x7F and only trims the final segment. Reproduced: 'subtitles/Show/S1/Ep\u202e.review.json' and 'subtitles/ /S1/Ep.review.json' both return True. Reject Unicode Cf/bidi controls and whitespace-only segments.
+6. [N3] `review_record.py:1116` — nit: declare_reviewed() on a 0-line record yields manifest_status() == 'reviewed' because all([]) is True (reproduced). Confirm whether an empty subtitle should be refused for declaration before wiring #270/#294.
+7. [I1] `review_record.py:1` — info: Reviewer verdict reviewer-eb3d518.json confirmed against REVIEW_SHA eb3d518c56a83f7677a4107458bfd635d78c3a3b and criteria_sha256; it carried 0 findings so prior is empty.

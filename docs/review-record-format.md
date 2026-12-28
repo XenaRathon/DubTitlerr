@@ -23,8 +23,8 @@ manifest entry may point to it:
 The pointer is optional. A manifest entry with no `review` field is the legacy shape and
 downloads as before; a malformed pointer is refused. Record paths are relative,
 `subtitles/.../*.review.json`, with no traversal, absolute form, backslash, query,
-fragment, control character or encoded traversal. The subtitle files themselves carry no
-hidden metadata.
+fragment, control or Unicode format character (including bidi overrides), whitespace-only
+segment or encoded traversal. The subtitle files themselves carry no hidden metadata.
 
 ## Record schema
 
@@ -75,7 +75,9 @@ A declaration is:
 It is valid only while both bindings match and every line is `checked: true`. Otherwise
 validation drops it to `null` rather than trusting a stale claim. Declaring an episode
 marks every line checked and writes the declaration in the same write; it is never
-refused because lines were unchecked beforehand.
+refused because lines were unchecked beforehand. A record with no lines cannot be
+declared reviewed: `declare_reviewed()` refuses it, and a declaration on an empty record
+is dropped on validation.
 
 Validation is strict and bounded: records are limited to 1 MiB, 10,000 lines, 128
 operations per proposal, 4,096 characters of proposed text and 64 levels of JSON nesting.
@@ -158,26 +160,36 @@ add        {"op": "add", "id": "...", "after_line_id": "...", "line": {start_ms,
 remove     {"op": "remove", "line_id": "...", "from": {...}}
 ```
 
-Split part IDs must be the deterministic `parent.1`, `parent.2` children.
+Split part IDs must be the deterministic `parent.1`, `parent.2` children; an added line
+uses a fresh random `l_` ID with no `.` suffix, so it cannot collide with them.
 
 `change_sha256` is the canonical hash of the proposal's base
 (`lines_digest`, `subtitle_fingerprint`) plus its operations, so two installs submitting
 the identical visible change compute the same value.
 
-- A change touching no checked line publishes immediately after the normal checks.
+- A change touching no checked line publishes immediately after the normal checks, and
+  keeps any unrelated pending proposals.
 - A change touching any checked line is held in `pending` with one confirmation; the
   checked line is untouched, so a first submission alone changes nothing.
 - A second, different install peer submitting the identical `change_sha256` against the
   same base applies the whole proposal atomically: IDs are preserved, split children
   inherit checks, previously checked lines stay checked, the pending entry is removed and
   `declared_reviewed` is dropped because `lines_digest` changed.
+- An `add` touches its anchor line: `after_line_id`, or the last line of the record when
+  `after_line_id` is `null`. An add after a checked line, and any add on a fully reviewed
+  episode, is held in `pending` until a second distinct peer confirms; an add after an
+  unchecked line publishes immediately.
 - The same peer twice does not confirm. A different change on the same checked line and
   base is refused while one waits. A proposal built on a stale base is refused and never
   partially applies.
+- A stored pending entry whose base is no longer current can never be confirmed and does
+  not block fresh submissions built on the current base. `prune_stale_pending()` returns
+  the record with only current-base pending entries.
 
-A pending entry has `id`, `change_sha256`, `base`, `line_ids` (sorted every touched ID),
-`ops` and exactly one `confirmations` entry `{"peer", "at"}`. Confirmation by a second
-peer applies immediately rather than persisting two confirmations.
+A pending entry has `id`, `change_sha256`, `base`, `line_ids` (sorted every touched ID;
+for `add`, the new line and its explicit `after_line_id` anchor), `ops` and exactly one
+`confirmations` entry `{"peer", "at"}`. Confirmation by a second peer applies
+immediately rather than persisting two confirmations.
 
 ## Install peer token
 
