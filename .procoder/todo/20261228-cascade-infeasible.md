@@ -1,6 +1,6 @@
 # fix: one card that cannot be retimed must not poison the whole episode (#344)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -20,12 +20,39 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 
 ## Acceptance criteria
 
-- [ ] A test with invented words reproduces the poisoning before the fix and passes after it.
-- [ ] A card that cannot be retimed is degraded alone, with a logged warning and a QC record; the other cards are unchanged and do not overlap.
-- [ ] The saved failing episode produces a subtitle from its words file (checked, not committed).
-- [ ] `procoder check` and the Python suite pass.
+- [x] A test with invented words reproduces the poisoning before the fix and passes after it.
+- [x] A card that cannot be retimed is degraded alone, with a logged warning and a QC record; the other cards are unchanged and do not overlap.
+- [x] The saved failing episode produces a subtitle from its words file (checked, not committed).
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=321294eb0ba10ff2619366fe66200c85d0889b36911db440e4756d1a56096a06 -->
+
+Head: 8afcc26e728f03e77c41fe1a6851d709ea9ce252
+Criteria sha256: 49405aa0cd9c4aafb1669690009a6003427708cfaae253e26870e90c975a8603
+
+- reviewer: dubtitlerr-reviewer; review_sha ca5026fab1f88bf0663d77337da2059528e40783; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-cascade-infeasible/reviewer-ca5026f.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha ca5026fab1f88bf0663d77337da2059528e40783; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-cascade-infeasible/critic-ca5026f.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332622241/job/161855325550 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332622241/job/161855326058 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332622241/job/161855326163 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161855638575                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332628866/job/161855337859 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332628866/job/161855338761 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332628866/job/161855338361 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332628866/job/161855338486 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332628866/job/161855338336 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332628866/job/161855338560 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -82,6 +109,7 @@ criteria 4/4 met
 
 ca5026f critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-cascade-infeasible/critic-ca5026f.json
 criteria 4/4 met
+
 1. [N1] `reflow.py:676` — nit: When time_cards() invokes _fit_degraded_groups() and trailing cards merge, it discards _groups and returns fewer timings than input groups (verified: 3 groups -> 2 timings on R1 input; 7 -> 6 on a mid-episode dense cluster). reflow() calls _fit_degraded_groups() directly and no other non-test caller calls time_cards(), so production is safe; documenting that len(times) <= len(groups) prevents future zip(groups, times) callers from dropping trailing words.
 2. [N2] `reflow.py:576` — nit: When an infeasible dense cluster sits in the middle of an episode before normal tail cards, _fit_degraded_groups() merges the trailing card backward until timings validate (verified: 5 zero-duration cards at 1.0s + 2 cards at 1.2s/1.31s merged the last card). Timings stay valid, non-overlapping, and word-preserving, so this is non-blocking.
 3. [I1] `reflow.py:1` — info: Reviewer verdict reviewer-ca5026f.json confirmed against REVIEW_SHA ca5026fab1f88bf0663d77337da2059528e40783 and criteria_sha256; it carried 0 findings so prior is empty.
