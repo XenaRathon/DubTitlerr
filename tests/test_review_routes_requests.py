@@ -134,10 +134,12 @@ def test_delete_request_is_admin_only_and_removes_a_pending_request(env, capsys)
     assert capsys.readouterr().out == ""
 
 
-def test_delete_request_malformed_id_is_400(env):
-    status, payload = rs.route("DELETE", "/api/requests/../escape", {}, TOKEN)
-    assert status == 400 and "invalid request id" in payload["error"]
-    status, payload = rs.route("DELETE", "/api/requests/bad%20id", {}, TOKEN)
+@pytest.mark.parametrize(
+    "bad_id",
+    ["../escape", "bad%20id", "preflight", "20261012T100000Z-12345678", "20261012T100000.000000Z-12345678%0A"],
+)
+def test_delete_request_malformed_id_is_400(env, bad_id):
+    status, payload = rs.route("DELETE", f"/api/requests/{bad_id}", {}, TOKEN)
     assert status == 400 and "invalid request id" in payload["error"]
 
 

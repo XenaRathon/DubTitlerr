@@ -55,6 +55,16 @@ Implemented `DELETE /api/requests/<id>` and the Runs-page removal flow.
 
 None.
 
+### Fix round (2026-12-28)
+
+- `review_requests.py`: request ids are validated with `_REQUEST_ID_RE.fullmatch()` against the exact `YYYYmmddTHHMMSS.ffffffZ-hex8` form create produces; anything else (including `preflight`, short ids, uppercase hex and a trailing newline) is 400. `remove()` now finds the pending file from a `REQUESTS_DIR` directory listing and builds every path from that listing's entry name/path, not from the request input (CodeQL path-expression fix, no suppression comment). If writing/replacing the removed record fails after the claim rename, the tmp file is removed and the file is renamed back to pending so the queue never shows a false pending record in `removed/` and a retry works.
+- `gen_loop.sh`: CLI `finish` exits 2 when the request vanished; the missing-show-directory branch logs `vanished ... skipping` and continues the drain instead of stopping.
+- `web/src/pages/Runs.svelte`: all Remove buttons are disabled while one removal is in flight (`removing !== null`), matching `removeRequest()`'s guard.
+- `review_requests.py`: `list_requests()` docstring now includes `removed/`.
+- `docs/review-api-v1.md`: states the exact accepted request-id form.
+- Tests: added/updated Python tests for the exact-id 400 cases (including `preflight`, old short ids and trailing newline), rollback on failed write/replace, and the missing-show `next`→`finish` removal race; added a browser test that a removal disables every Remove button and asserts removal completes.
+- Evidence: TDD RED (new exact-id cases, rollback and gen-loop race tests failed before the fix). GREEN: full Python suite `.venv/bin/python -m pytest -o addopts= -q` -> `7443 passed, 1 skipped, 6 warnings in 120.72s`, EXIT=0; targeted `tests/test_review_requests.py tests/test_review_routes_requests.py tests/test_gen_loop_requests.py` -> `155 passed in 8.85s`; `ruff check`/`ruff format --check` clean on changed Python files. Web: `npm run format:check`, `npm run check` (0 errors/0 warnings), `npm test` (127 passed), `npm run test:bundle` (4 passed), and `npx playwright test tests/browser/runs.spec.ts` -> `36 passed` (desktop + mobile). Gate (`.venv/bin` on PATH so pytest uses the repo venv): `procoder check` -> `8 clean, 0 unformatted, 0 unchecked, 1 out of scope, 221 hygiene finding(s) (0 blocking)`, EXIT=0.
+
 ## Review
 
 64a7046 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-remove-queued-request/reviewer-64a7046.json
@@ -62,6 +72,7 @@ criteria 5/5 met
 
 64a7046 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-remove-queued-request/critic-64a7046.json
 criteria 5/5 met
+
 1. [N1] `review_requests.py:993` — nit: _REQUEST_ID_RE uses '$' with .match(), which in Python accepts a trailing newline. Verified: remove('abc\n', ...) returns 404 'request not found' instead of 400 'invalid request id'. Use .fullmatch() or '\Z'.
 2. [N2] `review_requests.py:1060` — nit: If writing tmp_path or calling os.replace(tmp_path, removed_path) fails after os.rename(pending_path, removed_path) (e.g. disk full), removed/<id>.json stays on disk with status 'pending', so list_requests() still shows it as pending while a retry of DELETE returns 409.
 3. [N3] `web/src/pages/Runs.svelte:426` — nit: disabled={removing === req.id} disables only the clicked row's button while removeRequest() silently ignores clicks on other rows via `if (removing) return;` (line 169); using `disabled={removing !== null}` matches the guard.

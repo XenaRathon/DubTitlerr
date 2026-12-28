@@ -113,7 +113,7 @@ operation; the worker's claim renames the same pending file to `.running` in one
 whichever runs first wins and the other fails with 409 (removal) or FileNotFoundError (claim).
 A removed request is kept with status `removed`, `removed_by`, `removed_at` and `finished_at`,
 is pruned with done and failed requests after seven days, and writes one audit-log line naming
-the request and the actor. A malformed id is refused with 400; a request that is running, done,
+the request and the actor. A malformed id (anything but the `YYYYmmddTHHMMSS.ffffffZ-hex8` request id form) is refused with 400; a request that is running, done,
 failed or already removed answers 409.
 
 ## Audio evidence

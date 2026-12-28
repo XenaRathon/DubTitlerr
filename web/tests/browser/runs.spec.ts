@@ -347,6 +347,46 @@ test('an admin can remove a pending request after confirming, and the removed st
   await expectNoAxeViolations(page);
 });
 
+test('removing one pending request disables every Remove button until the delete finishes', async ({
+  page,
+  request,
+}) => {
+  await openSignedIn(page, '#/runs');
+  await queue(page, 'Neon Harbor', '1');
+  await expect(page.locator('.runs-table tbody tr')).toHaveCount(1);
+  const second = await request.post('/api/requests', {
+    headers: { 'X-Api-Key': API_KEY },
+    data: { show: 'Neon Harbor', season: 2 },
+  });
+  expect(second.ok()).toBe(true);
+  await page.getByRole('button', { name: 'Refresh' }).click();
+  await expect(page.locator('.runs-table tbody tr')).toHaveCount(2);
+  let releaseDelete!: () => void;
+  const deleteGate = new Promise<void>((resolve) => {
+    releaseDelete = resolve;
+  });
+  let signalStarted!: () => void;
+  const deleteStarted = new Promise<void>((resolve) => {
+    signalStarted = resolve;
+  });
+  await page.route('**/api/requests/*', async (route) => {
+    if (route.request().method() !== 'DELETE') return route.continue();
+    signalStarted();
+    await deleteGate;
+    await route.continue();
+  });
+  const buttons = page.getByRole('button', { name: /^Remove request / });
+  await expect(buttons).toHaveCount(2);
+  page.once('dialog', (d) => void d.accept());
+  await buttons.first().click();
+  await deleteStarted;
+  await expect(buttons.first()).toBeDisabled();
+  await expect(buttons.nth(1)).toBeDisabled();
+  releaseDelete();
+  await expect(page.getByText(/Removed /)).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Remove request / })).toHaveCount(1);
+});
+
 test('a user sees no Remove button on pending requests', async ({ page, request }) => {
   const made = await request.post('/api/requests', {
     headers: { 'X-Api-Key': API_KEY },

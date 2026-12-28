@@ -638,7 +638,7 @@ def queue_rebuild(
 
 
 def list_requests(requests_dir: str | None = None, now: Any = None) -> list[dict]:
-    """List requests across requests_dir, done/, and failed/.
+    """List requests across requests_dir, done/, failed/, and removed/.
 
     Uses os.scandir only (no os.walk). Names sorted newest first, at most 200 files opened/parsed.
     """
@@ -990,7 +990,7 @@ def finish(
     return dest_path
 
 
-_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_REQUEST_ID_RE = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z-[0-9a-f]{8}")
 
 
 def _as_utc(now: datetime.datetime | float | None) -> datetime.datetime:
@@ -1016,25 +1016,40 @@ def remove(
     runs first wins and the other fails. A removed record is kept with status 'removed',
     removed_by and removed_at so list_requests shows it and prune ages it like done/failed.
     """
-    if not isinstance(req_id, str) or not _REQUEST_ID_RE.match(req_id):
+    if not isinstance(req_id, str) or _REQUEST_ID_RE.fullmatch(req_id) is None:
         raise Refused(400, "invalid request id")
     rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
-    pending_path = os.path.join(rdir, f"{req_id}.json")
+    expected_json = f"{req_id}.json"
+    expected_running = f"{req_id}.running"
     removed_dir = os.path.join(rdir, "removed")
-    removed_path = os.path.join(removed_dir, f"{req_id}.json")
-    running_path = os.path.join(rdir, f"{req_id}.running")
-    done_path = os.path.join(rdir, "done", f"{req_id}.json")
-    failed_path = os.path.join(rdir, "failed", f"{req_id}.json")
+
+    def find_file(directory: str, filename: str):
+        try:
+            for entry in os.scandir(directory):
+                if entry.is_file() and entry.name == filename:
+                    return entry
+        except OSError:
+            return None
+        return None
 
     def conflict_or_missing() -> Refused:
-        if any(os.path.exists(p) for p in (running_path, done_path, failed_path, removed_path)):
+        if (
+            find_file(rdir, expected_running) is not None
+            or find_file(os.path.join(rdir, "done"), expected_json) is not None
+            or find_file(os.path.join(rdir, "failed"), expected_json) is not None
+            or find_file(removed_dir, expected_json) is not None
+        ):
             return Refused(409, "request is not pending")
         return Refused(404, "request not found")
 
-    if os.path.exists(removed_path):
+    if find_file(removed_dir, expected_json) is not None:
         raise Refused(409, "request is not pending")
-    if not os.path.exists(pending_path):
+    pending_entry = find_file(rdir, expected_json)
+    if pending_entry is None:
         raise conflict_or_missing()
+    pending_path = pending_entry.path
+    filename = pending_entry.name
+    removed_path = os.path.join(removed_dir, filename)
     try:
         with open(pending_path, encoding="utf-8") as f:
             data = json.load(f)
@@ -1057,17 +1072,24 @@ def remove(
     data["removed_by"] = actor or "unknown"
     data["removed_at"] = removed_at
     data["finished_at"] = removed_at
-    tmp_path = os.path.join(removed_dir, f".{req_id}.tmp")
+    tmp_path = os.path.join(removed_dir, f".{filename[:-5]}.tmp")
     payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
-    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o664)
     try:
-        os.write(fd, payload)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    with contextlib.suppress(OSError):
-        os.chmod(tmp_path, 0o664)
-    os.replace(tmp_path, removed_path)
+        fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o664)
+        try:
+            os.write(fd, payload)
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        with contextlib.suppress(OSError):
+            os.chmod(tmp_path, 0o664)
+        os.replace(tmp_path, removed_path)
+    except Exception:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp_path)
+        with contextlib.suppress(OSError):
+            os.rename(removed_path, pending_path)
+        raise
     return 200, data
 
 
@@ -1508,6 +1530,9 @@ def main() -> None:
         reason = args[3] if len(args) > 3 else None
         try:
             finish(path, ok=ok, error=reason)
+        except FileNotFoundError:
+            print(f"request vanished before it could be finished: {path}", file=sys.stderr)
+            sys.exit(2)
         except Exception as e:
             print(f"error finishing request: {e}", file=sys.stderr)
             sys.exit(1)

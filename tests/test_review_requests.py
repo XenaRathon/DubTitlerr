@@ -1848,11 +1848,11 @@ def test_remove_only_pending_and_reports_running_done_failed_as_409(tmp_path):
     for subdir in ("done", "failed"):
         (req_dir / subdir).mkdir()
 
-    running_id = "20261012T100000Z-aaaaaaaa"
+    running_id = "20261012T100000.000000Z-aaaaaaaa"
     (req_dir / f"{running_id}.running").write_text(json.dumps({"id": running_id, "status": "running", "show": "S"}))
-    done_id = "20261012T100000Z-bbbbbbbb"
+    done_id = "20261012T100000.000000Z-bbbbbbbb"
     (req_dir / "done" / f"{done_id}.json").write_text(json.dumps({"id": done_id, "status": "done", "show": "S"}))
-    failed_id = "20261012T100000Z-cccccccc"
+    failed_id = "20261012T100000.000000Z-cccccccc"
     (req_dir / "failed" / f"{failed_id}.json").write_text(json.dumps({"id": failed_id, "status": "failed", "show": "S"}))
 
     for req_id in (running_id, done_id, failed_id):
@@ -1861,15 +1861,64 @@ def test_remove_only_pending_and_reports_running_done_failed_as_409(tmp_path):
         assert exc.value.status == 409, req_id
 
     with pytest.raises(Refused) as exc:
-        remove("20261012T100000Z-dddddddd", requests_dir=str(req_dir))
+        remove("20261012T100000.000000Z-dddddddd", requests_dir=str(req_dir))
     assert exc.value.status == 404
 
 
-@pytest.mark.parametrize("bad_id", ["", "..", ".hidden", "a/b", "bad id", "id%2f..", "x" * 200])
+@pytest.mark.parametrize(
+    "bad_id",
+    [
+        "",
+        "..",
+        ".hidden",
+        "a/b",
+        "bad id",
+        "id%2f..",
+        "x" * 200,
+        "preflight",
+        "20261012T100000Z-aaaaaaaa",
+        "20261012T100000.000000Z-aaaaaaaa\n",
+        "20261012T100000.000000Z-AAAAAAAA",
+        "20261012T100000.000000Z-gggggggg",
+    ],
+)
 def test_remove_malformed_id_is_400(tmp_path, bad_id):
     with pytest.raises(Refused) as exc:
         remove(bad_id, requests_dir=str(tmp_path / "requests"))
     assert exc.value.status == 400
+
+
+def test_remove_failure_after_claim_restores_the_pending_request(tmp_path, monkeypatch):
+    for fail_at in ("fsync", "replace"):
+        case_tmp = tmp_path / fail_at
+        case_tmp.mkdir()
+        req_dir, req_id = _pending_request(case_tmp, show=f"Show-{fail_at}")
+        pending = req_dir / f"{req_id}.json"
+        suffix = f"{req_id}.json"
+        real_replace = os.replace
+        real_fsync = os.fsync
+
+        def fail_replace(src, dst, suffix=suffix, real_replace=real_replace):
+            if str(dst).endswith(suffix):
+                raise OSError("disk full")
+            return real_replace(src, dst)
+
+        if fail_at == "fsync":
+            monkeypatch.setattr(review_requests.os, "fsync", lambda fd: (_ for _ in ()).throw(OSError("disk full")))
+        else:
+            monkeypatch.setattr(review_requests.os, "replace", fail_replace)
+        with pytest.raises(OSError):
+            remove(req_id, requests_dir=str(req_dir), actor="alice")
+        monkeypatch.setattr(review_requests.os, "fsync", real_fsync)
+        monkeypatch.setattr(review_requests.os, "replace", real_replace)
+        assert pending.exists() and json.loads(pending.read_text())["status"] == "pending"
+        assert not (req_dir / "removed" / f"{req_id}.json").exists()
+        if (req_dir / "removed").exists():
+            assert not any(p.name.endswith(".tmp") for p in (req_dir / "removed").iterdir())
+        listed = list_requests(requests_dir=str(req_dir))
+        assert [(r["id"], r["status"]) for r in listed] == [(req_id, "pending")]
+        status, doc = remove(req_id, requests_dir=str(req_dir), actor="alice")
+        assert status == 200 and doc["status"] == "removed"
 
 
 def test_claim_then_remove_leaves_exactly_the_claim(tmp_path):
@@ -1981,6 +2030,6 @@ def test_handle_delete_request_route(tmp_path):
     assert status == 400 and "invalid request id" in payload["error"]
 
     status, payload = handle(
-        "DELETE", "/api/requests/20261012T100000Z-00000000", {}, requests_dir=str(req_dir), anime_root=str(anime_root)
+        "DELETE", "/api/requests/20261012T100000.000000Z-00000000", {}, requests_dir=str(req_dir), anime_root=str(anime_root)
     )
     assert status == 404

@@ -281,7 +281,12 @@ EOF
 
 		if [ ! -d "$ANIME/$req_show" ]; then
 			echo "request show directory not found: $ANIME/$req_show"
-			if ! python3 "$APP_DIR"/review_requests.py finish "$req_path" fail "show directory not found" </dev/null 2>&1; then
+			python3 "$APP_DIR"/review_requests.py finish "$req_path" fail "show directory not found" </dev/null 2>&1 && finish_rc=0 || finish_rc=$?
+			if [ "$finish_rc" -eq 2 ]; then
+				echo "gen_loop: request $req_path vanished before it could be marked failed — skipping"
+				continue
+			fi
+			if [ "$finish_rc" -ne 0 ]; then
 				echo "gen_loop: failed to mark request $req_path as failed — stopping drain"
 				break
 			fi

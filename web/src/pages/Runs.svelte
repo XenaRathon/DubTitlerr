@@ -423,7 +423,7 @@
                     <button
                       class="secondary"
                       type="button"
-                      disabled={removing === req.id}
+                      disabled={removing !== null}
                       aria-label={`Remove request ${shortId(req.id)}`}
                       onclick={() => void removeRequest(req)}
                     >
