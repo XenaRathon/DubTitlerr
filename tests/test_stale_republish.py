@@ -706,6 +706,51 @@ def test_commit_transcription_records_the_video_identity_when_writing_words(tmp_
     assert captured.get("video") == video
 
 
+def test_write_words_records_a_supplied_video_identity_without_restatting(tmp_path):
+    generate = _generate()
+    _video, stem = _episode(tmp_path)
+    generate.write_words(
+        stem,
+        [{"text": "Hello.", "start": 0.0, "end": 1.0, "prob": 0.9, "seg": 0}],
+        [{"start": 0.0, "end": 1.0, "no_speech_prob": 0.1}],
+        1.0,
+        initial_prompt=generate.INITIAL_PROMPT,
+        video="/nonexistent/replaced.mkv",
+        video_identity=(1234, 5678.25),
+    )
+    with open(common.out_for(stem + common.WORDS_SUFFIX)) as f:
+        doc = json.load(f)
+    assert doc["video_size"] == 1234
+    assert doc["video_mtime"] == 5678.25
+
+
+def test_commit_transcription_passes_the_captured_identity_to_words_and_pending(tmp_path, monkeypatch):
+    import asr_result
+
+    generate = _generate()
+    video, stem = _episode(tmp_path)
+    os.remove(stem + SRT)
+    monkeypatch.setattr(generate, "audio_start_time", lambda *a: None)
+    monkeypatch.setattr(generate.punctuation, "restore", lambda *a, **k: None)
+    monkeypatch.setattr(generate, "_backend_name", lambda: "test")
+    monkeypatch.setattr(generate, "text_stages", lambda *a, **k: "ok")
+    captured = {}
+
+    def fake_write_words(stem_, words_, segments_, audio_duration_, **kwargs):
+        captured.update(kwargs)
+
+    monkeypatch.setattr(generate, "write_words", fake_write_words)
+    identity = generate._video_identity(video)
+    result = asr_result.ASRResult(
+        segments=[asr_result.ASRSegment(0.0, 1.0, "Hello.", words=[asr_result.ASRWord("Hello.", 0.0, 1.0, 0.9)])],
+        confidence_source="whisper",
+    )
+    assert generate._commit_transcription(video, stem, 0, stem + ".dubtitles.fail", result, 1.0, identity=identity) == "ok"
+    assert captured["video_identity"] == identity
+    pending = common.read_pending(stem)
+    assert (pending["size"], pending["mtime"]) == identity
+
+
 def test_a_replacement_after_rework_never_replays_the_old_videos_words(tmp_path, monkeypatch):
     generate = _generate()
     video, stem = _episode(tmp_path)

@@ -2311,6 +2311,35 @@ def test_a_zero_cue_transcription_is_a_failed_stage_and_keeps_the_old_subtitle(m
     assert not (tmp_path / "ep.dubtitles.fail").exists(), "a zero-cue failure should be retried, not poisoned"
 
 
+def test_a_video_replaced_during_punctuation_is_not_committed(monkeypatch, tmp_path):
+    """The identity checked before ASR must also be re-checked after punctuation.restore's
+    LLM calls, before anything binds the old transcript to the replacement video."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
+    old_srt = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    old_conf = (tmp_path / "ep.dubtitles.conf.json").read_text()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([seg]))
+
+    def replace_video_during_restore(words, segments, rec, **kwargs):
+        v.write_bytes(b"y" * 9000)
+
+    monkeypatch.setattr(generate.punctuation, "restore", replace_video_during_restore)
+
+    assert generate.process(str(v)) == "video-changed"
+    assert (tmp_path / "ep.eng.dubtitles.srt").read_text() == old_srt
+    assert (tmp_path / "ep.dubtitles.conf.json").read_text() == old_conf
+    assert not (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json.stale").exists()
+    assert not (tmp_path / "ep.dubtitles.words.json").exists()
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    assert v.stat().st_size == 9000
+
+
 def test_text_stages_refuses_to_write_an_empty_srt(tmp_path):
     """The text stage itself is the guard: an empty card list returns failed before any
     sidecar is written or a parked copy is dropped."""
