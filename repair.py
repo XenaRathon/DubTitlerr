@@ -1376,8 +1376,9 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
                 cw = card_split.card_words(words_doc, c["start"], c["end"])
                 split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
                 if split is None:
-                    unresolved.record(
+                    _record_once(
                         stem,
+                        queued,
                         "repair",
                         "verdict_unfittable",
                         original_text=c["text"],
@@ -1389,8 +1390,9 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
                 c["_split"] = split
             c["text"] = text
             return "rescued"
-        unresolved.record(
+        _record_once(
             stem,
+            queued,
             "repair",
             "verdict_owed",
             original_text=c["text"],
@@ -1405,8 +1407,9 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
             split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=True)
             if split is None:
-                unresolved.record(
+                _record_once(
                     stem,
+                    queued,
                     "repair",
                     "verdict_unfittable",
                     original_text=c["text"],
@@ -1419,8 +1422,9 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
         c["text"] = text
         return "rescued"
     if decisions.for_orig(store, c["text"]):
-        unresolved.record(
+        _record_once(
             stem,
+            queued,
             "repair",
             "verdict_owed",
             original_text=c["text"],
@@ -1489,6 +1493,25 @@ def record_stale_proposal(stem, c, proposal, approved_text=None):
         model=MODEL,
         avg_logprob=c.get("avg_logprob"),
     )
+    return True
+
+
+def _record_once(stem, queued, stage, reason, **fields):
+    """Append one repair-stage row unless ``queued`` already holds an identical one: same stage, reason, original text,
+    proposed text and source start, resolved or not.
+
+    A held episode is re-repaired on every merge pass, and each pass used to append another copy of the same rejected_guard,
+    no_reference, llm_empty, decision_unfittable or verdict_owed row. The queue grew without bound, and every append refreshed
+    the file's mtime, which is what the stalled-review alert reads, so that alert could never fire. ``queued`` is the
+    run-start snapshot of the episode's queue; repair visits each card once per run, so it catches re-runs. Returns True when
+    a row was written."""
+    if queued is None:
+        queued = unresolved.items(stem)
+    identity = (stage, reason, fields.get("original_text"), fields.get("proposed_text"), fields.get("source_start"))
+    for e in queued:
+        if (e.get("stage"), e.get("reason"), e.get("original_text"), e.get("proposed_text"), e.get("source_start")) == identity:
+            return False
+    unresolved.record(stem, stage, reason, **fields)
     return True
 
 
@@ -1756,8 +1779,9 @@ def _process_episode(conf_path):
             # The counter alone made this indistinguishable from "repair ran and found
             # nothing wrong". Record the card so a human can see WHICH lines went unrepaired
             # and judge whether the release simply has no fansub or the anchor logic missed.
-            unresolved.record(
+            _record_once(
                 stem,
+                _queued,
                 "repair",
                 "no_reference",
                 original_text=c["text"],
@@ -1821,8 +1845,9 @@ def _process_episode(conf_path):
                 verdict_owed += 1
                 continue
             llm_empty += 1
-            unresolved.record(
+            _record_once(
                 stem,
+                _queued,
                 "repair",
                 "llm_empty",
                 original_text=c["text"],
@@ -1899,8 +1924,9 @@ def _process_episode(conf_path):
             if split is None:
                 # Refused, and SAID SO. A verdict that vanishes silently is the failure this
                 # whole loop exists to prevent -- the reviewer would believe the line settled.
-                unresolved.record(
+                _record_once(
                     stem,
+                    _queued,
                     "repair",
                     "decision_unfittable",
                     original_text=c["text"],
@@ -1940,8 +1966,9 @@ def _process_episode(conf_path):
                 dismissed_large_change += bool(dismissed_fields)
                 guard_name = rejecting_guard(c["text"], new, ref, dur, gloss, prev_text=prev_text)
                 rejected_terminal_punct += guard_name == "terminal_punct"
-                unresolved.record(
+                _record_once(
                     stem,
+                    _queued,
                     "repair",
                     reason,
                     original_text=c["text"],
@@ -2074,8 +2101,9 @@ def _process_episode(conf_path):
             continue
         if not resolved["resolved"] or resolved["verdict"] == "reject":
             if not resolved["resolved"]:
-                unresolved.record(
+                _record_once(
                     stem,
+                    _queued,
                     "repair",
                     "verdict_owed",
                     original_text=c["text"],
@@ -2089,8 +2117,9 @@ def _process_episode(conf_path):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
             split = card_split.find_legal_split(text, c["start"], c["end"], cw, allow_over_cps=allow_over_cps)
             if split is None:
-                unresolved.record(
+                _record_once(
                     stem,
+                    _queued,
                     "repair",
                     "decision_unfittable",
                     original_text=c["text"],

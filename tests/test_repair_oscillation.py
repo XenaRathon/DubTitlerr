@@ -4,6 +4,8 @@ Sol's probe: unchanged original, successive model proposals X, Y, X with no huma
 superseded by Y; run 3 found X among the queue's history, so it neither reopened X nor retired Y: the SRT held X while the only
 pending question was Y, and an accept on Y released the review gate for a line nobody had reviewed."""
 
+import os
+
 import test_repair as tr
 
 import decisions
@@ -55,6 +57,27 @@ def test_an_accept_on_the_retired_proposal_does_not_release_the_hold(tmp_path, m
 def test_an_identical_rerun_still_queues_nothing_new(tmp_path, monkeypatch):
     stem = _run(tmp_path, monkeypatch, [X, X, X])
     assert len(_applied(stem)) == 1
+
+
+def test_an_identical_rerun_adds_no_queue_rows_and_keeps_mtime(tmp_path, monkeypatch):
+    """A held episode is re-repaired on every merge pass. An unchanged re-run must add no queue row, and must not touch the
+    queue file: its mtime is what the stalled-review alert reads, so an append here would hide a backlog forever."""
+    stem, conf_path = tr._one_target(tmp_path, "ep_rerun", text=ORIG)
+    monkeypatch.setattr(repair, "find_video", lambda s: str(tmp_path / "ep_rerun.mkv"))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 1.0, "the official sub")])
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: ({}, "Show"))
+    monkeypatch.setattr(repair, "glossary_for", lambda video: tr.gl())
+    monkeypatch.setattr(repair, "llm", lambda prompt, model=None: "")  # empty answer: the llm_empty row
+    repair.process(conf_path)
+    before = unresolved.items(stem)
+    assert [e["reason"] for e in before] == ["llm_empty"]
+    path = unresolved.path_for(stem)
+    old = 1_000_000_000  # long-stale mtime; any append would refresh it to now
+    os.utime(path, (old, old))
+    repair.process(conf_path)
+    repair.process(conf_path)
+    assert unresolved.items(stem) == before, "an identical re-run appended no row"
+    assert os.path.getmtime(path) == old, "an identical re-run left the queue file untouched"
 
 
 def test_a_settled_pair_is_not_reopened(tmp_path, monkeypatch):
