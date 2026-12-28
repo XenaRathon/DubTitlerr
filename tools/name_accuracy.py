@@ -14,8 +14,11 @@ anchor is sent to the model with production's prompt (``repair.build_prompt``); 
 through ``glossary.correct`` and production's accept gate (``repair.accept_repair``), and only an
 admitted repair replaces the card text. Non-target cards and refused repairs keep the conf text.
 Human verdicts and the secondary-model pass are not part of this measurement. Scoring compares each
-card against the reference lines overlapping its source window (untruncated); the prompt and accept
-gate use production's exact truncated, S-6-gated reference.
+spoken reference text (caption speaker labels and sound cues stripped) line by line against the
+cards overlapping that line taken together, so a name spoken once counts once and a neighbouring
+line's name is neither a miss nor an invention; the prompt and accept gate use production's exact
+truncated, S-6-gated reference. Reports carry a scoring version and ``compare`` refuses reports from
+different versions.
 
 Names are matched through the frozen per-source name list, never the pipeline glossary. The list
 is a JSON file (``{"names": [{"name": "Alder", "aliases": ["Aeldor"]}]}``) that a person builds or
@@ -59,7 +62,6 @@ Source manifest (JSON list, paths relative to the manifest file):
 from __future__ import annotations
 
 import argparse
-import difflib
 import hashlib
 import json
 import os
@@ -82,6 +84,8 @@ import tools.bakeoff as bakeoff  # noqa: E402
 import tools.repair_name_score as rns  # noqa: E402
 
 EPISODE_SECONDS = 22 * 60
+SCORING_VERSION = 2
+LEGACY_SCORING_VERSION = 1
 DEFAULT_MODEL = "LongCat-2.6-Flash-Preview"
 DEFAULT_OPENAI_URL = "https://api.longcat.chat/openai/v1/chat/completions"
 DEFAULT_PRICE_USD_PER_MTOK = {"input": 0.30, "output": 1.20, "cached_input": 0.006}
@@ -215,8 +219,10 @@ def load_reference_intervals(path):
 
 
 def reference_name_candidates(lines):
-    """Mined proper-name candidates in reference-track lines, most frequent first."""
-    text = "\n".join(line for line in lines if line)
+    """Mined proper-name candidates in reference-track lines, most frequent first.
+
+    Caption speaker labels and sound cues are not spoken text and are stripped first."""
+    text = "\n".join(cleaned for cleaned in (rns.spoken_text(line) for line in lines) if cleaned)
     bare, poss, midsentence = {}, {}, set()
     lower = {}
     mine_glossary.mine_text(text, bare, poss, midsentence, lower=lower)
@@ -258,60 +264,62 @@ def coverage_report(reference_lines, entries):
     }
 
 
-def _edit_distance_le1(a, b):
-    if a == b:
-        return True
-    if abs(len(a) - len(b)) > 1:
-        return False
-    if len(a) == len(b):
-        return sum(x != y for x, y in zip(a, b, strict=True)) <= 1
-    short, long = (a, b) if len(a) < len(b) else (b, a)
-    i = j = 0
-    skipped = False
-    while i < len(short) and j < len(long):
-        if short[i] == long[j]:
-            i += 1
-            j += 1
-        elif skipped:
-            return False
-        else:
-            skipped = True
-            j += 1
-    return True
+def _edit_distance(a, b):
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i]
+        for j, cb in enumerate(b, 1):
+            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb)))
+        previous = current
+    return previous[-1]
 
 
 def _spelling_variant(a, b):
+    """Whether reference spelling ``a`` looks like a close variant of show spelling ``b``.
+
+    A misspelling of a name is nearly the same word: same token count, at least five letters,
+    the same first letter, a similar length, and at most one edit per three letters. Loose
+    similarity alone paired ordinary words with unrelated names."""
     at, bt = rns._tokens(a), rns._tokens(b)
-    if not at or not bt or at == bt:
+    if not at or not bt or at == bt or len(at) != len(bt):
         return False
     a_norm, b_norm = " ".join(at), " ".join(bt)
-    if glossary.jellyfish is not None and glossary.jellyfish.jaro_winkler_similarity(a_norm, b_norm) >= 0.8:
-        return True
-    if len(at) == len(bt) == 1 and min(len(at[0]), len(bt[0])) >= 4 and _edit_distance_le1(at[0], bt[0]):
-        return True
-    if difflib.SequenceMatcher(None, a_norm, b_norm).ratio() >= 0.8:
-        return True
-    if len(at) == len(bt):
-        diffs = [(x, y) for x, y in zip(at, bt, strict=True) if x != y]
-        if len(diffs) == 1:
-            x, y = diffs[0]
-            if min(len(x), len(y)) >= 4 and _edit_distance_le1(x, y):
-                return True
-    return False
+    if min(len(a_norm), len(b_norm)) < 5 or a_norm[0] != b_norm[0]:
+        return False
+    if min(len(a_norm), len(b_norm)) / max(len(a_norm), len(b_norm)) < 0.8:
+        return False
+    if a_norm + "s" == b_norm or b_norm + "s" == a_norm:
+        return False
+    return _edit_distance(a_norm, b_norm) * 3 <= max(len(a_norm), len(b_norm))
 
 
 def _mismatch_candidates(reference_lines):
-    """Mined candidates plus sentence-initial proper names the miner skips."""
-    candidates, _counts = reference_name_candidates(reference_lines)
-    seen = set(candidates)
-    extra = []
-    for line in reference_lines:
-        for word in re.findall(r"[A-Z][A-Za-z'’\-]+", line or ""):
-            if word in seen or word.lower() in mine_glossary.COMMON or glossary.is_ordinary_word(word):
+    """Mined proper-name candidates plus sentence-initial proper names the miner skips.
+
+    Ordinary words (including a candidate whose lowercase form is written in the reference) and
+    caption cues are dropped: they are not spellings of show names."""
+    lines = [rns.spoken_text(line) for line in reference_lines]
+    lower_tokens = set()
+    for line in lines:
+        for token in re.findall(r"[^\W_]+", line or ""):
+            if token.islower():
+                lower_tokens.add(token.casefold())
+    candidates, _counts = reference_name_candidates(lines)
+    out, seen = [], set()
+    for word in candidates:
+        folded = word.casefold()
+        if folded in lower_tokens or word.lower() in mine_glossary.COMMON or glossary.is_ordinary_word(word):
+            continue
+        seen.add(word)
+        out.append(word)
+    for line in lines:
+        for word in re.findall(r"[A-Z][a-z'’\-]+", line or ""):
+            folded = word.casefold()
+            if word in seen or folded in lower_tokens or word.lower() in mine_glossary.COMMON or glossary.is_ordinary_word(word):
                 continue
             seen.add(word)
-            extra.append(word)
-    return candidates + extra
+            out.append(word)
+    return out
 
 
 def reference_mismatches(gloss, reference_lines):
@@ -319,47 +327,132 @@ def reference_mismatches(gloss, reference_lines):
     show_entries = rns.glossary_name_entries(gloss)
     if not show_entries:
         return []
-    ref_text = "\n".join(reference_lines)
+    ref_text = "\n".join(rns.spoken_text(line) for line in reference_lines if line)
     candidates = _mismatch_candidates(reference_lines)
     details, seen = [], set()
     for entry in show_entries:
+        if entry.name.casefold() in mine_glossary.COMMON or glossary.is_ordinary_word(entry.name):
+            continue
         if rns.present_indices(ref_text, [entry]):
             continue
-        show_tokens = {t for alias in entry.aliases for t in alias}
+        spellings = [entry.name, *(" ".join(alias) for alias in entry.aliases)]
         for cand in candidates:
-            cand_toks = rns._tokens(cand)
-            variant = bool(len(cand_toks) == 1 and any(_spelling_variant(cand, t) for t in show_tokens))
-            variant = variant or _spelling_variant(cand, entry.name)
-            if variant:
-                key = (entry.name, cand)
-                if key not in seen:
-                    seen.add(key)
-                    details.append({"show": entry.name, "reference": cand})
-                break
+            if not any(_spelling_variant(cand, spelling) for spelling in spellings):
+                continue
+            key = (entry.name, cand)
+            if key not in seen:
+                seen.add(key)
+                details.append({"show": entry.name, "reference": cand})
+            break
     return details
 
 
-def score_cards(cards, finished, refs, entries):
-    """(totals, per-card details) for the finished text of every card."""
+def _card_window(card):
+    if not isinstance(card, dict):
+        return None
+    a = card.get("source_start", card.get("start"))
+    b = card.get("source_end", card.get("end"))
+    if not isinstance(a, (int, float)) or isinstance(a, bool):
+        return None
+    if not isinstance(b, (int, float)) or isinstance(b, bool):
+        return None
+    return (a, b)
+
+
+def _neighbouring_line_indices(window, lines):
+    """Reference lines overlapping a card or immediately next to one that does."""
+    if not window or not lines:
+        return []
+    s0, e0 = window
+    overlaps = [k for k, (s, e, _text) in enumerate(lines) if e > s0 and s < e0]
+    chosen = set()
+    for k in overlaps:
+        chosen.update((k - 1, k, k + 1))
+    if not overlaps:
+        before = [k for k, (_s, e, _text) in enumerate(lines) if e <= s0]
+        after = [k for k, (s, _e, _text) in enumerate(lines) if s >= e0]
+        if before:
+            chosen.add(max(before, key=lambda k: lines[k][1]))
+        if after:
+            chosen.add(min(after, key=lambda k: lines[k][0]))
+    return [k for k in sorted(chosen) if 0 <= k < len(lines)]
+
+
+def score_cards(cards, finished, refs, entries, ivals=None):
+    """(totals, per-card details) for the finished text of every card.
+
+    With ``ivals`` each spoken name in a reference line is counted once against the cards whose
+    source windows overlap that line taken together: it is right if any of them has it. Without
+    ``ivals`` each card is classified against its own reference text. An added name is not
+    invented when a neighbouring reference line carries it."""
     totals = dict.fromkeys(ALL_COUNT_FIELDS, 0)
-    details = []
+    details, origs, fins, windows = [], [], [], []
     for i, card in enumerate(cards):
         orig = card.get("text", "") if isinstance(card, dict) else ""
+        if not isinstance(orig, str):
+            orig = ""
         fin = finished[i] if i < len(finished) and isinstance(finished[i], str) else orig
         ref = refs[i] if i < len(refs) and isinstance(refs[i], str) else ""
-        counts, names = rns.classify_line(ref, orig, fin, entries)
-        for field in COUNT_FIELDS:
-            totals[field] += counts[field]
+        origs.append(orig)
+        fins.append(fin)
+        windows.append(_card_window(card))
         details.append(
             {
                 "idx": i,
                 "orig": orig,
                 "ref": ref,
                 "finished": fin,
-                "names": names,
-                "counts": {field: counts[field] for field in COUNT_FIELDS},
+                "names": {},
+                "counts": dict.fromkeys(COUNT_FIELDS, 0),
             }
         )
+    if ivals is None:
+        for i in range(len(details)):
+            counts, names = rns.classify_line(details[i]["ref"], origs[i], fins[i], entries)
+            for field in COUNT_FIELDS:
+                totals[field] += counts[field]
+            details[i]["names"] = names
+            details[i]["counts"] = {field: counts[field] for field in COUNT_FIELDS}
+    else:
+        lines = sorted(
+            (s, e, rns.spoken_text(text)) for s, e, text in ivals if isinstance(s, (int, float)) and isinstance(e, (int, float))
+        )
+        orig_present = [rns.present_indices(text, entries) for text in origs]
+        fin_present = [rns.present_indices(text, entries) for text in fins]
+        line_present = [rns.present_indices(text, entries) for _s, _e, text in lines]
+        for k, (s, e, _text) in enumerate(lines):
+            overlapping = [i for i, w in enumerate(windows) if w and e > w[0] and s < w[1]]
+            if not overlapping:
+                continue
+            for entry_idx in sorted(line_present[k]):
+                entry = entries[entry_idx]
+                orig_hits = [i for i in overlapping if entry_idx in orig_present[i]]
+                fin_hits = [i for i in overlapping if entry_idx in fin_present[i]]
+                if not orig_hits and not fin_hits:
+                    kind, owner = "missed", overlapping[0]
+                elif not orig_hits:
+                    kind, owner = "fixed", fin_hits[0]
+                elif not fin_hits:
+                    kind, owner = "broken", orig_hits[0]
+                else:
+                    kind, owner = "unchanged_correct", fin_hits[0]
+                totals[kind] += 1
+                details[owner]["counts"][kind] += 1
+                details[owner]["names"][entry.name] = kind
+        for i in range(len(details)):
+            added = fin_present[i] - orig_present[i]
+            if not added:
+                continue
+            neighbour_entries = set()
+            for k in _neighbouring_line_indices(windows[i], lines):
+                neighbour_entries.update(line_present[k])
+            for entry_idx in sorted(added):
+                if entry_idx in neighbour_entries:
+                    continue
+                entry = entries[entry_idx]
+                totals["inserted"] += 1
+                details[i]["counts"]["inserted"] += 1
+                details[i]["names"][entry.name] = "inserted"
     totals["net"] = totals["fixed"] - totals["broken"] - totals["inserted"]
     totals["names_right"] = totals["fixed"] + totals["unchanged_correct"]
     totals["names_wrong"] = totals["broken"] + totals["missed"]
@@ -631,7 +724,7 @@ def measure_source(source, model, settings, key_env, cache, price):
     arc = glossary.arc_for(video)
     episode = ordering.episode_key(video)
     finished, refs, stats, meta = produce_finished_texts(cards, gloss, ivals, arc, episode, model, settings, key_env, cache)
-    counts, details = score_cards(cards, finished, refs, entries)
+    counts, details = score_cards(cards, finished, refs, entries, ivals=ivals)
     for row, m in zip(details, meta, strict=True):
         row.update({k: m[k] for k in ("target", "model_target", "admitted", "reused", "error", "empty")})
     ref_lines = [text for _, _, text in ivals]
@@ -807,6 +900,7 @@ def run_measurement(args):
     report = {
         "tool": "name_accuracy",
         "schema": 1,
+        "scoring_version": SCORING_VERSION,
         "created": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "model": args.model,
         "settings": {
@@ -916,7 +1010,17 @@ def _delta(old, new):
     return None
 
 
+def _report_scoring_version(report):
+    version = report.get("scoring_version") if isinstance(report, dict) else None
+    if isinstance(version, int) and not isinstance(version, bool):
+        return version
+    return LEGACY_SCORING_VERSION
+
+
 def compare_reports(old, new):
+    old_version, new_version = _report_scoring_version(old), _report_scoring_version(new)
+    if old_version != new_version:
+        _die(f"cannot compare reports from different scoring versions ({old_version} vs {new_version})")
     old_sources = old.get("sources") if isinstance(old, dict) else {}
     new_sources = new.get("sources") if isinstance(new, dict) else {}
     old_sources = old_sources if isinstance(old_sources, dict) else {}
@@ -939,6 +1043,7 @@ def compare_reports(old, new):
             "old": old.get("model") if isinstance(old, dict) else None,
             "new": new.get("model") if isinstance(new, dict) else None,
         },
+        "scoring_version": {"old": old_version, "new": new_version},
         "scopes": scopes,
     }
 
@@ -982,6 +1087,7 @@ def _fmt_coverage(cov):
 def format_markdown(report):
     lines = ["# Name accuracy in the finished subtitle", ""]
     lines.append(f"- model: `{report.get('model')}`")
+    lines.append(f"- scoring version: {report.get('scoring_version', LEGACY_SCORING_VERSION)}")
     settings = report.get("settings") or {}
     lines.append(
         f"- settings: url={settings.get('url')} max_tokens={settings.get('max_tokens')} "

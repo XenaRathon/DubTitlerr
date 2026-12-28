@@ -13,7 +13,8 @@ for that spelling is invisible: it never counts as present in the reference, so 
 glossary spelling cannot count as fixed (and if it was absent from the ASR line it counts as
 inserted). That is the deliberate cost of a glossary-driven score.
 
-Per target and name entry:
+Reference caption speaker labels and sound cues (``[NAME]``, ``[NAME laughing]``, ``(sighs)``, a
+leading ``NAME:``) are not spoken and are stripped before matching. Per target and name entry:
   fixed              in the reference, absent from the ASR line, present after repair
   broken             present in the ASR line and the reference, absent after repair
   inserted           present after repair only (in neither the ASR line nor the reference)
@@ -38,6 +39,8 @@ from dataclasses import dataclass
 
 COUNT_FIELDS = ("fixed", "broken", "inserted", "missed", "unchanged_correct")
 _TOKEN_RE = re.compile(r"[^\W_]+")
+_CAPTION_GROUP_RE = re.compile(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}")
+_SPEAKER_LABEL_RE = re.compile(r"^\s*[A-Z][A-Za-z0-9'\u2019\-]*(?:\s+[A-Z][A-Za-z0-9'\u2019\-]*){0,3}\s*:\s*")
 
 
 @dataclass(frozen=True)
@@ -51,6 +54,19 @@ class NameEntry:
 def _tokens(text):
     """Lower-cased alphanumeric word tokens (case- and punctuation-insensitive)."""
     return tuple(_TOKEN_RE.findall((text or "").casefold()))
+
+
+def spoken_text(text):
+    """Reference text without caption speaker labels and sound cues.
+
+    Caption tracks carry ``[NAME]``, ``[NAME laughing]``, ``(sighs)`` and a leading ``NAME:``
+    speaker label; none of those are spoken, so they must not count as names. Bracketed and
+    parenthesised cues are dropped wherever they sit, and a speaker label is dropped only at the
+    start of a line (a colon inside spoken dialogue stays)."""
+    text = "" if text is None else str(text)
+    text = _CAPTION_GROUP_RE.sub(" ", text)
+    lines = [_SPEAKER_LABEL_RE.sub("", line) for line in text.splitlines()]
+    return " ".join(" ".join(lines).split())
 
 
 def _add_alias(aliases, text):
@@ -116,7 +132,8 @@ def present_indices(text, entries):
 
 def classify_line(ref, orig, repaired, entries):
     """({count: n}, {name: status}) for one target line."""
-    in_ref, in_orig, in_rep = present_indices(ref, entries), present_indices(orig, entries), present_indices(repaired, entries)
+    in_ref = present_indices(spoken_text(ref), entries)
+    in_orig, in_rep = present_indices(orig, entries), present_indices(repaired, entries)
     counts = dict.fromkeys(COUNT_FIELDS, 0)
     names = {}
     for i, entry in enumerate(entries):
