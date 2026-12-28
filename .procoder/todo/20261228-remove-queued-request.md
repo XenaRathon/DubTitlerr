@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-28
 Type: code
 Review: full
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: approved 0.5.x batch; it waited for #107 and #251, both merged.
 Owns: review_requests.py, review_server.py, review_auth.py, gen_loop.sh, web/src/, web/tests/, tests/, docs/review-api-v1.md, changelog.d/, this file (Result only)
@@ -54,3 +54,16 @@ Implemented `DELETE /api/requests/<id>` and the Runs-page removal flow.
 ### Escalations
 
 None.
+
+## Review
+
+64a7046 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-remove-queued-request/reviewer-64a7046.json
+criteria 5/5 met
+
+64a7046 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-remove-queued-request/critic-64a7046.json
+criteria 5/5 met
+1. [N1] `review_requests.py:993` — nit: _REQUEST_ID_RE uses '$' with .match(), which in Python accepts a trailing newline. Verified: remove('abc\n', ...) returns 404 'request not found' instead of 400 'invalid request id'. Use .fullmatch() or '\Z'.
+2. [N2] `review_requests.py:1060` — nit: If writing tmp_path or calling os.replace(tmp_path, removed_path) fails after os.rename(pending_path, removed_path) (e.g. disk full), removed/<id>.json stays on disk with status 'pending', so list_requests() still shows it as pending while a retry of DELETE returns 409.
+3. [N3] `web/src/pages/Runs.svelte:426` — nit: disabled={removing === req.id} disables only the clicked row's button while removeRequest() silently ignores clicks on other rows via `if (removing) return;` (line 169); using `disabled={removing !== null}` matches the guard.
+4. [N4] `review_requests.py:641` — nit: list_requests() docstring still lists only requests_dir, done/, and failed/ and omits removed/.
+5. [I1] `gen_loop.sh:284` — info: Reviewer verdict reviewer-64a7046.json confirmed against REVIEW_SHA 64a704602c4d90f0ebd9924fc6f6f649cc8eb077 and criteria_sha256; it carried 0 findings so prior is empty. Note: if a show directory is missing and an admin removes that request between `next` and `finish` at line 284, finish exits 1 and stops the drain until the next pass.
