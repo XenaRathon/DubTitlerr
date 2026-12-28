@@ -1824,3 +1824,23 @@ def test_partial_stream_extraction_failure_is_not_recorded_as_done(tmp_path, mon
 
     monkeypatch.setattr(dsm, "extract", extract)
     assert dsm.build("fake.mkv", str(dub_srt), str(tmp_path / "out.ass")) == ("extract-failed", 0, 0)
+
+
+@pytest.mark.parametrize("partial_kind", ["header-only", "one-sign"])
+def test_nonzero_ffmpeg_exit_with_partial_ass_is_extract_failed(tmp_path, monkeypatch, partial_kind):
+    """A real extract_sub returning rc=1 after writing a partial ASS (empty header-only or
+    one truncated sign) must not let build() report no-signs or ok."""
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nDub line\n\n", encoding="utf-8")
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(common, "resolve_ssh_remote", lambda v: None)
+
+    def bad(cmd, **kw):
+        track = pysubs2.SSAFile()
+        if partial_kind == "one-sign":
+            track.events.append(pysubs2.SSAEvent(start=0, end=1000, text=r"{\pos(100,100)}partial", style="Default"))
+        track.save(cmd[-1])
+        return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"io error")
+
+    monkeypatch.setattr(common.subprocess, "run", bad)
+    assert dsm.build("fake.mkv", str(dub_srt), str(tmp_path / "out.ass")) == ("extract-failed", 0, 0)

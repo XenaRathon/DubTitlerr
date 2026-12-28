@@ -1462,7 +1462,10 @@ def eng_sub_tracks(video, sub_langs):
         )
         if getattr(r, "returncode", 0):
             raise RuntimeError(f"ffprobe exited {r.returncode}: {getattr(r, 'stderr', '') or ''}".strip())
-        streams = json.loads(r.stdout).get("streams", [])
+        payload = json.loads(r.stdout)
+        streams = payload.get("streams", []) if isinstance(payload, dict) else None
+        if not isinstance(streams, list) or not all(isinstance(st, dict) for st in streams):
+            raise ValueError("ffprobe returned malformed streams")
     except Exception as e:
         log("ffprobe failed:", video, e)
         raise SubtitleProbeError(f"ffprobe failed for {video}: {e}") from e
@@ -1765,28 +1768,39 @@ def extract_sub(video, idx, out):
         note_ssh_fallback(ssh_host, last_rc, last_tail, remote_video)
 
     def _run_extract(cmd):
+        def drop_out():
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+
         try:
-            subprocess.run(
+            proc = subprocess.run(
                 cmd,
                 capture_output=True,
                 stdin=subprocess.DEVNULL,
                 timeout=180,
             )
-            return True
         except Exception as e:
             log("ffmpeg extract failed:", video, idx, e)
-            try:
-                os.remove(out)
-            except OSError:
-                pass
-            return False
+            drop_out()
+            return "error"
+        rc = getattr(proc, "returncode", 0)
+        if rc:
+            log("ffmpeg extract failed:", video, idx, f"ffmpeg exited {rc}")
+            drop_out()
+            return "failed"
+        if not (os.path.exists(out) and os.path.getsize(out) > 0):
+            drop_out()
+            return "empty"
+        return "ok"
 
-    if not _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", "-c:s", "copy", out]):
+    copy_result = _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", "-c:s", "copy", out])
+    if copy_result == "ok":
+        return True
+    if copy_result == "error":
         return False
-    if not (os.path.exists(out) and os.path.getsize(out) > 0):
-        if not _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", out]):
-            return False
-    return os.path.exists(out) and os.path.getsize(out) > 0
+    return _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", out]) == "ok"
 
 
 def is_dialogue_event(ev: "pysubs2.SSAEvent", txt: str | None = None) -> bool:

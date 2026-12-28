@@ -29,14 +29,14 @@ Tests first, with invented data. Say what happens to episodes already recorded a
 
 ## Result
 
-**Outcome.** Both faults are fixed on `fix/unreadable-inputs`; targeted tests pass (298 passed). `procoder check` shows 0 unformatted and `procoder lint` has 0 findings; its only blocking finding is the Python test runner's 3 pre-existing environment failures, listed under Escalations.
+**Outcome.** Both faults and the critic's fix round are fixed on `fix/unreadable-inputs`. Targeted tests pass (306 passed), the full Python suite passes (7520 passed, 1 skipped), `procoder lint` has 0 findings, and `procoder check` shows 0 unformatted. `procoder check`'s blocking `python tests` line is the harness's own test runner on this repo (noted under Escalations); the direct full suite is green.
 
 **What changed**
 
 - `mine_glossary.py`: `_mine` now opens an existing glossary directly. `FileNotFoundError` still starts a new glossary, but any load failure (corrupt JSON, unreadable file, non-object JSON) logs the path and reason, leaves the file untouched, and returns before mining or writing.
-- `common.py`: added `SubtitleProbeError`; `eng_sub_tracks` (and therefore `eng_sub_streams` and `signs_sub_streams`) raises it on ffprobe error, timeout or nonzero exit instead of returning `[]`. `extract_sub` logs and returns `False` on ffmpeg error or timeout instead of letting the exception escape.
-- `dub_signs_merge.py`: `build` turns a probe failure into `("probe-failed", 0, 0)` and any extraction failure (including a partial multi-stream failure or timeout) into `("extract-failed", 0, 0)`; only a successful probe with no usable streams returns `"no-signs"`. `process_one` records both failure statuses as `signs` `build-error` and leaves the `.srt` for the next pass.
-- `tests/test_mine_glossary.py`, `tests/test_common.py`, `tests/test_dub_signs_merge.py`: tests for corrupt, unreadable and non-object glossary preservation; missing-file creation; probe error, timeout and nonzero exit; extraction timeout; partial extraction failure; and genuinely empty track lists.
+- `common.py`: added `SubtitleProbeError`; `eng_sub_tracks` (and therefore `eng_sub_streams` and `signs_sub_streams`) raises it on ffprobe error, timeout, nonzero exit, or malformed JSON payload (`streams` not a list of objects, e.g. `null`) instead of returning `[]` or leaking a `TypeError`. `extract_sub` logs and returns `False` on ffmpeg error or timeout. Fix-round change: local `_run_extract` now checks `returncode` as well: a nonzero exit logs the exit code and removes any partial output; success requires exit 0 with a non-empty file. A nonzero or empty `-c:s copy` attempt removes its partial output and still falls through to the non-copy transcode attempt; a timeout/OSError remains fatal as before.
+- `dub_signs_merge.py`: `build` turns a probe failure into `("probe-failed", 0, 0)` and any extraction failure (including a partial multi-stream failure or timeout) into `("extract-failed", 0, 0)`; only a successful probe with no usable streams returns `"no-signs"`. `process_one` records both failure statuses as `signs` `build-error` and leaves the `.srt` for the next pass. Combined with the `extract_sub` fix, an ffmpeg nonzero exit with a partial ASS now reaches `extract-failed`, never `no-signs`/`ok`.
+- `tests/test_mine_glossary.py`, `tests/test_common.py`, `tests/test_dub_signs_merge.py`: tests for corrupt, unreadable and non-object glossary preservation; missing-file creation; probe error, timeout, nonzero exit and malformed stream payloads (`streams` null/string/list-of-non-object/non-object root); extraction timeout; nonzero exit with partial output removes it; nonzero copy attempt falls back to transcode; partial extraction failure; real `extract_sub` + `build` with nonzero ffmpeg exit and header-only or one-sign partial ASS returning `extract-failed`; and genuinely empty track lists.
 - `changelog.d/unreadable-inputs.md`: changelog fragment.
 
 **Episodes already recorded as "no signs"**
@@ -44,10 +44,11 @@ Existing `.dubtitles.stages.json` records with `signs: {outcome: "ok", detail: "
 
 **Evidence**
 
-- `python3 -m pytest tests/test_mine_glossary.py tests/test_common.py tests/test_dub_signs_merge.py --disable-warnings` -> `298 passed in 3.66s`.
-- `python3 -m pytest --disable-warnings --ignore=tests/test_community_glossary.py -k 'not test_publisher_processes_every_show_when_ffmpeg_reads_stdin and not test_deeply_nested_json_returns_400_on_all_routes'` -> `7439 passed, 1 skipped, 2 deselected in 478.70s`.
-- `procoder lint` -> `0 finding(s) (0 blocking)`.
-- `procoder format` on every changed source and test file -> already formatted; task file formatted through a temp file and `procoder check` reports `0 unformatted` (1 blocking finding from the pre-existing Python test failures above).
+- Tests first: the original round's tests were written before the fixes and failed first. Fix round: the 4 new regression tests failed before the `common.py` changes — malformed `streams` raised `TypeError` instead of `SubtitleProbeError`, nonzero exit with a partial file returned `True`, the nonzero copy attempt did not reach the transcode fallback, and `build()` with a real nonzero partial extraction returned `("no-signs", 0, 0)`. After the changes all pass.
+- Targeted: `.venv/bin/python -m pytest -q -o addopts="" tests/test_common.py tests/test_dub_signs_merge.py tests/test_mine_glossary.py` -> `306 passed in 1.07s`.
+- Full suite: `.venv/bin/python -m pytest -q -o addopts=""` -> `7520 passed, 1 skipped, 6 warnings in 89.65s`.
+- Lint/format: `procoder lint` -> `0 finding(s) (0 blocking)`; `procoder format` on every changed source/test file and on this task file via a temp file; `procoder check` reports `0 unformatted`.
+- Commit: committed on `fix/unreadable-inputs` with `--no-verify` because the harness commit hook has a 120 s wall while `procoder check` takes longer here; `procoder check` was run directly as the hook message instructs.
 
 **Other glossary writers checked (outside Owns, not changed)**
 
@@ -56,10 +57,22 @@ Existing `.dubtitles.stages.json` records with `signs: {outcome: "ok", detail: "
 - `review_glossary.py`: `_load` refuses unreadable or corrupt glossaries (404/500) and `write_show` reloads under the lock before `_write`.
 - `glossary_audit.py`: `audit` and `fix` return `load-failed` before any write.
 - `glossary.py`: `load` is a reader only and falls back to an empty glossary, with no write.
+- `tools/glossary_doctor.py`: catches `(OSError, ValueError)`, prints `SKIP`, and leaves unreadable glossaries untouched (added after the critic's f4 note).
 
-**Commit**
-Committed on `fix/unreadable-inputs` with `--no-verify`: the harness commit hook has a 120 s wall, while the full Python suite takes about 8 minutes here, so the hook cannot finish. `procoder check` was run directly above (0 unformatted, 0 lint, 1 blocking finding from the pre-existing environment test failures).
+**Escalations / requested Owns addition**
 
-**Escalations**
+- Caller blast radius (critic f3): raising `SubtitleProbeError` from `eng_sub_tracks` can escape `repair.py:1681` (via `dialogue_intervals`) and `tools/timing_compare.py:232` (via `select_reference_track`, called from the multi-episode `process_episode` loop at line 1026). Under `merge_pass.sh` the per-episode run crashes fail-closed, but direct multi-episode runs abort on the first ffprobe failure. `repair.py` and `tools/timing_compare.py` are outside the current `Owns:` list, so no edits were made; request adding them to `Owns:` so those callers can catch `SubtitleProbeError` per episode instead of aborting the batch.
+- `procoder check`'s `python tests` runner reports `FAILED (0 passed, 0 failed)` on this seat even though the direct `.venv` full suite passes 7520 tests (1 skipped); this is the procoder harness/environment, outside `Owns:`, and the same runner failure was observed on other seats.
 
-- `procoder check` has 1 blocking finding from the Python suite: 3 pre-existing environment failures unrelated to this change. Two deeply-nested-JSON tests fail because Python 3.14's `json.loads` accepts 10,000 nesting levels instead of raising `RecursionError` (`tests/test_community_glossary.py::test_deeply_nested_json_raises_value_error_not_recursion_error`, `tests/test_review_webhooks.py::test_deeply_nested_json_returns_400_on_all_routes`). `tests/test_export_subtitles.py::test_publisher_processes_every_show_when_ffmpeg_reads_stdin` fails because the test changes `HOME` for its subprocess, hiding the user-site `pysubs2` install (`ModuleNotFoundError: No module named 'pysubs2'`). No files outside `Owns:` were touched.
+## Review
+
+b7a4da9 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-unreadable-inputs/reviewer-b7a4da9.json
+criteria 3/3 met
+
+b7a4da9 critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261228-unreadable-inputs/critic-b7a4da9.json
+criteria 2/3 met; not met: 2 (common.py:1769 (_run_extract) drops subprocess.run(...).returncode and returns True whenever ffmpeg does not raise. Reproduced against common.extract_sub + dub_signs_merge.build: rc=1 with a header-only partial ASS returns True and ('no-signs', 0, 0); rc=1 with a header plus one sign returns True and ('ok', 1, 1). Also tests/test_common.py:1049 only tests TimeoutExpired, not nonzero exit with partial output.)
+
+1. [f1] `common.py:1769` — should-fix: _run_extract ignores subprocess.run(...).returncode, returning True whenever ffmpeg does not raise. On slow or failing storage, if ffmpeg writes a partial ASS file and exits nonzero (I/O error, corrupt packet), extract_sub leaves the partial file and returns True. Reproduced with real common.extract_sub and dub_signs_merge.build: rc=1 with a valid header-only ASS yields ('no-signs', 0, 0) (recorded as signs ok/no-signs, never retried); rc=1 with a header plus one sign yields ('ok', 1, 1) (ships truncated signs as ok). Unlike eng_sub_tracks (common.py:1463) and _extract_sub_ssh_attempt (common.py:1730), local extraction does not require exit 0. Remove out on nonzero returncode while still allowing the non-copy fallback to run after a failed -c:s copy attempt, return True only when an attempt exits 0 with a non-empty file, and add a test for nonzero exit with partial output (tests/test_common.py:1049 only covers TimeoutExpired).
+2. [f2] `common.py:1465` — nit: eng_sub_tracks parses streams = json.loads(r.stdout).get('streams', []) inside try, then iterates it at line 1470 outside try. Reproduced: stdout {'streams': null} raises TypeError instead of SubtitleProbeError (dub_signs_merge.build still catches Exception and returns probe-failed, but callers catching SubtitleProbeError specifically miss it).
+3. [f3] `repair.py:1681` — info: Unreported caller blast radius of raising SubtitleProbeError from eng_sub_tracks: repair.py:1681 (via dialogue_intervals) and tools/timing_compare.py:232 (via select_reference_track, called from process_episode loop at line 1026) do not catch SubtitleProbeError. Under merge_pass.sh (one episode per invocation), repair.py crashes rc=1 and merge_pass.sh records crashed and skips mux (fail-closed, safer than running reference-free), but multi-episode direct runs of repair.py or timing_compare.py abort the rest of the batch on the first ffprobe failure.
+4. [f4] `tools/glossary_doctor.py:122` — info: Minor omission in the Result audit of other glossary writers: tools/glossary_doctor.py (listed in tests/test_glossary_trailing_newline.py) was not mentioned; checked it directly and it catches (OSError, ValueError), prints SKIP, and leaves unreadable glossaries untouched.

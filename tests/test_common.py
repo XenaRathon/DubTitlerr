@@ -16,6 +16,7 @@ import os
 import subprocess
 import tempfile
 import types
+from pathlib import Path
 
 import pysubs2
 import pytest
@@ -1055,3 +1056,46 @@ def test_extract_sub_timeout_returns_false_instead_of_raising(tmp_path, monkeypa
     monkeypatch.setattr(common.subprocess, "run", boom)
     out = tmp_path / "s.ass"
     assert common.extract_sub(str(tmp_path / "ep.mkv"), 1, str(out)) is False
+
+
+@pytest.mark.parametrize("stdout", ['{"streams": null}', '{"streams": "oops"}', '{"streams": [null]}', "[]"])
+def test_eng_sub_tracks_raises_probe_error_when_streams_is_malformed(stdout, monkeypatch):
+    def bad(cmd, **kw):
+        return types.SimpleNamespace(stdout=stdout, stderr="", returncode=0)
+
+    monkeypatch.setattr(common, "subprocess", types.SimpleNamespace(run=bad, DEVNULL=-3))
+    with pytest.raises(common.SubtitleProbeError):
+        common.eng_sub_tracks("fake.mkv", {"eng"})
+
+
+def test_extract_sub_nonzero_exit_with_partial_file_returns_false_and_removes_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "resolve_ssh_remote", lambda v: None)
+
+    def bad(cmd, **kw):
+        Path(cmd[-1]).write_text("[Script Info]\nScriptType: v4.00+\n", encoding="utf-8")
+        return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"io error")
+
+    monkeypatch.setattr(common.subprocess, "run", bad)
+    out = tmp_path / "s.ass"
+    assert common.extract_sub(str(tmp_path / "ep.mkv"), 1, str(out)) is False
+    assert not out.exists(), "the partial output from a failed ffmpeg attempt must be removed"
+
+
+def test_extract_sub_nonzero_copy_attempt_falls_back_to_transcode(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "resolve_ssh_remote", lambda v: None)
+    calls = []
+
+    def fake(cmd, **kw):
+        calls.append(cmd)
+        out = Path(cmd[-1])
+        if "-c:s" in cmd:
+            out.write_text("[Script Info]\npartial", encoding="utf-8")
+            return types.SimpleNamespace(returncode=1, stdout=b"", stderr=b"copy refused")
+        out.write_text("[Script Info]\nScriptType: v4.00+\n", encoding="utf-8")
+        return types.SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+
+    monkeypatch.setattr(common.subprocess, "run", fake)
+    out = tmp_path / "s.ass"
+    assert common.extract_sub(str(tmp_path / "ep.mkv"), 1, str(out)) is True
+    assert len(calls) == 2 and "-c:s" in calls[0] and "-c:s" not in calls[1]
+    assert out.read_text(encoding="utf-8").startswith("[Script Info]\nScriptType")
