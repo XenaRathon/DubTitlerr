@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-28
 Type: code
 Review: full
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder2), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: both lose data or output silently on unattended runs; slow storage on the live library makes the second likely.
 Owns: mine_glossary.py, common.py, dub_signs_merge.py, tests/, changelog.d/, this file (Result only)
@@ -76,3 +76,14 @@ criteria 2/3 met; not met: 2 (common.py:1769 (_run_extract) drops subprocess.run
 2. [f2] `common.py:1465` — nit: eng_sub_tracks parses streams = json.loads(r.stdout).get('streams', []) inside try, then iterates it at line 1470 outside try. Reproduced: stdout {'streams': null} raises TypeError instead of SubtitleProbeError (dub_signs_merge.build still catches Exception and returns probe-failed, but callers catching SubtitleProbeError specifically miss it).
 3. [f3] `repair.py:1681` — info: Unreported caller blast radius of raising SubtitleProbeError from eng_sub_tracks: repair.py:1681 (via dialogue_intervals) and tools/timing_compare.py:232 (via select_reference_track, called from process_episode loop at line 1026) do not catch SubtitleProbeError. Under merge_pass.sh (one episode per invocation), repair.py crashes rc=1 and merge_pass.sh records crashed and skips mux (fail-closed, safer than running reference-free), but multi-episode direct runs of repair.py or timing_compare.py abort the rest of the batch on the first ffprobe failure.
 4. [f4] `tools/glossary_doctor.py:122` — info: Minor omission in the Result audit of other glossary writers: tools/glossary_doctor.py (listed in tests/test_glossary_trailing_newline.py) was not mentioned; checked it directly and it catches (OSError, ValueError), prints SKIP, and leaves unreadable glossaries untouched.
+
+e2d4797 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-unreadable-inputs/reviewer-e2d4797.json
+criteria 3/3 met
+1. [f1] `repair.py:1681` — info: Carried over from critic f3 (outside Owns, escalated by coder): SubtitleProbeError from eng_sub_tracks is uncaught in repair.py:1681 (via dialogue_intervals) and tools/timing_compare.py:232 (via select_reference_track in its multi-episode loop), so direct multi-episode runs of those scripts abort on the first ffprobe failure; merge_pass.sh per-episode runs fail closed. Lead decision on adding those files to Owns.
+
+e2d4797 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-unreadable-inputs/critic-e2d4797.json
+criteria 3/3 met
+prior findings: f1 confirmed
+1. [f1] `common.py:1472` — nit: The loop over streams in eng_sub_tracks remains outside the try block, so malformed stream dicts still escape instead of raising SubtitleProbeError. Reproduced directly: missing 'index' raises KeyError, non-dict 'tags' raises AttributeError, integer 'language' raises AttributeError, and integer 'title' raises AttributeError in stream_title (common.py:1404). dub_signs_merge.build catches Exception and still returns ('probe-failed', 0, 0), so this never records no-signs; only callers catching SubtitleProbeError specifically miss it.
+2. [f2] `common.py:1790` — nit: _run_extract logs 'ffmpeg exited {rc}' without stderr (unlike eng_sub_tracks at common.py:1464 and _extract_sub_ssh_attempt at common.py:1731), losing the ffmpeg failure reason on unattended runs.
+3. [f3] `tools/name_accuracy.py:237` — info: Additional uncaught SubtitleProbeError caller not listed in the Result blast-radius escalation: load_reference_tracks calls common.eng_sub_tracks without catching SubtitleProbeError (invoked from lines 855 and 1127). Outside Owns; consistent with its existing fail-closed _die() handling on unreadable subtitle and glossary inputs.
