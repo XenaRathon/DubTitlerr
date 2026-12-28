@@ -561,6 +561,28 @@ def _time_cards_once(
     return list(zip(st, en, strict=False)), records
 
 
+def _fit_degraded_groups(
+    groups: list[list[dict]], audio_duration: float, tail_clamped: bool
+) -> tuple[list[list[dict]], list[tuple[float, float]], list[dict]]:
+    """Time ``groups`` with degradation; merge trailing cards until the result is valid.
+
+    A dense tail near ``audio_duration`` can leave several cards with no room for even one
+    SRT tick plus MIN_GAP each. ``_degrade_card`` may then truncate the asking card, but if
+    even that cannot fit, merging the last card into its predecessor is the only way to
+    keep every word in order with non-overlapping timings inside the media."""
+    hi = float(audio_duration)
+    cur = list(groups)
+    while cur:
+        times, records = _time_cards_once(cur, hi, tail_clamped, degrade=True)
+        if _fallback_times_valid(times, hi):
+            return cur, times, records
+        if len(cur) <= 1:
+            times, records = _repair_single_tail_times(times, records, hi)
+            return cur, times, records
+        cur = _merge_trailing_group(cur)
+    return cur, [], []
+
+
 def _fit_tail_groups_to_audio(groups: list[list[dict]], audio_duration: float, tail_clamped: bool) -> list[list[dict]]:
     """Merge trailing cards backward until a clamped tail fits inside the audio.
 
@@ -650,9 +672,10 @@ def time_cards(
             groups = _fit_tail_groups_to_audio(groups, hi, tail_clamped)
     else:
         groups = _clamp_groups_to_audio(groups, audio_duration)
-    times, records = _time_cards_once(groups, audio_duration, tail_clamped, degrade=True)
-    if tail_limited and not _fallback_times_valid(times, float(audio_duration)):
-        times, records = _repair_single_tail_times(times, records, float(audio_duration))
+    if audio_duration is not None and float(audio_duration) > 0.0:
+        _groups, times, records = _fit_degraded_groups(groups, float(audio_duration), tail_clamped)
+    else:
+        times, records = _time_cards_once(groups, audio_duration, tail_clamped, degrade=True)
     return times, records
 
 
@@ -973,9 +996,12 @@ def reflow(
         hi = float(audio_duration)
         groups = _fit_tail_groups_to_audio(groups, hi, tail_clamped)
     cards = []
+    if audio_duration is not None and float(audio_duration) > 0.0:
+        groups, times, cascades = _fit_degraded_groups(groups, float(audio_duration), tail_clamped)
+    else:
+        times, cascades = time_cards(groups, audio_duration, tail_clamped=tail_clamped, fit_tail=False)
     nxts = groups[1:] + [None]
     prevs = [None] + groups[:-1]
-    times, cascades = time_cards(groups, audio_duration, tail_clamped=tail_clamped, fit_tail=False)
     if cascade_log is not None:
         cascade_log.extend(cascades)
     for (start, end), g, nxt, prv in zip(times, groups, nxts, prevs, strict=False):

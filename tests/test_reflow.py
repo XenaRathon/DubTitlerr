@@ -721,6 +721,40 @@ def test_infeasible_forward_steal_degrades_only_the_blocked_card():
     assert degraded[0]["unfixable"] is True and degraded[0]["degraded"] is True
 
 
+def test_several_degraded_cards_at_the_audio_end_never_overlap():
+    """R1: when the remaining audio is shorter than MIN_GAP + one tick per card, the
+    cards that cannot hold their own slot must not all be forced onto the audio end."""
+    groups = [
+        [mkword("a" * 11, 9.915, 9.92, seg=0)],
+        [mkword("b" * 11, 9.93, 9.94, seg=0)],
+        [mkword("c" * 11, 9.99, 9.995, seg=0)],
+    ]
+    times, records = reflow.time_cards(groups, audio_duration=10.0)
+    assert times
+    for start, end in times:
+        assert start < end
+        assert end <= 10.0 + reflow.EPS
+    for (_s0, end0), (start1, _e1) in zip(times, times[1:], strict=False):
+        assert start1 - end0 >= reflow.MIN_GAP - reflow.EPS
+    assert any(r.get("unfixable") for r in records)
+
+
+def test_several_degraded_cards_at_the_audio_end_through_reflow_never_overlap():
+    words = [
+        mkword("Alpha one.", 9.915, 9.92, seg=0),
+        mkword("Beta two.", 9.93, 9.94, seg=0),
+        mkword("Gamma three.", 9.99, 9.995, seg=0),
+    ]
+    segs = [{"start": 9.915, "end": 9.995, "no_speech_prob": 0.1}]
+    cards = reflow.reflow(words, segs, audio_duration=10.0)
+    assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 10.0 + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
+
+
 def test_dense_chain_is_feasible_when_the_audio_length_is_unknown():
     times, _ = reflow.time_cards(_dense_no_slack_chain())  # audio_duration=None
     for (_a, b), (c, _d) in zip(times, times[1:], strict=False):

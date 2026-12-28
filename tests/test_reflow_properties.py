@@ -299,6 +299,71 @@ def test_bounded_audio_keeps_the_invariants_or_raises_with_full_accounting(seed)
             assert "residual_shift" not in r  # survive replacing both fields with literals.
 
 
+# --- Degraded cards near the audio end must stay ordered, inside it, and disjoint --
+
+
+def _mkword(text, start, end, seg=0):
+    return {"text": text, "start": start, "end": end, "prob": 0.9, "seg": seg}
+
+
+def test_degraded_cards_at_the_audio_end_never_overlap_across_random_inputs():
+    """R1 property: many cards squeezed into the last fraction of the audio cannot all
+    keep a slot. Whatever the fallback does (degrade, merge, truncate), the emitted
+    timings must stay positive, ordered and at least MIN_GAP apart inside the media."""
+    for seed in range(300):
+        rng = random.Random(seed)
+        hi = round(rng.uniform(1.0, 20.0), 3)
+        n = rng.randint(2, 6)
+        step = rng.choice([0.0, 0.001, 0.007, 0.02, 0.05, 0.1])
+        start0 = round(max(0.0, hi - rng.choice([0.04, 0.09, 0.2, 0.5])), 3)
+        groups = []
+        for i in range(n):
+            start = round(min(start0 + i * step, hi - 0.002), 3)
+            end = round(min(start + rng.choice([0.0, 0.005, 0.02]), hi), 3)
+            groups.append(
+                [
+                    _mkword(
+                        rng.choice(["Short.", "A longer line here.", "word word word word."]),
+                        start,
+                        end,
+                        seg=i,
+                    )
+                ]
+            )
+        times, records = reflow.time_cards(groups, audio_duration=hi)
+        assert times, seed
+        for start, end in times:
+            assert start < end, (seed, start, end)
+            assert start >= -reflow.EPS and end <= hi + reflow.EPS, (seed, start, end, hi)
+        for (_s0, end0), (start1, _e1) in zip(times, times[1:], strict=False):
+            assert start1 - end0 >= reflow.MIN_GAP - reflow.EPS, (seed, times)
+
+
+def test_degraded_cards_at_the_audio_end_through_reflow_keep_words_and_gaps():
+    """The same squeeze through the full grouping pipeline: every word survives in order
+    and the emitted cards stay inside the media with no overlap."""
+    for seed in range(120):
+        rng = random.Random(seed)
+        hi = round(rng.uniform(1.0, 12.0), 3)
+        n = rng.randint(2, 6)
+        step = rng.choice([0.0, 0.001, 0.01, 0.03, 0.08])
+        start0 = round(max(0.0, hi - rng.choice([0.05, 0.12, 0.3])), 3)
+        words = []
+        for i in range(n):
+            start = round(min(start0 + i * step, hi - 0.002), 3)
+            end = round(min(start + rng.choice([0.0, 0.004, 0.02]), hi), 3)
+            words.append(_mkword(f"Line {i}.", start, end, seg=0))
+        segments = [{"start": start0, "end": hi, "no_speech_prob": 0.1}]
+        cards = reflow.reflow(words, segments, audio_duration=hi)
+        assert cards, seed
+        assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()], seed
+        for c in cards:
+            assert c["start"] < c["end"], (seed, c["start"], c["end"])
+            assert c["end"] <= hi + reflow.EPS, (seed, c["end"], hi)
+        for prev, nxt in zip(cards, cards[1:], strict=False):
+            assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS, (seed, cards)
+
+
 # --- degenerate inputs -------------------------------------------------------
 
 
