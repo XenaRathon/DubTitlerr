@@ -25,6 +25,7 @@ if "faster_whisper" not in sys.modules:
 
 import asr_provider  # noqa: E402
 import asr_result  # noqa: E402
+import common  # noqa: E402
 import generate  # noqa: E402
 import settings_registry  # noqa: E402
 
@@ -175,7 +176,7 @@ def test_a_fake_provider_result_flows_through_generate_process(monkeypatch, tmp_
     monkeypatch.setattr(
         generate,
         "_commit_transcription",
-        lambda video, stem, idx, fail, segs, audio_duration: committed.append((segs, audio_duration)) or "ok",
+        lambda video, stem, idx, fail, segs, audio_duration, **kwargs: committed.append((segs, audio_duration)) or "ok",
     )
     video = tmp_path / "ep.mkv"
     video.write_bytes(b"x" * 1000)
@@ -201,6 +202,7 @@ def test_selecting_a_provider_whose_test_clip_has_no_word_timestamps_fails_befor
     monkeypatch.setenv("ASR_BACKEND", "fake")
     monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
     monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
     extracted = []
     monkeypatch.setattr(generate, "extract_wav", lambda *a, **k: extracted.append(a) or True)
     video = tmp_path / "ep.mkv"
@@ -512,16 +514,88 @@ def test_an_empty_transcript_is_accepted_and_not_resent_or_rebilled_on_the_next_
     video.write_bytes(b"x" * 1000)
     monkeypatch.setattr(generate, "WMODEL", generate._load_model())
 
-    assert generate.process(str(video)) == "ok"
+    assert generate.process(str(video)) == "failed"
     assert len(provider.requests) == 2
     assert [r.audio_path for r in provider.requests[:1]] == [str(test_clip)]
-    assert os.path.exists(tmp_path / "ep.dubtitles.words.json")
-    assert json.loads((tmp_path / "ep.dubtitles.conf.json").read_text()) == []
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.words.json").exists()
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    crash = json.loads((tmp_path / "ep.dubtitles.crash.json").read_text())
+    assert crash["consecutive_failures"] == 1
 
     monkeypatch.setenv("SKIP_IF_SRT", "1")
-    assert generate.process(str(video)) == "already-srt"
-    assert generate._preflight_video(str(video)) == "already-srt"
-    assert len(provider.requests) == 2, "a committed empty transcript must not be resent on the next sweep"
+    for _ in range(generate.HOSTED_RETRY_LIMIT - 1):
+        assert generate.process(str(video)) == "failed"
+    assert len(provider.requests) == 2 + (generate.HOSTED_RETRY_LIMIT - 1)
+    crash = json.loads((tmp_path / "ep.dubtitles.crash.json").read_text())
+    assert crash["consecutive_failures"] == generate.HOSTED_RETRY_LIMIT
+
+    for _ in range(3):
+        assert generate.process(str(video)) == "hosted-retry-capped"
+    assert generate._preflight_video(str(video)) == "hosted-retry-capped"
+    assert len(provider.requests) == 2 + (generate.HOSTED_RETRY_LIMIT - 1), "a capped empty transcript must not be resent"
+
+
+def test_a_hosted_empty_transcript_keeps_the_old_working_subtitle(monkeypatch, tmp_path, test_clip, register_provider):
+    provider = FakeProvider(clip_path=str(test_clip), empty_episode=True)
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
+    monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
+    monkeypatch.setattr(generate, "audio_start_time", lambda video, idx: None)
+
+    def fake_extract(video, idx, wav):
+        with open(wav, "wb") as f:
+            f.write(b"RIFF")
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    stamp_path = tmp_path / ("ep" + generate.STAMP_SUFFIX)
+    common.write_stamp(str(stamp_path), str(video))
+    stamp_mtime = stamp_path.stat().st_mtime
+    old_srt = tmp_path / "ep.eng.dubtitles.srt"
+    old_srt.write_text("old working subtitle")
+    os.utime(old_srt, (stamp_mtime - 60, stamp_mtime - 60))
+    monkeypatch.setattr(common, "TEXT_VERSION", common.TEXT_VERSION + 1)
+    monkeypatch.setattr(generate, "WMODEL", generate._load_model())
+
+    assert generate.process(str(video)) == "failed"
+    assert old_srt.read_text() == "old working subtitle"
+    assert not (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert json.loads((tmp_path / "ep.dubtitles.crash.json").read_text())["consecutive_failures"] == 1
+
+
+def test_a_hosted_sweep_of_only_no_english_audio_never_creates_the_provider(
+    monkeypatch, tmp_path, test_clip, register_provider, capsys
+):
+    provider = FakeProvider(clip_path=str(test_clip))
+    register_provider("fake", provider)
+    monkeypatch.setenv("ASR_BACKEND", "fake")
+    monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: None)
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
+    created = []
+    real_create = asr_provider.create_provider
+    monkeypatch.setattr(asr_provider, "create_provider", lambda name: created.append(name) or real_create(name))
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    out = capsys.readouterr().out
+    assert created == []
+    assert "no-eng-dub" in out
+    assert "hosted ASR sweep estimate" not in out
+    assert provider.requests == []
 
 
 def test_transcribe_wav_passes_duration_seconds_only_to_a_provider_model(monkeypatch):

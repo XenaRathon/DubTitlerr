@@ -87,7 +87,7 @@ def _wire_process_batch(
     monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
     committed = []
 
-    def fake_commit(video, stem, idx, fail, segs, duration):
+    def fake_commit(video, stem, idx, fail, segs, duration, **kwargs):
         committed.append(os.path.basename(video))
         try:
             os.remove(fail)
@@ -307,9 +307,10 @@ def test_main_faster_whisper_model_without_transcribe_batch_uses_process(tmp_pat
 
 def test_main_audiocpp_model_without_transcribe_batch_falls_back_to_process(tmp_path, monkeypatch, capsys):
     vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
     seen = []
 
-    def fake_process(v):
+    def fake_process(v, *args, **kwargs):
         seen.append(os.path.basename(v))
         return "ok"
 
@@ -450,3 +451,75 @@ def test_main_rejects_invalid_batch_size_with_a_named_error(tmp_path, monkeypatc
         _run_main(monkeypatch, tmp_path, vids, object(), batch_size=0, process_fn=lambda v: "ok")
     assert ei.value.code == 2
     assert "AUDIOCPP_BATCH_SIZE" in capsys.readouterr().out
+
+
+def test_a_batch_item_whose_video_changed_discards_the_result_and_restores_the_old_subtitle(tmp_path):
+    video = _video(tmp_path, "ep.mkv")
+    stem = os.path.splitext(video)[0]
+    old_srt = tmp_path / "ep.eng.dubtitles.srt"
+    old_content = "1\n00:00:00,000 --> 00:00:01,000\nOld.\n"
+    old_srt.write_text(old_content)
+    (tmp_path / "ep.eng.dubtitles.srt.stale").write_text(old_content)
+    old_srt.unlink()
+    fail = stem + ".dubtitles.fail"
+    open(fail, "w").close()
+    before = generate._video_identity(video)
+    _video(tmp_path, "ep.mkv")  # same path, new larger bytes
+    (tmp_path / "ep.mkv").write_bytes(b"y" * 5000)
+    item = (video, stem, 1, fail, str(tmp_path / "a.wav"), 1.0, [str(old_srt)], before)
+    results = {}
+
+    generate._commit_batch_item(item, [], results)
+
+    assert results[video] == "video-changed"
+    assert old_srt.read_text() == old_content
+    assert not os.path.exists(fail)
+    assert not (tmp_path / "ep.dubtitles.words.json").exists()
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("CUDA error: out of memory"), KeyboardInterrupt()])
+def test_prepare_batch_restores_parked_sidecars_when_a_later_item_aborts(tmp_path, monkeypatch, exc):
+    vids = [_video(tmp_path, "ep0.mkv"), _video(tmp_path, "ep1.mkv")]
+    srt_paths = []
+    for video in vids:
+        srt = os.path.splitext(video)[0] + ".eng.dubtitles.srt"
+        srt_paths.append(srt)
+        (tmp_path / (os.path.basename(srt) + ".stale")).write_text("old working subtitle")
+
+    def fake_preflight(video):
+        stem = os.path.splitext(video)[0]
+        return (stem, 1, stem + ".dubtitles.fail", [stem + ".eng.dubtitles.srt"])
+
+    def fake_extract(video, idx, wav):
+        if os.path.basename(video) == "ep1.mkv":
+            raise exc
+        with open(wav, "wb") as f:
+            f.write(b"wav")
+        return True
+
+    monkeypatch.setattr(generate, "_preflight_video", fake_preflight)
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(generate, "media_duration", lambda wav: 1.0)
+
+    with pytest.raises(type(exc)):
+        generate._prepare_batch(vids)
+
+    for srt in srt_paths:
+        assert os.path.exists(srt) and not os.path.exists(srt + ".stale")
+
+
+def test_main_audiocpp_model_without_transcribe_extracts_each_wav_once(tmp_path, monkeypatch, capsys):
+    vids = [_video(tmp_path, "ep0.mkv"), _video(tmp_path, "ep1.mkv")]
+    _wire_process_batch(monkeypatch)
+    extracted = []
+    real_extract = generate.extract_wav
+
+    def tracking_extract(video, idx, wav):
+        extracted.append(os.path.basename(video))
+        return real_extract(video, idx, wav)
+
+    monkeypatch.setattr(generate, "extract_wav", tracking_extract)
+
+    _run_main(monkeypatch, tmp_path, vids, object(), batch_size=4)
+
+    assert extracted == ["ep0.mkv", "ep1.mkv"]

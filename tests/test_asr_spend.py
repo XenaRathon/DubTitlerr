@@ -301,7 +301,8 @@ def test_main_logs_the_sweep_estimate_before_transcribing(monkeypatch, tmp_path,
         monkeypatch.setattr(generate, "load_glossary", lambda: None)
         monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "glossaries"))
         monkeypatch.setattr(generate, "GLOSS", {"show": "show"})
-        monkeypatch.setattr(generate, "process", lambda video: "ok")
+        # Real process() triggers lazy model/provider setup after preflight; emulate that here.
+        monkeypatch.setattr(generate, "process", lambda video: generate._ensure_model_loaded() or "ok")
         monkeypatch.setattr(sys, "argv", ["generate.py", *[str(video) for video in videos]])
 
         generate.main()
