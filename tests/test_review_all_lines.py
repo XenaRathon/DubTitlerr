@@ -150,7 +150,9 @@ def test_a_non_queued_line_can_be_corrected_and_the_record_round_trips(episode):
     assert store["card_rulings"] == [decided]
     assert store.get("decisions", []) == []
     # repair.py resolves the standalone ruling without a queue row.
-    ruling = decisions.ruling_for(store, "The ferry leaves at dawn.", episode=episode, line_start=6.0, queue=[], source_start=6.0)
+    ruling = decisions.ruling_for(
+        store, "The ferry leaves at dawn.", episode=episode, line_start=6.0, line_end=9.0, queue=[], source_start=6.0
+    )
     assert ruling["resolved"] is True and ruling["text"] == "The ferry departs at dawn."
     # The write-back ships the correction on Apply.
     applied = review_apply.apply_episode(episode, store, apply=True)
@@ -777,3 +779,159 @@ def test_plan_lines_and_apply_agree_when_this_episode_rejects_another_episodes_w
     review_apply.apply_episode(stem, store, apply=True)
     assert "Yeah." not in Path(stem + ".eng.dubtitles.srt").read_text()
     assert "Yes." in Path(stem + ".eng.dubtitles.srt").read_text()
+
+
+def test_card_identity_requires_episode_text_start_and_end():
+    ident = decisions.card_identity("/media/Show/Season 01/Test Show - S01E01", "Yes.", 6.0, 8.0)
+    assert ident is not None
+    assert ident == decisions.card_identity("/moved/Show/Season 01/Test Show - S01E01", "  yes. ", 6.0, 8.0)
+    assert ident != decisions.card_identity("/media/Show/Season 01/Test Show - S01E01", "Yes.", 6.0, 8.2)
+    assert decisions.card_identity("", "Yes.", 6.0, 8.0) is None
+    assert decisions.card_identity("/media/Show/Season 01/Test Show - S01E01", "", 6.0, 8.0) is None
+    assert decisions.card_identity("/media/Show/Season 01/Test Show - S01E01", "Yes.", 6.0, None) is None
+    assert decisions.card_identity("/media/Show/Season 01/Test Show - S01E01", "Yes.", None, 8.0) is None
+
+
+def test_queue_timing_that_matches_no_card_does_not_spill_onto_twins(tmp_path, monkeypatch):
+    """C2: source_end is part of the card identity, and an unmatched row names no card."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "No."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "No.",
+        "proposed_text": "No!",
+        "source_start": 6.0,
+        "source_end": 99.0,
+    }
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [entry])
+    queued = rs.handle_episode(stem)["entries"][0]
+    res = rs.handle_decide_batch(
+        stem,
+        [{"index": queued["index"], "id": queued["id"], "verdict": "accept"}],
+    )
+    assert res["saved"] == 1 and not res["errors"], res
+    store = _store()
+    assert not any(d.get("line_start") in (6.0, 10.0) for d in store.get("decisions", [])), store["decisions"]
+
+
+def test_restored_card_scoped_removal_keeps_its_exact_card_window(tmp_path, monkeypatch):
+    """C3: the pending restore inherits card_scoped so a shifted twin is not restored."""
+    cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    removal = rs.handle_episode(stem)["removals"][0]
+    assert rs.handle_restore(stem, removal["id"])["restored"] is True
+    pending = _store()["restores"][0]
+    assert pending.get("card_scoped") is True
+    removed, unmatched = decisions.match_removals_to_cards([pending], [{"start": 6.2, "end": 8.2, "text": "Yes."}])
+    assert removed == set() and len(unmatched) == 1
+
+
+def test_card_ruling_requires_both_ends_and_mux_does_not_apply_after_end_change(tmp_path, monkeypatch):
+    """C4: ruling_for matches the whole card identity and mux passes the card end."""
+    import mux
+
+    stem = _repeated_episode(tmp_path, monkeypatch)
+    store = decisions.record(
+        {},
+        "Yes.",
+        "Yes.",
+        "correct",
+        text="Yes, sir.",
+        episode=stem,
+        line_start=6.0,
+        line_end=8.0,
+        card_scoped=True,
+    )
+    assert (
+        decisions.ruling_for(store, "Yes.", episode=stem, line_start=6.0, line_end=8.0, queue=[], source_start=6.0)["text"]
+        == "Yes, sir."
+    )
+    assert decisions.ruling_for(store, "Yes.", episode=stem, line_start=6.0, queue=[], source_start=6.0) is None
+    assert decisions.ruling_for(store, "Yes.", episode=stem, line_start=6.0, line_end=9.0, queue=[], source_start=6.0) is None
+
+    # mux redelivery runs the same resolution with the card's end; a changed end must drop the ruling.
+    import reflow
+
+    video = tmp_path / "mux-ep.mkv"
+    video.write_bytes(b"video")
+    mux_stem = str(tmp_path / "mux-ep")
+    body = "Yes."
+    rendered = f"1\n00:00:06,000 --> 00:00:09,000\n{reflow.wrap_balance(body)}\n\n"
+    Path(mux_stem + ".dubtitles.conf.json").write_text(json.dumps([{"start": 6.0, "end": 9.0, "text": body}]))
+    Path(mux_stem + ".dubtitles.repair-summary.json").write_text(json.dumps({"repaired": 0, "repaired_lines": []}))
+    stamp = {"sidecar": "mux-ep.eng.dubtitles.srt", "sidecar_size": len(rendered.encode("utf-8"))}
+    monkeypatch.setattr(mux, "_revive_stored_copy", lambda *_a, **_k: None)
+    monkeypatch.setattr(mux.decisions, "decisions_for", lambda _path, *a, **k: (store, "Test Show"))
+    assert mux._rebuild_deleted_sidecar(mux_stem, str(video), stamp) is True
+    srt = Path(mux_stem + ".eng.dubtitles.srt").read_text()
+    assert "Yes, sir." not in srt and body in srt
+
+
+def test_removing_two_cards_sharing_a_start_keeps_both_by_their_ends(tmp_path, monkeypatch):
+    """C5: removal identity and dedupe include the card end."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 6.0, "end": 9.0, "text": "Yes."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    first = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": first["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    opened = rs.handle_episode(stem)
+    assert len(opened["lines"]) == 1
+    second = opened["lines"][0]
+    res = rs.handle_lines(stem, [{"id": second["id"], "verdict": "remove", "reason": "lyrics"}])
+    assert res["saved"] == 1 and not res["errors"], res
+    store = _store()
+    removals = decisions.removals_for(store, stem)
+    assert sorted(r.get("line_end") for r in removals) == [8.0, 9.0]
+    assert len({decisions.removal_id(r) for r in removals}) == 2
+    assert rs.handle_episode(stem)["removals"] and len(rs.handle_episode(stem)["removals"]) == 2
+
+
+def test_accept_ruling_agrees_between_plan_and_apply(tmp_path, monkeypatch):
+    """C6: an episode accept is authoritative over another episode's show-wide correction."""
+    cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    sibling = _add_sibling_episode(stem, monkeypatch, cards, name="Test Show - S01E02")
+    store = decisions.record({}, "Yes.", "Yes?", "correct", text="Yeah.", episode=sibling, line_start=6.0)
+    store = decisions.record(store, "Yes.", "Yes?", "accept", text="Yes?", episode=stem, line_start=6.0)
+    planned = review_apply.plan_lines(stem, store, [])
+    assert [card["text"] for card in planned["cards"]] == ["Yes?"]
+    review_apply.apply_episode(stem, store, apply=True)
+    srt = Path(stem + ".eng.dubtitles.srt").read_text()
+    assert "Yes?" in srt and "Yeah." not in srt
+
+
+def test_apply_after_a_card_change_with_nothing_left_to_apply_refreshes_the_record(tmp_path, monkeypatch):
+    """C1 and the whole walk: remove -> apply -> restore -> apply -> declare -> card change -> apply -> declare."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    _apply(stem)
+    removal = rs.handle_episode(stem)["removals"][0]
+    assert rs.handle_restore(stem, removal["id"])["restored"] is True
+    _apply(stem)
+    assert rs.handle_declare(stem)["declared"] is True
+
+    rows = json.loads(Path(stem + rs.CONF_SUFFIX).read_text())
+    rows[1]["text"] = "Not yet."
+    Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(rows))
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["declared_reviewed"] is None
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+
+    applied = _apply(stem)
+    assert not applied.get("error"), applied
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["can_declare"] is True, opened["review"]
+    assert rs.handle_declare(stem)["declared"] is True

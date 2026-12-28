@@ -1150,6 +1150,7 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
                         orig_text,
                         episode=stem,
                         line_start=start,
+                        line_end=end,
                         queue=queued,
                         source_start=card.get("source_start", start),
                     )

@@ -111,6 +111,22 @@ def _same_episode(left, right) -> bool:
     return bool(a) and a == b
 
 
+def card_identity(episode, text, start, end):
+    """The ONE identity of a card: episode, normalised text, start and end.
+
+    Every part is required: no optional end, no partial identity. Times are compared at
+    SRT's millisecond resolution. Returns None when any part is missing or unusable so a
+    caller can fail closed instead of matching a wider card than the one named.
+    """
+    ep = _episode_tail(episode)
+    o = key(text)
+    s = _optional_number(start)
+    e = _optional_number(end)
+    if not ep or not o or s is None or e is None:
+        return None
+    return (ep, o, int(round(s * 1000)), int(round(e * 1000)))
+
+
 def removal_line_matches(entry: dict, line_start) -> bool:
     """Whether a stored removal's line marker matches a requested line start.
 
@@ -125,11 +141,16 @@ def removal_line_matches(entry: dict, line_start) -> bool:
 def removal_matches_card(removal: dict, text: str, start=None, end=None) -> bool:
     """Whether a removal audit entry targets this exact card occurrence.
 
-    The original text must match the store key, and the stored start time is REQUIRED: a
-    removal recorded without a time cannot safely pick one of possibly several identical
-    cards. When the removal also stores an end time, it must match too."""
+    Card-scoped removals use the shared card identity (episode, text, start, end); legacy
+    removals keep their tolerant start/end match so older stores keep working."""
     if not isinstance(removal, dict) or removal.get("orig") != key(text):
         return False
+    if removal.get("card_scoped") is True:
+        stored = card_identity(
+            removal.get("episode"), removal.get("orig", ""), removal.get("line_start"), removal.get("line_end")
+        )
+        wanted = card_identity(removal.get("episode"), text, start, end)
+        return stored is not None and wanted is not None and stored == wanted
     old_start = _optional_number(removal.get("line_start"))
     new_start = _optional_number(start)
     if old_start is None or new_start is None or abs(old_start - new_start) > 0.001:
@@ -162,32 +183,35 @@ def _tolerant_removal_text(text) -> str:
 def _removal_candidates(removal: dict, cards: list) -> list:
     """Card indices whose text and timing name this exact removal.
 
-    A removal recorded from Show all lines carries ``card_scoped: True`` and is keyed by the
-    whole card window: start and end within 0.001 s. Earlier/queue removals keep their
+    A removal recorded from Show all lines carries ``card_scoped: True`` and is matched by
+    :func:`card_identity` (episode, text, start AND end). Earlier/queue removals keep their
     original 0.25 s start tolerance so a reflow shift still finds its line; punctuation and
-    apostrophe differences stay tolerated for both."""
+    apostrophe differences stay tolerated for them."""
     old_start = _optional_number(removal.get("line_start"))
     old_end = _optional_number(removal.get("line_end"))
     orig = _tolerant_removal_text(removal.get("orig", ""))
     if old_start is None or not orig:
         return []
     card_scoped = removal.get("card_scoped") is True
+    if card_scoped:
+        wanted = card_identity(removal.get("episode"), removal.get("orig", ""), old_start, old_end)
+        if wanted is None:
+            return []
     out = []
     for ci, card in enumerate(cards):
         if not isinstance(card, dict):
+            continue
+        if card_scoped:
+            if card_identity(removal.get("episode"), card.get("text", ""), card.get("start"), card.get("end")) != wanted:
+                continue
+            out.append(ci)
             continue
         if _tolerant_removal_text(card.get("text", "")) != orig:
             continue
         start = _optional_number(card.get("start"))
         if start is None:
             continue
-        if card_scoped:
-            end = _optional_number(card.get("end"))
-            if abs(old_start - start) > 0.001:
-                continue
-            if old_end is not None and (end is None or abs(old_end - end) > 0.001):
-                continue
-        elif abs(old_start - start) > REMOVAL_START_TOLERANCE:
+        if abs(old_start - start) > REMOVAL_START_TOLERANCE:
             continue
         out.append(ci)
     return out
@@ -249,7 +273,9 @@ def record_removal(
     if not o or not ep or (reason and reason not in REMOVE_REASONS):
         return store
     ls, le = _optional_number(line_start), _optional_number(line_end)
-    _clear_restores(store, o, p, ep, ls)
+    if card_scoped and (ls is None or le is None):
+        return store
+    _clear_restores(store, o, p, ep, ls, le)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
     if card_scoped:
         entry["card_scoped"] = True
@@ -262,15 +288,21 @@ def record_removal(
     if note:
         entry["note"] = str(note)
     entries = store.setdefault("removals", [])
+    new_identity = card_identity(ep, o, ls, le)
     for i, e in enumerate(entries):
-        if (
+        if not (
             isinstance(e, dict)
             and e.get("orig") == o
             and e.get("proposed") == p
             and e.get("verdict") == REMOVE_VERDICT
             and _same_episode(e.get("episode", ""), ep)
-            and _same_line(e, ls)
         ):
+            continue
+        if new_identity is not None:
+            same_card = card_identity(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end")) == new_identity
+        else:
+            same_card = _same_line(e, ls) and _optional_number(e.get("line_end")) is None and le is None
+        if same_card:
             entries[i] = entry
             return store
     entries.append(entry)
@@ -287,17 +319,26 @@ def removals_for(store: dict, episode) -> list:
 
 
 def removal_id(removal: dict) -> str:
-    """A stable handle for one stored removal: its episode, pair and line occurrence.
+    """A stable handle for one stored removal: its card identity plus its pair.
 
     Not a list position: a removal list changes as verdicts are added and replaced, and a
     stale page must name the same removal or be refused. The fields are the ones
     :func:`record_removal` replaces on, so editing the reason or note keeps the identity."""
     if not isinstance(removal, dict):
         return ""
-    ls = _optional_number(removal.get("line_start"))
-    if ls is not None:
-        ls = round(ls, 6) + 0.0
-    payload = [list(_episode_tail(removal.get("episode", ""))), removal.get("orig", ""), removal.get("proposed", ""), ls]
+    ident = card_identity(removal.get("episode", ""), removal.get("orig", ""), removal.get("line_start"), removal.get("line_end"))
+    if ident is None:
+        ls = _optional_number(removal.get("line_start"))
+        le = _optional_number(removal.get("line_end"))
+        payload = [
+            list(_episode_tail(removal.get("episode", ""))),
+            removal.get("orig", ""),
+            removal.get("proposed", ""),
+            None if ls is None else round(ls, 6) + 0.0,
+            None if le is None else round(le, 6) + 0.0,
+        ]
+    else:
+        payload = [list(ident[0]), ident[1], ident[2], ident[3], removal.get("proposed", "")]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()[:24]
 
 
@@ -340,6 +381,7 @@ def restore_removal(store: dict, episode, removal_id_value) -> dict | None:
             "episode": str(entry.get("episode") or episode).strip(),
             "line_start": entry.get("line_start"),
             "line_end": entry.get("line_end"),
+            "card_scoped": True if entry.get("card_scoped") is True else None,
             "removal_id": removal_id_value,
             "restored_at": time.time(),
         }
@@ -365,7 +407,18 @@ def consume_restores(store: dict, removal_ids) -> int:
     return dropped
 
 
-def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
+def _same_occurrence(entry: dict, episode, orig, line_start, line_end=None) -> bool:
+    """Whether a stored entry names this occurrence: full card identity when both ends
+    exist, legacy start-only match otherwise."""
+    stored_end = _optional_number(entry.get("line_end")) if isinstance(entry, dict) else None
+    if stored_end is not None and line_end is not None:
+        return card_identity(entry.get("episode"), entry.get("orig"), entry.get("line_start"), stored_end) == card_identity(
+            episode, orig, line_start, line_end
+        )
+    return _same_line(entry, line_start)
+
+
+def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None, line_end=None) -> None:
     """A new verdict on this scope cancels any pending restore of the same line pair."""
     entries = store.get("restores")
     if not entries or not episode:
@@ -377,7 +430,7 @@ def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None) 
     for e in entries:
         same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
         if same and _same_episode(e.get("episode", ""), episode):
-            if line_start is None or _same_line(e, line):
+            if line_start is None or _same_occurrence(e, episode, o, line, line_end):
                 continue
         keep.append(e)
     if keep:
@@ -386,7 +439,7 @@ def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None) 
         store.pop("restores", None)
 
 
-def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
+def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None, line_end=None) -> None:
     """A later verdict for the same pair replaces an earlier removal ONLY when it names an
     explicit, matching episode (and, when given, the same line occurrence).
 
@@ -404,7 +457,7 @@ def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) 
     for e in entries:
         same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
         if same and _same_episode(e.get("episode", ""), episode):
-            if line_start is None or _same_line(e, line):
+            if line_start is None or _same_occurrence(e, episode, o, line, line_end):
                 continue
         keep.append(e)
     if keep:
@@ -427,25 +480,17 @@ def _same_record_scope(entry: dict, episode, line_start) -> bool:
     return _same_line(entry, line_start) if isinstance(entry, dict) else False
 
 
-def _same_card_scope(entry: dict, episode, line_start, line_end=None) -> bool:
-    """Whether a card-scoped store entry names this exact episode + card timing.
+def _same_card_scope(entry: dict, episode, orig, line_start, line_end) -> bool:
+    """Whether a card-scoped store entry names this exact card.
 
-    The start is required and compared within 0.001 s; a stored ``line_end`` is checked too
-    when the caller supplies one. Text identity is carried separately by ``orig``/``proposed``
-    in the caller."""
+    Both sides go through :func:`card_identity` (episode, text, start AND end), with no
+    optional end: a caller without the card's end fails closed instead of matching by a
+    partial window."""
     if not isinstance(entry, dict):
         return False
-    ep = str(episode or "").strip()
-    stored_ep = str(entry.get("episode") or "").strip()
-    if not ep or not stored_ep or not _same_episode(stored_ep, ep):
-        return False
-    if not _same_line(entry, line_start):
-        return False
-    stored_end = _optional_number(entry.get("line_end"))
-    new_end = _optional_number(line_end)
-    if stored_end is not None and new_end is not None and abs(stored_end - new_end) > 0.001:
-        return False
-    return True
+    stored = card_identity(entry.get("episode"), entry.get("orig"), entry.get("line_start"), entry.get("line_end"))
+    wanted = card_identity(episode, orig, line_start, line_end)
+    return stored is not None and wanted is not None and stored == wanted
 
 
 def _card_ruling_hits(store: dict, orig: str, episode, line_start=None, line_end=None) -> list:
@@ -456,7 +501,7 @@ def _card_ruling_hits(store: dict, orig: str, episode, line_start=None, line_end
     return [
         e
         for e in store.get("card_rulings", [])
-        if isinstance(e, dict) and e.get("orig") == o and _same_card_scope(e, episode, line_start, line_end)
+        if isinstance(e, dict) and e.get("orig") == o and _same_card_scope(e, episode, orig, line_start, line_end)
     ]
 
 
@@ -556,7 +601,7 @@ def record(
     ep = str(episode or "").strip()
     ls = _optional_number(line_start)
     le = _optional_number(line_end)
-    if card_scoped and (not ep or ls is None):
+    if card_scoped and (not ep or ls is None or le is None):
         return store
     entry = {"orig": o, "proposed": p, "verdict": verdict, "run": "review", "at": time.time()}
     if text:
@@ -574,16 +619,16 @@ def record(
     if card_scoped:
         entries = store.setdefault("card_rulings", [])
         for i, e in enumerate(entries):
-            if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_card_scope(e, ep, ls, le):
+            if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_card_scope(e, ep, o, ls, le):
                 entries[i] = entry
                 if clear_removals:
-                    _clear_removals(store, o, p, episode, line_start)
-                    _clear_restores(store, o, p, episode, line_start)
+                    _clear_removals(store, o, p, episode, line_start, line_end)
+                    _clear_restores(store, o, p, episode, line_start, line_end)
                 return store
         entries.append(entry)
         if clear_removals:
-            _clear_removals(store, o, p, episode, line_start)
-            _clear_restores(store, o, p, episode, line_start)
+            _clear_removals(store, o, p, episode, line_start, line_end)
+            _clear_restores(store, o, p, episode, line_start, line_end)
         return store
     # REPLACE, never append a second verdict for one pair in the same scope, so the store
     # keeps one authoritative entry per scope and a reviewer's changed mind clears the old
@@ -598,13 +643,13 @@ def record(
         if e.get("orig") == o and e.get("proposed") == p and _same_record_scope(e, ep, ls):
             entries[i] = entry
             if clear_removals:
-                _clear_removals(store, o, p, episode, line_start)
-                _clear_restores(store, o, p, episode, line_start)
+                _clear_removals(store, o, p, episode, line_start, line_end)
+                _clear_restores(store, o, p, episode, line_start, line_end)
             return store
     entries.append(entry)
     if clear_removals:
-        _clear_removals(store, o, p, episode, line_start)
-        _clear_restores(store, o, p, episode, line_start)
+        _clear_removals(store, o, p, episode, line_start, line_end)
+        _clear_restores(store, o, p, episode, line_start, line_end)
     return store
 
 
@@ -654,7 +699,7 @@ def lookup_card_ruling(store: dict, orig: str, proposed: str, episode, line_star
             isinstance(e, dict)
             and e.get("orig") == o
             and e.get("proposed") == p
-            and _same_card_scope(e, episode, line_start, line_end)
+            and _same_card_scope(e, episode, orig, line_start, line_end)
         ):
             return e
     return None
@@ -794,7 +839,7 @@ def ruling_for(
                 continue
             if _optional_number(e.get("line_start")) is None:
                 own_episode.append(e)
-            elif _same_line(e, line_start):
+            elif _same_occurrence(e, episode, o, line_start, line_end):
                 own_line.append(e)
         own = own_line + own_episode
         if own:
@@ -840,7 +885,7 @@ def ruling_for_card(store: dict, orig: str, episode, line_start=None, line_end=N
             continue
         if _optional_number(e.get("line_start")) is None:
             own_episode.append(e)
-        elif _same_line(e, line_start):
+        elif _same_occurrence(e, episode, o, line_start, line_end):
             own_line.append(e)
     own = own_line + own_episode
     if not own:

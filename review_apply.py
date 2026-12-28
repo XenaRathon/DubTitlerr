@@ -361,15 +361,16 @@ def _apply_record_matches(store: dict, key: str, signature: dict):
     return record.get("cards_sha256") == signature["cards_sha256"] and record.get("changes_sha256") == signature["changes_sha256"]
 
 
-def queued_card_indices(cards: list, queue: list) -> set:
+def queued_card_indices(cards: list, queue: list, episode: str | None = None) -> set:
     """Indices of the cards an open queue entry actually names.
 
     A queue entry carries ``source_start``/``source_end`` from the card it was recorded
-    for (repair.py since the timing fields were added). Match those against the card's
-    source timing, not just its text: two cards can say "Yes." at different times, and a
-    second one is NOT queued just because its wording matches. Legacy rows without timing
-    cannot say which occurrence they meant; they name only the first card with that text,
-    leaving any later duplicate editable. Returns a set of indices into ``cards``."""
+    for (repair.py since the timing fields were added). Match those with the shared
+    :func:`decisions.card_identity` (episode, text, start AND end), not just the text: two
+    cards can say "Yes." at different times, and a second one is NOT queued just because
+    its wording matches. Legacy rows without timing name only the first card with that
+    text, leaving any later duplicate editable; legacy rows carrying only one timing field
+    keep the old partial match. Returns a set of indices into ``cards``."""
     queued: set = set()
     for entry in queue or []:
         if not isinstance(entry, dict):
@@ -382,17 +383,33 @@ def queued_card_indices(cards: list, queue: list) -> set:
         entry_start = decisions._optional_number(entry.get("source_start"))
         entry_end = decisions._optional_number(entry.get("source_end"))
         if entry_start is not None or entry_end is not None:
-            for i in matches:
-                card = cards[i]
-                starts = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
-                ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
-                if entry_start is not None and not any(v is not None and abs(v - entry_start) <= 0.001 for v in starts):
-                    continue
-                if entry_end is not None and not any(v is not None and abs(v - entry_end) <= 0.001 for v in ends):
-                    continue
-                chosen = i
-                break
-        if chosen is None and entry_start is None and entry_end is None:
+            if entry_start is not None and entry_end is not None:
+                for i in matches:
+                    card = cards[i]
+                    card_episode = card.get("episode") or entry.get("episode") or episode
+                    identity = decisions.card_identity(
+                        card_episode,
+                        entry.get("original_text", ""),
+                        card.get("source_start", card.get("start")),
+                        card.get("source_end", card.get("end")),
+                    )
+                    if identity is not None and identity == decisions.card_identity(
+                        card_episode, entry.get("original_text", ""), entry_start, entry_end
+                    ):
+                        chosen = i
+                        break
+            else:
+                for i in matches:
+                    card = cards[i]
+                    starts = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
+                    ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
+                    if entry_start is not None and not any(v is not None and abs(v - entry_start) <= 0.001 for v in starts):
+                        continue
+                    if entry_end is not None and not any(v is not None and abs(v - entry_end) <= 0.001 for v in ends):
+                        continue
+                    chosen = i
+                    break
+        elif entry_start is None and entry_end is None:
             chosen = matches[0]  # a legacy row with no timing names the first matching card
         if chosen is not None:
             queued.add(chosen)
@@ -504,6 +521,7 @@ def plan_lines(
         cards.append(
             {
                 "index": index,
+                "episode": stem,
                 "start": start,
                 "end": end,
                 "source_start": source_start,
@@ -619,22 +637,24 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             # written first, and disagreed with repair.py about which human decision is
             # authoritative -- the drift this module exists to avoid. `forced_text` is the
             # sibling for a forced wording, matching repair.apply_human_text.
-            if card_resolved and (card_is_scoped or card_rule.get("verdict") in ("correct", "force", "reject")):
+            if card_resolved and (card_is_scoped or card_rule.get("verdict") in ("correct", "force", "accept", "reject")):
                 verdict = card_rule.get("verdict")
-                human = (card_rule.get("text") or "") if verdict in ("correct", "force") else ""
+                human = (card_rule.get("text") or "") if verdict in ("correct", "force", "accept") else ""
             else:
+                verdict = None
                 human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            allow_over_cps = verdict in ("correct", "force") or verdict is None
             # C1: card timing is immutable, for a human too. A human's own `correct`/`force`
             # wording may exceed reading speed (#309); line length, line count and card
             # characters still apply, so repair.py refuses an over-limit wording and queues
             # the refusal. Here the ASR text simply stands and repair.py re-records the
             # refusal on its next pass -- UNLESS a legal split exists, in which case both
             # writers must agree it does.
-            if human and fits_card(human, end - start, orig, allow_over_cps=True):
+            if human and fits_card(human, end - start, orig, allow_over_cps=allow_over_cps):
                 want = human
             elif human:
                 split = card_split.find_legal_split(
-                    human, start, end, card_split.card_words(words_doc, start, end), allow_over_cps=True
+                    human, start, end, card_split.card_words(words_doc, start, end), allow_over_cps=allow_over_cps
                 )
                 if split is not None:
                     want = split
@@ -671,6 +691,13 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["error"] = "removing every card would leave the episode with no subtitle; refused"
         return res
     if not changed or not apply:
+        if apply and not changed and _apply_record_matches(store, episode_key(stem), applied_signature) is False:
+            record = {
+                **applied_signature,
+                "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            }
+            store.setdefault("review_applies", {})[episode_key(stem)] = dict(record)
+            res["_review_apply"] = record
         return res
     try:
         state = waiting_state(stem, root)

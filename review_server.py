@@ -871,7 +871,20 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
             ]
             if not relevant:
                 continue
-            cards = [{"text": row.get("original_text", ""), "start": s} for s in row_starts]
+            all_cards = _card_rows(ep)
+            cards = []
+            for start in row_starts:
+                card = next(
+                    (
+                        c
+                        for c in all_cards
+                        if decisions.key(c.get("text", "")) == decisions.key(row.get("original_text", ""))
+                        and decisions._optional_number(c.get("start")) is not None
+                        and abs(c.get("start") - start) <= 0.001
+                    ),
+                    None,
+                )
+                cards.append(card if card is not None else {"text": row.get("original_text", ""), "start": start})
             removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
             if removed_idx and len(removed_idx) < len(row_starts):
                 keep = [i for i in range(len(row_starts)) if i not in removed_idx]
@@ -1124,28 +1137,51 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     return []
                 entry_start = decisions._optional_number(source_start)
                 entry_end = decisions._optional_number(source_end)
+                all_cards = _card_rows(ep)
                 if entry_start is not None or entry_end is not None:
-                    # A queue row with explicit source timing names only the card(s) whose
-                    # source or display timing agree; it must never spill onto a twin.
+                    # A queue row with explicit source timing names only the card whose
+                    # shared identity (episode, text, start AND end) it carries; it must
+                    # never spill onto a twin.
                     matched = []
-                    for card in _card_rows(ep):
+                    full_entry = entry_start is not None and entry_end is not None
+                    entry_identity = decisions.card_identity(ep, orig_text, entry_start, entry_end) if full_entry else None
+                    for card in all_cards:
                         if decisions.key(card.get("text", "")) != decisions.key(orig_text):
                             continue
-                        card_starts_ = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
-                        card_ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
-                        if entry_start is not None and not any(
-                            v is not None and abs(v - entry_start) <= 0.001 for v in card_starts_
-                        ):
-                            continue
-                        if entry_end is not None and not any(v is not None and abs(v - entry_end) <= 0.001 for v in card_ends):
-                            continue
+                        if full_entry:
+                            card_identity = decisions.card_identity(
+                                ep,
+                                card.get("text", ""),
+                                card.get("source_start", card.get("start")),
+                                card.get("source_end", card.get("end")),
+                            )
+                            if entry_identity is None or card_identity != entry_identity:
+                                continue
+                        else:
+                            card_starts_ = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
+                            card_ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
+                            if entry_start is not None and not any(
+                                v is not None and abs(v - entry_start) <= 0.001 for v in card_starts_
+                            ):
+                                continue
+                            if entry_end is not None and not any(
+                                v is not None and abs(v - entry_end) <= 0.001 for v in card_ends
+                            ):
+                                continue
                         display = decisions._optional_number(card.get("start"))
                         if display is not None and display not in matched:
                             matched.append(display)
+                    if not matched:
+                        return []
                     earliest = min(starts)
                     # A repair row for a repeated pair carries only the first occurrence's
-                    # source timing (S3), so that timing still stands for every occurrence.
-                    spans_all = entry_start is not None and abs(entry_start - earliest) <= 0.001
+                    # timing (S3), so a matched earliest card still stands for every
+                    # occurrence; an unmatched or later-only row never does.
+                    spans_all = (
+                        entry_start is not None
+                        and abs(entry_start - earliest) <= 0.001
+                        and any(abs(value - earliest) <= 0.001 for value in matched)
+                    )
                     if not spans_all:
                         starts = [start for start in starts if any(abs(start - value) <= 0.001 for value in matched)]
                         if not starts:
@@ -1155,7 +1191,19 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     for r in decisions.removals_for(store_now, ep)
                     if r.get("orig") == decisions.key(orig_text) and r.get("proposed") == decisions.key(prop_text)
                 ]
-                cards = [{"text": orig_text, "start": s} for s in starts]
+                cards = []
+                for start in starts:
+                    card = next(
+                        (
+                            c
+                            for c in all_cards
+                            if decisions.key(c.get("text", "")) == decisions.key(orig_text)
+                            and decisions._optional_number(c.get("start")) is not None
+                            and abs(c.get("start") - start) <= 0.001
+                        ),
+                        None,
+                    )
+                    cards.append(card if card is not None else {"text": orig_text, "start": start})
                 removed_idx, _unmatched = decisions.match_removals_to_cards(relevant, cards)
                 return [s for i, s in enumerate(starts) if i not in removed_idx]
 
@@ -1355,7 +1403,7 @@ def handle_lines(stem: str, line_decisions) -> dict:
                 plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
                 rec, notice, key, _needs = _record_snapshot(ep, show, store, plan, items, create=True)
                 queued = _open_queue(ep, store)
-                queued_indices = review_apply.queued_card_indices(plan["cards"], queued)
+                queued_indices = review_apply.queued_card_indices(plan["cards"], queued, ep)
                 return plan, rec, notice, key, queued, queued_indices
 
             plan, rec, notice, key, queued, queued_indices = compute()
@@ -1466,8 +1514,7 @@ def handle_lines(stem: str, line_decisions) -> dict:
                         (
                             r
                             for r in decisions.removals_for(store, ep)
-                            if r.get("orig") == decisions.key(card["original_text"])
-                            and decisions.removal_line_matches(r, card["start"])
+                            if decisions.removal_matches_card(r, card["original_text"], card["start"], card["end"])
                         ),
                         None,
                     )
