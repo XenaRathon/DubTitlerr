@@ -27,17 +27,37 @@ case "$ROOT" in
 	*/*) _self="$0" ;;
 	*) _self="$(pwd)/$0" ;;
 	esac
+	if [ ! -r "$_self" ]; then
+		if [ -r "$APP/merge_pass.sh" ]; then
+			_self="$APP/merge_pass.sh"
+		else
+			_found=$(command -v "$0" 2>/dev/null || true)
+			[ -n "$_found" ] && _self="$_found"
+		fi
+	fi
 	_rest="$ROOT"
 	_rc=0
+	_ran=0
+	_stopped=0
 	while [ -n "$_rest" ]; do
+		if [ -n "${STOP_FLAG:-}" ] && [ -e "$STOP_FLAG" ]; then
+			_stopped=1
+			echo "MERGE PASS STOPPED (soft stop): not starting the next merge root"
+			break
+		fi
 		_root="${_rest%%:*}"
 		case "$_rest" in
 		*:*) _rest="${_rest#*:}" ;;
 		*) _rest="" ;;
 		esac
 		[ -n "$_root" ] || continue
+		_ran=1
 		MERGE_ROOTS="$_root" sh "$_self" "$@" || _rc=$?
 	done
+	if [ "$_ran" -eq 0 ] && [ "$_stopped" -eq 0 ]; then
+		echo "merge_pass: MERGE_ROOTS='$ROOT' names no root to walk"
+		exit 1
+	fi
 	exit "$_rc"
 	;;
 esac

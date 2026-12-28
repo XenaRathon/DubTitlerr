@@ -41,3 +41,14 @@ def test_plex_refresh_treats_an_empty_section_as_the_default(monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=None: seen.append(url) or _Response())
     runpy.run_path(str(REPO / "plex_refresh.py"), run_name="__main__")
     assert seen == ["http://plex.test:32400/library/sections/7/refresh?X-Plex-Token=test-token"]
+
+
+def test_plex_refresh_treats_a_whitespace_only_section_as_the_default(monkeypatch):
+    seen = []
+    monkeypatch.setenv("PLEX_URL", "http://plex.test:32400")
+    monkeypatch.setenv("PLEX_TOKEN", "test-token")
+    monkeypatch.setenv("PLEX_SECTION", "   ")
+    monkeypatch.delenv("PLEX_PATH", raising=False)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout=None: seen.append(url) or _Response())
+    runpy.run_path(str(REPO / "plex_refresh.py"), run_name="__main__")
+    assert seen == ["http://plex.test:32400/library/sections/7/refresh?X-Plex-Token=test-token"]
