@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-27
 Type: code
 Review: full
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: user approved the 0.5.x backlog batch (2026-12-27); full review because it changes stored review decisions and may add an authenticated route.
 Owns: review_server.py, review_apply.py, review_auth.py, decisions.py, web/, their tests, docs/wiki/How-To-Guides.md, docs/wiki/Reference.md, docs/review-api-v1.md, changelog.d/, this file (Result only)
@@ -107,3 +107,11 @@ Outcome: addressed all critic findings. S1 reverted the web Prettier tooling cha
 ### Result (round 3)
 
 Outcome: S1 is fixed without the earlier environment escalation. `web/.prettierrc.json` names the Svelte plugin by relative path (`./node_modules/prettier-plugin-svelte/plugin.js`), and `web/package.json` is back to the original `4cbc46a7` scripts (no `--plugin` flags). Both required checks pass: in `web/`, `npx prettier --check src/App.svelte src/app.css src/review.ts src/types.ts tests/browser/review-remove-line.spec.ts .prettierrc.json package.json` exits 0 (`All matched files use Prettier code style!`); from the repo root, `procoder check web/src/review.ts web/src/App.svelte` exits 0 (`1 clean, 0 unformatted, 0 unchecked, 1 out of scope, 0 blocking`). Full `procoder check` also exits 0 (`6 clean, 0 unformatted, 0 unchecked, 1 out of scope, 129 hygiene finding(s) (0 blocking)`). I1 is also addressed: the round-1 Result no longer claims the browser test reloads (the browser test has no `page.reload()`; reload is covered by the Python test). The commit attempt `git commit -m "20261227-undo-removed-line: address review findings"` was refused by the pi PreToolUse hook at its 120 s deadline while full `procoder check` takes 401 s; all 7 changed files are left staged and HEAD remains `ed9f5751`.
+
+66b8df4 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261227-undo-removed-line/reviewer-66b8df4.json
+criteria 6/6 met
+
+66b8df4 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261227-undo-removed-line/critic-66b8df4.json
+criteria 6/6 met
+1. [N1] `web/src/App.svelte:638` — nit: In apply(), await loadIndex() runs before message is set inside the same try block. If POST /api/apply succeeds (SRT written, stamp dropped, rebuild queued) and the follow-up /api/episodes refresh throws a transient error, the user sees only the error banner and no confirmation that Apply already succeeded (same pattern as save/restoreRemoved).
+2. [I1] `web/.prettierrc.json:2` — info: Reviewer verdict reviewer-66b8df4.json verified against REVIEW_SHA 66b8df4d211eaf3a912e0ed1e86945d46543394c and criteria_sha256; it carried 0 findings so prior is empty. All five prior critic-ed9f575 findings (S1, N1, N2, N3, I1) are fixed: prettier resolves the Svelte plugin from web/, repo root, and /tmp; apply() refreshes the index; _removed_lines() normalizes bad/True/inf/empty/None/NaN line_start and line_end to None before sorting; classic season opens without JS; round-1 Result claim corrected. Note: './node_modules/prettier-plugin-svelte/plugin.js' couples to the plugin's internal filename, pinned by package-lock.json to 4.2.0 (main: plugin.js).
