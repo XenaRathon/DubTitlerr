@@ -1385,7 +1385,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             c["_split"] = split
         c["text"] = text
         return "rescued"
-    if decisions.for_orig(store, c["text"]):
+    if decisions.for_orig(store, c["text"], include_card_scoped=False):
         unresolved.record(
             stem,
             "repair",
@@ -1812,7 +1812,9 @@ def _process_episode(conf_path):
             ruling = verdict.get("verdict") if verdict else None
             human_text = verdict.get("text", "") if verdict else ""
             if verdict is None and DECISIONS_APPLY:
-                stale = [e for e in decisions.for_orig(store, c["text"]) if e.get("verdict") in APPLYING]
+                stale = [
+                    e for e in decisions.for_orig(store, c["text"], include_card_scoped=False) if e.get("verdict") in APPLYING
+                ]
                 if stale:
                     approved = stale[-1].get("text") or stale[-1].get("proposed") or ""
                     record_stale_proposal(stem, c, new, approved)

@@ -24,9 +24,9 @@ test.beforeEach(async ({ request }) => {
 });
 
 async function neutraliseStickyForCapture(page: Page) {
-  // Full-page screenshots capture past the viewport, so fixed/sticky chrome would sit over the
-  // content at the wrong scroll offset. Put it in normal flow for the capture only. CSP forbids
-  // <style> injection, so the loaded stylesheet is amended through CSSOM.
+  // Scrolling viewport captures in steps so every screenshot stays readable; sticky chrome is
+  // put in normal flow for the capture so it never covers a step. CSP forbids <style> injection,
+  // so the loaded stylesheet is amended through CSSOM.
   await page.evaluate(() => {
     const rules = [
       '.topbar { position: static !important; }',
@@ -42,6 +42,33 @@ async function neutraliseStickyForCapture(page: Page) {
       }
     }
   });
+}
+
+async function setReviewViewport(page: Page) {
+  const currentWidth = page.viewportSize()?.width ?? 1440;
+  await page.setViewportSize(
+    currentWidth >= 1000 ? { width: 1440, height: 900 } : { width: 390, height: 844 },
+  );
+}
+
+async function captureViewportSteps(page: Page, name: string) {
+  const width = page.viewportSize()!.width;
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const { height, total } = await page.evaluate(() => ({
+    height: window.innerHeight,
+    total: document.documentElement.scrollHeight,
+  }));
+  const steps = Math.max(1, Math.ceil(total / height));
+  for (let i = 0; i < steps; i++) {
+    await page.evaluate((y) => window.scrollTo(0, y), i * height);
+    await page.waitForTimeout(80);
+    await page.screenshot({
+      path: path.join(SHOTS, `${name}-${width}-${i + 1}.png`),
+      fullPage: false,
+      scale: 'css',
+    });
+  }
+  await page.evaluate(() => window.scrollTo(0, 0));
 }
 
 async function applySaved(page: Page) {
@@ -68,8 +95,8 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
-  const width = page.viewportSize()!.width;
   fs.mkdirSync(SHOTS, { recursive: true });
+  await setReviewViewport(page);
   await openSignedIn(page, '');
   await neutraliseStickyForCapture(page);
   await page.getByLabel('Search episodes').fill('Neon Harbor');
@@ -109,7 +136,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
     allLines.locator('.all-line', { hasText: 'Wait for me!' }).locator('.all-line-correction'),
   ).toContainText('Correction: X');
   await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeDisabled();
-  await page.screenshot({ path: path.join(SHOTS, `review-all-lines-blocked-${width}.png`), fullPage: true });
+  await captureViewportSteps(page, 'review-all-lines-blocked');
 
   // Typing the original back clears the unusable correction.
   await allLines
@@ -151,7 +178,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeDisabled();
   await applySaved(page);
   await expect(status).not.toContainText('not in the last Apply');
-  await page.screenshot({ path: path.join(SHOTS, `review-all-lines-${width}.png`), fullPage: true });
+  await captureViewportSteps(page, 'review-all-lines');
 
   // Declare with confirmation; every line becomes checked in one write.
   expect(status).toBeTruthy();
@@ -164,7 +191,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   const declaredButton = page.locator('.episode', { hasText: 'Neon Harbor - S01E01' });
   await expect(declaredButton).toBeVisible();
   await expect(declaredButton.locator('.episode-pill')).toHaveText('fully reviewed');
-  await page.screenshot({ path: path.join(SHOTS, `review-declared-${width}.png`), fullPage: true });
+  await captureViewportSteps(page, 'review-declared');
 
   // A later edit drops the declaration and says so on the page.
   await allLines
@@ -177,7 +204,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await expect(page.getByTestId('review-status')).toContainText('edited');
   await expect(page.getByTestId('review-status')).toContainText('not in the last Apply');
   await expect(page.getByTestId('review-status')).not.toContainText('Fully reviewed');
-  await page.screenshot({ path: path.join(SHOTS, `review-dropped-${width}.png`), fullPage: true });
+  await captureViewportSteps(page, 'review-dropped');
 
   // Apply the edit, redeclare, then a pipeline card change (new transcription / glossary pass) drops it too.
   await applySaved(page);
@@ -194,7 +221,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await expect(page.getByTestId('review-status')).toContainText('card changed');
   await expect(page.getByTestId('review-status')).not.toContainText('Fully reviewed');
   await expect(page.getByTestId('all-lines')).toContainText('We are looking for the factory.');
-  await page.screenshot({ path: path.join(SHOTS, `review-pipeline-change-${width}.png`), fullPage: true });
+  await captureViewportSteps(page, 'review-pipeline-change');
 
   const chrome = await page.evaluate(() => {
     const top = document.querySelector('.topbar');
@@ -213,8 +240,8 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
 
 test('include episodes with nothing to review lists an untouched episode and its lines', async ({ page }) => {
   test.setTimeout(90_000);
-  const width = page.viewportSize()!.width;
   fs.mkdirSync(SHOTS, { recursive: true });
+  await setReviewViewport(page);
   await openSignedIn(page, '');
   await neutraliseStickyForCapture(page);
   await page.getByLabel('Search episodes').fill('Neon Harbor');
@@ -222,13 +249,13 @@ test('include episodes with nothing to review lists an untouched episode and its
   const toggle = page.getByLabel('Include episodes with nothing to review');
   await expect(toggle).toBeVisible();
   await expect(toggle).not.toBeChecked();
-  await page.screenshot({ path: path.join(SHOTS, `review-empty-toggle-off-${width}.png`), fullPage: true });
+  await captureViewportSteps(page, 'review-empty-toggle-off');
 
   await toggle.check();
   const emptyEpisode = page.locator('.episode', { hasText: 'Neon Harbor - S01E03' });
   await expect(emptyEpisode).toBeVisible();
   await expect(emptyEpisode.locator('.episode-pill')).toHaveText('nothing to review');
-  await page.screenshot({ path: path.join(SHOTS, `review-empty-toggle-on-${width}.png`), fullPage: true });
+  await captureViewportSteps(page, 'review-empty-toggle-on');
 
   await emptyEpisode.click();
   await expect(page.getByRole('heading', { name: 'Neon Harbor - S01E03' })).toBeVisible();
@@ -239,10 +266,10 @@ test('include episodes with nothing to review lists an untouched episode and its
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-test('correcting one of two identical lines says it changes both', async ({ page }) => {
+test('correcting one of two identical lines changes only that card', async ({ page }) => {
   test.setTimeout(90_000);
-  const width = page.viewportSize()!.width;
   fs.mkdirSync(SHOTS, { recursive: true });
+  await setReviewViewport(page);
   await openSignedIn(page, '');
   await neutraliseStickyForCapture(page);
   await page.getByLabel('Search episodes').fill('Neon Harbor');
@@ -257,9 +284,10 @@ test('correcting one of two identical lines says it changes both', async ({ page
   await repeated.first().getByRole('button', { name: 'Write correction' }).click();
   await page.getByLabel(/Correct line at/).fill('Yes, sir.');
   await page.getByRole('button', { name: 'Save correction' }).click();
-  await expect(allLines.locator('.all-lines-notice')).toContainText('show-wide by text');
-  await expect(allLines.locator('.all-lines-notice')).toContainText('same text');
-  await expect(allLines.locator('.all-line', { hasText: 'Yes, sir.' })).toHaveCount(2);
-  await page.screenshot({ path: path.join(SHOTS, `review-repeated-lines-${width}.png`), fullPage: true });
+  await expect(allLines.locator('.all-lines-notice')).toHaveCount(0);
+  await expect(allLines.locator('.all-line-text', { hasText: /^Yes, sir\.$/ })).toHaveCount(1);
+  await expect(allLines.locator('.all-line-text', { hasText: /^Yes\.$/ })).toHaveCount(1);
+  await expect(allLines.locator('.all-line', { hasText: 'Yes, sir.' })).toContainText('Checked');
+  await captureViewportSteps(page, 'review-repeated-lines');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

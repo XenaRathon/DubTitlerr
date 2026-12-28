@@ -35,7 +35,7 @@ and must not treat HTTP 200 alone as a saved batch.
 | GET `/api/episode`          | Query `stem`; optional `all` (any non-empty value, including `0`, adds the guard-refusal backlog)                                                                                                      | `{"stem","name","entries":[Entry],"settled_elsewhere","removals":[RemovedLine],"lines":[ReviewLine],"review":EpisodeReview}`                                                                                                                                                                                                                                       |
 | GET `/api/shared`           | None                                                                                                                                                                                                   | `{"pairs":[SharedPair]}`                                                                                                                                                                                                                                                                                                                                           |
 | POST `/api/decide`          | `{"stem","decisions":[Decision]}`. The legacy single form `{"stem","index","verdict","text","note"}` is also accepted and answered as `{"saved":true,"verdict","show","queue_cleared"}` or `{"error"}` | `{"saved":number,"show":string,"errors":[],"queue_cleared":boolean}`; optional `warning`. Always these four keys, also when nothing was saved. An unknown episode, a show that cannot be resolved, or a store that could not be written answer `{"error":string}` (the last with `errors`) instead                                                                 |
-| POST `/api/lines`           | `{"stem","decisions":[LineDecision]}` for non-queued spoken lines: `{"id","verdict","text","reason","note"}` where verdict is `accept`, `correct` or `remove`                                          | `{"saved":number,"errors":[{"id","error"}]}`, optional `warning` when a correction also changes other lines with the same text (their start times are listed); `error` when the show or store cannot be resolved. A queued line, stale ID or unusable correction is refused per item                                                                               |
+| POST `/api/lines`           | `{"stem","decisions":[LineDecision]}` for non-queued spoken lines: `{"id","verdict","text","reason","note"}` where verdict is `accept`, `correct` or `remove`                                          | `{"saved":number,"errors":[{"id","error"}]}`; `error` when the show or store cannot be resolved. A queued line, stale ID or unusable correction is refused per item                                                                                                                                                                                                |
 | POST `/api/declare`         | `{"stem"}`                                                                                                                                                                                             | `{"declared":true,"status":"reviewed","review":EpisodeReview}`; blocked as `{"declared":false,"error":reason,"review":EpisodeReview}` while a queued line is open, a correction is not on screen, saved corrections or removals are not in the last Apply yet (apply saved decisions first), or the episode is already declared including one with no spoken lines |
 | POST `/api/shared`          | `{"decisions":[SharedDecision]}`                                                                                                                                                                       | `{"saved":number,"errors":[]}`                                                                                                                                                                                                                                                                                                                                     |
 | GET `/api/auth-mode`        | None                                                                                                                                                                                                   | `{"password_login":boolean}`: whether `POST /api/login` exists. Nothing else                                                                                                                                                                                                                                                                                       |
@@ -86,12 +86,18 @@ queued rebuild/remux runs, it does not claim the video already contains them.
 `ReviewLine.queued` marks only the card an open queue entry names: when the entry records
 `source_start`/`source_end` (repair does for newer rows) it is matched against the card's
 source timing, not merely its text, so a second identical line elsewhere stays editable; a
-legacy row with no timing names the first matching card. Removals and restores already match
-by text plus start/end window, and the Apply record hashes every card and expected change by
-time, not just wording. A `correct` verdict is still show-wide by original text: correcting
-one of two identical lines changes both in the plan and on Apply (and the same text in other
-episodes of the show when applied there). `POST /api/lines` returns a `warning` naming the
-other start times in the episode, and the all-lines panel shows it.
+legacy row with no timing names the first matching card. Removals and restores match by text
+plus start/end window, and the Apply record hashes every card and expected change by time,
+not just wording.
+
+Verdicts made from the repair queue stay show-wide by original text as before. A correction,
+removal or restore made from **Show all lines** is card-scoped: it records `all_lines: true`
+with the episode and `line_start` (and `line_end` for removals), and changes only that card
+occurrence — an identical line in the same episode or another episode of the show keeps its
+text and card. Show-wide readers (`lookup`, `corrected_text`, `forced_text` and wide
+`for_orig`) exclude card-scoped entries; `ruling_for`/`ruling_for_card` resolve them only for
+the named episode and start, so a repair or mux rebuild reapplies a card-scoped correction to
+its own card and never to a twin.
 
 The default `/api/episodes` list omits episodes with nothing to review (no queued line,
 removal, restore, missing sidecar or saved review record). `GET /api/episodes?all=1` adds

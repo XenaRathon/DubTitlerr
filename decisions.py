@@ -558,6 +558,8 @@ def lookup(store: dict, orig: str, proposed: str):
     for index, e in enumerate(store.get("decisions", [])):
         if not isinstance(e, dict) or e.get("orig") != o or e.get("proposed") != p:
             continue
+        if _is_card_scoped(e):
+            continue  # all-lines rulings apply only to their own card via ruling_for/ruling_for_card
         when = _optional_number(e.get("at"))
         order = (when is not None, when if when is not None else float("-inf"), index)
         if winner_order is None or order > winner_order:
@@ -689,7 +691,7 @@ def ruling_for(
     exact tie inside the episode scope, a line-specific entry breaks the tie.
     """
     if episode is None and queue is None:
-        return _resolve_ruling_entries(for_orig(store, orig))
+        return _resolve_ruling_entries(for_orig(store, orig, include_card_scoped=False))
     o = key(orig)
     if episode is not None:
         own_line = []
@@ -722,7 +724,11 @@ def ruling_for(
         return None
     qhits = _resolved_queue_entries(queue, orig, source_start)
     allowed = {key(e.get("proposed_text", "")) for e in qhits if e.get("proposed_text")}
-    legacy = [e for e in for_orig(store, orig) if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed]
+    legacy = [
+        e
+        for e in for_orig(store, orig, include_card_scoped=False)
+        if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed
+    ]
     return _resolve_ruling_entries(legacy)
 
 
@@ -732,7 +738,9 @@ def ruling_for_card(store: dict, orig: str, episode, line_start=None):
     Unlike :func:`ruling_for`, this does not require a resolved queue row: the all-lines
     review records stand-alone rulings for cards the repair stage never queued. Only
     episode-scoped entries participate; legacy show-wide entries are resolved by the
-    caller's existing corrected_text/forced_text fallback. Returns None when nothing fits.
+    caller's existing corrected_text/forced_text fallback (which excludes all_lines
+    entries, so a card-scoped correction never reaches an identical card). Returns None
+    when nothing fits.
     """
     o = key(orig)
     if not o:
@@ -758,7 +766,12 @@ def path_for(show: str, dir: str = DECISIONS_DIR) -> str:
     return os.path.join(dir, show + ".json")
 
 
-def for_orig(store: dict, orig: str) -> list:
+def _is_card_scoped(entry) -> bool:
+    """Whether an entry came from the all-lines editor and names one card occurrence only."""
+    return isinstance(entry, dict) and entry.get("all_lines") is True
+
+
+def for_orig(store: dict, orig: str, *, include_card_scoped: bool = True) -> list:
     """Every verdict recorded for this ORIGINAL line, whatever was proposed against it.
 
     Deliberately NOT `lookup`, and the difference matters. `lookup` requires both sides
@@ -771,7 +784,7 @@ def for_orig(store: dict, orig: str) -> list:
     That restriction is unchanged: `corrected_text` below is the write-side sibling, and it
     is where the "which wording" question is answered and bounded to `correct` verdicts."""
     o = key(orig)
-    return [e for e in store.get("decisions", []) if e.get("orig") == o]
+    return [e for e in store.get("decisions", []) if e.get("orig") == o and (include_card_scoped or not _is_card_scoped(e))]
 
 
 def corrected_text(store: dict, orig: str):
@@ -796,8 +809,16 @@ def corrected_text(store: dict, orig: str):
     2026-08-29 have no `at`; a dated correction therefore beats an undated one, and when
     two undated ones disagree this returns None rather than guessing. The caller sees a
     non-empty `for_orig` with no text and counts that as owed-but-unresolved, which is the
-    outcome that must never be silent."""
-    hits = [e for e in for_orig(store, orig) if e.get("verdict") == "correct" and (e.get("text") or "").strip()]
+    outcome that must never be silent.
+
+    Card-scoped rulings from the all-lines editor (``all_lines: True``) are excluded: they
+    apply only to the episode/line_start they name, through ruling_for/ruling_for_card, so
+    they never leak onto an identical card elsewhere. Queue verdicts remain show-wide."""
+    hits = [
+        e
+        for e in for_orig(store, orig, include_card_scoped=False)
+        if e.get("verdict") == "correct" and (e.get("text") or "").strip()
+    ]
     if not hits:
         return None
     if len(hits) == 1:
@@ -837,7 +858,11 @@ def forced_text(store: dict, orig: str):
     different proposals. The later one is the reviewer's current intent; two undated ones
     that disagree return None rather than guessing, and the caller counts that as
     owed-but-unresolved."""
-    hits = [e for e in for_orig(store, orig) if e.get("verdict") == "force" and (e.get("text") or "").strip()]
+    hits = [
+        e
+        for e in for_orig(store, orig, include_card_scoped=False)
+        if e.get("verdict") == "force" and (e.get("text") or "").strip()
+    ]
     if not hits:
         return None
     if len(hits) == 1:

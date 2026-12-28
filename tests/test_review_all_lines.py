@@ -422,43 +422,138 @@ def test_an_open_queue_entry_only_marks_its_own_repeated_card_queued(tmp_path, m
     editable = next(line for line, is_queued in zip(lines, queued, strict=True) if not is_queued)
     saved = rs.handle_lines(stem, [{"id": editable["id"], "verdict": "correct", "text": "Yes, sir."}])
     assert saved["saved"] == 1 and not saved["errors"], saved
-    assert "same text" in saved.get("warning", ""), saved
+    assert "warning" not in saved, saved
+
+
+def _add_sibling_episode(stem, monkeypatch, cards=REPEATED_CARDS, name="Test Show - S01E02"):
+    sibling = str(Path(stem).parent / name)
+    Path(sibling + ".mkv").write_bytes(b"fixture")
+    Path(sibling + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+    monkeypatch.setattr(rs, "known_stems", lambda: [stem, sibling])
+    monkeypatch.setattr(rs, "_STEMS_CACHE", None)
+    return sibling
 
 
 def test_removing_one_repeated_line_leaves_and_restores_only_its_own_card(tmp_path, monkeypatch):
     stem = _repeated_episode(tmp_path, monkeypatch)
+    sibling = _add_sibling_episode(stem, monkeypatch)
     lines = rs.handle_episode(stem)["lines"]
     res = rs.handle_lines(stem, [{"id": lines[1]["id"], "verdict": "remove", "reason": "lyrics"}])
     assert res["saved"] == 1 and not res["errors"], res
     after = rs.handle_episode(stem)
     assert [(line["start"], line["text"]) for line in after["lines"]] == [(6.0, "Yes.")]
     assert [row["line_start"] for row in after["removals"]] == [10.0]
+    # The identical line in the other episode of the same show is untouched.
+    assert [(line["start"], line["text"]) for line in rs.handle_episode(sibling)["lines"]] == [
+        (6.0, "Yes."),
+        (10.0, "Yes."),
+    ]
     applied = _apply(stem)
     assert applied["changed"] == 1 and applied["removed"] == 1, applied
     srt = Path(stem + ".eng.dubtitles.srt").read_text()
     assert srt.count("Yes.") == 1, srt
+    assert _apply(sibling)["changed"] == 0
+    assert not Path(sibling + ".eng.dubtitles.srt").exists()
 
     assert rs.route("POST", "/api/restore", {"stem": stem, "id": after["removals"][0]["id"]}, "fixture-token")[0] == 200
     restored = rs.handle_episode(stem)
     assert [line["start"] for line in restored["lines"]] == [6.0, 10.0]
+    assert [line["start"] for line in rs.handle_episode(sibling)["lines"]] == [6.0, 10.0]
     assert _apply(stem)["changed"] == 1
     srt = Path(stem + ".eng.dubtitles.srt").read_text()
     assert srt.count("Yes.") == 2, srt
 
 
-def test_correcting_one_repeated_line_changes_both_and_the_response_and_page_say_so(tmp_path, monkeypatch):
+def test_correcting_one_repeated_line_changes_only_that_card(tmp_path, monkeypatch):
     stem = _repeated_episode(tmp_path, monkeypatch)
+    sibling = _add_sibling_episode(stem, monkeypatch)
     lines = rs.handle_episode(stem)["lines"]
     assert [line["queued"] for line in lines] == [False, False]
     res = rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "correct", "text": "Yes, sir."}])
     assert res["saved"] == 1 and not res["errors"], res
-    assert "0:10" in res.get("warning", "") and "same text" in res.get("warning", ""), res
+    assert "warning" not in res, res
     changed = rs.handle_episode(stem)
-    assert [line["text"] for line in changed["lines"]] == ["Yes, sir.", "Yes, sir."]
+    assert [line["text"] for line in changed["lines"]] == ["Yes, sir.", "Yes."]
     assert [line["original_text"] for line in changed["lines"]] == ["Yes.", "Yes."]
+    # The identical card in the same episode and the same text in another episode stay put.
+    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes.", "Yes."]
+    applied = _apply(stem)
+    assert applied["changed"] == 1, applied
+    srt = Path(stem + ".eng.dubtitles.srt").read_text()
+    assert srt.count("Yes, sir.") == 1 and srt.count("Yes.") == 1, srt
+    assert _apply(sibling)["changed"] == 0
+    assert not Path(sibling + ".eng.dubtitles.srt").exists()
+    assert rs.handle_episode(stem)["review"]["can_declare"] is True
+    assert rs.handle_declare(stem)["declared"] is True
+
+    # Correcting the other occurrence in the other episode is independent too.
+    sibling_lines = rs.handle_episode(sibling)["lines"]
+    other = rs.handle_lines(sibling, [{"id": sibling_lines[1]["id"], "verdict": "correct", "text": "Sure."}])
+    assert other["saved"] == 1 and not other["errors"], other
+    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes.", "Sure."]
+    assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes."]
+
+
+def test_a_queue_correction_still_applies_show_wide_to_identical_lines(tmp_path, monkeypatch):
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "Yes.",
+        "proposed_text": "Yes!",
+    }
+    stem = _repeated_episode(tmp_path, monkeypatch, [entry])
+    sibling = _add_sibling_episode(stem, monkeypatch)
+    data = rs.handle_episode(stem)
+    queued = data["entries"][0]
+    saved = rs.handle_decide_batch(
+        stem,
+        [{"index": queued["index"], "id": queued["id"], "verdict": "correct", "text": "Yes, sir."}],
+    )
+    assert saved["saved"] == 1 and not saved.get("errors"), saved
+    store = _store()
+    assert not any(d.get("all_lines") for d in store.get("decisions", []))
+    assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes, sir."]
+    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes, sir.", "Yes, sir."]
     applied = _apply(stem)
     assert applied["changed"] == 2, applied
     srt = Path(stem + ".eng.dubtitles.srt").read_text()
     assert srt.count("Yes, sir.") == 2, srt
-    assert rs.handle_episode(stem)["review"]["can_declare"] is True
-    assert rs.handle_declare(stem)["declared"] is True
+    # Queue verdicts stay show-wide, so applying the other episode carries the same correction.
+    applied_sibling = _apply(sibling)
+    assert applied_sibling["changed"] == 2, applied_sibling
+    sibling_srt = Path(sibling + ".eng.dubtitles.srt").read_text()
+    assert sibling_srt.count("Yes, sir.") == 2, sibling_srt
+
+
+def test_a_pipeline_rebuild_does_not_reapply_a_card_scoped_correction_to_the_wrong_card(tmp_path, monkeypatch):
+    import repair
+
+    stem = _repeated_episode(tmp_path, monkeypatch)
+    monkeypatch.setattr(repair, "DECISIONS_APPLY", True)
+    store = decisions.record(
+        {},
+        "Yes.",
+        "Yes.",
+        "correct",
+        text="Yes, sir.",
+        episode=stem,
+        line_start=6.0,
+        line_end=8.0,
+        all_lines=True,
+    )
+    # Only the occurrence resolver may see the card-scoped entry, never the show-wide readers.
+    assert decisions.corrected_text(store, "Yes.") is None
+    assert decisions.forced_text(store, "Yes.") is None
+    assert decisions.lookup(store, "Yes.", "Yes.") is None
+    assert decisions.for_orig(store, "Yes.", include_card_scoped=False) == []
+
+    target = {"start": 6.0, "end": 8.0, "text": "Yes."}
+    twin = {"start": 10.0, "end": 12.0, "text": "Yes."}
+    other_episode = {"start": 6.0, "end": 8.0, "text": "Yes."}
+    assert repair.apply_human_text(target, store, stem, queued=[]) == "rescued"
+    assert target["text"] == "Yes, sir."
+    assert repair.apply_human_text(twin, store, stem, queued=[]) is None
+    assert twin["text"] == "Yes."
+    other = str(Path(stem).parent / "Test Show - S01E02")
+    assert repair.apply_human_text(other_episode, store, other, queued=[]) is None
+    assert other_episode["text"] == "Yes."

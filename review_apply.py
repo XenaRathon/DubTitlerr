@@ -599,8 +599,13 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         if restored_here:
             restored += 1
         want = orig
-        ruled = decisions.for_orig(store, orig) if orig else []
-        if ruled:
+        # Queue/legacy verdicts stay show-wide by text; all-lines corrections are
+        # card-scoped (all_lines=True) and apply only to the episode/start they name.
+        wide = decisions.for_orig(store, orig, include_card_scoped=False) if orig else []
+        card_rule = decisions.ruling_for_card(store, orig, stem, start) if orig else None
+        card_entry = card_rule.get("entry") if isinstance(card_rule, dict) else None
+        card_scoped = decisions._is_card_scoped(card_entry) and isinstance(card_rule, dict) and card_rule.get("resolved")
+        if wide or card_scoped:
             changed += 1
             # `corrected_text`, not the first `correct` in file order: `record` replaces
             # per (orig, proposed) pair, so one orig legitimately holds two corrections
@@ -609,7 +614,11 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             # written first, and disagreed with repair.py about which human decision is
             # authoritative -- the drift this module exists to avoid. `forced_text` is the
             # sibling for a forced wording, matching repair.apply_human_text.
-            human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            if card_scoped:
+                verdict = card_rule.get("verdict")
+                human = (card_rule.get("text") or "") if verdict in ("correct", "force") else ""
+            else:
+                human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
             # C1: card timing is immutable, for a human too. A human's own `correct`/`force`
             # wording may exceed reading speed (#309); line length, line count and card
             # characters still apply, so repair.py refuses an over-limit wording and queues

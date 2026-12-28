@@ -107,7 +107,6 @@
   let lineRemoveReason = $state('');
   let lineNote = $state('');
   let lineError = $state('');
-  let lineNotice = $state('');
   let shared = $state<Shared[]>([]);
   let drafts = $state<Record<string, Draft>>({});
   let activeId = $state('');
@@ -461,7 +460,6 @@
     activeId = entries[0]?.id ?? '';
     saveError = '';
     lineError = '';
-    lineNotice = '';
     lineActionId = '';
     lineActionMode = '';
   }
@@ -672,7 +670,6 @@
     lineRemoveReason = '';
     lineNote = '';
     lineError = '';
-    lineNotice = '';
     void tick().then(() => {
       if (mode === 'correct') document.getElementById(`line-correction-${line.id}`)?.focus();
       else document.getElementById(`line-remove-reason-${line.id}`)?.focus();
@@ -683,7 +680,6 @@
     lineActionMode = '';
     lineNote = '';
     lineError = '';
-    lineNotice = '';
   }
   async function lineAction(line: ReviewLine, verdict: 'accept' | 'correct' | 'remove') {
     if (!selected || saving || loading) return;
@@ -693,7 +689,6 @@
     }
     saving = true;
     lineError = '';
-    lineNotice = '';
     error = '';
     message = '';
     try {
@@ -709,7 +704,6 @@
       const result = await api<{
         saved: number;
         error?: string;
-        warning?: string;
         errors?: { id?: string; error: string }[];
       }>('/api/lines', { stem: selected.stem, decisions: [decision] });
       if (result.error) throw new Error(result.error);
@@ -719,7 +713,6 @@
       }
       await loadEpisode(selected);
       await loadIndex();
-      lineNotice = result.warning ?? '';
       message =
         verdict === 'remove'
           ? 'Line removed. Apply saved decisions to update the subtitle.'
@@ -1254,7 +1247,6 @@
                       Every dialogue card in this episode. Signs and songs are not included.
                     </p>
                   </div>
-                  {#if lineNotice}<p class="all-lines-notice" role="status">{lineNotice}</p>{/if}
                   {#if visibleLines.length === 0}
                     <div class="empty-small">
                       <p>No spoken lines match.</p>

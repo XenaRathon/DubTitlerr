@@ -1310,7 +1310,6 @@ def handle_lines(stem: str, line_decisions) -> dict:
         return {"error": "cannot resolve a show for this episode"}
     actions = line_decisions if isinstance(line_decisions, list) else []
     errors: list = []
-    warnings: list = []
     saved = 0
     with _WRITE_LOCK:
         ddir = decisions.DECISIONS_DIR
@@ -1395,19 +1394,6 @@ def handle_lines(stem: str, line_decisions) -> dict:
                         continue
                     plan, rec, notice, key, queued, queued_indices = compute()
                     force_drop_declaration(old_rec, old_notice)
-                    also = [
-                        c["start"]
-                        for c in plan["cards"]
-                        if abs(c["start"] - card["start"]) > 0.001
-                        and decisions.key(c["original_text"]) == decisions.key(card["original_text"])
-                        and c["text"] != c["original_text"]
-                        and decisions.key(c["text"]) == decisions.key(text)
-                    ]
-                    if also:
-                        times = ", ".join(hms(start) for start in also)
-                        warnings.append(
-                            f"Corrections are show-wide by text: this also changes the line with the same text at {times}."
-                        )
                     new_idx = next(
                         (
                             i
@@ -1463,10 +1449,7 @@ def handle_lines(stem: str, line_decisions) -> dict:
                 forget(ep)
             queued_now = _open_queue(ep, store)
             review = _review_state(plan, rec, len(queued_now), notice)
-            out = {"saved": saved, "errors": errors, "show": show, "review": review}
-            if warnings:
-                out["warning"] = " ".join(warnings)
-            return out
+            return {"saved": saved, "errors": errors, "show": show, "review": review}
 
 
 def handle_declare(stem: str) -> dict:
