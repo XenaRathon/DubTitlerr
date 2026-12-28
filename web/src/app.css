@@ -1178,6 +1178,78 @@ textarea {
   gap: 6px;
   flex-shrink: 0;
 }
+.stale-changes {
+  padding: 16px 20px 18px;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.stale-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.stale-hint {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.6;
+  margin-bottom: 10px;
+}
+.stale-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.stale-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+.stale-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.stale-old,
+.stale-change {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.stale-old {
+  font-size: 14px;
+  line-height: 1.5;
+  flex: 1 1 160px;
+}
+.stale-change {
+  flex-basis: 100%;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.stale-copy small {
+  flex-basis: 100%;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.discard-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
 .empty-state {
   min-height: 360px;
   display: flex;
@@ -1934,6 +2006,13 @@ code,
 @media (max-width: 650px) {
   .review-status {
     padding: 12px 14px;
+  }
+  .stale-changes {
+    padding: 14px;
+  }
+  .discard-button {
+    width: 100%;
+    justify-content: center;
   }
   .all-lines {
     padding: 14px;

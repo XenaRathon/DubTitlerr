@@ -44,6 +44,7 @@
     EpisodeReview,
     RemovedLine,
     ReviewLine,
+    StaleChange,
     SaveResult,
     Shared,
     Verdict,
@@ -60,6 +61,7 @@
     reviewStatusLabel,
     reviewStatusTone,
     riskLabels,
+    staleChangeLabel,
     timecode,
     verdictLabels,
   } from './review';
@@ -98,6 +100,9 @@
   let sidecarMissing = $state(false);
   let sidecarName = $state('');
   let removedLines = $state<RemovedLine[]>([]);
+  let staleChanges = $state<StaleChange[]>([]);
+  let staleRemovalIds = $derived(new Set(staleChanges.filter((c) => c.kind === 'removal').map((c) => c.id)));
+  let visibleRemovedLines = $derived(removedLines.filter((line) => !staleRemovalIds.has(line.id)));
   let lines = $state<ReviewLine[]>([]);
   let review = $state<EpisodeReview | null>(null);
   let showAllLines = $state(false);
@@ -447,6 +452,7 @@
       missing_sidecar?: boolean;
       missing_sidecar_name?: string;
       removals?: RemovedLine[];
+      stale_changes?: StaleChange[];
       lines?: ReviewLine[];
       review?: EpisodeReview;
     }>('/api/episode?stem=' + encodeURIComponent(ep.stem));
@@ -454,6 +460,7 @@
     sidecarMissing = !!data.missing_sidecar;
     sidecarName = data.missing_sidecar_name ?? '';
     removedLines = data.removals ?? [];
+    staleChanges = data.stale_changes ?? [];
     lines = data.lines ?? [];
     review = data.review ?? null;
     selected = ep;
@@ -483,6 +490,7 @@
     sidecarMissing = false;
     sidecarName = '';
     removedLines = [];
+    staleChanges = [];
     lines = [];
     review = null;
     showAllLines = false;
@@ -657,6 +665,26 @@
       await loadEpisode(selected);
       await loadIndex();
       message = 'Removed line restored. Apply saved decisions to bring it back to the subtitle.';
+    } catch (exc) {
+      report(exc);
+    } finally {
+      saving = false;
+    }
+  }
+  async function discardStale(id: string) {
+    if (!selected || saving || loading) return;
+    saving = true;
+    error = '';
+    message = '';
+    try {
+      const result = await api<{ discarded: boolean; error?: string }>('/api/discard', {
+        stem: selected.stem,
+        id,
+      });
+      if (!result.discarded) throw new Error(result.error || 'The stale change could not be discarded.');
+      await loadEpisode(selected);
+      await loadIndex();
+      message = 'Stale saved change discarded.';
     } catch (exc) {
       report(exc);
     } finally {
@@ -900,6 +928,7 @@
     sidecarMissing = false;
     sidecarName = '';
     removedLines = [];
+    staleChanges = [];
     shared = [];
     episodes = [];
     selected = null;
@@ -1184,6 +1213,46 @@
                     <p class="declare-reason">{review.blocked_reason}</p>
                   {/if}
                 </div>
+              </section>
+            {/if}
+            {#if view === 'inbox' && selected && !loading && staleChanges.length > 0}
+              <section
+                class="stale-changes"
+                aria-labelledby="stale-changes-heading"
+                data-testid="stale-changes"
+              >
+                <div class="stale-head">
+                  <h3 id="stale-changes-heading">Stale saved changes</h3>
+                  <span class="badge neutral">{staleChanges.length}</span>
+                </div>
+                <p class="stale-hint">
+                  These saved changes name a card that no longer exists. Nothing is dropped automatically;
+                  discard each one to unblock declaring.
+                </p>
+                <ul class="stale-list">
+                  {#each staleChanges as change (change.id)}
+                    <li class="stale-line">
+                      <div class="stale-copy">
+                        <span class="timecode">
+                          {change.line_start !== null ? timecode(change.line_start) : 'no time'}
+                        </span>
+                        <p class="stale-old">{change.text}</p>
+                        <p class="stale-change">{staleChangeLabel(change)}</p>
+                        {#if change.note}<small>{change.note}</small>{/if}
+                      </div>
+                      <button
+                        class="secondary discard-button"
+                        onclick={() => discardStale(change.id)}
+                        disabled={saving || loading}
+                        aria-label={`Discard stale change at ${
+                          change.line_start !== null ? timecode(change.line_start) : 'no time'
+                        }: ${change.text}`}
+                      >
+                        <X size={15} />Discard
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
               </section>
             {/if}
             {#if loading}<div class="empty-state">
@@ -1596,17 +1665,17 @@
                   </div>{/if}
               {/if}
             {/if}
-            {#if view === 'inbox' && selected && !loading && removedLines.length > 0}
+            {#if view === 'inbox' && selected && !loading && visibleRemovedLines.length > 0}
               <section class="removed-lines" aria-labelledby="removed-lines-heading">
                 <div class="removed-head">
                   <h3 id="removed-lines-heading">Removed lines</h3>
-                  <span class="badge neutral">{removedLines.length}</span>
+                  <span class="badge neutral">{visibleRemovedLines.length}</span>
                 </div>
                 <p class="removed-hint">
                   Left out of this episode's subtitles. Restoring one brings it back on the next apply.
                 </p>
                 <ul class="removed-list">
-                  {#each removedLines as line (line.id)}
+                  {#each visibleRemovedLines as line (line.id)}
                     <li class="removed-line">
                       <div class="removed-copy">
                         <span class="timecode">

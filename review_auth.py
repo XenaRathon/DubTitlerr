@@ -611,6 +611,7 @@ register_routes(
         ("POST", "/api/shared"): "user",
         ("POST", "/api/apply"): "user",
         ("POST", "/api/restore"): "user",
+        ("POST", "/api/discard"): "user",
         ("GET", "/api/requests"): "user",
         ("GET", "/api/schedule"): "user",
         ("GET", "/api/settings"): "user",

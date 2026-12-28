@@ -266,21 +266,50 @@ def _read_conf_rows(stem: str):
 
 def _unmatched_card_rulings(store: dict, stem: str, rows: list) -> list:
     """Saved card-scoped corrections for this episode that name no current card."""
-    matched = {
-        decisions.card_identity(stem, card.get("text", ""), card.get("start"), card.get("end"))
-        for card in rows
-        if isinstance(card, dict)
-    }
     out = []
     for entry in store.get("card_rulings", []) if isinstance(store, dict) else []:
         if not isinstance(entry, dict) or not decisions._same_episode(entry.get("episode", ""), stem):
             continue
-        ident = decisions.card_identity(
-            entry.get("episode"), entry.get("orig", ""), entry.get("line_start"), entry.get("line_end")
+        matched = any(
+            isinstance(card, dict)
+            and decisions.same_card(
+                entry.get("episode"),
+                entry.get("orig"),
+                entry.get("line_start"),
+                entry.get("line_end"),
+                stem,
+                card.get("text", ""),
+                card.get("start"),
+                card.get("end"),
+            )
+            for card in rows
         )
-        if ident is None or ident not in matched:
+        if not matched:
             out.append(entry)
     return out
+
+
+def _stale_change_row(kind: str, entry: dict) -> dict:
+    """One stale saved change as the episode page lists it (old text, time, saved change)."""
+    ls = decisions._optional_number(entry.get("line_start"))
+    le = decisions._optional_number(entry.get("line_end"))
+    if kind == "correction":
+        saved_change = str(entry.get("text") or entry.get("verdict") or "")
+    elif kind == "removal":
+        reason = str(entry.get("reason") or "").strip()
+        saved_change = f"removed ({reason})" if reason else "removed"
+    else:
+        saved_change = "restore requested"
+    return {
+        "id": decisions.stale_change_id(kind, entry),
+        "kind": kind,
+        "text": str(entry.get("orig_text") or entry.get("orig") or ""),
+        "line_start": ls,
+        "line_end": le,
+        "saved_change": saved_change,
+        "reason": str(entry.get("reason") or ""),
+        "note": str(entry.get("note") or ""),
+    }
 
 
 def _apply_record(store: dict, key: str):
@@ -412,14 +441,15 @@ def queued_card_indices(cards: list, queue: list, episode: str | None = None) ->
                     card = cards[i]
                     card_episode = card.get("episode") or entry.get("episode") or episode
                     source_start, source_end = decisions.card_source_times(card)
-                    identity = decisions.card_identity(
+                    if decisions.same_card(
                         card_episode,
                         entry.get("original_text", ""),
+                        entry_start,
+                        entry_end,
+                        card_episode,
+                        card.get("original_text", ""),
                         source_start,
                         source_end,
-                    )
-                    if identity is not None and identity == decisions.card_identity(
-                        card_episode, entry.get("original_text", ""), entry_start, entry_end
                     ):
                         chosen = i
                         break
@@ -463,6 +493,7 @@ def plan_lines(
             "unfittable": [],
             "removed": 0,
             "unapplied": [],
+            "stale_changes": [],
             "expectations": [],
             "signature": _apply_signature([], []),
         }
@@ -473,6 +504,7 @@ def plan_lines(
             "unfittable": [],
             "removed": 0,
             "unapplied": [],
+            "stale_changes": [],
             "expectations": [],
             "signature": _apply_signature([], []),
             "error": problem,
@@ -481,6 +513,7 @@ def plan_lines(
     removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, rows)
     restores = decisions.restores_for(store, stem)
     _restored_cards, unmatched_restores = decisions.match_removals_to_cards(restores, rows)
+    matched_restores = [r for r in restores if not any(r is u for u in unmatched_restores)]
     unmatched_rulings = _unmatched_card_rulings(store, stem, rows)
     words_doc = None
     cards, unfittable, disk_expect = [], [], []
@@ -589,13 +622,22 @@ def plan_lines(
         elif disk_expect:
             # No Apply record yet (an older install): only the sidecar on disk can speak.
             unapplied = _missing_on_disk(stem, disk_expect)
+    stale_changes = (
+        [_stale_change_row("correction", entry) for entry in unmatched_rulings]
+        + [_stale_change_row("removal", entry) for entry in unmatched_removals]
+        + [_stale_change_row("restore", entry) for entry in unmatched_restores]
+    )
+    stale_changes.sort(
+        key=lambda row: (
+            row["line_start"] is None,
+            0.0 if row["line_start"] is None else row["line_start"],
+            row["kind"],
+            row["text"],
+        )
+    )
     blockers = []
-    if unmatched_removals:
-        blockers.append({"kind": "unmatched_removal"})
-    if restores:
+    if matched_restores:
         blockers.append({"kind": "restore_pending"})
-    if unmatched_rulings:
-        blockers.append({"kind": "unmatched_correction"})
     if blockers:
         unapplied = list(unapplied) + blockers
     return {
@@ -603,6 +645,7 @@ def plan_lines(
         "unfittable": unfittable,
         "removed": len(removed_cards),
         "unapplied": unapplied,
+        "stale_changes": stale_changes,
         "expectations": disk_expect,
         "signature": signature,
     }
@@ -806,7 +849,9 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     if consume_ids:
         decisions.consume_restores(store, consume_ids)
         res["_consume_restores"] = consume_ids
-    if not (unmatched_removals or unmatched_restores or unmatched_rulings or applied_plan.get("unfittable")):
+    # Stale unmatched saved changes (listed for Discard on the page) name no current card,
+    # so they do not stop this Apply from recording what the current plan actually wrote.
+    if not applied_plan.get("unfittable"):
         record = {
             **applied_signature,
             "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

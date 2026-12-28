@@ -136,6 +136,16 @@ def card_identity(episode, text, start, end):
     return (ep, o, int(round(s * 1000)), int(round(e * 1000)))
 
 
+def same_card(episode, text, start, end, other_episode, other_text, other_start, other_end) -> bool:
+    """Whether two cards, each named by ``(episode, text, start, end)``, are the same card.
+
+    The one shared same-card comparison every card-scoped reader uses (rulings, removals,
+    restores, queue timing and the stale-change list). Both sides go through
+    :func:`card_identity`; a missing field fails closed instead of widening the match."""
+    left = card_identity(episode, text, start, end)
+    return left is not None and left == card_identity(other_episode, other_text, other_start, other_end)
+
+
 def card_start_problem(cards) -> str | None:
     """Why ``cards`` breaks the one-card-one-start invariant, or None when it holds."""
     if not isinstance(cards, list):
@@ -185,11 +195,16 @@ def removal_matches_card(removal: dict, text: str, start=None, end=None) -> bool
     if not isinstance(removal, dict) or removal.get("orig") != key(text):
         return False
     if removal.get("card_scoped") is True:
-        stored = card_identity(
-            removal.get("episode"), removal.get("orig", ""), removal.get("line_start"), removal.get("line_end")
+        return same_card(
+            removal.get("episode"),
+            removal.get("orig", ""),
+            removal.get("line_start"),
+            removal.get("line_end"),
+            removal.get("episode"),
+            text,
+            start,
+            end,
         )
-        wanted = card_identity(removal.get("episode"), text, start, end)
-        return stored is not None and wanted is not None and stored == wanted
     old_start = _optional_number(removal.get("line_start"))
     new_start = _optional_number(start)
     if old_start is None or new_start is None or abs(old_start - new_start) > 0.001:
@@ -232,16 +247,23 @@ def _removal_candidates(removal: dict, cards: list) -> list:
     if old_start is None or not orig:
         return []
     card_scoped = removal.get("card_scoped") is True
-    if card_scoped:
-        wanted = card_identity(removal.get("episode"), removal.get("orig", ""), old_start, old_end)
-        if wanted is None:
-            return []
+    if card_scoped and card_identity(removal.get("episode"), removal.get("orig", ""), old_start, old_end) is None:
+        return []
     out = []
     for ci, card in enumerate(cards):
         if not isinstance(card, dict):
             continue
         if card_scoped:
-            if card_identity(removal.get("episode"), card.get("text", ""), card.get("start"), card.get("end")) != wanted:
+            if not same_card(
+                removal.get("episode"),
+                removal.get("orig", ""),
+                old_start,
+                old_end,
+                removal.get("episode"),
+                card.get("text", ""),
+                card.get("start"),
+                card.get("end"),
+            ):
                 continue
             out.append(ci)
             continue
@@ -316,6 +338,8 @@ def record_removal(
         return store
     _clear_restores(store, o, p, ep, ls, le)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
+    if isinstance(orig, str) and orig.strip():
+        entry["orig_text"] = orig
     if card_scoped:
         entry["card_scoped"] = True
     if ls is not None:
@@ -327,7 +351,6 @@ def record_removal(
     if note:
         entry["note"] = str(note)
     entries = store.setdefault("removals", [])
-    new_identity = card_identity(ep, o, ls, le)
     for i, e in enumerate(entries):
         if not (
             isinstance(e, dict)
@@ -337,11 +360,11 @@ def record_removal(
             and _same_episode(e.get("episode", ""), ep)
         ):
             continue
-        if new_identity is not None:
-            same_card = card_identity(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end")) == new_identity
+        if ls is not None and le is not None:
+            same = same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), ep, o, ls, le)
         else:
-            same_card = _same_line(e, ls) and _optional_number(e.get("line_end")) is None and le is None
-        if same_card:
+            same = _same_line(e, ls) and _optional_number(e.get("line_end")) is None and le is None
+        if same:
             entries[i] = entry
             return store
     entries.append(entry)
@@ -424,6 +447,8 @@ def restore_removal(store: dict, episode, removal_id_value) -> dict | None:
             "removal_id": removal_id_value,
             "restored_at": time.time(),
         }
+        if isinstance(entry.get("orig_text"), str) and entry.get("orig_text").strip():
+            pending["orig_text"] = entry["orig_text"]
         pending = {k: v for k, v in pending.items() if v is not None}
         store.setdefault("restores", []).append(pending)
     return entry
@@ -446,13 +471,76 @@ def consume_restores(store: dict, removal_ids) -> int:
     return dropped
 
 
+def stale_change_id(kind: str, entry: dict) -> str:
+    """Stable id for one stale saved change (correction, removal or restore).
+
+    Hashes its kind and stored fields, never a list position, so a stale row on the page
+    names the same entry after reloads and store rewrites."""
+    if not isinstance(entry, dict):
+        return ""
+    if kind == "removal":
+        return removal_id(entry)
+    payload = [
+        str(kind),
+        list(_episode_tail(entry.get("episode", ""))),
+        str(entry.get("orig", "")),
+        str(entry.get("proposed", "")),
+        str(entry.get("verdict", "")),
+        str(entry.get("text", "")),
+        _optional_number(entry.get("line_start")),
+        _optional_number(entry.get("line_end")),
+        str(entry.get("reason", "")),
+        str(entry.get("note", "")),
+        str(entry.get("removal_id", "")),
+    ]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()[:24]
+
+
+def drop_stale_change(store: dict, episode, stale_id_value) -> str | None:
+    """Remove one stale saved change named by ``stale_id_value`` from this episode.
+
+    Returns its kind (``correction``, ``removal`` or ``restore``) or None when no stored
+    entry of this episode has that id. The caller decides staleness (against the current
+    cards); this only edits the named entry and makes no other change."""
+    if not isinstance(stale_id_value, str) or not stale_id_value or not isinstance(store, dict):
+        return None
+    for kind, list_name in (("correction", "card_rulings"), ("removal", "removals"), ("restore", "restores")):
+        entries = store.get(list_name)
+        if not isinstance(entries, list):
+            continue
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            if not _same_episode(entry.get("episode", ""), episode):
+                continue
+            if stale_change_id(kind, entry) != stale_id_value:
+                continue
+            entries.pop(index)
+            if not entries:
+                store.pop(list_name, None)
+            return kind
+    return None
+
+
 def _same_occurrence(entry: dict, episode, orig, line_start, line_end=None) -> bool:
-    """Whether a stored entry names this occurrence: full card identity when both ends
-    exist, legacy start-only match otherwise."""
-    stored_end = _optional_number(entry.get("line_end")) if isinstance(entry, dict) else None
-    if stored_end is not None and line_end is not None:
-        return card_identity(entry.get("episode"), entry.get("orig"), entry.get("line_start"), stored_end) == card_identity(
-            episode, orig, line_start, line_end
+    """Whether a stored entry names this occurrence.
+
+    Card-scoped entries use the shared four-part :func:`same_card` and fail closed when the
+    caller supplies no end (a missing end must never match by start alone). Legacy entries
+    keep their start-only match when either end is absent."""
+    if not isinstance(entry, dict):
+        return False
+    stored_end = _optional_number(entry.get("line_end"))
+    if entry.get("card_scoped") is True or (stored_end is not None and line_end is not None):
+        return same_card(
+            entry.get("episode"),
+            entry.get("orig"),
+            entry.get("line_start"),
+            stored_end,
+            episode,
+            orig,
+            line_start,
+            line_end,
         )
     return _same_line(entry, line_start)
 
@@ -519,19 +607,6 @@ def _same_record_scope(entry: dict, episode, line_start) -> bool:
     return _same_line(entry, line_start) if isinstance(entry, dict) else False
 
 
-def _same_card_scope(entry: dict, episode, orig, line_start, line_end) -> bool:
-    """Whether a card-scoped store entry names this exact card.
-
-    Both sides go through :func:`card_identity` (episode, text, start AND end), with no
-    optional end: a caller without the card's end fails closed instead of matching by a
-    partial window."""
-    if not isinstance(entry, dict):
-        return False
-    stored = card_identity(entry.get("episode"), entry.get("orig"), entry.get("line_start"), entry.get("line_end"))
-    wanted = card_identity(episode, orig, line_start, line_end)
-    return stored is not None and wanted is not None and stored == wanted
-
-
 def _card_ruling_hits(store: dict, orig: str, episode, line_start=None, line_end=None) -> list:
     """Every ``card_rulings`` entry for this original text on this exact card."""
     o = key(orig)
@@ -540,7 +615,18 @@ def _card_ruling_hits(store: dict, orig: str, episode, line_start=None, line_end
     return [
         e
         for e in store.get("card_rulings", [])
-        if isinstance(e, dict) and e.get("orig") == o and _same_card_scope(e, episode, orig, line_start, line_end)
+        if isinstance(e, dict)
+        and e.get("orig") == o
+        and same_card(
+            e.get("episode"),
+            e.get("orig"),
+            e.get("line_start"),
+            e.get("line_end"),
+            episode,
+            orig,
+            line_start,
+            line_end,
+        )
     ]
 
 
@@ -643,6 +729,8 @@ def record(
     if card_scoped and (not ep or ls is None or le is None):
         return store
     entry = {"orig": o, "proposed": p, "verdict": verdict, "run": "review", "at": time.time()}
+    if isinstance(orig, str) and orig.strip():
+        entry["orig_text"] = orig
     if text:
         entry["text"] = text  # the human's wording, verbatim and un-normalised
     if note:
@@ -658,7 +746,12 @@ def record(
     if card_scoped:
         entries = store.setdefault("card_rulings", [])
         for i, e in enumerate(entries):
-            if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_card_scope(e, ep, o, ls, le):
+            if (
+                isinstance(e, dict)
+                and e.get("orig") == o
+                and e.get("proposed") == p
+                and same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), ep, orig, ls, le)
+            ):
                 entries[i] = entry
                 if clear_removals:
                     _clear_removals(store, o, p, episode, line_start, line_end)
@@ -738,7 +831,9 @@ def lookup_card_ruling(store: dict, orig: str, proposed: str, episode, line_star
             isinstance(e, dict)
             and e.get("orig") == o
             and e.get("proposed") == p
-            and _same_card_scope(e, episode, orig, line_start, line_end)
+            and same_card(
+                e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), episode, orig, line_start, line_end
+            )
         ):
             return e
     return None

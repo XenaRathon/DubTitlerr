@@ -291,3 +291,71 @@ test('correcting one of two identical lines changes only that card', async ({ pa
   await captureViewportSteps(page, 'review-repeated-lines');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
+
+test('a stale saved change is listed with its old text, time and saved change, and Discard unblocks declaring', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await setReviewViewport(page);
+  await openSignedIn(page, '');
+  await neutraliseStickyForCapture(page);
+  await page.getByLabel('Search episodes').fill('Neon Harbor');
+  await page.getByRole('button', { name: /Neon Harbor.*S01E01/ }).click();
+  await expect(page.getByTestId('evidence')).toBeVisible();
+
+  const episodes = (await (await page.request.get('/api/episodes', { headers })).json()) as {
+    episodes: EpisodeRow[];
+  };
+  const stem = episodes.episodes.find((ep) => ep.name.includes('S01E01'))!.stem;
+  await resolveQueue(page, stem);
+  await page.getByRole('button', { name: 'Refresh queue' }).click();
+
+  await page.getByRole('button', { name: 'Show all lines' }).click();
+  const allLines = page.getByTestId('all-lines');
+  await expect(allLines).toBeVisible();
+  const compassRow = allLines.locator('.all-line', { hasText: 'The compass is ours.' });
+  await compassRow.getByRole('button', { name: 'Write correction' }).click();
+  await compassRow.getByLabel(/Correct line at/).fill('The compass belongs to us.');
+  await compassRow.getByRole('button', { name: 'Save correction' }).click();
+  await expect(allLines.locator('.all-line', { hasText: 'The compass belongs to us.' })).toContainText(
+    'Checked',
+  );
+  await applySaved(page);
+
+  // The pipeline changes the card the correction was saved against, so the saved change is stale.
+  const changed = await page.request.post('/__test/change-card', {
+    headers,
+    data: { stem, index: 2, text: 'The compass now shines.' },
+  });
+  expect(changed.ok()).toBe(true);
+  await page.getByRole('button', { name: 'Refresh queue' }).click();
+
+  const status = page.getByTestId('review-status');
+  const stale = page.getByTestId('stale-changes');
+  await expect(stale).toBeVisible();
+  await expect(stale).toContainText('Stale saved changes');
+  await expect(stale).toContainText('The blue compass is ours.');
+  await expect(stale).toContainText('0:08');
+  await expect(stale).toContainText('Saved correction: The compass belongs to us.');
+  await expect(stale).toContainText('discard each one to unblock declaring');
+  await expect(status).toContainText('discard before declaring');
+  await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeDisabled();
+
+  const width = page.viewportSize()!.width;
+  await stale.scrollIntoViewIfNeeded();
+  await page.waitForTimeout(100);
+  await page.screenshot({
+    path: path.join(SHOTS, `review-stale-${width}.png`),
+    fullPage: false,
+    scale: 'css',
+  });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+  await stale.getByRole('button', { name: /Discard stale change/ }).click();
+  await expect(page.getByTestId('stale-changes')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeEnabled();
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Declare fully reviewed' }).click();
+  await expect(status).toContainText('Fully reviewed');
+});

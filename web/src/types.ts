@@ -51,6 +51,16 @@ export interface RemovedLine {
   reason?: string;
   note?: string;
 }
+export interface StaleChange {
+  id: string;
+  kind: 'correction' | 'removal' | 'restore';
+  text: string;
+  line_start: number | null;
+  line_end?: number | null;
+  saved_change: string;
+  reason?: string;
+  note?: string;
+}
 export interface Entry {
   id: string;
   index: number;

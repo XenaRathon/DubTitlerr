@@ -397,6 +397,7 @@ def test_line_actions_refuse_queued_and_stale_lines(episode):
 def test_new_routes_require_authentication(episode):
     assert rs.route("POST", "/api/lines", {"stem": episode, "decisions": []}, None)[0] == 401
     assert rs.route("POST", "/api/declare", {"stem": episode}, None)[0] == 401
+    assert rs.route("POST", "/api/discard", {"stem": episode, "id": "x"}, None)[0] == 401
 
 
 def test_the_inbox_keeps_an_episode_whose_record_exists(episode):
@@ -1026,3 +1027,169 @@ def test_null_source_timing_falls_back_to_display_timing_in_queue_matching(tmp_p
     decision = _store()["decisions"][0]
     assert decision.get("line_start") == 6.0
     assert rs.handle_episode(stem)["entries"] == []
+
+
+# --- reviewer c1ce0c7 fix round: stale saved changes listed with Discard ---
+
+
+def test_same_card_is_the_one_shared_card_comparison():
+    episode = "/media/Test Show/Season 01/Test Show - S01E01"
+    assert decisions.same_card(episode, "Yes.", 6.0, 8.0, episode, "  yes. ", 6.0, 8.0)
+    assert not decisions.same_card(episode, "Yes.", 6.0, 8.0, episode, "Yes.", 6.0, 8.2)
+    assert not decisions.same_card(episode, "Yes.", 6.0, 8.0, episode, "Yes.", 6.0, None)
+    assert not decisions.same_card(episode, "Yes.", 6.0, 8.0, "", "Yes.", 6.0, 8.0)
+
+
+def test_stale_card_correction_is_listed_with_discard_and_apply_records_current_work(tmp_path, monkeypatch):
+    """F1: an old card ruling whose card shifted blocks with a stale row; Apply records the
+    new correction, and Discard clears the stale row so the episode can be declared."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    _apply(stem)
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.0, "end": 8.2, "text": "Yes."}, {"start": 10.0, "end": 12.0, "text": "No."}])
+    )
+    opened = rs.handle_episode(stem)
+    assert len(opened["stale_changes"]) == 1
+    stale = opened["stale_changes"][0]
+    assert stale["kind"] == "correction"
+    assert stale["text"] == "Yes."
+    assert (stale["line_start"], stale["line_end"]) == (6.0, 8.0)
+    assert stale["saved_change"] == "Yes, sir."
+    assert opened["review"]["can_declare"] is False
+    assert "discard" in opened["review"]["blocked_reason"].lower()
+
+    line = opened["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, ma'am."}])["saved"] == 1
+    applied = _apply(stem)
+    assert applied["changed"] >= 1 and not applied.get("error"), applied
+    again = rs.handle_episode(stem)
+    assert [row["text"] for row in again["lines"]] == ["Yes, ma'am.", "No."]
+    assert len(again["stale_changes"]) == 1 and again["stale_changes"][0]["id"] == stale["id"]
+    assert again["review"]["can_declare"] is False
+    assert "discard" in again["review"]["blocked_reason"].lower()
+    assert "last apply" not in again["review"]["blocked_reason"].lower(), again["review"]
+
+    status, payload = rs.route("POST", "/api/discard", {"stem": stem, "id": stale["id"]}, "fixture-token")
+    assert status == 200 and payload["discarded"] is True, payload
+    final = rs.handle_episode(stem)
+    assert final["stale_changes"] == []
+    assert final["review"]["can_declare"] is True, final["review"]
+    assert rs.handle_declare(stem)["declared"] is True
+
+
+def test_stale_removal_is_listed_with_discard_and_discarding_unblocks(tmp_path, monkeypatch):
+    """F2: a removal whose card text changed is listed as stale, not under Removed lines,
+    and Discard clears the blocker."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    _apply(stem)
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.0, "end": 8.0, "text": "Yeah."}, {"start": 10.0, "end": 12.0, "text": "No."}])
+    )
+    opened = rs.handle_episode(stem)
+    assert len(opened["stale_changes"]) == 1
+    stale = opened["stale_changes"][0]
+    assert opened["removals"][0]["id"] == stale["id"], "the page hides this row from Removed lines"
+    assert stale["kind"] == "removal"
+    assert stale["text"] == "Yes."
+    assert (stale["line_start"], stale["line_end"]) == (6.0, 8.0)
+    assert "removed" in stale["saved_change"]
+    assert opened["review"]["can_declare"] is False
+    assert "discard" in opened["review"]["blocked_reason"].lower()
+
+    discarded = rs.handle_discard(stem, stale["id"])
+    assert discarded["discarded"] is True and discarded["kind"] == "removal", discarded
+    final = rs.handle_episode(stem)
+    assert final["stale_changes"] == []
+    assert final["review"]["can_declare"] is True, final["review"]
+    assert rs.handle_declare(stem)["declared"] is True
+
+
+def test_stale_pending_restore_is_listed_with_discard_and_discarding_unblocks(tmp_path, monkeypatch):
+    """F2: an unmatched pending restore is recoverable through the stale list."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    _apply(stem)
+    removal = rs.handle_episode(stem)["removals"][0]
+    assert rs.handle_restore(stem, removal["id"])["restored"] is True
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.2, "end": 8.2, "text": "Yes."}, {"start": 10.0, "end": 12.0, "text": "No."}])
+    )
+    applied = _apply(stem)
+    assert applied["changed"] == 0 and applied["restores_unmatched"] == 1
+    opened = rs.handle_episode(stem)
+    assert len(opened["stale_changes"]) == 1
+    stale = opened["stale_changes"][0]
+    assert stale["kind"] == "restore"
+    assert stale["text"] == "Yes."
+    assert (stale["line_start"], stale["line_end"]) == (6.0, 8.0)
+    assert stale["saved_change"] == "restore requested"
+    assert opened["review"]["can_declare"] is False
+    assert "discard" in opened["review"]["blocked_reason"].lower()
+
+    discarded = rs.handle_discard(stem, stale["id"])
+    assert discarded["discarded"] is True and discarded["kind"] == "restore", discarded
+    final = rs.handle_episode(stem)
+    assert final["stale_changes"] == []
+    assert final["review"]["can_declare"] is True, final["review"]
+    assert rs.handle_declare(stem)["declared"] is True
+
+
+def test_declaration_stays_blocked_until_the_last_stale_change_is_discarded(tmp_path, monkeypatch):
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    lines = rs.handle_episode(stem)["lines"]
+    assert rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    remaining = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": remaining["id"], "verdict": "correct", "text": "No way."}])["saved"] == 1
+    _apply(stem)
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.0, "end": 8.0, "text": "Yeah."}, {"start": 10.0, "end": 12.0, "text": "Nah."}])
+    )
+    opened = rs.handle_episode(stem)
+    assert sorted(row["kind"] for row in opened["stale_changes"]) == ["correction", "removal"]
+    assert opened["review"]["can_declare"] is False
+
+    first, second = opened["stale_changes"]
+    assert rs.handle_discard(stem, first["id"])["discarded"] is True
+    middle = rs.handle_episode(stem)
+    assert len(middle["stale_changes"]) == 1
+    assert middle["review"]["can_declare"] is False
+    assert "discard" in middle["review"]["blocked_reason"].lower()
+
+    assert rs.handle_discard(stem, second["id"])["discarded"] is True
+    final = rs.handle_episode(stem)
+    assert final["stale_changes"] == []
+    assert final["review"]["can_declare"] is True, final["review"]
+
+
+def test_discard_refuses_an_active_or_unknown_saved_change(tmp_path, monkeypatch):
+    cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    active = _store()["card_rulings"][0]
+    active_id = decisions.stale_change_id("correction", active)
+    refused = rs.handle_discard(stem, active_id)
+    assert refused["discarded"] is False and "no such stale" in refused["error"]
+    assert len(_store()["card_rulings"]) == 1
+    assert rs.handle_discard(stem, "not-a-stale-id")["discarded"] is False

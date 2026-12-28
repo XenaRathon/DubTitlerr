@@ -821,6 +821,11 @@ def _review_state(plan: dict, record: dict, open_count: int, notice) -> dict:
         blockers.append(f"{open_count} queued line{'s' if open_count != 1 else ''} still open")
     for item in plan.get("unfittable", []):
         blockers.append(f"Correction for the line at {hms(item.get('start', 0))} does not fit its card and is not on screen")
+    stale = plan.get("stale_changes", [])
+    if stale:
+        blockers.append(
+            f"{len(stale)} stale saved change{'s' if len(stale) != 1 else ''} no longer match a card; discard before declaring"
+        )
     if plan.get("unapplied"):
         blockers.append("Saved corrections or removals are not in the last Apply yet; apply saved decisions before declaring")
     if record.get("declared_reviewed") is not None:
@@ -860,7 +865,6 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     context = unresolved.card_context(ep)
     entries = [_decorate(ep, e, items.index(e), starts, context) for e in wanted]
     removals = decisions.removals_for(store, ep)
-    removed_lines = _removed_lines(ep, removals)
     if removals:
         for row in entries:
             row_starts = row.get("starts")
@@ -919,6 +923,8 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
                     decisions.save(fresh, show, ddir)
                     forget(ep)
     queued_indices = review_apply.queued_card_indices(plan["cards"], wanted)
+    stale_changes = plan.get("stale_changes", [])
+    removed_lines = _removed_lines(ep, removals)
     # Named, not silently dropped -- the same reason the index's toggle names the backlog it
     # conceals. A queue that quietly shrank would read as work lost, not work already done.
     return {
@@ -929,6 +935,7 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
         "missing_sidecar": missing is not None,
         "missing_sidecar_name": os.path.basename(missing) if missing else "",
         "removals": removed_lines,
+        "stale_changes": stale_changes,
         "lines": _line_rows(plan, record, queued_indices),
         "review": _review_state(plan, record, len(wanted), notice),
     }
@@ -1151,19 +1158,21 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     # never spill onto a twin.
                     matched = []
                     full_entry = entry_start is not None and entry_end is not None
-                    entry_identity = decisions.card_identity(ep, orig_text, entry_start, entry_end) if full_entry else None
                     for card in all_cards:
                         if decisions.key(card.get("text", "")) != decisions.key(orig_text):
                             continue
                         if full_entry:
                             source_start, source_end = decisions.card_source_times(card)
-                            card_identity = decisions.card_identity(
+                            if not decisions.same_card(
+                                ep,
+                                orig_text,
+                                entry_start,
+                                entry_end,
                                 ep,
                                 card.get("text", ""),
                                 source_start,
                                 source_end,
-                            )
-                            if entry_identity is None or card_identity != entry_identity:
+                            ):
                                 continue
                         else:
                             card_starts_ = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
@@ -1493,7 +1502,16 @@ def handle_lines(stem: str, line_decisions) -> dict:
                         (
                             i
                             for i, c in enumerate(plan["cards"])
-                            if abs(c["start"] - card["start"]) <= 0.001 and c["original_text"] == card["original_text"]
+                            if decisions.same_card(
+                                card.get("episode") or ep,
+                                card["original_text"],
+                                card["start"],
+                                card["end"],
+                                c.get("episode") or ep,
+                                c["original_text"],
+                                c["start"],
+                                c["end"],
+                            )
                         ),
                         None,
                     )
@@ -1704,6 +1722,56 @@ def handle_restore(stem: str, removal_id_value) -> dict:
                 return {"error": "the decisions could not be saved"}
         forget(ep)
     return {"restored": True, "show": show, "id": removal_id_value}
+
+
+def handle_discard(stem: str, stale_id_value) -> dict:
+    """POST /api/discard: drop one stale saved change named by its stable id.
+
+    Only a stale entry (a saved correction, removal or restore that no longer names a card
+    in the current conf) can be discarded, so an active ruling or removal is never removed
+    by this route. Nothing is dropped automatically; the last discard also clears a stale
+    Apply record when no saved changes remain so declaring is unblocked."""
+    ep = _resolve(stem)
+    if ep is None:
+        return {"error": "unknown episode"}
+    show = show_for(ep)
+    if not show:
+        return {"error": "cannot resolve a show for this episode"}
+    if not isinstance(stale_id_value, str) or not stale_id_value:
+        return {"discarded": False, "error": "a stale change id is required"}
+    with _WRITE_LOCK:
+        ddir = decisions.DECISIONS_DIR
+        with decisions.locked(show, ddir):
+            store = decisions.load(show, ddir)
+            items = unresolved.items(ep)
+            record_key = _episode_key(ep, show)
+            plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
+            if plan.get("error"):
+                return {"discarded": False, "error": plan["error"]}
+            if stale_id_value not in {row["id"] for row in plan.get("stale_changes", [])}:
+                return {"discarded": False, "error": "no such stale saved change for this episode; reload"}
+            kind = decisions.drop_stale_change(store, ep, stale_id_value)
+            if kind is None:
+                return {"discarded": False, "error": "no such stale saved change for this episode; reload"}
+            remaining = (
+                decisions.removals_for(store, ep)
+                or decisions.restores_for(store, ep)
+                or [
+                    entry
+                    for entry in store.get("card_rulings", [])
+                    if isinstance(entry, dict) and decisions._same_episode(entry.get("episode", ""), ep)
+                ]
+            )
+            if not remaining:
+                records = store.get("review_applies")
+                if isinstance(records, dict):
+                    records.pop(record_key, None)
+                    if not records:
+                        store.pop("review_applies", None)
+            if not decisions.save(store, show, ddir):
+                return {"discarded": False, "error": "the decisions could not be saved"}
+        forget(ep)
+    return {"discarded": True, "show": show, "id": stale_id_value, "kind": kind}
 
 
 def handle_apply(stem: str) -> dict:
@@ -2048,6 +2116,8 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
         return 200, handle_shared_decide(d if isinstance(d, list) else [])
     if method == "POST" and path == "/api/restore":
         return 200, handle_restore(str(body.get("stem", "")), body.get("id"))
+    if method == "POST" and path == "/api/discard":
+        return 200, handle_discard(str(body.get("stem", "")), body.get("id"))
     if method == "POST" and path == "/api/apply":
         return 200, handle_apply(str(body.get("stem", "")))
     if method == "POST" and path == "/api/redeliver":

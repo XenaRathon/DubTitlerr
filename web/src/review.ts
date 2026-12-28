@@ -21,6 +21,12 @@ export const removeReasons = [
 export function removeReasonLabel(value: string) {
   return removeReasons.find((option) => option.value === value)?.label ?? value;
 }
+export function staleChangeLabel(change: { kind: string; saved_change: string }) {
+  if (change.kind === 'correction') {
+    return change.saved_change ? `Saved correction: ${change.saved_change}` : 'Saved correction';
+  }
+  return `Saved change: ${change.saved_change}`;
+}
 export function timecode(seconds: number) {
   const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const mm = Math.floor(s / 60) % 60;

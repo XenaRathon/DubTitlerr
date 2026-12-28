@@ -10,6 +10,7 @@ import {
   removeReasons,
   reviewStatusLabel,
   reviewStatusTone,
+  staleChangeLabel,
   timecode,
   verdictLabels,
 } from '../src/review.ts';
@@ -115,4 +116,19 @@ test('review status labels and tones cover the three derived states', () => {
   assert.equal(reviewStatusTone('reviewed'), 'ok');
   assert.equal(reviewStatusTone('partially_reviewed'), 'info');
   assert.equal(reviewStatusTone('unreviewed'), 'muted');
+});
+
+test('stale saved changes label their saved change by kind', () => {
+  assert.equal(
+    staleChangeLabel({ kind: 'correction', saved_change: 'Yes, sir.' }),
+    'Saved correction: Yes, sir.',
+  );
+  assert.equal(
+    staleChangeLabel({ kind: 'removal', saved_change: 'removed (lyrics)' }),
+    'Saved change: removed (lyrics)',
+  );
+  assert.equal(
+    staleChangeLabel({ kind: 'restore', saved_change: 'restore requested' }),
+    'Saved change: restore requested',
+  );
 });
