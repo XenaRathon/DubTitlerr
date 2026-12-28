@@ -35,6 +35,7 @@ Built with help of Claude (Anthropic).
 from __future__ import annotations
 
 import os
+import re
 import string
 
 import reflow
@@ -148,6 +149,32 @@ def _split_dashes(toks: list[str]) -> list[str]:
     return out
 
 
+def _scan_tokens(text: str) -> tuple[list[str], list[str]]:
+    """The word tokens of ``text`` plus the original gap before each token after the first.
+
+    The single tokenizer behind the guard and ``_apply``: whitespace and en/em dashes
+    separate words, and punctuation-only pieces are dropped. Keeping the gap lets
+    ``_apply`` preserve a dash inside one word dict rather than flattening it to a space."""
+    tokens: list[str] = []
+    gaps: list[str] = []
+    last_end = None
+    for m in re.finditer(rf"[^\s{re.escape(_DASHES)}]+", text):
+        raw = m.group(0)
+        if not _norm(raw):
+            continue
+        if last_end is not None:
+            between = text[last_end : m.start()]
+            gaps.append(between if any(ch in _DASHES for ch in between) else " ")
+        tokens.append(raw)
+        last_end = m.end()
+    return tokens, gaps
+
+
+def _tokens(text: str) -> list[str]:
+    """Word tokens in the form both the guard and ``_apply`` count."""
+    return _scan_tokens(text)[0]
+
+
 def accept_restoration(orig: str, new: str) -> bool:
     """R4. True only when ``new`` says the same words in the same order as ``orig``.
 
@@ -155,7 +182,8 @@ def accept_restoration(orig: str, new: str) -> bool:
     accepted restoration cannot have drifted, and a rejected one is simply not applied."""
     if not new.strip():
         return False
-    a, b = _split_dashes(normalise(orig)), _split_dashes(normalise(new))
+    a = [_norm(t) for t in _tokens(orig)]
+    b = [_norm(t) for t in _tokens(new)]
     if len(a) != len(b):
         return False
     return all(x == y or _contraction_ok(x, y) for x, y in zip(a, b, strict=True))
@@ -244,15 +272,22 @@ def _apply(run_words: list[dict], new_text: str) -> int:
     """R5. Lay the restored tokens back over the word dicts in order and return how many
     changed. Past the guard the correspondence is exact, so no fuzzy alignment is needed --
     but the walk is per word DICT, not per token, because generate.py's
-    no-word-timestamps fallback stores a whole segment as a single 'word'."""
-    toks = [t for t in _split_dashes(new_text.split()) if _norm(t)]
+    no-word-timestamps fallback stores a whole segment as a single 'word'. A dash between
+    words of one dict is kept; a dash the model adds between separate dicts is only an
+    alignment separator (word records cannot carry an untimed dash between two timestamps)."""
+    toks, gaps = _scan_tokens(new_text)
     i = changed = 0
     for w in run_words:
-        k = sum(1 for t in _split_dashes(w["text"].split()) if _norm(t))
+        k = len(_tokens(w["text"]))
         if not k:
             continue
-        repl = " ".join(toks[i : i + k])
+        start = i
         i += k
+        repl_toks = toks[start:i]
+        if not repl_toks:
+            continue
+        sep = gaps[start : start + k - 1]
+        repl = repl_toks[0] + "".join(g + t for g, t in zip(sep, repl_toks[1:], strict=False))
         if repl and repl != w["text"].strip():
             w["text"] = repl
             changed += 1

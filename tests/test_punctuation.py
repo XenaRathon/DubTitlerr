@@ -413,35 +413,105 @@ def test_removed_em_dash_neither_doubles_nor_drops_a_word():
     assert _word_seq(" ".join(w["text"] for w in words)) == ["wait", "no", "stop", "it"]
 
 
-def test_dash_added_or_removed_keeps_every_word_once_in_order_over_many_inputs():
+def test_unchanged_dash_inside_a_word_dict_is_preserved_and_not_counted_as_changed():
+    em = chr(0x2014)
+    words = [{"text": f"alpha{em}bravo"}]
+    changed = punctuation._apply(words, f"alpha{em}bravo")
+    assert words[0]["text"] == f"alpha{em}bravo"
+    assert changed == 0
+
+
+def test_dash_inside_a_word_dict_is_preserved_while_punctuation_changes():
+    em = chr(0x2014)
+    words = [{"text": f"alpha{em}bravo"}]
+    changed = punctuation._apply(words, f"Alpha{em}bravo.")
+    assert words[0]["text"] == f"Alpha{em}bravo."
+    assert changed == 1
+
+
+def test_dash_added_inside_a_multi_word_word_dict_is_preserved():
+    em = chr(0x2014)
+    words = [{"text": "alpha bravo"}]
+    punctuation._apply(words, f"Alpha{em}bravo.")
+    assert words[0]["text"] == f"Alpha{em}bravo."
+
+
+def test_guard_and_apply_agree_on_punctuation_only_tokens_between_dashes():
+    em = chr(0x2014)
+    assert punctuation.accept_restoration(f"alpha{em}!{em}bravo", "Alpha bravo.")
+    assert punctuation.accept_restoration("alpha bravo", f"Alpha{em}!{em}bravo.")
+    words = _apply_words([f"alpha{em}!{em}bravo"], "Alpha bravo.")
+    assert _word_seq(" ".join(w["text"] for w in words)) == ["alpha", "bravo"]
+
+
+def test_dash_added_or_removed_keeps_every_word_once_in_order_over_many_inputs(monkeypatch):
     """Sweep many invented lines and model answers that add, remove or move en/em dashes,
-    including word dicts that hold several words (the no-word-timestamps fallback shape)."""
+    including word dicts that hold several words (the no-word-timestamps fallback shape).
+    Also covers what the first sweep missed: edge punctuation, standalone dash word dicts,
+    3+-word dash chains, and apostrophes/contractions (with the wordlist monkeypatched so
+    the contraction rule is exercised even where /usr/share/dict is absent)."""
     vocab = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"]
+    bare_contractions = {"dont": "don't", "cant": "can't", "theres": "there's"}
+    monkeypatch.setattr(punctuation, "WORDS", frozenset(vocab))
     dashes = chr(0x2013) + chr(0x2014)
+    edge = ["", ",", ".", "!", "?", '"']
     rng = random.Random(20261228)
     checked = 0
-    for _ in range(300):
-        n = rng.randint(2, 12)
-        toks = [rng.choice(vocab) for _ in range(n)]
-        # Whisper word dicts, sometimes several words in one dict, sometimes dash-joined.
+    saw_edge = saw_standalone = saw_chain = saw_contraction = 0
+    for _ in range(600):
+        n = rng.randint(2, 9)
+        base = []
+        for _ in range(n):
+            if rng.random() < 0.15:
+                base.append(rng.choice(list(bare_contractions)))
+            else:
+                base.append(rng.choice(vocab))
+        # Input word dicts: 1-3 words each, sometimes dash-chained, sometimes edge-punctuated,
+        # and sometimes a standalone dash record between word chunks (as whisper emits it).
         texts, i = [], 0
         while i < n:
-            k = 1 if rng.random() < 0.7 else min(2, n - i)
-            chunk = toks[i : i + k]
+            k = min(rng.choices([1, 2, 3], weights=[0.6, 0.25, 0.15])[0], n - i)
+            chunk = base[i : i + k]
             i += k
-            if k == 2 and rng.random() < 0.5:
-                texts.append(chunk[0] + rng.choice(dashes) + chunk[1])
+            if rng.random() < 0.2:
+                texts.append(rng.choice(dashes))
+                saw_standalone += 1
+            if k >= 2 and rng.random() < 0.4:
+                parts = []
+                for t in chunk:
+                    punct = rng.choice(edge) if rng.random() < 0.25 else ""
+                    if punct:
+                        saw_edge += 1
+                    parts.append(t + punct)
+                joined = rng.choice(dashes).join(parts)
+                if k >= 3:
+                    saw_chain += 1
             else:
-                texts.append(" ".join(chunk))
+                parts = []
+                for t in chunk:
+                    punct = rng.choice(edge) if rng.random() < 0.25 else ""
+                    if punct:
+                        saw_edge += 1
+                    parts.append(t + punct)
+                joined = " ".join(parts)
+            if any(t in bare_contractions for t in chunk):
+                saw_contraction += 1
+            texts.append(joined)
         orig = " ".join(texts)
-        # The model re-spaces the words and may weld or split any adjacent pair with a dash.
-        out = [toks[0]]
-        for cur in toks[1:]:
+        # The model may turn bare contractions into apostrophised ones, re-space words and
+        # weld adjacent pairs (and chains) with en/em dashes.
+        model_toks = [bare_contractions[t] if t in bare_contractions and rng.random() < 0.5 else t for t in base]
+        out = [model_toks[0]]
+        for cur in model_toks[1:]:
             sep = rng.choice(dashes) if rng.random() < 0.35 else " "
             out.append(sep + cur)
         new = "".join(out).capitalize() + rng.choice([".", "!", "?"])
         assert punctuation.accept_restoration(orig, new), (orig, new)
         words = _apply_words(texts, new)
-        assert _word_seq(" ".join(w["text"] for w in words)) == toks, (orig, new, words)
+        got = _word_seq(" ".join(w["text"] for w in words))
+        expected = [punctuation._norm(t) for t in model_toks]
+        assert got == expected, (orig, new, words)
+        assert [w.replace("'", "") for w in got] == base, (orig, new, words)
         checked += 1
-    assert checked == 300
+    assert checked == 600
+    assert saw_edge and saw_standalone and saw_chain and saw_contraction

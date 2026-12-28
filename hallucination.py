@@ -34,9 +34,10 @@ LP_FLAG = -0.6
 REPEAT_MIN_TOKENS = 6  # below this a card is too short to call a loop (protects emphasis)
 REPEAT_COVERAGE = 0.6  # a repeated word/1-3-gram covering >= this fraction of the card
 RUN_COLLAPSE = 4  # collapse a run of >= this many near-identical consecutive cards
-COLLAPSE_MAX_GAP = 1.0  # seconds between consecutive cards of the SAME loop: a real
-# repetition loop arrives packed at reflow.MIN_GAP (~0.08 s), while the same line said
-# again minutes later has tens of seconds between cards and must stay separate
+COLLAPSE_MAX_GAP = 2.0  # seconds between consecutive cards of the SAME loop: the
+# collapse_runs loop measured in the saved zombie-s01e02 words has consecutive gaps
+# 0.083, 0.4, 0.083 and 1.64 s, while the same line said again minutes later has tens
+# of seconds between cards and must stay separate
 # a run of >= LOOP_MIN_CARDS consecutive cards that are each only one token, >= LOOP_MIN_TOKENS tokens in all
 LOOP_MIN_CARDS = 5
 LOOP_MIN_TOKENS = 6

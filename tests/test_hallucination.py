@@ -101,8 +101,24 @@ def test_collapse_runs_leaves_identical_cards_far_apart_separate():
 
 
 def test_collapse_runs_collapses_a_contiguous_repetition_loop():
-    # Shape of the saved repetition loop: consecutive cards packed at MIN_GAP (~0.083 s).
+    # Tightly packed loop: every consecutive gap is ~MIN_GAP (0.083 s).
     cards = [card("Round and round", start=5.0 + i * 0.9, end=5.0 + i * 0.9 + 0.817) for i in range(6)]
+    out = h.collapse_runs(cards)
+    assert len(out) == 1 and out[0]["start"] == cards[0]["start"] and out[0]["end"] == cards[-1]["end"]
+
+
+def test_collapse_runs_collapses_the_measured_loop_with_a_gap_over_one_second():
+    # Shape of the saved collapse_runs loop that actually reaches this function: five
+    # identical cards whose consecutive gaps are [0.083, 0.4, 0.083, 1.64] s. A 1 s cap
+    # splits off the last card; it is still one repetition loop.
+    gaps = [0.083, 0.4, 0.083, 1.64]
+    durs = [1.8, 1.52, 1.5, 2.02, 0.83]
+    cards = []
+    start = 10.0
+    for i, dur in enumerate(durs):
+        if i:
+            start = cards[-1]["end"] + gaps[i - 1]
+        cards.append(card("Round and round", start=start, end=start + dur))
     out = h.collapse_runs(cards)
     assert len(out) == 1 and out[0]["start"] == cards[0]["start"] and out[0]["end"] == cards[-1]["end"]
 
