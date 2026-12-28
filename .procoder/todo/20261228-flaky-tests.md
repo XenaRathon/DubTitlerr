@@ -71,6 +71,13 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 - C5: the closer test waits `closer.join(0.05)` before asserting `is_alive()`.
 - Re-verified after this round: 128/128 SIGTERM stress runs under load, 36/36 state-store/serve runs with `REVIEW_STEMS_TTL=0.05`, targeted three-file run exit 0, full `.venv/bin/pytest -q` exit 0 with 0 FAILED lines, `procoder lint` 0 findings.
 
+### Narrowing round (critic 56035ae)
+
+- Removed `_ShutdownStreamGate` (the `sys.stdout`/`sys.stderr` replacement) and the per-server log gate entirely; their tests were deleted. Kept the #343 test-leak fix (`test_serve_uses_the_bounded_server` stubs `_warm_cache_forever`) and the #340 `_send`-before-`end_write` fix.
+- Interpreter-shutdown crash: `serve()` passes a stop event to `_warm_cache_forever` and bounded-joins the warm and shutdown threads it starts (1 s each) before returning; `__main__` flushes stdout/stderr and calls `os._exit(0)`, so the production script entry does not finalize under daemon threads. No global stream wrapping.
+- Residual risk left under #340: handler threads, especially untracked GETs, can still write to stdio during finalization in non-`__main__` invocations, and the bounded join cannot cancel a long cache walk. Not closed here because closing them would either wrap global streams (rejected) or make a long-lived GET hold shutdown.
+- Load reproduction after narrowing: 240/240 batches (24 parallel x 10 rounds of the four SIGTERM tests) passed with no fatal -6; 36/36 state-store/serve batches with `REVIEW_STEMS_TTL=0.05`; `_wait_file`'s marker bound was raised 5 s -> 15 s after one 5 s startup-wait timeout under that 24-way load (not a fatal crash). Full `.venv/bin/pytest -q` exit 0 with 0 FAILED; targeted three-file run exit 0; `procoder lint` 0 findings; changelog fragment updated to the narrowed behavior.
+
 ## Review
 
 df39235 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-flaky-tests/reviewer-df39235.json
@@ -87,3 +94,15 @@ prior findings: F1 fixed
 3. [C3] `review_server.py:2358` — nit: close_logs() only gates Handler.log_message, process_request refusals, _warm_cache_forever, and _watch_stop. Direct common.log calls remain in review_server.py:1185 (handle_redeliver), review_server.py:1520 (DELETE /api/requests/), review_webhooks.py:480,553,586 (reachable if wait_for_writes times out after SHUTDOWN_DRAIN_S), and review_auth.py:321,325,407,488,493 (reachable on untracked GETs that wait_for_writes never waits for). BaseServer.handle_error also prints tracebacks to stderr ungated. Not hit by #340's test path; consider a process-wide shutdown gate on common.log if full finalization safety is wanted.
 4. [C4] `review_server.py:2358` — nit: close_logs() accesses self._log_lock directly without the getattr guard that log_line() has for BoundedHTTPServer instances created via **new**, raising AttributeError (verified).
 5. [C5] `tests/test_review_server.py:1001` — nit: assert closer.is_alive() runs immediately after closer.start() without waiting briefly (e.g. closer.join(0.05)), so a slow thread start could pass even if close_logs() did not block on _log_lock.
+
+56035ae reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-flaky-tests/reviewer-56035ae.json
+criteria 2/2 met
+prior findings: F1 fixed, C1 fixed, C2 fixed, C3 fixed, C4 fixed, C5 fixed
+
+56035ae critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261228-flaky-tests/critic-56035ae.json
+criteria 2/2 met
+prior findings: F1 fixed, C1 fixed, C2 fixed, C3 fixed, C4 fixed, C5 fixed
+
+1. [C6] `review_server.py:2599` — should-fix: serve() replaces sys.stdout and sys.stderr with _ShutdownStreamGate and only calls gate.close() in finally (line 2630) without restoring, reusing, or tracking the caller thread. Two verified failures: (1) calling serve() a second time in-process nests _ShutdownStreamGate around the already-closed gate from the first call, silently dropping all background-thread writes (warm cache, handler access/auth/webhook/error logs) for the entire second server run (reproduced: serve1 saw bg log True, serve2 saw bg log False); (2) calling serve() from a non-main thread (supported by test_serve_from_a_non_main_thread_restores_only_handlers_it_installed) leaves sys.stdout/sys.stderr permanently closed to that calling thread too, because _may_write() checks threading.main_thread() instead of the caller (reproduced: post-serve print from the calling thread dropped while returning len 23). Current tests miss both because _Fake has no log_line. Do not naively restore raw sys.stdout/sys.stderr in finally (that re-exposes the raw streams to daemon threads still alive at interpreter exit); reuse/reopen an existing _ShutdownStreamGate instead of nesting (and/or allow the serve() caller thread in _may_write()).
+2. [C7] `review_server.py:2344` — nit: _ShutdownStreamGate only overrides write() and flush(); **getattr** forwards writelines() and .buffer directly to self._stream, bypassing _cond, _writing, and _may_write() (reproduced: both writelines and buffer.write wrote to the underlying stream from a background thread after close()). Verified no caller in review_server.py, review_webhooks.py, review_auth.py, common.py, logging.StreamHandler.emit, or traceback.print_exc uses writelines or .buffer, so this is a nit; override writelines (and guard .buffer if needed) if full stream gating is claimed.
+3. [C8] `review_server.py:2599` — nit: _ShutdownStreamGate(sys.stdout) wraps None when stdout/stderr is None (e.g. detached process or pythonw). Unlike None (where print() silently no-ops), the wrapper is truthy, so print() calls gate.write() -> None.write() and raises AttributeError (reproduced). Skip wrapping when a stream is None.

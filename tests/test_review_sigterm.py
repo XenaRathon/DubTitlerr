@@ -68,7 +68,7 @@ def _wait_listening(port, proc, timeout=10):
     raise AssertionError(f"server did not listen on {port} within {timeout}s")
 
 
-def _wait_file(path, timeout=5):
+def _wait_file(path, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.exists():
