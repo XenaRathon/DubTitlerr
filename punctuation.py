@@ -245,10 +245,10 @@ def _apply(run_words: list[dict], new_text: str) -> int:
     changed. Past the guard the correspondence is exact, so no fuzzy alignment is needed --
     but the walk is per word DICT, not per token, because generate.py's
     no-word-timestamps fallback stores a whole segment as a single 'word'."""
-    toks = [t for t in new_text.split() if _norm(t)]
+    toks = [t for t in _split_dashes(new_text.split()) if _norm(t)]
     i = changed = 0
     for w in run_words:
-        k = sum(1 for t in w["text"].split() if _norm(t))
+        k = sum(1 for t in _split_dashes(w["text"].split()) if _norm(t))
         if not k:
             continue
         repl = " ".join(toks[i : i + k])

@@ -7,6 +7,8 @@ No test here may reach a model: every one either exercises a pure function or st
 repair.py afterwards.
 """
 
+import random
+
 import pytest
 
 import punctuation
@@ -384,3 +386,62 @@ def test_a_refused_backend_sends_nothing_and_says_so_once(monkeypatch, capsys):
     shown = capsys.readouterr().out
     assert shown.count("punctuation restoration is off") == 1 and "RESTORE_BACKEND" in shown
     assert " ".join(w["text"] for w in words) == "we have to go it is dangerous"
+
+
+# --- dash added or removed: every word once, in order (audit #15) ------------------
+
+
+def _apply_words(texts, new_text):
+    words = [{"text": t} for t in texts]
+    punctuation._apply(words, new_text)
+    return words
+
+
+def _word_seq(text):
+    return punctuation._split_dashes(punctuation.normalise(text))
+
+
+def test_added_em_dash_neither_doubles_nor_drops_a_word():
+    em = chr(0x2014)
+    words = _apply_words(["tempo", "you", "are", "great"], f"Tempo{em}you are great.")
+    assert _word_seq(" ".join(w["text"] for w in words)) == ["tempo", "you", "are", "great"]
+
+
+def test_removed_em_dash_neither_doubles_nor_drops_a_word():
+    em = chr(0x2014)
+    words = _apply_words([f"Wait{em}no", "stop", "it"], "Wait, no, stop it.")
+    assert _word_seq(" ".join(w["text"] for w in words)) == ["wait", "no", "stop", "it"]
+
+
+def test_dash_added_or_removed_keeps_every_word_once_in_order_over_many_inputs():
+    """Sweep many invented lines and model answers that add, remove or move en/em dashes,
+    including word dicts that hold several words (the no-word-timestamps fallback shape)."""
+    vocab = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet"]
+    dashes = chr(0x2013) + chr(0x2014)
+    rng = random.Random(20261228)
+    checked = 0
+    for _ in range(300):
+        n = rng.randint(2, 12)
+        toks = [rng.choice(vocab) for _ in range(n)]
+        # Whisper word dicts, sometimes several words in one dict, sometimes dash-joined.
+        texts, i = [], 0
+        while i < n:
+            k = 1 if rng.random() < 0.7 else min(2, n - i)
+            chunk = toks[i : i + k]
+            i += k
+            if k == 2 and rng.random() < 0.5:
+                texts.append(chunk[0] + rng.choice(dashes) + chunk[1])
+            else:
+                texts.append(" ".join(chunk))
+        orig = " ".join(texts)
+        # The model re-spaces the words and may weld or split any adjacent pair with a dash.
+        out = [toks[0]]
+        for cur in toks[1:]:
+            sep = rng.choice(dashes) if rng.random() < 0.35 else " "
+            out.append(sep + cur)
+        new = "".join(out).capitalize() + rng.choice([".", "!", "?"])
+        assert punctuation.accept_restoration(orig, new), (orig, new)
+        words = _apply_words(texts, new)
+        assert _word_seq(" ".join(w["text"] for w in words)) == toks, (orig, new, words)
+        checked += 1
+    assert checked == 300

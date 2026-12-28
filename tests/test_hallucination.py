@@ -94,6 +94,26 @@ def test_collapse_runs_mixed_sequence():
     assert len(out) == 2 and out[1]["text"] == "a distinct ending line"
 
 
+def test_collapse_runs_leaves_identical_cards_far_apart_separate():
+    cards = [card("Captain!", start=t, end=t + 0.8) for t in (10.0, 40.0, 95.0, 130.0)]
+    out = h.collapse_runs(cards)
+    assert out == cards  # the same line said minutes apart is not one two-minute card
+
+
+def test_collapse_runs_collapses_a_contiguous_repetition_loop():
+    # Shape of the saved repetition loop: consecutive cards packed at MIN_GAP (~0.083 s).
+    cards = [card("Round and round", start=5.0 + i * 0.9, end=5.0 + i * 0.9 + 0.817) for i in range(6)]
+    out = h.collapse_runs(cards)
+    assert len(out) == 1 and out[0]["start"] == cards[0]["start"] and out[0]["end"] == cards[-1]["end"]
+
+
+def test_collapse_runs_breaks_a_run_at_a_large_gap():
+    near = [card("Go!", start=i, end=i + 0.5) for i in range(4)]
+    far = card("Go!", start=120.0, end=120.5)
+    out = h.collapse_runs(near + [far])
+    assert len(out) == 2 and out[1] == far
+
+
 # --- V2 C8: BLOCKLIST loaded from data/hallucination_blocklist.txt, inline fallback ----
 
 
