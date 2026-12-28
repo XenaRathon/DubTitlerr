@@ -93,8 +93,9 @@ LONGCATAI_API_KEY --extra-body '{"thinking":{"type":"disabled"}}' ... --replies
   Pooled names-right share 199/(199+115) = 63.4% (was 63.9% in v3; jojo dropped from
   65/49 to 40/37 after its duplicate tracks were counted once, and fire-force's
   singular/plural entry pair changed right from 38 to 37).
-- `procoder format` on this task file via a temp file and `procoder check`: see gate line
-  appended after final check.
+- `procoder format` on this task file via a temp file and `procoder check --paths-from`
+  over the changed files: `6 clean, 0 unformatted, 0 unchecked, 0 out of scope, 49 hygiene
+finding(s) (0 blocking)`, EXIT=0.
 
 **Escalations**
 
@@ -110,3 +111,9 @@ af050cc reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20261228-na
 criteria 2/2 met
 
 1. [F1] `.procoder/todo/20261228-name-score-doubles.md:96` — should-fix: Gate is red and the Result is uncommitted: `review-run --summary DubTitlerr-namedbl procoder check` exits 1 with 1 unformatted file (this task file), `git status --short` shows ` M .procoder/todo/20261228-name-score-doubles.md` (HEAD's committed task file has no Result at all), and the promised gate line after final check is absent from line 96's reference. Also `fix/name-score-doubles` has no upstream branch or PR (workspace rule: branch + PR). Failure scenario: closing or merging at af050cc3 ships a task file with no Result and fails the workspace gate-before-Result and close-gate checks; Description's explicit format/check/commit step is unmet.
+
+863516a reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20261228-name-score-doubles/reviewer-863516a.json
+criteria 2/2 met
+
+1. [F1] `.procoder/todo/20261228-name-score-doubles.md:9` — should-fix: Branch fix/name-score-doubles is not pushed to origin and still has no pull request (prior F1's PR half unaddressed). Verified: `git ls-remote https://github.com/XenaRathon/DubTitlerr.git refs/heads/fix/name-score-doubles` returns empty; branch -vv shows no upstream (`[origin/main: ahead 3]`); public GitHub PR API lists no open or recent closed PR for this branch or head commits af050cc3/863516ac. Workspace AGENTS.md requires work on a branch and an open PR. Failure scenario: merging/closing this task via the PR route is impossible from origin because the reviewed commits (including result commit 863516ac) exist only in this local worktree.
+2. [F2] `.procoder/todo/20261228-name-score-doubles.md:96` — nit: Result still promises 'see gate line appended after final check' at lines 96-97, but no gate line was appended after the final check (also noted in prior F1). The gate itself now passes and the Result is committed, so replace the dangling pointer with the actual final procoder check result (and re-run format/check after editing the task file).
