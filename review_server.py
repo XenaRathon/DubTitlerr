@@ -465,13 +465,19 @@ def _removed_lines(stem: str, removals: list) -> list:
             {
                 "id": decisions.removal_id(removal),
                 "text": text,
-                "line_start": removal.get("line_start"),
-                "line_end": removal.get("line_end"),
+                "line_start": decisions._optional_number(removal.get("line_start")),
+                "line_end": decisions._optional_number(removal.get("line_end")),
                 "reason": removal.get("reason", ""),
                 "note": removal.get("note", ""),
             }
         )
-    rows.sort(key=lambda row: (row["line_start"] is None, row["line_start"] or 0, row["text"]))
+    rows.sort(
+        key=lambda row: (
+            row["line_start"] is None,
+            0.0 if row["line_start"] is None else row["line_start"],
+            row["text"],
+        )
+    )
     return rows
 
 
@@ -1829,6 +1835,7 @@ def render_page(stem: str = "") -> str:
         for season, eps in sorted(seasons.items()):
             sa, sr = sum(e["admitted"] for e in eps), sum(e["refused"] for e in eps)
             missing_season = sum(1 for e in eps if e.get("missing_sidecar"))
+            removed_season = sum(1 for e in eps if e.get("removed") or e.get("restoring"))
             lis = []
             for ep in eps:
                 href = "/?stem=" + html.escape(quote(ep["stem"], safe="/"))
@@ -1850,7 +1857,7 @@ def render_page(stem: str = "") -> str:
             missing_season_label = f", {missing_season} missing" if missing_season else ""
             inner.append(
                 f'<details class=season data-adm="{sa}" data-missing="{1 if missing_season else 0}"'
-                f"{' open' if missing_season else ''}><summary>{html.escape(season)} — "
+                f"{' open' if missing_season or removed_season else ''}><summary>{html.escape(season)} — "
                 f"<b>{sa}</b> admitted, {sr} refused{missing_season_label}</summary>"
                 f"<ul>{''.join(lis)}</ul></details>"
             )

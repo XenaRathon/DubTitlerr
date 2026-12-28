@@ -635,6 +635,7 @@
         { stem: selected.stem },
       );
       const summary = applySummary(result);
+      await loadIndex();
       message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);

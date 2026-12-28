@@ -131,4 +131,12 @@ test('a removed line is listed and can be restored with the keyboard at both wid
   await page.keyboard.press('Enter');
   await expect(page.getByRole('status')).toContainText('Removed line restored');
   await expect(page.getByRole('heading', { name: 'Removed lines' })).toHaveCount(0);
+  const episodeButton = page.getByRole('button', { name: /Neon Harbor.*S01E01/ });
+  await expect(episodeButton).toContainText('restore pending');
+  await expect(page.locator('.episode-list')).toContainText('restore pending');
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Apply saved decisions' }).click();
+  await expect(page.getByRole('status')).toContainText(/matching card/);
+  await expect(page.locator('.episode-list')).not.toContainText('restore pending');
 });

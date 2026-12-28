@@ -10,8 +10,8 @@
     "test": "node --test tests/*.test.mjs",
     "test:bundle": "npm run build && node --test tests/noLegacyHeaders.test.mjs tests/fonts.test.mjs",
     "test:browser": "playwright test",
-    "format": "prettier --write --plugin=prettier-plugin-svelte src tests/browser *.ts *.json *.html",
-    "format:check": "prettier --check --plugin=prettier-plugin-svelte src tests/browser *.ts *.json *.html"
+    "format": "prettier --write src tests/browser *.ts *.json *.html",
+    "format:check": "prettier --check src tests/browser *.ts *.json *.html"
   },
   "dependencies": {
     "@fontsource/inter": "5.3.2",

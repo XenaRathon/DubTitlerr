@@ -292,3 +292,56 @@ def test_a_pending_restore_survives_restart_and_a_failed_apply(tmp_path, monkeyp
     ]
     after = decisions.load("Show", str(ddir))
     assert decisions.restores_for(after, stem) == []
+
+
+def test_removed_lines_normalizes_corrupt_line_starts_before_sorting(tmp_path, monkeypatch):
+    stem, ddir = _server_episode(tmp_path, monkeypatch)
+    store = {
+        "removals": [
+            {
+                "episode": stem,
+                "verdict": "remove",
+                "orig": "bad line",
+                "proposed": "Bad line.",
+                "line_start": "bad",
+                "line_end": "also bad",
+                "reason": "",
+            },
+            {
+                "episode": stem,
+                "verdict": "remove",
+                "orig": "zero line",
+                "proposed": "Zero line.",
+                "line_start": 0.0,
+                "line_end": 2.0,
+                "reason": "",
+            },
+        ]
+    }
+    assert decisions.save(store, "Show", str(ddir))
+
+    opened = review_server.handle_episode(stem)
+
+    assert [(row["line_start"], row["line_end"]) for row in opened["removals"]] == [
+        (0.0, 2.0),
+        (None, None),
+    ]
+
+
+def test_a_removal_only_or_restoring_episode_keeps_its_season_open_without_js(tmp_path, monkeypatch):
+    stem, _ddir = _server_episode(tmp_path, monkeypatch)
+    entry = review_server.handle_episode(stem)["entries"][0]
+    saved = review_server.handle_decide_batch(
+        stem,
+        [{"index": entry["index"], "id": entry["id"], "verdict": "remove", "reason": "lyrics", "line_start": 0.0}],
+    )
+    assert saved["saved"] == 1 and not saved["errors"]
+
+    def season_tag(page):
+        return page.split("<details class=season", 1)[1].split(">", 1)[0]
+
+    removal = review_server.handle_episode(stem)["removals"][0]
+    assert " open" in season_tag(review_server.render_page())
+
+    assert review_server.handle_restore(stem, removal["id"])["restored"] is True
+    assert " open" in season_tag(review_server.render_page())
