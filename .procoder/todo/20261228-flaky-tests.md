@@ -22,3 +22,42 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 - [ ] Fixed causes have no retry or skip, and the tests pass repeatedly under load.
 
 ## Evidence
+
+## Result
+
+### What changed
+
+- `tests/test_review_server.py`: `test_serve_uses_the_bounded_server` now monkeypatches `review_server._warm_cache_forever` to a no-op, so calling real `serve()` no longer leaves the daemon cache-warm thread running after the test; added `test_server_log_gate_waits_for_the_line_in_progress_then_drops_later_ones` for the shutdown log gate.
+- `tests/test_review_sigterm.py`: added deterministic `test_a_write_in_flight_at_sigterm_finishes_its_response`; existing warm-thread test double now accepts the `serve()` kwargs.
+- `review_server.py`: `Handler._with_body` keeps the write tracked through `_send`; added per-server `log_line`/`close_logs` gate used by handler logging, refusal logging, cache warm and the stopping watcher; the warm thread takes `log_fn` and a stop event, and `serve()` stops it and closes the log gate after draining.
+- `changelog.d/review-server-sigterm-drain.md`: user-visible fix fragment for the SIGTERM abort.
+
+### Evidence
+
+**#343 state-store `JSONDecodeError` — test fault (leaked background log line), fixed.**
+
+- Cause: `tests/test_review_server.py::test_serve_uses_the_bounded_server` called the real `review_server.serve(port=1)`, which started the daemon `_warm_cache_forever` thread. That thread calls `common.log(...)` (`common.py:454` -> `print(..., flush=True)`), emitting `review server: cache warm — 0 episodes in 0s` to stdout and repeating every 30 s (`STEMS_TTL` floor). The test returned without stopping it, so in a later test's `capsys` window the leaked line preceded the JSON. The state_store tests run in-process, not as a subprocess; the captured text was not empty but started with the warm line.
+- Reproduction on unmodified code: `REVIEW_STEMS_TTL=0.05 .venv/bin/pytest -p no:xdist -q tests/test_review_server.py::test_serve_uses_the_bounded_server tests/test_state_store_migrate.py` -> `FAILED tests/test_state_store_migrate.py::test_import_skips_an_episode_leased_mid_run_and_continues`, captured `s = 'review server: cache warm — 0 episodes in 0s\n{"already": 0, ...}'`, `json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)`.
+- Probe across the 28 server/thread test files (`probe_plugin` enumerating leftover daemon threads at teardown) found only this test leaked a thread that prints to stdout; after the fix, probing `test_serve_uses_the_bounded_server` shows only the silent `shutdown` watcher thread.
+- After the fix, the same reproduction command ran 48 times (12 parallel x 4 rounds) with `REVIEW_STEMS_TTL=0.05`: 48/48 exit 0, 0 failures; no parsing loosened, no retry or skip added.
+
+**#340 SIGTERM write-in-flight — real defect in `review_server.py`, fixed.**
+
+- Cause: reproducing `test_a_write_in_flight_at_sigterm_finishes_its_files` under load (24 parallel pytest processes x 10 rounds) failed 15/240 runs with `Fatal Python error: _enter_buffered_busy: could not acquire lock for <_io.BufferedWriter name='<stdout>'> at interpreter shutdown, possibly due to daemon threads` and `returncode == -6`. `Handler._with_body` called `self.server.end_write()` before `self._send(...)`, so the shutdown drain (`wait_for_writes`) returned as soon as the route finished; the process finalized stdout while the daemon handler thread was still logging the response.
+- The same fatal error also showed up in a full-file run of `tests/test_review_sigterm.py` for `test_review_server_as_pid_1_exits_on_sigterm` (rc=-11 there), from the daemon cache-warm / shutdown-watcher logging during interpreter finalization.
+- Fix: `_send` now runs before `end_write()` in the same `try`; `BoundedHTTPServer.log_line`/`close_logs` gate all server logging from request/background threads so `serve()` waits for an in-progress line then drops later ones; the warm thread is stoppable and uses `log_fn`; `serve()` sets `warm_stop` and calls `close_logs()` after the write drain.
+- Regression test: `test_a_write_in_flight_at_sigterm_finishes_its_response` fails on the old ordering (`assert send_done.exists(), "shutdown did not wait for the in-flight response to finish"`) and passes with the fix.
+- After the fix: the four SIGTERM tests (`test_a_write_in_flight_at_sigterm_finishes_its_files`, `test_a_write_in_flight_at_sigterm_finishes_its_response`, `test_review_server_as_pid_1_exits_on_sigterm`, `test_idle_review_server_exits_cleanly_on_sigterm`) ran 128 times under load (16 parallel x 8 rounds): 128/128 exit 0, 0 failures. Earlier combined stress of both flaky files passed 60/60 runs.
+
+**Gate and suite.**
+
+- `procoder format` on this task file via temp file: `already formatted`; `procoder check` on the changed files and task file with venv on `PATH`: `procoder gate: 5 clean, 0 unformatted, 0 unchecked, 0 out of scope, 49 hygiene finding(s) (0 blocking)`.
+- `procoder lint`: `0 finding(s) (0 blocking)`.
+- `procoder test`: `ok python pass (0 test(s))` (procoder's python leg reports zero tests here); direct repo suite `.venv/bin/pytest -q` ran the full suite to completion: exit 0, 0 FAILED lines.
+- Targeted files `.venv/bin/pytest -p no:xdist -q tests/test_review_server.py tests/test_review_sigterm.py tests/test_state_store_migrate.py`: exit 0.
+
+### Escalations
+
+- **Out-of-Owns production edit:** `review_server.py` is not in the task's `Owns:` list. Both reproduced causes are real defects in `review_server.py` (the drain ending before `_send`, and daemon warm/shutdown logging racing interpreter finalization); there is no honest test-only fix that keeps the `returncode == 0` assertion. Flagging for the lead/reviewer to confirm scope; `state_store.py` was not changed.
+- **Other silent test-thread leaks (not fixed, not printing):** `tests/test_repair_transport_retry.py` CountingServer threads, `tests/test_settings_api_connections.py` HTTP server threads, `tests/test_wiki_url_guard.py` watch/serve sockets, and the `shutdown` watcher left by `test_serve_from_a_non_main_thread_restores_only_handlers_it_installed` stay alive after their tests but do not write to stdout and are not the #343 leak.
+- **Issue access unavailable:** `gh issue view 343/340` returned HTTP 401 (unauthenticated), and `with-secret GH_TOKEN=GITHUB_PAT` failed with missing `/home/xena/.config/bao/seats/seat-coder.role_id`; worked from the task text and reproduced CI failures locally.

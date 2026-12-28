@@ -2305,14 +2305,19 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 client=self._client(),
                 headers=dict(self.headers.items()),
             )
+            self._send(status, payload, extra=extra)
         finally:
             if write_started:
                 self.server.end_write()
-        self._send(status, payload, extra=extra)
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - the base class names it this
         # Never log a query string: the webhook routes accept ?token=, and a token in the request line would reach the log.
-        log("review server: " + _REQUEST_LINE_QUERY.sub(r"\1?[query hidden]", format % args))
+        message = "review server: " + _REQUEST_LINE_QUERY.sub(r"\1?[query hidden]", format % args)
+        log_line = getattr(getattr(self, "server", None), "log_line", None)
+        if log_line is not None:
+            log_line(message)
+        else:
+            log(message)
 
 
 class BoundedHTTPServer(http.server.ThreadingHTTPServer):
@@ -2332,7 +2337,28 @@ class BoundedHTTPServer(http.server.ThreadingHTTPServer):
         self._write_cond = threading.Condition()
         self._writes_in_flight = 0
         self._stopping = False
+        self._log_lock = threading.Lock()
+        self._log_open = True
         super().__init__(*a, **k)
+
+    def log_line(self, message: str) -> None:
+        """Print a server log line unless shutdown has closed logging.
+
+        Daemon handler and cache-warm threads can outlive serve(); letting one print
+        while the interpreter finalizes stdout aborts the process with status -6.
+        """
+        lock = getattr(self, "_log_lock", None)
+        if lock is None:  # constructed via __new__ by a focused unit test
+            log(message)
+            return
+        with lock:
+            if self._log_open:
+                log(message)
+
+    def close_logs(self) -> None:
+        """Wait for any in-progress server log line, then drop all later ones."""
+        with self._log_lock:
+            self._log_open = False
 
     def begin_write(self) -> bool:
         """Admit a mutating request, unless shutdown has already begun."""
@@ -2366,7 +2392,7 @@ class BoundedHTTPServer(http.server.ThreadingHTTPServer):
 
     def process_request(self, request, client_address):
         if not self._slots.acquire(blocking=False):
-            log(f"review server: refusing {client_address[0]} — {MAX_CONCURRENT} requests already in flight")
+            self.log_line(f"review server: refusing {client_address[0]} — {MAX_CONCURRENT} requests already in flight")
             self.close_request(request)
             return
         super().process_request(request, client_address)
@@ -2378,7 +2404,7 @@ class BoundedHTTPServer(http.server.ThreadingHTTPServer):
             self._slots.release()
 
 
-def warm_cache() -> None:
+def warm_cache(log_fn=log) -> None:
     """Walk the library and read every queue, so the first request does not have to.
 
     The walk is unavoidable once per cache lifetime; WHO waits for it is a choice. Measured
@@ -2393,9 +2419,9 @@ def warm_cache() -> None:
         stems = known_stems()
         for stem in stems:
             open_entries(stem)
-        log(f"review server: cache warm — {len(stems)} episodes in {time.monotonic() - t:.0f}s")
+        log_fn(f"review server: cache warm — {len(stems)} episodes in {time.monotonic() - t:.0f}s")
     except Exception as exc:  # noqa: BLE001 -- a warmer must not be able to end the process
-        log(f"review server: cache warm failed ({exc}) — the first request will pay for it")
+        log_fn(f"review server: cache warm failed ({exc}) — the first request will pay for it")
 
 
 # How long before the CURRENT cache's own tracked expiry to fire the next warm. Small on
@@ -2426,7 +2452,7 @@ def _next_warm_delay(stems_cache, now: float) -> float:
     return max(STEMS_TTL, expiry - now - _WARM_MARGIN_S)
 
 
-def _warm_cache_forever() -> None:
+def _warm_cache_forever(log_fn=log, stop_event=None) -> None:
     """Keep the cache perpetually warm, not just once at startup.
 
     A single warm_cache() call goes stale the moment _STEMS_CACHE's own TTL expires, and
@@ -2435,9 +2461,13 @@ def _warm_cache_forever() -> None:
     says a reviewer should never have to. NEVER RAISES past one iteration: warm_cache()
     already swallows its own failures, so a transient mount hiccup delays the next warm
     rather than killing this thread."""
-    while True:
-        warm_cache()
-        time.sleep(_next_warm_delay(_STEMS_CACHE, time.monotonic()))
+    while stop_event is None or not stop_event.is_set():
+        warm_cache(log_fn=log_fn)
+        delay = _next_warm_delay(_STEMS_CACHE, time.monotonic())
+        if stop_event is None:
+            time.sleep(delay)
+        elif stop_event.wait(delay):
+            return
 
 
 def startup_auth() -> None:
@@ -2464,6 +2494,7 @@ SHUTDOWN_DRAIN_S = 10.0
 
 def serve(port: int = 0):
     stopping = threading.Event()
+    warm_stop = threading.Event()
     previous = {}
 
     def _request_stop(_signum, _frame):
@@ -2495,19 +2526,26 @@ def serve(port: int = 0):
         log(f"review server: listening on {REVIEW_BIND}:{port or REVIEW_PORT}")
         # Started BEFORE serve_forever and as a daemon: the port must open immediately
         # either way, and a warm that is still running must not hold up a shutdown.
-        threading.Thread(target=_warm_cache_forever, name="warm", daemon=True).start()
+        srv_log = getattr(srv, "log_line", log)
+        threading.Thread(
+            target=_warm_cache_forever,
+            kwargs={"log_fn": srv_log, "stop_event": warm_stop},
+            name="warm",
+            daemon=True,
+        ).start()
 
         def _watch_stop():
             stopping.wait()
             stop_writes = getattr(srv, "stop_accepting_writes", None)
             if stop_writes is not None:
                 stop_writes()
-            log("review server: stopping")
+            srv_log("review server: stopping")
             srv.shutdown()
 
         threading.Thread(target=_watch_stop, name="shutdown", daemon=True).start()
         srv.serve_forever()
     finally:
+        warm_stop.set()
         if srv is not None:
             stop_writes = getattr(srv, "stop_accepting_writes", None)
             if stop_writes is not None:
@@ -2515,6 +2553,9 @@ def serve(port: int = 0):
             wait_writes = getattr(srv, "wait_for_writes", None)
             if wait_writes is not None:
                 wait_writes(SHUTDOWN_DRAIN_S)
+            close_logs = getattr(srv, "close_logs", None)
+            if close_logs is not None:
+                close_logs()
             close = getattr(srv, "server_close", None)
             if close is not None:
                 close()

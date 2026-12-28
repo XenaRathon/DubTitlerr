@@ -974,6 +974,38 @@ def test_the_slot_is_returned_after_a_request(monkeypatch):
     assert srv._slots.acquire(blocking=False), "the slot must come back, or the server dies after MAX_CONCURRENT requests"
 
 
+def test_server_log_gate_waits_for_the_line_in_progress_then_drops_later_ones(monkeypatch):
+    """serve() closes the log gate in its finally block: a daemon thread printing during
+    interpreter finalization aborts the process with -6, so a line in progress must finish
+    before close_logs returns and no later line may print."""
+    srv: Any = review_server.BoundedHTTPServer.__new__(review_server.BoundedHTTPServer)
+    srv._log_lock = review_server.threading.Lock()
+    srv._log_open = True
+    started, release, lines = (
+        review_server.threading.Event(),
+        review_server.threading.Event(),
+        [],
+    )
+
+    def printing(message):
+        started.set()
+        release.wait(5)
+        lines.append(message)
+
+    monkeypatch.setattr(review_server, "log", printing)
+    in_flight = review_server.threading.Thread(target=srv.log_line, args=("first",))
+    in_flight.start()
+    assert started.wait(5)
+    closer = review_server.threading.Thread(target=srv.close_logs)
+    closer.start()
+    assert closer.is_alive(), "close_logs returned while a log line still held the gate"
+    release.set()
+    closer.join(5)
+    in_flight.join(5)
+    srv.log_line("after")
+    assert lines == ["first"]
+
+
 def test_serve_exits_when_require_token_and_auth_off(monkeypatch, tmp_path, capsys):
     """With REQUIRE_TOKEN=1 and REVIEW_AUTH=off both set, serve() exits with status 2
     and logs the exact message before BoundedHTTPServer is constructed."""
@@ -1017,6 +1049,7 @@ def test_serve_uses_the_bounded_server(monkeypatch, tmp_path):
             built["served"] = True
 
     monkeypatch.setattr(review_server, "BoundedHTTPServer", _Fake)
+    monkeypatch.setattr(review_server, "_warm_cache_forever", lambda *a, **k: None)
     review_server.serve(port=1)
 
     assert built.get("served") is True, "serve() must construct BoundedHTTPServer, not the unbounded one"
