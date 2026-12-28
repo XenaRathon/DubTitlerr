@@ -1,6 +1,6 @@
 # fix(tools): two caption tracks and singular/plural entries must count a name once (#229)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: single
@@ -21,10 +21,36 @@ Scoring changes must not alter any model request. Raise the scoring version. The
 
 ## Acceptance criteria
 
-- [ ] Each of the two faults has a test written first and is fixed.
-- [ ] `name-run-4/` holds a report with no model calls, with pooled and per-episode figures stated in Result.
+- [x] Each of the two faults has a test written first and is fixed.
+- [x] `name-run-4/` holds a report with no model calls, with pooled and per-episode figures stated in Result.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=1649ea4036c80363a28152d07b0a5f2f6830bd921eaf96a1fe18d01f82138bf9 -->
+
+Head: 4802c535eb5a31baad84269098e8e9a4f21b4513
+Criteria sha256: 6771c679557bb17f380250e1fb65c3c1359fcbe0523dc42d98859d048504fc60
+
+- reviewer: dubtitlerr-reviewer; review_sha 3559cf87b9ef10bb1abf92901e3a62edba512e09; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-name-score-doubles/reviewer-3559cf8.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332631845/job/161855357090 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332631845/job/161855357640 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332631845/job/161855357800 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161856223449                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332639235/job/161855373796 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332639235/job/161855373508 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332639235/job/161855374012 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332639235/job/161855373941 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332639235/job/161855373961 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52332639235/job/161855373989 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -120,4 +146,5 @@ criteria 2/2 met
 
 3559cf8 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-name-score-doubles/reviewer-3559cf8.json
 criteria 2/2 met
+
 1. [F1] `.procoder/todo/20261228-name-score-doubles.md:96` — nit: Reviewed commit 3559cf87 (task-file-only change adding the final gate line and prior verdicts) is still local-only: origin/fix/name-score-doubles and PR #349 head are 863516ac (branch status: ahead 1). Push the branch before merging PR #349 if the merged task file should include the recorded final gate line; close-gate also permits head to differ from review_sha when only the task file differs.
