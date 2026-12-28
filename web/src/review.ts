@@ -18,6 +18,9 @@ export const removeReasons = [
   { value: 'unintelligible', label: 'Unintelligible' },
   { value: 'not_speech', label: 'Not speech' },
 ];
+export function removeReasonLabel(value: string) {
+  return removeReasons.find((option) => option.value === value)?.label ?? value;
+}
 export function timecode(seconds: number) {
   const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const mm = Math.floor(s / 60) % 60;
