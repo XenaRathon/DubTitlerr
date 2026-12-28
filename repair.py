@@ -716,11 +716,39 @@ def invents_name(orig, new, gloss):
     # as fabricated names -- two real repairs refused, caught by the existing suite.
     # (`that's` is doubly exposed: _read_words drops every wordlist entry containing an
     # apostrophe, so is_english() can never be True for a contraction.)
-    proper_cores = _proper_cores
-    orig_all = {m.group(2).lower() for m in (glossary._TOKEN_RE.match(t) for t in (orig or "").split()) if m}
+    possessive = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE)
+
+    def form_parts(core):
+        """Lower-cased name parts: possessive stripped, hyphen split (Marvus-Quill's -> marvus, quill)."""
+        parts = []
+        for piece in core.split("-"):
+            piece = possessive.sub("", piece)
+            if piece:
+                parts.append(piece.lower())
+        return parts
+
+    orig_all = set()
+    for tok in (orig or "").split():
+        m = glossary._TOKEN_RE.match(tok)
+        if m:
+            orig_all.update(form_parts(m.group(2)))
     known = {n.lower() for n in gloss["names"]} | {v.lower() for v in gloss["token_fixes"].values()}
-    known |= _phrase_tokens_in(new, gloss.get("phrases") or [])
-    return any(c.lower() not in orig_all and c.lower() not in known for c in proper_cores(new))
+    phrases = gloss.get("phrases") or []
+    known |= _phrase_tokens_in(new, phrases)
+    if new and "-" in new:
+        known |= _phrase_tokens_in(new.replace("-", " "), phrases)
+
+    for c in _proper_cores(new):
+        bare = possessive.sub("", c).lower()
+        if bare in orig_all or bare in known:
+            continue
+        for part in form_parts(c):
+            if part in orig_all or part in known:
+                continue
+            if glossary.is_english(part):
+                continue
+            return True
+    return False
 
 
 def _core_tokens(text):

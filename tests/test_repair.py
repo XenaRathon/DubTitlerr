@@ -1518,6 +1518,55 @@ def test_invents_name_ignores_a_token_reached_only_via_trailing_punctuation(monk
     assert not repair.invents_name("Garnus, look out!", "Garnus look out!", g)
 
 
+def test_invents_name_accepts_possessive_of_a_known_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert not repair.invents_name("The blade rested on the wall.", "Marvus's blade rested on the wall.", g)
+
+
+def test_invents_name_accepts_possessive_of_a_name_already_in_the_original(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl()
+    assert not repair.invents_name("Marvus waited by the gate.", "Marvus's patience wore thin.", g)
+
+
+def test_invents_name_rejects_a_possessive_unknown_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("Marvus waited by the gate.", "Marvus waited for Zorvax's answer.", g)
+
+
+def test_invents_name_accepts_hyphenated_forms_of_known_names(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus", "Quill"])
+    assert not repair.invents_name("The gate opened.", "Marvus-Quill opened the gate.", g)
+
+
+def test_invents_name_accepts_hyphenating_words_already_in_the_original(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus", "Quill"])
+    assert not repair.invents_name("The Marvus Quill path.", "The Marvus-Quill path.", g)
+
+
+def test_invents_name_accepts_possessive_of_a_hyphenated_known_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus-Quill"])
+    assert not repair.invents_name("The gate opened.", "Marvus-Quill's seal broke.", g)
+
+
+def test_invents_name_rejects_a_hyphenated_token_with_one_unknown_part(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("Marvus waited by the gate.", "Marvus-Zorvax waited by the gate.", g)
+    assert repair.invents_name("Marvus waited by the gate.", "Zorvax-Marvus waited by the gate.", g)
+
+
+def test_invents_name_rejects_an_unknown_hyphenated_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("The gate opened.", "Zorvax-Trell opened the gate.", g)
+
+
 def test_process_records_rejected_name_invented_reason(tmp_path, monkeypatch):
     """The unresolved reason string must switch to "rejected_name_invented" specifically
     when the guard rejected because a name was invented -- not for e.g. a length/cps
