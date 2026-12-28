@@ -1,6 +1,6 @@
 # fix(tools): duplicated and offset caption cues must not count as missed names (#229)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-27
 Type: code
 Review: single
@@ -24,10 +24,36 @@ Scoring changes must not alter any model request: a rerun over saved replies cal
 
 ## Acceptance criteria
 
-- [ ] Identical duplicate cues count once, a stated offset is applied and reported, and the listed form variants match, each with a test written first.
-- [ ] A rerun over the saved replies makes no model call; Result states the new pooled and per-episode figures and the offset used.
+- [x] Identical duplicate cues count once, a stated offset is applied and reported, and the listed form variants match, each with a test written first.
+- [x] A rerun over the saved replies makes no model call; Result states the new pooled and per-episode figures and the offset used.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=33cec253e1cac44c3451be7d91398c1f02cb756d83c666c0a82ceeb6e2b4baf1 -->
+
+Head: 5daf826339005b1fcc6f14ea340bb99b5605b54b
+Criteria sha256: c68afaec5f2c75696269befd425cf65c815885e32c286d9e25609af4de60bec0
+
+- reviewer: dubtitlerr-reviewer; review_sha 579d1b744fb0559ecbf0419ef308e4a616f700d6; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-name-score-cues/reviewer-579d1b7.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293775769/job/161723473752 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293775769/job/161723473939 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293775769/job/161723473510 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161723710041                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293780540/job/161723481262 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293780540/job/161723481219 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293780540/job/161723481184 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293780540/job/161723481041 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293780540/job/161723481162 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52293780540/job/161723480647 |
+
+<!-- close-gate:end -->
 
 ## Result
 
