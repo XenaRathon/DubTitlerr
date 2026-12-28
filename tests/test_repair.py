@@ -1544,7 +1544,7 @@ def test_invents_name_accepts_hyphenated_forms_of_known_names(monkeypatch):
 
 def test_invents_name_accepts_hyphenating_words_already_in_the_original(monkeypatch):
     _pin_words(monkeypatch)
-    g = gl(names=["Marvus", "Quill"])
+    g = gl()
     assert not repair.invents_name("The Marvus Quill path.", "The Marvus-Quill path.", g)
 
 
@@ -1565,6 +1565,38 @@ def test_invents_name_rejects_an_unknown_hyphenated_name(monkeypatch):
     _pin_words(monkeypatch)
     g = gl(names=["Marvus"])
     assert repair.invents_name("The gate opened.", "Zorvax-Trell opened the gate.", g)
+
+
+def test_invents_name_accepts_curly_possessive_of_known_and_original_names(monkeypatch):
+    _pin_words(monkeypatch)
+    assert not repair.invents_name("The blade rested on the wall.", "Marvus’s blade rested on the wall.", gl(names=["Marvus"]))
+    assert not repair.invents_name("Marvus’s seal broke.", "Marvus broke the seal.", gl())
+
+
+def test_invents_name_rejects_curly_possessive_unknown_names(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("The seal broke.", "Zorvax’s seal broke.", g)
+    assert repair.invents_name("The seal broke.", "Marvus-Zorvax’s seal broke.", g)
+
+
+def test_invents_name_handles_trailing_apostrophes(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert not repair.invents_name("The gate opened.", "Marvus' seal broke.", g)
+    assert not repair.invents_name("The gate opened.", "Marvus’ seal broke.", g)
+    assert repair.invents_name("The gate opened.", "Zorvax' seal broke.", g)
+
+
+def test_invents_name_accepts_hyphenated_and_possessive_listed_phrases(monkeypatch):
+    _pin_words(monkeypatch)
+    hyphenated = gl()
+    hyphenated["phrases"] = ["Marvus Quill"]
+    assert not repair.invents_name("The seal broke.", "Marvus-Quill opened the gate.", hyphenated)
+    assert not repair.invents_name("The seal broke.", "Marvus-Quill's seal broke.", hyphenated)
+    spaced = gl()
+    spaced["phrases"] = ["Van der Decken"]
+    assert not repair.invents_name("The seal broke.", "Van der Decken's seal broke.", spaced)
 
 
 def test_process_records_rejected_name_invented_reason(tmp_path, monkeypatch):

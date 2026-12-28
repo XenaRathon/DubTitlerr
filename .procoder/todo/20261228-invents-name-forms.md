@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-28
 Type: code
 Review: full
-Route: none
+Route: liaison
 Assigned: coder (dubtitlerr-coder3), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: the `invents_name` guard rejects good repairs that add a possessive or hyphenated form of a name the glossary already has.
 Owns: repair.py, tests/, changelog.d/, /home/xena/work/dubtitlerr/.team/notes/name-run-5/, this file (Result only)
@@ -110,3 +110,29 @@ unchanged-correct 157 -> 157. Right share 63.4% -> 64.6%.
   name-run-5 rows were obtained by cached-reply/detail replay as described above,
   not by a fresh reference-file read. This affects only how the rows were produced
   (no model calls, counts verified).
+
+**Critic round (129c299) — F1, F2 and F3 fixed**
+
+- **F1 (curly apostrophe unreachable):** `invents_name` now normalises U+2019 to a straight apostrophe on `orig` and `new` locally before tokenizing, without widening `glossary._TOKEN_RE`. Curly possessive forms now reach the tokenizer and the possessive branch: known/source curly possessives are accepted and unknown curly possessives (`Zorvax’s`, `Marvus-Zorvax’s`) are rejected. Tests cover both accept and reject paths (including `Marvus’s` in `orig` → `Marvus` in `new`).
+- **F2 (test did not exercise `orig_all`):** `test_invents_name_accepts_hyphenating_words_already_in_the_original` now passes `gl()` instead of `gl(names=["Marvus", "Quill"])`.
+- **F3 (hyphenated listed phrases and trailing apostrophes):** `_phrase_tokens_in` strips possessive endings from tokens on both sides, so hyphenated and possessive forms of listed phrases (`Marvus-Quill`, `Marvus-Quill's`, `Van der Decken's`) are recognised; tests cover the `new.replace('-', ' ')` path, listed-phrase possessives, and straight/curly trailing apostrophes for known and unknown names. `changelog.d/invents-name-forms.md` notes the curly and phrase forms.
+- **Rescore:** `.team/notes/name-run-5/replies.jsonl` contains 0 U+2019 characters, so the curly-apostrophe correction does not change the run-5 rescore; no model call was made.
+
+Evidence:
+
+- Failing first: `.venv/bin/python -m pytest -o addopts= -q tests/test_repair.py -k "invents_name and (curly or trailing or hyphenated_and_possessive)"` — `3 failed, 2 passed` before the fix.
+- After: `.venv/bin/python -m pytest -o addopts= -q tests/test_repair.py -k invents_name` — `27 passed in 1.15s`.
+- Wider: `.venv/bin/python -m pytest -o addopts= -q tests/test_repair*.py tests/test_repair_name_parts.py` — `785 passed in 3.87s`.
+- Full suite: `.venv/bin/python -m pytest -o addopts= -q` — `7513 passed, 1 skipped, 9 warnings in 115.58s`, exit 0.
+- `procoder format` on changed Python/changelog/task file via a temp file; `PATH="$PWD/.venv/bin:$PATH" procoder check repair.py tests/test_repair.py changelog.d/invents-name-forms.md .procoder/todo/20261228-invents-name-forms.md` — exit 0, `4 clean, 0 unformatted, 0 unchecked, 0 out of scope, 0 blocking`.
+
+## Review
+
+129c299 critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261228-invents-name-forms/critic-129c299.json
+criteria 2/4 met; not met: 1 (Straight-apostrophe possessives and capitalized hyphenated forms work (and 8 new tests pass), but curly apostrophe ’s (U+2019) added in repair.py:719 is unreachable dead code because glossary._TOKEN_RE drops tokens containing U+2019: Zorvax’s and Marvus-Zorvax’s return False (unknown name accepted), and Marvus’s in orig -> Marvus in new returns True (known original name rejected). No test covers curly ’s, trailing apostrophe, or hyphenated phrases (F1, F3).), 4 (Targeted repair suites passed (390 passed in 6.54s). In this sandbox full pytest -o addopts= -q reported 1 failed, 7507 passed, 2 skipped (unrelated tests/test_soft_stop.py::test_supervisor_fails_loud_when_gen_loop_dies_on_its_own, likely sandbox/timing), and procoder check exited 1 because prettier and semgrep are not installed (0 unformatted reported).)
+
+1. [F1] `repair.py:719` — should-fix: The curly apostrophe branch \u2019 in possessive = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE) is unreachable dead code because both orig_all (repair.py:732) and _proper_cores (repair.py:660) tokenize with glossary._TOKEN_RE (glossary.py:334), which excludes U+2019 (explicitly noted at glossary.py:338-339). Reproduced with invented names: invents_name('The seal broke.', 'Zorvax’s seal broke.', gl(names=['Marvus'])) -> False (accepts unknown name); invents_name('The seal broke.', 'Marvus-Zorvax’s seal broke.', gl(names=['Marvus'])) -> False (accepts hyphenated token with unknown part); invents_name('Marvus’s seal broke.', 'Marvus broke the seal.', gl()) -> True (rejects name already in orig); trailing ’ is stripped into post by _TOKEN_RE. This contradicts the Result claim ('strips possessive endings (\'s, curly ’s, trailing apostrophe)') and leaves curly possessives untested. Fix locally inside invents_name (e.g., normalise \u2019 to ' on orig and new without widening glossary._TOKEN_RE) and add tests for curly ’s on both accept and reject paths, or drop \u2019 and note the pre-existing _TOKEN_RE gap accurately.
+2. [F2] `tests/test_repair.py:1545` — nit: test_invents_name_accepts_hyphenating_words_already_in_the_original passes g = gl(names=['Marvus', 'Quill']), so it passes even when orig contains neither word (invents_name('The path.', 'The Marvus-Quill path.', g) -> False). Pass g = gl() so the test actually exercises the orig_all path.
+3. [F3] `repair.py:738` — nit: The new hyphenated phrase check (new.replace('-', ' ')) has no test, and a possessive on a hyphenated listed phrase is still rejected (invents_name('The seal broke.', "Marvus-Quill's seal broke.", gl(phrases=['Marvus Quill'])) -> True; same pre-existing gap for spaced 'Van der Decken\'s'). Also no test covers trailing apostrophes (Marvus' / Zorvax').
+4. [F4] `repair.py:660` — info: Pre-existing _proper_cores limitation (not introduced by this diff): a hyphenated token starting with a lowercase part ('the-Zorvax') is skipped because core[:1].isupper() is False, returning False. Separately, orig_all now includes split parts of orig tokens so 'Marvus-Zorvax' in orig allows standalone 'Zorvax' in new (and 'chainsmoker-cat-s01e01' idx 133 in name-run-5 uses this path to admit a bare stem from an apostrophe token in orig).
+5. [F5] `.team/notes/name-run-5/report.json` — info: Environment limits in this sandbox: /mnt/r520-pool and /mnt/2nd-drive are not mounted, so fresh reference-file reads and exact rejecting guard names for one-piece-s23e01 idx 224 and fire-force-s02e01 idx 216/230 could not be independently re-run (all three are confirmed admitted=False in detail.jsonl). procoder check lacked prettier/semgrep and full pytest had 1 unrelated failure in tests/test_soft_stop.py::test_supervisor_fails_loud_when_gen_loop_dies_on_its_own.

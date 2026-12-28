@@ -716,6 +716,10 @@ def invents_name(orig, new, gloss):
     # as fabricated names -- two real repairs refused, caught by the existing suite.
     # (`that's` is doubly exposed: _read_words drops every wordlist entry containing an
     # apostrophe, so is_english() can never be True for a contraction.)
+    # Normalise curly apostrophes locally: glossary._TOKEN_RE excludes U+2019, so without
+    # this the possessive branch and the tokenizer would disagree on the same word.
+    orig = (orig or "").replace("\u2019", "'")
+    new = (new or "").replace("\u2019", "'")
     possessive = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE)
 
     def form_parts(core):
@@ -760,9 +764,14 @@ def _phrase_tokens_in(text, phrases):
     """The component tokens of every listed multi-word phrase that appears WHOLE (contiguous, case-insensitive) in ``text``.
     A listed phrase vouches for its own words only where it is present as a phrase: 'Decken' alone, or 'Van Decken', is not
     vouched by 'Van der Decken'. This is how a long form that verify wrote into `phrases` (not `names`) is recognised."""
-    toks, out = _core_tokens(text), set()
+    possessive_end = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE)
+
+    def tokens(value):
+        return [possessive_end.sub("", token) for token in _core_tokens(value)]
+
+    toks, out = tokens(text), set()
     for phrase in phrases:
-        p = _core_tokens(phrase)
+        p = tokens(phrase)
         if len(p) > 1 and any(toks[i : i + len(p)] == p for i in range(len(toks) - len(p) + 1)):
             out.update(p)
     return out
