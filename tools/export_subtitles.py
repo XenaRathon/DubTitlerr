@@ -990,8 +990,14 @@ def _load_decision_store(show: str, decisions_dir: str):
     else:
         if not isinstance(doc, dict):
             reason = "not a JSON object"
-        elif "decisions" in doc and not isinstance(doc["decisions"], list):
-            reason = "decisions is not a list"
+        elif "decisions" in doc and (
+            not isinstance(doc["decisions"], list) or not all(isinstance(entry, dict) for entry in doc["decisions"])
+        ):
+            reason = "decisions is not a list of objects"
+        elif "removals" in doc and (
+            not isinstance(doc["removals"], list) or not all(isinstance(entry, dict) for entry in doc["removals"])
+        ):
+            reason = "removals is not a list of objects"
     if reason is not None:
         state = "missing" if reason == "missing" else f"unreadable ({reason})"
         print(

@@ -840,6 +840,16 @@ def _seeded_checkout(tmp_path):
     return bare, subs
 
 
+def _worktree_paths(repo):
+    out = subprocess.run(
+        ["git", "-C", str(repo), "worktree", "list", "--porcelain"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [line.split(" ", 1)[1] for line in out.splitlines() if line.startswith("worktree ")]
+
+
 def _run_publish(subs, tmp_path, **extra_env):
     script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "publish_subtitles.sh")
     media = tmp_path / "media"
@@ -909,13 +919,22 @@ def test_publisher_processes_every_show_when_ffmpeg_reads_stdin(tmp_path):
 
     repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     path = os.pathsep.join([str(bindir), os.path.dirname(sys.executable), os.environ["PATH"]])
-    proc = _run_publish(subs, tmp_path, APP_DIR=repo_root, PATH=path)
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=repo_root, PATH=path)
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     for show in shows:
         assert f"{show}: " in proc.stdout, proc.stdout + proc.stderr
-        assert (subs / "manifest" / f"{show}.json").is_file(), proc.stdout + proc.stderr
-        assert list((subs / "subtitles" / show / "Season 1").glob("*.ass.xz"))
+        manifest = subprocess.run(
+            ["git", "-C", str(bare), "cat-file", "-e", f"HEAD:manifest/{show}.json"],
+            capture_output=True,
+        )
+        assert manifest.returncode == 0, proc.stdout + proc.stderr
+        files = subprocess.run(
+            ["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "HEAD", f"subtitles/{show}"],
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        assert any(name.endswith(".ass.xz") for name in files), (files, proc.stdout + proc.stderr)
 
 
 def test_publisher_loop_body_cannot_read_the_show_list(tmp_path):
@@ -961,6 +980,10 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
         subs / "manifest" / ".Only Show.json.AbCd1234.tmp",
         subs / "README.md.AbCd1234.tmp",
     ]
+    for path in temps:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"user-owned partial temp")
+    worktree_log = tmp_path / "worktrees.log"
     app = tmp_path
     (app / "tools").mkdir(exist_ok=True)
     (app / "tools" / "export_subtitles.py").write_text(
@@ -968,6 +991,8 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
         "show = sys.argv[sys.argv.index('--show') + 1]\n"
         "out = sys.argv[sys.argv.index('--out') + 1]\n"
         "repo = os.path.dirname(out)\n"
+        "with open(os.environ['FAKE_WORKTREE_LOG'], 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(repo + '\\n')\n"
         "if show == 'Only Show':\n"
         "    paths = [\n"
         "        os.path.join(out, 'Only Show', 'Season 1', '.Ep 1.ass.xz.AbCd1234.tmp'),\n"
@@ -989,11 +1014,11 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
     )
     (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
 
-    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", FAKE_WORKTREE_LOG=str(worktree_log))
 
     assert proc.returncode != 0, proc.stdout + proc.stderr
     committed = subprocess.run(
-        ["git", "-C", str(subs), "log", "-1", "--name-only", "--format="],
+        ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
         capture_output=True,
         text=True,
         check=True,
@@ -1001,7 +1026,19 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
     assert "subtitles/Good Show/Season 1/Good.srt" in committed, proc.stdout + proc.stderr
     assert "subtitles/Only Show/Season 1/Ep 1.srt" not in committed, committed
     assert not any(name.endswith(".tmp") for name in committed), committed
-    assert all(not path.exists() for path in temps), [str(p) for p in temps if p.exists()]
+    for path in temps:
+        assert path.read_bytes() == b"user-owned partial temp", f"user temp {path} must be untouched"
+        assert (
+            not subprocess.run(
+                ["git", "-C", str(subs), "ls-files", "--error-unmatch", str(path.relative_to(subs))],
+                capture_output=True,
+            ).returncode
+            == 0
+        ), f"user temp {path.name} must not be tracked"
+    assert real.read_text(encoding="utf-8") == "1\n00:00:00,000 --> 00:00:01,000\nhello\n"
+    worktrees = worktree_log.read_text(encoding="utf-8").splitlines()
+    assert worktrees and all(not os.path.exists(path) for path in worktrees), worktrees
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
     remote_files = subprocess.run(
         ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
         capture_output=True,
@@ -1014,7 +1051,7 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
 
 
 def test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_files(tmp_path):
-    _bare, subs = _seeded_checkout(tmp_path)
+    bare, subs = _seeded_checkout(tmp_path)
     unrelated = {
         "keep.tmp": b"unrelated keep.tmp\n",
         ".keep.tmp": b"unrelated hidden keep.tmp\n",
@@ -1042,9 +1079,24 @@ def test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_fil
         subs / ".README.md.AbCd1234.tmp",
         subs / "README.md.DeadBeef.tmp",
     ]
-    _write_fake_publish_tool(tmp_path, "render_readme_table.py", [subs / "README.md.FakeTemp.tmp"])
+    for path in temps:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"user-owned temp")
+    worktree_log = tmp_path / "worktrees.log"
+    (tmp_path / "tools").mkdir(exist_ok=True)
+    (tmp_path / "tools" / "render_readme_table.py").write_text(
+        "import os, sys\n"
+        "readme = sys.argv[sys.argv.index('--readme') + 1]\n"
+        "repo = os.path.dirname(readme)\n"
+        "with open(os.environ['FAKE_WORKTREE_LOG'], 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(repo + '\\n')\n"
+        "with open(os.path.join(repo, 'README.md.FakeTemp.tmp'), 'wb') as fh:\n"
+        "    fh.write(b'partial temp')\n"
+        "raise SystemExit(9)\n",
+        encoding="utf-8",
+    )
 
-    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", FAKE_WORKTREE_LOG=str(worktree_log))
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "nothing changed" in proc.stdout, proc.stdout
@@ -1052,15 +1104,30 @@ def test_publish_sweeps_manifest_and_readme_temps_without_touching_unrelated_fil
         ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
     assert head_after == head_before
-    for path in [*temps, subs / "README.md.FakeTemp.tmp"]:
-        assert not path.exists(), f"our temp {path.name} must be removed"
+    for path in temps:
+        assert path.read_bytes() == b"user-owned temp", f"user temp {path.name} must be untouched"
         assert (
             not subprocess.run(
                 ["git", "-C", str(subs), "ls-files", "--error-unmatch", str(path.relative_to(subs))],
                 capture_output=True,
             ).returncode
             == 0
-        ), f"our temp {path.name} must not be tracked"
+        ), f"user temp {path.name} must not be tracked"
+    worktrees = worktree_log.read_text(encoding="utf-8").splitlines()
+    assert worktrees and all(not os.path.exists(path) for path in worktrees), worktrees
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
+    assert (
+        subprocess.run(["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == head_before
+    )
+    remote_files = subprocess.run(
+        ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "README.md.FakeTemp.tmp" not in remote_files, remote_files
+    assert ".Show - S01E01.ass.xz.AbCd1234.tmp" not in remote_files, remote_files
     for rel, data in unrelated.items():
         path = subs / rel
         assert path.exists(), f"unrelated file {rel} must not be deleted"
@@ -2674,20 +2741,14 @@ def test_publish_does_not_stage_a_failed_show(tmp_path):
     out = proc.stdout + proc.stderr
     assert proc.returncode != 0, out
     committed = subprocess.run(
-        ["git", "-C", str(subs), "log", "-1", "--name-only", "--format="],
+        ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.splitlines()
     assert "subtitles/Good Show/Season 1/Good Show - S01E01.srt" in committed, out
     assert not any("Bad Show" in name for name in committed), committed
-    remote = subprocess.run(
-        ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout.splitlines()
-    assert not any("Bad Show" in name for name in remote), remote
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
 
 
 # --- fix round: git rollback for failed shows, leftover cleanup, nits --------------------
@@ -2771,11 +2832,14 @@ def test_publish_restores_a_failed_show_before_rendering_readme(tmp_path):
     assert "Bad Show.json: 1" in remote_readme, remote_readme
     assert "Bad Show.json: 2" not in remote_readme, remote_readme
     assert "Good Show.json: 2" in remote_readme, remote_readme
-    assert not any("Bad Show" in name for name in _head_names(subs)), _head_names(subs)
+    remote_names = _head_names(tmp_path / "remote.git")
+    assert not any("Bad Show" in name for name in remote_names), remote_names
+    assert any("Good Show" in name for name in remote_names), remote_names
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
 
 
-def test_publish_run_start_restores_leftover_dirty_show_paths(tmp_path):
-    _bare, subs = _seeded_checkout(tmp_path)
+def test_publish_leaves_leftover_dirty_show_paths_untouched_and_unpublished(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
     season = subs / "subtitles" / "Bad Show" / "Season 1"
     season.mkdir(parents=True)
     (season / "Bad Show - S01E01.srt").write_text("head version\n", encoding="utf-8")
@@ -2787,13 +2851,12 @@ def test_publish_run_start_restores_leftover_dirty_show_paths(tmp_path):
     _commit_all(subs, "seed Bad Show")
     subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
 
-    # Leftovers from an earlier failed run: modified tracked file + new untracked file.
+    # Leftovers from an earlier failed run or local WIP must stay in the user's checkout,
+    # and must never be published by a later run.
     (season / "Bad Show - S01E01.srt").write_text("partial failed content\n", encoding="utf-8")
     (season / "Bad Show - S01E02.srt").write_text("untracked failed episode\n", encoding="utf-8")
-    (subs / "manifest" / "Bad Show.json").write_text(
-        json.dumps([{"show": "Bad Show", "season": "Season 1", "episode_title": "Bad Show - S01E01"}] * 2),
-        encoding="utf-8",
-    )
+    dirty_manifest = json.dumps([{"show": "Bad Show", "season": "Season 1", "episode_title": "Bad Show - S01E01"}] * 2)
+    (subs / "manifest" / "Bad Show.json").write_text(dirty_manifest, encoding="utf-8")
 
     app = tmp_path / "app"
     (app / "tools").mkdir(parents=True)
@@ -2819,47 +2882,79 @@ def test_publish_run_start_restores_leftover_dirty_show_paths(tmp_path):
 
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out
-    names = _head_names(subs)
+    names = _head_names(bare)
     assert "subtitles/Good Show/Season 1/Good Show - S01E01.srt" in names, names
     assert not any("Bad Show" in name for name in names), names
-    assert (season / "Bad Show - S01E01.srt").read_text(encoding="utf-8") == "head version\n"
-    assert not (season / "Bad Show - S01E02.srt").exists()
-    restored = json.loads((subs / "manifest" / "Bad Show.json").read_text(encoding="utf-8"))
-    assert len(restored) == 1, restored
+    assert (season / "Bad Show - S01E01.srt").read_text(encoding="utf-8") == "partial failed content\n"
+    assert (season / "Bad Show - S01E02.srt").read_text(encoding="utf-8") == "untracked failed episode\n"
+    assert (subs / "manifest" / "Bad Show.json").read_text(encoding="utf-8") == dirty_manifest
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
 
 
 def test_publish_restore_failure_exits_nonzero_and_commits_nothing(tmp_path):
-    _bare, subs = _seeded_checkout(tmp_path)
+    bare, subs = _seeded_checkout(tmp_path)
     season = subs / "subtitles" / "Bad Show" / "Season 1"
     season.mkdir(parents=True)
     (season / "Bad Show - S01E01.srt").write_text("head\n", encoding="utf-8")
+    (subs / "manifest").mkdir()
+    (subs / "manifest" / "Bad Show.json").write_text("[]\n", encoding="utf-8")
     _commit_all(subs, "seed bad show file")
     subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
-    # Dirty publisher-owned path plus an index lock make the git rollback fail.
-    (season / "Bad Show - S01E01.srt").write_text("dirty\n", encoding="utf-8")
-    lock = subs / ".git" / "index.lock"
-    lock.write_text("busy\n", encoding="utf-8")
+    # The worktree index lock is made only after the worktree exists, so creation works
+    # and the failed show's rollback inside the worktree cannot run.
+    (season / "Bad Show - S01E01.srt").write_text("dirty user file\n", encoding="utf-8")
 
     app = tmp_path / "app"
     (app / "tools").mkdir(parents=True)
     (app / "tools" / "export_subtitles.py").write_text(
-        "print('exported 0 of 0 completed episodes (0 unreviewed)')\n",
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "repo = os.path.dirname(out)\n"
+        "gitdir = open(os.path.join(repo, '.git'), encoding='utf-8').read().strip().split(':', 1)[1].strip()\n"
+        "if not os.path.isabs(gitdir):\n"
+        "    gitdir = os.path.join(repo, gitdir)\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "if show == 'Bad Show':\n"
+        "    with open(os.path.join(season, 'Bad Show - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "        fh.write('partial')\n"
+        "    with open(os.path.join(gitdir, 'index.lock'), 'w', encoding='utf-8') as fh:\n"
+        "        fh.write('busy')\n"
+        "    raise SystemExit(9)\n"
+        "with open(os.path.join(season, show + ' - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('good')\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
         encoding="utf-8",
     )
     (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
-    head_before = subprocess.run(
+    local_before = subprocess.run(
         ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
+    remote_before = subprocess.run(
+        ["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
 
-    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Good Show")
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Bad Show\nGood Show")
 
     out = proc.stdout + proc.stderr
     assert proc.returncode != 0, out
     assert "restore" in out.lower(), out
-    head_after = subprocess.run(
-        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
-    ).stdout.strip()
-    assert head_after == head_before
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == local_before
+    )
+    assert (
+        subprocess.run(["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == remote_before
+    )
+    assert (season / "Bad Show - S01E01.srt").read_text(encoding="utf-8") == "dirty user file\n"
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
 
 
 def test_export_episode_raises_when_the_rollback_itself_fails(tmp_path, monkeypatch):
@@ -2962,10 +3057,11 @@ def test_publish_script_uses_mktemp_for_its_temp_files():
     text = open(script, encoding="utf-8").read()
     assert "/tmp/dubtitlerr-publish-failed.$$" not in text
     assert "mktemp /tmp/dubtitlerr-publish-failed.XXXXXX" in text
+    assert "mktemp -d /tmp/dubtitlerr-publish-worktree.XXXXXX" in text
 
 
 def test_publish_failure_during_failed_show_rollback_exits_nonzero_and_commits_nothing(tmp_path):
-    _bare, subs = _seeded_checkout(tmp_path)
+    bare, subs = _seeded_checkout(tmp_path)
     season = subs / "subtitles" / "Bad Show" / "Season 1"
     season.mkdir(parents=True)
     tracked = season / "Bad Show - S01E01.srt"
@@ -2976,11 +3072,14 @@ def test_publish_failure_during_failed_show_rollback_exits_nonzero_and_commits_n
     subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
     app = tmp_path / "app"
     (app / "tools").mkdir(parents=True)
-    lock = subs / ".git" / "index.lock"
     (app / "tools" / "export_subtitles.py").write_text(
         "import os, sys\n"
         "out = sys.argv[sys.argv.index('--out') + 1]\n"
         "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "repo = os.path.dirname(out)\n"
+        "gitdir = open(os.path.join(repo, '.git'), encoding='utf-8').read().strip().split(':', 1)[1].strip()\n"
+        "if not os.path.isabs(gitdir):\n"
+        "    gitdir = os.path.join(repo, gitdir)\n"
         "season = os.path.join(out, 'Bad Show', 'Season 1')\n"
         "os.makedirs(season, exist_ok=True)\n"
         "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
@@ -2988,14 +3087,17 @@ def test_publish_failure_during_failed_show_rollback_exits_nonzero_and_commits_n
         "    fh.write('partial')\n"
         "with open(manifest, 'w', encoding='utf-8') as fh:\n"
         "    fh.write('[]')\n"
-        f"with open({str(lock)!r}, 'w', encoding='utf-8') as fh:\n"
+        "with open(os.path.join(gitdir, 'index.lock'), 'w', encoding='utf-8') as fh:\n"
         "    fh.write('locked')\n"
         "raise SystemExit(9)\n",
         encoding="utf-8",
     )
     (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
-    head_before = subprocess.run(
+    local_before = subprocess.run(
         ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    remote_before = subprocess.run(
+        ["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
 
     proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Bad Show")
@@ -3003,7 +3105,325 @@ def test_publish_failure_during_failed_show_rollback_exits_nonzero_and_commits_n
     out = proc.stdout + proc.stderr
     assert proc.returncode != 0, out
     assert "cannot restore" in out.lower(), out
-    head_after = subprocess.run(
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == local_before
+    )
+    assert (
+        subprocess.run(["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == remote_before
+    )
+    assert tracked.read_text(encoding="utf-8") == "head\n"
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
+
+
+@pytest.mark.parametrize(
+    "doc",
+    [
+        {"decisions": ["not-a-dict"]},
+        {"decisions": [None]},
+        {"decisions": [], "removals": "oops"},
+        {"decisions": [], "removals": ["not-a-dict"]},
+        {"removals": [42]},
+    ],
+)
+def test_load_decision_store_rejects_non_object_entries_with_a_warning(tmp_path, capsys, doc):
+    import tools.export_subtitles as es
+
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    (decisions_dir / "One Pace.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    assert es._load_decision_store("One Pace", str(decisions_dir)) is None
+    err = capsys.readouterr().err.lower()
+    assert "decision store" in err and "unreadable" in err
+
+
+def test_load_decision_store_accepts_object_entries_and_removals(tmp_path):
+    import tools.export_subtitles as es
+
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    doc = {
+        "decisions": [{"orig": "a", "verdict": "accept"}],
+        "removals": [{"orig": "b", "verdict": "remove"}],
+    }
+    (decisions_dir / "One Pace.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    assert es._load_decision_store("One Pace", str(decisions_dir)) == doc
+
+
+def test_publish_script_documents_shows_as_newline_separated():
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "publish_subtitles.sh")
+    text = open(script, encoding="utf-8").read()
+    assert "SHOWS          newline-separated show directory names" in text
+    assert "newline- or space-separated" not in text
+
+
+@pytest.mark.parametrize("show", [".", "..", "/", "\\", "Bad/Show"])
+def test_publish_rejects_an_unsafe_show_name_before_touching_the_checkout(tmp_path, show):
+    bare, subs = _seeded_checkout(tmp_path)
+    untracked = subs / "untracked-wip.txt"
+    untracked.write_text("keep me\n", encoding="utf-8")
+    local_before = subprocess.run(
         ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
     ).stdout.strip()
-    assert head_after == head_before
+    remote_before = subprocess.run(
+        ["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", SHOWS=show)
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 2, out
+    assert "invalid show name" in out, out
+    assert untracked.read_text(encoding="utf-8") == "keep me\n"
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == local_before
+    )
+    assert (
+        subprocess.run(["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == remote_before
+    )
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
+
+
+def _snapshot_user_checkout(repo):
+    files = {}
+    for path in sorted(repo.rglob("*")):
+        rel = path.relative_to(repo)
+        if rel.parts and rel.parts[0] == ".git":
+            continue
+        if path.is_file():
+            files[str(rel)] = path.read_bytes()
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout
+    staged = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--cached", "--name-status"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return files, status, staged
+
+
+def _seed_user_checkout_with_local_wip(subs):
+    (subs / ".gitignore").write_text("ignored/\n*.ignored\n", encoding="utf-8")
+    (subs / "notes.txt").write_text("tracked notes\n", encoding="utf-8")
+    other = subs / "subtitles" / "Other Show" / "Season 1"
+    other.mkdir(parents=True)
+    (other / "Other Show - S01E01.srt").write_text("published other head\n", encoding="utf-8")
+    (subs / "manifest").mkdir()
+    (subs / "manifest" / "Other Show.json").write_text("[]\n", encoding="utf-8")
+    _commit_all(subs, "seed user tracked state")
+    subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
+
+    # Uncommitted edits to tracked files, including README and a publisher-shaped path.
+    (subs / "README.md").write_text("seed\nuser local uncommitted README edit\n", encoding="utf-8")
+    (subs / "notes.txt").write_text("uncommitted tracked edit\n", encoding="utf-8")
+    (other / "Other Show - S01E01.srt").write_text("uncommitted other subtitle edit\n", encoding="utf-8")
+
+    # Staged WIP, including a subtitle path that a bare `git commit` used to take along.
+    (subs / "staged-wip.txt").write_text("staged wip\n", encoding="utf-8")
+    staged_season = subs / "subtitles" / "Staged Show" / "Season 1"
+    staged_season.mkdir(parents=True)
+    (staged_season / "Staged Show - S01E01.srt").write_text("staged subtitle\n", encoding="utf-8")
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(subs),
+            "add",
+            "staged-wip.txt",
+            "subtitles/Staged Show/Season 1/Staged Show - S01E01.srt",
+        ],
+        check=True,
+    )
+
+    # Untracked and gitignored files, including under publisher-looking roots.
+    (subs / "untracked-draft.srt").write_text("untracked draft\n", encoding="utf-8")
+    ignored = subs / "ignored"
+    ignored.mkdir()
+    (ignored / "todo.txt").write_text("ignored todo\n", encoding="utf-8")
+    (other / "notes.ignored").write_text("ignored per-show note\n", encoding="utf-8")
+    good_season = subs / "subtitles" / "Good Show" / "Season 1"
+    good_season.mkdir(parents=True)
+    (good_season / "user-draft.srt").write_text("untracked good show draft\n", encoding="utf-8")
+
+
+def _failed_export_app(tmp_path):
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "with open(os.path.join(season, show + ' - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write(show + ' subtitle')\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        "if show == 'Bad Show':\n"
+        "    print('export: skipping Bad Show: torn queue', file=sys.stderr)\n"
+        "    raise SystemExit(9)\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    return app
+
+
+@pytest.mark.parametrize("scenario", ["dry_run", "failed_show", "success"])
+def test_publish_leaves_user_working_tree_and_index_untouched(tmp_path, scenario):
+    bare, subs = _seeded_checkout(tmp_path)
+    _seed_user_checkout_with_local_wip(subs)
+    before = _snapshot_user_checkout(subs)
+    local_before = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    remote_before = subprocess.run(
+        ["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    if scenario == "failed_show":
+        app = _failed_export_app(tmp_path)
+        env = {"PUBLISH_APPLY": "1", "SHOWS": "Bad Show\nGood Show"}
+    else:
+        app = _successful_export_app(tmp_path)
+        env = {"SHOWS": "Good Show"}
+        if scenario == "success":
+            env["PUBLISH_APPLY"] = "1"
+
+    proc = _run_publish(subs, tmp_path, APP_DIR=str(app), **env)
+
+    out = proc.stdout + proc.stderr
+    after = _snapshot_user_checkout(subs)
+    assert after == before, out
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == local_before
+    )
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
+    remote_files = _head_names(bare)
+    if scenario == "dry_run":
+        assert proc.returncode == 0, out
+        assert "DRY RUN" in out, out
+        assert (
+            subprocess.run(
+                ["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+            == remote_before
+        )
+    elif scenario == "failed_show":
+        assert proc.returncode != 0, out
+        assert "subtitles/Good Show/Season 1/Good Show - S01E01.srt" in remote_files, remote_files
+        assert not any("Bad Show" in name for name in remote_files), remote_files
+        assert not any(
+            marker in name
+            for name in remote_files
+            for marker in ("staged-wip.txt", "Staged Show", "Other Show", ".ignored", "untracked-draft")
+        ), remote_files
+    else:
+        assert proc.returncode == 0, out
+        assert "pushed" in out, out
+        assert "subtitles/Good Show/Season 1/Good Show - S01E01.srt" in remote_files, remote_files
+        assert not any(
+            marker in name
+            for name in remote_files
+            for marker in ("staged-wip.txt", "Staged Show", "Other Show", ".ignored", "untracked-draft")
+        ), remote_files
+
+
+def test_successful_publish_leaves_the_user_branch_usable_and_catches_up_with_pull(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    app = _successful_export_app(tmp_path)
+    branch = subprocess.run(
+        ["git", "-C", str(subs), "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    local_before = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="One Pace")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    remote_head = subprocess.run(
+        ["git", "-C", str(bare), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert remote_head != local_before
+
+    # The user's branch is left exactly where it was, clean and usable.
+    assert (
+        subprocess.run(
+            ["git", "-C", str(subs), "symbolic-ref", "--short", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        == branch
+    )
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == local_before
+    )
+    assert (
+        subprocess.run(["git", "-C", str(subs), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout == ""
+    )
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)
+
+    # A normal fast-forward pull catches the checkout up to what was pushed.
+    subprocess.run(["git", "-C", str(subs), "pull", "-q", "--ff-only"], check=True)
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == remote_head
+    )
+    assert (subs / "subtitles" / "One Pace" / "Season 1" / "One Pace - S01E01.srt").is_file()
+    assert (
+        subprocess.run(["git", "-C", str(subs), "status", "--porcelain"], capture_output=True, text=True, check=True).stdout == ""
+    )
+
+
+def test_a_second_publish_builds_on_the_remote_tip_when_the_local_branch_is_behind(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    app = _successful_export_app(tmp_path)
+    local_before = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    commits_before = int(
+        subprocess.run(
+            ["git", "-C", str(bare), "rev-list", "--count", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    )
+
+    first = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="One Pace")
+    assert first.returncode == 0, first.stdout + first.stderr
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == local_before
+    )
+    second = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Second Show")
+
+    out = second.stdout + second.stderr
+    assert second.returncode == 0, out
+    assert "pushed" in out, out
+    commits_after = int(
+        subprocess.run(
+            ["git", "-C", str(bare), "rev-list", "--count", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+    )
+    assert commits_after == commits_before + 2
+    tree = subprocess.run(
+        ["git", "-C", str(bare), "ls-tree", "-r", "--name-only", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "subtitles/One Pace/Season 1/One Pace - S01E01.srt" in tree, tree
+    assert "subtitles/Second Show/Season 1/Second Show - S01E01.srt" in tree, tree
+    assert (
+        subprocess.run(["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        == local_before
+    )
+    assert len(_worktree_paths(subs)) == 1, _worktree_paths(subs)

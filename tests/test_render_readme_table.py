@@ -353,7 +353,7 @@ def test_publish_calls_the_renderer_before_the_porcelain_check_and_non_fatally()
     assert call < script.index("git status --porcelain")
     assert call > script.index('done <"$shows_file"')  # after the per-show loop
     line = script[call : script.index("\n", call)]
-    assert '"$SUBS_REPO/manifest"' in script[call - 200 : call + 200]
+    assert '"$worktree/manifest"' in script[call - 200 : call + 200]
     assert "README table not updated" in script[call : call + 400]
     assert line  # non-empty
 
@@ -377,12 +377,17 @@ def test_publish_updates_the_readme_table_and_commits_it(tmp_path):
     proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    readme = (subs / "README.md").read_text(encoding="utf-8")
-    assert "| Show | 2 |" in readme and "stale" not in readme
+    remote_readme = subprocess.run(
+        ["git", "-C", str(bare), "show", "HEAD:README.md"], capture_output=True, text=True, check=True
+    ).stdout
+    assert "| Show | 2 |" in remote_readme and "stale" not in remote_readme
     landed = subprocess.run(
         ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="], capture_output=True, text=True
     ).stdout
     assert "README.md" in landed
+    subprocess.run(["git", "-C", str(subs), "pull", "-q", "--ff-only"], check=True)
+    readme = (subs / "README.md").read_text(encoding="utf-8")
+    assert "| Show | 2 |" in readme and "stale" not in readme
 
 
 def test_publish_survives_a_failing_renderer(tmp_path):
