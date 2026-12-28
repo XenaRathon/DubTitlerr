@@ -20,6 +20,11 @@
 # NO LICENSE FILE is written into the subtitle repository. It is subtitle text, not code;
 # DubTitlerr itself stays GPL-3.0 and that covers the tooling, not the output.
 #
+# ROLLBACK is git's: a failed show's publisher-owned paths (its subtitles/<show> folder and
+# manifest/<show>.json) are restored from HEAD immediately, and any leftover dirty paths
+# from an earlier failed run are restored at run start. Only publisher-owned paths are
+# touched; the rest of the checkout is never reset.
+#
 # Env:
 #   SUBS_REPO      checkout of the public subtitle repo (required)
 #   MEDIA_ROOT     library root (default /media/Anime Library)
@@ -54,49 +59,87 @@ command -v git >/dev/null 2>&1 || {
 # publish. Verified on vm102 -- without this line every scheduled run dies at `git status`.
 git config --global --add safe.directory "$SUBS_REPO" >/dev/null 2>&1 || true
 
-shows="${SHOWS:-}"
-if [ -z "$shows" ]; then
-	shows=$(find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+# Restore publisher-owned paths from HEAD and remove untracked files under them. The
+# argument is a repo-relative pathspec; only those paths are touched, never the whole tree.
+restore_publisher_paths() {
+	for rel in "$@"; do
+		if git -C "$SUBS_REPO" cat-file -e "HEAD:$rel" 2>/dev/null; then
+			git -C "$SUBS_REPO" checkout -q HEAD -- ":(literal)$rel" || return 1
+		fi
+		git -C "$SUBS_REPO" clean -fdxq -- ":(literal)$rel" >/dev/null 2>&1 || return 1
+	done
+	return 0
+}
+
+# A left-over dirty show path from a killed or failed earlier run must not be published by
+# a later run that omits that show (for example a targeted SHOWS rerun). Restore only the
+# publisher-owned trees/files before doing any work; refuse the run if that cannot be done.
+if ! restore_publisher_paths subtitles manifest README.md; then
+	echo "publish: refusing: cannot restore publisher-owned leftovers from HEAD" >&2
+	exit 4
 fi
 
-failed_file="/tmp/dubtitlerr-publish-failed.$$"
+failed_file=$(mktemp /tmp/dubtitlerr-publish-failed.XXXXXX)
+succeeded_file=$(mktemp /tmp/dubtitlerr-publish-succeeded.XXXXXX)
+shows_file=$(mktemp /tmp/dubtitlerr-publish-shows.XXXXXX)
+trap 'rm -f "$failed_file" "$succeeded_file" "$shows_file"' 0
 : >"$failed_file"
-trap 'rm -f "$failed_file"' 0
+: >"$succeeded_file"
 
-echo "$shows" | while IFS= read -r show; do
+shows="${SHOWS:-}"
+if [ -z "$shows" ]; then
+	find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort >"$shows_file"
+else
+	printf '%s\n' "$shows" >"$shows_file"
+fi
+
+while IFS= read -r show; do
 	[ -n "$show" ] || continue
-	out=$(python3 "$APP/tools/export_subtitles.py" \
+	if ! out=$(python3 "$APP/tools/export_subtitles.py" \
 		--show "$show" \
 		--media-root "$MEDIA_ROOT" \
 		--out "$SUBS_REPO/subtitles" \
 		--manifest "$SUBS_REPO/manifest/$show.json" \
-		--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
+		--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1); then
 		# One unreadable show must not abandon the rest of the library, but the
-		# failed show must never be published: record it so staging excludes it.
+		# failed show must never be published: roll its publisher-owned paths back to
+		# HEAD before anything else runs, and record it for the final exit status.
 		echo "publish: FAILED for $show — $out" >&2
+		if ! restore_publisher_paths "subtitles/$show" "manifest/$show.json"; then
+			echo "publish: cannot restore publisher-owned paths for failed show $show — refusing to commit anything" >&2
+			exit 4
+		fi
 		printf '%s\n' "$show" >>"$failed_file"
 		continue
-	}
+	fi
 	echo "$show: $(printf '%s\n' "$out" | tail -1)"
-	# Warnings (e.g. a missing or unreadable decision store) must show up in the
-	# publish log even on a successful run; tail -1 would drop them.
+	# Warnings (a missing or unreadable decision store) and skipped-episode errors must
+	# show up in the publish log even on a successful run; tail -1 would drop them.
 	printf '%s\n' "$out" | while IFS= read -r line; do
 		case "$line" in
-		*"warning:"*) echo "$show: $line" ;;
+		*"warning:"* | export:*) echo "$show: $line" ;;
 		esac
 	done
-done
+	printf '%s\n' "$show" >>"$succeeded_file"
+done <"$shows_file"
+
 publish_failed=0
 if [ -s "$failed_file" ]; then
 	publish_failed=1
 fi
 
-# The README's shows table is generated from the manifests just written. Non-fatal: a stale
-# table must never block publishing the subtitles themselves. A README without the
-# <!-- shows-table:start/end --> markers is left untouched by the tool.
-python3 "$APP/tools/render_readme_table.py" \
+# The README's shows table is generated from the manifests on disk. Every failed show was
+# restored to HEAD above, so its manifest (and the table) still describe what the remote
+# actually carries. Non-fatal: a stale table must never block publishing the subtitles.
+# A README without the <!-- shows-table:start/end --> markers is left untouched.
+readme_ok=0
+if python3 "$APP/tools/render_readme_table.py" \
 	--manifest-dir "$SUBS_REPO/manifest" \
-	--readme "$SUBS_REPO/README.md" </dev/null || echo "publish: README table not updated" >&2
+	--readme "$SUBS_REPO/README.md" </dev/null; then
+	readme_ok=1
+else
+	echo "publish: README table not updated" >&2
+fi
 
 cd "$SUBS_REPO"
 
@@ -118,18 +161,27 @@ if [ -z "$(git status --porcelain)" ]; then
 	exit "$publish_failed"
 fi
 
-# Defense in depth: never stage a temp file even if its name was not swept above,
-# and never stage any file belonging to a show whose export failed.
-set -- \
-	':(exclude,glob)*.tmp' \
-	':(exclude,glob)**/*.tmp' \
-	':(exclude,glob)*.dubtitlerr-extract-*' \
-	':(exclude,glob)**/.dubtitlerr-extract-*'
-while IFS= read -r failed_show; do
-	[ -n "$failed_show" ] || continue
-	set -- "$@" ":(exclude,literal)subtitles/$failed_show" ":(exclude,literal)manifest/$failed_show.json"
-done <"$failed_file"
-git add -A -- . "$@"
+# Stage only the publisher-owned paths of shows that succeeded this run, plus the README
+# if its writer succeeded. Never git add -A: dirty leftovers or unrelated checkout edits
+# must not ride along, and a failed show's paths are excluded even if something survived.
+if [ "$readme_ok" -eq 1 ] && { [ -e README.md ] || git cat-file -e "HEAD:README.md" 2>/dev/null; }; then
+	git add -A -- ":(literal)README.md" || {
+		echo "publish: cannot stage README.md" >&2
+		exit 4
+	}
+fi
+while IFS= read -r show; do
+	[ -n "$show" ] || continue
+	for rel in "subtitles/$show" "manifest/$show.json"; do
+		if [ -e "$rel" ] || git cat-file -e "HEAD:$rel" 2>/dev/null; then
+			git add -A -- ":(literal)$rel" || {
+				echo "publish: cannot stage $rel" >&2
+				exit 4
+			}
+		fi
+	done
+done <"$succeeded_file"
+
 n=$(git diff --cached --name-only | wc -l)
 if [ "$n" -eq 0 ]; then
 	echo "publish: nothing changed — no commit"
@@ -138,7 +190,13 @@ fi
 if [ "${PUBLISH_APPLY:-}" != "1" ]; then
 	echo "publish: DRY RUN — $n file(s) would be committed and pushed"
 	git diff --cached --stat | tail -20
-	git reset -q
+	if [ "$readme_ok" -eq 1 ]; then
+		git reset -q -- ":(literal)README.md" 2>/dev/null || true
+	fi
+	while IFS= read -r show; do
+		[ -n "$show" ] || continue
+		git reset -q -- ":(literal)subtitles/$show" ":(literal)manifest/$show.json" 2>/dev/null || true
+	done <"$succeeded_file"
 	exit "$publish_failed"
 fi
 

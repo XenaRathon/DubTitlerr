@@ -75,6 +75,10 @@ GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 XZ_PRESET = 6
 
 
+class PublishedFilesRestoreError(RuntimeError):
+    """A rollback of already-published files failed; the show must fail and be cleaned up."""
+
+
 def compress_ass(data: bytes) -> bytes:
     """Deterministic XZ compression for a published .ass file (same bytes on every run)."""
     return lzma.compress(data, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64, preset=XZ_PRESET)
@@ -214,11 +218,19 @@ def _snapshot_published_targets(out_root: str, show: str, season: str, title: st
 
 
 def _restore_published_targets(snapshot: dict) -> None:
-    """Put one episode's published files back to the snapshot (absent stays absent)."""
+    """Put one episode's published files back to the snapshot (absent stays absent).
+
+    A restore that fails leaves published files inconsistent with the manifest, so it
+    raises PublishedFilesRestoreError instead of being swallowed: main exits non-zero
+    and publish_subtitles.sh restores the show's publisher-owned paths from HEAD."""
+    errors = []
     for path, data in snapshot.items():
         if data is None:
             if os.path.lexists(path) and not os.path.islink(path):
-                _remove_quietly(path)
+                try:
+                    os.remove(path)
+                except OSError as exc:
+                    errors.append(f"{path}: {exc}")
             continue
         try:
             tmp = _write_temp_bytes(path, data)
@@ -228,7 +240,11 @@ def _restore_published_targets(snapshot: dict) -> None:
                 _remove_quietly(tmp)
                 raise
         except OSError as exc:
-            print(f"export: cannot restore published file {path}: {exc}", file=sys.stderr)
+            errors.append(f"{path}: {exc}")
+    if errors:
+        detail = "; ".join(errors)
+        print(f"export: cannot restore published file: {detail}", file=sys.stderr)
+        raise PublishedFilesRestoreError(f"cannot restore published files: {detail}")
 
 
 def show_for(stem: str) -> str:
@@ -680,11 +696,12 @@ def export_episode(
                 os.replace(temp_srt, srt_path)
                 temp_srt = None
         except OSError as exc:
-            _restore_published_targets(published_backup)
             print(
-                f"export: {episode_title}: cannot publish output: {exc}; keeping existing published files",
+                f"export: {episode_title}: cannot publish output: {exc}; restoring existing published files",
                 file=sys.stderr,
             )
+            _restore_published_targets(published_backup)
+            print(f"export: {episode_title}: keeping existing published files", file=sys.stderr)
             return None
     finally:
         if temp_xz is not None:
@@ -901,13 +918,16 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, pers
             continue
         try:
             entry = export_episode(stem, out_root, status=status, **kw)
+        except PublishedFilesRestoreError:
+            raise
         except Exception as exc:
             print(f"export: skipping {stem}: {exc}", file=sys.stderr)
             _restore_published_targets(snapshot)
             stats["skipped"] += 1
             continue
         if entry is None:
-            _restore_published_targets(snapshot)
+            # export_episode rolls back its own partial replace and leaves existing files
+            # untouched on every early skip; restoring here would churn inodes/mtimes.
             # The key is deliberately NOT claimed: an episode this encode cannot export
             # leaves the other encode free to try.
             stats["skipped"] += 1
@@ -970,6 +990,8 @@ def _load_decision_store(show: str, decisions_dir: str):
     else:
         if not isinstance(doc, dict):
             reason = "not a JSON object"
+        elif "decisions" in doc and not isinstance(doc["decisions"], list):
+            reason = "decisions is not a list"
     if reason is not None:
         state = "missing" if reason == "missing" else f"unreadable ({reason})"
         print(

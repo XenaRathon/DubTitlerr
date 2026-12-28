@@ -351,7 +351,7 @@ def test_publish_calls_the_renderer_before_the_porcelain_check_and_non_fatally()
     script = open(os.path.join(ROOT, "tools", "publish_subtitles.sh"), encoding="utf-8").read()
     call = script.index("$APP/tools/render_readme_table.py")
     assert call < script.index("git status --porcelain")
-    assert call > script.index("\ndone\n")  # after the per-show loop
+    assert call > script.index('done <"$shows_file"')  # after the per-show loop
     line = script[call : script.index("\n", call)]
     assert '"$SUBS_REPO/manifest"' in script[call - 200 : call + 200]
     assert "README table not updated" in script[call : call + 400]
@@ -363,6 +363,12 @@ def test_publish_updates_the_readme_table_and_commits_it(tmp_path):
     (subs / "manifest").mkdir()
     _manifest(subs / "manifest", "Show {tvdb-1}", 2)
     (subs / "README.md").write_text(f"hi\n{START}\nstale\n{END}\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(subs), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(subs), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "seed manifest"],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
     # APP_DIR=tmp_path in _run_publish, so give it the real tool
     (tmp_path / "tools").mkdir()
     shutil.copy(os.path.join(ROOT, "tools", "render_readme_table.py"), tmp_path / "tools")
@@ -381,9 +387,25 @@ def test_publish_updates_the_readme_table_and_commits_it(tmp_path):
 
 def test_publish_survives_a_failing_renderer(tmp_path):
     _, subs = _seeded_checkout(tmp_path)
-    (subs / "new.srt").write_text("1\n")
+    (tmp_path / "tools").mkdir()
+    (tmp_path / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "with open(os.path.join(season, show + ' - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('ok')\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
+        encoding="utf-8",
+    )
     # no tools/render_readme_table.py under APP_DIR -> python exits 2
-    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", SHOWS="One Pace")
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "README table not updated" in proc.stderr

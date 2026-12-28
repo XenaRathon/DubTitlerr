@@ -1105,14 +1105,45 @@ def test_is_stale_temp_name_leaves_unrelated_files_alone(name):
     assert not es.is_stale_temp_name(name)
 
 
+def _successful_export_app(tmp_path, show="One Pace"):
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "with open(os.path.join(season, show + ' - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write(show + ' subtitle')\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    return app
+
+
 def test_publish_commits_and_pushes_with_a_token_supplied(tmp_path):
     """The break this catches: the credential-helper branch failing to push at all. The
     token is read from the environment by the helper -- never written into the checkout's
     remote and never passed as an argument, so it cannot leak through .git/config or ps."""
     bare, subs = _seeded_checkout(tmp_path)
-    (subs / "new.srt").write_text("1\n")
+    app = _successful_export_app(tmp_path)
 
-    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", GITHUB_USER="u", GITHUB_PAT="not-a-real-token")
+    proc = _run_publish(
+        subs,
+        tmp_path,
+        PUBLISH_APPLY="1",
+        GITHUB_USER="u",
+        GITHUB_PAT="not-a-real-token",
+        APP_DIR=str(app),
+        SHOWS="One Pace",
+    )
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "pushed" in proc.stdout
@@ -1121,7 +1152,7 @@ def test_publish_commits_and_pushes_with_a_token_supplied(tmp_path):
         capture_output=True,
         text=True,
     ).stdout
-    assert "new.srt" in landed
+    assert "subtitles/One Pace/Season 1/One Pace - S01E01.srt" in landed
     assert (
         "not-a-real-token"
         not in subprocess.run(["git", "-C", str(subs), "config", "--local", "--list"], capture_output=True, text=True).stdout
@@ -1132,9 +1163,9 @@ def test_publish_pushes_without_a_token_when_none_is_supplied(tmp_path):
     """The other branch: a deployment whose credentials come from ssh or a helper must not
     need GITHUB_PAT set to publish."""
     bare, subs = _seeded_checkout(tmp_path)
-    (subs / "new.srt").write_text("1\n")
+    app = _successful_export_app(tmp_path)
 
-    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="One Pace")
 
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "pushed" in proc.stdout
@@ -2657,3 +2688,322 @@ def test_publish_does_not_stage_a_failed_show(tmp_path):
         check=True,
     ).stdout.splitlines()
     assert not any("Bad Show" in name for name in remote), remote
+
+
+# --- fix round: git rollback for failed shows, leftover cleanup, nits --------------------
+
+
+def _commit_all(repo, message="seed"):
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message],
+        check=True,
+    )
+
+
+def _head_names(repo):
+    return subprocess.run(
+        ["git", "-C", str(repo), "log", "-1", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+
+def test_publish_restores_a_failed_show_before_rendering_readme(tmp_path):
+    _bare, subs = _seeded_checkout(tmp_path)
+    (subs / "manifest").mkdir()
+    (subs / "manifest" / "Bad Show.json").write_text(
+        json.dumps([{"show": "Bad Show", "season": "Season 1", "episode_title": "Bad Show - S01E01"}]),
+        encoding="utf-8",
+    )
+    _commit_all(subs, "seed Bad Show")
+    subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
+
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import json, os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "with open(os.path.join(season, show + ' - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write(show + ' subtitle')\n"
+        "entries = [{'show': show, 'season': 'Season 1', 'episode_title': f'{show} - S01E0{i}'} for i in (1, 2)]\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    json.dump(entries, fh)\n"
+        "if show == 'Bad Show':\n"
+        "    print('export: skipping Bad Show: torn queue', file=sys.stderr)\n"
+        "    raise SystemExit(9)\n"
+        "print('exported 2 of 2 completed episodes (2 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text(
+        "import json, os, sys\n"
+        "manifest_dir = sys.argv[sys.argv.index('--manifest-dir') + 1]\n"
+        "readme = sys.argv[sys.argv.index('--readme') + 1]\n"
+        "lines = []\n"
+        "for name in sorted(os.listdir(manifest_dir)):\n"
+        "    if not name.endswith('.json'):\n"
+        "        continue\n"
+        "    with open(os.path.join(manifest_dir, name), encoding='utf-8') as fh:\n"
+        "        count = len(json.load(fh))\n"
+        "    lines.append(f'{name}: {count}')\n"
+        "with open(readme, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write('\\n'.join(lines) + '\\n')\n",
+        encoding="utf-8",
+    )
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Bad Show\nGood Show")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    remote_readme = subprocess.run(
+        ["git", "-C", str(tmp_path / "remote.git"), "show", "HEAD:README.md"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "Bad Show.json: 1" in remote_readme, remote_readme
+    assert "Bad Show.json: 2" not in remote_readme, remote_readme
+    assert "Good Show.json: 2" in remote_readme, remote_readme
+    assert not any("Bad Show" in name for name in _head_names(subs)), _head_names(subs)
+
+
+def test_publish_run_start_restores_leftover_dirty_show_paths(tmp_path):
+    _bare, subs = _seeded_checkout(tmp_path)
+    season = subs / "subtitles" / "Bad Show" / "Season 1"
+    season.mkdir(parents=True)
+    (season / "Bad Show - S01E01.srt").write_text("head version\n", encoding="utf-8")
+    (subs / "manifest").mkdir()
+    (subs / "manifest" / "Bad Show.json").write_text(
+        json.dumps([{"show": "Bad Show", "season": "Season 1", "episode_title": "Bad Show - S01E01"}]),
+        encoding="utf-8",
+    )
+    _commit_all(subs, "seed Bad Show")
+    subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
+
+    # Leftovers from an earlier failed run: modified tracked file + new untracked file.
+    (season / "Bad Show - S01E01.srt").write_text("partial failed content\n", encoding="utf-8")
+    (season / "Bad Show - S01E02.srt").write_text("untracked failed episode\n", encoding="utf-8")
+    (subs / "manifest" / "Bad Show.json").write_text(
+        json.dumps([{"show": "Bad Show", "season": "Season 1", "episode_title": "Bad Show - S01E01"}] * 2),
+        encoding="utf-8",
+    )
+
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "with open(os.path.join(season, 'Good Show - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('good')\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Good Show")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    names = _head_names(subs)
+    assert "subtitles/Good Show/Season 1/Good Show - S01E01.srt" in names, names
+    assert not any("Bad Show" in name for name in names), names
+    assert (season / "Bad Show - S01E01.srt").read_text(encoding="utf-8") == "head version\n"
+    assert not (season / "Bad Show - S01E02.srt").exists()
+    restored = json.loads((subs / "manifest" / "Bad Show.json").read_text(encoding="utf-8"))
+    assert len(restored) == 1, restored
+
+
+def test_publish_restore_failure_exits_nonzero_and_commits_nothing(tmp_path):
+    _bare, subs = _seeded_checkout(tmp_path)
+    season = subs / "subtitles" / "Bad Show" / "Season 1"
+    season.mkdir(parents=True)
+    (season / "Bad Show - S01E01.srt").write_text("head\n", encoding="utf-8")
+    _commit_all(subs, "seed bad show file")
+    subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
+    # Dirty publisher-owned path plus an index lock make the git rollback fail.
+    (season / "Bad Show - S01E01.srt").write_text("dirty\n", encoding="utf-8")
+    lock = subs / ".git" / "index.lock"
+    lock.write_text("busy\n", encoding="utf-8")
+
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "print('exported 0 of 0 completed episodes (0 unreviewed)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    head_before = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Good Show")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    assert "restore" in out.lower(), out
+    head_after = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert head_after == head_before
+
+
+def test_export_episode_raises_when_the_rollback_itself_fails(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    _season, _xz_path, _srt_path, _good_xz, _good_srt = _existing_published_outputs(out_root)
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def flaky_replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return real_replace(src, dst)
+        raise OSError("file system gone")
+
+    monkeypatch.setattr(es.os, "replace", flaky_replace)
+
+    with pytest.raises(es.PublishedFilesRestoreError, match="cannot restore"):
+        es.export_episode(
+            ep,
+            str(out_root),
+            probe=lambda video: 700.0,
+            stream_finder=lambda video: 3,
+            extractor=_ass_writer("[Script Info]\nTitle: New\n"),
+        )
+
+
+def test_plan_export_propagates_a_published_restore_failure(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+
+    def boom(*args, **kwargs):
+        raise es.PublishedFilesRestoreError("cannot restore published file")
+
+    monkeypatch.setattr(es, "export_episode", boom)
+
+    with pytest.raises(es.PublishedFilesRestoreError):
+        es.plan_export([ep], str(out_root), {}, stream_finder=lambda v: 3, extractor=lambda *a: False)
+
+
+def test_plan_export_does_not_touch_published_files_when_export_returns_none(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    _season, xz_path, _srt_path, _good_xz, _good_srt = _existing_published_outputs(out_root)
+    before = xz_path.stat().st_ino, xz_path.stat().st_mtime_ns
+
+    monkeypatch.setattr(es, "export_episode", lambda *a, **k: None)
+    _entries, stats = es.plan_export([ep], str(out_root), {}, stream_finder=lambda v: 3, extractor=lambda *a: False)
+
+    assert stats["skipped"] == 1
+    assert (xz_path.stat().st_ino, xz_path.stat().st_mtime_ns) == before
+
+
+@pytest.mark.parametrize("doc", [{"decisions": None}, {"decisions": "oops"}])
+def test_load_decision_store_rejects_non_list_decisions_with_a_warning(tmp_path, capsys, doc):
+    import tools.export_subtitles as es
+
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    (decisions_dir / "One Pace.json").write_text(json.dumps(doc), encoding="utf-8")
+
+    assert es._load_decision_store("One Pace", str(decisions_dir)) is None
+    err = capsys.readouterr().err.lower()
+    assert "decision store" in err and "unreadable" in err
+
+
+def test_publish_log_forwards_export_error_lines_on_a_successful_show(tmp_path):
+    _bare, subs = _seeded_checkout(tmp_path)
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import sys\n"
+        "print('warning: decision store missing', file=sys.stderr)\n"
+        "print('export: skipping One Pace - S31E01: torn queue', file=sys.stderr)\n"
+        "print('exported 0 of 1 completed episodes (0 unreviewed)')\n"
+        "print('  republish needed: 0 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+
+    proc = _run_publish(subs, tmp_path, APP_DIR=str(app), SHOWS="One Pace")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "warning: decision store missing" in out
+    assert "export: skipping One Pace - S31E01" in out
+
+
+def test_publish_script_uses_mktemp_for_its_temp_files():
+    script = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools", "publish_subtitles.sh")
+    text = open(script, encoding="utf-8").read()
+    assert "/tmp/dubtitlerr-publish-failed.$$" not in text
+    assert "mktemp /tmp/dubtitlerr-publish-failed.XXXXXX" in text
+
+
+def test_publish_failure_during_failed_show_rollback_exits_nonzero_and_commits_nothing(tmp_path):
+    _bare, subs = _seeded_checkout(tmp_path)
+    season = subs / "subtitles" / "Bad Show" / "Season 1"
+    season.mkdir(parents=True)
+    tracked = season / "Bad Show - S01E01.srt"
+    tracked.write_text("head\n", encoding="utf-8")
+    (subs / "manifest").mkdir()
+    (subs / "manifest" / "Bad Show.json").write_text("[]\n", encoding="utf-8")
+    _commit_all(subs, "seed Bad Show")
+    subprocess.run(["git", "-C", str(subs), "push", "-q"], check=True)
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    lock = subs / ".git" / "index.lock"
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "season = os.path.join(out, 'Bad Show', 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "with open(os.path.join(season, 'Bad Show - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('partial')\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        f"with open({str(lock)!r}, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('locked')\n"
+        "raise SystemExit(9)\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+    head_before = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+    proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1", APP_DIR=str(app), SHOWS="Bad Show")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    assert "cannot restore" in out.lower(), out
+    head_after = subprocess.run(
+        ["git", "-C", str(subs), "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+    ).stdout.strip()
+    assert head_after == head_before
