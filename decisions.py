@@ -24,6 +24,7 @@ Env:
 
 import contextlib
 import fcntl
+import hashlib
 import json
 import os
 import tempfile
@@ -231,6 +232,7 @@ def record_removal(
     if not o or not ep or (reason and reason not in REMOVE_REASONS):
         return store
     ls, le = _optional_number(line_start), _optional_number(line_end)
+    _clear_restores(store, o, p, ep, ls)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
     if ls is not None:
         entry["line_start"] = ls
@@ -263,6 +265,106 @@ def removals_for(store: dict, episode) -> list:
         for e in store.get("removals", [])
         if isinstance(e, dict) and e.get("verdict") == REMOVE_VERDICT and _same_episode(e.get("episode", ""), episode)
     ]
+
+
+def removal_id(removal: dict) -> str:
+    """A stable handle for one stored removal: its episode, pair and line occurrence.
+
+    Not a list position: a removal list changes as verdicts are added and replaced, and a
+    stale page must name the same removal or be refused. The fields are the ones
+    :func:`record_removal` replaces on, so editing the reason or note keeps the identity."""
+    if not isinstance(removal, dict):
+        return ""
+    ls = _optional_number(removal.get("line_start"))
+    if ls is not None:
+        ls = round(ls, 6) + 0.0
+    payload = [list(_episode_tail(removal.get("episode", ""))), removal.get("orig", ""), removal.get("proposed", ""), ls]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()[:24]
+
+
+def restores_for(store: dict, episode) -> list:
+    """Pending restores recorded for this episode, oldest first."""
+    return [e for e in store.get("restores", []) if isinstance(e, dict) and _same_episode(e.get("episode", ""), episode)]
+
+
+def restore_removal(store: dict, episode, removal_id_value) -> dict | None:
+    """Restore the one removal named by ``removal_id_value`` for ``episode``.
+
+    Removes that entry from ``removals`` and records a pending restore, so the next apply
+    knows to put the line back (an apply writes nothing when no card counts as changed).
+    Adds NO entry to ``decisions``: the user chose no text verdict. Returns the removed
+    entry, or None when no active removal of this episode has that id (stale, repeated, or
+    another episode's removal) -- in which case the store is left untouched."""
+    if not isinstance(removal_id_value, str) or not removal_id_value:
+        return None
+    entries = store.get("removals")
+    if not entries:
+        return None
+    found = None
+    for i, e in enumerate(entries):
+        if not isinstance(e, dict) or e.get("verdict") != REMOVE_VERDICT:
+            continue
+        if not _same_episode(e.get("episode", ""), episode):
+            continue
+        if removal_id(e) == removal_id_value:
+            found = i
+            break
+    if found is None:
+        return None
+    entry = entries.pop(found)
+    if not entries:
+        store.pop("removals", None)
+    if _optional_number(entry.get("line_start")) is not None:
+        pending = {
+            "orig": entry.get("orig", ""),
+            "proposed": entry.get("proposed", ""),
+            "episode": str(entry.get("episode") or episode).strip(),
+            "line_start": entry.get("line_start"),
+            "line_end": entry.get("line_end"),
+            "removal_id": removal_id_value,
+            "restored_at": time.time(),
+        }
+        pending = {k: v for k, v in pending.items() if v is not None}
+        store.setdefault("restores", []).append(pending)
+    return entry
+
+
+def consume_restores(store: dict, removal_ids) -> int:
+    """Drop the pending restores with these ids after a successful apply. Returns how many."""
+    entries = store.get("restores")
+    if not entries:
+        return 0
+    wanted = {rid for rid in (removal_ids or []) if isinstance(rid, str) and rid}
+    if not wanted:
+        return 0
+    keep = [e for e in entries if (e.get("removal_id") or removal_id(e)) not in wanted]
+    dropped = len(entries) - len(keep)
+    if keep:
+        store["restores"] = keep
+    else:
+        store.pop("restores", None)
+    return dropped
+
+
+def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
+    """A new verdict on this scope cancels any pending restore of the same line pair."""
+    entries = store.get("restores")
+    if not entries or not episode:
+        return
+    line = _optional_number(line_start)
+    if line_start is not None and line is None:
+        return
+    keep = []
+    for e in entries:
+        same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
+        if same and _same_episode(e.get("episode", ""), episode):
+            if line_start is None or _same_line(e, line):
+                continue
+        keep.append(e)
+    if keep:
+        store["restores"] = keep
+    else:
+        store.pop("restores", None)
 
 
 def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
@@ -412,10 +514,12 @@ def record(
             entries[i] = entry
             if clear_removals:
                 _clear_removals(store, o, p, episode, line_start)
+                _clear_restores(store, o, p, episode, line_start)
             return store
     entries.append(entry)
     if clear_removals:
         _clear_removals(store, o, p, episode, line_start)
+        _clear_restores(store, o, p, episode, line_start)
     return store
 
 

@@ -442,6 +442,39 @@ def _store_for(stem: str, cache: dict) -> dict:
     return cache[show]
 
 
+def _card_rows(stem: str) -> list:
+    """This episode's stored cards, for display only; empty when unreadable."""
+    try:
+        with open(common.out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:
+            cards = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return []
+    return [c for c in cards if isinstance(c, dict)] if isinstance(cards, list) else []
+
+
+def _removed_lines(stem: str, removals: list) -> list:
+    """The removed lines the review page lists, with the exact card text when it still matches."""
+    cards = _card_rows(stem) if removals else []
+    rows = []
+    for removal in removals:
+        text = str(removal.get("orig", ""))
+        matches, _unmatched = decisions.match_removals_to_cards([removal], cards) if cards else (set(), [])
+        if len(matches) == 1:
+            text = str(cards[next(iter(matches))].get("text", text))
+        rows.append(
+            {
+                "id": decisions.removal_id(removal),
+                "text": text,
+                "line_start": removal.get("line_start"),
+                "line_end": removal.get("line_end"),
+                "reason": removal.get("reason", ""),
+                "note": removal.get("note", ""),
+            }
+        )
+    rows.sort(key=lambda row: (row["line_start"] is None, row["line_start"] or 0, row["text"]))
+    return rows
+
+
 def queue_written_at(stem: str):
     """When this episode's queue sidecar was last written, ISO 8601 UTC, or None: the fallback for entries that carry no ts.
     Cached per walk, like the entries it describes."""
@@ -477,10 +510,13 @@ def handle_index() -> dict:
     sidecar_mode = common.current_output_mode() == "sidecar"
     for stem in stems:
         live = open_entries(stem)
+        store = _store_for(stem, stores)
         # A verdict settles the LINE, show-wide, not the one queue row that raised it. The
         # opening song is 24 episodes of the same question; without this the count here
         # keeps promising work that the episode page no longer has.
-        live = unresolved.undecided(live, _store_for(stem, stores))
+        live = unresolved.undecided(live, store)
+        removable = decisions.removals_for(store, stem)
+        restoring = decisions.restores_for(store, stem)
         missing_path = None
         if sidecar_mode:
             if cached and stem in _MISSING_SIDECARS:
@@ -489,7 +525,7 @@ def handle_index() -> dict:
                 missing_path = _missing_sidecar_path(stem)
                 if cached:
                     _MISSING_SIDECARS[stem] = missing_path
-        if not live and missing_path is None:
+        if not live and missing_path is None and not removable and not restoring:
             continue
         admitted = sum(1 for e in live if e.get("stage") == "repair_applied")
         season = os.path.basename(os.path.dirname(stem))
@@ -509,6 +545,8 @@ def handle_index() -> dict:
                 "pending": len(live),
                 "admitted": admitted,
                 "refused": len(live) - admitted,
+                "removed": len(removable),
+                "restoring": len(restoring),
                 "oldest_pending_at": oldest_at,
                 "missing_sidecar": missing_path is not None,
                 "missing_sidecar_name": os.path.basename(missing_path) if missing_path else "",
@@ -665,6 +703,7 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     context = unresolved.card_context(ep)
     entries = [_decorate(ep, e, items.index(e), starts, context) for e in wanted]
     removals = decisions.removals_for(store, ep)
+    removed_lines = _removed_lines(ep, removals)
     if removals:
         for row in entries:
             row_starts = row.get("starts")
@@ -700,6 +739,7 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
         "settled_elsewhere": seen - len(wanted),
         "missing_sidecar": missing is not None,
         "missing_sidecar_name": os.path.basename(missing) if missing else "",
+        "removals": removed_lines,
     }
 
 
@@ -1164,14 +1204,54 @@ def handle_redeliver(stem: str) -> dict:
     }
 
 
+def handle_restore(stem: str, removal_id_value) -> dict:
+    """POST /api/restore: restore one line removed with the `remove` verdict in this episode.
+
+    The removal is named by its stable id, never a list position or raw text; it is removed
+    under the same locks as every other decision write and the pending restore is persisted
+    so the next apply brings the line back. No text verdict is added: the user chose none."""
+    ep = _resolve(stem)
+    if ep is None:
+        return {"error": "unknown episode"}
+    show = show_for(ep)
+    if not show:
+        return {"error": "cannot resolve a show for this episode"}
+    if not isinstance(removal_id_value, str) or not removal_id_value:
+        return {"error": "a removal id is required"}
+    with _WRITE_LOCK:
+        ddir = decisions.DECISIONS_DIR
+        with decisions.locked(show, ddir):
+            store = decisions.load(show, ddir)
+            restored = decisions.restore_removal(store, ep, removal_id_value)
+            if restored is None:
+                return {
+                    "restored": False,
+                    "error": "no such removed line for this episode; it may have been restored already or changed; reload",
+                }
+            if not decisions.save(store, show, ddir):
+                return {"error": "the decisions could not be saved"}
+        forget(ep)
+    return {"restored": True, "show": show, "id": removal_id_value}
+
+
 def handle_apply(stem: str) -> dict:
     """Push this episode's stored decisions into the video, via [S-5], then queue its rebuild."""
     ep = _resolve(stem)
     if ep is None:
         return {"error": "unknown episode"}
-    store, _ = decisions.decisions_for(ep)
+    store, show = decisions.decisions_for(ep)
     forget(ep)  # apply_episode drops the stamp and rewrites sidecars; the cached queue is stale
     res = review_apply.apply_episode(ep, store, apply=True)
+    consume_ids = res.pop("_consume_restores", None)
+    if consume_ids and not res.get("error"):
+        target_show = show or show_for(ep)
+        if target_show:
+            ddir = decisions.DECISIONS_DIR
+            with decisions.locked(target_show, ddir):
+                fresh = decisions.load(target_show, ddir)
+                if decisions.consume_restores(fresh, consume_ids) and not decisions.save(fresh, target_show, ddir):
+                    warning = "the restored line was applied but the consumed restore could not be cleared from the store"
+                    res["warning"] = f"{res['warning']} {warning}" if res.get("warning") else warning
     if res.get("error") or not res.get("changed"):
         return res
     res.update(_queue_rebuild(ep))
@@ -1467,6 +1547,8 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
     if method == "POST" and path == "/api/shared":
         d = body.get("decisions")
         return 200, handle_shared_decide(d if isinstance(d, list) else [])
+    if method == "POST" and path == "/api/restore":
+        return 200, handle_restore(str(body.get("stem", "")), body.get("id"))
     if method == "POST" and path == "/api/apply":
         return 200, handle_apply(str(body.get("stem", "")))
     if method == "POST" and path == "/api/redeliver":
@@ -1751,14 +1833,19 @@ def render_page(stem: str = "") -> str:
             for ep in eps:
                 href = "/?stem=" + html.escape(quote(ep["stem"], safe="/"))
                 missing_ep = bool(ep.get("missing_sidecar"))
-                # data-adm drives the toggle client-side; data-missing keeps a missing-sidecar
-                # episode visible there too, so it is reachable with zero lines left to review.
+                removed_ep = int(ep.get("removed") or 0)
+                restoring_ep = int(ep.get("restoring") or 0)
+                # data-adm drives the toggle client-side; data-missing/data-rem/data-restoring
+                # keep a removal-only or pending-restore episode reachable with zero lines left.
                 missing_label = " <span class=ref>subtitle missing</span>" if missing_ep else ""
+                removed_label = f" <span class=ref>{removed_ep} removed</span>" if removed_ep else ""
+                restoring_label = " <span class=ref>restore pending</span>" if restoring_ep else ""
                 lis.append(
-                    f'<li class=ep data-adm="{ep["admitted"]}" data-missing="{1 if missing_ep else 0}">'
+                    f'<li class=ep data-adm="{ep["admitted"]}" data-missing="{1 if missing_ep else 0}"'
+                    f' data-rem="{removed_ep}" data-restoring="{restoring_ep}">'
                     f'<a href="{href}">{html.escape(ep["name"])}</a> '
                     f"<span class=adm>{ep['admitted']} admitted</span> "
-                    f"<span class=ref>{ep['refused']} refused</span>{missing_label}</li>"
+                    f"<span class=ref>{ep['refused']} refused</span>{missing_label}{removed_label}{restoring_label}</li>"
                 )
             missing_season_label = f", {missing_season} missing" if missing_season else ""
             inner.append(
@@ -1770,7 +1857,7 @@ def render_page(stem: str = "") -> str:
         missing_show_label = f", {missing_show} missing" if missing_show else ""
         rows.append(
             f'<details class=show data-adm="{adm}" data-missing="{1 if missing_show else 0}"'
-            f"{' open' if adm or missing_show else ''}>"
+            f"{' open' if adm or missing_show or any(e.get('removed') or e.get('restoring') for e in eps_all) else ''}>"
             f"<summary>{html.escape(show)} — <b>{adm}</b> admitted (shipped unchecked), "
             f"{ref} refused by the guard{missing_show_label}</summary>{''.join(inner)}</details>"
         )
@@ -1795,6 +1882,21 @@ def render_page(stem: str = "") -> str:
         if stem
         else ""
     )
+    removed_html = ""
+    if stem and doc.get("removals"):
+        items = "".join(
+            "<li><span class=o>{}</span> <small>{}</small> "
+            '<button type=button class=restore data-id="{}">restore line</button></li>'.format(
+                html.escape(str(r.get("text", ""))),
+                html.escape(hms(r.get("line_start")) if r.get("line_start") is not None else "no time"),
+                html.escape(str(r.get("id", ""))),
+            )
+            for r in doc.get("removals", ())
+        )
+        removed_html = (
+            '<hr><div id="removed-lines"><p><b>Removed lines</b> — restore one to bring it back on the '
+            f"next Apply.</p><ul>{items}</ul></div>"
+        )
     missing_html = ""
     if stem and doc.get("missing_sidecar"):
         missing_html = (
@@ -1853,6 +1955,7 @@ def render_page(stem: str = "") -> str:
         "<h1>Review</h1>"
         f"{controls}"
         f"{missing_html}"
+        f"{removed_html}"
         f"<div id=list>{''.join(rows)}</div>"
         f"{apply_html}"
         "<script>"
@@ -1905,6 +2008,9 @@ def render_page(stem: str = "") -> str:
         "if(r.error){if(RS)RS.textContent=r.error;RD.disabled=false;}"
         "else if(RS)RS.textContent=r.message||'The subtitle was made again.';}"
         "catch(e){if(RS)RS.textContent='Request failed';RD.disabled=false;}})}"
+        "document.querySelectorAll('button.restore').forEach(function(b){b.addEventListener('click',async function(){"
+        "b.disabled=true;const r=await post('/api/restore',{stem:STEM,id:b.dataset.id});"
+        "if(r.error){alert(r.error);b.disabled=false}else location.reload()})});"
         "const ap=document.getElementById('apply');"
         "if(ap){ap.addEventListener('click',async()=>{ap.disabled=true;"
         "const r=await post('/api/apply',{stem:STEM});"
@@ -1917,8 +2023,9 @@ def render_page(stem: str = "") -> str:
         "const F=document.getElementById('filter'),SA=document.getElementById('showall');"
         "function apply(){const q=(F&&F.value||'').toLowerCase(),all=SA&&SA.checked;"
         "document.querySelectorAll('#list li.ep').forEach(li=>{"
-        "const t=li.textContent.toLowerCase(),adm=+li.dataset.adm,miss=li.dataset.missing==='1';"
-        "li.style.display=((all||adm>0||miss)&&(!q||t.includes(q)))?'':'none'});"
+        "const t=li.textContent.toLowerCase(),adm=+li.dataset.adm,miss=li.dataset.missing==='1',"
+        "rem=+li.dataset.rem||0,rest=+li.dataset.restoring||0;"
+        "li.style.display=((all||adm>0||miss||rem>0||rest>0)&&(!q||t.includes(q)))?'':'none'});"
         "document.querySelectorAll('#list details').forEach(d=>{"
         "const vis=[...d.querySelectorAll('li.ep')].some(li=>li.style.display!=='none');"
         "d.style.display=vis?'':'none';if(q&&vis)d.open=true});}"

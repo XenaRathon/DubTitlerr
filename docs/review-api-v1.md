@@ -27,20 +27,21 @@ and must not treat HTTP 200 alone as a saved batch.
 
 ## Routes
 
-| Method and path | Request | Response |
-| --- | --- | --- |
-| GET `/review`, `/review/` | None | Inert HTML application; no authentication or private data |
-| GET `/review/assets/<name>` | None | Allow-listed static JS/CSS/font/SVG build asset |
-| GET `/api/episodes` | None | `{"episodes":[Episode]}` |
-| GET `/api/episode` | Query `stem`; optional `all` (any non-empty value, including `0`, adds the guard-refusal backlog) | `{"stem","name","entries":[Entry],"settled_elsewhere"}` |
-| GET `/api/shared` | None | `{"pairs":[SharedPair]}` |
-| POST `/api/decide` | `{"stem","decisions":[Decision]}`. The legacy single form `{"stem","index","verdict","text","note"}` is also accepted and answered as `{"saved":true,"verdict","show","queue_cleared"}` or `{"error"}` | `{"saved":number,"show":string,"errors":[],"queue_cleared":boolean}`; optional `warning`. Always these four keys, also when nothing was saved. An unknown episode, a show that cannot be resolved, or a store that could not be written answer `{"error":string}` (the last with `errors`) instead |
-| POST `/api/shared` | `{"decisions":[SharedDecision]}` | `{"saved":number,"errors":[]}` |
-| GET `/api/auth-mode` | None | `{"password_login":boolean}`: whether `POST /api/login` exists. Nothing else |
-| POST `/api/login` | JSON `{"username","password"}`, `Content-Type: application/json`, at most 4 KiB | 200 `{"token"}`; 401 `{"error":"wrong username or password"}`; 404 when password login is not configured; 413/415 for a large body or another content type; 429 `{"error","retry_after"}` with a `Retry-After` header |
-| POST `/api/apply` | `{"stem"}` | Existing apply report including `changed`, optional `stamp_dropped`, `ass_dropped`, or `error` |
-| GET `/api/audio` | Query `stem`, `index`, `id`, optional `occurrence` | `audio/wav` on 200; JSON error otherwise |
-| GET `/healthz` | None | Unauthenticated `{"ok":true}` on 200, or `{"ok":false,"reasons":[]}` on 503 |
+| Method and path             | Request                                                                                                                                                                                                | Response                                                                                                                                                                                                                                                                                           |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GET `/review`, `/review/`   | None                                                                                                                                                                                                   | Inert HTML application; no authentication or private data                                                                                                                                                                                                                                          |
+| GET `/review/assets/<name>` | None                                                                                                                                                                                                   | Allow-listed static JS/CSS/font/SVG build asset                                                                                                                                                                                                                                                    |
+| GET `/api/episodes`         | None                                                                                                                                                                                                   | `{"episodes":[Episode]}`                                                                                                                                                                                                                                                                           |
+| GET `/api/episode`          | Query `stem`; optional `all` (any non-empty value, including `0`, adds the guard-refusal backlog)                                                                                                      | `{"stem","name","entries":[Entry],"settled_elsewhere","removals":[RemovedLine]}`                                                                                                                                                                                                                   |
+| GET `/api/shared`           | None                                                                                                                                                                                                   | `{"pairs":[SharedPair]}`                                                                                                                                                                                                                                                                           |
+| POST `/api/decide`          | `{"stem","decisions":[Decision]}`. The legacy single form `{"stem","index","verdict","text","note"}` is also accepted and answered as `{"saved":true,"verdict","show","queue_cleared"}` or `{"error"}` | `{"saved":number,"show":string,"errors":[],"queue_cleared":boolean}`; optional `warning`. Always these four keys, also when nothing was saved. An unknown episode, a show that cannot be resolved, or a store that could not be written answer `{"error":string}` (the last with `errors`) instead |
+| POST `/api/shared`          | `{"decisions":[SharedDecision]}`                                                                                                                                                                       | `{"saved":number,"errors":[]}`                                                                                                                                                                                                                                                                     |
+| GET `/api/auth-mode`        | None                                                                                                                                                                                                   | `{"password_login":boolean}`: whether `POST /api/login` exists. Nothing else                                                                                                                                                                                                                       |
+| POST `/api/login`           | JSON `{"username","password"}`, `Content-Type: application/json`, at most 4 KiB                                                                                                                        | 200 `{"token"}`; 401 `{"error":"wrong username or password"}`; 404 when password login is not configured; 413/415 for a large body or another content type; 429 `{"error","retry_after"}` with a `Retry-After` header                                                                              |
+| POST `/api/restore`         | `{"stem","id"}` where `id` is a `RemovedLine.id` from `/api/episode`                                                                                                                                   | 200 `{"restored":true,"show":string,"id":string}`; an unknown episode, an id from another episode, or a stale/repeated id changes nothing and answers `{"error":string}` (with `restored:false` for no such removal)                                                                               |
+| POST `/api/apply`           | `{"stem"}`                                                                                                                                                                                             | Existing apply report including `changed`, optional `restored`, `stamp_dropped`, `ass_dropped`, or `error`                                                                                                                                                                                         |
+| GET `/api/audio`            | Query `stem`, `index`, `id`, optional `occurrence`                                                                                                                                                     | `audio/wav` on 200; JSON error otherwise                                                                                                                                                                                                                                                           |
+| GET `/healthz`              | None                                                                                                                                                                                                   | Unauthenticated `{"ok":true}` on 200, or `{"ok":false,"reasons":[]}` on 503                                                                                                                                                                                                                        |
 
 Unknown workspace assets return 404. A missing frontend build returns 503 with build
 instructions. Static paths are restricted to the built index and flat asset directory.
@@ -50,7 +51,9 @@ external resources are needed.
 ## Data shapes
 
 `Episode` contains `stem`, `name`, `show`, `season`, and numeric `pending`, `admitted`,
-`refused` counts. The list represents episodes with pending questions, not the full library.
+`refused`, `removed` and `restoring` counts. The list represents episodes with something to
+show, not the full library: pending questions, a missing delivered sidecar, removed lines, or
+a pending restore. `removed` and `restoring` do not raise `pending`, `admitted` or `refused`.
 Counts can include repeated pairs that one shared decision settles.
 
 `Entry` includes queue fields `stage`, `reason`, `original_text`, `proposed_text`, optional
@@ -72,6 +75,12 @@ Counts can include repeated pairs that one shared decision settles.
 `accept`, `reject`, `correct`, or `force`, restricted by `offered`. A correction needs
 visible text. A correction equal to the original is normalized to rejection by the
 existing store. Legacy clients may omit `id`; they retain index-only semantics.
+
+`RemovedLine` contains opaque stable `id` (names one stored removal, never a list
+position), `text`, numeric `line_start` (and optional `line_end`), and optional `reason`
+(`lyrics`, `unintelligible` or `not_speech`) and `note`. Restoring one adds no text verdict;
+it records a pending restore that the next successful apply clears when it writes the line
+back.
 
 `SharedPair` contains opaque stable `id`, `show`, `original_text`, `proposed_text`,
 `episodes`, `risk`, and `offered`. `pair` is a display order only. `SharedDecision`
@@ -107,15 +116,15 @@ cookies: the frontend fetches with the token header and creates an in-memory blo
 Two extraction slots, a 10s probe timeout, and a 30s decode timeout bound resource use.
 No preview file is persisted.
 
-| HTTP status | Meaning |
-| --- | --- |
-| 400 | `invalid parameter: …` when `index` or `occurrence` is missing, not an integer or negative; `no playable card for this occurrence` when the index or occurrence does not point at a usable card |
-| 401 | Authentication required |
-| 404 | Unknown episode, missing media, or evidence outside configured roots |
-| 409 | Entry identity changed; reload before listening |
-| 422 | No English dialogue audio track |
-| 429 | Both extraction slots busy; retry later |
-| 502 | Probe/decode failed or timed out |
+| HTTP status | Meaning                                                                                                                                                                                         |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 400         | `invalid parameter: …` when `index` or `occurrence` is missing, not an integer or negative; `no playable card for this occurrence` when the index or occurrence does not point at a usable card |
+| 401         | Authentication required                                                                                                                                                                         |
+| 404         | Unknown episode, missing media, or evidence outside configured roots                                                                                                                            |
+| 409         | Entry identity changed; reload before listening                                                                                                                                                 |
+| 422         | No English dialogue audio track                                                                                                                                                                 |
+| 429         | Both extraction slots busy; retry later                                                                                                                                                         |
+| 502         | Probe/decode failed or timed out                                                                                                                                                                |
 
 ## Save versus apply
 
