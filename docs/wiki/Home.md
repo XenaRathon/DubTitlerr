@@ -75,24 +75,24 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.2` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.3` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.2
+## What's new in 0.5.3
 
-0.5.2 is a patch release. Speech recognition defaults to local faster-whisper, and existing subtitles and stamps are unchanged. Coming from 0.5.0 or earlier? Read the [0.5.1](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) and [0.5.0](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) changelog sections too: 0.5.1 changed how a rebuild treats your review decisions, and 0.5.0 added opt-in Gemini speech recognition.
+0.5.3 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from an older version? Read the [0.5.2](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#052---2026-12-27), [0.5.1](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) and [0.5.0](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) notes too.
 
-- **Your own wording is not refused for reading speed.** A correction or forced wording you type may read faster than the usual limit. Line length, line count and the card's character limit still apply, and machine proposals keep the reading-speed limit.
-- **An old subtitle is never passed off as current.** If a video is replaced or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until it is replaced. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again.
-- **The review server stops promptly** on `docker stop`, including in a review-only container.
-- **No credentials in the settings report.** A URL value with a user name or password has the credentials removed and the rest shown. A value it cannot parse, or one that carries user info without `scheme://`, shows as `[unparseable url]`.
-- **Known issue.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
+- **Make a deleted subtitle again.** If you delete a subtitle saved beside a video, it stays deleted until you press **Make subtitle again** on the episode's review page. No transcription or model call is needed ([#280](https://github.com/XenaRathon/DubTitlerr/issues/280)).
+- **Switch off verify or repair.** Two admin toggles in Settings. With repair off, episodes wait and nothing is delivered until you turn it back on ([#44](https://github.com/XenaRathon/DubTitlerr/issues/44)).
+- **Closer to the fansub look.** When the fansub font is reused, its bold, italic and size come with it. In mux mode the font is also found by its family name. Sidecar mode still keeps only fonts every player has ([#40](https://github.com/XenaRathon/DubTitlerr/issues/40)).
+- **Generated files can live in their own folder tree.** `OUTPUT_ROOT` no longer has to be part of the same pooled filesystem as your media ([#107](https://github.com/XenaRathon/DubTitlerr/issues/107)). Read the [upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) first if you use a separate tree.
+- **Better glossary suggestions.** Names that are one word of a longer wiki page title or alias are now offered ([#166](https://github.com/XenaRathon/DubTitlerr/issues/166), [#167](https://github.com/XenaRathon/DubTitlerr/issues/167)).
 
-The [0.5.2 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#052---2026-12-27) has the full list.
+The [0.5.3 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) has the full list.
 
 ## Roadmap
 
@@ -109,7 +109,7 @@ The [0.5.2 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGEL
   examples in these docs. The pipeline reads whatever is mounted at `GLOSSARY_DIR` and never
   the copy in its own source tree, so the shared repository is the one to install.
 
-- **A state database** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library. 0.5.0 adds the storage module, but nothing in the pipeline uses it yet.
+- **A state database** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library. The storage module and `state_store.py` commands to import and export the existing files are there, but the pipeline does not use the database yet.
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
   and finished subtitles instead of building everything yourself. The glossary repository
   above is the first piece.
