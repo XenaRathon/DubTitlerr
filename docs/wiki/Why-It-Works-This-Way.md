@@ -325,7 +325,8 @@ starts transcribing, so that a crash does not loop forever. A process killed at 
 moment is indistinguishable from a crash, and it leaves the marker behind. A stop therefore
 waits for a safe point instead of interrupting: the unit in flight finishes, no new one
 starts, and the exit code is 0. The cost is that `docker stop` needs a grace period as long as
-your longest unit of work. [Stop the container without losing
+your longest unit of work (`compose.yaml` sets `stop_grace_period: 15m`; a custom compose file must add
+it under the `dubtitlerr` service). [Stop the container without losing
 work](How-To-Guides.md#stop-the-container-without-losing-work) says how to set it.
 
 ---
