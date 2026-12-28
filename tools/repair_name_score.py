@@ -8,7 +8,9 @@ original ASR line, and the arm's repaired line.
 Matching is **glossary-driven**. A glossary entry is its canonical spelling plus any aliases from
 `hard_fixes`/`token_fixes`/`phrase_fixes` (the misspelled and corrected sides). Text is compared
 case- and punctuation-insensitively, whole-word, so `ALDER,` matches `Alder` and `Alderwood` does
-not. Consequently, a name the reference spells differently from the glossary and without an alias
+not. Spacing, plural and possessive forms of a listed spelling also match (`Beast Folk` for
+`Beastfolk`, `Joestars` for `Joestar`, `Joestar's`); nicknames and short forms do not, and belong in
+the name list's aliases. Consequently, a name the reference spells differently from the glossary and without an alias
 for that spelling is invisible: it never counts as present in the reference, so a repair to the
 glossary spelling cannot count as fixed (and if it was absent from the ASR line it counts as
 inserted). That is the deliberate cost of a glossary-driven score.
@@ -32,6 +34,7 @@ does not affect rescoring.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
@@ -115,18 +118,53 @@ def glossary_name_entries(gloss):
     return [NameEntry(canonical[key], tuple(aliases_by_key[key])) for key in canonical]
 
 
+@functools.cache
+def _alias_patterns(alias):
+    """Token tuples for a listed alias: exact form and simple English plural forms."""
+    patterns = [alias]
+    last = alias[-1]
+    plurals = [last + "s"]
+    if last.endswith(("s", "x", "z", "ch", "sh")):
+        plurals.append(last + "es")
+    if len(last) > 1 and last.endswith("y") and last[-2] not in "aeiou":
+        plurals.append(last[:-1] + "ies")
+    for plural in plurals:
+        pattern = alias[:-1] + (plural,)
+        if pattern not in patterns:
+            patterns.append(pattern)
+    return tuple(patterns)
+
+
+def _pattern_present(toks, pattern):
+    n = len(pattern)
+    if n <= len(toks) and any(toks[j : j + n] == pattern for j in range(len(toks) - n + 1)):
+        return True
+    compact = "".join(pattern)
+    if not compact:
+        return False
+    for start in range(len(toks)):
+        joined = ""
+        for end in range(start, len(toks)):
+            joined += toks[end]
+            if joined == compact:
+                return True
+            if len(joined) >= len(compact):
+                break
+    return False
+
+
 def present_indices(text, entries):
-    """Indices of glossary name entries present in ``text`` as whole-word alias matches."""
+    """Indices of glossary name entries present in ``text`` as whole-word alias matches.
+
+    A listed alias also matches its spacing, plural and possessive forms; possessive `'s`
+    tokenizes as the name plus `s`, which matches the name at its whole-word position."""
     toks = _tokens(text)
     if not toks:
         return set()
     found = set()
     for i, entry in enumerate(entries):
-        for alias in entry.aliases:
-            n = len(alias)
-            if n <= len(toks) and any(toks[j : j + n] == alias for j in range(len(toks) - n + 1)):
-                found.add(i)
-                break
+        if any(_pattern_present(toks, pattern) for alias in entry.aliases for pattern in _alias_patterns(alias)):
+            found.add(i)
     return found
 
 

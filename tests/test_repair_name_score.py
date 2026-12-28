@@ -256,3 +256,16 @@ def test_caption_labels_and_sound_cues_never_count_as_spoken_names():
 def test_spoken_text_strips_brackets_parentheses_and_a_leading_speaker_label():
     assert rns.spoken_text("[Alder laughing] Alder: (sighs) Alder waits.") == "Alder waits."
     assert rns.spoken_text("Alder says: wait.") == "Alder says: wait."
+
+
+def test_spacing_plural_and_possessive_listed_name_forms_match():
+    entries = _entries(_gloss(names=("Beastfolk", "Alder", "Joestar")))
+    assert rns.present_indices("The Beast Folk gig.", entries) == {0}
+    assert rns.present_indices("the Joestars arrive", entries) == {2}
+    assert rns.present_indices("Joestar's house", entries) == {2}
+    assert rns.present_indices("Joestars' house", entries) == {2}
+    assert rns.present_indices("Alder's gate", entries) == {1}
+    assert rns.present_indices("Alderwood gate", entries) == set()
+    # A different listed character's full name is not a form of the nickname.
+    nicknames = _entries(_gloss(names=("JoJo", "Jonathan")))
+    assert rns.present_indices("Jonathan's line", nicknames) == {1}
