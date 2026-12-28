@@ -1,6 +1,6 @@
 # fix(repair): possessive and hyphenated forms of a known name are not new names (#228)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -20,12 +20,39 @@ Say whether the change alters output for already processed episodes. Before fini
 
 ## Acceptance criteria
 
-- [ ] Possessive and hyphenated forms of a known name are accepted; an unknown name in either form is still rejected, with tests.
-- [ ] No other guard changes.
-- [ ] `name-run-5/` holds a rescore with no model calls, with pooled and per-episode figures against run-4.
-- [ ] `procoder check` and the Python suite pass.
+- [x] Possessive and hyphenated forms of a known name are accepted; an unknown name in either form is still rejected, with tests.
+- [x] No other guard changes.
+- [x] `name-run-5/` holds a rescore with no model calls, with pooled and per-episode figures against run-4.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=ff7114cf04ea1ec07468d6b1d9fded28ab99661825fe34f373eb103797fc16a2 -->
+
+Head: a586398474988fa9e834786f6bebd9283280a440
+Criteria sha256: 33affc32b835eccd82296a11050b8bc9f59ec8abd383668e6b89f09c7c8d97f0
+
+- reviewer: dubtitlerr-reviewer; review_sha d88bc2e77b1096abb4263a131229981e2f1f086f; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-invents-name-forms/reviewer-d88bc2e.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha d88bc2e77b1096abb4263a131229981e2f1f086f; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-invents-name-forms/critic-d88bc2e.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371162387/job/161987458989 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371162387/job/161987458395 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371162387/job/161987458975 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161987934176                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371160209/job/161994022562 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371160209/job/161994023495 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371160209/job/161994019860 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371160209/job/161994098647 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371160209/job/161994085832 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52371160209/job/161994024435 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -143,6 +170,7 @@ prior findings: F1 fixed, F2 fixed, F3 fixed
 
 d88bc2e critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-invents-name-forms/critic-d88bc2e.json
 criteria 4/4 met
+
 1. [F6] `repair.py:767` — nit: _phrase_tokens_in keeps \u2019 in possessive_end without normalising \u2019 to ' on its phrase argument before _core_tokens (same dead-regex pattern as round-1 F1): invents_name('He stepped back.', 'Marvus’s Blade moved.', {'names': [], 'phrases': ['Marvus’s Blade'], 'token_fixes': {}}) -> True and _phrase_tokens_in("King Marvus's Blade", ['King Marvus’s Blade']) -> set(), whereas straight 's in phrases returns False. Fails closed and affects 0 real entries (all 8 name-lists/*.names.json have 0 U+2019); normalise value.replace('\u2019', "'") inside tokens(value) to fix.
 2. [F7] `repair.py:746` — nit: Regression vs BASE 473c78bd for exact possessive or trailing-apostrophe entries stored directly in gloss['names'] or gloss['token_fixes'].values(): because only bare = possessive.sub('', c).lower() is checked against unstripped known, invents_name('He stepped back.', "Marvus's moved.", {'names': ["Marvus's"], 'phrases': [], 'token_fixes': {}}) changed from False to True (same for token_fixes={'x': "Marvus's"} and names=["Marvus'"]). Fails closed and hits 0 current name-lists (0 apostrophes across all 8 .names.json); also checking c.lower() in known restores exact-match acceptance without widening bare stems.
 3. [F8] `repair.py:723` — nit: possessive = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE) still carries unreachable \u2019 after lines 721-722 replace \u2019 with ', and both invents_name:723 and _phrase_tokens_in:767 recompile the same regex on every call; hoisting a single module-level regex removes the duplication.
