@@ -119,9 +119,9 @@ def glossary_name_entries(gloss):
 
 
 @functools.cache
-def _alias_patterns(alias):
-    """Token tuples for a listed alias: exact form and simple English plural forms."""
-    patterns = [alias]
+def _alias_forms(alias):
+    """(token tuple, plural?) pairs for a listed alias: exact form and simple English plurals."""
+    forms = [(alias, False)]
     last = alias[-1]
     plurals = [last + "s"]
     if last.endswith(("s", "x", "z", "ch", "sh")):
@@ -130,26 +130,45 @@ def _alias_patterns(alias):
         plurals.append(last[:-1] + "ies")
     for plural in plurals:
         pattern = alias[:-1] + (plural,)
-        if pattern not in patterns:
-            patterns.append(pattern)
-    return tuple(patterns)
+        if all(pattern != existing for existing, _plural in forms):
+            forms.append((pattern, True))
+    return tuple(forms)
 
 
-def _pattern_present(toks, pattern):
+def _pattern_matches(toks, pattern):
+    """``(start, end, direct)`` token spans where ``pattern`` occurs as a whole word or spaced form."""
+    spans, direct_spans = [], set()
     n = len(pattern)
-    if n <= len(toks) and any(toks[j : j + n] == pattern for j in range(len(toks) - n + 1)):
-        return True
+    if n and n <= len(toks):
+        for j in range(len(toks) - n + 1):
+            if toks[j : j + n] == pattern:
+                spans.append((j, j + n, True))
+                direct_spans.add((j, j + n))
     compact = "".join(pattern)
     if not compact:
-        return False
+        return spans
     for start in range(len(toks)):
         joined = ""
         for end in range(start, len(toks)):
             joined += toks[end]
             if joined == compact:
-                return True
+                if (start, end + 1) not in direct_spans:
+                    spans.append((start, end + 1, False))
+                break
             if len(joined) >= len(compact):
                 break
+    return spans
+
+
+@functools.cache
+def _plural_related(a, b):
+    """Whether two name entries list singular/plural forms of the same name."""
+    for alias in a.aliases:
+        if any(pattern in b.aliases for pattern, plural in _alias_forms(alias) if plural):
+            return True
+    for alias in b.aliases:
+        if any(pattern in a.aliases for pattern, plural in _alias_forms(alias) if plural):
+            return True
     return False
 
 
@@ -157,15 +176,34 @@ def present_indices(text, entries):
     """Indices of glossary name entries present in ``text`` as whole-word alias matches.
 
     A listed alias also matches its spacing, plural and possessive forms; possessive `'s`
-    tokenizes as the name plus `s`, which matches the name at its whole-word position."""
+    tokenizes as the name plus `s`, which matches the name at its whole-word position. When
+    singular and plural spellings are both separate entries, overlapping matches of the same
+    occurrence count once: a direct token match beats a spacing variant, and an exact listed
+    form beats a plural derived from another entry."""
     toks = _tokens(text)
     if not toks:
         return set()
-    found = set()
+    matches = []
     for i, entry in enumerate(entries):
-        if any(_pattern_present(toks, pattern) for alias in entry.aliases for pattern in _alias_patterns(alias)):
-            found.add(i)
-    return found
+        for alias in entry.aliases:
+            for pattern, plural in _alias_forms(alias):
+                for start, end, direct in _pattern_matches(toks, pattern):
+                    rank = (1 if direct else 0, 0 if plural else 1, end - start)
+                    matches.append((rank, i, start, end))
+    matches.sort(key=lambda item: item[0], reverse=True)
+    chosen = []
+    for rank, idx, start, end in matches:
+        blocked = False
+        for _c_rank, c_idx, c_start, c_end in chosen:
+            if idx != c_idx and start < c_end and c_start < end and _plural_related(entries[idx], entries[c_idx]):
+                blocked = True
+                break
+        if blocked:
+            continue
+        if any(c_idx == idx and c_start == start and c_end == end for _c_rank, c_idx, c_start, c_end in chosen):
+            continue
+        chosen.append((rank, idx, start, end))
+    return {idx for _rank, idx, _start, _end in chosen}
 
 
 def classify_line(ref, orig, repaired, entries):

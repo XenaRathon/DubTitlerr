@@ -359,11 +359,17 @@ def main():
 
 def _mine(show_dir, show, gpath):
     cfg = {"show": show, "initial_prompt": "", "names": [], "hard_fixes": {}}
-    if os.path.exists(gpath):
-        try:
-            cfg.update(json.load(open(gpath)))
-        except Exception as e:
-            print("mine: bad glossary, starting fresh:", e)
+    try:
+        with open(gpath, encoding="utf-8") as f:
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            raise ValueError(f"expected a JSON object, got {type(loaded).__name__}")
+        cfg.update(loaded)
+    except FileNotFoundError:
+        pass  # no glossary yet: start a new one
+    except Exception as e:
+        print(f"mine: cannot load glossary {gpath}; leaving it untouched and skipping this show: {e}")
+        return
     existing = {n.lower() for n in cfg.get("names", [])}
 
     counter, poss, mid, lower = {}, {}, set(), {}

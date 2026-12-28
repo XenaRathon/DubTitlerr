@@ -269,3 +269,10 @@ def test_spacing_plural_and_possessive_listed_name_forms_match():
     # A different listed character's full name is not a form of the nickname.
     nicknames = _entries(_gloss(names=("JoJo", "Jonathan")))
     assert rns.present_indices("Jonathan's line", nicknames) == {1}
+
+
+def test_singular_and_plural_entries_match_one_occurrence_once():
+    entries = rns.name_list_entries({"names": [{"name": "Joestar"}, {"name": "Joestars"}]})
+    assert rns.present_indices("Stay with the Joestars!", entries) == {1}
+    assert rns.present_indices("Joestar's house", entries) == {0}
+    assert rns.present_indices("Joestar and the Joestars arrive", entries) == {0, 1}

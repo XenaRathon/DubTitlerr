@@ -830,3 +830,58 @@ def test_name_list_form_variants_match_in_the_finished_text(tmp_path, monkeypatc
     assert s["counts"]["unchanged_correct"] == 3
     assert s["counts"]["missed"] == 0
     assert s["counts"]["names_right"] == 3
+
+
+def test_video_with_two_english_dialogue_tracks_counts_a_name_once_and_reports_tracks(tmp_path, monkeypatch):
+    def no_calls(*args, **kwargs):
+        raise AssertionError("non-target cards must not call the model")
+
+    monkeypatch.setattr(na, "call_model", no_calls)
+    import pysubs2
+
+    tracks = {
+        2: [pysubs2.SSAEvent(text="ALDER waits.", style="Default", start=0, end=5000)],
+        3: [pysubs2.SSAEvent(text="Alder waits.", style="Default", start=0, end=5000)],
+    }
+    monkeypatch.setattr(na.common, "eng_sub_tracks", lambda video, langs: [(2, "Dialogue A"), (3, "Dialogue B")])
+    monkeypatch.setattr(na.common, "_load_stream_events", lambda video, idx: tracks.get(idx, []))
+    d = tmp_path / "ep"
+    d.mkdir()
+    conf = d / "ep.dubtitles.conf.json"
+    conf.write_text(json.dumps([_card(0, 5, "someone waits.")]), encoding="utf-8")
+    gloss = d / "ep.glossary.json"
+    gloss.write_text(json.dumps({"names": []}), encoding="utf-8")
+    nl = d / "ep.names.json"
+    nl.write_text(json.dumps({"names": [{"name": "Alder"}]}), encoding="utf-8")
+    video = d / "ep.mkv"
+    video.write_bytes(b"not a real video")
+    src = {"id": "ep", "conf": str(conf), "glossary": str(gloss), "reference": str(video), "name_list": str(nl)}
+    report = _run(tmp_path, _manifest(tmp_path, [src]))
+    s = report["sources"]["ep"]
+    assert s["counts"]["missed"] == 1
+    assert s["counts"]["names_wrong"] == 1
+    assert s["reference_tracks_used"] == [
+        {"index": 2, "title": "Dialogue A"},
+        {"index": 3, "title": "Dialogue B"},
+    ]
+    md = na.format_markdown(report)
+    assert "Dialogue A" in md and "Dialogue B" in md
+
+
+def test_singular_and_plural_name_list_entries_count_one_spoken_name_once(tmp_path, monkeypatch):
+    def no_calls(*args, **kwargs):
+        raise AssertionError("non-target cards must not call the model")
+
+    monkeypatch.setattr(na, "call_model", no_calls)
+    src = _source(
+        tmp_path,
+        "ep",
+        [_card(0, 5, "someone waits.")],
+        {"names": []},
+        {"names": [{"name": "Joestar"}, {"name": "Joestars"}]},
+        [(0, 5, "Go and stay with the Joestars!")],
+    )
+    report = _run(tmp_path, _manifest(tmp_path, [src]))
+    s = report["sources"]["ep"]
+    assert s["counts"]["missed"] == 1
+    assert s["counts"]["names_wrong"] == 1

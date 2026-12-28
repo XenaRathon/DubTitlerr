@@ -54,6 +54,7 @@ import secrets
 import signal
 import string
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -2789,10 +2790,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 client=self._client(),
                 headers=dict(self.headers.items()),
             )
+            self._send(status, payload, extra=extra)
         finally:
             if write_started:
                 self.server.end_write()
-        self._send(status, payload, extra=extra)
 
     def log_message(self, format: str, *args) -> None:  # noqa: A002 - the base class names it this
         # Never log a query string: the webhook routes accept ?token=, and a token in the request line would reach the log.
@@ -2910,7 +2911,7 @@ def _next_warm_delay(stems_cache, now: float) -> float:
     return max(STEMS_TTL, expiry - now - _WARM_MARGIN_S)
 
 
-def _warm_cache_forever() -> None:
+def _warm_cache_forever(stop_event=None) -> None:
     """Keep the cache perpetually warm, not just once at startup.
 
     A single warm_cache() call goes stale the moment _STEMS_CACHE's own TTL expires, and
@@ -2919,9 +2920,13 @@ def _warm_cache_forever() -> None:
     says a reviewer should never have to. NEVER RAISES past one iteration: warm_cache()
     already swallows its own failures, so a transient mount hiccup delays the next warm
     rather than killing this thread."""
-    while True:
+    while stop_event is None or not stop_event.is_set():
         warm_cache()
-        time.sleep(_next_warm_delay(_STEMS_CACHE, time.monotonic()))
+        delay = _next_warm_delay(_STEMS_CACHE, time.monotonic())
+        if stop_event is None:
+            time.sleep(delay)
+        elif stop_event.wait(delay):
+            return
 
 
 def startup_auth() -> None:
@@ -2948,6 +2953,9 @@ SHUTDOWN_DRAIN_S = 10.0
 
 def serve(port: int = 0):
     stopping = threading.Event()
+    warm_stop = threading.Event()
+    warm_thread = None
+    watch_thread = None
     previous = {}
 
     def _request_stop(_signum, _frame):
@@ -2979,7 +2987,8 @@ def serve(port: int = 0):
         log(f"review server: listening on {REVIEW_BIND}:{port or REVIEW_PORT}")
         # Started BEFORE serve_forever and as a daemon: the port must open immediately
         # either way, and a warm that is still running must not hold up a shutdown.
-        threading.Thread(target=_warm_cache_forever, name="warm", daemon=True).start()
+        warm_thread = threading.Thread(target=_warm_cache_forever, kwargs={"stop_event": warm_stop}, name="warm", daemon=True)
+        warm_thread.start()
 
         def _watch_stop():
             stopping.wait()
@@ -2989,9 +2998,11 @@ def serve(port: int = 0):
             log("review server: stopping")
             srv.shutdown()
 
-        threading.Thread(target=_watch_stop, name="shutdown", daemon=True).start()
+        watch_thread = threading.Thread(target=_watch_stop, name="shutdown", daemon=True)
+        watch_thread.start()
         srv.serve_forever()
     finally:
+        warm_stop.set()
         if srv is not None:
             stop_writes = getattr(srv, "stop_accepting_writes", None)
             if stop_writes is not None:
@@ -3002,9 +3013,19 @@ def serve(port: int = 0):
             close = getattr(srv, "server_close", None)
             if close is not None:
                 close()
+        # Both threads serve() started are daemons; bounded joins keep them from writing
+        # to stdio while the interpreter finalizes without letting a long warm walk hold
+        # shutdown open.
+        if warm_thread is not None:
+            warm_thread.join(1.0)
+        if watch_thread is not None and stopping.is_set():
+            watch_thread.join(1.0)
         for signum, handler in previous.items():
             signal.signal(signum, handler)
 
 
 if __name__ == "__main__":
     serve()
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
