@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-27
 Type: code
 Review: single
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder3), reviewer: (dubtitlerr-reviewer)
 Reason: a hand check of the rescored run found the figure still understated by scoring faults.
 Owns: tools/name_accuracy.py, tools/repair_name_score.py, their tests, changelog.d/, this file (Result only)
@@ -62,3 +62,8 @@ Scoring changes must not alter any model request: a rerun over saved replies cal
 - `docs/AGENT-GUIDE.md` still carries its earlier description of `tools/name_accuracy.py` (outside `Owns:`).
 - Two remaining inserted counts are irregular ASR spelling variants, not spacing/plural/possessive forms; those belong in the name list aliases rather than fuzzy name matching, so they stay as inserted.
 - Commit: `git commit` was refused by the gate's 2-minute time limit (`procoder gate: the gate did not finish within 2m0s, so this commit was NOT checked`); direct `procoder check` is clean (0 blocking, 0 unformatted), and all changes are left staged.
+
+## Review
+
+579d1b7 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261227-name-score-cues/reviewer-579d1b7.json
+criteria 2/2 met
