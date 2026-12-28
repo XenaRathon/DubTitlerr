@@ -1052,3 +1052,61 @@ else:
     done_file = requests_dir / "done" / "20261012T100000Z-88888888.json"
     assert done_file.exists()
     assert json.loads(done_file.read_text())["status"] == "done"
+
+
+def test_a_removed_request_is_skipped_and_the_next_request_still_runs(tmp_path):
+    app = _setup_app(tmp_path)
+    real_rr = REPO / "review_requests.py"
+    # Simulate an admin removing the first request between `next` and `start`: the real start
+    # command then sees the pending file gone and exits 2.
+    (app / "review_requests.py").write_text(f"""\
+import sys, pathlib, subprocess
+if len(sys.argv) > 2 and sys.argv[1] == "start" and "11111111" in sys.argv[2]:
+    pathlib.Path(sys.argv[2]).unlink(missing_ok=True)
+res = subprocess.run([sys.executable, "{real_rr}"] + sys.argv[1:])
+sys.exit(res.returncode)
+""")
+    record = tmp_path / "record.json"
+    (app / "generate.py").write_text(f"""\
+import os, pathlib, json
+if os.environ.get("GENERATE_ONLY_RE"):
+    payload = {{"show": os.environ.get("SHOW_NAME"), "re": os.environ.get("GENERATE_ONLY_RE")}}
+    pathlib.Path(r"{record}").write_text(json.dumps(payload))
+else:
+    pathlib.Path(os.environ["STOP_FLAG"]).touch()
+""")
+
+    anime = tmp_path / "anime"
+    (anime / "Frieren").mkdir(parents=True)
+    order = tmp_path / "order.txt"
+    order.write_text("Frieren\n")
+    requests_dir = tmp_path / "config" / "requests"
+    requests_dir.mkdir(parents=True)
+    first = requests_dir / "20261012T100000Z-11111111.json"
+    first.write_text(
+        json.dumps({"id": "20261012T100000Z-11111111", "show": "Frieren", "generate_only_re": "FIRST", "status": "pending"})
+    )
+    second = requests_dir / "20261012T100001Z-22222222.json"
+    second.write_text(
+        json.dumps({"id": "20261012T100001Z-22222222", "show": "Frieren", "generate_only_re": "SECOND", "status": "pending"})
+    )
+
+    env = {k: v for k, v in os.environ.items() if k not in ("REQUIRE_ENG", "WATCH_QUEUE_WINDOW_DAYS")}
+    env.update(
+        APP_DIR=str(app),
+        ANIME_ROOT=str(anime),
+        ANIME_ORDER=str(order),
+        CONFIG_DIR=str(tmp_path / "config"),
+        REQUESTS_DIR=str(requests_dir),
+        GLOSSARY_DIR=str(tmp_path / "gloss"),
+        STOP_FLAG=str(tmp_path / "stop"),
+        RESCAN_INTERVAL="0",
+    )
+
+    proc = subprocess.run(["sh", str(REPO / "gen_loop.sh")], env=env, capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "vanished" in proc.stdout and "skipping" in proc.stdout, proc.stdout
+    assert record.exists(), proc.stdout + proc.stderr
+    assert json.loads(record.read_text())["re"] == "SECOND"
+    assert not (requests_dir / "done" / "20261012T100000Z-11111111.json").exists()
+    assert (requests_dir / "done" / "20261012T100001Z-22222222.json").exists()

@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { API_KEY, expectNoAxeViolations, openSignedIn, reset } from './helpers';
+import { API_KEY, expectNoAxeViolations, openSignedIn, reset, signIn } from './helpers';
 
 test.beforeEach(async ({ request }) => reset(request));
 
@@ -304,4 +304,64 @@ test('a long stale-since badge wraps on a phone instead of scrolling the page si
     expect(overflow, `width ${width}: #/runs overflows by ${overflow}px`).toBeLessThanOrEqual(0);
     await expectNoAxeViolations(page);
   }
+});
+
+test('an admin can remove a pending request after confirming, and the removed status is shown', async ({
+  page,
+  request,
+}) => {
+  await openSignedIn(page, '#/runs');
+  await queue(page, 'Neon Harbor', '1');
+  const row = page.locator('.runs-table tbody tr').first();
+  await expect(row).toContainText('pending');
+  const removeButton = row.getByRole('button', { name: /Remove/ });
+  await expect(removeButton).toBeVisible();
+
+  const deletes: { url: string; headers: Record<string, string> }[] = [];
+  page.on('request', (r) => {
+    if (r.method() === 'DELETE' && r.url().includes('/api/requests/')) {
+      deletes.push({ url: r.url(), headers: r.headers() });
+    }
+  });
+
+  page.once('dialog', (d) => {
+    expect(d.message()).toMatch(/Remove/);
+    void d.dismiss();
+  });
+  await removeButton.click();
+  await expect(row).toContainText('pending');
+  expect(deletes).toHaveLength(0);
+
+  page.once('dialog', (d) => void d.accept());
+  await removeButton.click();
+  await expect(page.getByText(/Removed /)).toBeVisible();
+  const removedRow = page.locator('.runs-table tbody tr').first();
+  await expect(removedRow.locator('.badge')).toHaveText('removed');
+  await expect(page.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+  expect(deletes).toHaveLength(1);
+  expect(deletes[0].headers['x-dubtitlerr-request']).toBe('1');
+  expect(deletes[0].headers['x-review-token']).toBeUndefined();
+  const stored = await (await request.get('/api/requests', { headers: { 'X-Api-Key': API_KEY } })).json();
+  expect(stored[0].status).toBe('removed');
+  expect(stored[0].removed_by).toBe('reviewer');
+  await expectNoAxeViolations(page);
+});
+
+test('a user sees no Remove button on pending requests', async ({ page, request }) => {
+  const made = await request.post('/api/requests', {
+    headers: { 'X-Api-Key': API_KEY },
+    data: { show: 'Neon Harbor' },
+  });
+  expect(made.ok()).toBe(true);
+  const user = await request.post('/api/users', {
+    headers: { 'X-Api-Key': API_KEY },
+    data: { username: 'runsviewer', password: 'viewer password!', role: 'user' },
+  });
+  expect([201, 409]).toContain(user.status());
+  await page.goto('/review#/runs');
+  await signIn(page, 'runsviewer', 'viewer password!');
+  await expect(page.locator('.runs-table tbody tr')).toHaveCount(1);
+  await expect(page.locator('.runs-table tbody tr').first()).toContainText('pending');
+  await expect(page.getByRole('button', { name: /Remove/ })).toHaveCount(0);
+  await expectNoAxeViolations(page);
 });

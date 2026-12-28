@@ -643,7 +643,12 @@ def list_requests(requests_dir: str | None = None, now: Any = None) -> list[dict
     Uses os.scandir only (no os.walk). Names sorted newest first, at most 200 files opened/parsed.
     """
     rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
-    dirs_to_scan = [rdir, os.path.join(rdir, "done"), os.path.join(rdir, "failed")]
+    dirs_to_scan = [
+        rdir,
+        os.path.join(rdir, "done"),
+        os.path.join(rdir, "failed"),
+        os.path.join(rdir, "removed"),
+    ]
 
     entries = []
     for d in dirs_to_scan:
@@ -684,8 +689,9 @@ def prune(
     failed_dir: str,
     days: int = 7,
     now: datetime.datetime | float | None = None,
+    removed_dir: str | None = None,
 ) -> int:
-    """Prune files in done_dir and failed_dir older than `days`."""
+    """Prune files in done_dir, failed_dir and removed_dir older than `days`."""
     days = max(1, int(days))
     if now is None:
         now_ts = time.time()
@@ -699,7 +705,7 @@ def prune(
     cutoff = now_ts - days * 86400
     pruned = 0
 
-    for d in (done_dir, failed_dir):
+    for d in [done_dir, failed_dir] + ([removed_dir] if removed_dir else []):
         if not os.path.isdir(d):
             continue
         try:
@@ -861,26 +867,33 @@ def _check_requests_dir_containment(path: str, requests_dir: str | None = None) 
 
 
 def mark_running(path: str, requests_dir: str | None = None) -> str:
-    """Mark a pending request as running, renaming it to .running on disk."""
-    _check_requests_dir_containment(path, requests_dir)
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
+    """Claim a pending request: one rename to .running, then record status running.
 
-    data["status"] = "running"
+    The rename is the claim. Removal renames the same pending .json into removed/, so exactly
+    one of the two succeeds; the loser gets FileNotFoundError (claim) or 409 (removal).
+    """
+    _check_requests_dir_containment(path, requests_dir)
     if path.endswith(".json"):
         running_path = path[:-5] + ".running"
+    elif path.endswith(".running"):
+        running_path = path
     else:
         running_path = path + ".running"
 
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+
+    if running_path != path:
+        os.rename(path, running_path)
+
+    data["status"] = "running"
     tmp_path = running_path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2)
         f.write("\n")
-
+    with contextlib.suppress(OSError):
+        os.chmod(tmp_path, 0o664)
     os.replace(tmp_path, running_path)
-    if os.path.exists(path) and os.path.abspath(path) != os.path.abspath(running_path):
-        with contextlib.suppress(OSError):
-            os.unlink(path)
 
     return running_path
 
@@ -975,6 +988,87 @@ def finish(
             os.unlink(actual_path)
 
     return dest_path
+
+
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _as_utc(now: datetime.datetime | float | None) -> datetime.datetime:
+    if now is None:
+        return datetime.datetime.now(datetime.timezone.utc)
+    if isinstance(now, (int, float)):
+        return datetime.datetime.fromtimestamp(now, tz=datetime.timezone.utc)
+    if isinstance(now, datetime.datetime):
+        return now if now.tzinfo is not None else now.replace(tzinfo=datetime.timezone.utc)
+    return datetime.datetime.now(datetime.timezone.utc)
+
+
+def remove(
+    req_id: str,
+    requests_dir: str | None = None,
+    actor: str | None = None,
+    now: datetime.datetime | float | None = None,
+) -> tuple[int, dict]:
+    """Remove a pending request before the worker claims it (#45).
+
+    Only a pending `<id>.json` can be removed. The removal is a single rename of that file
+    into removed/, the same file the worker's claim renames to .running; whichever rename
+    runs first wins and the other fails. A removed record is kept with status 'removed',
+    removed_by and removed_at so list_requests shows it and prune ages it like done/failed.
+    """
+    if not isinstance(req_id, str) or not _REQUEST_ID_RE.match(req_id):
+        raise Refused(400, "invalid request id")
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    pending_path = os.path.join(rdir, f"{req_id}.json")
+    removed_dir = os.path.join(rdir, "removed")
+    removed_path = os.path.join(removed_dir, f"{req_id}.json")
+    running_path = os.path.join(rdir, f"{req_id}.running")
+    done_path = os.path.join(rdir, "done", f"{req_id}.json")
+    failed_path = os.path.join(rdir, "failed", f"{req_id}.json")
+
+    def conflict_or_missing() -> Refused:
+        if any(os.path.exists(p) for p in (running_path, done_path, failed_path, removed_path)):
+            return Refused(409, "request is not pending")
+        return Refused(404, "request not found")
+
+    if os.path.exists(removed_path):
+        raise Refused(409, "request is not pending")
+    if not os.path.exists(pending_path):
+        raise conflict_or_missing()
+    try:
+        with open(pending_path, encoding="utf-8") as f:
+            data = json.load(f)
+    except FileNotFoundError:
+        raise conflict_or_missing() from None
+    except (OSError, ValueError):
+        raise Refused(409, "request is not pending") from None
+    if not isinstance(data, dict) or data.get("status") != "pending":
+        raise Refused(409, "request is not pending")
+
+    os.makedirs(removed_dir, exist_ok=True)
+    try:
+        os.rename(pending_path, removed_path)
+    except FileNotFoundError:
+        raise conflict_or_missing() from None
+
+    dt = _as_utc(now)
+    removed_at = dt.isoformat()
+    data["status"] = "removed"
+    data["removed_by"] = actor or "unknown"
+    data["removed_at"] = removed_at
+    data["finished_at"] = removed_at
+    tmp_path = os.path.join(removed_dir, f".{req_id}.tmp")
+    payload = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o664)
+    try:
+        os.write(fd, payload)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    with contextlib.suppress(OSError):
+        os.chmod(tmp_path, 0o664)
+    os.replace(tmp_path, removed_path)
+    return 200, data
 
 
 def recover_running(requests_dir: str | None = None, now: Any = None) -> list[str]:
@@ -1275,9 +1369,16 @@ def handle(
     anime_root: str | None = None,
     schedule_file: str | None = None,
     now: datetime.datetime | float | None = None,
+    actor: str | None = None,
 ) -> tuple[int, Any]:
     """Handle HTTP requests for /api/requests and /api/schedule."""
-    clean_path = path.split("?")[0].rstrip("/")
+    raw_path = path.split("?")[0]
+    if method == "DELETE" and raw_path.startswith("/api/requests/"):
+        try:
+            return remove(raw_path[len("/api/requests/") :], requests_dir=requests_dir, actor=actor, now=now)
+        except Refused as r:
+            return r.status, {"error": r.error}
+    clean_path = raw_path.rstrip("/")
     if clean_path == "/api/requests":
         if method == "GET":
             items = list_requests(requests_dir=requests_dir, now=now)
@@ -1358,6 +1459,9 @@ def main() -> None:
                 }
                 print(json.dumps(out_doc))
                 break
+            except FileNotFoundError:
+                print(f"skipping vanished request file {p}", file=sys.stderr)
+                continue
             except Exception as e:
                 print(f"skipping invalid request file {p}: {e}", file=sys.stderr)
                 finish(p, ok=False, error="invalid request file")
@@ -1377,6 +1481,9 @@ def main() -> None:
             sys.exit(1)
         try:
             mark_running(args[1])
+        except FileNotFoundError:
+            print(f"request vanished before it could start: {args[1]}", file=sys.stderr)
+            sys.exit(2)
         except Exception as e:
             print(f"error marking running: {e}", file=sys.stderr)
             sys.exit(1)
@@ -1413,7 +1520,12 @@ def main() -> None:
         target_dir = args[1] if len(args) > 1 else None
         rdir = target_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
         days = int(args[2]) if len(args) > 2 else 7
-        pruned = prune(os.path.join(rdir, "done"), os.path.join(rdir, "failed"), days=days)
+        pruned = prune(
+            os.path.join(rdir, "done"),
+            os.path.join(rdir, "failed"),
+            days=days,
+            removed_dir=os.path.join(rdir, "removed"),
+        )
         print(f"pruned {pruned} files")
 
     elif cmd == "shows":

@@ -25,3 +25,32 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 - [ ] `procoder check`, the Python suite and the web checks and tests pass.
 
 ## Evidence
+
+## Result
+
+Implemented `DELETE /api/requests/<id>` and the Runs-page removal flow.
+
+### What changed
+
+- `review_requests.py`: added `remove()` (single rename of pending `<id>.json` into `removed/`, status `removed`, `removed_by`, `removed_at`, `finished_at`); `mark_running()` now claims with one rename before recording status; `list_requests()` lists `removed/`; `prune()` also prunes `removed/`; `handle()` serves DELETE; `start` exits 2 when the pending file vanished; `next` skips a vanished pending file.
+- `review_server.py`: routes `DELETE /api/requests/<id>` through the admin role and writes one audit-log line naming the request and actor.
+- `review_auth.py`: registered `("DELETE", "/api/requests/*")` as admin.
+- `gen_loop.sh`: a claim that exits 2 (request vanished) logs `vanished ... skipping` and continues to the next request.
+- `web/src/pages/Runs.svelte`, `web/src/lib/runs.js`, `web/src/lib/StatusBadge.svelte`: admin-only Remove button on pending rows with confirmation, 409 message, and the `removed` status badge.
+- `docs/review-api-v1.md`: documented the DELETE route, race semantics, removed record and 400/404/409 cases.
+- `changelog.d/remove-queued-request.md`: added the user-visible changelog fragment.
+- `tests/`, `web/tests/`: added API, race-order, prune, audit-log, gen-loop, web unit and browser tests; fixture reset clears the requests tree.
+
+### Evidence
+
+- `DELETE` auth/400/409/pending-removal/audit-log tests: `.venv/bin/python -m pytest tests/test_review_routes_requests.py tests/test_review_auth_roles.py tests/test_review_dispatch.py -q` passed.
+- Race and state tests: `.venv/bin/python -m pytest tests/test_review_requests.py -q` passed (pending, running/done/failed 409, malformed 400, claim-then-remove, remove-then-claim, concurrent race one winner, removed prune, DELETE handler).
+- gen_loop vanished-request test: `.venv/bin/python -m pytest tests/test_gen_loop_requests.py -q` passed (17 passed).
+- Full Python suite: `.venv/bin/python -m pytest -q` exited 0 (all passed).
+- Web checks and unit tests: `npm run format:check`, `npm run check` (0 errors, 0 warnings), `npm test` (127 passed), `npm run test:bundle` (4 passed) passed in `web/`.
+- Browser tests: `npx playwright test tests/browser/runs.spec.ts tests/browser/roles.spec.ts` passed 44/44 (desktop + mobile) on the alternate port; the full browser run on the alternate port had 284 passed and 2 pre-existing `settings.spec.ts` failures because those tests hardcode port 18842, which was occupied by another worktree's fixture server.
+- Gate: `procoder check --paths-from -` over all changed files and this task file reported `0 unformatted`, `0 blocking` (rc 0).
+
+### Escalations
+
+None.

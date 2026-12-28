@@ -27,6 +27,7 @@ from review_requests import (
     prune,
     put_schedule,
     recover_running,
+    remove,
     validate,
     validate_schedule,
     write_effective_env,
@@ -1807,3 +1808,179 @@ def test_repeat_queue_rebuild_for_the_same_video_still_dedups(tmp_path):
     assert status1 == 201 and resp1.get("id")
     assert status2 == 409 and resp2.get("existing_id") == resp1["id"]
     assert len(list(rdir.glob("*.json"))) == 1
+
+
+# --- removing a queued request before it starts (#45) --------------------------------------------------------------
+
+
+def _pending_request(tmp_path, show="Show", req_id=None):
+    anime_root = tmp_path / "anime"
+    (anime_root / show).mkdir(parents=True, exist_ok=True)
+    req_dir = tmp_path / "requests"
+    status, resp = create({"show": show}, anime_root=str(anime_root), requests_dir=str(req_dir))
+    assert status == 201
+    return req_dir, resp["id"]
+
+
+def test_remove_pending_request_keeps_a_removed_record(tmp_path):
+    req_dir, req_id = _pending_request(tmp_path)
+    fixed = datetime.datetime(2026, 12, 28, 12, 30, tzinfo=datetime.timezone.utc)
+
+    status, doc = remove(req_id, requests_dir=str(req_dir), actor="alice", now=fixed)
+
+    assert status == 200
+    assert doc["status"] == "removed"
+    assert doc["removed_by"] == "alice"
+    assert doc["removed_at"] == fixed.isoformat()
+    assert doc["finished_at"] == fixed.isoformat()
+    assert not (req_dir / f"{req_id}.json").exists()
+    kept = req_dir / "removed" / f"{req_id}.json"
+    assert kept.exists()
+    stored = json.loads(kept.read_text())
+    assert stored["status"] == "removed" and stored["removed_by"] == "alice"
+    listed = list_requests(requests_dir=str(req_dir))
+    assert [(r["id"], r["status"]) for r in listed] == [(req_id, "removed")]
+
+
+def test_remove_only_pending_and_reports_running_done_failed_as_409(tmp_path):
+    req_dir = tmp_path / "requests"
+    req_dir.mkdir()
+    for subdir in ("done", "failed"):
+        (req_dir / subdir).mkdir()
+
+    running_id = "20261012T100000Z-aaaaaaaa"
+    (req_dir / f"{running_id}.running").write_text(json.dumps({"id": running_id, "status": "running", "show": "S"}))
+    done_id = "20261012T100000Z-bbbbbbbb"
+    (req_dir / "done" / f"{done_id}.json").write_text(json.dumps({"id": done_id, "status": "done", "show": "S"}))
+    failed_id = "20261012T100000Z-cccccccc"
+    (req_dir / "failed" / f"{failed_id}.json").write_text(json.dumps({"id": failed_id, "status": "failed", "show": "S"}))
+
+    for req_id in (running_id, done_id, failed_id):
+        with pytest.raises(Refused) as exc:
+            remove(req_id, requests_dir=str(req_dir))
+        assert exc.value.status == 409, req_id
+
+    with pytest.raises(Refused) as exc:
+        remove("20261012T100000Z-dddddddd", requests_dir=str(req_dir))
+    assert exc.value.status == 404
+
+
+@pytest.mark.parametrize("bad_id", ["", "..", ".hidden", "a/b", "bad id", "id%2f..", "x" * 200])
+def test_remove_malformed_id_is_400(tmp_path, bad_id):
+    with pytest.raises(Refused) as exc:
+        remove(bad_id, requests_dir=str(tmp_path / "requests"))
+    assert exc.value.status == 400
+
+
+def test_claim_then_remove_leaves_exactly_the_claim(tmp_path):
+    req_dir, req_id = _pending_request(tmp_path)
+    pending = req_dir / f"{req_id}.json"
+
+    running = mark_running(str(pending), requests_dir=str(req_dir))
+    assert Path(running).exists()
+    with pytest.raises(Refused) as exc:
+        remove(req_id, requests_dir=str(req_dir))
+    assert exc.value.status == 409
+
+    assert not pending.exists()
+    assert not (req_dir / "removed" / f"{req_id}.json").exists()
+    assert sorted(p.name for p in req_dir.iterdir() if req_id in p.name) == [f"{req_id}.running"]
+
+
+def test_remove_then_claim_leaves_exactly_the_removed_record(tmp_path):
+    req_dir, req_id = _pending_request(tmp_path)
+    pending = req_dir / f"{req_id}.json"
+
+    status, _doc = remove(req_id, requests_dir=str(req_dir), actor="alice")
+    assert status == 200
+    with pytest.raises(FileNotFoundError):
+        mark_running(str(pending), requests_dir=str(req_dir))
+
+    assert not pending.exists()
+    assert not (req_dir / f"{req_id}.running").exists()
+    assert (req_dir / "removed" / f"{req_id}.json").exists()
+
+
+def _race_claim(pending, req_dir, barrier, outcome):
+    barrier.wait()
+    try:
+        mark_running(str(pending), requests_dir=str(req_dir))
+        outcome["claim"] = "won"
+    except FileNotFoundError:
+        outcome["claim"] = "lost"
+
+
+def _race_remove(req_id, req_dir, barrier, outcome):
+    barrier.wait()
+    try:
+        remove(req_id, requests_dir=str(req_dir), actor="alice")
+        outcome["remove"] = "won"
+    except Refused as exc:
+        assert exc.status == 409
+        outcome["remove"] = "lost"
+
+
+def test_concurrent_claim_and_remove_have_exactly_one_winner(tmp_path):
+    import threading
+
+    for index in range(5):
+        req_dir, req_id = _pending_request(tmp_path, show=f"Show{index}")
+        pending = req_dir / f"{req_id}.json"
+        barrier = threading.Barrier(2)
+        outcome = {}
+        threads = [
+            threading.Thread(target=_race_claim, args=(pending, req_dir, barrier, outcome)),
+            threading.Thread(target=_race_remove, args=(req_id, req_dir, barrier, outcome)),
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert sorted(outcome.values()) == ["lost", "won"], outcome
+        running = req_dir / f"{req_id}.running"
+        removed = req_dir / "removed" / f"{req_id}.json"
+        assert running.exists() != removed.exists(), (running.exists(), removed.exists())
+        assert not pending.exists()
+        assert not (req_dir / f"{req_id}.json").exists()
+
+
+def test_prune_also_prunes_the_removed_directory(tmp_path):
+    done_dir = tmp_path / "done"
+    failed_dir = tmp_path / "failed"
+    removed_dir = tmp_path / "removed"
+    for d in (done_dir, failed_dir, removed_dir):
+        d.mkdir()
+    now_ts = 1791765000.0
+    old_removed = removed_dir / "old.json"
+    old_removed.write_text("{}")
+    os.utime(old_removed, (now_ts - 8 * 86400, now_ts - 8 * 86400))
+    fresh_removed = removed_dir / "fresh.json"
+    fresh_removed.write_text("{}")
+    os.utime(fresh_removed, (now_ts - 1 * 86400, now_ts - 1 * 86400))
+
+    pruned = prune(str(done_dir), str(failed_dir), days=7, now=now_ts, removed_dir=str(removed_dir))
+
+    assert pruned == 1
+    assert not old_removed.exists() and fresh_removed.exists()
+
+
+def test_handle_delete_request_route(tmp_path):
+    anime_root = tmp_path / "anime"
+    (anime_root / "Naruto").mkdir(parents=True)
+    req_dir = tmp_path / "requests"
+    status, made = handle("POST", "/api/requests", {"show": "Naruto"}, requests_dir=str(req_dir), anime_root=str(anime_root))
+    assert status == 201
+
+    status, payload = handle(
+        "DELETE", f"/api/requests/{made['id']}", {}, requests_dir=str(req_dir), anime_root=str(anime_root), actor="alice"
+    )
+    assert status == 200 and payload["status"] == "removed" and payload["removed_by"] == "alice"
+
+    status, payload = handle("DELETE", "/api/requests/..", {}, requests_dir=str(req_dir), anime_root=str(anime_root))
+    assert status == 400 and "invalid request id" in payload["error"]
+
+    status, payload = handle(
+        "DELETE", "/api/requests/20261012T100000Z-00000000", {}, requests_dir=str(req_dir), anime_root=str(anime_root)
+    )
+    assert status == 404

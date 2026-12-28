@@ -158,8 +158,13 @@ def main():
                         file.write_text("".join(json.dumps(r) + "\n" for r in records))
                     rs._QUEUE_CACHE.clear()
                     rs._THROTTLE = rs.LoginThrottle()  # every test signs in from 127.0.0.1; no lockout may leak across tests
-                    for file in (base / "requests").glob("*") if (base / "requests").is_dir() else []:
-                        file.unlink()
+                    requests_root = base / "requests"
+                    if requests_root.is_dir():
+                        for entry in sorted(requests_root.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+                            if entry.is_file() or entry.is_symlink():
+                                entry.unlink()
+                            elif entry.is_dir():
+                                entry.rmdir()
                     for stale in ("settings.json", "settings.json.prev", "secrets.json", "secrets.json.prev"):
                         (base / "config" / stale).unlink(missing_ok=True)
                     (base / "stop").unlink(missing_ok=True)

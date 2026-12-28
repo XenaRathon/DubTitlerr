@@ -87,6 +87,7 @@ def test_every_admin_handler_and_webhook_is_in_the_role_table():
     [
         ("PUT", "/api/settings"),
         ("POST", "/api/requests"),
+        ("DELETE", "/api/requests/20261012T100000Z-12345678"),
         ("PUT", "/api/schedule"),
         ("POST", "/api/system/restart"),
         ("POST", "/api/settings/reset"),
