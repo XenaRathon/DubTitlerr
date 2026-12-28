@@ -45,6 +45,7 @@ Env:
 """
 
 import argparse
+import datetime
 import hashlib
 import json
 import os
@@ -328,7 +329,45 @@ def _missing_on_disk(stem: str, expectations: list) -> list:
     return missing
 
 
-def plan_lines(stem: str, store: dict, queue=None) -> dict:
+def episode_key(stem: str, show: str | None = None) -> str:
+    """The public show/season/episode key a show store uses for this episode."""
+    show = show or decisions.show_for(stem) or os.path.basename(os.path.dirname(os.path.dirname(stem))) or "Show"
+    season = os.path.basename(os.path.dirname(stem)) or "Season"
+    title = os.path.basename(stem) or "Episode"
+    return f"{show}/{season}/{title}"
+
+
+def _json_sha(value) -> str:
+    raw = json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _apply_signature(rows: list, expectations: list) -> dict:
+    """What an Apply covered: the card rows it read and the saved human changes it wrote.
+
+    The card hash invalidates the record when the pipeline rebuilds/changes conf.json; the
+    change hash invalidates it when a further correction or removal is saved. The record is
+    kept in the show decision store, so mux deleting the .srt cannot erase it."""
+    cards = [{"start": c.get("start"), "end": c.get("end"), "text": c.get("text", "")} for c in rows if isinstance(c, dict)]
+    changes = [{"kind": item["kind"], "start": item["start"], "end": item["end"], "text": item["text"]} for item in expectations]
+    return {"cards_sha256": _json_sha(cards), "changes_sha256": _json_sha(changes)}
+
+
+def _apply_record_matches(store: dict, key: str, signature: dict):
+    records = store.get("review_applies")
+    record = records.get(key) if isinstance(records, dict) else None
+    if not isinstance(record, dict):
+        return None
+    return record.get("cards_sha256") == signature["cards_sha256"] and record.get("changes_sha256") == signature["changes_sha256"]
+
+
+def plan_lines(
+    stem: str,
+    store: dict,
+    queue=None,
+    record_key: str | None = None,
+    check_disk: bool = True,
+) -> dict:
     """The episode's spoken lines as the review page and local review record see them.
 
     Only dialogue cards from conf.json are included (signs and songs stay outside). A saved
@@ -339,7 +378,14 @@ def plan_lines(stem: str, store: dict, queue=None) -> dict:
     stem = common.media_path(stem)
     rows = _read_conf_rows(stem)
     if rows is None:
-        return {"cards": [], "unfittable": [], "removed": 0}
+        return {
+            "cards": [],
+            "unfittable": [],
+            "removed": 0,
+            "unapplied": [],
+            "expectations": [],
+            "signature": _apply_signature([], []),
+        }
     removals = decisions.removals_for(store, stem)
     removed_cards, _unmatched = decisions.match_removals_to_cards(removals, rows)
     words_doc = None
@@ -425,11 +471,26 @@ def plan_lines(stem: str, store: dict, queue=None) -> dict:
                 "verdict": verdict,
             }
         )
+    signature = _apply_signature(rows, disk_expect)
+    unapplied = []
+    if check_disk and disk_expect:
+        covered = _apply_record_matches(store, record_key or episode_key(stem), signature)
+        if covered is True:
+            unapplied = []
+        elif covered is False:
+            # The last Apply (or its card snapshot) is stale: a new save or a card rebuild
+            # invalidates it even if a leftover .srt happens to look right.
+            unapplied = list(disk_expect)
+        else:
+            # No Apply record yet (an older install): only the sidecar on disk can speak.
+            unapplied = _missing_on_disk(stem, disk_expect)
     return {
         "cards": cards,
         "unfittable": unfittable,
         "removed": len(removed_cards),
-        "unapplied": _missing_on_disk(stem, disk_expect),
+        "unapplied": unapplied,
+        "expectations": disk_expect,
+        "signature": signature,
     }
 
 
@@ -470,6 +531,7 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["error"] = "conf.json is not a list of cards"
         return res
 
+    applied_signature = plan_lines(stem, store, check_disk=False)["signature"]
     # card_split's word-alignment path only; None on any episode with no usable sidecar,
     # which degrades every card to the proportional fallback, same as it always has.
     words_doc = read_words(stem)
@@ -592,6 +654,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     if consume_ids:
         decisions.consume_restores(store, consume_ids)
         res["_consume_restores"] = consume_ids
+    record = {
+        **applied_signature,
+        "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    store.setdefault("review_applies", {})[episode_key(stem)] = dict(record)
+    res["_review_apply"] = record
     return res
 
 
@@ -647,12 +715,23 @@ def main(argv=None):
                 log(f"  WARNING: no decision store resolves for {show_key or stem} — check GLOSSARY_DIR/DECISIONS_DIR")
         res = apply_episode(stem, store, apply=a.apply, root=root)
         consume_ids = res.pop("_consume_restores", None)
-        if consume_ids and not res.get("error") and show:
+        apply_record = res.pop("_review_apply", None)
+        if (consume_ids or apply_record) and not res.get("error") and show:
             ddir = decisions.DECISIONS_DIR
-            with decisions.locked(show, ddir):
-                fresh = decisions.load(show, ddir)
-                if decisions.consume_restores(fresh, consume_ids) and not decisions.save(fresh, show, ddir):
-                    log(f"  WARNING: the consumed restore could not be cleared from the store for {os.path.basename(stem)}")
+            warning = f"the apply record or consumed restore could not be saved for {os.path.basename(stem)}"
+            try:
+                with decisions.locked(show, ddir):
+                    fresh = decisions.load(show, ddir)
+                    changed_store = False
+                    if consume_ids and decisions.consume_restores(fresh, consume_ids):
+                        changed_store = True
+                    if apply_record:
+                        fresh.setdefault("review_applies", {})[episode_key(stem, show)] = apply_record
+                        changed_store = True
+                    if changed_store and not decisions.save(fresh, show, ddir):
+                        log(f"  WARNING: {warning}")
+            except OSError:
+                log(f"  WARNING: {warning}")
         if res.get("error"):
             refused += 1
             log(f"  REFUSED {os.path.basename(stem)}: {res['error']}")

@@ -147,10 +147,10 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   // The line already shows the corrected wording, so no duplicate Correction row is shown.
   await expect(allLines.locator('.all-line-correction')).toHaveCount(0);
   // Saving is not enough: declaring waits until Apply writes the correction into the .srt.
-  await expect(status).toContainText('not on disk');
+  await expect(status).toContainText('not in the last Apply');
   await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeDisabled();
   await applySaved(page);
-  await expect(status).not.toContainText('not on disk');
+  await expect(status).not.toContainText('not in the last Apply');
   await page.screenshot({ path: path.join(SHOTS, `review-all-lines-${width}.png`), fullPage: true });
 
   // Declare with confirmation; every line becomes checked in one write.
@@ -160,6 +160,10 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await expect(page.getByTestId('review-status')).toContainText('Fully reviewed');
   await expect(page.getByTestId('review-status')).toContainText('4 of 4 lines checked');
   await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeDisabled();
+  // Declaring must not drop the still-open episode from the left list.
+  const declaredButton = page.locator('.episode', { hasText: 'Neon Harbor - S01E01' });
+  await expect(declaredButton).toBeVisible();
+  await expect(declaredButton.locator('.episode-pill')).toHaveText('fully reviewed');
   await page.screenshot({ path: path.join(SHOTS, `review-declared-${width}.png`), fullPage: true });
 
   // A later edit drops the declaration and says so on the page.
@@ -171,7 +175,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByTestId('review-status')).toContainText('Declaration dropped');
   await expect(page.getByTestId('review-status')).toContainText('edited');
-  await expect(page.getByTestId('review-status')).toContainText('not on disk');
+  await expect(page.getByTestId('review-status')).toContainText('not in the last Apply');
   await expect(page.getByTestId('review-status')).not.toContainText('Fully reviewed');
   await page.screenshot({ path: path.join(SHOTS, `review-dropped-${width}.png`), fullPage: true });
 
@@ -205,4 +209,32 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   expect(chrome.sidePosition === 'static' || chrome.sideDisplay === 'none').toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(testInfo.project.name).toBeTruthy();
+});
+
+test('include episodes with nothing to review lists an untouched episode and its lines', async ({ page }) => {
+  test.setTimeout(90_000);
+  const width = page.viewportSize()!.width;
+  fs.mkdirSync(SHOTS, { recursive: true });
+  await openSignedIn(page, '');
+  await neutraliseStickyForCapture(page);
+  await page.getByLabel('Search episodes').fill('Neon Harbor');
+  await expect(page.locator('.episode', { hasText: 'Neon Harbor - S01E03' })).toHaveCount(0);
+  const toggle = page.getByLabel('Include episodes with nothing to review');
+  await expect(toggle).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+  await page.screenshot({ path: path.join(SHOTS, `review-empty-toggle-off-${width}.png`), fullPage: true });
+
+  await toggle.check();
+  const emptyEpisode = page.locator('.episode', { hasText: 'Neon Harbor - S01E03' });
+  await expect(emptyEpisode).toBeVisible();
+  await expect(emptyEpisode.locator('.episode-pill')).toHaveText('nothing to review');
+  await page.screenshot({ path: path.join(SHOTS, `review-empty-toggle-on-${width}.png`), fullPage: true });
+
+  await emptyEpisode.click();
+  await expect(page.getByRole('heading', { name: 'Neon Harbor - S01E03' })).toBeVisible();
+  await page.getByRole('button', { name: 'Show all lines' }).click();
+  const allLines = page.getByTestId('all-lines');
+  await expect(allLines.locator('.all-line')).toHaveCount(2);
+  await expect(allLines).toContainText('Nothing is queued for this episode.');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

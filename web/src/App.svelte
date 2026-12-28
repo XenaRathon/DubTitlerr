@@ -114,6 +114,7 @@
   let lineQuery = $state('');
   let show = $state('all');
   let showRefused = $state(false);
+  let showEmpty = $state(false);
   let risk = $state('all');
   // Both sort choices are remembered per browser; a stored value this build does not know falls back to the default.
   const EPISODE_SORT_KEY = 'dubtitlerr_episode_sort';
@@ -172,15 +173,23 @@
             ? ` ${plural(refused, 'other repair')} turned down by the safety check kept the original text.`
             : ''),
   );
+  const nothingToReview = (ep: Episode) =>
+    ep.pending === 0 &&
+    !ep.missing_sidecar &&
+    (ep.removed ?? 0) === 0 &&
+    (ep.restoring ?? 0) === 0 &&
+    !ep.review_status;
+  const hasReviewWork = (ep: Episode) =>
+    ep.admitted > 0 ||
+    !!ep.missing_sidecar ||
+    (ep.removed ?? 0) > 0 ||
+    (ep.restoring ?? 0) > 0 ||
+    Boolean(ep.review_status);
   const filteredEpisodes = $derived(
     sortEpisodes(
       episodes.filter(
         (ep) =>
-          (showRefused ||
-            ep.admitted > 0 ||
-            ep.missing_sidecar ||
-            (ep.removed ?? 0) > 0 ||
-            (ep.restoring ?? 0) > 0) &&
+          (showEmpty || hasReviewWork(ep) || (showRefused && ep.refused > 0)) &&
           (show === 'all' || ep.show === show) &&
           `${ep.show} ${ep.name} ${ep.season}`.toLowerCase().includes(query.toLowerCase()),
       ),
@@ -251,7 +260,20 @@
     error = exc instanceof Error ? exc.message : 'Request failed. Please try again.';
   }
   async function loadIndex() {
-    episodes = (await api<{ episodes: Episode[] }>('/api/episodes')).episodes;
+    episodes = (await api<{ episodes: Episode[] }>(`/api/episodes${showEmpty ? '?all=1' : ''}`)).episodes;
+  }
+  async function setShowEmpty(on: boolean) {
+    if (showEmpty === on || loading || saving) return;
+    showEmpty = on;
+    loading = true;
+    error = '';
+    try {
+      await loadIndex();
+    } catch (exc) {
+      report(exc);
+    } finally {
+      loading = false;
+    }
   }
   // Called once a session exists (a restored one on page load, or a fresh sign-in or setup).
   async function enter(user: { username: string; role: string }) {
@@ -1062,6 +1084,13 @@
                 <input type="checkbox" bind:checked={showRefused} /><span>
                   Include episodes where every repair was turned down
                 </span>
+              </label><label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={showEmpty}
+                  onchange={(event) => setShowEmpty(event.currentTarget.checked)}
+                  disabled={loading || saving}
+                /><span>Include episodes with nothing to review</span>
               </label>
               <div class="episode-list">
                 {#each filteredEpisodes as ep (ep.stem)}<button
@@ -1087,12 +1116,14 @@
                               ? 'fully reviewed'
                               : ep.review_status === 'partially_reviewed'
                                 ? 'partially reviewed'
-                                : `${ep.removed ?? 0} removed`}
+                                : nothingToReview(ep)
+                                  ? 'nothing to review'
+                                  : `${ep.removed ?? 0} removed`}
                     </span>
                   </button>{:else}<div class="empty-small">
                     <Inbox size={28} />
                     <p>No episodes match.</p>
-                    <small>Try another filter, or include episodes where every repair was turned down.</small>
+                    <small>Try another filter, or include turned-down or untouched episodes.</small>
                   </div>{/each}
               </div>
               <div class="panel-footer">

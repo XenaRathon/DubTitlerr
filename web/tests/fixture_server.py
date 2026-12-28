@@ -148,6 +148,37 @@ def main():
                 stdin=subprocess.DEVNULL,
             )
 
+        # An episode with cards but no queued repair, removal or review record: hidden by
+        # default, reachable through the "nothing to review" toggle.
+        empty_stem = str(media / "Neon Harbor" / "Season 01" / "Neon Harbor - S01E03")
+        empty_cards = [
+            {"start": 2, "end": 4, "text": "Nothing is queued for this episode."},
+            {"start": 5, "end": 7, "text": "Still review every spoken line."},
+        ]
+        Path(empty_stem + rs.CONF_SUFFIX).write_text(json.dumps(empty_cards))
+        original_cards[empty_stem] = empty_cards
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-nostdin",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=330:duration=18",
+                "-metadata:s:a:0",
+                "language=eng",
+                "-c:a",
+                "pcm_s16le",
+                "-y",
+                empty_stem + ".mkv",
+            ],
+            check=True,
+            timeout=15,
+            stdin=subprocess.DEVNULL,
+        )
+
         class FixtureHandler(rs.Handler):
             def do_POST(self):
                 if self.path == "/__test/change-card" and self.headers.get("X-Api-Key") == "browser-fixture-token":
@@ -188,6 +219,14 @@ def main():
                         (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
                     for stem, cards in original_cards.items():
                         Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+                        for suffix in (
+                            ".eng.dubtitles.srt",
+                            ".eng.dubtitles.ass",
+                            ".dubtitles.done",
+                            ".dubtitles.pending",
+                            ".dubtitles.delivered",
+                        ):
+                            Path(stem + suffix).unlink(missing_ok=True)
                     return self._send(200, {"ok": True})
                 return super().do_POST()
 

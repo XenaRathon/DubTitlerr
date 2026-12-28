@@ -209,11 +209,11 @@ def test_declare_is_blocked_until_a_saved_correction_is_applied(episode):
     # Saving a correction is not enough: the .srt on disk still has the old line.
     opened = rs.handle_episode(episode)
     assert opened["review"]["can_declare"] is False
-    assert "not on disk" in opened["review"]["blocked_reason"]
+    assert "last Apply" in opened["review"]["blocked_reason"]
     assert "apply" in opened["review"]["blocked_reason"].lower()
     blocked = rs.handle_declare(episode)
     assert blocked["declared"] is False
-    assert "not on disk" in blocked["error"]
+    assert "last Apply" in blocked["error"]
     assert blocked["review"]["declared_reviewed"] is None
 
     applied = _apply(episode)
@@ -233,10 +233,10 @@ def test_declare_is_blocked_until_a_saved_removal_is_applied(episode):
 
     opened = rs.handle_episode(episode)
     assert opened["review"]["can_declare"] is False
-    assert "not on disk" in opened["review"]["blocked_reason"]
+    assert "last Apply" in opened["review"]["blocked_reason"]
     blocked = rs.handle_declare(episode)
     assert blocked["declared"] is False
-    assert "not on disk" in blocked["error"]
+    assert "last Apply" in blocked["error"]
 
     _apply(episode)
     srt = Path(episode + ".eng.dubtitles.srt")
@@ -257,7 +257,7 @@ def test_a_later_edit_drops_the_declaration_and_shows_it(episode):
     assert opened["review"]["declaration_dropped"] is True
     assert "edited" in opened["review"]["declaration_dropped_reason"]
     assert opened["review"]["can_declare"] is False
-    assert "not on disk" in opened["review"]["blocked_reason"]
+    assert "last Apply" in opened["review"]["blocked_reason"]
     record = _store()["review_records"][KEY]
     assert record["declared_reviewed"] is None
     # Applying the edit puts the correction in the .srt; the notice persists until redeclaration.
@@ -287,6 +287,73 @@ def test_a_pipeline_card_change_drops_the_declaration_and_shows_it(episode):
     assert "card changed" in opened["review"]["declaration_dropped_reason"]
     assert _store()["review_records"][KEY]["declared_reviewed"] is None
     assert rs.handle_episode(episode)["review"]["declaration_dropped"] is True
+
+
+def test_apply_record_survives_mux_deleting_the_srt_but_not_a_later_card_change(episode, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    _resolve_queue(episode)
+    line = rs.handle_episode(episode)["lines"][1]
+    res = rs.handle_lines(episode, [{"id": line["id"], "verdict": "correct", "text": "The ferry departs at dawn."}])
+    assert res["saved"] == 1 and not res["errors"], res
+    _apply(episode)
+    srt = Path(episode + ".eng.dubtitles.srt")
+    assert srt.exists()
+    # mux.py deletes the sidecar once the subtitle is embedded in the video.
+    srt.unlink()
+    opened = rs.handle_episode(episode)
+    assert opened["review"]["can_declare"] is True, opened["review"]
+    assert rs.handle_declare(episode)["declared"] is True
+
+    # A pipeline card change invalidates the Apply record even while no .srt is present.
+    rows = json.loads(Path(episode + rs.CONF_SUFFIX).read_text())
+    rows[2]["text"] = "Bring the lantern now."
+    Path(episode + rs.CONF_SUFFIX).write_text(json.dumps(rows))
+    opened = rs.handle_episode(episode)
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+
+
+def test_a_new_correction_after_apply_needs_another_apply_even_when_muxed(episode, monkeypatch):
+    monkeypatch.setenv("OUTPUT_MODE", "mux")
+    _resolve_queue(episode)
+    lines = rs.handle_episode(episode)["lines"]
+    assert (
+        rs.handle_lines(episode, [{"id": lines[1]["id"], "verdict": "correct", "text": "The ferry departs at dawn."}])["saved"]
+        == 1
+    )
+    _apply(episode)
+    Path(episode + ".eng.dubtitles.srt").unlink()
+    assert rs.handle_episode(episode)["review"]["can_declare"] is True
+
+    again = rs.handle_episode(episode)["lines"][2]
+    assert rs.handle_lines(episode, [{"id": again["id"], "verdict": "correct", "text": "Bring the lamp."}])["saved"] == 1
+    opened = rs.handle_episode(episode)
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    _apply(episode)
+    assert rs.handle_episode(episode)["review"]["can_declare"] is True
+
+
+def test_include_empty_lists_episodes_with_nothing_to_review_without_changing_the_default(episode, monkeypatch):
+    season = Path(episode).parent
+    empty_stem = str(season / "Test Show - S01E02")
+    Path(empty_stem + rs.CONF_SUFFIX).write_text(json.dumps([{"start": 1.0, "end": 2.0, "text": "A quiet line."}]))
+    monkeypatch.setattr(rs, "known_stems", lambda: [episode, empty_stem])
+
+    default = rs.handle_index()["episodes"]
+    assert [row["stem"] for row in default] == [episode]
+    listed = rs.handle_index(include_empty=True)["episodes"]
+    by_stem = {row["stem"]: row for row in listed}
+    assert set(by_stem) == {episode, empty_stem}
+    empty = by_stem[empty_stem]
+    assert (empty["pending"], empty["removed"], empty["restoring"], empty["missing_sidecar"]) == (0, 0, 0, False)
+    assert empty["review_status"] is None
+    # Toggling the extra rows on is the routes' flag, and the default stays off.
+    headers = {"X-Api-Key": "fixture-token"}
+    status, payload = rs.route("GET", "/api/episodes", {}, None, headers=headers)
+    assert status == 200 and [row["stem"] for row in payload["episodes"]] == [episode]
+    status, payload = rs.route("GET", "/api/episodes", {"all": "1"}, None, headers=headers)
+    assert status == 200 and {row["stem"] for row in payload["episodes"]} == {episode, empty_stem}
 
 
 def test_line_actions_refuse_queued_and_stale_lines(episode):

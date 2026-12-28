@@ -494,7 +494,7 @@ def queue_written_at(stem: str):
     return _QUEUE_MTIME[stem]
 
 
-def handle_index() -> dict:
+def handle_index(include_empty: bool = False) -> dict:
     """Every episode with something pending or a missing delivered sidecar, split by what kind of question it is.
 
     ADMITTED and REFUSED are not the same job and one number for both misleads. An admitted
@@ -508,7 +508,12 @@ def handle_index() -> dict:
     A delivered episode whose sidecar was deleted is listed too, with pending 0, so the review
     page's Make subtitle again action is reachable even when nothing is left to rule on. Its
     missing state comes from the cached stems walk (one stamp read at most per walk, only for
-    stems without a current-suffix sidecar), so warm index requests add no per-file work."""
+    stems without a current-suffix sidecar), so warm index requests add no per-file work.
+
+    ``include_empty=True`` (the page's explicit "nothing to review" toggle) also lists every
+    other known stem with zero work, so every episode's cards can be opened. It uses the same
+    loop and never reads an episode's conf.json; the default call keeps its original list and
+    cost unchanged."""
     out, stores = [], {}
     stems = known_stems()
     snap = _STEMS_CACHE
@@ -540,7 +545,8 @@ def handle_index() -> dict:
                 if cached:
                     _MISSING_SIDECARS[stem] = missing_path
         if not live and missing_path is None and not removable and not restoring and review_status is None:
-            continue
+            if not include_empty:
+                continue
         admitted = sum(1 for e in live if e.get("stage") == "repair_applied")
         season = os.path.basename(os.path.dirname(stem))
         # Entries written before they were stamped have no ts; the sidecar's mtime stands in only when none of these has one.
@@ -813,7 +819,7 @@ def _review_state(plan: dict, record: dict, open_count: int, notice) -> dict:
     for item in plan.get("unfittable", []):
         blockers.append(f"Correction for the line at {hms(item.get('start', 0))} does not fit its card and is not on screen")
     if plan.get("unapplied"):
-        blockers.append("Saved corrections or removals are not on disk in the .srt yet; apply saved decisions before declaring")
+        blockers.append("Saved corrections or removals are not in the last Apply yet; apply saved decisions before declaring")
     if record.get("declared_reviewed") is not None:
         blockers.append("Episode is already declared fully reviewed")
     if not record["lines"]:
@@ -879,14 +885,15 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     # episode page is the only place to ask for it again, and only in sidecar mode (mux mode is unchanged).
     missing = _missing_sidecar_path(ep)
     show = show_for(ep)
-    plan = review_apply.plan_lines(ep, store, items)
+    record_key = _episode_key(ep, show)
+    plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
     record, notice, _key, needs_save = _record_snapshot(ep, show, store, plan, items, create=False)
     if needs_save and show:
         with _WRITE_LOCK:
             ddir = decisions.DECISIONS_DIR
             with decisions.locked(show, ddir):
                 fresh = decisions.load(show, ddir)
-                plan = review_apply.plan_lines(ep, fresh, items)
+                plan = review_apply.plan_lines(ep, fresh, items, record_key=record_key)
                 record, notice, _key, needs_save = _record_snapshot(ep, show, fresh, plan, items, create=False)
                 if needs_save:
                     decisions.save(fresh, show, ddir)
@@ -1310,8 +1317,10 @@ def handle_lines(stem: str, line_decisions) -> dict:
             store = decisions.load(show, ddir)
             items = unresolved.items(ep)
 
+            record_key = _episode_key(ep, show)
+
             def compute():
-                plan = review_apply.plan_lines(ep, store, items)
+                plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
                 rec, notice, key, _needs = _record_snapshot(ep, show, store, plan, items, create=True)
                 queued = _open_queue(ep, store)
                 queued_keys = {decisions.key(e.get("original_text", "")) for e in queued}
@@ -1457,7 +1466,8 @@ def handle_declare(stem: str) -> dict:
             store = decisions.load(show, ddir)
             items = unresolved.items(ep)
             queued = _open_queue(ep, store)
-            plan = review_apply.plan_lines(ep, store, items)
+            record_key = _episode_key(ep, show)
+            plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
             had_prior = (
                 isinstance((store.get("review_records") or {}).get(_episode_key(ep, show)), dict)
                 if isinstance(store.get("review_records"), dict)
@@ -1605,15 +1615,25 @@ def handle_apply(stem: str) -> dict:
     forget(ep)  # apply_episode drops the stamp and rewrites sidecars; the cached queue is stale
     res = review_apply.apply_episode(ep, store, apply=True)
     consume_ids = res.pop("_consume_restores", None)
-    if consume_ids and not res.get("error"):
+    apply_record = res.pop("_review_apply", None)
+    if (consume_ids or apply_record) and not res.get("error"):
         target_show = show or show_for(ep)
         if target_show:
             ddir = decisions.DECISIONS_DIR
-            with decisions.locked(target_show, ddir):
-                fresh = decisions.load(target_show, ddir)
-                if decisions.consume_restores(fresh, consume_ids) and not decisions.save(fresh, target_show, ddir):
-                    warning = "the restored line was applied but the consumed restore could not be cleared from the store"
-                    res["warning"] = f"{res['warning']} {warning}" if res.get("warning") else warning
+            warning = "the apply record or consumed restore could not be saved to the store"
+            try:
+                with decisions.locked(target_show, ddir):
+                    fresh = decisions.load(target_show, ddir)
+                    changed_store = False
+                    if consume_ids and decisions.consume_restores(fresh, consume_ids):
+                        changed_store = True
+                    if apply_record:
+                        fresh.setdefault("review_applies", {})[_episode_key(ep, target_show)] = apply_record
+                        changed_store = True
+                    if changed_store and not decisions.save(fresh, target_show, ddir):
+                        res["warning"] = f"{res['warning']} {warning}" if res.get("warning") else warning
+            except OSError:
+                res["warning"] = f"{res['warning']} {warning}" if res.get("warning") else warning
     if res.get("error") or not res.get("changed"):
         return res
     res.update(_queue_rebuild(ep))
@@ -1889,7 +1909,12 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
     if method == "GET" and path == "/api/audio":
         return preview_audio(body)
     if method == "GET" and path == "/api/episodes":
-        return 200, handle_index()
+        raw_flag = (body or {}).get("include_empty", (body or {}).get("all", ""))
+        if isinstance(raw_flag, str):
+            include_empty = raw_flag.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            include_empty = bool(raw_flag)
+        return 200, handle_index(include_empty=include_empty)
     if method == "GET" and bare == "/api/runs/current":
         return 200, handle_runs_current()
     if method == "GET" and path == "/api/shows":
