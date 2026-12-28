@@ -62,8 +62,28 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 - **Other silent test-thread leaks (not fixed, not printing):** `tests/test_repair_transport_retry.py` CountingServer threads, `tests/test_settings_api_connections.py` HTTP server threads, `tests/test_wiki_url_guard.py` watch/serve sockets, and the `shutdown` watcher left by `test_serve_from_a_non_main_thread_restores_only_handlers_it_installed` stay alive after their tests but do not write to stdout and are not the #343 leak.
 - **Issue access unavailable:** `gh issue view 343/340` returned HTTP 401 (unauthenticated), and `with-secret GH_TOKEN=GITHUB_PAT` failed with missing `/home/xena/.config/bao/seats/seat-coder.role_id`; worked from the task text and reproduced CI failures locally.
 
+### Fix round (critic 6976f81)
+
+- C1: `test_a_write_in_flight_at_sigterm_finishes_its_response` now joins the `_post` thread (5 s), asserts it finished and that its captured exception list is empty before checking `statuses == [200]`.
+- C2: `warm_cache`/`_warm_cache_forever` default `log_fn=None` and resolve `log` at call time; pinned by `test_warm_cache_resolves_the_log_sink_at_call_time`.
+- C3: `serve()` wraps `sys.stdout`/`sys.stderr` in `_ShutdownStreamGate` and closes it after the drain, so the remaining `review_server`/`review_webhooks`/`review_auth` log calls and `BaseServer.handle_error` tracebacks from background threads are dropped before interpreter finalization; pinned by `test_shutdown_stream_gate_waits_for_an_active_write_then_drops_background_writes`.
+- C4: `close_logs()` now no-ops when `_log_lock` is absent (checked on a `__new__` instance in the log-gate test).
+- C5: the closer test waits `closer.join(0.05)` before asserting `is_alive()`.
+- Re-verified after this round: 128/128 SIGTERM stress runs under load, 36/36 state-store/serve runs with `REVIEW_STEMS_TTL=0.05`, targeted three-file run exit 0, full `.venv/bin/pytest -q` exit 0 with 0 FAILED lines, `procoder lint` 0 findings.
+
 ## Review
 
 df39235 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-flaky-tests/reviewer-df39235.json
 criteria 2/2 met
+
 1. [F1] `review_server.py:2308` — info: review_server.py is outside the task's Owns list; the coder flagged this in the Result escalations for lead sign-off. Reviewer verified the production fix and its regression coverage; lead to confirm the scope expansion at close.
+
+6976f81 critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261228-flaky-tests/critic-6976f81.json
+criteria 2/2 met
+prior findings: F1 fixed
+
+1. [C1] `tests/test_review_sigterm.py:227` — should-fix: test_a_write_in_flight_at_sigterm_finishes_its_response never joins the daemon _post client thread before assert statuses == [200]. Because the server writes send.done and exits right after sending the HTTP response, proc.communicate(timeout=10) can return before _post executes statuses.append(response.status), flaking with [] == [200] under load; _post also swallows exceptions silently. Call thread.join(timeout=5) and assert not thread.is_alive() before reading statuses.
+2. [C2] `review_server.py:2407` — nit: warm_cache(log_fn=log) and _warm_cache_forever(log_fn=log, stop_event=None) (line 2455) bind common.log at definition time; monkeypatching review_server.log and calling warm_cache() prints to real stdout instead of the patch (verified: seen == []). Default to log_fn=None and resolve log at call time.
+3. [C3] `review_server.py:2358` — nit: close_logs() only gates Handler.log_message, process_request refusals, _warm_cache_forever, and _watch_stop. Direct common.log calls remain in review_server.py:1185 (handle_redeliver), review_server.py:1520 (DELETE /api/requests/), review_webhooks.py:480,553,586 (reachable if wait_for_writes times out after SHUTDOWN_DRAIN_S), and review_auth.py:321,325,407,488,493 (reachable on untracked GETs that wait_for_writes never waits for). BaseServer.handle_error also prints tracebacks to stderr ungated. Not hit by #340's test path; consider a process-wide shutdown gate on common.log if full finalization safety is wanted.
+4. [C4] `review_server.py:2358` — nit: close_logs() accesses self._log_lock directly without the getattr guard that log_line() has for BoundedHTTPServer instances created via **new**, raising AttributeError (verified).
+5. [C5] `tests/test_review_server.py:1001` — nit: assert closer.is_alive() runs immediately after closer.start() without waiting briefly (e.g. closer.join(0.05)), so a slow thread start could pass even if close_logs() did not block on _log_lock.

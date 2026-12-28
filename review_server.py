@@ -54,6 +54,7 @@ import secrets
 import signal
 import string
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -2320,6 +2321,62 @@ class Handler(http.server.BaseHTTPRequestHandler):
             log(message)
 
 
+class _ShutdownStreamGate:
+    """Drop background-thread stdio writes once the server begins final shutdown.
+
+    The server's handler and cache threads are daemons. CPython aborts interpreter
+    finalization with status -6 when a daemon thread is writing to stdout/stderr while
+    the interpreter flushes those streams. A write already in progress is allowed to
+    finish before close() returns; later writes from non-main threads are dropped and
+    reported as written so print/callers keep working. Main-thread writes stay allowed
+    so an in-process caller that continues after serve() still sees its own output.
+    """
+
+    def __init__(self, stream):
+        self._stream = stream
+        self._cond = threading.Condition()
+        self._closed = False
+        self._writing = 0
+
+    def _may_write(self) -> bool:
+        return not self._closed or threading.current_thread() is threading.main_thread()
+
+    def write(self, data):
+        with self._cond:
+            if not self._may_write():
+                return len(data)
+            self._writing += 1
+        try:
+            return self._stream.write(data)
+        finally:
+            with self._cond:
+                self._writing -= 1
+                if self._writing == 0:
+                    self._cond.notify_all()
+
+    def flush(self):
+        with self._cond:
+            if not self._may_write():
+                return None
+            self._writing += 1
+        try:
+            return self._stream.flush()
+        finally:
+            with self._cond:
+                self._writing -= 1
+                if self._writing == 0:
+                    self._cond.notify_all()
+
+    def close(self) -> None:
+        with self._cond:
+            self._closed = True
+            while self._writing:
+                self._cond.wait()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
 class BoundedHTTPServer(http.server.ThreadingHTTPServer):
     """ThreadingHTTPServer with a ceiling on requests in flight.
 
@@ -2357,7 +2414,10 @@ class BoundedHTTPServer(http.server.ThreadingHTTPServer):
 
     def close_logs(self) -> None:
         """Wait for any in-progress server log line, then drop all later ones."""
-        with self._log_lock:
+        lock = getattr(self, "_log_lock", None)
+        if lock is None:  # constructed via __new__ by a focused unit test
+            return
+        with lock:
             self._log_open = False
 
     def begin_write(self) -> bool:
@@ -2404,7 +2464,7 @@ class BoundedHTTPServer(http.server.ThreadingHTTPServer):
             self._slots.release()
 
 
-def warm_cache(log_fn=log) -> None:
+def warm_cache(log_fn=None) -> None:
     """Walk the library and read every queue, so the first request does not have to.
 
     The walk is unavoidable once per cache lifetime; WHO waits for it is a choice. Measured
@@ -2414,14 +2474,15 @@ def warm_cache(log_fn=log) -> None:
     NEVER RAISES. This runs on a background thread while the server is already accepting
     connections, and a media tree that is not mounted yet must delay the first page rather
     than take the process down."""
+    emit = log if log_fn is None else log_fn
     try:
         t = time.monotonic()
         stems = known_stems()
         for stem in stems:
             open_entries(stem)
-        log_fn(f"review server: cache warm — {len(stems)} episodes in {time.monotonic() - t:.0f}s")
+        emit(f"review server: cache warm — {len(stems)} episodes in {time.monotonic() - t:.0f}s")
     except Exception as exc:  # noqa: BLE001 -- a warmer must not be able to end the process
-        log_fn(f"review server: cache warm failed ({exc}) — the first request will pay for it")
+        emit(f"review server: cache warm failed ({exc}) — the first request will pay for it")
 
 
 # How long before the CURRENT cache's own tracked expiry to fire the next warm. Small on
@@ -2452,7 +2513,7 @@ def _next_warm_delay(stems_cache, now: float) -> float:
     return max(STEMS_TTL, expiry - now - _WARM_MARGIN_S)
 
 
-def _warm_cache_forever(log_fn=log, stop_event=None) -> None:
+def _warm_cache_forever(log_fn=None, stop_event=None) -> None:
     """Keep the cache perpetually warm, not just once at startup.
 
     A single warm_cache() call goes stale the moment _STEMS_CACHE's own TTL expires, and
@@ -2495,6 +2556,7 @@ SHUTDOWN_DRAIN_S = 10.0
 def serve(port: int = 0):
     stopping = threading.Event()
     warm_stop = threading.Event()
+    stream_gates = None
     previous = {}
 
     def _request_stop(_signum, _frame):
@@ -2526,7 +2588,16 @@ def serve(port: int = 0):
         log(f"review server: listening on {REVIEW_BIND}:{port or REVIEW_PORT}")
         # Started BEFORE serve_forever and as a daemon: the port must open immediately
         # either way, and a warm that is still running must not hold up a shutdown.
-        srv_log = getattr(srv, "log_line", log)
+        srv_log = getattr(srv, "log_line", None)
+        if srv_log is None:
+
+            def _fallback_log(message):
+                log(message)
+
+            srv_log = _fallback_log
+        if hasattr(srv, "log_line"):
+            stream_gates = (_ShutdownStreamGate(sys.stdout), _ShutdownStreamGate(sys.stderr))
+            sys.stdout, sys.stderr = stream_gates
         threading.Thread(
             target=_warm_cache_forever,
             kwargs={"log_fn": srv_log, "stop_event": warm_stop},
@@ -2556,6 +2627,9 @@ def serve(port: int = 0):
             close_logs = getattr(srv, "close_logs", None)
             if close_logs is not None:
                 close_logs()
+            if stream_gates is not None:
+                for gate in stream_gates:
+                    gate.close()
             close = getattr(srv, "server_close", None)
             if close is not None:
                 close()

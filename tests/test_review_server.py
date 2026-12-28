@@ -998,12 +998,58 @@ def test_server_log_gate_waits_for_the_line_in_progress_then_drops_later_ones(mo
     assert started.wait(5)
     closer = review_server.threading.Thread(target=srv.close_logs)
     closer.start()
+    closer.join(0.05)
     assert closer.is_alive(), "close_logs returned while a log line still held the gate"
     release.set()
     closer.join(5)
     in_flight.join(5)
     srv.log_line("after")
     assert lines == ["first"]
+
+    bare: Any = review_server.BoundedHTTPServer.__new__(review_server.BoundedHTTPServer)
+    bare.close_logs()  # __new__ test doubles have no lock; must be a no-op, not AttributeError
+
+
+def test_shutdown_stream_gate_waits_for_an_active_write_then_drops_background_writes():
+    class Sink:
+        def __init__(self):
+            self.started = review_server.threading.Event()
+            self.release = review_server.threading.Event()
+            self.parts = []
+
+        def write(self, data):
+            self.started.set()
+            self.release.wait(5)
+            self.parts.append(data)
+            return len(data)
+
+        def flush(self):
+            return None
+
+    sink = Sink()
+    gate = review_server._ShutdownStreamGate(sink)
+    writer = review_server.threading.Thread(target=gate.write, args=("in flight",))
+    writer.start()
+    assert sink.started.wait(5)
+    closer = review_server.threading.Thread(target=gate.close)
+    closer.start()
+    closer.join(0.05)
+    assert closer.is_alive(), "stream gate close returned while a write was still in progress"
+    sink.release.set()
+    closer.join(5)
+    writer.join(5)
+    background = review_server.threading.Thread(target=gate.write, args=("after close",))
+    background.start()
+    background.join(5)
+    assert sink.parts == ["in flight"], "a background write after close reached the stream"
+
+
+def test_warm_cache_resolves_the_log_sink_at_call_time(monkeypatch):
+    seen = []
+    monkeypatch.setattr(review_server, "log", lambda *a: seen.append(a))
+    monkeypatch.setattr(review_server, "known_stems", lambda: [])
+    review_server.warm_cache()
+    assert seen and "cache warm" in seen[0][0]
 
 
 def test_serve_exits_when_require_token_and_auth_off(monkeypatch, tmp_path, capsys):

@@ -197,6 +197,7 @@ review_server.serve(port=int(os.environ["PORT"]))
 """
     proc = _start_script(tmp_path, port, script)
     statuses = []
+    errors = []
     try:
         _wait_listening(port, proc)
 
@@ -214,8 +215,8 @@ review_server.serve(port=int(os.environ["PORT"]))
                 statuses.append(response.status)
                 response.read()
                 conn.close()
-            except Exception:
-                pass
+            except Exception as exc:  # noqa: BLE001 - the main thread asserts this list is empty
+                errors.append(exc)
 
         thread = threading.Thread(target=_post, daemon=True)
         thread.start()
@@ -224,6 +225,9 @@ review_server.serve(port=int(os.environ["PORT"]))
         out, _ = proc.communicate(timeout=10)
         assert proc.returncode == 0, f"server did not exit cleanly: rc={proc.returncode}\n{out}"
         assert send_done.exists(), "shutdown did not wait for the in-flight response to finish"
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "client request did not finish before the server exited"
+        assert errors == [], f"client request failed: {errors!r}"
         assert statuses == [200]
     finally:
         _reap(proc)
