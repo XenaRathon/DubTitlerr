@@ -90,3 +90,34 @@ def test_a_dry_run_counts_the_stale_ass_it_did_not_remove(tmp_path):
 
 def test_no_conf_json_anywhere_is_reported_not_a_silent_success(tmp_path):
     assert rfs.main([str(tmp_path), "--apply"]) == 1
+
+
+def test_an_edited_delivered_ass_is_kept_as_a_backup_and_the_srt_still_ships(tmp_path):
+    stem = _muxed(tmp_path, "ep_g", ass=True)
+    delivered = "[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Dubtitles,,0,0,0,,as delivered\n"
+    with open(stem + ASS, "w") as f:
+        f.write(delivered)
+    st = os.stat(stem + ASS)
+    with open(stem + STAMP, "w") as f:
+        json.dump(
+            {
+                "muxed": True,
+                "mode": "sidecar",
+                "sidecar": os.path.basename(stem + ASS),
+                "sidecar_size": st.st_size,
+                "sidecar_mtime": st.st_mtime,
+            },
+            f,
+        )
+    edited = "[Events]\nDialogue: 0,0:00:00.00,0:00:02.00,Dubtitles,,0,0,0,,hand edited after delivery\n"
+    with open(stem + ASS, "w") as f:
+        f.write(edited)
+
+    assert rfs.main([str(tmp_path), "--apply"]) == 0
+
+    assert not os.path.exists(stem + ASS), "the stale .ass must leave the path mux prefers over the new .srt"
+    backups = [p for p in (stem + ASS + ".bak", stem + ASS + ".bak.1") if os.path.exists(p)]
+    assert backups, "the hand-edited subtitle was deleted instead of kept under a backup name"
+    assert open(backups[0]).read() == edited
+    assert os.path.exists(stem + SRT), "the rebuilt subtitle must still be delivered"
+    assert not os.path.exists(stem + STAMP)

@@ -1445,3 +1445,117 @@ def test_prune_rechecks_the_lease_before_deleting_an_episode(tmp_path, monkeypat
         assert state_store.get_artifact(conn, "Show/Gone3", "words") is None
     finally:
         conn.close()
+
+
+# --- #386: export conflicts, root binding, and unreadable videos -----------------
+
+
+def test_export_apply_refuses_to_overwrite_a_differing_file_and_honours_force(tmp_path, capsys):
+    root, _video, state_paths, _parked, _safety = _library(tmp_path)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    newer = b'{"newer_hand_edit": true}'
+    state_paths["words"].write_bytes(newer)
+    capsys.readouterr()
+
+    rc = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--apply", "--json"])
+    out = json.loads(capsys.readouterr().out)
+
+    assert rc != 0, "skipping a differing destination must make export visible to callers"
+    assert state_paths["words"].read_bytes() == newer, "the newer hand edit was overwritten without --force"
+    assert any(entry["path"].endswith(KIND_SUFFIXES["words"]) for entry in out["skipped"])
+
+    rc = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--apply", "--force"])
+    assert rc == 0
+    assert state_paths["words"].read_bytes() != newer, "--force is the explicit overwrite flag"
+    assert state_paths["words"].read_bytes().startswith(b'{"transcribe_version"')
+
+
+def test_a_second_root_cannot_import_export_or_prune_into_a_bound_database(tmp_path, capsys):
+    root_a, _video, state_paths, _parked, _safety = _library(tmp_path / "root_a")
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root_a), "--apply"]) == 0
+
+    root_b = tmp_path / "root_b"
+    folder_b = root_b / "Show" / "Season 1"
+    folder_b.mkdir(parents=True)
+    (folder_b / "Other.mkv").write_bytes(b"video")
+    (folder_b / "Other.dubtitles.words.json").write_text("{}")
+    capsys.readouterr()
+
+    rc = state_store.main(["--db", str(db), "import", str(root_b), "--apply"])
+    assert rc != 0
+    assert (folder_b / "Other.dubtitles.words.json").exists(), "refused import must not remove the other root's file"
+    (folder_b / "Other.dubtitles.words.json").unlink()
+
+    rc = state_store.main(["--db", str(db), "prune", str(root_b), "--apply", "--force"])
+    assert rc != 0
+    assert state_paths["words"].exists() is False
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Season 1/Show - S01E01", "done") is not None
+        assert conn.execute("SELECT count(*) FROM episodes").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+    rc = state_store.main(["--db", str(db), "export", str(root_b), "--apply"])
+    assert rc != 0
+    assert not list(folder_b.glob("*.dubtitles.*")), "refused export must not write another root's rows here"
+
+
+def test_prune_skips_a_video_it_cannot_inspect_instead_of_pruning_it(tmp_path, monkeypatch):
+    root = tmp_path / "library"
+    folder = root / "Show"
+    folder.mkdir(parents=True)
+    (folder / "Ep01.mkv").write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "Show/Ep01", "words", b"keep")
+    finally:
+        conn.close()
+
+    real_scandir = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self._entry = entry
+            self.name = entry.name
+
+        def is_dir(self):
+            return self._entry.is_dir()
+
+        def is_file(self):
+            if self.name.endswith(".mkv"):
+                raise PermissionError("permission denied")
+            return self._entry.is_file()
+
+    class FakeScan:
+        def __init__(self, entries):
+            self._it = iter(entries)
+
+        def __iter__(self):
+            return self._it
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def fake_scandir(path):
+        with real_scandir(path) as it:
+            return FakeScan([Entry(entry) for entry in it])
+
+    monkeypatch.setattr(state_store.os, "scandir", fake_scandir)
+
+    result = state_store.prune(root, db=db, apply=True, force=True)
+
+    assert result["removed"] == 0
+    assert result["candidates"] == []
+    assert any(entry["relpath"] == "Show/Ep01" and "cannot inspect" in entry["reason"] for entry in result["skipped"])
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "Show/Ep01", "words") is not None
+    finally:
+        conn.close()
