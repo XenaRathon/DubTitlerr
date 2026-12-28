@@ -1,6 +1,12 @@
 {
-  "plugins": ["prettier-plugin-svelte"],
   "singleQuote": true,
   "printWidth": 110,
-  "overrides": [{ "files": "*.svelte", "options": { "parser": "svelte" } }]
+  "overrides": [
+    {
+      "files": "*.svelte",
+      "options": {
+        "parser": "svelte"
+      }
+    }
+  ]
 }
