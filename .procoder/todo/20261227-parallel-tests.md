@@ -1,6 +1,6 @@
 # chore: trial parallel tests so the commit gate finishes under 120 s
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-27
 Type: code
 Review: single
@@ -24,12 +24,38 @@ Before finishing, run `procoder format` on this task file via a temp file, then 
 
 ## Acceptance criteria
 
-- [ ] Before and after times of a full `procoder check`, with the commands and the split between tests and the rest.
-- [ ] Same test results with and without parallelism across three parallel runs.
-- [ ] Without xdist the suite runs as it does in CI today.
-- [ ] If `procoder check` is under 120 s the change is staged with the dev extra and a changelog fragment; if not, no code change is kept and Result says what dominates.
+- [x] Before and after times of a full `procoder check`, with the commands and the split between tests and the rest.
+- [x] Same test results with and without parallelism across three parallel runs.
+- [x] Without xdist the suite runs as it does in CI today.
+- [x] If `procoder check` is under 120 s the change is staged with the dev extra and a changelog fragment; if not, no code change is kept and Result says what dominates.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=17d977811c6e79780232e50cd5adf959fa755c0f7e9a134ce17c7af2eb860ab2 -->
+
+Head: 165fdb9bc440aaf899377553390f2a23acef88e3
+Criteria sha256: 7cc1a873527479ea197f88908464b4307905723f60806d77d0a6ef6fa81b6cbb
+
+- reviewer: dubtitlerr-reviewer; review_sha 297322468c5188f1dc9299788e71de6fa7b0a57d; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-parallel-tests/reviewer-2973224.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204374303/job/161433354160 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204374303/job/161433353838 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204374303/job/161433354134 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161433656881                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204378031/job/161433361653 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204378031/job/161433362038 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204378031/job/161433362001 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204378031/job/161433362148 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204378031/job/161433362080 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52204378031/job/161433361989 |
+
+<!-- close-gate:end -->
 
 ## Result
 
