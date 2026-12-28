@@ -32,9 +32,11 @@ and must not treat HTTP 200 alone as a saved batch.
 | GET `/review`, `/review/`   | None                                                                                                                                                                                                   | Inert HTML application; no authentication or private data                                                                                                                                                                                                                                          |
 | GET `/review/assets/<name>` | None                                                                                                                                                                                                   | Allow-listed static JS/CSS/font/SVG build asset                                                                                                                                                                                                                                                    |
 | GET `/api/episodes`         | None                                                                                                                                                                                                   | `{"episodes":[Episode]}`                                                                                                                                                                                                                                                                           |
-| GET `/api/episode`          | Query `stem`; optional `all` (any non-empty value, including `0`, adds the guard-refusal backlog)                                                                                                      | `{"stem","name","entries":[Entry],"settled_elsewhere","removals":[RemovedLine]}`                                                                                                                                                                                                                   |
+| GET `/api/episode`          | Query `stem`; optional `all` (any non-empty value, including `0`, adds the guard-refusal backlog)                                                                                                      | `{"stem","name","entries":[Entry],"settled_elsewhere","removals":[RemovedLine],"lines":[ReviewLine],"review":EpisodeReview}`                                                                                                                                                                       |
 | GET `/api/shared`           | None                                                                                                                                                                                                   | `{"pairs":[SharedPair]}`                                                                                                                                                                                                                                                                           |
 | POST `/api/decide`          | `{"stem","decisions":[Decision]}`. The legacy single form `{"stem","index","verdict","text","note"}` is also accepted and answered as `{"saved":true,"verdict","show","queue_cleared"}` or `{"error"}` | `{"saved":number,"show":string,"errors":[],"queue_cleared":boolean}`; optional `warning`. Always these four keys, also when nothing was saved. An unknown episode, a show that cannot be resolved, or a store that could not be written answer `{"error":string}` (the last with `errors`) instead |
+| POST `/api/lines`           | `{"stem","decisions":[LineDecision]}` for non-queued spoken lines: `{"id","verdict","text","reason","note"}` where verdict is `accept`, `correct` or `remove`                                          | `{"saved":number,"errors":[{"id","error"}]}`; `error` when the show or store cannot be resolved. A queued line, stale ID or unusable correction is refused per item                                                                                                                                |
+| POST `/api/declare`         | `{"stem"}`                                                                                                                                                                                             | `{"declared":true,"status":"reviewed","review":EpisodeReview}`; blocked as `{"declared":false,"error":reason,"review":EpisodeReview}` while a queued line is open, a correction is not on screen, or the episode is already declared including one with no spoken lines                            |
 | POST `/api/shared`          | `{"decisions":[SharedDecision]}`                                                                                                                                                                       | `{"saved":number,"errors":[]}`                                                                                                                                                                                                                                                                     |
 | GET `/api/auth-mode`        | None                                                                                                                                                                                                   | `{"password_login":boolean}`: whether `POST /api/login` exists. Nothing else                                                                                                                                                                                                                       |
 | POST `/api/login`           | JSON `{"username","password"}`, `Content-Type: application/json`, at most 4 KiB                                                                                                                        | 200 `{"token"}`; 401 `{"error":"wrong username or password"}`; 404 when password login is not configured; 413/415 for a large body or another content type; 429 `{"error","retry_after"}` with a `Retry-After` header                                                                              |
@@ -52,10 +54,33 @@ external resources are needed.
 ## Data shapes
 
 `Episode` contains `stem`, `name`, `show`, `season`, and numeric `pending`, `admitted`,
-`refused`, `removed` and `restoring` counts. The list represents episodes with something to
-show, not the full library: pending questions, a missing delivered sidecar, removed lines, or
-a pending restore. `removed` and `restoring` do not raise `pending`, `admitted` or `refused`.
-Counts can include repeated pairs that one shared decision settles.
+`refused`, `removed` and `restoring` counts, plus optional `review_status` (`reviewed`,
+`partially_reviewed`, `unreviewed` or null). The list represents episodes with something to
+show, not the full library: pending questions, a missing delivered sidecar, removed lines, a
+pending restore, or a saved review record. `removed` and `restoring` do not raise `pending`,
+`admitted` or `refused`. Counts can include repeated pairs that one shared decision settles.
+
+`ReviewLine` describes one spoken dialogue card: `id` (the stable line ID from the local
+record), `start`, `end`, `text` (the effective line on screen after saved verdicts),
+`original_text`, `checked`, `queued` (an open queue question names this card), optional
+`correction`, and `fits` (false when a saved correction cannot be shown on its card).
+Signs and songs are not included.
+
+`EpisodeReview` contains `status`, `line_count`, `checked_count`, `declared_reviewed`
+(the record's declaration or null), `can_declare`, `blocked_reason` (why the declare
+action is disabled), `declaration_dropped` and `declaration_dropped_reason`. Declaring marks
+every line checked in the same write; any later edit or pipeline card change reconciles the
+record and drops the declaration, which the page shows until the episode is declared again.
+
+The local checked-lines record uses the `review_record.py` format unchanged and lives in
+the per-show decision store (`DECISIONS_DIR/<Show>.json`) under
+`review_records["<show>/<season>/<episode>"]`; `review_notices` carries the dropped-declaration
+notice. The install peer secret is beside that directory in `review_install_secret`, never
+inside the store. Nothing is published by these routes: export (#294, not merged) would read
+`review_records[entry_key]` from the same store, reconcile its lines against the published
+cards and files, bind the published `subtitle` hashes, and pass a replacement through
+`guard_replacement`. The local binding uses the dialogue SRT hash (`ass_uncompressed_sha256`
+is null) until export writes the public `*.review.json`.
 
 `Entry` includes queue fields `stage`, `reason`, `original_text`, `proposed_text`, optional
 `reference`, and derived fields:

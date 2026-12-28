@@ -217,6 +217,7 @@ def record_removal(
     line_end=None,
     reason: str = "",
     note: str = "",
+    all_lines: bool = False,
 ) -> dict:
     """Record a Remove line verdict for ONE episode and line occurrence.
 
@@ -234,6 +235,8 @@ def record_removal(
     ls, le = _optional_number(line_start), _optional_number(line_end)
     _clear_restores(store, o, p, ep, ls)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
+    if all_lines:
+        entry["all_lines"] = True
     if ls is not None:
         entry["line_start"] = ls
     if le is not None:
@@ -422,6 +425,7 @@ def record(
     line_start=None,
     line_end=None,
     clear_removals=True,
+    all_lines: bool = False,
 ) -> dict:
     """Append one human verdict. Returns the SAME store, mutated -- callers hold it and
     hand it to save().
@@ -453,7 +457,17 @@ def record(
       consult tests, so the line falls through to accept_repair as though it were never
       reviewed while the store claims that it was."""
     if verdict == REMOVE_VERDICT:
-        return record_removal(store, orig, proposed, episode, line_start=line_start, line_end=line_end, reason=reason, note=note)
+        return record_removal(
+            store,
+            orig,
+            proposed,
+            episode,
+            line_start=line_start,
+            line_end=line_end,
+            reason=reason,
+            note=note,
+            all_lines=all_lines,
+        )
     o, p = key(orig), key(proposed)
     if not o or not p:
         return store
@@ -496,6 +510,8 @@ def record(
         entry["note"] = note
     if promoted:
         entry["promoted"] = promoted
+    if all_lines:
+        entry["all_lines"] = True
     if ep:
         entry["episode"] = ep
     if ls is not None:
@@ -697,7 +713,10 @@ def ruling_for(
             # needs this episode's own resolved queue entry for the original: a stored
             # verdict whose queue resolve failed is not evidence of review (N2).
             if queue is not None and not _resolved_queue_entries(queue, orig, None, match_timing=False):
-                return None
+                standalone = [e for e in own if e.get("all_lines") is True]
+                if not standalone:
+                    return None
+                own = standalone
             return _resolve_ruling_entries(own, prefer_line_specific=True)
     if queue is None:
         return None
@@ -705,6 +724,33 @@ def ruling_for(
     allowed = {key(e.get("proposed_text", "")) for e in qhits if e.get("proposed_text")}
     legacy = [e for e in for_orig(store, orig) if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed]
     return _resolve_ruling_entries(legacy)
+
+
+def ruling_for_card(store: dict, orig: str, episode, line_start=None):
+    """The newest ruling that applies to one card of this episode, for display and planning.
+
+    Unlike :func:`ruling_for`, this does not require a resolved queue row: the all-lines
+    review records stand-alone rulings for cards the repair stage never queued. Only
+    episode-scoped entries participate; legacy show-wide entries are resolved by the
+    caller's existing corrected_text/forced_text fallback. Returns None when nothing fits.
+    """
+    o = key(orig)
+    if not o:
+        return None
+    own_line, own_episode = [], []
+    for e in store.get("decisions", []):
+        if not isinstance(e, dict) or e.get("orig") != o:
+            continue
+        if not str(e.get("episode") or "").strip() or not _same_episode(e.get("episode"), episode):
+            continue
+        if _optional_number(e.get("line_start")) is None:
+            own_episode.append(e)
+        elif _same_line(e, line_start):
+            own_line.append(e)
+    own = own_line + own_episode
+    if not own:
+        return None
+    return _resolve_ruling_entries(own, prefer_line_specific=True)
 
 
 def path_for(show: str, dir: str = DECISIONS_DIR) -> str:

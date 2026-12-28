@@ -45,6 +45,7 @@ Env:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import sys
@@ -248,6 +249,133 @@ def queue_waiting(root: str, apply: bool = False, requests_dir: str | None = Non
         else:
             res["errors"].append({"stem": rel, "error": str(payload.get("error") or "the run request was refused")})
     return res
+
+
+def _read_conf_rows(stem: str):
+    """The episode's stored cards, or None when conf.json is missing or not a list."""
+    conf_path = common.out_path(stem + CONF_SUFFIX)
+    if not os.path.exists(conf_path) and os.path.exists(stem + CONF_SUFFIX):
+        conf_path = stem + CONF_SUFFIX
+    try:
+        with open(conf_path, encoding="utf-8") as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return rows if isinstance(rows, list) else None
+
+
+def _fits_card(text, dur, orig=None, *, allow_over_cps=False):
+    """Exact copy of ``repair.fits_card`` for the read-only review path.
+
+    The review page must not import ``repair`` (no model path on a read), and a caller
+    may have blocked that module; this keeps the same ``reflow`` checks repair applies."""
+    wrapped = reflow.wrap_balance((text or "").replace("\n", " "))
+    if not reflow.layout_faults(wrapped, dur, check_cps=not allow_over_cps):
+        return True
+    if orig is None:
+        return False
+    before = reflow.layout_metrics(reflow.wrap_balance((orig or "").replace("\n", " ")), dur)
+    after = reflow.layout_metrics(wrapped, dur)
+    if allow_over_cps:
+        before, after = before[:3], after[:3]
+    return all(a <= b + reflow.EPS for a, b in zip(after, before, strict=False))
+
+
+def plan_lines(stem: str, store: dict, queue=None) -> dict:
+    """The episode's spoken lines as the review page and local review record see them.
+
+    Only dialogue cards from conf.json are included (signs and songs stay outside). A saved
+    removal hides a card; a human correction or accepted repair supplies the effective text
+    when it fits the card (or finds a legal split). An unusable correction leaves the
+    original on screen and is reported in `unfittable`, which blocks declaring the episode
+    reviewed. Pure with respect to the store and the filesystem (reads conf.json/words)."""
+    stem = common.media_path(stem)
+    rows = _read_conf_rows(stem)
+    if rows is None:
+        return {"cards": [], "unfittable": [], "removed": 0}
+    removals = decisions.removals_for(store, stem)
+    removed_cards, _unmatched = decisions.match_removals_to_cards(removals, rows)
+    words_doc = None
+    cards, unfittable = [], []
+    for index, c in enumerate(rows):
+        if index in removed_cards or not isinstance(c, dict):
+            continue
+        orig = str(c.get("text", ""))
+        start, end = float(c.get("start", 0)), float(c.get("end", 0))
+        ruling = decisions.ruling_for_card(store, orig, stem, start)
+        verdict = None
+        desired = orig
+        if isinstance(ruling, dict) and ruling.get("resolved"):
+            verdict = ruling.get("verdict")
+            text = ruling.get("text") or ""
+            if verdict in ("correct", "force", "accept") and text.strip():
+                desired = text
+            elif verdict == "accept":
+                # Older accept entries carry no verbatim text; use the queued proposal.
+                entry = ruling.get("entry") or {}
+                prop_key = entry.get("proposed")
+                for q in queue or []:
+                    if (
+                        isinstance(q, dict)
+                        and decisions.key(q.get("original_text", "")) == decisions.key(orig)
+                        and decisions.key(q.get("proposed_text", "")) == prop_key
+                    ):
+                        desired = str(q.get("proposed_text") or orig)
+                        break
+            # reject and unresolved rulings keep the original on screen.
+        elif ruling is None:
+            human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            if human:
+                desired = human
+        desired = desired if isinstance(desired, str) and desired.strip() else orig
+        fits = True
+        if desired != orig:
+            allow_over_cps = verdict in ("correct", "force") or verdict is None
+            ok = _fits_card(desired, end - start, orig, allow_over_cps=allow_over_cps)
+            if not ok:
+                if words_doc is None:
+                    words_doc = read_words(stem)
+                ok = (
+                    card_split.find_legal_split(
+                        desired,
+                        start,
+                        end,
+                        card_split.card_words(words_doc, start, end),
+                        allow_over_cps=allow_over_cps,
+                    )
+                    is not None
+                )
+            fits = ok
+            if not ok:
+                unfittable.append({"index": index, "start": start, "end": end, "text": orig, "correction": desired})
+        cards.append(
+            {
+                "index": index,
+                "start": start,
+                "end": end,
+                "start_ms": max(0, int(round(start * 1000))),
+                "end_ms": max(0, int(round(end * 1000))),
+                "original_text": orig,
+                "text": desired if fits else orig,
+                "correction": desired if desired != orig else None,
+                "fits": fits,
+                "verdict": verdict,
+            }
+        )
+    return {"cards": cards, "unfittable": unfittable, "removed": len(removed_cards)}
+
+
+def local_subtitle(cards: list[dict]) -> dict:
+    """The local record's subtitle binding: the dialogue SRT the effective lines produce.
+
+    No published .ass exists locally, so `ass_uncompressed_sha256` is null. Export (#294)
+    reconciles the record against the published files and binds their hashes there."""
+    blocks = []
+    for i, c in enumerate(cards, 1):
+        text = (c.get("text") or "").replace("\n", " ")
+        blocks.append(f"{i}\n{common.ts_srt(c['start'])} --> {common.ts_srt(c['end'])}\n{reflow.wrap_balance(text)}\n")
+    raw = "\n".join(blocks).encode("utf-8")
+    return {"ass_uncompressed_sha256": None, "srt_sha256": hashlib.sha256(raw).hexdigest()}
 
 
 def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None = None) -> dict:

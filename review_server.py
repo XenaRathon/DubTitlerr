@@ -65,6 +65,7 @@ import decisions
 import review_apply
 import review_auth
 import review_glossary
+import review_record
 import review_requests
 import review_status
 import review_webhooks
@@ -523,6 +524,13 @@ def handle_index() -> dict:
         live = unresolved.undecided(live, store)
         removable = decisions.removals_for(store, stem)
         restoring = decisions.restores_for(store, stem)
+        saved_record = (store.get("review_records") or {}).get(_episode_key(stem))
+        review_status = None
+        if isinstance(saved_record, dict):
+            try:
+                review_status = review_record.manifest_status(saved_record)
+            except review_record.ReviewRecordError:
+                review_status = None
         missing_path = None
         if sidecar_mode:
             if cached and stem in _MISSING_SIDECARS:
@@ -531,7 +539,7 @@ def handle_index() -> dict:
                 missing_path = _missing_sidecar_path(stem)
                 if cached:
                     _MISSING_SIDECARS[stem] = missing_path
-        if not live and missing_path is None and not removable and not restoring:
+        if not live and missing_path is None and not removable and not restoring and review_status is None:
             continue
         admitted = sum(1 for e in live if e.get("stage") == "repair_applied")
         season = os.path.basename(os.path.dirname(stem))
@@ -556,6 +564,7 @@ def handle_index() -> dict:
                 "oldest_pending_at": oldest_at,
                 "missing_sidecar": missing_path is not None,
                 "missing_sidecar_name": os.path.basename(missing_path) if missing_path else "",
+                "review_status": review_status,
             }
         )
     # Most admitted first. With everything at 0 the flat list had no meaningful order at all,
@@ -689,6 +698,137 @@ def _dedupe_identical(entries: list) -> list:
     return out
 
 
+def _episode_key(stem: str, show: str | None = None) -> str:
+    """The public show/season/episode key used for this episode's local review record."""
+    show = show or show_for(stem) or os.path.basename(os.path.dirname(os.path.dirname(stem))) or "Show"
+    season = os.path.basename(os.path.dirname(stem)) or "Season"
+    title = os.path.basename(stem) or "Episode"
+    return f"{show}/{season}/{title}"
+
+
+def _install_secret() -> str | None:
+    """The install's review peer secret, stored beside DECISIONS_DIR (never inside it)."""
+    directory = token_dir_for(decisions.DECISIONS_DIR)
+    path = os.path.join(directory, "review_install_secret")
+    try:
+        with open(path, encoding="utf-8") as f:
+            value = f.read().strip()
+        if len(value) == 64:
+            int(value, 16)
+            return value
+    except (OSError, ValueError):
+        pass
+    value = review_record.new_install_secret()
+    try:
+        os.makedirs(directory, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(value + "\n")
+        return value
+    except FileExistsError:
+        try:
+            with open(path, encoding="utf-8") as f:
+                value = f.read().strip()
+            if len(value) == 64:
+                int(value, 16)
+                return value
+        except (OSError, ValueError):
+            pass
+        return None
+    except OSError:
+        return None
+
+
+def _open_queue(ep: str, store: dict) -> list:
+    """The episode's open primary queue after stored verdicts and duplicate collapsing."""
+    wanted = open_entries(ep)
+    wanted = unresolved.undecided(wanted, store)
+    return _dedupe_identical(wanted)
+
+
+def _record_snapshot(stem: str, show: str, store: dict, plan: dict, queue, *, create: bool = False):
+    """Reconcile this episode's local review record against the current effective lines.
+
+    Returns (record, notice, episode_key, needs_save). With create=False a brand-new record
+    is returned but not persisted (reads stay read-only until the reviewer acts)."""
+    key = _episode_key(stem, show)
+    subtitle = review_apply.local_subtitle(plan["cards"])
+    cards = [{"start_ms": c["start_ms"], "end_ms": c["end_ms"], "text": c["text"]} for c in plan["cards"]]
+    records = store.get("review_records") or {}
+    prior_raw = records.get(key) if isinstance(records, dict) else None
+    prior = None
+    if prior_raw is not None:
+        try:
+            prior = review_record.validate_record(prior_raw)
+        except review_record.ReviewRecordError:
+            prior = None
+    dropped_reason = None
+    if prior is not None:
+        try:
+            rec = review_record.reconcile(prior, subtitle, cards)
+        except review_record.ReviewRecordError:
+            rec = review_record.legacy_record(key, subtitle, cards)
+        if prior.get("declared_reviewed") is not None and rec.get("declared_reviewed") is None:
+            dropped_reason = "a card changed since the episode was declared fully reviewed"
+    else:
+        rec = review_record.legacy_record(key, subtitle, cards)
+    notices = store.get("review_notices") or {}
+    notice = notices.get(key) if isinstance(notices, dict) else None
+    if dropped_reason is not None:
+        notice = {"declaration_dropped": True, "reason": dropped_reason}
+        store.setdefault("review_notices", {})[key] = dict(notice)
+    needs_save = False
+    if prior_raw is not None and (prior != rec or dropped_reason is not None):
+        needs_save = True
+    if create and prior_raw is None:
+        needs_save = True
+    if needs_save and (create or prior_raw is not None):
+        store.setdefault("review_records", {})[key] = rec
+    return rec, notice, key, needs_save
+
+
+def _line_rows(plan: dict, record: dict, queued_keys: set) -> list:
+    lines = []
+    for card, line in zip(plan["cards"], record["lines"], strict=False):
+        lines.append(
+            {
+                "id": line["id"],
+                "start": card["start"],
+                "end": card["end"],
+                "text": card["text"],
+                "original_text": card["original_text"],
+                "checked": line["checked"],
+                "queued": decisions.key(card["original_text"]) in queued_keys,
+                "correction": card.get("correction"),
+                "fits": card.get("fits", True),
+            }
+        )
+    return lines
+
+
+def _review_state(plan: dict, record: dict, open_count: int, notice) -> dict:
+    blockers = []
+    if open_count:
+        blockers.append(f"{open_count} queued line{'s' if open_count != 1 else ''} still open")
+    for item in plan.get("unfittable", []):
+        blockers.append(f"correction for the line at {hms(item.get('start', 0))} does not fit its card and is not on screen")
+    if record.get("declared_reviewed") is not None:
+        blockers.append("episode is already declared fully reviewed")
+    if not record["lines"]:
+        blockers.append("episode has no spoken lines to declare")
+    status = review_record.manifest_status(record)
+    return {
+        "status": status,
+        "line_count": len(record["lines"]),
+        "checked_count": sum(1 for line in record["lines"] if line["checked"]),
+        "declared_reviewed": record.get("declared_reviewed"),
+        "can_declare": not blockers,
+        "blocked_reason": "; ".join(blockers) if blockers else None,
+        "declaration_dropped": bool(notice),
+        "declaration_dropped_reason": notice.get("reason") if isinstance(notice, dict) else None,
+    }
+
+
 def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     """One episode's queue. Primary view by default; the full unresolved walk on request."""
     ep = _resolve(stem)
@@ -736,6 +876,20 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     # A deleted delivered sidecar still has a valid stamp, so the merge pass leaves it alone. The
     # episode page is the only place to ask for it again, and only in sidecar mode (mux mode is unchanged).
     missing = _missing_sidecar_path(ep)
+    show = show_for(ep)
+    plan = review_apply.plan_lines(ep, store, items)
+    record, notice, _key, needs_save = _record_snapshot(ep, show, store, plan, items, create=False)
+    if needs_save and show:
+        with _WRITE_LOCK:
+            ddir = decisions.DECISIONS_DIR
+            with decisions.locked(show, ddir):
+                fresh = decisions.load(show, ddir)
+                plan = review_apply.plan_lines(ep, fresh, items)
+                record, notice, _key, needs_save = _record_snapshot(ep, show, fresh, plan, items, create=False)
+                if needs_save:
+                    decisions.save(fresh, show, ddir)
+                    forget(ep)
+    queued_keys = {decisions.key(e.get("original_text", "")) for e in wanted}
     # Named, not silently dropped -- the same reason the index's toggle names the backlog it
     # conceals. A queue that quietly shrank would read as work lost, not work already done.
     return {
@@ -746,6 +900,8 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
         "missing_sidecar": missing is not None,
         "missing_sidecar_name": os.path.basename(missing) if missing else "",
         "removals": removed_lines,
+        "lines": _line_rows(plan, record, queued_keys),
+        "review": _review_state(plan, record, len(wanted), notice),
     }
 
 
@@ -1133,6 +1289,204 @@ def handle_decide(stem: str, index: int, verdict: str, text: str = "", note: str
     if res.get("warning"):
         out["warning"] = res["warning"]
     return out
+
+
+def handle_lines(stem: str, line_decisions) -> dict:
+    """Accept, correct or remove one or more non-queued spoken lines of an episode."""
+    ep = _resolve(stem)
+    if ep is None:
+        return {"error": "unknown episode"}
+    show = show_for(ep)
+    if not show:
+        return {"error": "cannot resolve a show for this episode"}
+    actions = line_decisions if isinstance(line_decisions, list) else []
+    errors: list = []
+    saved = 0
+    with _WRITE_LOCK:
+        ddir = decisions.DECISIONS_DIR
+        with decisions.locked(show, ddir):
+            store = decisions.load(show, ddir)
+            items = unresolved.items(ep)
+
+            def compute():
+                plan = review_apply.plan_lines(ep, store, items)
+                rec, notice, key, _needs = _record_snapshot(ep, show, store, plan, items, create=True)
+                queued = _open_queue(ep, store)
+                queued_keys = {decisions.key(e.get("original_text", "")) for e in queued}
+                return plan, rec, notice, key, queued, queued_keys
+
+            plan, rec, notice, key, queued, queued_keys = compute()
+
+            def persist_current():
+                store.setdefault("review_records", {})[key] = rec
+
+            def force_drop_declaration(old_rec, old_notice):
+                nonlocal rec, notice
+                if old_rec.get("declared_reviewed") is not None:
+                    if rec.get("declared_reviewed") is not None:
+                        rec = review_record.validate_record(dict(rec, declared_reviewed=None))
+                    notice = {
+                        "declaration_dropped": True,
+                        "reason": "a line was edited after the episode was declared fully reviewed",
+                    }
+                    store.setdefault("review_notices", {})[key] = dict(notice)
+
+            for action in actions:
+                if not isinstance(action, dict):
+                    errors.append({"id": None, "error": "not a line decision"})
+                    continue
+                line_id = action.get("id")
+                if not isinstance(line_id, str) or not line_id:
+                    errors.append({"id": line_id, "error": "a line id is required"})
+                    continue
+                idx = next((i for i, line in enumerate(rec["lines"]) if line["id"] == line_id), None)
+                if idx is None or idx >= len(plan["cards"]):
+                    errors.append({"id": line_id, "error": "stale review line; reload this episode"})
+                    continue
+                card = plan["cards"][idx]
+                if decisions.key(card["original_text"]) in queued_keys:
+                    errors.append({"id": line_id, "error": "this line is in the review queue; decide it there"})
+                    continue
+                verdict = str(action.get("verdict") or "")
+                if verdict not in ("accept", "correct", "remove"):
+                    errors.append({"id": line_id, "error": "verdict must be accept, correct or remove"})
+                    continue
+                note = str(action.get("note") or "")
+                if verdict == "accept":
+                    rec = review_record.set_checked(rec, [line_id], checked=True)
+                    persist_current()
+                    saved += 1
+                    continue
+                if verdict == "correct":
+                    text = str(action.get("text") or "")
+                    if decisions.is_blank(text):
+                        errors.append({"id": line_id, "error": "a correction needs text"})
+                        continue
+                    old_rec, old_notice = rec, notice
+                    store = decisions.record(
+                        store,
+                        card["original_text"],
+                        card["original_text"],
+                        "correct",
+                        text=text,
+                        note=note,
+                        episode=ep,
+                        line_start=card["start"],
+                        line_end=card["end"],
+                        all_lines=True,
+                    )
+                    stored = decisions.lookup_scoped(
+                        store, card["original_text"], card["original_text"], episode=ep, line_start=card["start"]
+                    )
+                    if stored is None:
+                        errors.append({"id": line_id, "error": "the correction could not be stored"})
+                        continue
+                    plan, rec, notice, key, queued, queued_keys = compute()
+                    force_drop_declaration(old_rec, old_notice)
+                    new_idx = next(
+                        (
+                            i
+                            for i, c in enumerate(plan["cards"])
+                            if abs(c["start"] - card["start"]) <= 0.001 and c["original_text"] == card["original_text"]
+                        ),
+                        None,
+                    )
+                    if new_idx is not None and new_idx < len(rec["lines"]):
+                        rec = review_record.set_checked(rec, [rec["lines"][new_idx]["id"]], checked=True)
+                    persist_current()
+                    saved += 1
+                    continue
+                if verdict == "remove":
+                    reason = str(action.get("reason") or "").strip()
+                    if reason not in ("", *decisions.REMOVE_REASONS):
+                        errors.append({"id": line_id, "error": "reason must be empty, lyrics, unintelligible, or not_speech"})
+                        continue
+                    old_rec, old_notice = rec, notice
+                    store = decisions.record(
+                        store,
+                        card["original_text"],
+                        card["original_text"],
+                        "remove",
+                        note=note,
+                        reason=reason,
+                        episode=ep,
+                        line_start=card["start"],
+                        line_end=card["end"],
+                        all_lines=True,
+                    )
+                    stored = next(
+                        (
+                            r
+                            for r in decisions.removals_for(store, ep)
+                            if r.get("orig") == decisions.key(card["original_text"])
+                            and decisions.removal_line_matches(r, card["start"])
+                        ),
+                        None,
+                    )
+                    if stored is None:
+                        errors.append({"id": line_id, "error": "the removal could not be stored"})
+                        continue
+                    plan, rec, notice, key, queued, queued_keys = compute()
+                    force_drop_declaration(old_rec, old_notice)
+                    persist_current()
+                    saved += 1
+                    continue
+            if saved:
+                store.setdefault("review_records", {})[key] = rec
+                if not decisions.save(store, show, ddir):
+                    return {"saved": 0, "errors": errors, "show": show, "error": "the decisions could not be saved"}
+                forget(ep)
+            queued_now = _open_queue(ep, store)
+            review = _review_state(plan, rec, len(queued_now), notice)
+            return {"saved": saved, "errors": errors, "show": show, "review": review}
+
+
+def handle_declare(stem: str) -> dict:
+    """Declare an episode fully reviewed and corrected, marking every line checked."""
+    ep = _resolve(stem)
+    if ep is None:
+        return {"error": "unknown episode"}
+    show = show_for(ep)
+    if not show:
+        return {"error": "cannot resolve a show for this episode"}
+    with _WRITE_LOCK:
+        ddir = decisions.DECISIONS_DIR
+        with decisions.locked(show, ddir):
+            store = decisions.load(show, ddir)
+            items = unresolved.items(ep)
+            queued = _open_queue(ep, store)
+            plan = review_apply.plan_lines(ep, store, items)
+            had_prior = (
+                isinstance((store.get("review_records") or {}).get(_episode_key(ep, show)), dict)
+                if isinstance(store.get("review_records"), dict)
+                else False
+            )
+            rec, notice, key, needs_save = _record_snapshot(ep, show, store, plan, items, create=True)
+            review = _review_state(plan, rec, len(queued), notice)
+            if review["blocked_reason"]:
+                if had_prior and needs_save:
+                    decisions.save(store, show, ddir)
+                return {"declared": False, "error": review["blocked_reason"], "review": review}
+            secret = _install_secret()
+            if not secret:
+                return {"error": "the install review secret could not be read or created"}
+            peer = review_record.derive_peer(secret, key)
+            at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            try:
+                declared = review_record.declare_reviewed(rec, peer, at)
+            except review_record.ReviewRecordError as exc:
+                return {"error": str(exc)}
+            store.setdefault("review_records", {})[key] = declared
+            notices = store.get("review_notices")
+            if isinstance(notices, dict):
+                notices.pop(key, None)
+                if not notices:
+                    store.pop("review_notices", None)
+            if not decisions.save(store, show, ddir):
+                return {"error": "the review record could not be saved"}
+            forget(ep)
+            final = _review_state(plan, declared, len(queued), None)
+            return {"declared": True, "status": final["status"], "review": final}
 
 
 def _show_of(stem: str) -> str | None:
@@ -1540,6 +1894,10 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
         return 200, {"shows": review_requests.list_shows(_anime_root())}
     if method == "GET" and path == "/api/episode":
         return 200, handle_episode(str(body.get("stem", "")), all_reasons=bool(body.get("all")))
+    if method == "POST" and path == "/api/lines":
+        return 200, handle_lines(str(body.get("stem", "")), body.get("decisions"))
+    if method == "POST" and path == "/api/declare":
+        return 200, handle_declare(str(body.get("stem", "")))
     if method == "POST" and path == "/api/decide":
         # Two shapes on one route, so there is ONE authorised write path for a verdict
         # rather than two that could drift apart. The page sends the batch; is the

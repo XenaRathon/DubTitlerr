@@ -605,6 +605,8 @@ register_routes(
         ("GET", "/api/shows"): "user",
         ("GET", "/api/episode"): "user",
         ("POST", "/api/decide"): "user",
+        ("POST", "/api/lines"): "user",
+        ("POST", "/api/declare"): "user",
         ("GET", "/api/shared"): "user",
         ("POST", "/api/shared"): "user",
         ("POST", "/api/apply"): "user",

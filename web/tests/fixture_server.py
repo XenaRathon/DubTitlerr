@@ -113,6 +113,7 @@ def main():
                 ],
             ),
         ]
+        original_cards = {}
         for show, ep, rows in fixtures:
             (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
             season = "Season 01" if "S01" in ep else "Season 02"
@@ -121,6 +122,7 @@ def main():
             stem = str(folder / f"{show} - {ep}")
             cards = [{"start": 2 + i * 3, "end": 4 + i * 3, "text": row[0]} for i, row in enumerate(rows)]
             Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+            original_cards[stem] = cards
             for orig, prop, stage, reason, ref in rows:
                 unresolved.record(stem, stage, reason, original_text=orig, proposed_text=prop, reference=ref)
             # A sine wave, not copyrighted dialogue. One tagged English audio stream.
@@ -148,6 +150,19 @@ def main():
 
         class FixtureHandler(rs.Handler):
             def do_POST(self):
+                if self.path == "/__test/change-card" and self.headers.get("X-Api-Key") == "browser-fixture-token":
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                    try:
+                        body = json.loads(self.rfile.read(length) or b"{}")
+                        stem = str(body.get("stem", ""))
+                        index = int(body.get("index", 0))
+                        text = str(body.get("text", ""))
+                        cards = json.loads(Path(stem + rs.CONF_SUFFIX).read_text())
+                        cards[index]["text"] = text
+                        Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+                    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+                        return self._send(400, {"error": str(exc)})
+                    return self._send(200, {"ok": True, "stem": stem, "index": index, "text": text})
                 if self.path == "/__test/reset" and self.headers.get("X-Api-Key") == "browser-fixture-token":
                     for file in ddir.glob("*.json"):
                         file.unlink()
@@ -171,6 +186,8 @@ def main():
                     (base / "schedule.json").unlink(missing_ok=True)
                     for show in ("Neon Harbor", "Paper Moon"):
                         (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
+                    for stem, cards in original_cards.items():
+                        Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
                     return self._send(200, {"ok": True})
                 return super().do_POST()
 
