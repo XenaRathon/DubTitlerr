@@ -1,6 +1,6 @@
 # feat(review): undo a removed line on the review page (#251)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-27
 Type: code
 Review: full
@@ -22,14 +22,42 @@ Gate before Result: `procoder check` 0 BLOCKING; `python -m pytest -q` with `.ve
 
 ## Acceptance criteria
 
-- [ ] Removed lines of an episode are listed on the review page and one can be restored there; tests are written first and shown failing.
-- [ ] After a restore, the next apply puts that line back and leaves other removals in place, including the same text at another time.
-- [ ] Remove the only removed line, apply, deliver, restore, apply: the line is back, the stamp is dropped and a rebuild is queued. A pending restore survives a server restart and a failed Apply.
-- [ ] After a reload, an episode whose only activity is a removal can be found, opened and restored, without raising the pending counts.
-- [ ] Signed out is refused, a `user` session succeeds, a session request without the CSRF header gets 403, and an unknown episode or another episode's removal is refused; a stale or repeated restore changes nothing.
-- [ ] A browser test covers the control at mobile and desktop widths; user docs and a `changelog.d/` fragment are added; gate and suites pass.
+- [x] Removed lines of an episode are listed on the review page and one can be restored there; tests are written first and shown failing.
+- [x] After a restore, the next apply puts that line back and leaves other removals in place, including the same text at another time.
+- [x] Remove the only removed line, apply, deliver, restore, apply: the line is back, the stamp is dropped and a rebuild is queued. A pending restore survives a server restart and a failed Apply.
+- [x] After a reload, an episode whose only activity is a removal can be found, opened and restored, without raising the pending counts.
+- [x] Signed out is refused, a `user` session succeeds, a session request without the CSRF header gets 403, and an unknown episode or another episode's removal is refused; a stale or repeated restore changes nothing.
+- [x] A browser test covers the control at mobile and desktop widths; user docs and a `changelog.d/` fragment are added; gate and suites pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=c0e4ff6c2aefa4f25d962b69b4cbaea1b9268a42053ef818e88853064a34248a -->
+
+Head: 281248f683734f1ac76ac25002d1eeead05fc4a9
+Criteria sha256: 285e3a65e512c699808a5eaf2a65c62375eecb230a87631a7af8c267748453c0
+
+- reviewer: dubtitlerr-reviewer; review_sha 66b8df4d211eaf3a912e0ed1e86945d46543394c; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-undo-removed-line/reviewer-66b8df4.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 66b8df4d211eaf3a912e0ed1e86945d46543394c; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-undo-removed-line/critic-66b8df4.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285008450/job/161694217682 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285008450/job/161694217619 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285008450/job/161694217161 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161694498753                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285012036/job/161694219841 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285012086/job/161694220736 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285012086/job/161694220817 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285012086/job/161694220416 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285012086/job/161694221054 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285012086/job/161694221025 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52285012086/job/161694220842 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -113,5 +141,6 @@ criteria 6/6 met
 
 66b8df4 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261227-undo-removed-line/critic-66b8df4.json
 criteria 6/6 met
+
 1. [N1] `web/src/App.svelte:638` — nit: In apply(), await loadIndex() runs before message is set inside the same try block. If POST /api/apply succeeds (SRT written, stamp dropped, rebuild queued) and the follow-up /api/episodes refresh throws a transient error, the user sees only the error banner and no confirmation that Apply already succeeded (same pattern as save/restoreRemoved).
 2. [I1] `web/.prettierrc.json:2` — info: Reviewer verdict reviewer-66b8df4.json verified against REVIEW_SHA 66b8df4d211eaf3a912e0ed1e86945d46543394c and criteria_sha256; it carried 0 findings so prior is empty. All five prior critic-ed9f575 findings (S1, N1, N2, N3, I1) are fixed: prettier resolves the Svelte plugin from web/, repo root, and /tmp; apply() refreshes the index; _removed_lines() normalizes bad/True/inf/empty/None/NaN line_start and line_end to None before sorting; classic season opens without JS; round-1 Result claim corrected. Note: './node_modules/prettier-plugin-svelte/plugin.js' couples to the plugin's internal filename, pinned by package-lock.json to 4.2.0 (main: plugin.js).
