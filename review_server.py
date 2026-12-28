@@ -387,7 +387,7 @@ def known_stems() -> list:
                         continue
                     stem = full[: -len(CONF_SUFFIX)]
                     if mirror:  # back from the OUTPUT_ROOT copy to the media path
-                        stem = common.MEDIA_ROOT + stem[len(common.OUTPUT_ROOT) :]
+                        stem = common.media_path(stem)
                     out.append(stem)
                     if sidecar_suffix is None or mirror:
                         continue
