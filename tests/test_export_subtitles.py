@@ -951,6 +951,7 @@ def test_publisher_loop_body_cannot_read_the_show_list(tmp_path):
 def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_path):
     bare, subs = _seeded_checkout(tmp_path)
     (tmp_path / "media" / "Only Show").mkdir(parents=True)
+    (tmp_path / "media" / "Good Show").mkdir(parents=True)
     season = subs / "subtitles" / "Only Show" / "Season 1"
     season.mkdir(parents=True)
     real = season / "Ep 1.srt"
@@ -960,18 +961,45 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
         subs / "manifest" / ".Only Show.json.AbCd1234.tmp",
         subs / "README.md.AbCd1234.tmp",
     ]
-    _write_fake_publish_tool(tmp_path, "export_subtitles.py", temps)
+    app = tmp_path
+    (app / "tools").mkdir(exist_ok=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "repo = os.path.dirname(out)\n"
+        "if show == 'Only Show':\n"
+        "    paths = [\n"
+        "        os.path.join(out, 'Only Show', 'Season 1', '.Ep 1.ass.xz.AbCd1234.tmp'),\n"
+        "        os.path.join(repo, 'manifest', '.Only Show.json.AbCd1234.tmp'),\n"
+        "        os.path.join(repo, 'README.md.AbCd1234.tmp'),\n"
+        "    ]\n"
+        "    for path in paths:\n"
+        "        os.makedirs(os.path.dirname(path), exist_ok=True)\n"
+        "        with open(path, 'wb') as handle:\n"
+        "            handle.write(b'partial temp')\n"
+        "    raise SystemExit(9)\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "with open(os.path.join(season, 'Good.srt'), 'w', encoding='utf-8') as handle:\n"
+        "    handle.write('good')\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
 
     proc = _run_publish(subs, tmp_path, PUBLISH_APPLY="1")
 
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert proc.returncode != 0, proc.stdout + proc.stderr
     committed = subprocess.run(
         ["git", "-C", str(subs), "log", "-1", "--name-only", "--format="],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.splitlines()
-    assert "subtitles/Only Show/Season 1/Ep 1.srt" in committed
+    assert "subtitles/Good Show/Season 1/Good.srt" in committed, proc.stdout + proc.stderr
+    assert "subtitles/Only Show/Season 1/Ep 1.srt" not in committed, committed
     assert not any(name.endswith(".tmp") for name in committed), committed
     assert all(not path.exists() for path in temps), [str(p) for p in temps if p.exists()]
     remote_files = subprocess.run(
@@ -980,6 +1008,8 @@ def test_publish_sweeps_temp_files_left_by_a_killed_export_before_staging(tmp_pa
         text=True,
         check=True,
     ).stdout.splitlines()
+    assert "subtitles/Good Show/Season 1/Good.srt" in remote_files, remote_files
+    assert not any("Only Show" in name for name in remote_files), remote_files
     assert not any(name.endswith(".tmp") for name in remote_files), remote_files
 
 
@@ -2014,7 +2044,7 @@ def test_an_episode_with_every_queued_line_decided_is_still_partially_reviewed(t
     assert entries[0]["status"] != "reviewed"
 
 
-def test_a_prior_reviewed_status_is_downgraded_on_recompute(tmp_path):
+def test_a_prior_reviewed_status_is_never_downgraded_on_recompute(tmp_path):
     import tools.export_subtitles as es
 
     ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
@@ -2038,8 +2068,11 @@ def test_a_prior_reviewed_status_is_downgraded_on_recompute(tmp_path):
 
     entries, stats = es.plan_export([ep], str(out_root), published, store={}, stream_finder=explode)
 
-    assert entries[0]["status"] == "unreviewed"
-    assert stats["updated"] == 1 and stats["unchanged"] == 0
+    assert entries[0]["status"] == "reviewed"
+    assert stats["updated"] == 0 and stats["unchanged"] == 1
+
+    entries_missing_store, _ = es.plan_export([ep], str(out_root), published, store=None, stream_finder=explode)
+    assert entries_missing_store[0]["status"] == "reviewed"
 
 
 def test_main_warns_when_the_decision_store_is_unreadable(tmp_path, capsys):
@@ -2322,3 +2355,305 @@ def test_completed_episodes_and_export_episode_handle_an_upper_case_extension(tm
     season_dir = out_root / "One Pace" / "Season 31"
     assert lzma.decompress((season_dir / "One Pace - S31E01.ass.xz").read_bytes()) == sidecar_text
     assert (season_dir / "One Pace - S31E01.srt").exists()
+
+
+# --- publisher data safety: failed episodes, manifest consistency, decision store ---------
+
+
+def _completed_sidecar_ep(root, episode_name, content=b"[Script Info]\nTitle: Sidecar\n"):
+    ep = _stem(root, "One Pace", "Season 31", episode_name)
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    sidecar = ep + common.output_suffix() + ".ass"
+    with open(sidecar, "wb") as handle:
+        handle.write(content)
+    common.write_stamp(ep + common.STAMP_SUFFIX, ep + ".mkv", mode="sidecar", sidecar=os.path.basename(sidecar))
+    return ep, sidecar
+
+
+def _publish_args(media_root, out_root, manifest, decisions_dir):
+    return [
+        "--show",
+        "One Pace",
+        "--media-root",
+        str(media_root),
+        "--out",
+        str(out_root),
+        "--manifest",
+        str(manifest),
+        "--decisions-dir",
+        str(decisions_dir),
+    ]
+
+
+def _published_bytes(out_root):
+    return {str(path.relative_to(out_root)): path.read_bytes() for path in sorted(out_root.rglob("*")) if path.is_file()}
+
+
+def test_main_a_missing_decision_store_keeps_published_status_and_warns(tmp_path, capsys):
+    import tools.export_subtitles as es
+
+    media_root = tmp_path / "media"
+    ep, _sidecar = _completed_sidecar_ep(media_root, "One Pace - S31E01")
+    manifest = tmp_path / "manifest.json"
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    prior = {
+        "show": "One Pace",
+        "season": "Season 31",
+        "episode_title": "One Pace - S31E01",
+        "duration_seconds": 700.0,
+        "status": "partially_reviewed",
+        "sha256": "old",
+        "source": es.source_fingerprint(ep),
+        "files": {"ass": None, "srt": None},
+    }
+    manifest.write_text(json.dumps([prior]), encoding="utf-8")
+
+    code = es.main(_publish_args(media_root, tmp_path / "out", manifest, decisions_dir))
+
+    reader = capsys.readouterr()
+    assert code == 0
+    assert "decision store" in reader.err.lower()
+    assert "missing" in reader.err.lower()
+    after = json.loads(manifest.read_text(encoding="utf-8"))
+    assert after[0]["status"] == "partially_reviewed"
+
+
+def test_main_a_corrupt_decision_store_keeps_published_status_and_warns(tmp_path, capsys):
+    import tools.export_subtitles as es
+
+    media_root = tmp_path / "media"
+    ep, _sidecar = _completed_sidecar_ep(media_root, "One Pace - S31E01")
+    manifest = tmp_path / "manifest.json"
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    (decisions_dir / "One Pace.json").write_text("{not json", encoding="utf-8")
+    prior = {
+        "show": "One Pace",
+        "season": "Season 31",
+        "episode_title": "One Pace - S31E01",
+        "duration_seconds": 700.0,
+        "status": "partially_reviewed",
+        "sha256": "old",
+        "source": es.source_fingerprint(ep),
+        "files": {"ass": None, "srt": None},
+    }
+    manifest.write_text(json.dumps([prior]), encoding="utf-8")
+
+    code = es.main(_publish_args(media_root, tmp_path / "out", manifest, decisions_dir))
+
+    reader = capsys.readouterr()
+    assert code == 0
+    assert "decision store" in reader.err.lower()
+    assert "unreadable" in reader.err.lower()
+    after = json.loads(manifest.read_text(encoding="utf-8"))
+    assert after[0]["status"] == "partially_reviewed"
+
+
+def test_load_decision_store_treats_an_unreadable_file_as_not_loaded(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    path = decisions_dir / "One Pace.json"
+    path.write_text("{}", encoding="utf-8")
+    real_open = open
+
+    def deny(file, mode="r", *args, **kwargs):
+        if os.path.abspath(str(file)) == os.path.abspath(str(path)):
+            raise PermissionError("permission denied")
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", deny)
+
+    assert es._load_decision_store("One Pace", str(decisions_dir)) is None
+    assert "unreadable" in capsys.readouterr().err.lower()
+
+
+def test_publish_log_surfaces_warnings_on_a_successful_show(tmp_path):
+    _bare, subs = _seeded_checkout(tmp_path)
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import sys\n"
+        "print('warning: decision store /config/One Pace.json is missing', file=sys.stderr)\n"
+        "print('exported 0 of 0 completed episodes (0 unreviewed)')\n"
+        "print('  republish needed: 0 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+
+    proc = _run_publish(subs, tmp_path, APP_DIR=str(app), SHOWS="One Pace")
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode == 0, out
+    assert "warning: decision store" in out
+
+
+def test_main_a_failing_episode_is_skipped_and_published_files_stay_consistent(tmp_path, capsys):
+    import hashlib
+
+    import tools.export_subtitles as es
+    import unresolved
+
+    media_root = tmp_path / "media"
+    ep1, sidecar1 = _completed_sidecar_ep(media_root, "One Pace - S31E01", b"[Script Info]\nTitle: v1\n")
+    ep2, _sidecar2 = _completed_sidecar_ep(media_root, "One Pace - S31E02", b"[Script Info]\nTitle: other\n")
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    (decisions_dir / "One Pace.json").write_text("{}", encoding="utf-8")
+    out_root = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    args = _publish_args(media_root, out_root, manifest, decisions_dir)
+    assert es.main(args) == 0
+    first_manifest = json.loads(manifest.read_text(encoding="utf-8"))
+    ep1_prior = next(e for e in first_manifest if e["episode_title"] == "One Pace - S31E01")
+    ep2_prior = next(e for e in first_manifest if e["episode_title"] == "One Pace - S31E02")
+
+    with open(sidecar1, "wb") as handle:
+        handle.write(b"[Script Info]\nTitle: v2 changed\n")
+    common.write_stamp(ep1 + common.STAMP_SUFFIX, ep1 + ".mkv", mode="sidecar", sidecar=os.path.basename(sidecar1))
+    queue_path = unresolved.path_for(ep2)
+    os.makedirs(os.path.dirname(queue_path), exist_ok=True)
+    with open(queue_path, "wb") as handle:
+        handle.write(b'{"original_text": "hi"}\n{"original_text": "ca\xc3')
+    capsys.readouterr()
+
+    code = es.main(args)
+
+    reader = capsys.readouterr()
+    assert code == 0, reader.err
+    assert "S31E02" in reader.err
+    after = json.loads(manifest.read_text(encoding="utf-8"))
+    ep1_after = next(e for e in after if e["episode_title"] == "One Pace - S31E01")
+    ep2_after = next(e for e in after if e["episode_title"] == "One Pace - S31E02")
+    assert ep2_after == ep2_prior
+    assert ep1_after["sha256"] != ep1_prior["sha256"]
+    ass_path = out_root / ep1_after["files"]["ass"]["path"].removeprefix("subtitles/")
+    assert hashlib.sha256(ass_path.read_bytes()).hexdigest() == ep1_after["files"]["ass"]["sha256"]
+    srt_path = out_root / ep1_after["files"]["srt"]["path"].removeprefix("subtitles/")
+    assert hashlib.sha256(srt_path.read_bytes()).hexdigest() == ep1_after["files"]["srt"]["sha256"]
+    ep2_ass = out_root / ep2_prior["files"]["ass"]["path"].removeprefix("subtitles/")
+    assert hashlib.sha256(ep2_ass.read_bytes()).hexdigest() == ep2_prior["files"]["ass"]["sha256"]
+
+
+def test_main_a_manifest_write_failure_restores_published_files_and_manifest(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    media_root = tmp_path / "media"
+    ep, sidecar = _completed_sidecar_ep(media_root, "One Pace - S31E01", b"[Script Info]\nTitle: v1\n")
+    decisions_dir = tmp_path / "decisions"
+    decisions_dir.mkdir()
+    (decisions_dir / "One Pace.json").write_text("{}", encoding="utf-8")
+    out_root = tmp_path / "out"
+    manifest = tmp_path / "manifest.json"
+    args = _publish_args(media_root, out_root, manifest, decisions_dir)
+    assert es.main(args) == 0
+    manifest_before = manifest.read_bytes()
+    files_before = _published_bytes(out_root)
+
+    with open(sidecar, "wb") as handle:
+        handle.write(b"[Script Info]\nTitle: v2 changed\n")
+    common.write_stamp(ep + common.STAMP_SUFFIX, ep + ".mkv", mode="sidecar", sidecar=os.path.basename(sidecar))
+
+    def fail_write(path, entries):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(es, "write_manifest", fail_write)
+    capsys.readouterr()
+
+    code = es.main(args)
+
+    reader = capsys.readouterr()
+    assert code == 1, reader.err
+    assert "disk full" in reader.err
+    assert manifest.read_bytes() == manifest_before
+    assert _published_bytes(out_root) == files_before
+
+
+def test_export_episode_restores_the_first_file_when_the_second_replace_fails(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
+    _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
+    out_root = tmp_path / "out"
+    season_dir, xz_path, srt_path, good_xz, good_srt = _existing_published_outputs(out_root)
+    real_replace = os.replace
+    calls = {"n": 0}
+
+    def flaky_replace(src, dst):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise OSError("second replace failed")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(es.os, "replace", flaky_replace)
+
+    entry = es.export_episode(
+        ep,
+        str(out_root),
+        probe=lambda video: 700.0,
+        stream_finder=lambda video: 3,
+        extractor=_ass_writer("[Script Info]\nTitle: New\n"),
+    )
+
+    assert entry is None
+    assert xz_path.read_bytes() == good_xz
+    assert srt_path.read_bytes() == good_srt
+    assert set(p.name for p in season_dir.iterdir()) == {xz_path.name, srt_path.name}
+
+
+def test_publish_does_not_stage_a_failed_show(tmp_path):
+    bare, subs = _seeded_checkout(tmp_path)
+    app = tmp_path / "app"
+    (app / "tools").mkdir(parents=True)
+    (app / "tools" / "export_subtitles.py").write_text(
+        "import os, sys\n"
+        "show = sys.argv[sys.argv.index('--show') + 1]\n"
+        "out = sys.argv[sys.argv.index('--out') + 1]\n"
+        "manifest = sys.argv[sys.argv.index('--manifest') + 1]\n"
+        "season = os.path.join(out, show, 'Season 1')\n"
+        "os.makedirs(season, exist_ok=True)\n"
+        "os.makedirs(os.path.dirname(manifest), exist_ok=True)\n"
+        "if show == 'Bad Show':\n"
+        "    with open(os.path.join(season, 'Bad Show - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "        fh.write('bad')\n"
+        "    with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        '        fh.write(\'[{"show": "Bad Show"}]\')\n'
+        "    print('export: torn queue file for Bad Show', file=sys.stderr)\n"
+        "    raise SystemExit(9)\n"
+        "with open(os.path.join(season, 'Good Show - S01E01.srt'), 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('good')\n"
+        "with open(manifest, 'w', encoding='utf-8') as fh:\n"
+        "    fh.write('[]')\n"
+        "print('exported 1 of 1 completed episodes (1 unreviewed)')\n"
+        "print('  republish needed: 1 episode(s)')\n",
+        encoding="utf-8",
+    )
+    (app / "tools" / "render_readme_table.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+
+    proc = _run_publish(
+        subs,
+        tmp_path,
+        PUBLISH_APPLY="1",
+        APP_DIR=str(app),
+        SHOWS="Bad Show\nGood Show",
+    )
+
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0, out
+    committed = subprocess.run(
+        ["git", "-C", str(subs), "log", "-1", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert "subtitles/Good Show/Season 1/Good Show - S01E01.srt" in committed, out
+    assert not any("Bad Show" in name for name in committed), committed
+    remote = subprocess.run(
+        ["git", "-C", str(bare), "log", "-1", "--name-only", "--format="],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    assert not any("Bad Show" in name for name in remote), remote

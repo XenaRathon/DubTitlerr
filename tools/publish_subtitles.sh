@@ -59,6 +59,10 @@ if [ -z "$shows" ]; then
 	shows=$(find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
 fi
 
+failed_file="/tmp/dubtitlerr-publish-failed.$$"
+: >"$failed_file"
+trap 'rm -f "$failed_file"' 0
+
 echo "$shows" | while IFS= read -r show; do
 	[ -n "$show" ] || continue
 	out=$(python3 "$APP/tools/export_subtitles.py" \
@@ -67,12 +71,25 @@ echo "$shows" | while IFS= read -r show; do
 		--out "$SUBS_REPO/subtitles" \
 		--manifest "$SUBS_REPO/manifest/$show.json" \
 		--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
-		# One unreadable show must not abandon the rest of the library.
+		# One unreadable show must not abandon the rest of the library, but the
+		# failed show must never be published: record it so staging excludes it.
 		echo "publish: FAILED for $show — $out" >&2
+		printf '%s\n' "$show" >>"$failed_file"
 		continue
 	}
-	echo "$show: $(echo "$out" | tail -1)"
+	echo "$show: $(printf '%s\n' "$out" | tail -1)"
+	# Warnings (e.g. a missing or unreadable decision store) must show up in the
+	# publish log even on a successful run; tail -1 would drop them.
+	printf '%s\n' "$out" | while IFS= read -r line; do
+		case "$line" in
+		*"warning:"*) echo "$show: $line" ;;
+		esac
+	done
 done
+publish_failed=0
+if [ -s "$failed_file" ]; then
+	publish_failed=1
+fi
 
 # The README's shows table is generated from the manifests just written. Non-fatal: a stale
 # table must never block publishing the subtitles themselves. A README without the
@@ -98,25 +115,31 @@ find . -path './.git' -prune -o -type f \( \
 
 if [ -z "$(git status --porcelain)" ]; then
 	echo "publish: nothing changed — no commit"
-	exit 0
+	exit "$publish_failed"
 fi
 
-# Defense in depth: never stage a temp file even if its name was not swept above.
-git add -A -- . \
+# Defense in depth: never stage a temp file even if its name was not swept above,
+# and never stage any file belonging to a show whose export failed.
+set -- \
 	':(exclude,glob)*.tmp' \
 	':(exclude,glob)**/*.tmp' \
 	':(exclude,glob)*.dubtitlerr-extract-*' \
 	':(exclude,glob)**/.dubtitlerr-extract-*'
+while IFS= read -r failed_show; do
+	[ -n "$failed_show" ] || continue
+	set -- "$@" ":(exclude,literal)subtitles/$failed_show" ":(exclude,literal)manifest/$failed_show.json"
+done <"$failed_file"
+git add -A -- . "$@"
 n=$(git diff --cached --name-only | wc -l)
 if [ "$n" -eq 0 ]; then
 	echo "publish: nothing changed — no commit"
-	exit 0
+	exit "$publish_failed"
 fi
 if [ "${PUBLISH_APPLY:-}" != "1" ]; then
 	echo "publish: DRY RUN — $n file(s) would be committed and pushed"
 	git diff --cached --stat | tail -20
 	git reset -q
-	exit 0
+	exit "$publish_failed"
 fi
 
 git -c user.name="dubtitlerr" -c user.email="dubtitlerr@localhost" \
@@ -134,3 +157,4 @@ else
 	git push -q
 fi
 echo "publish: pushed $n file(s)"
+exit "$publish_failed"
