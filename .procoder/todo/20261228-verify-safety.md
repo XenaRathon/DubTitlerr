@@ -1,6 +1,6 @@
 # fix(glossary): verify must not trust a dead model or an invented spelling (#383 #384 #396)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -16,11 +16,13 @@ Read the repo AGENTS.md first. Fix audit items 31 (#383, names marked verified w
 
 ## Acceptance criteria
 
-- [ ] Each listed issue is fixed with a test that failed before.
-- [ ] Result says for each what changed and whether already processed episodes or existing glossaries are affected; no version is bumped.
-- [ ] `procoder check` and the Python suite pass.
+- [x] Each listed issue is fixed with a test that failed before.
+- [x] Result says for each what changed and whether already processed episodes or existing glossaries are affected; no version is bumped.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+Lead check 2026-12-28: reviewer PASS and critic PASS on 89e949df; CI green on PR #418. Residual is #417.
 
 ## Result
 
@@ -96,3 +98,19 @@ criteria 3/3 met
 
 e70ffcd reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-verify-safety/reviewer-e70ffcd.json
 criteria 3/3 met
+
+89e949d reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-verify-safety/reviewer-89e949d.json
+criteria 3/3 met
+
+1. [R1] `glossary_acquire.py:1035` — info: Residual outside Owns (already escalated by coder): accept_effect maps a human 'y' on the flagged non-wiki respelling Zorvax->Zorvaks (reason not-a-wiki-candidate) to 'hard_fix' because normal and not expansion are checked first, while the same-token-count non-wiki expansion Zorvax->Zorvaxus is 'refused'. Reproduced read-only. Nothing is auto-written and C1's requested check-order fix is complete; changing accept_effect needs glossary_acquire.py, which is outside Owns.
+2. [R2] `tests/test_resumable_verify.py:279` — info: Removed/weakened-test audit: no test functions removed (def test_ counts unchanged in all four modified pre-existing test files). This test was renamed from test_an_undecodable_reply_gives_the_same_glossary_as_before_the_journal and its expectation updated from no-match flags to pending/unverified (flagged absent, verified empty, pending == len(TERMS), checked == 0). That change is required by #383, not a weakening. Other updates (cache fixtures gaining aliases in test_glossary_bakeoff.py and test_write_json_atomic.py) match the new complete-cache shape and keep exact cache assertions.
+3. [R3] `tests/test_glossary_blocked_expansions.py:134` — info: Expectation update to note: with VERIFY_QUEUE_BLOCKED_EXPANSIONS=0, 'D' (mocked answer Monkey D. Luffy, which candidates() does not offer for single-letter D) is now queued as not-a-wiki-candidate instead of dropped as expansion-guarded, so blocked_expansions drops 2 -> 1 (common-word only). The test adds assertions on the flagged set and D's reason; queueing a non-offered canonical for review is consistent with #384 rather than a silent drop.
+
+89e949d critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-verify-safety/critic-89e949d.json
+criteria 3/3 met
+prior findings: R1 confirmed, R2 confirmed, R3 confirmed, C1 fixed, C2 fixed, C3 fixed, C4 fixed, C5 confirmed, C6 confirmed, C7 confirmed
+
+1. [C8] `glossary_verify.py:1879` — nit: When fetch_page_types returns {}, fetch_titles omits the 'page_types' key from the written cache (line 1936 'if page_types:'). wiki_metadata then logs 'wiki cache for <show> has no aliases/page_types yet; candidates rank by title alone until it refreshes' even on a freshly written complete cache (reproduced with empty page_types).
+2. [C9] `tests/test_glossary_blocked_expansions.py:142` — info: Removed/weakened-test audit: 0 test functions removed (git grep -n 'def test_' counts are 196 on both origin/main and 89e949df across the 4 modified pre-existing test files). Updating test_the_report_counts_blocked_expansions_with_a_breakdown_only_when_off after C1 moved 'D' (candidates('D', titles) == []) from expansion-guarded to not-a-wiki-candidate, dropping blocked_expansions 2 -> 1 ({'common-word': 1}). That test no longer exercises the expansion-guarded bucket of _blocked_report end-to-end via verify(), though apply_results (candidates=None, line 63) and record_decision (line 150) still cover it. The rename/update in tests/test_resumable_verify.py:279 matches #383 and is not a weakening; cache fixture updates in test_glossary_bakeoff.py and test_write_json_atomic.py keep exact byte assertions.
+3. [C10] `glossary_verify.py:1905` — info: The non-dict JSON cache crash from C6 is fixed (isinstance(c, dict) at line 1903; tested with '[]' and 'null'), while the candidates=None sharp edge remains (escalated separately for tools/glossary_consequences.py:77,170). Pre-existing: fetch_titles still catches only (OSError, ValueError), so a corrupt cache dict with non-numeric fetched_at (e.g. 'bad') raises TypeError and one missing 'titles' raises KeyError (reproduced).
+4. [C11] `glossary_verify.py:1736` — info: _FRESH_WIKI_METADATA is one-shot: a caller that invokes fetch_titles on incomplete aliases without calling wiki_metadata (e.g. glossary_acquire.episode_admission_titles fallback at glossary_acquire.py:1231-1232) leaves an entry in module memory until the next call for that (api, cache) pair, and a second wiki_metadata call without re-calling fetch_titles falls back to any stale disk cache (reproduced: call #1 returned ({}, {'NewT': 'character'}), call #2 returned ({'OldA': 'OldT'}, {'OldT': 'entity'})).
