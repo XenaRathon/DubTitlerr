@@ -15,6 +15,7 @@
     Menu,
     Play,
     RefreshCw,
+    RotateCcw,
     Save,
     Search,
     ShieldCheck,
@@ -36,13 +37,14 @@
   import { canonicalHash, hashFor, parseHash, parseSettingsCategory } from './lib/route.js';
   import { isSaveShortcut } from './lib/settingsModel.js';
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
-  import type { Draft, Entry, Episode, SaveResult, Shared, Verdict } from './types';
+  import type { Draft, Entry, Episode, RemovedLine, SaveResult, Shared, Verdict } from './types';
   import {
     applySummary,
     blockingCorrection,
     changedWordCount,
     diffParts,
     nextOpenIndex,
+    removeReasonLabel,
     removeReasons,
     riskLabels,
     timecode,
@@ -82,6 +84,7 @@
   let entries = $state<Entry[]>([]);
   let sidecarMissing = $state(false);
   let sidecarName = $state('');
+  let removedLines = $state<RemovedLine[]>([]);
   let shared = $state<Shared[]>([]);
   let drafts = $state<Record<string, Draft>>({});
   let activeId = $state('');
@@ -146,7 +149,11 @@
     sortEpisodes(
       episodes.filter(
         (ep) =>
-          (showRefused || ep.admitted > 0 || ep.missing_sidecar) &&
+          (showRefused ||
+            ep.admitted > 0 ||
+            ep.missing_sidecar ||
+            (ep.removed ?? 0) > 0 ||
+            (ep.restoring ?? 0) > 0) &&
           (show === 'all' || ep.show === show) &&
           `${ep.show} ${ep.name} ${ep.season}`.toLowerCase().includes(query.toLowerCase()),
       ),
@@ -385,10 +392,12 @@
       name: string;
       missing_sidecar?: boolean;
       missing_sidecar_name?: string;
+      removals?: RemovedLine[];
     }>('/api/episode?stem=' + encodeURIComponent(ep.stem));
     entries = data.entries;
     sidecarMissing = !!data.missing_sidecar;
     sidecarName = data.missing_sidecar_name ?? '';
+    removedLines = data.removals ?? [];
     selected = ep;
     activeId = entries[0]?.id ?? '';
     saveError = '';
@@ -412,6 +421,7 @@
     stopAudio();
     sidecarMissing = false;
     sidecarName = '';
+    removedLines = [];
     try {
       await loadEpisode(ep);
       order = storedLineSort();
@@ -573,6 +583,22 @@
       loading = false;
     }
   }
+  async function restoreRemoved(id: string) {
+    if (!selected || saving || loading) return;
+    saving = true;
+    error = '';
+    message = '';
+    try {
+      await api<{ restored: boolean }>('/api/restore', { stem: selected.stem, id });
+      await loadEpisode(selected);
+      await loadIndex();
+      message = 'Removed line restored. Apply saved decisions to bring it back to the subtitle.';
+    } catch (exc) {
+      report(exc);
+    } finally {
+      saving = false;
+    }
+  }
   async function redeliver() {
     if (!selected || saving || loading) return;
     saving = true;
@@ -609,6 +635,7 @@
         { stem: selected.stem },
       );
       const summary = applySummary(result);
+      await loadIndex();
       message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);
@@ -716,6 +743,7 @@
     entries = [];
     sidecarMissing = false;
     sidecarName = '';
+    removedLines = [];
     shared = [];
     episodes = [];
     selected = null;
@@ -910,10 +938,18 @@
                   >
                     <span class="episode-copy">
                       <strong>{ep.name}</strong><small>
-                        {ep.season}{ep.refused ? ` · ${ep.refused} turned down` : ''}
+                        {ep.season}{ep.refused ? ` · ${ep.refused} turned down` : ''}{ep.removed
+                          ? ` · ${ep.removed} removed`
+                          : ''}{ep.restoring ? ' · restore pending' : ''}
                       </small>
                     </span><span class="episode-pill">
-                      {ep.missing_sidecar ? 'subtitle missing' : `${ep.pending} left`}
+                      {ep.missing_sidecar
+                        ? 'subtitle missing'
+                        : ep.pending > 0
+                          ? `${ep.pending} left`
+                          : ep.restoring
+                            ? 'restore pending'
+                            : `${ep.removed ?? 0} removed`}
                     </span>
                   </button>{:else}<div class="empty-small">
                     <Inbox size={28} />
@@ -1205,6 +1241,43 @@
                       : 'No undecided repairs remain in this view.'}
                   </p>
                 </div>{/if}
+            {/if}
+            {#if view === 'inbox' && selected && !loading && removedLines.length > 0}
+              <section class="removed-lines" aria-labelledby="removed-lines-heading">
+                <div class="removed-head">
+                  <h3 id="removed-lines-heading">Removed lines</h3>
+                  <span class="badge neutral">{removedLines.length}</span>
+                </div>
+                <p class="removed-hint">
+                  Left out of this episode's subtitles. Restoring one brings it back on the next apply.
+                </p>
+                <ul class="removed-list">
+                  {#each removedLines as line (line.id)}
+                    <li class="removed-line">
+                      <div class="removed-copy">
+                        <span class="timecode">
+                          {line.line_start !== null ? timecode(line.line_start) : 'no time'}
+                        </span>
+                        <p>{line.text}</p>
+                        {#if line.reason}<span class="badge neutral">
+                            {removeReasonLabel(line.reason)}
+                          </span>{/if}
+                        {#if line.note}<small>{line.note}</small>{/if}
+                      </div>
+                      <button
+                        class="secondary restore-button"
+                        onclick={() => restoreRemoved(line.id)}
+                        disabled={saving || loading}
+                        aria-label={`Restore line at ${
+                          line.line_start !== null ? timecode(line.line_start) : 'no time'
+                        }: ${line.text}`}
+                      >
+                        <RotateCcw size={15} />Restore line
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              </section>
             {/if}
             <footer class="save-bar">
               <div>

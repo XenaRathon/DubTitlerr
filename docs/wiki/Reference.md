@@ -768,6 +768,8 @@ card profile, reading speed included.
 
 `remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review, unless another verdict already settles that text.
 
+Restoring a removed line is named by the removal's stable id (a hash of its episode tail, normalised text pair and line start, never a list position) via `POST /api/restore`. It removes that one entry from `removals` and records a pending restore in a separate `restores` list in the same store; it adds nothing to `decisions`. The next Apply (`review_apply.apply_episode`) counts the restored line as changed, writes it back, and clears the pending restore only after the successful write, so a restore survives a server restart and a failed Apply. Episodes whose only stored activity is a removal or a pending restore are listed by `/api/episodes` with unchanged `pending`/`admitted`/`refused` counts.
+
 **Normalisation for matching:** case and runs of whitespace are folded; the curly apostrophe
 `'` is folded to `'`. **Punctuation is otherwise kept** — it is part of a line's identity.
 
@@ -797,6 +799,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
 | GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
 | POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
+| POST   | `/api/restore`            | `user`    | Restore one removed line by its stable id; the next apply brings it back                                     |
 | POST   | `/api/apply`              | `user`    | Rewrite subtitle, drop done stamp for re-mux and queue its rebuild                                           |
 | GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
 | GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |

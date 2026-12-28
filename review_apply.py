@@ -281,7 +281,10 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     words_doc = read_words(stem)
     removals = decisions.removals_for(store, stem)
     removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, rows)
-    out_rows, texts, changed, removed = [], [], 0, 0
+    restores = decisions.restores_for(store, stem)
+    restored_cards, unmatched_restores = decisions.match_removals_to_cards(restores, rows)
+    matched_restores = [r for r in restores if not any(r is u for u in unmatched_restores)]
+    out_rows, texts, changed, removed, restored = [], [], 0, 0, 0
     for index, c in enumerate(rows):
         orig = (c or {}).get("text", "")
         start, end = float(c.get("start", 0)), float(c.get("end", 0))
@@ -291,6 +294,9 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             removed += 1
             changed += 1
             continue
+        restored_here = index in restored_cards
+        if restored_here:
+            restored += 1
         want = orig
         ruled = decisions.for_orig(store, orig) if orig else []
         if ruled:
@@ -317,18 +323,32 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
                 )
                 if split is not None:
                     want = split
+        elif restored_here:
+            # Removing the only removal changes no text verdict, so without this a restored
+            # line would count as nothing changed and apply would write nothing.
+            changed += 1
         out_rows.append(c)
         texts.append(want)
 
     res["cards"] = len(rows)
     res["changed"] = changed
     res["removed"] = removed
+    res["restored"] = restored
     res["removals_unmatched"] = len(unmatched_removals)
+    res["restores_unmatched"] = len(unmatched_restores)
+    warnings = []
     if unmatched_removals:
-        res["warning"] = (
+        warnings.append(
             f"{len(unmatched_removals)} saved line removal(s) matched no card in this episode;"
             " the line may have changed and needs a decision again"
         )
+    if unmatched_restores:
+        warnings.append(
+            f"{len(unmatched_restores)} restored line(s) matched no card in this episode;"
+            " the line may have changed and the restore stays pending"
+        )
+    if warnings:
+        res["warning"] = " ".join(warnings)
     if rows and not out_rows:
         # A zero-byte .srt is not a deliverable: signs/mux expect dialogue cues, and an empty
         # sidecar makes the episode look successfully assembled with nothing in it. Refuse
@@ -373,6 +393,11 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         os.remove(stamp)
         res["stamp_dropped"] = True
     common.remove_own_delivered_sidecar(stem, old_stamp)
+    consume_ids = [r.get("removal_id") or decisions.removal_id(r) for r in matched_restores]
+    consume_ids = [rid for rid in consume_ids if rid]
+    if consume_ids:
+        decisions.consume_restores(store, consume_ids)
+        res["_consume_restores"] = consume_ids
     return res
 
 
@@ -427,6 +452,13 @@ def main(argv=None):
                 unresolved_shows.add(show_key)
                 log(f"  WARNING: no decision store resolves for {show_key or stem} — check GLOSSARY_DIR/DECISIONS_DIR")
         res = apply_episode(stem, store, apply=a.apply, root=root)
+        consume_ids = res.pop("_consume_restores", None)
+        if consume_ids and not res.get("error") and show:
+            ddir = decisions.DECISIONS_DIR
+            with decisions.locked(show, ddir):
+                fresh = decisions.load(show, ddir)
+                if decisions.consume_restores(fresh, consume_ids) and not decisions.save(fresh, show, ddir):
+                    log(f"  WARNING: the consumed restore could not be cleared from the store for {os.path.basename(stem)}")
         if res.get("error"):
             refused += 1
             log(f"  REFUSED {os.path.basename(stem)}: {res['error']}")

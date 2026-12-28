@@ -11,6 +11,16 @@ export interface Episode {
   oldest_pending_at?: string | null;
   missing_sidecar?: boolean;
   missing_sidecar_name?: string;
+  removed?: number;
+  restoring?: number;
+}
+export interface RemovedLine {
+  id: string;
+  text: string;
+  line_start: number | null;
+  line_end?: number | null;
+  reason?: string;
+  note?: string;
 }
 export interface Entry {
   id: string;
