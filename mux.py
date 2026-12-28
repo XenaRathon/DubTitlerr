@@ -1101,6 +1101,10 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
     if not isinstance(cards, list) or not cards:
         log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: {os.path.basename(conf_path)} holds no cards")
         return False
+    problem = decisions.card_start_problem(cards)
+    if problem:
+        log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: {problem}")
+        return False
     try:
         store, _ = decisions.decisions_for(video)
         removed, _ = decisions.match_removals_to_cards(decisions.removals_for(store, stem), cards)
@@ -1152,7 +1156,7 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
                         line_start=start,
                         line_end=end,
                         queue=queued,
-                        source_start=card.get("source_start", start),
+                        source_start=decisions.card_source_times(card)[0],
                     )
                 except Exception as e:  # noqa: BLE001 - refuse rather than guess a human wording
                     log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: decision lookup failed ({e})")

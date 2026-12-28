@@ -444,13 +444,15 @@ def _store_for(stem: str, cache: dict) -> dict:
 
 
 def _card_rows(stem: str) -> list:
-    """This episode's stored cards, for display only; empty when unreadable."""
+    """This episode's stored cards, for display only; empty when unreadable or malformed."""
     try:
         with open(common.out_path(stem + CONF_SUFFIX), encoding="utf-8") as f:
             cards = json.load(f)
     except (OSError, ValueError, TypeError):
         return []
-    return [c for c in cards if isinstance(c, dict)] if isinstance(cards, list) else []
+    if not isinstance(cards, list) or decisions.card_start_problem(cards):
+        return []
+    return [c for c in cards if isinstance(c, dict)]
 
 
 def _removed_lines(stem: str, removals: list) -> list:
@@ -900,6 +902,8 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     show = show_for(ep)
     record_key = _episode_key(ep, show)
     plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
+    if plan.get("error"):
+        return {"error": plan["error"]}
     record, notice, _key, needs_save = _record_snapshot(ep, show, store, plan, items, create=False)
     if needs_save and show:
         with _WRITE_LOCK:
@@ -907,6 +911,8 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
             with decisions.locked(show, ddir):
                 fresh = decisions.load(show, ddir)
                 plan = review_apply.plan_lines(ep, fresh, items, record_key=record_key)
+                if plan.get("error"):
+                    return {"error": plan["error"]}
                 record, notice, _key, needs_save = _record_snapshot(ep, show, fresh, plan, items, create=False)
                 if needs_save:
                     decisions.save(fresh, show, ddir)
@@ -1149,11 +1155,12 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                         if decisions.key(card.get("text", "")) != decisions.key(orig_text):
                             continue
                         if full_entry:
+                            source_start, source_end = decisions.card_source_times(card)
                             card_identity = decisions.card_identity(
                                 ep,
                                 card.get("text", ""),
-                                card.get("source_start", card.get("start")),
-                                card.get("source_end", card.get("end")),
+                                source_start,
+                                source_end,
                             )
                             if entry_identity is None or card_identity != entry_identity:
                                 continue
@@ -1407,6 +1414,8 @@ def handle_lines(stem: str, line_decisions) -> dict:
                 return plan, rec, notice, key, queued, queued_indices
 
             plan, rec, notice, key, queued, queued_indices = compute()
+            if plan.get("error"):
+                return {"saved": 0, "errors": [{"id": None, "error": plan["error"]}], "error": plan["error"], "show": show}
 
             def persist_current():
                 store.setdefault("review_records", {})[key] = rec
@@ -1552,6 +1561,12 @@ def handle_declare(stem: str) -> dict:
             queued = _open_queue(ep, store)
             record_key = _episode_key(ep, show)
             plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
+            if plan.get("error"):
+                return {
+                    "declared": False,
+                    "error": plan["error"],
+                    "review": {"can_declare": False, "blocked_reason": plan["error"], "declared_reviewed": None},
+                }
             had_prior = (
                 isinstance((store.get("review_records") or {}).get(_episode_key(ep, show)), dict)
                 if isinstance(store.get("review_records"), dict)
@@ -1827,7 +1842,7 @@ def preview_audio(body: dict) -> tuple:
             return 404, {"error": "episode evidence unavailable"}
         with conf_path.open(encoding="utf-8") as f:
             cards = json.load(f)
-        if not isinstance(cards, list) or not isinstance(entry, dict):
+        if not isinstance(cards, list) or not isinstance(entry, dict) or decisions.card_start_problem(cards):
             raise ValueError
         matches = [
             c

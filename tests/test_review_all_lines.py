@@ -872,25 +872,19 @@ def test_card_ruling_requires_both_ends_and_mux_does_not_apply_after_end_change(
     assert "Yes, sir." not in srt and body in srt
 
 
-def test_removing_two_cards_sharing_a_start_keeps_both_by_their_ends(tmp_path, monkeypatch):
-    """C5: removal identity and dedupe include the card end."""
+def test_conf_with_two_cards_sharing_a_start_is_refused(tmp_path, monkeypatch):
+    """K4: reflow/card_split never give two cards one start; a conf that breaks it is refused."""
     cards = [
         {"start": 6.0, "end": 8.0, "text": "Yes."},
         {"start": 6.0, "end": 9.0, "text": "Yes."},
     ]
     stem = _setup_episode(tmp_path, monkeypatch, cards, [])
-    first = rs.handle_episode(stem)["lines"][0]
-    assert rs.handle_lines(stem, [{"id": first["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    plan = review_apply.plan_lines(stem, {})
+    assert "start" in (plan.get("error") or "") and plan["cards"] == []
+    applied = review_apply.apply_episode(stem, {}, apply=True)
+    assert "start" in (applied.get("error") or "")
     opened = rs.handle_episode(stem)
-    assert len(opened["lines"]) == 1
-    second = opened["lines"][0]
-    res = rs.handle_lines(stem, [{"id": second["id"], "verdict": "remove", "reason": "lyrics"}])
-    assert res["saved"] == 1 and not res["errors"], res
-    store = _store()
-    removals = decisions.removals_for(store, stem)
-    assert sorted(r.get("line_end") for r in removals) == [8.0, 9.0]
-    assert len({decisions.removal_id(r) for r in removals}) == 2
-    assert rs.handle_episode(stem)["removals"] and len(rs.handle_episode(stem)["removals"]) == 2
+    assert "start" in (opened.get("error") or "")
 
 
 def test_accept_ruling_agrees_between_plan_and_apply(tmp_path, monkeypatch):
@@ -935,3 +929,100 @@ def test_apply_after_a_card_change_with_nothing_left_to_apply_refreshes_the_reco
     opened = rs.handle_episode(stem)
     assert opened["review"]["can_declare"] is True, opened["review"]
     assert rs.handle_declare(stem)["declared"] is True
+
+
+# --- critic e36d58a fix round: K1 unmatched saved changes, invariant refusal, K5 null timing ---
+
+
+def test_apply_does_not_refresh_record_while_a_saved_removal_is_unmatched(tmp_path, monkeypatch):
+    """K1(1): an unmatched removal must not clear the stale_apply blocker."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    _apply(stem)
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.0, "end": 8.0, "text": "Yeah."}, {"start": 10.0, "end": 12.0, "text": "No."}])
+    )
+    applied = _apply(stem)
+    assert applied["changed"] == 0 and applied["removals_unmatched"] == 1
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    asserted = rs.handle_declare(stem)
+    assert asserted["declared"] is False
+
+
+def test_apply_does_not_refresh_record_while_a_saved_restore_is_unmatched(tmp_path, monkeypatch):
+    """K1(2): a pending restore that matches no card must not clear stale_apply."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    _apply(stem)
+    removal = rs.handle_episode(stem)["removals"][0]
+    assert rs.handle_restore(stem, removal["id"])["restored"] is True
+    Path(stem + rs.CONF_SUFFIX).write_text(
+        json.dumps([{"start": 6.2, "end": 8.2, "text": "Yes."}, {"start": 10.0, "end": 12.0, "text": "No."}])
+    )
+    applied = _apply(stem)
+    assert applied["changed"] == 0 and applied["restores_unmatched"] == 1
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    asserted = rs.handle_declare(stem)
+    assert asserted["declared"] is False
+
+
+def test_apply_does_not_refresh_record_while_a_saved_correction_is_unmatched_in_the_srt(tmp_path, monkeypatch):
+    """K1(3): a card text change leaves the old correction in the .srt; apply must not clear it."""
+    cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    _apply(stem)
+    Path(stem + rs.CONF_SUFFIX).write_text(json.dumps([{"start": 6.0, "end": 8.0, "text": "Yeah."}]))
+    applied = _apply(stem)
+    assert applied["changed"] == 0
+    assert "Yes, sir." in Path(stem + ".eng.dubtitles.srt").read_text()
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    asserted = rs.handle_declare(stem)
+    assert asserted["declared"] is False
+
+
+def test_null_source_timing_falls_back_to_display_timing_in_queue_matching(tmp_path, monkeypatch):
+    """K5: an explicit null source_start/source_end falls back to start/end, not None."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "source_start": None, "source_end": None, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "source_start": None, "source_end": None, "text": "Yes."},
+    ]
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "Yes.",
+        "proposed_text": "Yes!",
+        "source_start": 6.0,
+        "source_end": 8.0,
+    }
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [entry])
+    raw = [{**c, "original_text": c["text"], "episode": stem} for c in cards]
+    assert review_apply.queued_card_indices(
+        raw,
+        [{"original_text": "Yes.", "proposed_text": "Yes!", "source_start": 6.0, "source_end": 8.0}],
+    ) == {0}
+    opened = rs.handle_episode(stem)
+    assert opened["lines"][0]["queued"] is True and opened["lines"][1]["queued"] is False
+    queued = opened["entries"][0]
+    res = rs.handle_decide_batch(stem, [{"index": queued["index"], "id": queued["id"], "verdict": "accept"}])
+    assert res["saved"] == 1 and not res["errors"], res
+    decision = _store()["decisions"][0]
+    assert decision.get("line_start") == 6.0
+    assert rs.handle_episode(stem)["entries"] == []

@@ -264,6 +264,30 @@ def _read_conf_rows(stem: str):
     return rows if isinstance(rows, list) else None
 
 
+def _unmatched_card_rulings(store: dict, stem: str, rows: list) -> list:
+    """Saved card-scoped corrections for this episode that name no current card."""
+    matched = {
+        decisions.card_identity(stem, card.get("text", ""), card.get("start"), card.get("end"))
+        for card in rows
+        if isinstance(card, dict)
+    }
+    out = []
+    for entry in store.get("card_rulings", []) if isinstance(store, dict) else []:
+        if not isinstance(entry, dict) or not decisions._same_episode(entry.get("episode", ""), stem):
+            continue
+        ident = decisions.card_identity(
+            entry.get("episode"), entry.get("orig", ""), entry.get("line_start"), entry.get("line_end")
+        )
+        if ident is None or ident not in matched:
+            out.append(entry)
+    return out
+
+
+def _apply_record(store: dict, key: str):
+    records = store.get("review_applies")
+    return records.get(key) if isinstance(records, dict) else None
+
+
 _SRT_TIME = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)")
 
 
@@ -387,11 +411,12 @@ def queued_card_indices(cards: list, queue: list, episode: str | None = None) ->
                 for i in matches:
                     card = cards[i]
                     card_episode = card.get("episode") or entry.get("episode") or episode
+                    source_start, source_end = decisions.card_source_times(card)
                     identity = decisions.card_identity(
                         card_episode,
                         entry.get("original_text", ""),
-                        card.get("source_start", card.get("start")),
-                        card.get("source_end", card.get("end")),
+                        source_start,
+                        source_end,
                     )
                     if identity is not None and identity == decisions.card_identity(
                         card_episode, entry.get("original_text", ""), entry_start, entry_end
@@ -441,8 +466,22 @@ def plan_lines(
             "expectations": [],
             "signature": _apply_signature([], []),
         }
+    problem = decisions.card_start_problem(rows)
+    if problem:
+        return {
+            "cards": [],
+            "unfittable": [],
+            "removed": 0,
+            "unapplied": [],
+            "expectations": [],
+            "signature": _apply_signature([], []),
+            "error": problem,
+        }
     removals = decisions.removals_for(store, stem)
-    removed_cards, _unmatched = decisions.match_removals_to_cards(removals, rows)
+    removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, rows)
+    restores = decisions.restores_for(store, stem)
+    _restored_cards, unmatched_restores = decisions.match_removals_to_cards(restores, rows)
+    unmatched_rulings = _unmatched_card_rulings(store, stem, rows)
     words_doc = None
     cards, unfittable, disk_expect = [], [], []
     for index, c in enumerate(rows):
@@ -550,6 +589,15 @@ def plan_lines(
         elif disk_expect:
             # No Apply record yet (an older install): only the sidecar on disk can speak.
             unapplied = _missing_on_disk(stem, disk_expect)
+    blockers = []
+    if unmatched_removals:
+        blockers.append({"kind": "unmatched_removal"})
+    if restores:
+        blockers.append({"kind": "restore_pending"})
+    if unmatched_rulings:
+        blockers.append({"kind": "unmatched_correction"})
+    if blockers:
+        unapplied = list(unapplied) + blockers
     return {
         "cards": cards,
         "unfittable": unfittable,
@@ -596,8 +644,13 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     if not isinstance(rows, list):
         res["error"] = "conf.json is not a list of cards"
         return res
+    problem = decisions.card_start_problem(rows)
+    if problem:
+        res["error"] = problem
+        return res
 
-    applied_signature = plan_lines(stem, store, check_disk=False)["signature"]
+    applied_plan = plan_lines(stem, store, check_disk=False)
+    applied_signature = applied_plan["signature"]
     # card_split's word-alignment path only; None on any episode with no usable sidecar,
     # which degrades every card to the proportional fallback, same as it always has.
     words_doc = read_words(stem)
@@ -606,6 +659,7 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     restores = decisions.restores_for(store, stem)
     restored_cards, unmatched_restores = decisions.match_removals_to_cards(restores, rows)
     matched_restores = [r for r in restores if not any(r is u for u in unmatched_restores)]
+    unmatched_rulings = _unmatched_card_rulings(store, stem, rows)
     out_rows, texts, changed, removed, restored = [], [], 0, 0, 0
     for index, c in enumerate(rows):
         orig = (c or {}).get("text", "")
@@ -692,6 +746,18 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         return res
     if not changed or not apply:
         if apply and not changed and _apply_record_matches(store, episode_key(stem), applied_signature) is False:
+            previous = _apply_record(store, episode_key(stem))
+            empty_changes = _apply_signature([], [])["changes_sha256"]
+            previous_changes = previous.get("changes_sha256") if isinstance(previous, dict) else None
+            if (
+                unmatched_removals
+                or unmatched_restores
+                or unmatched_rulings
+                or applied_plan.get("unfittable")
+                or _missing_on_disk(stem, applied_plan["expectations"])
+                or (previous_changes not in (None, empty_changes) and previous_changes != applied_signature["changes_sha256"])
+            ):
+                return res
             record = {
                 **applied_signature,
                 "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -740,12 +806,13 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     if consume_ids:
         decisions.consume_restores(store, consume_ids)
         res["_consume_restores"] = consume_ids
-    record = {
-        **applied_signature,
-        "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-    }
-    store.setdefault("review_applies", {})[episode_key(stem)] = dict(record)
-    res["_review_apply"] = record
+    if not (unmatched_removals or unmatched_restores or unmatched_rulings or applied_plan.get("unfittable")):
+        record = {
+            **applied_signature,
+            "applied_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
+        store.setdefault("review_applies", {})[episode_key(stem)] = dict(record)
+        res["_review_apply"] = record
     return res
 
 

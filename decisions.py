@@ -117,6 +117,15 @@ def card_identity(episode, text, start, end):
     Every part is required: no optional end, no partial identity. Times are compared at
     SRT's millisecond resolution. Returns None when any part is missing or unusable so a
     caller can fail closed instead of matching a wider card than the one named.
+
+    INVARIANT: cards in one episode never share a start. ``reflow.time_cards()`` keeps card
+    starts strictly ordered and at least ``reflow.MIN_GAP`` apart (pinned by
+    tests/test_reflow_properties.py::test_whole_list_invariants and the tail test), and
+    ``card_split.find_legal_split()`` puts the second half at ``mid + reflow.MIN_GAP``
+    (pinned by tests/test_card_split.py::test_find_legal_split_places_min_gap_between_the_two_halves).
+    So within one episode the start identifies the occurrence; ``end`` is carried to notice
+    a card whose window changed, and a conf.json whose cards share a start is malformed and
+    must be refused by its loader (see :func:`card_start_problem`).
     """
     ep = _episode_tail(episode)
     o = key(text)
@@ -125,6 +134,36 @@ def card_identity(episode, text, start, end):
     if not ep or not o or s is None or e is None:
         return None
     return (ep, o, int(round(s * 1000)), int(round(e * 1000)))
+
+
+def card_start_problem(cards) -> str | None:
+    """Why ``cards`` breaks the one-card-one-start invariant, or None when it holds."""
+    if not isinstance(cards, list):
+        return "cards is not a list"
+    seen: dict[int, int] = {}
+    for index, card in enumerate(cards):
+        if not isinstance(card, dict):
+            continue
+        start = _optional_number(card.get("start"))
+        if start is None:
+            continue
+        slot = int(round(start * 1000))
+        if slot in seen:
+            return f"conf cards {seen[slot]} and {index} share start {start:g}s; cards in one episode must have unique starts"
+        seen[slot] = index
+    return None
+
+
+def card_source_times(card: dict) -> tuple:
+    """``(source_start, source_end)`` with an explicit null/omitted field falling back to
+    the display timing, the same normalisation plan_lines() uses."""
+    if not isinstance(card, dict):
+        return (None, None)
+    source_start = _optional_number(card.get("source_start"))
+    source_end = _optional_number(card.get("source_end"))
+    start = _optional_number(card.get("start"))
+    end = _optional_number(card.get("end"))
+    return (start if source_start is None else source_start, end if source_end is None else source_end)
 
 
 def removal_line_matches(entry: dict, line_start) -> bool:

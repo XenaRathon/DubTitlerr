@@ -1569,6 +1569,11 @@ def _process_episode(conf_path):
         write_stage(stem, "repair", "ok", "no-srt" if not os.path.exists(srt) else "no-conf")
         return "skip"
     conf = json.load(open(conf_path))
+    problem = decisions.card_start_problem(conf)
+    if problem:
+        log(f"  REFUSED {os.path.basename(stem)}: {problem}")
+        write_stage(stem, "repair", "refused", problem)
+        return "refused"
     # For card_split's word-alignment path only (see card_split.card_words). None on any episode
     # whose sidecar is missing/stale/version-mismatched -- word-alignment then degrades to
     # the proportional fallback for every card, same as it always has.
