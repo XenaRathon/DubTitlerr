@@ -1430,10 +1430,17 @@ def eng_sub_streams(video, sub_langs):
     return [idx for idx, _title in eng_sub_tracks(video, sub_langs)]
 
 
+class SubtitleProbeError(RuntimeError):
+    """ffprobe could not read the video's subtitle streams (a failure, not an empty list)."""
+
+
 def eng_sub_tracks(video, sub_langs):
     """``(index, title)`` for each usable English ASS/SSA stream — the shared probe behind
     eng_sub_streams() and signs_sub_streams(). Only the latter needs the title, but both
-    must apply the same is_our_track() exclusion, so the filtering lives in one place."""
+    must apply the same is_our_track() exclusion, so the filtering lives in one place.
+
+    Raises SubtitleProbeError when ffprobe fails or times out: an empty list means the probe
+    succeeded and the video has no usable streams."""
     try:
         r = subprocess.run(
             [
@@ -1453,10 +1460,12 @@ def eng_sub_tracks(video, sub_langs):
             stdin=subprocess.DEVNULL,
             timeout=90,
         )
+        if getattr(r, "returncode", 0):
+            raise RuntimeError(f"ffprobe exited {r.returncode}: {getattr(r, 'stderr', '') or ''}".strip())
         streams = json.loads(r.stdout).get("streams", [])
     except Exception as e:
         log("ffprobe failed:", video, e)
-        return []
+        raise SubtitleProbeError(f"ffprobe failed for {video}: {e}") from e
     out = []
     for st in streams:
         if st.get("codec_name") not in ("ass", "ssa"):
@@ -1755,19 +1764,28 @@ def extract_sub(video, idx, out):
                 return True
         note_ssh_fallback(ssh_host, last_rc, last_tail, remote_video)
 
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", "-c:s", "copy", out],
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=180,
-    )
+    def _run_extract(cmd):
+        try:
+            subprocess.run(
+                cmd,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=180,
+            )
+            return True
+        except Exception as e:
+            log("ffmpeg extract failed:", video, idx, e)
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+            return False
+
+    if not _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", "-c:s", "copy", out]):
+        return False
     if not (os.path.exists(out) and os.path.getsize(out) > 0):
-        subprocess.run(
-            ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", out],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=180,
-        )
+        if not _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", out]):
+            return False
     return os.path.exists(out) and os.path.getsize(out) > 0
 
 

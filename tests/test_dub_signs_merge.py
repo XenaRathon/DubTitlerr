@@ -1767,3 +1767,60 @@ def test_attachment_extraction_reads_a_real_ffmpeg_attached_font(tmp_path):
     if made.returncode != 0:
         pytest.skip("ffmpeg cannot create an MKV fixture here: " + made.stderr.strip())
     assert "Gandhi Sans" in dsm.read_attachment_families(str(video))
+
+
+# --- probe/extraction failures are not no-signs and must be retried ------------
+
+
+def test_probe_failure_is_not_recorded_as_no_signs(tmp_path, monkeypatch):
+    common.OUTPUT_ROOT = ""
+    srt = str(tmp_path / ("ep" + dsm.SUFFIX))
+    open(srt, "w").close()
+    stem = srt[: -len(dsm.SUFFIX)]
+    monkeypatch.setattr(dsm, "find_video", lambda s: str(tmp_path / "ep.mkv"))
+
+    def boom(video, langs):
+        raise common.SubtitleProbeError("ffprobe timed out")
+
+    monkeypatch.setattr(dsm, "signs_sub_streams", boom)
+
+    assert dsm.process_one(srt) == "probe-failed"
+    rec = common.read_stages(stem)["signs"]
+    assert (rec["outcome"], rec["detail"]) == ("build-error", "probe-failed")
+    assert os.path.exists(srt), "the srt must stay so the next pass retries"
+    assert not os.path.exists(stem + ".eng.dubtitles.ass")
+
+
+def test_extraction_timeout_is_a_build_error_and_keeps_the_srt(tmp_path, monkeypatch):
+    common.OUTPUT_ROOT = ""
+    srt = str(tmp_path / ("ep" + dsm.SUFFIX))
+    open(srt, "w").close()
+    stem = srt[: -len(dsm.SUFFIX)]
+    monkeypatch.setattr(dsm, "find_video", lambda s: str(tmp_path / "ep.mkv"))
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+
+    def boom(video, idx, out):
+        raise subprocess.TimeoutExpired("ffmpeg", 180)
+
+    monkeypatch.setattr(dsm, "extract", boom)
+
+    assert dsm.process_one(srt) == "extract-failed"
+    rec = common.read_stages(stem)["signs"]
+    assert (rec["outcome"], rec["detail"]) == ("build-error", "extract-failed")
+    assert os.path.exists(srt), "the srt must stay so the next pass retries"
+
+
+def test_partial_stream_extraction_failure_is_not_recorded_as_done(tmp_path, monkeypatch):
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nDub line\n\n", encoding="utf-8")
+    track = _sign_track()
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0, 1])
+
+    def extract(video, idx, out):
+        if idx == 0:
+            track.save(out)
+            return True
+        return False
+
+    monkeypatch.setattr(dsm, "extract", extract)
+    assert dsm.build("fake.mkv", str(dub_srt), str(tmp_path / "out.ass")) == ("extract-failed", 0, 0)

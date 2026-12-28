@@ -13,6 +13,7 @@ TRACK_NAME marker + stream_title()/is_our_track() helpers, eng_sub_streams()'s e
 
 import json
 import os
+import subprocess
 import tempfile
 import types
 
@@ -1013,3 +1014,44 @@ def test_heartbeat_write_is_atomic_no_tmp_file_left_behind(tmp_path, monkeypatch
 
     assert path.exists()
     assert list(tmp_path.glob("*.tmp")) == [], "the mkstemp temp file must be replaced, not left behind"
+
+
+# --- probe/extraction failures are not empty results ---------------------------
+
+
+def test_eng_sub_tracks_raises_a_probe_error_on_failure(monkeypatch):
+    def boom(cmd, **kw):
+        raise OSError("ffprobe not found")
+
+    monkeypatch.setattr(common, "subprocess", types.SimpleNamespace(run=boom, DEVNULL=-3))
+    with pytest.raises(common.SubtitleProbeError):
+        common.eng_sub_tracks("fake.mkv", {"eng"})
+
+
+def test_eng_sub_tracks_raises_a_probe_error_on_timeout(monkeypatch):
+    def boom(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+
+    monkeypatch.setattr(common, "subprocess", types.SimpleNamespace(run=boom, DEVNULL=-3))
+    with pytest.raises(common.SubtitleProbeError):
+        common.signs_sub_streams("fake.mkv", {"eng"})
+
+
+def test_eng_sub_tracks_raises_on_nonzero_ffprobe_exit(monkeypatch):
+    def bad(cmd, **kw):
+        return types.SimpleNamespace(stdout="", stderr="boom", returncode=1)
+
+    monkeypatch.setattr(common, "subprocess", types.SimpleNamespace(run=bad, DEVNULL=-3))
+    with pytest.raises(common.SubtitleProbeError):
+        common.eng_sub_tracks("fake.mkv", {"eng"})
+
+
+def test_extract_sub_timeout_returns_false_instead_of_raising(tmp_path, monkeypatch):
+    monkeypatch.setattr(common, "resolve_ssh_remote", lambda v: None)
+
+    def boom(cmd, **kw):
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 0))
+
+    monkeypatch.setattr(common.subprocess, "run", boom)
+    out = tmp_path / "s.ass"
+    assert common.extract_sub(str(tmp_path / "ep.mkv"), 1, str(out)) is False
