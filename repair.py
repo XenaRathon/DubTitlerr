@@ -1305,6 +1305,7 @@ def _card_ruling(c, store, stem, queued):
         line_start=c.get("start"),
         queue=queued,
         source_start=c.get("source_start", c.get("start")),
+        line_end=c.get("end"),
     )
 
 
@@ -1385,7 +1386,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             c["_split"] = split
         c["text"] = text
         return "rescued"
-    if decisions.for_orig(store, c["text"], include_card_scoped=False):
+    if decisions.for_orig(store, c["text"]):
         unresolved.record(
             stem,
             "repair",
@@ -1639,7 +1640,7 @@ def _process_episode(conf_path):
     # example the confidence threshold or glossary changed since review). Those cards need no
     # model call; they still have to reach the render pass instead of the early clean exit.
     ruled_non_targets = []
-    if DECISIONS_APPLY and store.get("decisions"):
+    if DECISIONS_APPLY and (store.get("decisions") or store.get("card_rulings")):
         for i, c in enumerate(conf):
             if not removed_flags[i] and not is_target(c, gloss) and _card_ruling(c, store, stem, _ruled_queue) is not None:
                 ruled_non_targets.append((i, c))
@@ -1812,9 +1813,7 @@ def _process_episode(conf_path):
             ruling = verdict.get("verdict") if verdict else None
             human_text = verdict.get("text", "") if verdict else ""
             if verdict is None and DECISIONS_APPLY:
-                stale = [
-                    e for e in decisions.for_orig(store, c["text"], include_card_scoped=False) if e.get("verdict") in APPLYING
-                ]
+                stale = [e for e in decisions.for_orig(store, c["text"]) if e.get("verdict") in APPLYING]
                 if stale:
                     approved = stale[-1].get("text") or stale[-1].get("proposed") or ""
                     record_stale_proposal(stem, c, new, approved)

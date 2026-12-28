@@ -91,13 +91,14 @@ plus start/end window, and the Apply record hashes every card and expected chang
 not just wording.
 
 Verdicts made from the repair queue stay show-wide by original text as before. A correction,
-removal or restore made from **Show all lines** is card-scoped: it records `all_lines: true`
-with the episode and `line_start` (and `line_end` for removals), and changes only that card
-occurrence — an identical line in the same episode or another episode of the show keeps its
-text and card. Show-wide readers (`lookup`, `corrected_text`, `forced_text` and wide
-`for_orig`) exclude card-scoped entries; `ruling_for`/`ruling_for_card` resolve them only for
-the named episode and start, so a repair or mux rebuild reapplies a card-scoped correction to
-its own card and never to a twin.
+removal or restore made from **Show all lines** is card-scoped: corrections are stored in their
+own `card_rulings` list and removals in `removals`, keyed by episode, card timing and text, and
+changing only that card occurrence — an identical line in the same episode or another episode
+of the show keeps its text and card. Show-wide readers (`lookup`, `corrected_text`,
+`forced_text`, `for_orig`, `undecided` and the export counts) never read `card_rulings`;
+`ruling_for`/`ruling_for_card` resolve it only for the named episode and timing, with priority
+over any show-wide verdict for that card, so a repair or mux rebuild reapplies a card-scoped
+correction to its own card and never to a twin.
 
 The default `/api/episodes` list omits episodes with nothing to review (no queued line,
 removal, restore, missing sidecar or saved review record). `GET /api/episodes?all=1` adds

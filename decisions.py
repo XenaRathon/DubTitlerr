@@ -160,11 +160,18 @@ def _tolerant_removal_text(text) -> str:
 
 
 def _removal_candidates(removal: dict, cards: list) -> list:
-    """Card indices whose normalised text and start are within the removal's exact window."""
+    """Card indices whose text and timing name this exact removal.
+
+    A removal recorded from Show all lines carries ``card_scoped: True`` and is keyed by the
+    whole card window: start and end within 0.001 s. Earlier/queue removals keep their
+    original 0.25 s start tolerance so a reflow shift still finds its line; punctuation and
+    apostrophe differences stay tolerated for both."""
     old_start = _optional_number(removal.get("line_start"))
+    old_end = _optional_number(removal.get("line_end"))
     orig = _tolerant_removal_text(removal.get("orig", ""))
     if old_start is None or not orig:
         return []
+    card_scoped = removal.get("card_scoped") is True
     out = []
     for ci, card in enumerate(cards):
         if not isinstance(card, dict):
@@ -172,7 +179,15 @@ def _removal_candidates(removal: dict, cards: list) -> list:
         if _tolerant_removal_text(card.get("text", "")) != orig:
             continue
         start = _optional_number(card.get("start"))
-        if start is None or abs(old_start - start) > REMOVAL_START_TOLERANCE:
+        if start is None:
+            continue
+        if card_scoped:
+            end = _optional_number(card.get("end"))
+            if abs(old_start - start) > 0.001:
+                continue
+            if old_end is not None and (end is None or abs(old_end - end) > 0.001):
+                continue
+        elif abs(old_start - start) > REMOVAL_START_TOLERANCE:
             continue
         out.append(ci)
     return out
@@ -181,11 +196,12 @@ def _removal_candidates(removal: dict, cards: list) -> list:
 def match_removals_to_cards(removals: list, cards: list) -> tuple[set, list]:
     """Resolve this episode's removals to card indices. Returns ``(removed_indices, unmatched)``.
 
-    A removal applies only to its own line: normalised text equal and start within
-    ``REMOVAL_START_TOLERANCE`` (0.25 s), and exactly one card must satisfy both. No unique
-    match (zero cards, or two candidates in the window) deletes nothing and returns the
-    removal in ``unmatched`` so callers surface it as needing a decision again. Each card is
-    removed at most once; never guess across a larger shift or a repeated line."""
+    A removal applies only to its own line: normalised text equal and its card timing equal
+    (exact start+end for a Show-all-lines ``card_scoped`` removal, legacy start within
+    ``REMOVAL_START_TOLERANCE`` 0.25 s otherwise), and exactly one card must satisfy both. No
+    unique match (zero cards, or two candidates) deletes nothing and returns the removal in
+    ``unmatched`` so callers surface it as needing a decision again. Each card is removed at
+    most once; never guess across a shift or a repeated line."""
     removed_cards: set = set()
     unmatched: list = []
     for removal in removals:
@@ -217,7 +233,7 @@ def record_removal(
     line_end=None,
     reason: str = "",
     note: str = "",
-    all_lines: bool = False,
+    card_scoped: bool = False,
 ) -> dict:
     """Record a Remove line verdict for ONE episode and line occurrence.
 
@@ -235,8 +251,8 @@ def record_removal(
     ls, le = _optional_number(line_start), _optional_number(line_end)
     _clear_restores(store, o, p, ep, ls)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
-    if all_lines:
-        entry["all_lines"] = True
+    if card_scoped:
+        entry["card_scoped"] = True
     if ls is not None:
         entry["line_start"] = ls
     if le is not None:
@@ -411,6 +427,39 @@ def _same_record_scope(entry: dict, episode, line_start) -> bool:
     return _same_line(entry, line_start) if isinstance(entry, dict) else False
 
 
+def _same_card_scope(entry: dict, episode, line_start, line_end=None) -> bool:
+    """Whether a card-scoped store entry names this exact episode + card timing.
+
+    The start is required and compared within 0.001 s; a stored ``line_end`` is checked too
+    when the caller supplies one. Text identity is carried separately by ``orig``/``proposed``
+    in the caller."""
+    if not isinstance(entry, dict):
+        return False
+    ep = str(episode or "").strip()
+    stored_ep = str(entry.get("episode") or "").strip()
+    if not ep or not stored_ep or not _same_episode(stored_ep, ep):
+        return False
+    if not _same_line(entry, line_start):
+        return False
+    stored_end = _optional_number(entry.get("line_end"))
+    new_end = _optional_number(line_end)
+    if stored_end is not None and new_end is not None and abs(stored_end - new_end) > 0.001:
+        return False
+    return True
+
+
+def _card_ruling_hits(store: dict, orig: str, episode, line_start=None, line_end=None) -> list:
+    """Every ``card_rulings`` entry for this original text on this exact card."""
+    o = key(orig)
+    if not o or episode is None or _optional_number(line_start) is None:
+        return []
+    return [
+        e
+        for e in store.get("card_rulings", [])
+        if isinstance(e, dict) and e.get("orig") == o and _same_card_scope(e, episode, line_start, line_end)
+    ]
+
+
 def record(
     store: dict,
     orig: str,
@@ -425,20 +474,23 @@ def record(
     line_start=None,
     line_end=None,
     clear_removals=True,
-    all_lines: bool = False,
+    card_scoped: bool = False,
 ) -> dict:
     """Append one human verdict. Returns the SAME store, mutated -- callers hold it and
     hand it to save().
 
     ``verdict == "remove"`` is delegated to :func:`record_removal`, which requires an
     episode and stores in the separate ``removals`` audit list; it never becomes a show-wide
-    text pair. A normal verdict clears matching removals only when it carries an explicit
-    matching episode (and line marker when given), so a show-wide shared verdict leaves
-    episode removals alone; replacing a removal in its episode restores the line. A
-    text-pair verdict records its ``episode`` and ``line_start`` when supplied and replaces
-    only an entry with the same pair AND scope (so two episodes can rule differently on the
-    same pair); ``clear_removals=False`` keeps an active removal intact for a caller that
-    still stores the episode scope.
+    text pair. ``card_scoped=True`` records one card's verdict in the separate
+    ``card_rulings`` list, keyed by episode + card timing + text pair, so show-wide readers
+    of ``decisions`` never see it; it requires an episode and a line_start. A normal verdict
+    clears matching removals only when it carries an explicit matching episode (and line
+    marker when given), so a show-wide shared verdict leaves episode removals alone;
+    replacing a removal in its episode restores the line. A text-pair verdict records its
+    ``episode`` and ``line_start`` when supplied and replaces only an entry with the same
+    pair AND scope (so two episodes can rule differently on the same pair);
+    ``clear_removals=False`` keeps an active removal intact for a caller that still stores
+    the episode scope.
 
     Two verdicts are refused or rewritten here rather than downstream, so that lookup has
     exactly one spelling per outcome:
@@ -466,7 +518,7 @@ def record(
             line_end=line_end,
             reason=reason,
             note=note,
-            all_lines=all_lines,
+            card_scoped=card_scoped,
         )
     o, p = key(orig), key(proposed)
     if not o or not p:
@@ -503,6 +555,9 @@ def record(
         text = proposed
     ep = str(episode or "").strip()
     ls = _optional_number(line_start)
+    le = _optional_number(line_end)
+    if card_scoped and (not ep or ls is None):
+        return store
     entry = {"orig": o, "proposed": p, "verdict": verdict, "run": "review", "at": time.time()}
     if text:
         entry["text"] = text  # the human's wording, verbatim and un-normalised
@@ -510,12 +565,26 @@ def record(
         entry["note"] = note
     if promoted:
         entry["promoted"] = promoted
-    if all_lines:
-        entry["all_lines"] = True
     if ep:
         entry["episode"] = ep
     if ls is not None:
         entry["line_start"] = ls
+    if le is not None:
+        entry["line_end"] = le
+    if card_scoped:
+        entries = store.setdefault("card_rulings", [])
+        for i, e in enumerate(entries):
+            if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_card_scope(e, ep, ls, le):
+                entries[i] = entry
+                if clear_removals:
+                    _clear_removals(store, o, p, episode, line_start)
+                    _clear_restores(store, o, p, episode, line_start)
+                return store
+        entries.append(entry)
+        if clear_removals:
+            _clear_removals(store, o, p, episode, line_start)
+            _clear_restores(store, o, p, episode, line_start)
+        return store
     # REPLACE, never append a second verdict for one pair in the same scope, so the store
     # keeps one authoritative entry per scope and a reviewer's changed mind clears the old
     # entry (and its removals) instead of leaving two dated rulings for one scope. The
@@ -558,8 +627,6 @@ def lookup(store: dict, orig: str, proposed: str):
     for index, e in enumerate(store.get("decisions", [])):
         if not isinstance(e, dict) or e.get("orig") != o or e.get("proposed") != p:
             continue
-        if _is_card_scoped(e):
-            continue  # all-lines rulings apply only to their own card via ruling_for/ruling_for_card
         when = _optional_number(e.get("at"))
         order = (when is not None, when if when is not None else float("-inf"), index)
         if winner_order is None or order > winner_order:
@@ -575,6 +642,20 @@ def lookup_scoped(store: dict, orig: str, proposed: str, episode=None, line_star
     o, p = key(orig), key(proposed)
     for e in store.get("decisions", []):
         if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_record_scope(e, episode, line_start):
+            return e
+    return None
+
+
+def lookup_card_ruling(store: dict, orig: str, proposed: str, episode, line_start=None, line_end=None):
+    """The stored ``card_rulings`` entry for this exact pair on this card, or None."""
+    o, p = key(orig), key(proposed)
+    for e in store.get("card_rulings", []):
+        if (
+            isinstance(e, dict)
+            and e.get("orig") == o
+            and e.get("proposed") == p
+            and _same_card_scope(e, episode, line_start, line_end)
+        ):
             return e
     return None
 
@@ -656,12 +737,18 @@ def ruling_for(
     line_start=None,
     queue=None,
     source_start=None,
+    line_end=None,
 ):
     """The human ruling for an ORIGINAL line, scoped to where that ruling applies.
 
     ``lookup`` answers only for an exact (orig, proposed) pair. A rebuild can run a model
     whose wording has moved on, and then the pair lookup misses even though a human already
     ruled on the line. ``ruling_for`` is the write-side resolution for that case.
+
+    A card-scoped ruling in ``card_rulings`` for this exact episode + card timing is
+    authoritative and returned first, with no queue gate: a show-wide verdict never
+    overwrites it. Card rulings live outside ``decisions``, so every show-wide text reader
+    never sees them.
 
     Without episode/queue it is the legacy show-wide resolver used by the unit tests and by
     non-episode callers: latest dated ruling across every proposal ever stored for the line.
@@ -690,8 +777,12 @@ def ruling_for(
     the winner; a dated ruling beats an undated one and the latest dated entry wins. At an
     exact tie inside the episode scope, a line-specific entry breaks the tie.
     """
+    if episode is not None:
+        card_hits = _card_ruling_hits(store, orig, episode, line_start, line_end)
+        if card_hits:
+            return _resolve_ruling_entries(card_hits, prefer_line_specific=True)
     if episode is None and queue is None:
-        return _resolve_ruling_entries(for_orig(store, orig, include_card_scoped=False))
+        return _resolve_ruling_entries(for_orig(store, orig))
     o = key(orig)
     if episode is not None:
         own_line = []
@@ -715,36 +806,32 @@ def ruling_for(
             # needs this episode's own resolved queue entry for the original: a stored
             # verdict whose queue resolve failed is not evidence of review (N2).
             if queue is not None and not _resolved_queue_entries(queue, orig, None, match_timing=False):
-                standalone = [e for e in own if e.get("all_lines") is True]
-                if not standalone:
-                    return None
-                own = standalone
+                return None
             return _resolve_ruling_entries(own, prefer_line_specific=True)
     if queue is None:
         return None
     qhits = _resolved_queue_entries(queue, orig, source_start)
     allowed = {key(e.get("proposed_text", "")) for e in qhits if e.get("proposed_text")}
-    legacy = [
-        e
-        for e in for_orig(store, orig, include_card_scoped=False)
-        if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed
-    ]
+    legacy = [e for e in for_orig(store, orig) if not str(e.get("episode") or "").strip() and e.get("proposed") in allowed]
     return _resolve_ruling_entries(legacy)
 
 
-def ruling_for_card(store: dict, orig: str, episode, line_start=None):
+def ruling_for_card(store: dict, orig: str, episode, line_start=None, line_end=None):
     """The newest ruling that applies to one card of this episode, for display and planning.
 
     Unlike :func:`ruling_for`, this does not require a resolved queue row: the all-lines
-    review records stand-alone rulings for cards the repair stage never queued. Only
-    episode-scoped entries participate; legacy show-wide entries are resolved by the
-    caller's existing corrected_text/forced_text fallback (which excludes all_lines
-    entries, so a card-scoped correction never reaches an identical card). Returns None
-    when nothing fits.
+    review records stand-alone rulings for cards the repair stage never queued. A
+    card-scoped entry in ``card_rulings`` for this exact episode + timing is authoritative
+    and checked first; otherwise only episode-scoped entries in ``decisions`` participate.
+    Legacy show-wide entries are resolved by the caller's existing corrected_text/forced_text
+    fallback, which never reads ``card_rulings``. Returns None when nothing fits.
     """
     o = key(orig)
     if not o:
         return None
+    card_hits = _card_ruling_hits(store, orig, episode, line_start, line_end)
+    if card_hits:
+        return _resolve_ruling_entries(card_hits, prefer_line_specific=True)
     own_line, own_episode = [], []
     for e in store.get("decisions", []):
         if not isinstance(e, dict) or e.get("orig") != o:
@@ -766,12 +853,7 @@ def path_for(show: str, dir: str = DECISIONS_DIR) -> str:
     return os.path.join(dir, show + ".json")
 
 
-def _is_card_scoped(entry) -> bool:
-    """Whether an entry came from the all-lines editor and names one card occurrence only."""
-    return isinstance(entry, dict) and entry.get("all_lines") is True
-
-
-def for_orig(store: dict, orig: str, *, include_card_scoped: bool = True) -> list:
+def for_orig(store: dict, orig: str) -> list:
     """Every verdict recorded for this ORIGINAL line, whatever was proposed against it.
 
     Deliberately NOT `lookup`, and the difference matters. `lookup` requires both sides
@@ -784,7 +866,7 @@ def for_orig(store: dict, orig: str, *, include_card_scoped: bool = True) -> lis
     That restriction is unchanged: `corrected_text` below is the write-side sibling, and it
     is where the "which wording" question is answered and bounded to `correct` verdicts."""
     o = key(orig)
-    return [e for e in store.get("decisions", []) if e.get("orig") == o and (include_card_scoped or not _is_card_scoped(e))]
+    return [e for e in store.get("decisions", []) if isinstance(e, dict) and e.get("orig") == o]
 
 
 def corrected_text(store: dict, orig: str):
@@ -811,14 +893,10 @@ def corrected_text(store: dict, orig: str):
     non-empty `for_orig` with no text and counts that as owed-but-unresolved, which is the
     outcome that must never be silent.
 
-    Card-scoped rulings from the all-lines editor (``all_lines: True``) are excluded: they
-    apply only to the episode/line_start they name, through ruling_for/ruling_for_card, so
-    they never leak onto an identical card elsewhere. Queue verdicts remain show-wide."""
-    hits = [
-        e
-        for e in for_orig(store, orig, include_card_scoped=False)
-        if e.get("verdict") == "correct" and (e.get("text") or "").strip()
-    ]
+    Card-scoped rulings live in their own ``card_rulings`` list and are never read here;
+    they apply only to their own card through ruling_for/ruling_for_card. Queue verdicts
+    remain show-wide."""
+    hits = [e for e in for_orig(store, orig) if e.get("verdict") == "correct" and (e.get("text") or "").strip()]
     if not hits:
         return None
     if len(hits) == 1:
@@ -858,11 +936,7 @@ def forced_text(store: dict, orig: str):
     different proposals. The later one is the reviewer's current intent; two undated ones
     that disagree return None rather than guessing, and the caller counts that as
     owed-but-unresolved."""
-    hits = [
-        e
-        for e in for_orig(store, orig, include_card_scoped=False)
-        if e.get("verdict") == "force" and (e.get("text") or "").strip()
-    ]
+    hits = [e for e in for_orig(store, orig) if e.get("verdict") == "force" and (e.get("text") or "").strip()]
     if not hits:
         return None
     if len(hits) == 1:

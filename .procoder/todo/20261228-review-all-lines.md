@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-28
 Type: code
 Review: full
-Route: none
+Route: liaison
 Assigned: coder (dubtitlerr-coder), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: step 1 of the approved 0.6.0 order (#320).
 Owns: card_fit.py, repair.py and Dockerfile.builder (the shared fit check; approved by the lead 2026-12-28), review_server.py, review_auth.py, review_apply.py, decisions.py, review_record.py (only if a gap needs it), web/src/, web/tests/, tests/, docs/review-api-v1.md, docs/wiki/How-To-Guides.md, changelog.d/, this file (Result only)
@@ -81,6 +81,38 @@ User decision — all-lines corrections and removals are card-scoped:
 - The show-wide correction warning was removed from `POST /api/lines`, the all-lines panel and its CSS because it no longer applies; docs and changelog now state the card-only rule and the queue show-wide exception.
 - Repeated-line tests cover the same episode twin, another episode of the show, removals/restores, the queue show-wide case, and the rebuild helper. Screenshots are now viewport-sized with scroll steps at 390x844 and 1440x900 (`review-*-<width>-<step>.png`) in `.team/review/20261228-review-all-lines/`.
 
+Latest round — card-scoped decisions keyed by their card (critic 540489d N1–N7):
+
+- **One-card decisions live outside the show-wide shared list.** Corrections from **Show all lines** are stored in their own `card_rulings` list (episode, card `line_start`/`line_end`, text pair) and removals stay in `removals` (`card_scoped: true`); the `all_lines` flag is gone. Show-wide readers never see `card_rulings`: `unresolved.undecided` keeps folded `(orig, orig)` queue rows on twins and sibling episodes (N1), exports and reviewed manifests ignore card corrections (N6), and `lookup`/`for_orig`/`corrected_text`/`forced_text` remain show-wide. `ruling_for`/`ruling_for_card` resolve `card_rulings` for the exact episode and card timing first, so a later show-wide queue verdict or another episode's wide correction never overwrites the card decision (N5/N7).
+- **Queue timing and removals track their own card.** Queue-row source timing scopes `remaining_starts` (except the legacy repeated-pair first-occurrence row), and explicit timing that matches no card locks no unrelated card in `queued_card_indices` (N4). A `card_scoped` removal matches the exact start+end window, while legacy queue removals keep their 0.25 s reflow window (N2).
+- **Apply staleness after a revert.** `plan_lines()` checks the Apply record even when no saved changes remain, so reverting an applied card correction or restoring the only removal blocks declaration until another Apply (N3).
+- **Tests and docs.** Failing-first tests in `tests/test_review_all_lines.py` cover N1–N7 plus one combined test that a card correction leaves the twin card, sibling episodes, the open review queue and export counts unchanged; `docs/review-api-v1.md` and `changelog.d/review-all-lines.md` describe the separate lists.
+
+Decision-store readers and how card-scoped entries are treated:
+
+- `decisions.lookup`, `decisions.lookup_scoped`, `decisions.for_orig` — read only `decisions`; `card_rulings` invisible (show-wide pair/eligibility).
+- `decisions.corrected_text`, `decisions.forced_text` — through `for_orig`, show-wide only; never return a card-scoped correction.
+- `decisions.ruling_for`, `decisions.ruling_for_card`, `decisions.lookup_card_ruling`, `decisions._card_ruling_hits` — card readers: exact episode + card timing in `card_rulings` first, above any show-wide entry; otherwise fall back to episode/queue rules on `decisions`.
+- `decisions.removals_for`, `decisions.restores_for`, `decisions.match_removals_to_cards`, `decisions.removal_matches_card`, `decisions.removal_line_matches`, `decisions.restore_removal`, `decisions.consume_restores` — card-scoped removals/restores in their own lists; `card_scoped` removals exact start+end, legacy 0.25 s start tolerance.
+- `unresolved.undecided` — builds `decided` from `decisions` only; card corrections never settle or hide queue entries.
+- `unresolved._record_verdict` — writes show-wide `decisions` only.
+- `review_server._open_queue`, `handle_index`, `handle_episode`, `_shared_rows_with_targets`, `handle_decide_batch` stale check — use `undecided`/`decisions` only; card corrections do not affect queue state.
+- `review_server.remaining_starts` — reads card starts and `removals` only; card corrections are invisible to remaining-queue scope calculation.
+- `review_server.handle_lines`, `handle_restore`, `handle_declare`, `handle_apply`, `_record_snapshot`, `_review_state` — writers/planners: card correction -> `card_rulings`, card removal -> `removals(card_scoped)`, declaration/Apply checks read `review_records`/`review_applies` and the exact-card plan; show-wide queue counts use `undecided`.
+- `review_apply.plan_lines`, `review_apply.apply_episode` — per-card `ruling_for_card` sees the exact card ruling first; show-wide fallback `for_orig`/`corrected_text`/`forced_text` never sees `card_rulings`; Apply writes a card correction only to that card.
+- `repair._card_ruling`, `repair.apply_human_text`, `repair._process_episode` — exact-card `ruling_for` sees card rulings first; fallback `corrected_text`/`forced_text`/`for_orig`/`lookup` show-wide only; process gate accepts a store with only `card_rulings`.
+- `mux` re-delivery — `ruling_for` sees the exact card ruling first; fallback show-wide readers and removals never touch a twin/other episode.
+- `tools/export_subtitles.episode_verdict_count` — `for_orig` + `removals_for`; card corrections not counted.
+- `tools/export_reviewed.manifest_entry`, `qualifying_episodes` — `for_orig` + `undecided`; card corrections not counted in corrections or queue totals.
+- `tools/verdict_bakeoff.targets_from_store` — iterates `decisions` only; card corrections skipped.
+- `review_status._pending_count` — `undecided` only; card corrections do not change pending counts.
+
+Evidence:
+
+- `.venv/bin/pytest -q tests/test_review_all_lines.py tests/test_decisions.py tests/test_review_apply.py tests/test_review_remove_line.py tests/test_review_restore_line.py tests/test_review_workspace.py tests/test_export_subtitles.py tests/test_export_reviewed.py tests/test_repair.py` — passed (exit 0).
+- `.venv/bin/pytest -q --disable-warnings` — full Python suite passed (exit 0, 100%).
+- `procoder format` on changed Python, docs/changelog and this task file via a temp file; `PATH="$PWD/.venv/bin:$PATH" procoder check decisions.py repair.py review_apply.py review_server.py tests/test_review_all_lines.py docs/review-api-v1.md changelog.d/review-all-lines.md .procoder/todo/20261228-review-all-lines.md` — exit 0, gate: 8 clean, 0 unformatted, 0 unchecked, 0 out of scope, 0 blocking.
+
 ## Review
 
 c833ee4 reviewer @ dubtitlerr-reviewer: REJECT, verdict file reviews/20261228-review-all-lines/reviewer-c833ee4.json
@@ -88,3 +120,15 @@ criteria 4/5 met; not met: 1 (All-lines listing, correct/remove/restore and API/
 
 1. [F1] `review_server.py:807` — should-fix: Line 807 and handle_lines line 1359 treat any card whose normalised original text matches an open queued entry as queued. Reproduced with cards 'Yes.' at 6.0s (only card in the open repair queue) and a non-queued 'Yes.' at 10.0s: the 10.0s card is reported queued=True, the UI hides its all-lines actions, and POST /api/lines correct returns 'this line is in the review queue; decide it there'. Match queued state by queue entry/line timing or keep non-queued duplicate cards editable.
 2. [F2] `card_fit.py:1` — info: Owns check: card_fit.py (new), repair.py:122 and Dockerfile.builder:81 are modified outside the task's Owns list without an updated Owns line (the extraction itself is justified: importing repair pulled model imports into the read-only review server and broke test_deleted_sidecar). Lead should widen Owns or note approval.
+
+540489d critic @ dubtitlerr-critic: REJECT, verdict file reviews/20261228-review-all-lines/critic-540489d.json
+criteria 2/5 met; not met: 1 (Non-queued duplicate cards now stay editable (F1 fixed), but saving an all-lines correction hides open queue entries with the same folded (orig, orig) key across twin cards and sibling episodes (N1); removals also ignore line_end with 0.25s tolerance (N2) and stale queue timings fall back to matches[0] (N4).), 2 (Confirmation and normal blockers work, but N1 clears the open-queue blocker for folded (orig, orig) queue entries, and reverting an applied all-lines correction back to original text drops expectations to [] so can_declare becomes True while the stale correction is still in the .srt on disk (N3).), 5 (Targeted .venv/bin/pytest (277 tests across 7 files) and web format:check / svelte-check (0 errors/0 warnings) / node test (128 passed) passed. Full pytest -q was not re-run; procoder check exited 1 here due to missing eslint/semgrep/prettier and a python test-runner IndexError in this environment (unverified).)
+prior findings: F1 fixed, F2 fixed
+
+1. [N1] `unresolved.py:358` — blocker: unresolved.undecided() builds decided = {(d.get('orig'), d.get('proposed')) for d in store.get('decisions', [])} without excluding card-scoped all_lines entries. handle_lines stores all-lines corrections with proposed == key(orig) and all_lines=True. Reproduced live: correcting S01E01@6.0 ('Yes.' -> 'Yes, sir.') immediately dropped open queue entry 'yes.' -> 'Yes.' on both S01E01@10.0 (twin) and S01E02@6.0 (sibling episode) from 1 entry to 0, flipping S01E02 to can_declare=True with blocked_reason=None (and handle_decide_batch refuses it as stale). Skip decisions._is_card_scoped(d) in unresolved.undecided() and add tests for twin and sibling-episode folded (orig, orig) queue entries.
+2. [N2] `decisions.py:163` — should-fix: handle_lines records all_lines=True and line_end on card-scoped removals (review_server.py:1416, decisions.py:238), but _removal_candidates() / match_removals_to_cards() ignores both line_end and all_lines and matches with a 0.25s REMOVAL_START_TOLERANCE (whereas _same_line uses 0.001s for corrections). Reproduced live: a removal saved for 6.0-8.0s 'Yes.' removed a shifted twin card at 6.20-8.20s ({0}, 0 unmatched) even though decisions.removal_matches_card() already checks line_end.
+3. [N3] `review_apply.py:479` — should-fix: plan_lines() skips the Apply-record / .srt check whenever disk_expect is empty ('if check_disk and disk_expect:'). Reproduced live: after correcting S01E01@6.0 ('Yes.' -> 'Yes, sir.'), applying (.srt has 'Yes, sir.'), and declaring, reverting S01E01@6.0 back to 'Yes.' via handle_lines drops the declaration and stores verdict='reject', but expectations becomes [] so review_state reports can_declare=True and blocked_reason=None while the .srt on disk still contains 'Yes, sir.'. The same gap applies after restoring the only applied removal.
+4. [N4] `review_apply.py:396` — should-fix: queued_card_indices() falls back to chosen = matches[0] even when a queue entry carries explicit source_start/source_end that match no current card (e.g., after a rebuild removed or shifted the queued card while a repeated twin remains). Reproduced live: with 'Yes.' at 6.0s and 10.0s and a queue entry at source_start=99.0/source_end=101.0, queued_card_indices() returned {0}, locking the unrelated 6.0s card.
+5. [N5] `review_server.py:1230` — should-fix: When an episode mixes a card-scoped all_lines correction ('No.' at 6.0s -> 'Nope.') and a later show-wide queue correction on a repeated twin ('No.' -> 'No!' at 10.0s -> 'No way.'): (1) handle_decide_batch() calls remaining_starts(store, orig, prop) by text alone, ignoring source_start=10.0, so it writes a newer queue entry onto 6.0s too and overwrites 'Nope.' with 'No way.'; (2) decisions.ruling_for() (decisions.py:717) filters to all_lines-only when queue=[], so repair.apply_human_text() returns 'No way.' with unresolved.items(ep3) but 'Nope.' with queued=[], disagreeing with plan_lines/apply_episode ('No way.').
+6. [N6] `tools/export_subtitles.py:724` — nit: tools/export_subtitles.py:724 and tools/export_reviewed.py:68 call decisions.for_orig(store, ...) with default include_card_scoped=True. Reproduced live: an all_lines correction on S01E01 makes untouched S01E02 report episode_verdict_count == 1 and manifest_entry corrections == 1.
+7. [N7] `review_apply.py:604` — info: Pre-existing divergence (not introduced by all_lines): when S01E02 has a show-wide queue correct ('Yeah.') and S01E01@6.0 has a non-all_lines queue reject for the same original text, plan_lines shows 'Yes.' on S01E01@6.0 while apply_episode checks wide and writes 'Yeah.' because card_scoped is False.

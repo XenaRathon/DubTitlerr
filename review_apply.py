@@ -392,9 +392,10 @@ def queued_card_indices(cards: list, queue: list) -> set:
                     continue
                 chosen = i
                 break
-        if chosen is None:
-            chosen = matches[0]
-        queued.add(chosen)
+        if chosen is None and entry_start is None and entry_end is None:
+            chosen = matches[0]  # a legacy row with no timing names the first matching card
+        if chosen is not None:
+            queued.add(chosen)
     return queued
 
 
@@ -443,7 +444,7 @@ def plan_lines(
             continue
         orig = str(c.get("text", ""))
         start, end = float(c.get("start", 0)), float(c.get("end", 0))
-        ruling = decisions.ruling_for_card(store, orig, stem, start)
+        ruling = decisions.ruling_for_card(store, orig, stem, start, end)
         verdict = None
         desired = orig
         human_correction = False
@@ -518,15 +519,17 @@ def plan_lines(
         )
     signature = _apply_signature(rows, disk_expect)
     unapplied = []
-    if check_disk and disk_expect:
+    if check_disk:
         covered = _apply_record_matches(store, record_key or episode_key(stem), signature)
         if covered is True:
             unapplied = []
         elif covered is False:
-            # The last Apply (or its card snapshot) is stale: a new save or a card rebuild
-            # invalidates it even if a leftover .srt happens to look right.
-            unapplied = list(disk_expect)
-        else:
+            # The last Apply (or its card snapshot) is stale: a new save, a reverted
+            # correction/restored removal, or a card rebuild invalidates it even if a
+            # leftover .srt happens to look right. With no current saved changes, the last
+            # Apply still wrote something the plan no longer asks for, so Apply again.
+            unapplied = list(disk_expect) or [{"kind": "stale_apply"}]
+        elif disk_expect:
             # No Apply record yet (an older install): only the sidecar on disk can speak.
             unapplied = _missing_on_disk(stem, disk_expect)
     return {
@@ -599,13 +602,15 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         if restored_here:
             restored += 1
         want = orig
-        # Queue/legacy verdicts stay show-wide by text; all-lines corrections are
-        # card-scoped (all_lines=True) and apply only to the episode/start they name.
-        wide = decisions.for_orig(store, orig, include_card_scoped=False) if orig else []
-        card_rule = decisions.ruling_for_card(store, orig, stem, start) if orig else None
+        # Queue/legacy verdicts stay show-wide by text; card-scoped corrections live in
+        # card_rulings and apply only to the episode/start they name. A card-scoped ruling
+        # wins over any show-wide entry for this card.
+        wide = decisions.for_orig(store, orig) if orig else []
+        card_rule = decisions.ruling_for_card(store, orig, stem, start, end) if orig else None
         card_entry = card_rule.get("entry") if isinstance(card_rule, dict) else None
-        card_scoped = decisions._is_card_scoped(card_entry) and isinstance(card_rule, dict) and card_rule.get("resolved")
-        if wide or card_scoped:
+        card_resolved = isinstance(card_rule, dict) and card_rule.get("resolved")
+        card_is_scoped = card_resolved and card_entry is not None and any(e is card_entry for e in store.get("card_rulings", []))
+        if wide or card_resolved:
             changed += 1
             # `corrected_text`, not the first `correct` in file order: `record` replaces
             # per (orig, proposed) pair, so one orig legitimately holds two corrections
@@ -614,7 +619,7 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             # written first, and disagreed with repair.py about which human decision is
             # authoritative -- the drift this module exists to avoid. `forced_text` is the
             # sibling for a forced wording, matching repair.apply_human_text.
-            if card_scoped:
+            if card_resolved and (card_is_scoped or card_rule.get("verdict") in ("correct", "force", "reject")):
                 verdict = card_rule.get("verdict")
                 human = (card_rule.get("text") or "") if verdict in ("correct", "force") else ""
             else:

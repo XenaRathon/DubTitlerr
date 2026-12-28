@@ -138,10 +138,17 @@ def test_a_non_queued_line_can_be_corrected_and_the_record_round_trips(episode):
     raw = store["review_records"][KEY]
     restored = rr.load_record(rr.dumps_record(raw))
     assert restored == raw
-    decided = decisions.lookup_scoped(
-        store, "The ferry leaves at dawn.", "The ferry leaves at dawn.", episode=episode, line_start=6.0
+    decided = decisions.lookup_card_ruling(
+        store,
+        "The ferry leaves at dawn.",
+        "The ferry leaves at dawn.",
+        episode=episode,
+        line_start=6.0,
+        line_end=9.0,
     )
-    assert decided["verdict"] == "correct" and decided.get("all_lines") is True
+    assert decided["verdict"] == "correct" and "all_lines" not in decided
+    assert store["card_rulings"] == [decided]
+    assert store.get("decisions", []) == []
     # repair.py resolves the standalone ruling without a queue row.
     ruling = decisions.ruling_for(store, "The ferry leaves at dawn.", episode=episode, line_start=6.0, queue=[], source_start=6.0)
     assert ruling["resolved"] is True and ruling["text"] == "The ferry departs at dawn."
@@ -512,6 +519,7 @@ def test_a_queue_correction_still_applies_show_wide_to_identical_lines(tmp_path,
     assert saved["saved"] == 1 and not saved.get("errors"), saved
     store = _store()
     assert not any(d.get("all_lines") for d in store.get("decisions", []))
+    assert not store.get("card_rulings")
     assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes, sir."]
     assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes, sir.", "Yes, sir."]
     applied = _apply(stem)
@@ -539,13 +547,15 @@ def test_a_pipeline_rebuild_does_not_reapply_a_card_scoped_correction_to_the_wro
         episode=stem,
         line_start=6.0,
         line_end=8.0,
-        all_lines=True,
+        card_scoped=True,
     )
     # Only the occurrence resolver may see the card-scoped entry, never the show-wide readers.
+    assert store.get("decisions", []) == []
+    assert len(store["card_rulings"]) == 1 and "all_lines" not in store["card_rulings"][0]
     assert decisions.corrected_text(store, "Yes.") is None
     assert decisions.forced_text(store, "Yes.") is None
     assert decisions.lookup(store, "Yes.", "Yes.") is None
-    assert decisions.for_orig(store, "Yes.", include_card_scoped=False) == []
+    assert decisions.for_orig(store, "Yes.") == []
 
     target = {"start": 6.0, "end": 8.0, "text": "Yes."}
     twin = {"start": 10.0, "end": 12.0, "text": "Yes."}
@@ -557,3 +567,213 @@ def test_a_pipeline_rebuild_does_not_reapply_a_card_scoped_correction_to_the_wro
     other = str(Path(stem).parent / "Test Show - S01E02")
     assert repair.apply_human_text(other_episode, store, other, queued=[]) is None
     assert other_episode["text"] == "Yes."
+
+
+# --- critic 540489d findings: card-scoped decisions keyed by their card -------------------
+
+
+def test_a_card_correction_never_settles_folded_orig_orig_queue_entries(tmp_path, monkeypatch):
+    """N1: an all-lines correction's (orig, orig) pair must not hide open queue rows."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "Yes."},
+    ]
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "Yes.",
+        "proposed_text": "Yes.",
+        "source_start": 10.0,
+        "source_end": 12.0,
+    }
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [entry])
+    sibling = _add_sibling_episode(stem, monkeypatch, cards)
+    unresolved.record(sibling, **entry)
+    line = rs.handle_episode(stem)["lines"][0]
+    assert line["queued"] is False
+    res = rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])
+    assert res["saved"] == 1 and not res["errors"], res
+
+    assert len(rs.handle_episode(stem)["entries"]) == 1
+    assert "queued line" in rs.handle_episode(stem)["review"]["blocked_reason"]
+    assert len(rs.handle_episode(sibling)["entries"]) == 1
+    assert "queued line" in rs.handle_episode(sibling)["review"]["blocked_reason"]
+
+
+def test_a_card_scoped_removal_matches_only_its_exact_card_window(tmp_path, monkeypatch):
+    """N2: line_end is part of the card identity; a shifted 0.2s twin is not the same card."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "Yes."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    res = rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])
+    assert res["saved"] == 1 and not res["errors"], res
+    store = _store()
+    shifted = [{"start": 6.2, "end": 8.2, "text": "Yes."}]
+    removed, unmatched = decisions.match_removals_to_cards(decisions.removals_for(store, stem), shifted)
+    assert removed == set() and len(unmatched) == 1
+    Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(shifted))
+    applied = review_apply.apply_episode(stem, store, apply=True)
+    assert applied["removed"] == 0 and applied["removals_unmatched"] == 1
+
+
+def test_reverting_an_applied_card_correction_blocks_until_applied_again(tmp_path, monkeypatch):
+    """N3: the .srt still holds the reverted correction; declaring must stay blocked."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "Yes."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+    _apply(stem)
+    assert rs.handle_declare(stem)["declared"] is True
+
+    changed = rs.handle_episode(stem)["lines"][0]
+    reverted = rs.handle_lines(stem, [{"id": changed["id"], "verdict": "correct", "text": "Yes."}])
+    assert reverted["saved"] == 1 and not reverted["errors"], reverted
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["declared_reviewed"] is None
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    assert "Yes, sir." in Path(stem + ".eng.dubtitles.srt").read_text()
+
+    _apply(stem)
+    assert "Yes, sir." not in Path(stem + ".eng.dubtitles.srt").read_text()
+    assert rs.handle_episode(stem)["review"]["can_declare"] is True
+
+
+def test_restoring_the_only_applied_removal_blocks_until_applied_again(tmp_path, monkeypatch):
+    """N3 (removal): the .srt is still missing the restored cue; declaring must stay blocked."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    line = rs.handle_episode(stem)["lines"][0]
+    assert rs.handle_lines(stem, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])["saved"] == 1
+    _apply(stem)
+    assert rs.handle_declare(stem)["declared"] is True
+    removal = rs.handle_episode(stem)["removals"][0]
+    assert rs.handle_restore(stem, removal["id"])["restored"] is True
+    opened = rs.handle_episode(stem)
+    assert opened["review"]["declared_reviewed"] is None
+    assert opened["review"]["can_declare"] is False
+    assert "last Apply" in opened["review"]["blocked_reason"]
+    assert "Yes." not in Path(stem + ".eng.dubtitles.srt").read_text()
+    _apply(stem)
+    assert "Yes." in Path(stem + ".eng.dubtitles.srt").read_text()
+    assert rs.handle_episode(stem)["review"]["can_declare"] is True
+
+
+def test_a_stale_queue_timing_does_not_lock_an_unrelated_card():
+    """N4: explicit source timing that matches no card names no card, not the first one."""
+    cards = [
+        {"start": 6.0, "end": 8.0, "original_text": "Yes."},
+        {"start": 10.0, "end": 12.0, "original_text": "Yes."},
+    ]
+    entry = {"original_text": "Yes.", "proposed_text": "Yes!", "source_start": 99.0, "source_end": 101.0}
+    assert review_apply.queued_card_indices(cards, [entry]) == set()
+
+
+def test_a_later_show_wide_queue_correction_does_not_overwrite_a_card_scoped_correction(tmp_path, monkeypatch):
+    """N5: the queue row's source timing scopes its verdict, and a card ruling still wins."""
+    import repair
+
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "No."},
+        {"start": 10.0, "end": 12.0, "text": "No."},
+    ]
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "No.",
+        "proposed_text": "No!",
+        "source_start": 10.0,
+        "source_end": 12.0,
+    }
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [entry])
+    lines = rs.handle_episode(stem)["lines"]
+    assert [line["queued"] for line in lines] == [False, True]
+    res = rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "correct", "text": "Nope."}])
+    assert res["saved"] == 1 and not res["errors"], res
+
+    queued = rs.handle_episode(stem)["entries"][0]
+    decided = rs.handle_decide_batch(
+        stem,
+        [{"index": queued["index"], "id": queued["id"], "verdict": "correct", "text": "No way."}],
+    )
+    assert decided["saved"] == 1 and not decided.get("errors"), decided
+    store = _store()
+    assert not any(d.get("line_start") == 6.0 for d in store.get("decisions", []))
+    assert [(line["start"], line["text"]) for line in rs.handle_episode(stem)["lines"]] == [
+        (6.0, "Nope."),
+        (10.0, "No way."),
+    ]
+
+    monkeypatch.setattr(repair, "DECISIONS_APPLY", True)
+    queue = unresolved.items(stem)
+    for queued_items in (queue, []):
+        target = dict(cards[0])
+        assert repair.apply_human_text(target, store, stem, queued=queued_items) == "rescued"
+        assert target["text"] == "Nope."
+
+    # Even a show-wide entry explicitly scoped to that same start never displaces the card ruling.
+    store = decisions.record(store, "No.", "No!", "correct", text="No way.", episode=stem, line_start=6.0)
+    assert [(line["start"], line["text"]) for line in review_apply.plan_lines(stem, store, queue)["cards"]] == [
+        (6.0, "Nope."),
+        (10.0, "No way."),
+    ]
+    target = dict(cards[0])
+    assert repair.apply_human_text(target, store, stem, queued=queue) == "rescued"
+    assert target["text"] == "Nope."
+
+
+def test_a_card_correction_leaves_twin_other_episodes_queue_and_export_counts_unchanged(tmp_path, monkeypatch):
+    """One card correction changes only that card; show-wide readers never see it."""
+    import export_reviewed
+    import export_subtitles
+
+    cards = [
+        {"start": 6.0, "end": 8.0, "text": "Yes."},
+        {"start": 10.0, "end": 12.0, "text": "Yes."},
+    ]
+    entry = {
+        "stage": "repair_applied",
+        "reason": "accepted",
+        "original_text": "Yes.",
+        "proposed_text": "Yes.",
+        "source_start": 10.0,
+        "source_end": 12.0,
+    }
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [entry])
+    sibling = _add_sibling_episode(stem, monkeypatch, cards)
+    unresolved.record(sibling, **entry)
+    lines = rs.handle_episode(stem)["lines"]
+    assert rs.handle_lines(stem, [{"id": lines[0]["id"], "verdict": "correct", "text": "Yes, sir."}])["saved"] == 1
+
+    assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes."]
+    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes.", "Yes."]
+    assert len(rs.handle_episode(stem)["entries"]) == 1
+    assert len(rs.handle_episode(sibling)["entries"]) == 1
+    store = _store()
+    assert export_subtitles.episode_verdict_count(stem, store) == 0
+    assert export_subtitles.episode_verdict_count(sibling, store) == 0
+    manifest = export_reviewed.manifest_entry(sibling, "Test Show", [entry], store, duration_probe=lambda _: 1.0)
+    assert manifest["corrections"] == 0
+
+
+def test_plan_lines_and_apply_agree_when_this_episode_rejects_another_episodes_wide_correction(tmp_path, monkeypatch):
+    """N7: a card's own episode ruling wins over a show-wide correction made in another episode."""
+    cards = [{"start": 6.0, "end": 8.0, "text": "Yes."}]
+    stem = _setup_episode(tmp_path, monkeypatch, cards, [])
+    sibling = _add_sibling_episode(stem, monkeypatch, cards, name="Test Show - S01E02")
+    store = decisions.record({}, "Yes.", "Yes!", "correct", text="Yeah.", episode=sibling, line_start=6.0)
+    store = decisions.record(store, "Yes.", "Yes!", "reject", episode=stem, line_start=6.0)
+    planned = review_apply.plan_lines(stem, store, [])
+    assert [card["text"] for card in planned["cards"]] == ["Yes."]
+    review_apply.apply_episode(stem, store, apply=True)
+    assert "Yeah." not in Path(stem + ".eng.dubtitles.srt").read_text()
+    assert "Yes." in Path(stem + ".eng.dubtitles.srt").read_text()

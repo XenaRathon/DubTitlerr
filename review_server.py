@@ -1118,10 +1118,38 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
         with decisions.locked(show, ddir):
             store = decisions.load(show, ddir)
 
-            def remaining_starts(store_now, orig_text, prop_text):
+            def remaining_starts(store_now, orig_text, prop_text, source_start=None, source_end=None):
                 starts = unresolved.card_starts(ep).get(decisions.key(orig_text), [])
                 if not starts:
                     return []
+                entry_start = decisions._optional_number(source_start)
+                entry_end = decisions._optional_number(source_end)
+                if entry_start is not None or entry_end is not None:
+                    # A queue row with explicit source timing names only the card(s) whose
+                    # source or display timing agree; it must never spill onto a twin.
+                    matched = []
+                    for card in _card_rows(ep):
+                        if decisions.key(card.get("text", "")) != decisions.key(orig_text):
+                            continue
+                        card_starts_ = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
+                        card_ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
+                        if entry_start is not None and not any(
+                            v is not None and abs(v - entry_start) <= 0.001 for v in card_starts_
+                        ):
+                            continue
+                        if entry_end is not None and not any(v is not None and abs(v - entry_end) <= 0.001 for v in card_ends):
+                            continue
+                        display = decisions._optional_number(card.get("start"))
+                        if display is not None and display not in matched:
+                            matched.append(display)
+                    earliest = min(starts)
+                    # A repair row for a repeated pair carries only the first occurrence's
+                    # source timing (S3), so that timing still stands for every occurrence.
+                    spans_all = entry_start is not None and abs(entry_start - earliest) <= 0.001
+                    if not spans_all:
+                        starts = [start for start in starts if any(abs(start - value) <= 0.001 for value in matched)]
+                        if not starts:
+                            return []
                 relevant = [
                     r
                     for r in decisions.removals_for(store_now, ep)
@@ -1188,7 +1216,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                     # in which case the first card with this text not already removed is
                     # the line addressed, so a second default Remove targets the twin.
                     if line_start is None:
-                        starts = remaining_starts(store, orig, prop)
+                        starts = remaining_starts(store, orig, prop, e.get("source_start"), e.get("source_end"))
                         line_start = starts[0] if starts else None
                     if line_start is None:
                         errors.append(
@@ -1222,7 +1250,7 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                         errors.append({"index": index, "error": "the removal could not be stored; the entry stays pending"})
                         continue
                     saved_count += 1
-                    if not remaining_starts(store, orig, prop):
+                    if not remaining_starts(store, orig, prop, e.get("source_start"), e.get("source_end")):
                         updates.append((index, False, note))
                     continue
                 # New text-pair rulings record their episode and line start so a rebuild can
@@ -1230,7 +1258,11 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 # The client omits line_start for ordinary verdicts; when the queue row
                 # stands for several remaining starts, record one scoped entry per start
                 # so every occurrence keeps the ruling (S3).
-                scopes = [line_start] if line_start is not None else (remaining_starts(store, orig, prop) or [None])
+                scopes = (
+                    [line_start]
+                    if line_start is not None
+                    else (remaining_starts(store, orig, prop, e.get("source_start"), e.get("source_end")) or [None])
+                )
                 active_removals = [
                     r
                     for r in decisions.removals_for(store, ep)
@@ -1384,10 +1416,15 @@ def handle_lines(stem: str, line_decisions) -> dict:
                         episode=ep,
                         line_start=card["start"],
                         line_end=card["end"],
-                        all_lines=True,
+                        card_scoped=True,
                     )
-                    stored = decisions.lookup_scoped(
-                        store, card["original_text"], card["original_text"], episode=ep, line_start=card["start"]
+                    stored = decisions.lookup_card_ruling(
+                        store,
+                        card["original_text"],
+                        card["original_text"],
+                        episode=ep,
+                        line_start=card["start"],
+                        line_end=card["end"],
                     )
                     if stored is None:
                         errors.append({"id": line_id, "error": "the correction could not be stored"})
@@ -1423,7 +1460,7 @@ def handle_lines(stem: str, line_decisions) -> dict:
                         episode=ep,
                         line_start=card["start"],
                         line_end=card["end"],
-                        all_lines=True,
+                        card_scoped=True,
                     )
                     stored = next(
                         (
