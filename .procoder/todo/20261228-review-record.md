@@ -1,6 +1,6 @@
 # feat(share): the per-episode checked-lines record (#326)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -20,13 +20,41 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 
 ## Acceptance criteria
 
-- [ ] A record round-trips through validation; malformed, oversized, unknown-field and unsafe-path input is refused, with tests.
-- [ ] Line ids survive split, word move and reconciliation as the design says, and two installs derive the same ids for the same split and the same legacy file.
-- [ ] A change touching a checked line stays pending until a second distinct peer submits the identical change; the same peer twice does not confirm, and a stale base never applies.
-- [ ] Declaring marks all lines checked; any later card change drops the declaration; status is derived only from the record.
-- [ ] `procoder check` and the Python suite pass.
+- [x] A record round-trips through validation; malformed, oversized, unknown-field and unsafe-path input is refused, with tests.
+- [x] Line ids survive split, word move and reconciliation as the design says, and two installs derive the same ids for the same split and the same legacy file.
+- [x] A change touching a checked line stays pending until a second distinct peer submits the identical change; the same peer twice does not confirm, and a stale base never applies.
+- [x] Declaring marks all lines checked; any later card change drops the declaration; status is derived only from the record.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=f809fe261ee17c41811c2d9a5672940b761f7f4338f19459923b73bd8fc7a4cc -->
+
+Head: f8718392546cdc6d5a4a6a1ac2f18d8929c2dc4a
+Criteria sha256: 2624212bb0ae7196c9875276f69e3804e4f8044811b2d5f375ad1620780bc4d9
+
+- reviewer: dubtitlerr-reviewer; review_sha cf879f99a63dd99247154a12e0082a9a179870c6; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-review-record/reviewer-cf879f9.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha cf879f99a63dd99247154a12e0082a9a179870c6; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-review-record/critic-cf879f9.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320846496/job/161814971336 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320846496/job/161814970882 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320846496/job/161814971285 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161815339505                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320850011/job/161814978424 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320850132/job/161814979361 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320850132/job/161814978923 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320850132/job/161814979630 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320850132/job/161814979403 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320850132/job/161814979654 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52320850132/job/161814979337 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -90,5 +118,6 @@ criteria 5/5 met
 
 cf879f9 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-review-record/critic-cf879f9.json
 criteria 5/5 met
+
 1. [N1] `review_record.py:680` — nit: Asymmetric conflict check for add with after_line_id=None: _referenced_existing_ids() treats the last line as the anchor (so S2 holds the add in pending), but _op_line_ids() records only op['id'] when after_line_id is None. Reproduced: submitting add(after_line_id=None) first and then edit(last_line) puts both entries in pending on the same base (whereas edit-first then add-null raises PendingConflictError). Neither applies until confirmed, and confirming one makes the other stale, so this is non-blocking; docs/review-record-format.md already states this behavior.
 2. [I1] `review_record.py:1` — info: Reviewer verdict reviewer-cf879f9.json confirmed against REVIEW_SHA cf879f99a63dd99247154a12e0082a9a179870c6 and criteria_sha256; it carried 0 findings so prior is empty. All six prior critic-eb3d518 findings (S1, S2, S3, N1, N2, N3) are verified fixed.
