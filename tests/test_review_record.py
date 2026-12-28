@@ -1,0 +1,697 @@
+"""The per-episode checked-lines record (review_record.py) -- pure schema, IDs, proposals.
+
+The module owns the record format from #326 only: it has no caller in export, download or
+the review page yet. Tests use invented shows and dialogue throughout.
+"""
+
+import json
+
+import pytest
+
+import review_record as rr
+
+SHOW = "Maple Harbor Chronicles"
+EPISODE = f"{SHOW}/Season 01/{SHOW} - S01E01"
+SUBTITLE = {
+    "ass_uncompressed_sha256": "11" * 32,
+    "srt_sha256": "22" * 32,
+}
+SECRET_A = "aa" * 32
+SECRET_B = "bb" * 32
+PEER_A = rr.derive_peer(SECRET_A, EPISODE)
+PEER_B = rr.derive_peer(SECRET_B, EPISODE)
+AT = "2026-12-27T18:04:11Z"
+AT2 = "2026-12-27T18:10:02Z"
+
+CARDS = [
+    {"start_ms": 1000, "end_ms": 2500, "text": "The ferry leaves at dawn."},
+    {"start_ms": 3000, "end_ms": 4500, "text": "Bring the lantern."},
+    {"start_ms": 5000, "end_ms": 7000, "text": "We walk until the harbor lights appear."},
+]
+
+
+def record():
+    return rr.new_record(EPISODE, SUBTITLE, CARDS)
+
+
+def checked_record():
+    return rr.declare_reviewed(record(), PEER_A, AT)
+
+
+def base_of(rec):
+    return {"lines_digest": rec["lines_digest"], "subtitle_fingerprint": rec["subtitle_fingerprint"]}
+
+
+def base_from(line):
+    return {
+        "start_ms": line["start_ms"],
+        "end_ms": line["end_ms"],
+        "text_sha256": line["text_sha256"],
+    }
+
+
+def edit_op(line, *, start_ms=None, end_ms=None, text):
+    return {
+        "op": "edit",
+        "line_id": line["id"],
+        "from": base_from(line),
+        "to": {
+            "start_ms": line["start_ms"] if start_ms is None else start_ms,
+            "end_ms": line["end_ms"] if end_ms is None else end_ms,
+            "text": text,
+        },
+    }
+
+
+def split_op(line, parts):
+    return {
+        "op": "split",
+        "line_id": line["id"],
+        "from": base_from(line),
+        "parts": [
+            {
+                "id": rr.child_line_id(line["id"], index),
+                "start_ms": part["start_ms"],
+                "end_ms": part["end_ms"],
+                "text": part["text"],
+            }
+            for index, part in enumerate(parts, 1)
+        ],
+    }
+
+
+def move_op(source, target, *, words, source_text, target_text):
+    return {
+        "op": "move_words",
+        "from_line_id": source["id"],
+        "to_line_id": target["id"],
+        "words": words,
+        "from": {
+            "before": base_from(source),
+            "after": {"start_ms": source["start_ms"], "end_ms": source["end_ms"], "text": source_text},
+        },
+        "to": {
+            "before": base_from(target),
+            "after": {"start_ms": target["start_ms"], "end_ms": target["end_ms"], "text": target_text},
+        },
+    }
+
+
+# --- round-trip and strict validation --------------------------------------------------
+
+
+def test_a_record_round_trips_through_serialized_validation():
+    original = checked_record()
+    restored = rr.load_record(rr.dumps_record(original))
+    assert restored == original
+    assert rr.manifest_status(restored) == "reviewed"
+
+
+def test_validation_is_idempotent_and_derives_hashes():
+    rec = record()
+    assert rec["format"] == rr.FORMAT == "dubtitlerr-review-lines"
+    assert rec["version"] == 1
+    assert rec["episode_key"] == EPISODE
+    assert rec["lines_digest"] == rr.lines_digest(rec["lines"])
+    assert rec["subtitle_fingerprint"] == rr.subtitle_fingerprint(SUBTITLE)
+
+
+def test_malformed_json_and_malformed_record_types_are_refused():
+    with pytest.raises(rr.ValidationError):
+        rr.load_record("{not json")
+    with pytest.raises(rr.ValidationError):
+        rr.load_record(b"\xff\xfe")
+    with pytest.raises(rr.ValidationError):
+        rr.load_record('{"format": "dubtitlerr-review-lines", "format": "dubtitlerr-review-lines"}')
+    with pytest.raises(rr.ValidationError):
+        rr.load_record('{"x": NaN}')
+
+    rec = record()
+    bad = dict(rec, version=True)
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+    bad = json.loads(json.dumps(rec))
+    bad["lines"][0]["checked"] = 1
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+    bad = json.loads(json.dumps(rec))
+    bad["lines"][0]["start_ms"] = "1000"
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+    bad = json.loads(json.dumps(rec))
+    bad["lines"][0]["end_ms"] = 1
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+    bad = json.loads(json.dumps(rec))
+    bad["lines"][0]["id"] = bad["lines"][1]["id"]
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+    bad = json.loads(json.dumps(rec))
+    bad["lines_digest"] = "00" * 32
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+    bad = json.loads(json.dumps(rec))
+    bad["subtitle_fingerprint"] = "00" * 32
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+
+
+def test_unknown_fields_are_refused_at_every_level():
+    rec = record()
+    bad = dict(rec, status="reviewed")
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+
+    bad = json.loads(json.dumps(rec))
+    bad["lines"][0]["note"] = "free text"
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+
+    bad = json.loads(json.dumps(rec))
+    bad["subtitle"]["extra"] = "x"
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+
+    bad = json.loads(json.dumps(rec))
+    bad["declared_reviewed"] = {
+        "by": PEER_A,
+        "at": AT,
+        "lines_digest": rec["lines_digest"],
+        "subtitle_fingerprint": rec["subtitle_fingerprint"],
+        "extra": 1,
+    }
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+
+
+def test_oversized_input_is_refused():
+    huge = b"{" + b" " * (rr.MAX_RECORD_BYTES + 1) + b"}"
+    with pytest.raises(rr.ValidationError):
+        rr.load_record(huge)
+
+    rec = record()
+    rec["pending"] = [
+        {
+            "id": "p_" + "A" * 26,
+            "change_sha256": "00" * 32,
+            "base": base_of(rec),
+            "line_ids": [rec["lines"][0]["id"]],
+            "ops": [edit_op(rec["lines"][0], text="x" * (rr.MAX_TEXT_CHARS + 1))],
+            "confirmations": [{"peer": PEER_A, "at": AT}],
+        }
+    ]
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(rec)
+
+
+def test_unsafe_paths_and_unknown_pointer_fields_are_refused():
+    assert rr.is_safe_record_path(f"subtitles/{EPISODE}.review.json")
+    assert not rr.is_safe_record_path("subtitles/../secret.review.json")
+    assert not rr.is_safe_record_path("/subtitles/Show/Season/E.review.json")
+    assert not rr.is_safe_record_path("subtitles\\Show\\Season\\E.review.json")
+    assert not rr.is_safe_record_path("subtitles/Show/Season/E.review.json?x=1")
+    assert not rr.is_safe_record_path("subtitles/Show/Season/E.review.json#x")
+    assert not rr.is_safe_record_path("subtitles/Show/%2e%2e/Season/E.review.json")
+    assert not rr.is_safe_record_path("subtitles/Show/Season/%252e%252e/E.review.json")
+    assert not rr.is_safe_record_path("subtitles/Show/Season/E.srt")
+    assert not rr.is_safe_record_path("subtitles/Show/Season/.review.json")
+    assert rr.record_path(EPISODE) == f"subtitles/{EPISODE}.review.json"
+    with pytest.raises(rr.ValidationError):
+        rr.record_path("Maple Harbor Chronicles/Season 01/../Escape")
+
+    pointer = {"path": f"subtitles/{EPISODE}.review.json", "sha256": "33" * 32}
+    assert rr.validate_review_pointer(pointer) == pointer
+    with pytest.raises(rr.ValidationError):
+        rr.validate_review_pointer({**pointer, "path": "subtitles/../../x.review.json"})
+    with pytest.raises(rr.ValidationError):
+        rr.validate_review_pointer({**pointer, "sha256": "nope"})
+    with pytest.raises(rr.ValidationError):
+        rr.validate_review_pointer({**pointer, "extra": "x"})
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(dict(record(), episode_key="Show/Season/../escape"))
+
+
+# --- canonical text and timings --------------------------------------------------------
+
+
+def test_canonical_text_strips_ass_tags_and_collapses_breaks_and_spaces():
+    assert rr.canonical_text(r"{\pos(10,20)}Hello\N  there,\nfriend.") == "Hello there, friend."
+    assert rr.canonical_text("  one\t\t two  ") == "one two"
+    assert rr.text_sha256(r"{\an8}Hi\Nthere") == rr.text_sha256("Hi there")
+    rec = rr.new_record(
+        EPISODE,
+        SUBTITLE,
+        [{"start_ms": 0, "end_ms": 1000, "text": r"{\fad(100,200)} A\Nline "}],
+    )
+    assert rec["lines"][0]["text_sha256"] == rr.text_sha256("A line")
+
+
+# --- line IDs --------------------------------------------------------------------------
+
+
+def test_random_line_ids_are_stable_tokens_and_new_records_get_fresh_ones():
+    first = record()
+    second = record()
+    ids = [line["id"] for line in first["lines"]]
+    assert all(line_id.startswith("l_") for line_id in ids)
+    assert len(set(ids)) == len(ids)
+    assert set(ids).isdisjoint(line["id"] for line in second["lines"])
+    assert first["lines_digest"] != second["lines_digest"]
+
+
+def test_legacy_bootstrap_ids_are_deterministic_and_unchecked():
+    first = rr.legacy_record(EPISODE, SUBTITLE, CARDS)
+    second = rr.legacy_record(EPISODE, SUBTITLE, CARDS)
+    other_episode = rr.legacy_record(f"{SHOW}/Season 01/{SHOW} - S01E02", SUBTITLE, CARDS)
+    assert first["lines"] == second["lines"]
+    assert [line["id"] for line in first["lines"]] != [line["id"] for line in other_episode["lines"]]
+    assert first["lines_digest"] == second["lines_digest"]
+    assert all(line["id"].startswith("b_") for line in first["lines"])
+    assert not any(line["checked"] for line in first["lines"])
+    assert first["declared_reviewed"] is None
+    assert rr.manifest_status(first) == "unreviewed"
+
+
+def test_bootstrap_ids_change_with_episode_ordinal_and_line_fingerprint():
+    line = rr.legacy_record(EPISODE, SUBTITLE, CARDS)["lines"][0]
+    a = rr.bootstrap_line_id(EPISODE, 1, line["start_ms"], line["end_ms"], line["text_sha256"])
+    b = rr.bootstrap_line_id(f"{SHOW}/Season 01/{SHOW} - S01E02", 1, line["start_ms"], line["end_ms"], line["text_sha256"])
+    c = rr.bootstrap_line_id(EPISODE, 2, line["start_ms"], line["end_ms"], line["text_sha256"])
+    d = rr.bootstrap_line_id(EPISODE, 1, line["start_ms"] + 1, line["end_ms"], line["text_sha256"])
+    assert len({a, b, c, d}) == 4
+    assert a.startswith("b_")
+
+
+def test_child_ids_are_derived_from_the_parent_and_can_nest():
+    assert rr.child_line_id("l_ABCDEFGHIJKLMNOPQRSTUVWXYZ", 1) == "l_ABCDEFGHIJKLMNOPQRSTUVWXYZ.1"
+    assert rr.child_line_id(rr.child_line_id("l_ABCDEFGHIJKLMNOPQRSTUVWXYZ", 1), 2) == "l_ABCDEFGHIJKLMNOPQRSTUVWXYZ.1.2"
+    with pytest.raises(rr.ValidationError):
+        rr.child_line_id("l_ABCDEFGHIJKLMNOPQRSTUVWXYZ", 0)
+
+
+# --- peer token ------------------------------------------------------------------------
+
+
+def test_peer_token_is_per_episode_and_never_exposes_the_secret():
+    assert PEER_A == rr.derive_peer(SECRET_A, EPISODE)
+    assert PEER_A != PEER_B
+    assert PEER_A != rr.derive_peer(SECRET_A, f"{SHOW}/Season 01/{SHOW} - S01E02")
+    assert SECRET_A not in PEER_A
+    assert len(PEER_A) == 26
+    assert rr.new_install_secret() != rr.new_install_secret()
+    assert len(rr.new_install_secret()) == 64
+    assert rr.derive_peer(bytes.fromhex(SECRET_A), EPISODE) == PEER_A
+    with pytest.raises(rr.ValidationError):
+        rr.derive_peer("short", EPISODE)
+    with pytest.raises(rr.ValidationError):
+        rr.derive_peer(SECRET_A, "Show/Season/../Escape")
+
+
+# --- reconciliation --------------------------------------------------------------------
+
+
+def test_reconciliation_keeps_ids_and_checks_for_unchanged_lines_and_freshens_changed_ones():
+    rec = checked_record()
+    ids = [line["id"] for line in rec["lines"]]
+    cards = [
+        dict(CARDS[0]),
+        {"start_ms": CARDS[1]["start_ms"], "end_ms": CARDS[1]["end_ms"], "text": "Bring the lantern and rope."},
+        dict(CARDS[2]),
+    ]
+    new = rr.reconcile(rec, SUBTITLE, cards)
+    assert new["lines"][0]["id"] == ids[0] and new["lines"][0]["checked"] is True
+    assert new["lines"][2]["id"] == ids[2] and new["lines"][2]["checked"] is True
+    assert new["lines"][1]["id"] not in ids
+    assert new["lines"][1]["id"].startswith("l_")
+    assert new["lines"][1]["checked"] is False
+    assert new["lines_digest"] != rec["lines_digest"]
+    assert new["declared_reviewed"] is None
+    assert rr.manifest_status(new) == "partially_reviewed"
+
+
+def test_reconciliation_without_a_change_preserves_the_declaration():
+    rec = checked_record()
+    same = rr.reconcile(rec, dict(SUBTITLE), CARDS)
+    assert [line["id"] for line in same["lines"]] == [line["id"] for line in rec["lines"]]
+    assert same["declared_reviewed"] == rec["declared_reviewed"]
+    assert rr.manifest_status(same) == "reviewed"
+
+
+def test_reconciliation_survives_reordering_unchanged_lines():
+    rec = record()
+    reversed_cards = list(reversed(CARDS))
+    new = rr.reconcile(rec, SUBTITLE, reversed_cards)
+    assert [line["id"] for line in new["lines"]] == [line["id"] for line in reversed(rec["lines"])]
+
+
+def test_reconciliation_never_invents_checks_for_a_legacy_record():
+    rec = rr.legacy_record(EPISODE, SUBTITLE, CARDS)
+    new = rr.reconcile(rec, SUBTITLE, [dict(CARDS[0], text="Different line."), *CARDS[1:]])
+    assert new["declared_reviewed"] is None
+    assert not any(line["checked"] for line in new["lines"])
+    assert rr.manifest_status(new) == "unreviewed"
+
+
+def test_a_declaration_with_mismatched_hashes_or_unchecked_lines_is_dropped_on_validation():
+    rec = checked_record()
+    tampered = json.loads(json.dumps(rec))
+    tampered["declared_reviewed"]["lines_digest"] = "00" * 32
+    out = rr.validate_record(tampered)
+    assert out["declared_reviewed"] is None
+    assert rr.manifest_status(out) == "partially_reviewed"
+
+    unchecked = json.loads(json.dumps(rec))
+    unchecked["lines"][0]["checked"] = False
+    out = rr.validate_record(unchecked)
+    assert out["declared_reviewed"] is None
+    assert rr.manifest_status(out) == "partially_reviewed"
+
+
+# --- declaring and derived status ------------------------------------------------------
+
+
+def test_declaring_marks_every_line_checked_in_the_same_write():
+    rec = record()
+    declared = rr.declare_reviewed(rec, PEER_A, AT)
+    assert all(line["checked"] for line in declared["lines"])
+    assert declared["declared_reviewed"] == {
+        "by": PEER_A,
+        "at": AT,
+        "lines_digest": declared["lines_digest"],
+        "subtitle_fingerprint": declared["subtitle_fingerprint"],
+    }
+    assert rr.manifest_status(declared) == "reviewed"
+    assert rec["declared_reviewed"] is None and not any(line["checked"] for line in rec["lines"])
+
+
+def test_status_is_derived_only_from_the_record_and_uses_the_three_existing_values():
+    rec = record()
+    assert rr.manifest_status(rec) == "unreviewed"
+    partial = json.loads(json.dumps(rec))
+    partial["lines"][0]["checked"] = True
+    assert rr.manifest_status(partial) == "partially_reviewed"
+    assert rr.manifest_status(checked_record()) == "reviewed"
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(dict(rec, status="reviewed"))
+
+
+def test_a_checked_line_lost_by_reconciliation_is_refused_by_the_replacement_guard():
+    prior = checked_record()
+    proposed = rr.reconcile(
+        prior,
+        SUBTITLE,
+        [dict(CARDS[0], text="The ferry leaves at noon."), CARDS[1], CARDS[2]],
+    )
+    losses = rr.check_loss(prior, proposed)
+    assert losses
+    with pytest.raises(rr.CheckLossError):
+        rr.guard_replacement(prior, proposed)
+    assert rr.guard_replacement(prior, proposed, confirmed_change=True) == proposed
+    assert rr.guard_replacement(None, proposed) == proposed
+
+
+def test_guard_refuses_a_checked_line_whose_content_changed_under_the_same_id():
+    prior = checked_record()
+    mutated = json.loads(json.dumps(prior))
+    mutated["lines"][0]["text_sha256"] = rr.text_sha256("The ferry leaves at noon.")
+    mutated["lines_digest"] = rr.lines_digest(mutated["lines"])
+    with pytest.raises(rr.CheckLossError):
+        rr.guard_replacement(prior, rr.validate_record(mutated))
+
+
+def test_guard_refuses_losing_a_declaration_or_downgrading_a_checked_file():
+    prior = checked_record()
+    no_decl = json.loads(json.dumps(prior))
+    no_decl["declared_reviewed"] = None
+    with pytest.raises(rr.CheckLossError):
+        rr.guard_replacement(prior, no_decl)
+    partial = json.loads(json.dumps(prior))
+    partial["lines"][0]["checked"] = False
+    with pytest.raises(rr.CheckLossError):
+        rr.guard_replacement(prior, partial)
+    unchecked_prior = record()
+    no_checks = json.loads(json.dumps(unchecked_prior))
+    assert rr.guard_replacement(unchecked_prior, no_checks) == no_checks
+
+
+# --- proposals on checked lines and two-install confirmation ---------------------------
+
+
+def test_a_change_to_an_unchecked_line_applies_immediately():
+    rec = record()
+    op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    after = rr.submit_proposal(rec, [op], PEER_A, AT)
+    assert after["pending"] == []
+    assert after["lines"][0]["id"] == rec["lines"][0]["id"]
+    assert after["lines"][0]["text_sha256"] == rr.text_sha256("The ferry leaves at noon.")
+    assert after["lines_digest"] != rec["lines_digest"]
+
+
+def test_first_submission_on_a_checked_line_only_records_a_pending_proposal():
+    rec = checked_record()
+    op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    after = rr.submit_proposal(rec, [op], PEER_A, AT)
+    assert after["lines"] == rec["lines"]
+    assert after["lines_digest"] == rec["lines_digest"]
+    assert after["declared_reviewed"] == rec["declared_reviewed"]
+    assert rr.manifest_status(after) == "reviewed"
+    assert len(after["pending"]) == 1
+    pending = after["pending"][0]
+    assert pending["base"] == base_of(rec)
+    assert pending["line_ids"] == [rec["lines"][0]["id"]]
+    assert pending["ops"][0]["to"]["text"] == "The ferry leaves at noon."
+    assert pending["confirmations"] == [{"peer": PEER_A, "at": AT}]
+    assert pending["change_sha256"] == rr.proposal_change_sha256(base_of(rec), [op])
+
+
+def test_the_same_peer_twice_does_not_confirm():
+    rec = checked_record()
+    op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+    twice = rr.submit_proposal(once, [op], PEER_A, AT2)
+    assert twice["lines"] == rec["lines"]
+    assert len(twice["pending"]) == 1
+    assert twice["pending"][0]["confirmations"] == [{"peer": PEER_A, "at": AT}]
+    assert twice["declared_reviewed"] == rec["declared_reviewed"]
+
+
+def test_a_second_distinct_peer_confirms_the_identical_change_atomically():
+    rec = checked_record()
+    op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+    confirmed = rr.submit_proposal(once, [op], PEER_B, AT2)
+    assert confirmed["pending"] == []
+    assert confirmed["lines"][0]["id"] == rec["lines"][0]["id"]
+    assert confirmed["lines"][0]["checked"] is True
+    assert confirmed["lines"][0]["text_sha256"] == rr.text_sha256("The ferry leaves at noon.")
+    assert confirmed["declared_reviewed"] is None
+    assert confirmed["lines_digest"] != rec["lines_digest"]
+    assert rr.manifest_status(confirmed) == "partially_reviewed"
+
+
+def test_a_different_change_on_the_same_checked_line_is_refused_while_one_is_pending():
+    rec = checked_record()
+    first = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    second = edit_op(rec["lines"][0], text="The ferry departs at noon.")
+    once = rr.submit_proposal(rec, [first], PEER_A, AT)
+    with pytest.raises(rr.PendingConflictError):
+        rr.submit_proposal(once, [second], PEER_B, AT2)
+    assert once["pending"][0]["ops"] == [first]
+
+
+def test_proposals_are_identical_across_installs_even_with_different_dict_key_order():
+    rec = record()
+    line = rec["lines"][0]
+    ops_a = [
+        {
+            "to": {"text": "Hello", "end_ms": 2000, "start_ms": 500},
+            "from": base_from(line),
+            "line_id": line["id"],
+            "op": "edit",
+        }
+    ]
+    ops_b = [edit_op(line, start_ms=500, end_ms=2000, text="Hello")]
+    assert rr.proposal_change_sha256(base_of(rec), ops_a) == rr.proposal_change_sha256(base_of(rec), ops_b)
+    ops_c = [edit_op(line, start_ms=500, end_ms=2000, text="Different")]
+    assert rr.proposal_change_sha256(base_of(rec), ops_a) != rr.proposal_change_sha256(base_of(rec), ops_c)
+
+
+def test_a_stale_base_is_refused_for_both_new_and_pending_submissions():
+    rec = json.loads(json.dumps(record()))
+    rec["lines"][0]["checked"] = True
+    rec = rr.validate_record(rec)
+    old_base = base_of(rec)
+    op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+
+    # An unchecked line changed in between, so the pending proposal's base is stale.
+    other_op = edit_op(rec["lines"][2], text="We walk until the lights appear.")
+    moved = rr.submit_proposal(rec, [other_op], PEER_B, AT2)
+    stale_pending = dict(moved, pending=once["pending"])
+    with pytest.raises(rr.StaleBaseError):
+        rr.submit_proposal(rr.validate_record(stale_pending), [op], PEER_B, AT2)
+
+    with pytest.raises(rr.StaleBaseError):
+        rr.submit_proposal(moved, [op], PEER_B, AT2, base=old_base)
+
+
+def test_a_proposal_built_against_an_earlier_checked_line_is_stale():
+    rec = checked_record()
+    op = edit_op(rec["lines"][0], text="A new line.")
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+    confirmed = rr.submit_proposal(once, [op], PEER_B, AT2)
+    with pytest.raises(rr.StaleBaseError):
+        rr.submit_proposal(confirmed, [op], PEER_A, AT2)
+
+
+def test_explicit_stale_base_argument_is_refused():
+    rec = record()
+    op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    old_base = base_of(rec)
+    changed = rr.submit_proposal(rec, [op], PEER_A, AT)
+    next_op = edit_op(changed["lines"][1], text="Bring the lantern and map.")
+    with pytest.raises(rr.StaleBaseError):
+        rr.submit_proposal(changed, [next_op], PEER_B, AT2, base=old_base)
+
+
+# --- split, move_words, add, remove ----------------------------------------------------
+
+
+def test_a_split_of_a_checked_line_waits_for_confirmation_and_derives_child_ids():
+    rec = checked_record()
+    parent = rec["lines"][0]
+    op = split_op(
+        parent,
+        [
+            {"start_ms": 1000, "end_ms": 1700, "text": "The ferry leaves"},
+            {"start_ms": 1800, "end_ms": 2500, "text": "at dawn."},
+        ],
+    )
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+    assert once["lines"] == rec["lines"]
+    assert once["pending"][0]["line_ids"] == [parent["id"], f"{parent['id']}.1", f"{parent['id']}.2"]
+    assert once["pending"][0]["change_sha256"] == rr.proposal_change_sha256(base_of(rec), [op])
+
+    confirmed = rr.submit_proposal(once, [op], PEER_B, AT2)
+    assert confirmed["pending"] == []
+    assert [line["id"] for line in confirmed["lines"][:2]] == [f"{parent['id']}.1", f"{parent['id']}.2"]
+    assert all(line["checked"] for line in confirmed["lines"][:2])
+    assert confirmed["lines"][0]["text_sha256"] == rr.text_sha256("The ferry leaves")
+    assert confirmed["lines"][2] == rec["lines"][1]
+    assert confirmed["declared_reviewed"] is None
+    assert rr.manifest_status(confirmed) == "partially_reviewed"
+
+
+def test_two_installs_derive_the_same_child_ids_for_the_same_split():
+    first = checked_record()
+    second = json.loads(json.dumps(first))
+    parent = first["lines"][0]
+    op = split_op(
+        parent,
+        [
+            {"start_ms": 1000, "end_ms": 1600, "text": "The ferry leaves"},
+            {"start_ms": 1700, "end_ms": 2500, "text": "at dawn, early."},
+        ],
+    )
+    a = rr.submit_proposal(rr.submit_proposal(first, [op], PEER_A, AT), [op], PEER_B, AT2)
+    b = rr.submit_proposal(rr.submit_proposal(second, [op], PEER_B, AT), [op], PEER_A, AT2)
+    assert [line["id"] for line in a["lines"]] == [line["id"] for line in b["lines"]]
+
+
+def test_two_installs_bootstrapping_the_same_legacy_file_derive_the_same_split_ids():
+    install_a = rr.legacy_record(EPISODE, SUBTITLE, CARDS)
+    install_b = rr.legacy_record(EPISODE, SUBTITLE, CARDS)
+    assert [line["id"] for line in install_a["lines"]] == [line["id"] for line in install_b["lines"]]
+    parent = install_a["lines"][0]
+    op = split_op(
+        parent,
+        [
+            {"start_ms": 1000, "end_ms": 1600, "text": "The ferry leaves"},
+            {"start_ms": 1700, "end_ms": 2500, "text": "at dawn."},
+        ],
+    )
+    after_a = rr.submit_proposal(install_a, [op], PEER_A, AT)
+    after_b = rr.submit_proposal(install_b, [op], PEER_B, AT)
+    assert [line["id"] for line in after_a["lines"]] == [line["id"] for line in after_b["lines"]]
+
+
+def test_a_split_with_arbitrary_part_ids_or_one_part_is_refused():
+    rec = record()
+    parent = rec["lines"][0]
+    op = split_op(
+        parent,
+        [
+            {"start_ms": 1000, "end_ms": 1500, "text": "a"},
+            {"start_ms": 1600, "end_ms": 2000, "text": "b"},
+        ],
+    )
+    op["parts"][0]["id"] = "l_WRONGWRONGWRONGWRONG"
+    with pytest.raises(rr.ValidationError):
+        rr.submit_proposal(rec, [op], PEER_A, AT)
+    one = split_op(parent, [{"start_ms": 1000, "end_ms": 2000, "text": "a b"}])
+    with pytest.raises(rr.ValidationError):
+        rr.submit_proposal(rec, [one], PEER_A, AT)
+
+
+def test_a_word_move_keeps_both_ids_and_on_checked_lines_needs_confirmation():
+    rec = checked_record()
+    source, target = rec["lines"][0], rec["lines"][1]
+    op = move_op(
+        source,
+        target,
+        words="dawn",
+        source_text="The ferry leaves at",
+        target_text="Bring the lantern. dawn",
+    )
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+    assert once["pending"] and set(once["pending"][0]["line_ids"]) == {source["id"], target["id"]}
+    confirmed = rr.submit_proposal(once, [op], PEER_B, AT2)
+    assert confirmed["pending"] == []
+    assert confirmed["lines"][0]["id"] == source["id"]
+    assert confirmed["lines"][1]["id"] == target["id"]
+    assert confirmed["lines"][0]["text_sha256"] == rr.text_sha256("The ferry leaves at")
+    assert confirmed["lines"][1]["text_sha256"] == rr.text_sha256("Bring the lantern. dawn")
+    assert confirmed["lines"][0]["checked"] is True and confirmed["lines"][1]["checked"] is True
+    assert confirmed["declared_reviewed"] is None
+
+
+def test_add_and_remove_apply_and_a_removed_checked_line_needs_confirmation():
+    rec = record()
+    added = rr.submit_proposal(
+        rec,
+        [
+            {
+                "op": "add",
+                "id": rr.new_line_id(),
+                "after_line_id": rec["lines"][2]["id"],
+                "line": {"start_ms": 7500, "end_ms": 9000, "text": "A new spoken line."},
+            }
+        ],
+        PEER_A,
+        AT,
+    )
+    assert len(added["lines"]) == 4 and added["lines"][3]["checked"] is False
+
+    checked = checked_record()
+    remove = {"op": "remove", "line_id": checked["lines"][1]["id"], "from": base_from(checked["lines"][1])}
+    once = rr.submit_proposal(checked, [remove], PEER_A, AT)
+    assert len(once["lines"]) == 3 and once["pending"]
+    confirmed = rr.submit_proposal(once, [remove], PEER_B, AT2)
+    assert len(confirmed["lines"]) == 2 and confirmed["pending"] == []
+    assert confirmed["declared_reviewed"] is None
+
+
+def test_tampered_pending_hash_and_duplicate_confirmations_fail_validation():
+    rec = checked_record()
+    op = edit_op(rec["lines"][0], text="The ferry leaves at noon.")
+    once = rr.submit_proposal(rec, [op], PEER_A, AT)
+
+    bad = json.loads(json.dumps(once))
+    bad["pending"][0]["change_sha256"] = "00" * 32
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
+
+    bad = json.loads(json.dumps(once))
+    bad["pending"][0]["confirmations"].append({"peer": PEER_A, "at": AT2})
+    with pytest.raises(rr.ValidationError):
+        rr.validate_record(bad)
