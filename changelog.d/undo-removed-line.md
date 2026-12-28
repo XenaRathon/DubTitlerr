@@ -1,3 +1,0 @@
-### Added
-
-- **Restore a removed line on the review page (#251).** The episode page lists its removed lines and offers **Restore line** (`POST /api/restore`, the same `user` role and CSRF check as other decision writes, addressed by a stable removal id). Restoring adds no text verdict: it removes that one removal and saves a pending restore, so the next Apply writes the line back, drops the stamp and queues a rebuild while leaving the episode's other removals (including the same text at another time) in place. A pending restore survives a server restart and a failed Apply, and an episode whose only activity is a removal or pending restore is listed and openable with the same pending counts.

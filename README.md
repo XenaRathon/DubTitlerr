@@ -61,13 +61,13 @@ flowchart LR
 ```sh
 curl -LO https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/compose.yaml
 curl -L -o .env https://raw.githubusercontent.com/XenaRathon/DubTitlerr/main/.env.example
-# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.2
+# edit .env: MEDIA_ROOT, ANIME_ROOT, and pin DUBTITLERR_TAG=v0.5.3
 docker compose up -d
 ```
 
 Then open `http://<host>:8842/review/setup` to create the admin account. Finished subtitles appear beside each video as `<video name>.eng.dubtitles.ass` (or `.srt` when there are no signs); your video files are not rewritten unless you set `OUTPUT_MODE=mux`. Repair also needs a model endpoint, either one you run or a hosted API; the full setup, from model server to your first subtitled show, is in [Your first show](https://github.com/XenaRathon/DubTitlerr/wiki/Your-First-Show).
 
-`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.2` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
+`:latest` follows the project's releases, which land about nightly, so a restart can pull a newer version. To stay on one version, set `DUBTITLERR_TAG=v0.5.3` in `.env` (the variable `compose.yaml` reads; it defaults to `latest`). Moving up from 0.3.0? Read [Upgrading from 0.3.0](#upgrading-from-030) first.
 
 ## Requirements
 
@@ -104,23 +104,24 @@ If your media lives on an sshfs mount and decoding through the mount is slow, se
 
 0.4.0 saves subtitles beside the video by default instead of muxing them in. **If your library relies on muxed subtitles, set `OUTPUT_MODE=mux` before you upgrade:** add `OUTPUT_MODE: mux` to the `environment:` block of your `compose.yaml` (in the 0.4.0 `compose.yaml`, uncomment the `OUTPUT_MODE` line and change its value to `mux`), or pass `-e OUTPUT_MODE=mux` to `docker run`, then pull and restart. A muxed library also re-muxes every video once, keeps a backup of each original for 14 days (about twice the disk for those files), and no longer keeps Dutch tracks by default. That re-mux strips Dutch from every muxed video, so if you want those tracks, add `KEEP_LANGS: eng,en,dut,nld,nl,und,` to the same block first (in the 0.4.0 `compose.yaml`, uncomment the `KEEP_LANGS` line and set its value). Read the [0.4.0 upgrade notes](CHANGELOG.md#040---2026-12-15) first.
 
-## What's new in 0.5.2
+## What's new in 0.5.3
 
-0.5.2 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from 0.5.0 or earlier? Read the [0.5.1](CHANGELOG.md#051---2026-12-26) and [0.5.0](CHANGELOG.md#050---2026-12-25) notes too.
+0.5.3 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from an older version? Read the [0.5.2](CHANGELOG.md#052---2026-12-27), [0.5.1](CHANGELOG.md#051---2026-12-26) and [0.5.0](CHANGELOG.md#050---2026-12-25) notes too.
 
-- **Your own wording is not refused for reading speed.** A correction or forced wording you type in the review page may read faster than the usual limit, because it has to say what the audio says. Line length, line count and the card's character limit still apply. Machine proposals are still held to the reading-speed limit ([#309](https://github.com/XenaRathon/DubTitlerr/issues/309)).
-- **An old subtitle is never passed off as current.** If a video is replaced or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until `generate.py` replaces it. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again. Libraries you already delivered need no migration ([#279](https://github.com/XenaRathon/DubTitlerr/issues/279)).
-- **The review server stops promptly.** It now exits on `docker stop` in about a second, including in a review-only container ([#311](https://github.com/XenaRathon/DubTitlerr/issues/311)).
-- **No credentials in the settings report.** A URL value with a user name or password has the credentials removed and the rest shown. A value it cannot parse, or one that carries user info without `scheme://`, shows as `[unparseable url]` instead of crashing the report ([#164](https://github.com/XenaRathon/DubTitlerr/issues/164)).
-- **Known issue.** Gemini may log "the tail may be missing" on ending songs or other non-dialogue audio; the episode still completes.
+- **Make a deleted subtitle again.** If you delete a subtitle saved beside a video, it stays deleted until you press **Make subtitle again** on the episode's review page. No transcription or model call is needed ([#280](https://github.com/XenaRathon/DubTitlerr/issues/280)).
+- **Undo a removed line.** The episode's review page lists removed lines. Press **Restore line**, then **Apply saved decisions**, to put one back ([#251](https://github.com/XenaRathon/DubTitlerr/issues/251)).
+- **Switch off verify or repair.** Two admin toggles in Settings. With repair off, episodes wait and nothing is delivered until you turn it back on ([#44](https://github.com/XenaRathon/DubTitlerr/issues/44)).
+- **Closer to the fansub look.** When the fansub font is reused, its bold, italic and size come with it. In mux mode the font is also found by its family name. Sidecar mode still keeps only fonts every player has ([#40](https://github.com/XenaRathon/DubTitlerr/issues/40)).
+- **Generated files can live in their own folder tree.** `OUTPUT_ROOT` no longer has to be part of the same pooled filesystem as your media ([#107](https://github.com/XenaRathon/DubTitlerr/issues/107)). Read the [upgrade notes](CHANGELOG.md#053---2026-12-28) first if you use a separate tree.
+- **Better glossary suggestions.** Names that are one word of a longer wiki page title or alias are now offered ([#166](https://github.com/XenaRathon/DubTitlerr/issues/166), [#167](https://github.com/XenaRathon/DubTitlerr/issues/167)).
 
 ## Status
 
-Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.2`) instead of `:latest`.
+Beta: validated end to end on One Pace, Sword Art Online and Digimon. Version stamps may be invalidated without notice during the beta, so pin your image tag (for example `ghcr.io/xenarathon/dubtitlerr:v0.5.3`) instead of `:latest`.
 
 ## Roadmap
 
-Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up is sharing, so nobody has to build every glossary and subtitle alone. Today, [DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries) holds shared glossaries for 20 shows (CC0); you add them by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it) or by copying a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy). Downloading and uploading from inside the app is planned, with a download-first community as the 1.0 goal; it is not available now: 0.4.7 adds the check-and-merge code it will use, which the app does not call yet. After that: a state database (the storage module is in 0.5.0, but nothing uses it yet).
+Planned work lives with the wiki: see the [roadmap](https://github.com/XenaRathon/DubTitlerr/wiki/Home#roadmap). Next up is sharing, so nobody has to build every glossary and subtitle alone. Today, [DubTitlerr-glossaries](https://github.com/XenaRathon/DubTitlerr-glossaries) holds shared glossaries for 20 shows (CC0); you add them by hand, either by mounting a clone as `GLOSSARY_DIR` (`git pull` updates it) or by copying a show's file into your own glossary folder (a file with the same name replaces yours, so keep a copy). Downloading and uploading from inside the app is planned, with a download-first community as the 1.0 goal; it is not available now: 0.4.7 adds the check-and-merge code it will use, which the app does not call yet. After that: a state database (the storage module and its import and export commands exist, but the pipeline does not use it yet).
 
 ## Reporting problems
 

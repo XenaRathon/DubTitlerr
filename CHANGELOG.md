@@ -8,6 +8,43 @@ that shipped since.
 
 ## [Unreleased]
 
+## 0.5.3 - 2026-12-28
+
+`TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Episodes with a current `.dubtitles.done` stamp are left alone, and there is nothing to migrate. Before you upgrade:
+
+- **A separate `OUTPUT_ROOT` now works.** If `OUTPUT_ROOT` is another branch of the same pooled filesystem as your media, or is empty, there is nothing to change. If it is a separate folder tree or disk, the merge pass now looks there for built subtitles. For an episode without a current stamp, a build marked as waiting for this video is delivered. A leftover without that mark is held as `awaiting regeneration`: `generate.py` rebuilds it from stored words when they are usable, and otherwise the log says `HELD`.
+- **A deleted subtitle stays deleted** until you press **Make subtitle again** on the episode's review page.
+- **To set `VERIFY`, `REPAIR` or `DUB_FANSUB_LOOK`**, use Settings, or add the line to the `environment:` block of `compose.yaml`. A line in `.env` alone does not reach the container.
+
+### Contract changes
+
+- `TRANSCRIBE_VERSION` stays 4 and `TEXT_VERSION` stays 12.
+- Added env vars `VERIFY` (default `on`) and `REPAIR` (default `on`).
+- Added env var `DUB_FANSUB_LOOK` (default on). `0` keeps the default `Dubtitles` look while still choosing the fansub font. `DUB_FANSUB_FONT=0` still turns off both font and look reuse.
+- `OUTPUT_ROOT` may be a separate tree, not only another branch of `MEDIA_ROOT`. The video, `.dubtitles.done`, `.dubtitles.fail`, mux backups and the delivered sidecar in sidecar mode stay beside the video. Built subtitles and the pipeline's JSON files go to the matching folder under `OUTPUT_ROOT`.
+- Sidecar delivery now keeps a byte-exact `<stem>.dubtitles.delivered` copy beside `conf.json`.
+- Added the review server routes `POST /api/redeliver` and `POST /api/restore` (both user role).
+- `GET /api/episode` now includes `removals`, and the episode list adds `removed` and `restoring` counts.
+- The decision store (`$DECISIONS_DIR/<Show>.json`) gains a `restores` list for restores that wait for the next Apply.
+
+### Added
+
+- **Restore a removed line (#251).** The episode's review page lists its removed lines and offers **Restore line**. Press **Apply saved decisions** afterwards to write the line back and queue a rebuild. Other removals in the episode stay, and a pending restore survives a server restart or a failed Apply. Restoring adds no text verdict.
+- **Verify and repair can be switched off (#44).** With `VERIFY` off, the per-show glossary check is skipped and unchecked names stay pending for a later run; arc tagging has its own switch. With `REPAIR` off, episodes are held before repair, signs and mux, no stage record or stamp is written, and the log counts the held episodes. Both are admin-only toggles in Settings and apply from the next show or merge pass.
+- **Fansub fonts are found by their family name and keep their look (#40).** In mux mode, a dialogue font attached under an unrelated filename is now matched by the family name inside the font file, including `.ttc` collections. A very large or damaged attachment is skipped. In either mode, when the fansub font is used, `Dubtitles` also takes its bold and italic settings and its size, scaled to the output and limited to a readable range. Outline, shadow, colours and margins do not change. Sidecar mode still keeps only fonts every player has. The log says which font was chosen and why.
+- **Commands to move pipeline state into the database (`state_store.py census|import|export|prune`).** The pipeline does not read the database yet. **Do not run `import --apply` on a library you are using:** it deletes each state file once it is in the database, including `.dubtitles.done`, so episodes can be transcribed again. `census` only reads. `import` moves the per-episode state files into `STATE_DB`, `export` writes them back byte for byte, and `prune` drops entries whose video is gone. `import`, `export` and `prune` change nothing without `--apply`. Stop the container before `import --apply` or `export --apply`.
+
+### Changed
+
+- **For contributors.** `tools/name_accuracy.py` measures how many names are right in finished subtitles (#229); it ignores caption labels when scoring. With `pytest-xdist` installed (now in the dev extra), the tests run across CPU cores.
+
+### Fixed
+
+- **A deleted sidecar subtitle can be made again (#280).** Deleting the delivered subtitle while its `.dubtitles.done` stamp stays leaves the episode skipped as done. The episode's review page now says the subtitle is missing and offers **Make subtitle again**, which needs no transcription and no model call. It restores the stored `.dubtitles.delivered` copy. Episodes delivered before 0.5.3 have no copy, so the subtitle is rebuilt from stored data and your review decisions; if that data is missing or the result does not match the stamp, it is refused and nothing is written. Mux mode is unchanged.
+- **A separate `OUTPUT_ROOT` is read and written at the right paths (#107).** The merge pass, generate, repair, glossary tools and review page now agree on where each file is. A cross-disk delivery keeps the file's owner and mode. Files left beside the video by the old behaviour are still read and are never silently deleted.
+- **Glossary candidates for multi-word wiki pages and aliases (#166, #167).** A name that is one whole word of a longer page title or alias now offers that page, and character, place and organisation pages rank above disambiguation and episode pages.
+- **`state_store.py` safety fixes.** It refuses links that lead to a network or FUSE filesystem or outside the library, checks a database's integrity before changing it, handles filenames that are not valid UTF-8, and `prune --apply` fails when the database is missing.
+
 ## 0.5.2 - 2026-12-27
 
 `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Before you upgrade: a subtitle beside a replaced video, or one whose stamp was removed, is no longer delivered as current. It is held as `awaiting regeneration` until `generate.py` replaces it. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again. Delivered libraries need no migration.
