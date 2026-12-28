@@ -1,6 +1,6 @@
 # fix(tools): caption labels and neighbouring lines must not count as missed names (#229)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-27
 Type: code
 Review: single
@@ -27,12 +27,38 @@ Before finishing, run `procoder format` on this task file via a temp file, then 
 
 ## Acceptance criteria
 
-- [ ] Speaker labels and sound cues never count as spoken names, with tests written first.
-- [ ] A name spoken once counts once, not against each overlapping card; a neighbouring line's name is neither a miss nor an invention.
-- [ ] A rerun over saved replies makes no model call, the report carries a scoring version, and `compare` refuses mixed versions.
-- [ ] Result gives the before and after figures recomputed from the first run's `detail.jsonl` where possible, without quoting any line.
+- [x] Speaker labels and sound cues never count as spoken names, with tests written first.
+- [x] A name spoken once counts once, not against each overlapping card; a neighbouring line's name is neither a miss nor an invention.
+- [x] A rerun over saved replies makes no model call, the report carries a scoring version, and `compare` refuses mixed versions.
+- [x] Result gives the before and after figures recomputed from the first run's `detail.jsonl` where possible, without quoting any line.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=74bc32e07b99de964d67187ebc515b10b53610ba078a821539cc8a1c3dcd97b1 -->
+
+Head: 78851b267541a50ed2d987e76089a2e4c409537d
+Criteria sha256: ee3f49dc04f120345bba6a39ac164f712a10b5ab6ed8ce654970ad20b4806580
+
+- reviewer: dubtitlerr-reviewer; review_sha 38ff68526935958db1e8e6dbb0464574acae6eee; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261227-name-score-captions/reviewer-38ff685.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205755580/job/161437753269 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205755580/job/161437752884 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205755580/job/161437752597 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161437951127                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205758746/job/161441872219 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205758746/job/161441882550 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205758746/job/161441833937 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205758746/job/161441835756 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205758746/job/161441886604 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52205758746/job/161441836695 |
+
+<!-- close-gate:end -->
 
 ## Result
 
