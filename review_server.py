@@ -811,11 +811,13 @@ def _review_state(plan: dict, record: dict, open_count: int, notice) -> dict:
     if open_count:
         blockers.append(f"{open_count} queued line{'s' if open_count != 1 else ''} still open")
     for item in plan.get("unfittable", []):
-        blockers.append(f"correction for the line at {hms(item.get('start', 0))} does not fit its card and is not on screen")
+        blockers.append(f"Correction for the line at {hms(item.get('start', 0))} does not fit its card and is not on screen")
+    if plan.get("unapplied"):
+        blockers.append("Saved corrections or removals are not on disk in the .srt yet; apply saved decisions before declaring")
     if record.get("declared_reviewed") is not None:
-        blockers.append("episode is already declared fully reviewed")
+        blockers.append("Episode is already declared fully reviewed")
     if not record["lines"]:
-        blockers.append("episode has no spoken lines to declare")
+        blockers.append("Episode has no spoken lines to declare")
     status = review_record.manifest_status(record)
     return {
         "status": status,

@@ -23,6 +23,33 @@ test.beforeEach(async ({ request }) => {
   await reset(request);
 });
 
+async function neutraliseStickyForCapture(page: Page) {
+  // Full-page screenshots capture past the viewport, so fixed/sticky chrome would sit over the
+  // content at the wrong scroll offset. Put it in normal flow for the capture only. CSP forbids
+  // <style> injection, so the loaded stylesheet is amended through CSSOM.
+  await page.evaluate(() => {
+    const rules = [
+      '.topbar { position: static !important; }',
+      '.save-bar { position: static !important; }',
+      '@media (min-width: 769px) { .sidebar { position: static !important; inset: auto !important; height: auto !important; align-self: stretch; } .main-shell { margin-left: 0 !important; width: auto !important; flex: 1 1 0; min-width: 0; } }',
+      '@media (max-width: 768px) { .sidebar { display: none !important; } .main-shell { margin-left: 0 !important; width: 100% !important; } }',
+    ];
+    for (const sheet of Array.from(document.styleSheets)) {
+      try {
+        for (const rule of rules) sheet.insertRule(rule, sheet.cssRules.length);
+      } catch {
+        // a cross-origin or read-only sheet is skipped
+      }
+    }
+  });
+}
+
+async function applySaved(page: Page) {
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Apply saved decisions' }).click();
+  await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeEnabled();
+}
+
 async function resolveQueue(page: Page, stem: string) {
   const response = await page.request.get('/api/episode?stem=' + encodeURIComponent(stem), { headers });
   const data = (await response.json()) as { entries: QueueEntry[] };
@@ -44,6 +71,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   const width = page.viewportSize()!.width;
   fs.mkdirSync(SHOTS, { recursive: true });
   await openSignedIn(page, '');
+  await neutraliseStickyForCapture(page);
   await page.getByLabel('Search episodes').fill('Neon Harbor');
   await page.getByRole('button', { name: /Neon Harbor.*S01E01/ }).click();
   await expect(page.getByTestId('evidence')).toBeVisible();
@@ -66,14 +94,20 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   const allLines = page.getByTestId('all-lines');
   await expect(allLines).toBeVisible();
   await expect(allLines.locator('.all-line')).toHaveCount(4);
+  // Accepted queue proposals are not human corrections, so no Correction row is shown.
+  await expect(allLines.locator('.all-line-correction')).toHaveCount(0);
 
-  // A correction that cannot fit its card blocks the declaration with a reason.
+  // A correction that cannot fit its card blocks the declaration with a reason; it differs
+  // from the line on screen, so the attempted wording is shown beside the warning.
   const waitRow = allLines.locator('.all-line', { hasText: 'Wait for me!' });
   await waitRow.getByRole('button', { name: 'Write correction' }).click();
   await waitRow.getByLabel(/Correct line at/).fill('X'.repeat(260));
   await waitRow.getByRole('button', { name: 'Save correction' }).click();
   await expect(status).toContainText('does not fit its card and is not on screen');
   await expect(allLines.locator('.all-line', { hasText: 'Wait for me!' })).toContainText('Not on screen');
+  await expect(
+    allLines.locator('.all-line', { hasText: 'Wait for me!' }).locator('.all-line-correction'),
+  ).toContainText('Correction: X');
   await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeDisabled();
   await page.screenshot({ path: path.join(SHOTS, `review-all-lines-blocked-${width}.png`), fullPage: true });
 
@@ -88,6 +122,7 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
     .getByRole('button', { name: 'Save correction' })
     .click();
   await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeEnabled();
+  await expect(allLines.locator('.all-line-correction')).toHaveCount(0);
 
   // Remove and restore a line from the all-lines list.
   const harborRow = allLines.locator('.all-line', { hasText: 'Meet me at the harbor.' });
@@ -109,6 +144,13 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await expect(allLines.locator('.all-line', { hasText: 'The compass belongs to us.' })).toContainText(
     'Checked',
   );
+  // The line already shows the corrected wording, so no duplicate Correction row is shown.
+  await expect(allLines.locator('.all-line-correction')).toHaveCount(0);
+  // Saving is not enough: declaring waits until Apply writes the correction into the .srt.
+  await expect(status).toContainText('not on disk');
+  await expect(page.getByRole('button', { name: 'Declare fully reviewed' })).toBeDisabled();
+  await applySaved(page);
+  await expect(status).not.toContainText('not on disk');
   await page.screenshot({ path: path.join(SHOTS, `review-all-lines-${width}.png`), fullPage: true });
 
   // Declare with confirmation; every line becomes checked in one write.
@@ -129,10 +171,12 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await page.getByRole('button', { name: 'Save correction' }).click();
   await expect(page.getByTestId('review-status')).toContainText('Declaration dropped');
   await expect(page.getByTestId('review-status')).toContainText('edited');
+  await expect(page.getByTestId('review-status')).toContainText('not on disk');
   await expect(page.getByTestId('review-status')).not.toContainText('Fully reviewed');
   await page.screenshot({ path: path.join(SHOTS, `review-dropped-${width}.png`), fullPage: true });
 
-  // Redeclare, then a pipeline card change (new transcription / glossary pass) drops it too.
+  // Apply the edit, redeclare, then a pipeline card change (new transcription / glossary pass) drops it too.
+  await applySaved(page);
   page.once('dialog', (dialog) => dialog.accept());
   await page.getByRole('button', { name: 'Declare fully reviewed' }).click();
   await expect(page.getByTestId('review-status')).toContainText('Fully reviewed');
@@ -148,6 +192,17 @@ test('show all lines, judge a non-queued line, declare reviewed and see a card c
   await expect(page.getByTestId('all-lines')).toContainText('We are looking for the factory.');
   await page.screenshot({ path: path.join(SHOTS, `review-pipeline-change-${width}.png`), fullPage: true });
 
+  const chrome = await page.evaluate(() => {
+    const top = document.querySelector('.topbar');
+    const side = document.querySelector('.sidebar');
+    return {
+      top: top ? getComputedStyle(top).position : '',
+      sidePosition: side ? getComputedStyle(side).position : '',
+      sideDisplay: side ? getComputedStyle(side).display : '',
+    };
+  });
+  expect(chrome.top).toBe('static');
+  expect(chrome.sidePosition === 'static' || chrome.sideDisplay === 'none').toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(testInfo.project.name).toBeTruthy();
 });

@@ -766,6 +766,7 @@
       );
       const summary = applySummary(result);
       await loadIndex();
+      if (selected) await loadEpisode(selected);
       message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);
@@ -1241,7 +1242,7 @@
                             </div>
                           </div>
                           <p class="all-line-text">{line.text}</p>
-                          {#if line.correction && line.correction !== line.original_text && line.fits !== false}
+                          {#if line.correction && line.correction !== line.text}
                             <p class="all-line-correction">Correction: {line.correction}</p>
                           {/if}
                           {#if line.correction && line.fits === false}

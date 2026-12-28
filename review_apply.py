@@ -48,6 +48,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -57,6 +58,7 @@ import decisions
 import reflow
 import review_requests
 import review_webhooks
+from card_fit import fits_card
 from common import (
     MEDIA_GID,
     MEDIA_UID,
@@ -70,16 +72,13 @@ from common import (
     write_pending,
 )
 
-# The SAME fits_card repair.py applies, imported rather than reimplemented. Two writers of
-# the shipped srt that disagreed about C1 would mean a `correct` refused on a re-run and
-# applied by a sweep, and the drift would be invisible until an episode shipped an
-# unreadable card. Since #309 a human's own `correct`/`force` wording may exceed reading
-# speed, while line length, line count, card characters and card timing still apply.
-# Importing costs a module load and buys the guarantee. card_split is the same guarantee
-# for the split path: a correction split here and refused by repair.py's next run (or vice
-# versa) is the identical drift, one card_split.find_legal_split call.
-# Imported inside apply_episode(): waiting_state() is a pure filesystem check the merge pass
-# calls directly, and a module-level import would pull the whole repair pipeline in.
+# The SAME fits_card repair.py applies, imported from the shared card_fit module rather
+# than reimplemented (or pulled from repair.py, whose model imports a read-only review page
+# must not load). Two writers of the shipped srt that disagreed about C1 would mean a
+# `correct` refused on a re-run and applied by a sweep, and the drift would be invisible
+# until an episode shipped an unreadable card. Since #309 a human's own `correct`/`force`
+# wording may exceed reading speed, while line length, line count, card characters and card
+# timing still apply. card_split is the same guarantee for the split path.
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
@@ -264,21 +263,69 @@ def _read_conf_rows(stem: str):
     return rows if isinstance(rows, list) else None
 
 
-def _fits_card(text, dur, orig=None, *, allow_over_cps=False):
-    """Exact copy of ``repair.fits_card`` for the read-only review path.
+_SRT_TIME = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)")
 
-    The review page must not import ``repair`` (no model path on a read), and a caller
-    may have blocked that module; this keeps the same ``reflow`` checks repair applies."""
-    wrapped = reflow.wrap_balance((text or "").replace("\n", " "))
-    if not reflow.layout_faults(wrapped, dur, check_cps=not allow_over_cps):
-        return True
-    if orig is None:
-        return False
-    before = reflow.layout_metrics(reflow.wrap_balance((orig or "").replace("\n", " ")), dur)
-    after = reflow.layout_metrics(wrapped, dur)
-    if allow_over_cps:
-        before, after = before[:3], after[:3]
-    return all(a <= b + reflow.EPS for a, b in zip(after, before, strict=False))
+
+def _srt_seconds(value: str):
+    """Seconds for one SRT timestamp, or None when it is not a timestamp."""
+    match = _SRT_TIME.search(value or "")
+    if match is None:
+        return None
+    h, m, sec, frac = match.groups()
+    return int(h) * 3600 + int(m) * 60 + int(sec) + int(frac.ljust(3, "0")[:3]) / 1000
+
+
+def _disk_srt_cues(stem: str):
+    """The episode's existing dialogue .srt as [(start, end, normalized text)], or None."""
+    path = next(
+        (p for p in common.built_subtitle_paths(stem) if p.endswith(SRT_SUFFIX) and os.path.exists(p)),
+        None,
+    )
+    if path is None:
+        return None
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    cues = []
+    for block in re.split(r"\r?\n\s*\r?\n", raw.strip()):
+        lines = [line.strip() for line in block.splitlines()]
+        timing = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if timing is None:
+            continue
+        left, _arrow, right = lines[timing].partition("-->")
+        start, end = _srt_seconds(left), _srt_seconds(right)
+        if start is None or end is None:
+            continue
+        text = " ".join(cues_line for cues_line in lines[timing + 1 :] if cues_line)
+        cues.append((start, end, " ".join(text.split())))
+    return cues
+
+
+def _missing_on_disk(stem: str, expectations: list) -> list:
+    """Saved human changes not carried by the .srt currently on disk.
+
+    Expectations are dictionaries with kind "present" (the corrected wording must be
+    rendered on that card, split pieces joined) or "removed" (no cue may overlap that
+    card's timing). Missing file counts as missing whenever there is a saved change."""
+    if not expectations:
+        return []
+    cues = _disk_srt_cues(stem)
+    if cues is None:
+        return list(expectations)
+    missing = []
+    for item in expectations:
+        start, end = item["start"], item["end"]
+        in_card = [(s, e, text) for s, e, text in cues if not (e <= start + 0.05 or s >= end - 0.05)]
+        if item["kind"] == "removed":
+            if in_card:
+                missing.append(item)
+        else:
+            combined = " ".join(text for _s, _e, text in sorted(in_card)).strip()
+            if combined != " ".join(str(item["text"]).split()):
+                missing.append(item)
+    return missing
 
 
 def plan_lines(stem: str, store: dict, queue=None) -> dict:
@@ -296,20 +343,33 @@ def plan_lines(stem: str, store: dict, queue=None) -> dict:
     removals = decisions.removals_for(store, stem)
     removed_cards, _unmatched = decisions.match_removals_to_cards(removals, rows)
     words_doc = None
-    cards, unfittable = [], []
+    cards, unfittable, disk_expect = [], [], []
     for index, c in enumerate(rows):
-        if index in removed_cards or not isinstance(c, dict):
+        if index in removed_cards:
+            if isinstance(c, dict):
+                disk_expect.append(
+                    {
+                        "kind": "removed",
+                        "start": float(c.get("start", 0)),
+                        "end": float(c.get("end", 0)),
+                        "text": str(c.get("text", "")),
+                    }
+                )
+            continue
+        if not isinstance(c, dict):
             continue
         orig = str(c.get("text", ""))
         start, end = float(c.get("start", 0)), float(c.get("end", 0))
         ruling = decisions.ruling_for_card(store, orig, stem, start)
         verdict = None
         desired = orig
+        human_correction = False
         if isinstance(ruling, dict) and ruling.get("resolved"):
             verdict = ruling.get("verdict")
             text = ruling.get("text") or ""
             if verdict in ("correct", "force", "accept") and text.strip():
                 desired = text
+                human_correction = verdict in ("correct", "force")
             elif verdict == "accept":
                 # Older accept entries carry no verbatim text; use the queued proposal.
                 entry = ruling.get("entry") or {}
@@ -327,11 +387,12 @@ def plan_lines(stem: str, store: dict, queue=None) -> dict:
             human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
             if human:
                 desired = human
+                human_correction = True
         desired = desired if isinstance(desired, str) and desired.strip() else orig
         fits = True
         if desired != orig:
             allow_over_cps = verdict in ("correct", "force") or verdict is None
-            ok = _fits_card(desired, end - start, orig, allow_over_cps=allow_over_cps)
+            ok = fits_card(desired, end - start, orig, allow_over_cps=allow_over_cps)
             if not ok:
                 if words_doc is None:
                     words_doc = read_words(stem)
@@ -348,6 +409,8 @@ def plan_lines(stem: str, store: dict, queue=None) -> dict:
             fits = ok
             if not ok:
                 unfittable.append({"index": index, "start": start, "end": end, "text": orig, "correction": desired})
+        if human_correction and fits and desired != orig:
+            disk_expect.append({"kind": "present", "start": start, "end": end, "text": desired})
         cards.append(
             {
                 "index": index,
@@ -362,7 +425,12 @@ def plan_lines(stem: str, store: dict, queue=None) -> dict:
                 "verdict": verdict,
             }
         )
-    return {"cards": cards, "unfittable": unfittable, "removed": len(removed_cards)}
+    return {
+        "cards": cards,
+        "unfittable": unfittable,
+        "removed": len(removed_cards),
+        "unapplied": _missing_on_disk(stem, disk_expect),
+    }
 
 
 def local_subtitle(cards: list[dict]) -> dict:
@@ -388,8 +456,6 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     repair.py re-runs afterwards and resolves each line this episode's own queue resolved
     to its own episode/line ruling (or its resolved queue pair for older rulings),
     independent of the model's new proposed wording."""
-    from repair import fits_card
-
     stem = common.media_path(stem)
     res = {"stem": stem, "changed": 0}
     conf_path = common.out_path(stem + CONF_SUFFIX)

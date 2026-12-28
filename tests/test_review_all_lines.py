@@ -45,6 +45,13 @@ def episode(tmp_path, monkeypatch):
     monkeypatch.setattr(decisions, "GLOSSARY_DIR", str(gloss))
     monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
     monkeypatch.setattr(rs, "show_for", lambda _: "Test Show")
+    monkeypatch.setattr(
+        decisions,
+        "decisions_for",
+        lambda path, *a, **k: (decisions.load("Test Show", decisions.DECISIONS_DIR), "Test Show"),
+    )
+    monkeypatch.setenv("ANIME_ROOT", str(tmp_path / "media"))
+    monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
     monkeypatch.setenv("REVIEW_TOKEN", "fixture-token")
     monkeypatch.delenv("REVIEW_AUTH", raising=False)
     return stem
@@ -67,6 +74,20 @@ def _resolve_queue(stem):
     ]
     res = rs.handle_decide_batch(stem, payload)
     assert res["saved"] == len(payload) and not res.get("errors"), res
+
+
+def _apply(stem):
+    res = rs.handle_apply(stem)
+    assert not res.get("error"), res
+    return res
+
+
+def test_repair_and_review_use_the_same_card_fit_check():
+    import card_fit
+    import repair
+
+    assert repair.fits_card is card_fit.fits_card
+    assert review_apply.fits_card is card_fit.fits_card
 
 
 def test_every_spoken_line_is_listed_with_its_state(episode):
@@ -147,6 +168,8 @@ def test_declare_confirms_and_marks_every_line_checked(episode):
     assert after["review"]["status"] == "reviewed"
     assert after["review"]["checked_count"] == 3
     assert all(row["checked"] for row in after["lines"])
+    assert after["review"]["can_declare"] is False
+    assert after["review"]["blocked_reason"] == "Episode is already declared fully reviewed"
     record = _store()["review_records"][KEY]
     assert rr.manifest_status(record) == "reviewed"
     decl = record["declared_reviewed"]
@@ -177,6 +200,51 @@ def test_declare_is_blocked_while_a_correction_is_not_on_screen(episode):
     assert blocked["review"]["declared_reviewed"] is None
 
 
+def test_declare_is_blocked_until_a_saved_correction_is_applied(episode):
+    _resolve_queue(episode)
+    line = rs.handle_episode(episode)["lines"][1]
+    res = rs.handle_lines(episode, [{"id": line["id"], "verdict": "correct", "text": "The ferry departs at dawn."}])
+    assert res["saved"] == 1 and not res["errors"], res
+
+    # Saving a correction is not enough: the .srt on disk still has the old line.
+    opened = rs.handle_episode(episode)
+    assert opened["review"]["can_declare"] is False
+    assert "not on disk" in opened["review"]["blocked_reason"]
+    assert "apply" in opened["review"]["blocked_reason"].lower()
+    blocked = rs.handle_declare(episode)
+    assert blocked["declared"] is False
+    assert "not on disk" in blocked["error"]
+    assert blocked["review"]["declared_reviewed"] is None
+
+    applied = _apply(episode)
+    assert applied["changed"] >= 1
+    srt = Path(episode + ".eng.dubtitles.srt")
+    assert srt.exists() and "The ferry departs at dawn." in srt.read_text()
+    opened = rs.handle_episode(episode)
+    assert opened["review"]["can_declare"] is True
+    assert rs.handle_declare(episode)["declared"] is True
+
+
+def test_declare_is_blocked_until_a_saved_removal_is_applied(episode):
+    _resolve_queue(episode)
+    line = rs.handle_episode(episode)["lines"][2]
+    res = rs.handle_lines(episode, [{"id": line["id"], "verdict": "remove", "reason": "lyrics", "note": "opening song"}])
+    assert res["saved"] == 1 and not res["errors"], res
+
+    opened = rs.handle_episode(episode)
+    assert opened["review"]["can_declare"] is False
+    assert "not on disk" in opened["review"]["blocked_reason"]
+    blocked = rs.handle_declare(episode)
+    assert blocked["declared"] is False
+    assert "not on disk" in blocked["error"]
+
+    _apply(episode)
+    srt = Path(episode + ".eng.dubtitles.srt")
+    assert srt.exists() and "Bring the lantern." not in srt.read_text()
+    assert rs.handle_episode(episode)["review"]["can_declare"] is True
+    assert rs.handle_declare(episode)["declared"] is True
+
+
 def test_a_later_edit_drops_the_declaration_and_shows_it(episode):
     _resolve_queue(episode)
     assert rs.handle_declare(episode)["declared"] is True
@@ -188,9 +256,12 @@ def test_a_later_edit_drops_the_declaration_and_shows_it(episode):
     assert opened["review"]["status"] != "reviewed"
     assert opened["review"]["declaration_dropped"] is True
     assert "edited" in opened["review"]["declaration_dropped_reason"]
+    assert opened["review"]["can_declare"] is False
+    assert "not on disk" in opened["review"]["blocked_reason"]
     record = _store()["review_records"][KEY]
     assert record["declared_reviewed"] is None
-    # The dropped notice persists until the episode is declared again.
+    # Applying the edit puts the correction in the .srt; the notice persists until redeclaration.
+    _apply(episode)
     assert rs.handle_episode(episode)["review"]["declaration_dropped"] is True
     assert rs.handle_declare(episode)["declared"] is True
     assert rs.handle_episode(episode)["review"]["declaration_dropped"] is False
