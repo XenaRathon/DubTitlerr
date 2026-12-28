@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-28
 Type: code
 Review: full
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: both damage subtitles on every run, and a later fix does not repair episodes already made.
 Owns: hallucination.py, punctuation.py, tests/, changelog.d/, this file (Result only)
@@ -68,3 +68,13 @@ criteria 2/4 met; not met: 1 (Far-apart identical cards stay separate and a 0.08
 3. [C3] `punctuation.py:158` — nit: Order mismatch: accept_restoration runs _split_dashes(normalise(s)) (strips edge punctuation before splitting dashes), while _apply (lines 248, 251) runs [t for t in _split_dashes(s.split()) if _norm(t)] (splits dashes before checking _norm). For 'a—!—b', accept_restoration produces 3 tokens ['a','!','b'] while _apply keeps 2 ['a','b'] and drops '!'. Fuzzing 24,090 accepted pairs produced 0 word drops/doubles/reorders because _contraction_ok cannot turn a punctuation-only token into a word, but keeping one helper for both paths avoids future drift.
 4. [C4] `tests/test_punctuation.py:416` — nit: The 300-case sweep only uses bare lowercase words with no edge punctuation, standalone dash word dicts, 3+-word dash chains, or apostrophes/contractions (and /usr/share/dict/american-english is absent here so _contraction_ok stays disabled). Worth expanding the sweep later to cover those shapes.
 5. [C5] `hallucination.py:211` — info: Pre-existing assumptions verified: 4 consecutive distinct CJK or punctuation-only cards share key=='' and collapse (filtered out earlier by cjk_in_english_dub in generate.py), and out-of-order cards yield a negative gap <= COLLAPSE_MAX_GAP (merged end < start). Also on this seat procoder check exited 1 with missing prettier/semgrep and 'BLOCKING python tests: FAILED (0 passed, 0 failed)', while direct .venv pytest on all 8 importing test files, ruff check, and ruff format --check all passed.
+
+4f54de2 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-collapse-and-dashes/reviewer-4f54de2.json
+criteria 4/4 met
+
+4f54de2 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-collapse-and-dashes/critic-4f54de2.json
+criteria 4/4 met
+prior findings: C1 fixed, C2 fixed, C3 fixed, C4 fixed, C5 confirmed
+1. [C6] `punctuation.py:143` — nit: _split_dashes is now dead production code after switching accept_restoration and _apply to _scan_tokens/_tokens. git grep finds zero production callers; only tests/test_punctuation.py:401 calls it (and unresolved.py:111 mentions it in a comment). Safe follow-up cleanup.
+2. [C7] `punctuation.py:166` — nit: _scan_tokens stores raw between text whenever it contains an en/em dash, so if a model reply places a newline adjacent to a dash inside a multi-word dict (e.g. w=[{'text':'alpha bravo'}], new_text='Alpha\n\u2014bravo.'), _apply writes the literal newline into w['text'] and reflow preserves it inside a short card ('Alpha\n\u2014bravo.'). Normal prompts keep line breaks at segment boundaries (separate dicts), so reachability is low; collapsing whitespace in between (e.g. '\n' -> ' ') avoids it. (5,270 of 50,000 adversarial fuzz trials with injected newlines hit this.)
+3. [C8] `tests/test_soft_stop.py:282` — info: Seat discrepancy vs reviewer-4f54de2: reviewer reported '6 clean, 0 unformatted, 0 blocking' for scoped procoder check and '7512 passed, 1 skipped' via review-run. On this seat, scoped procoder check exited 1 (8m37s) with missing prettier/semgrep and 'BLOCKING python tests: FAILED (0 passed, 0 failed)', and full direct pytest gave 1 failed, 7510 passed, 2 skipped — solely test_supervisor_fails_loud_when_gen_loop_dies_on_its_own (_pgroup_alive assertion, reproduced standalone in sandbox, zero references to hallucination or punctuation). No code change in this diff failed.
