@@ -1,6 +1,6 @@
 # feat(requests): remove a queued request before it starts (#45)
 
-Status: open
+Status: closed 2026-12-28
 Created: 2026-12-28
 Type: code
 Review: full
@@ -18,13 +18,41 @@ Before finishing, run `procoder format` on this task file via a temp file, confi
 
 ## Acceptance criteria
 
-- [ ] `DELETE /api/requests/<id>` removes only pending requests, admin only, with the 400, 403 and 409 cases tested.
-- [ ] The claim and the removal are each a single rename; a test shows each order of the race ends with exactly one winner and no lost or duplicated request.
-- [ ] `gen_loop.sh` logs and skips a removed request and still runs the next one, with a test.
-- [ ] The Runs page shows Remove on pending rows for admins only, confirms, and shows the removed status, with web tests.
-- [ ] `procoder check`, the Python suite and the web checks and tests pass.
+- [x] `DELETE /api/requests/<id>` removes only pending requests, admin only, with the 400, 403 and 409 cases tested.
+- [x] The claim and the removal are each a single rename; a test shows each order of the race ends with exactly one winner and no lost or duplicated request.
+- [x] `gen_loop.sh` logs and skips a removed request and still runs the next one, with a test.
+- [x] The Runs page shows Remove on pending rows for admins only, confirms, and shows the removed status, with web tests.
+- [x] `procoder check`, the Python suite and the web checks and tests pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=c89b14b01eac009d3952d415a10eca2b1211f43b5e7a61b546a6c9f48e7df147 -->
+
+Head: adbf34269d4aeb65ee586ea3e0fad48e5f18a910
+Criteria sha256: aeaba3aed5865602b2bb3ea248e6f7904cd045d0adf57c9e23841c38ed981ce3
+
+- reviewer: dubtitlerr-reviewer; review_sha adbf34269d4aeb65ee586ea3e0fad48e5f18a910; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-remove-queued-request/reviewer-adbf342.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha adbf34269d4aeb65ee586ea3e0fad48e5f18a910; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-remove-queued-request/critic-adbf342.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331446951/job/161851330318 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331446951/job/161851330838 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331446951/job/161851330933 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/161851673660                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331453763/job/161851347794 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331453747/job/161851347437 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331453747/job/161851347911 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331453747/job/161851347913 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331453747/job/161851347927 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331453747/job/161851348044 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52331453747/job/161851347996 |
+
+<!-- close-gate:end -->
 
 ## Result
 
@@ -84,5 +112,6 @@ criteria 5/5 met
 
 adbf342 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-remove-queued-request/critic-adbf342.json
 criteria 5/5 met
+
 1. [N1] `review_requests.py:1028` — nit: find_file() iterates os.scandir(directory) without a `with` statement, relying on garbage collection to close the directory file descriptor. Use `with os.scandir(directory) as entries:`.
 2. [I1] `review_requests.py:1026` — info: Reviewer verdict reviewer-adbf342.json confirmed against REVIEW_SHA adbf34269d4aeb65ee586ea3e0fad48e5f18a910 and criteria_sha256; it carried 0 findings so prior is empty. All five prior critic-64a7046 findings (N1-N4, I1) are verified fixed.
