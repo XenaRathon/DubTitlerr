@@ -728,3 +728,33 @@ def test_merge_pass_assembles_a_legacy_raw_srt_with_a_fresh_pending_marker(tree)
         f"signs {tree.stem}.eng.dubtitles.srt",
     ], (logged, res.stdout)
     assert os.path.exists(tree.stem + STAMP)
+
+
+def test_review_server_lists_episodes_when_output_root_has_trailing_slash(tree, monkeypatch):
+    """#379: a trailing slash on OUTPUT_ROOT must map mirrored stems back with the separator intact."""
+    import review_server
+    import unresolved
+
+    _write(_out(tree, "ep01" + CONF), json.dumps([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}]))
+    unresolved.record(
+        tree.stem,
+        "repair_applied",
+        "accepted",
+        original_text="I saw spondum",
+        proposed_text="I saw Spandam",
+    )
+    monkeypatch.setattr(review_server, "ROOTS", [str(tree.media)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
+
+    plain_stems = review_server.known_stems()
+    plain_index = review_server.handle_index()
+    assert plain_stems == [tree.stem]
+    assert [ep["stem"] for ep in plain_index["episodes"]] == [tree.stem]
+
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(tree.out) + os.sep)
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
+
+    trailing_stems = review_server.known_stems()
+    trailing_index = review_server.handle_index()
+    assert trailing_stems == plain_stems
+    assert [ep["stem"] for ep in trailing_index["episodes"]] == [tree.stem]
