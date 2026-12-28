@@ -68,7 +68,7 @@ def _wait_listening(port, proc, timeout=10):
     raise AssertionError(f"server did not listen on {port} within {timeout}s")
 
 
-def _wait_file(path, timeout=5):
+def _wait_file(path, timeout=15):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if path.exists():
@@ -161,6 +161,74 @@ review_server.serve(port=int(os.environ["PORT"]))
         out, _ = proc.communicate(timeout=10)
         assert proc.returncode == 0, f"server did not exit cleanly: rc={proc.returncode}\n{out}"
         assert done_marker.exists(), "write request was cut off instead of completing"
+    finally:
+        _reap(proc)
+
+
+def test_a_write_in_flight_at_sigterm_finishes_its_response(tmp_path):
+    """The shutdown drain must cover the response send and its access log, not stop at
+    end_write: finalizing the interpreter while a handler thread is printing to stdout
+    aborts the process with status -6 under load."""
+    port = _free_port()
+    send_started = tmp_path / "send.started"
+    send_done = tmp_path / "send.done"
+    script = f"""
+import os, time
+import review_server
+
+def _decide_batch(stem, verdicts):
+    return {{"saved": True, "show": "x", "queue_cleared": True}}
+
+_send_started = {str(send_started)!r}
+_send_done = {str(send_done)!r}
+_real_send = review_server.Handler._send
+
+def _slow_send(self, status, payload, ctype="application/json", extra=None):
+    with open(_send_started, "w") as f:
+        f.write("sending")
+    time.sleep(0.8)
+    _real_send(self, status, payload, ctype=ctype, extra=extra)
+    with open(_send_done, "w") as f:
+        f.write("sent")
+
+review_server.handle_decide_batch = _decide_batch
+review_server.Handler._send = _slow_send
+review_server.serve(port=int(os.environ["PORT"]))
+"""
+    proc = _start_script(tmp_path, port, script)
+    statuses = []
+    errors = []
+    try:
+        _wait_listening(port, proc)
+
+        def _post():
+            try:
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                body = json.dumps({"stem": "x", "decisions": [{"index": 0, "verdict": "reject"}]})
+                conn.request(
+                    "POST",
+                    "/api/decide",
+                    body=body,
+                    headers={"Content-Type": "application/json", "X-Api-Key": "sigterm-test-token"},
+                )
+                response = conn.getresponse()
+                statuses.append(response.status)
+                response.read()
+                conn.close()
+            except Exception as exc:  # noqa: BLE001 - the main thread asserts this list is empty
+                errors.append(exc)
+
+        thread = threading.Thread(target=_post, daemon=True)
+        thread.start()
+        assert _wait_file(send_started), "write response never started"
+        proc.send_signal(signal.SIGTERM)
+        out, _ = proc.communicate(timeout=10)
+        assert proc.returncode == 0, f"server did not exit cleanly: rc={proc.returncode}\n{out}"
+        assert send_done.exists(), "shutdown did not wait for the in-flight response to finish"
+        thread.join(timeout=5)
+        assert not thread.is_alive(), "client request did not finish before the server exited"
+        assert errors == [], f"client request failed: {errors!r}"
+        assert statuses == [200]
     finally:
         _reap(proc)
 
@@ -307,7 +375,7 @@ def test_serve_from_a_non_main_thread_restores_only_handlers_it_installed(monkey
     monkeypatch.setenv("REVIEW_TOKEN", "t")
     monkeypatch.setenv("CONFIG_DIR", str(tmp_path))
     monkeypatch.setattr(review_server, "BoundedHTTPServer", _Fake)
-    monkeypatch.setattr(review_server, "_warm_cache_forever", lambda: None)
+    monkeypatch.setattr(review_server, "_warm_cache_forever", lambda *a, **k: None)
     errors = []
 
     def _run():

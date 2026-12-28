@@ -1017,6 +1017,7 @@ def test_serve_uses_the_bounded_server(monkeypatch, tmp_path):
             built["served"] = True
 
     monkeypatch.setattr(review_server, "BoundedHTTPServer", _Fake)
+    monkeypatch.setattr(review_server, "_warm_cache_forever", lambda *a, **k: None)
     review_server.serve(port=1)
 
     assert built.get("served") is True, "serve() must construct BoundedHTTPServer, not the unbounded one"
