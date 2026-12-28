@@ -876,8 +876,9 @@ def write_words(
     each card's no_speech_prob from the SEGMENT list (reflow.py), and that value exists
     nowhere on a word. A sidecar without it would replay every card at nsp 0.0, silently
     disabling the music drop rule and the maybe_silence flag on the cheap path.
-    ``audio_duration`` likewise -- time_cards() clamps the tail against it and raises
-    CascadeInfeasible from it; it is measured from the wav, which is long gone by replay.
+    ``audio_duration`` likewise -- time_cards() clamps the tail against it and degrades
+    a card whose steal cannot fit inside it; it is measured from the wav, which is long
+    gone by replay.
 
     ``initial_prompt`` is stored as the STRING, not as a hash of the glossary file: the
     prompt is the only glossary-derived input the decoder ever sees, so comparing it is
@@ -955,12 +956,12 @@ def park_stale_sidecars(stem, suffixes=None):
 
     They are RENAMED to <name>.stale, not deleted. This ran before the already-srt guard
     and before transcription, so on a version bump under the DEFAULT SKIP_IF_SRT=1 the
-    previous srt and conf were destroyed and only THEN could reflow raise
-    CascadeInfeasible -- leaving no srt, no conf and a permanent .fail marker that
-    retires the episode until an operator clears it by hand. Deleting output before
-    knowing a replacement exists is the destructive half of a swap done in the wrong
-    order. Parked files are invisible to every consumer (mux, the assemble pass and the
-    stall detector all match on exact suffixes), so nothing muxes last version's content
+    previous srt and conf were destroyed and only THEN could reflow fail -- leaving no
+    srt, no conf and a permanent .fail marker that retires the episode until an operator
+    clears it by hand. Deleting output before knowing a replacement exists is the
+    destructive half of a swap done in the wrong order. Parked files are invisible to
+    every consumer (mux, the assemble pass and the stall detector all match on exact
+    suffixes), so nothing muxes last version's content
     while they sit there, and a failed replacement is one rename from being undone.
     drop_parked_sidecars() clears them once this run has written its own.
 
@@ -1206,8 +1207,25 @@ def _record_cascades(rec, cards, cascades):
     displaced, shortened = set(), set()
     hops, dur_before = {}, {}
     for r in cascades:
-        if r["unfixable"]:  # the tail clamp: nothing left to steal from
+        if r["unfixable"]:  # the tail clamp or a degraded forward steal: nothing left to steal from
             rec.count("unfixable_runts")
+            if r.get("degraded"):
+                rec.count("cascade_infeasible")
+                rec.event(
+                    priority=True,
+                    reason="cascade_infeasible",
+                    card_index=r["index"],
+                    degraded=True,
+                    requested_shift=round(r["requested_shift"], 3),
+                    applied_shift=0.0,
+                    residual_shift=round(r["residual_shift"], 3),
+                    blocked_index=r.get("blocked_index"),
+                    audio_duration=r.get("audio_duration"),
+                )
+                log(
+                    f"  warning: card {r['index']} cannot be retimed before {r.get('audio_duration')}s "
+                    f"({r['requested_shift']:.3f}s steal will not fit) -- degraded card, episode kept"
+                )
             continue
         rec.count("stolen")  # the runt at r["index"] took the time
         rec.observe("cascade_depth", r["hops"])
@@ -1244,43 +1262,6 @@ def _record_cascades(rec, cards, cascades):
             dur_before=None if d0 is None else round(d0, 3),
             dur_after=round(c["end"] - c["start"], 3),
         )
-
-
-def _cascade_infeasible(stem, fail, exc):
-    """A2b (strict): the card list cannot satisfy the A5 temporal invariants, so the
-    episode is structurally unfixable. No srt/conf/ass is written and nothing is muxed.
-    The poison marker goes back down -- process() already cleared the in-flight one after
-    transcription -- so the skip-prior-crash path retires this episode instead of letting
-    every sweep re-fail it; main() must never see the exception, because its
-    non-RuntimeError branch REMOVES the marker and schedules exactly that retry loop.
-    The QC sidecar is still written: a failed episode is when the evidence matters most."""
-    try:
-        open(fail, "w").close()
-    except OSError:
-        pass
-    rec = qc.Recorder()
-    rec.count("cascade_infeasible")
-    # What survived: on a version bump this episode's previous srt/conf are parked
-    # rather than deleted, so "poisoned" is recoverable rather than terminal. Recorded
-    # here because the sidecar is the only durable account a retired episode gets.
-    parked = parked_sidecars(stem)
-    rec.event(
-        reason="cascade_infeasible",
-        card_index=exc.index,
-        requested_shift=exc.requested,
-        applied_shift=exc.applied,
-        residual_shift=exc.residual,
-        audio_duration=exc.audio_duration,
-        retained_prior_output=parked,
-    )
-    _write_qc(rec, stem)
-    log(
-        f"  cascade infeasible at card {exc.index}: {exc.residual:.3f}s of a {exc.requested:.3f}s "
-        f"steal will not fit before {exc.audio_duration}s -- no subtitle written, episode poisoned"
-    )
-    if parked:
-        log(f"  previous output kept as {', '.join(parked)} -- drop the .stale suffix to recover it")
-    return "cascade-infeasible"
 
 
 def text_stages(
@@ -1326,10 +1307,7 @@ def text_stages(
     # A1: reflow whisper's words into clean, well-timed cards. C1: name-correct each card.
     # B1: drop near-certain hallucinations, flag the suspect, collapse runaway repeat runs.
     merge_log, cascade_log = [], []
-    try:
-        cards = reflow.reflow(words, segments, merge_log=merge_log, audio_duration=audio_duration, cascade_log=cascade_log)
-    except reflow.CascadeInfeasible as e:
-        return _cascade_infeasible(stem, fail, e)
+    cards = reflow.reflow(words, segments, merge_log=merge_log, audio_duration=audio_duration, cascade_log=cascade_log)
     kept, fixes, dropped = [], 0, 0
     # a word looped across many short cards is invisible to the per-card rules; glossary names and phrases are exempt
     loops, trims = hallucination.repeat_loops(cards, known=[*GLOSS["names"], *GLOSS.get("phrases", [])])

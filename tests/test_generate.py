@@ -603,31 +603,30 @@ def _infeasible_model(monkeypatch, generate_mod):
     monkeypatch.setattr(generate_mod, "WMODEL", _displaced_pair_model())
 
 
-def test_a_version_bump_that_ends_infeasible_leaves_the_prior_output_recoverable(monkeypatch, tmp_path):
-    """F5. The stale-version clear-out runs BEFORE the already-srt guard, so under the
-    DEFAULT SKIP_IF_SRT=1 a version bump destroyed the previous srt and conf and only
-    THEN hit CascadeInfeasible -- ending with no srt, no conf and a permanent .fail
-    marker that retires the episode until an operator deletes it by hand. The prior
-    output must survive its own replacement failing."""
+def test_a_version_bump_that_degrades_still_replaces_its_prior_output(monkeypatch, tmp_path):
+    """A version bump whose new cards degrade on one card now succeeds: the new srt and
+    conf land, the parked previous copies are dropped, and no .fail marker is left."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
     _infeasible_model(monkeypatch, generate)
-    assert generate.process(str(v)) == "cascade-infeasible"
-    assert (tmp_path / "ep.dubtitles.fail").exists()
-    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()  # still not muxable...
-    assert (tmp_path / "ep.eng.dubtitles.srt.stale").exists()  # ...but not destroyed
-    assert (tmp_path / "ep.dubtitles.conf.json.stale").exists()
+    assert generate.process(str(v)) == "ok"
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".stale")] == []
 
 
-def test_the_infeasible_sidecar_records_what_survived(monkeypatch, tmp_path, capsys):
-    """ "Recoverable" is only true if someone can find out. The sidecar names the parked
-    files and the log line says how to get them back."""
+def test_a_degraded_episode_logs_a_warning_and_records_a_qc_event(monkeypatch, tmp_path, capsys):
+    """The degraded card is never silent: the log warns with its index and the sidecar
+    names it, with one fixed shift accounting row."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
     _infeasible_model(monkeypatch, generate)
-    generate.process(str(v))
+    assert generate.process(str(v)) == "ok"
     doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
-    ev = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"][0]
-    assert ev["retained_prior_output"] == ["ep.dubtitles.conf.json.stale", "ep.eng.dubtitles.srt.stale"]
-    assert "recover" in capsys.readouterr().out
+    ev = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"]
+    assert len(ev) == 1
+    assert ev[0]["card_index"] == 0 and ev[0]["degraded"] is True
+    out = capsys.readouterr().out.lower()
+    assert "warning" in out and "degraded" in out and "card 0" in out
 
 
 def test_a_successful_regeneration_drops_the_parked_sidecars(monkeypatch, tmp_path):
@@ -1007,6 +1006,28 @@ def test_qc_counts_what_the_timing_cascade_did(monkeypatch, tmp_path):
     assert doc["quantiles"]["displacement"]["max"] > 0.0
 
 
+def test_infeasible_forward_steal_writes_a_subtitle_with_one_degraded_card(monkeypatch, tmp_path, capsys):
+    """The saved failure shape: an impossible forward steal must degrade the blocked
+    card, not poison the episode. The subtitle and conf are written, the marker does not
+    go down, QC records the degraded card, and the log warns."""
+    v = _infeasible_setup(monkeypatch, tmp_path)
+    assert generate.process(str(v)) == "ok"
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    conf = json.loads((tmp_path / "ep.dubtitles.conf.json").read_text())
+    assert len(conf) == 2
+    assert conf[1]["start"] - conf[0]["end"] >= reflow.MIN_GAP - reflow.EPS
+    assert conf[0]["end"] - conf[0]["start"] < reflow.MIN_DUR
+    doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert doc["counters"]["cascade_infeasible"] == 1
+    evs = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"]
+    assert len(evs) == 1
+    assert evs[0]["card_index"] == 0 and evs[0].get("degraded") is True
+    out = capsys.readouterr().out.lower()
+    assert "degraded" in out and "card 0" in out
+
+
 def _infeasible_setup(monkeypatch, tmp_path):
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"x" * 1000)
@@ -1018,34 +1039,34 @@ def _infeasible_setup(monkeypatch, tmp_path):
     return v
 
 
-def test_cascade_infeasible_writes_no_subtitle_and_poisons_the_episode(monkeypatch, tmp_path):
-    """A2b, strict: a card list that cannot satisfy the temporal invariants is
-    structurally unfixable. Nothing is written for muxing, and the .dubtitles.fail
-    poison marker retires the episode instead of letting every sweep re-fail it."""
+def test_cascade_infeasible_writes_a_subtitle_and_no_poison_marker(monkeypatch, tmp_path):
+    """A2b revised: an impossible forward steal degrades the blocked card. The episode
+    is written for muxing, no .dubtitles.fail marker retires it, and the next sweep can
+    still process it."""
     v = _infeasible_setup(monkeypatch, tmp_path)
-    assert generate.process(str(v)) == "cascade-infeasible"
-    assert (tmp_path / "ep.dubtitles.fail").exists()
-    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
-    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert generate.process(str(v)) == "ok"
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
     assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
-    assert generate.process(str(v)) == "skip-prior-crash"  # the next sweep moves on
+    assert generate.process(str(v)) == "ok"  # not skip-prior-crash
 
 
-def test_cascade_infeasible_never_reaches_main_and_never_clears_the_marker(monkeypatch, tmp_path):
-    """main() treats a non-RuntimeError as "not the episode's fault" and REMOVES the
-    marker, so a leaked CascadeInfeasible would re-fail forever. process() must swallow it."""
+def test_degraded_card_leaves_no_crash_record_and_logs_a_warning(monkeypatch, tmp_path):
+    """The degraded card is a warning, not an uncaught failure: main() must never see
+    CascadeInfeasible and no crash record is written."""
     v = _infeasible_setup(monkeypatch, tmp_path)
     seen = []
     monkeypatch.setattr(generate, "log", lambda *a: seen.append(" ".join(str(x) for x in a)))
-    generate.process(str(v))
-    assert (tmp_path / "ep.dubtitles.fail").exists()
+    assert generate.process(str(v)) == "ok"
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
     assert not (tmp_path / "ep.dubtitles.crash.json").exists()
-    assert any("cascade" in m.lower() for m in seen)
+    assert any("warning" in m.lower() and "card 0" in m for m in seen)
 
 
-def test_cascade_infeasible_still_writes_the_qc_sidecar(monkeypatch, tmp_path):
-    """A failed episode is exactly when the evidence matters most: the sidecar records
-    the counter plus the shift accounting, with requested == applied + residual."""
+def test_degraded_card_sidecar_has_the_shift_accounting(monkeypatch, tmp_path):
+    """The degraded card's QC record carries the counter plus the fixed accounting,
+    with requested == applied + residual, and names the hop that could not fit."""
     v = _infeasible_setup(monkeypatch, tmp_path)
     generate.process(str(v))
     doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
@@ -1053,6 +1074,7 @@ def test_cascade_infeasible_still_writes_the_qc_sidecar(monkeypatch, tmp_path):
     ev = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"]
     assert len(ev) == 1
     e = ev[0]
+    assert e["degraded"] is True and e["card_index"] == 0
     assert e["residual_shift"] > 0
     assert e["requested_shift"] == pytest.approx(e["applied_shift"] + e["residual_shift"], abs=reflow.EPS)
 
