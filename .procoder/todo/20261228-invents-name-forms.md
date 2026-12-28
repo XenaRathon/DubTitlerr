@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-28
 Type: code
 Review: full
-Route: liaison
+Route: none
 Assigned: coder (dubtitlerr-coder3), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
 Reason: the `invents_name` guard rejects good repairs that add a possessive or hyphenated form of a name the glossary already has.
 Owns: repair.py, tests/, changelog.d/, /home/xena/work/dubtitlerr/.team/notes/name-run-5/, this file (Result only)
@@ -136,3 +136,14 @@ criteria 2/4 met; not met: 1 (Straight-apostrophe possessives and capitalized hy
 3. [F3] `repair.py:738` — nit: The new hyphenated phrase check (new.replace('-', ' ')) has no test, and a possessive on a hyphenated listed phrase is still rejected (invents_name('The seal broke.', "Marvus-Quill's seal broke.", gl(phrases=['Marvus Quill'])) -> True; same pre-existing gap for spaced 'Van der Decken\'s'). Also no test covers trailing apostrophes (Marvus' / Zorvax').
 4. [F4] `repair.py:660` — info: Pre-existing _proper_cores limitation (not introduced by this diff): a hyphenated token starting with a lowercase part ('the-Zorvax') is skipped because core[:1].isupper() is False, returning False. Separately, orig_all now includes split parts of orig tokens so 'Marvus-Zorvax' in orig allows standalone 'Zorvax' in new (and 'chainsmoker-cat-s01e01' idx 133 in name-run-5 uses this path to admit a bare stem from an apostrophe token in orig).
 5. [F5] `.team/notes/name-run-5/report.json` — info: Environment limits in this sandbox: /mnt/r520-pool and /mnt/2nd-drive are not mounted, so fresh reference-file reads and exact rejecting guard names for one-piece-s23e01 idx 224 and fire-force-s02e01 idx 216/230 could not be independently re-run (all three are confirmed admitted=False in detail.jsonl). procoder check lacked prettier/semgrep and full pytest had 1 unrelated failure in tests/test_soft_stop.py::test_supervisor_fails_loud_when_gen_loop_dies_on_its_own.
+
+d88bc2e reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-invents-name-forms/reviewer-d88bc2e.json
+criteria 4/4 met
+prior findings: F1 fixed, F2 fixed, F3 fixed
+
+d88bc2e critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-invents-name-forms/critic-d88bc2e.json
+criteria 4/4 met
+1. [F6] `repair.py:767` — nit: _phrase_tokens_in keeps \u2019 in possessive_end without normalising \u2019 to ' on its phrase argument before _core_tokens (same dead-regex pattern as round-1 F1): invents_name('He stepped back.', 'Marvus’s Blade moved.', {'names': [], 'phrases': ['Marvus’s Blade'], 'token_fixes': {}}) -> True and _phrase_tokens_in("King Marvus's Blade", ['King Marvus’s Blade']) -> set(), whereas straight 's in phrases returns False. Fails closed and affects 0 real entries (all 8 name-lists/*.names.json have 0 U+2019); normalise value.replace('\u2019', "'") inside tokens(value) to fix.
+2. [F7] `repair.py:746` — nit: Regression vs BASE 473c78bd for exact possessive or trailing-apostrophe entries stored directly in gloss['names'] or gloss['token_fixes'].values(): because only bare = possessive.sub('', c).lower() is checked against unstripped known, invents_name('He stepped back.', "Marvus's moved.", {'names': ["Marvus's"], 'phrases': [], 'token_fixes': {}}) changed from False to True (same for token_fixes={'x': "Marvus's"} and names=["Marvus'"]). Fails closed and hits 0 current name-lists (0 apostrophes across all 8 .names.json); also checking c.lower() in known restores exact-match acceptance without widening bare stems.
+3. [F8] `repair.py:723` — nit: possessive = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE) still carries unreachable \u2019 after lines 721-722 replace \u2019 with ', and both invents_name:723 and _phrase_tokens_in:767 recompile the same regex on every call; hoisting a single module-level regex removes the duplication.
+4. [F9] `repair.py:737` — info: Edge-case behaviour notes (pre-existing or inherent to design): non-ASCII prime/backtick apostrophes (Zorvax′s U+2032, Zorvax`s) still return False because glossary._TOKEN_RE drops them; hyphenated phrases in gloss['phrases'] (e.g. 'Marvus-Quill') remain skipped by len(p) > 1; orig 'Marvus-Zorvax' allows standalone 'Zorvax' (same as round-1 F4); and 'Marvus\'s Quill' now matches phrase 'Marvus Quill' and vouches for 'marvus' elsewhere in the same card.
