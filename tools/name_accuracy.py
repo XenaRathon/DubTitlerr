@@ -16,9 +16,10 @@ admitted repair replaces the card text. Non-target cards and refused repairs kee
 Human verdicts and the secondary-model pass are not part of this measurement. Scoring compares each
 spoken reference text (caption speaker labels and sound cues stripped) line by line against the
 cards overlapping that line taken together, so a name spoken once counts once and a neighbouring
-line's name is neither a miss nor an invention. Exact duplicate reference cues at the same times are
-counted once, and a source's stated ``reference_offset_s`` is subtracted from reference cue times for
-scoring; the prompt and accept gate use production's exact truncated, S-6-gated reference unchanged.
+line's name is neither a miss nor an invention. Duplicate reference cues at the same times (same
+spoken words after caption stripping, compared case- and punctuation-insensitively) are counted
+once, and a source's stated ``reference_offset_s`` is subtracted from reference cue times for
+scoring. The prompt and accept gate use production's exact truncated, S-6-gated reference unchanged.
 The report states the offset used per source and flags a track detected as not lining up. Reports
 carry a scoring version and ``compare`` refuses reports from different versions.
 
@@ -91,7 +92,7 @@ import tools.bakeoff as bakeoff  # noqa: E402
 import tools.repair_name_score as rns  # noqa: E402
 
 EPISODE_SECONDS = 22 * 60
-SCORING_VERSION = 3
+SCORING_VERSION = 4
 LEGACY_SCORING_VERSION = 1
 DEFAULT_MODEL = "LongCat-2.6-Flash-Preview"
 DEFAULT_OPENAI_URL = "https://api.longcat.chat/openai/v1/chat/completions"
@@ -210,11 +211,13 @@ def load_name_list(path):
     return rns.name_list_entries(data)
 
 
-def load_reference_intervals(path):
-    """Reference track as sorted ``(start_s, end_s, text)`` dialogue intervals.
+def load_reference_tracks(path):
+    """``(intervals, tracks_used)`` for a reference track.
 
-    A subtitle file (.srt/.ass/.ssa) is read directly; any other path is treated as the video and
-    its embedded English subtitle track is read with production's ``common.dialogue_intervals``."""
+    A subtitle file (.srt/.ass/.ssa) is read directly and named as its basename; any other path is
+    treated as the video and its embedded English subtitle streams (``common.eng_sub_tracks``) are
+    read through ``common.dialogue_intervals``. Each track entry says which stream index and title
+    contributed to the intervals."""
     if not os.path.exists(path):
         _die(f"reference track {path!r} does not exist")
     if os.path.splitext(path)[1].lower() in SUBTITLE_SUFFIXES:
@@ -230,18 +233,27 @@ def load_reference_intervals(path):
             if common.is_dialogue_event(ev, text):
                 ivals.append((ev.start / 1000.0, ev.end / 1000.0, text))
         ivals.sort()
-        return ivals
-    return common.dialogue_intervals(path)
+        return ivals, [{"index": None, "title": os.path.basename(path)}]
+    tracks = common.eng_sub_tracks(path, common.SUB_LANGS)
+    indices = [idx for idx, _title in tracks]
+    ivals = common.dialogue_intervals(path, stream_indices=indices)
+    return ivals, [{"index": idx, "title": title} for idx, title in tracks]
+
+
+def load_reference_intervals(path):
+    """Reference track as sorted ``(start_s, end_s, text)`` dialogue intervals."""
+    return load_reference_tracks(path)[0]
 
 
 def dedupe_reference_intervals(ivals):
-    """Reference intervals with exact duplicate cues at the same times counted once.
+    """Reference intervals with duplicate cues at the same times counted once.
 
-    Two events with the same start and end and the same spoken text (after caption stripping) are
-    one cue; simultaneous cues with different text are kept."""
+    Two events with the same start and end and the same spoken words (after caption stripping,
+    compared case- and punctuation-insensitively) are one cue; this collapses a video's case-variant
+    duplicate English tracks. Simultaneous cues with different words are kept."""
     seen, unique = set(), []
     for s, e, text in ivals:
-        key = (s, e, rns.spoken_text(text))
+        key = (s, e, rns._tokens(rns.spoken_text(text)))
         if key in seen:
             continue
         seen.add(key)
@@ -840,7 +852,7 @@ def measure_source(source, model, settings, key_env, cache, price):
         _die(f"source {sid!r}: {source['glossary']!r} is not a glossary JSON object")
     gloss = glossary.load_dict(raw_gloss)
     entries = load_name_list(source["name_list"])
-    raw_ivals = load_reference_intervals(source["reference"])
+    raw_ivals, reference_tracks = load_reference_tracks(source["reference"])
     offset_s = float(source.get("reference_offset_s") or 0.0)
     unique_ivals = dedupe_reference_intervals(raw_ivals)
     scoring_ivals = [(s - offset_s, e - offset_s, text) for s, e, text in unique_ivals]
@@ -886,6 +898,7 @@ def measure_source(source, model, settings, key_env, cache, price):
         "name_list_sha256": _file_sha256(source["name_list"]),
         "reference_offset_s": offset_s,
         "reference_offset_stated": bool(source.get("reference_offset_stated")),
+        "reference_tracks_used": reference_tracks,
         "reference_detected_offset_s": detected_offset,
         "reference_misaligned": misaligned,
         "reference_alignment_note": alignment_note,
@@ -1296,6 +1309,19 @@ def format_markdown(report):
             f"| {sid} | {_fmt_num(s.get('reference_offset_s', 0.0), 1)} | "
             f"{_fmt_num(s.get('reference_detected_offset_s'), 1)} | {note} |"
         )
+    lines.append("")
+    lines.append("## Reference tracks used")
+    lines.append("")
+    for sid, s in sorted((report.get("sources") or {}).items()):
+        tracks = s.get("reference_tracks_used") or []
+        labels = []
+        for track in tracks:
+            title = track.get("title") or "(untitled)"
+            if track.get("index") is None:
+                labels.append(str(title))
+            else:
+                labels.append(f"#{track.get('index')} `{title}`")
+        lines.append(f"- **{sid}**: " + (", ".join(labels) if labels else "n/a"))
     lines.append("")
     lines.append("## Wall time, tokens and estimated cost per 22-minute episode")
     lines.append("")
