@@ -515,19 +515,21 @@ def _stale_stamped(tmp_path, monkeypatch, leftovers=(), fresh=()):
     return v
 
 
-def test_stale_version_file_discards_its_leftover_ass_sidecar(monkeypatch, tmp_path):
+def test_stale_version_file_keeps_its_working_ass_sidecar_on_a_failed_sweep(monkeypatch, tmp_path):
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"])
     monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
     assert generate.process(str(v)) == "no-eng-dub"  # NOT "already-ass"
-    assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
+    assert (tmp_path / "ep.eng.dubtitles.ass").exists()
+    assert not (tmp_path / "ep.eng.dubtitles.ass.stale").exists()
 
 
-def test_stale_version_file_discards_its_leftover_srt_and_conf(monkeypatch, tmp_path):
+def test_stale_version_file_keeps_its_working_srt_and_conf_on_a_failed_sweep(monkeypatch, tmp_path):
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
     monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
     assert generate.process(str(v)) == "no-eng-dub"  # NOT "already-srt"
-    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
-    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
 
 
 def test_current_version_file_keeps_its_sidecars(monkeypatch, tmp_path):
@@ -562,17 +564,20 @@ def test_stale_version_file_keeps_a_sidecar_newer_than_its_stamp(monkeypatch, tm
 
 
 def test_stale_version_file_discards_only_the_leftovers_not_the_fresh_work(monkeypatch, tmp_path):
-    """Mid-regeneration state: the old .ass is still lying around from the interrupted
-    previous mux; generate parks it first, then writes the fresh .srt with its pending marker.
-    The old assembly must go (or mux would embed it) and the new transcription must stay."""
+    """A failed sweep keeps the old .ass, but once the replacement actually succeeds the
+    old assembly is parked and dropped and the new transcription stays."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"])
     monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
-    assert generate.process(str(v)) == "no-eng-dub"  # parks the old .ass
+    assert generate.process(str(v)) == "no-eng-dub"
+    assert (tmp_path / "ep.eng.dubtitles.ass").exists()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([seg]))
+    assert generate.process(str(v)) == "ok"
     assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
-    (tmp_path / "ep.eng.dubtitles.srt").write_text("freshly transcribed, awaiting mux")
-    common.write_pending(str(tmp_path / "ep"), str(v))
-    assert generate.process(str(v)) == "already-srt"
-    assert (tmp_path / "ep.eng.dubtitles.srt").exists()  # this run's transcription
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
     assert (tmp_path / "ep.dubtitles.pending.json").exists()
 
 
@@ -587,13 +592,18 @@ def test_poison_marked_stale_file_keeps_its_sidecars(monkeypatch, tmp_path):
 
 
 def test_stale_version_file_parks_its_leftover_qc_sidecar(monkeypatch, tmp_path):
-    """A superseded qc.json is last version's MEASUREMENT: left at its own path it
-    aggregates as this version's, and it was not in the suffix list at all."""
+    """A superseded qc.json is last version's MEASUREMENT: once the replacement succeeds
+    it must be dropped, not left at its own path aggregating as this version's."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.dubtitles.qc.json"])
-    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
-    assert generate.process(str(v)) == "no-eng-dub"
-    assert not (tmp_path / "ep.dubtitles.qc.json").exists()
-    assert (tmp_path / "ep.dubtitles.qc.json.stale").exists()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([seg]))
+    assert generate.process(str(v)) == "ok"
+    assert not (tmp_path / "ep.dubtitles.qc.json.stale").exists()
+    doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert doc["counters"]["cards_after"] == 1
 
 
 def _infeasible_model(monkeypatch, generate_mod):
@@ -2218,3 +2228,137 @@ def test_a_schema_1_sidecar_with_no_compute_fields_still_reads(tmp_path):
     with open(path, "w") as f:
         json.dump(doc, f)
     assert common.read_words(stem) is not None
+
+
+# --- transcription safety: replaced video, zero cues, model load -------------
+
+
+@pytest.mark.parametrize("replace_in", ["extract", "transcribe"])
+def test_a_video_replaced_during_transcription_is_not_committed(monkeypatch, tmp_path, replace_in):
+    """The bytes transcribed belong to the file that was there before extraction. If
+    the video is replaced while that work runs, committing the old transcript under the
+    new file's identity would bind the wrong subtitle to the replacement forever."""
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    replaced = b"y" * 5000
+
+    def replace_video():
+        if replace_in == "extract":
+            v.write_bytes(replaced)
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+
+    def fake_extract(video, idx, wav):
+        replace_video()
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+
+    class ReplacingModel(_FakeModel):
+        def transcribe(self, *a, **kw):
+            if replace_in == "transcribe":
+                v.write_bytes(replaced)
+            return self._segs, object()
+
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", ReplacingModel([seg]))
+
+    assert generate.process(str(v)) == "video-changed"
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.words.json").exists()
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists(), "a changed video must be retried on the next sweep"
+    assert v.read_bytes() == replaced
+
+
+def test_a_failed_rerun_restores_the_previous_subtitle_after_a_version_bump(monkeypatch, tmp_path):
+    """A version bump parks the old sidecars before trying to replace them. Extraction
+    failing must leave the old working subtitle in place, not only a .stale copy."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
+    old_srt = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    old_conf = (tmp_path / "ep.dubtitles.conf.json").read_text()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: False)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+
+    assert generate.process(str(v)) == "extract-failed"
+    assert (tmp_path / "ep.eng.dubtitles.srt").read_text() == old_srt
+    assert (tmp_path / "ep.dubtitles.conf.json").read_text() == old_conf
+    assert not (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json.stale").exists()
+
+
+def test_a_zero_cue_transcription_is_a_failed_stage_and_keeps_the_old_subtitle(monkeypatch, tmp_path):
+    """An empty ASR result used to write a 0-byte srt, drop the parked working copy and
+    return ok, so mux delivered and stamped an empty subtitle. Zero cues is a failed
+    stage: nothing is written and the previous subtitle comes back."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
+    old_srt = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    old_conf = (tmp_path / "ep.dubtitles.conf.json").read_text()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([]))
+
+    assert generate.process(str(v)) == "failed"
+    assert (tmp_path / "ep.eng.dubtitles.srt").read_text() == old_srt
+    assert (tmp_path / "ep.dubtitles.conf.json").read_text() == old_conf
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists(), "a zero-cue failure should be retried, not poisoned"
+
+
+def test_text_stages_refuses_to_write_an_empty_srt(tmp_path):
+    """The text stage itself is the guard: an empty card list returns failed before any
+    sidecar is written or a parked copy is dropped."""
+    stem = str(tmp_path / "ep")
+    os.makedirs(tmp_path, exist_ok=True)
+    rec = qc.Recorder()
+    parked = tmp_path / "ep.eng.dubtitles.srt.stale"
+    parked.write_text("1\n00:00:00,000 --> 00:00:01,000\nOld.\n")
+
+    assert generate.text_stages(stem, [], [], None, rec, stem + ".dubtitles.fail") == "failed"
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert parked.exists(), "a failed stage must not drop the parked old subtitle"
+
+
+def test_a_failed_text_replay_restores_the_parked_signs_track(tmp_path, monkeypatch):
+    """process_text parks the .ass before replaying the text tier; a failed replay must
+    put it back, not leave the episode with only a .stale signs track."""
+    words, segments = _clamped_fixture()
+    v = _stamped(tmp_path, "ep.mkv", transcribe_version=common.TRANSCRIBE_VERSION, version=4)
+    stem = os.path.splitext(v)[0]
+    monkeypatch.setattr(generate, "INITIAL_PROMPT", "p")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt="p")
+    ass = tmp_path / "ep.eng.dubtitles.ass"
+    ass.write_text("[Script Info]\n")
+    monkeypatch.setattr(generate, "text_stages", lambda *a, **k: "failed")
+
+    assert generate.process_text(v) == "failed"
+    assert ass.read_text() == "[Script Info]\n"
+    assert not (tmp_path / "ep.eng.dubtitles.ass.stale").exists()
+
+
+def test_a_sweep_of_only_no_english_audio_never_loads_the_speech_model(monkeypatch, tmp_path, capsys):
+    """A sub-only file stays in transcribe_todo (needs_work is stat-only), but preflight
+    rejects it. The model must load on the first file that passes preflight, not before."""
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: None)
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
+    monkeypatch.setattr(
+        generate,
+        "_load_model",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("speech model loaded for a no-english-audio file")),
+    )
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    out = capsys.readouterr().out
+    assert "no-eng-dub" in out

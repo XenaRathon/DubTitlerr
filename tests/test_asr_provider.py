@@ -201,6 +201,7 @@ def test_selecting_a_provider_whose_test_clip_has_no_word_timestamps_fails_befor
     monkeypatch.setenv("ASR_BACKEND", "fake")
     monkeypatch.setattr(generate, "WhisperModel", _unexpected_whisper)
     monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: 0)
     extracted = []
     monkeypatch.setattr(generate, "extract_wav", lambda *a, **k: extracted.append(a) or True)
     video = tmp_path / "ep.mkv"
@@ -490,9 +491,7 @@ def test_provider_model_accepts_an_empty_transcript_but_refuses_text_without_wor
         text_model.transcribe(str(tmp_path / "text.wav"))
 
 
-def test_an_empty_transcript_is_accepted_and_not_resent_or_rebilled_on_the_next_sweep(
-    monkeypatch, tmp_path, test_clip, register_provider
-):
+def test_an_empty_transcript_fails_instead_of_shipping_an_empty_subtitle(monkeypatch, tmp_path, test_clip, register_provider):
     provider = FakeProvider(clip_path=str(test_clip), empty_episode=True)
     register_provider("fake", provider)
     monkeypatch.setenv("ASR_BACKEND", "fake")
@@ -512,16 +511,13 @@ def test_an_empty_transcript_is_accepted_and_not_resent_or_rebilled_on_the_next_
     video.write_bytes(b"x" * 1000)
     monkeypatch.setattr(generate, "WMODEL", generate._load_model())
 
-    assert generate.process(str(video)) == "ok"
+    assert generate.process(str(video)) == "failed"
     assert len(provider.requests) == 2
     assert [r.audio_path for r in provider.requests[:1]] == [str(test_clip)]
-    assert os.path.exists(tmp_path / "ep.dubtitles.words.json")
-    assert json.loads((tmp_path / "ep.dubtitles.conf.json").read_text()) == []
-
-    monkeypatch.setenv("SKIP_IF_SRT", "1")
-    assert generate.process(str(video)) == "already-srt"
-    assert generate._preflight_video(str(video)) == "already-srt"
-    assert len(provider.requests) == 2, "a committed empty transcript must not be resent on the next sweep"
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
 
 
 def test_transcribe_wav_passes_duration_seconds_only_to_a_provider_model(monkeypatch):

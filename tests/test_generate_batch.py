@@ -307,6 +307,7 @@ def test_main_faster_whisper_model_without_transcribe_batch_uses_process(tmp_pat
 
 def test_main_audiocpp_model_without_transcribe_batch_falls_back_to_process(tmp_path, monkeypatch, capsys):
     vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
     seen = []
 
     def fake_process(v):
@@ -450,3 +451,27 @@ def test_main_rejects_invalid_batch_size_with_a_named_error(tmp_path, monkeypatc
         _run_main(monkeypatch, tmp_path, vids, object(), batch_size=0, process_fn=lambda v: "ok")
     assert ei.value.code == 2
     assert "AUDIOCPP_BATCH_SIZE" in capsys.readouterr().out
+
+
+def test_a_batch_item_whose_video_changed_discards_the_result_and_restores_the_old_subtitle(tmp_path):
+    video = _video(tmp_path, "ep.mkv")
+    stem = os.path.splitext(video)[0]
+    old_srt = tmp_path / "ep.eng.dubtitles.srt"
+    old_content = "1\n00:00:00,000 --> 00:00:01,000\nOld.\n"
+    old_srt.write_text(old_content)
+    (tmp_path / "ep.eng.dubtitles.srt.stale").write_text(old_content)
+    old_srt.unlink()
+    fail = stem + ".dubtitles.fail"
+    open(fail, "w").close()
+    before = generate._video_identity(video)
+    _video(tmp_path, "ep.mkv")  # same path, new larger bytes
+    (tmp_path / "ep.mkv").write_bytes(b"y" * 5000)
+    item = (video, stem, 1, fail, str(tmp_path / "a.wav"), 1.0, [str(old_srt)], before)
+    results = {}
+
+    generate._commit_batch_item(item, [], results)
+
+    assert results[video] == "video-changed"
+    assert old_srt.read_text() == old_content
+    assert not os.path.exists(fail)
+    assert not (tmp_path / "ep.dubtitles.words.json").exists()
