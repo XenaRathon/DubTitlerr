@@ -350,7 +350,7 @@ reply where the audio has speech is refused and handled by the failure setting, 
 
 **If Gemini fails.** A failed call writes no subtitle and the log says why. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper instead; a fallback transcript is judged as local. A request that would take the month over the limit is refused and the log says why.
 
-**Known issue in 0.5.2 and 0.5.3.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
+**Known issue since 0.5.2.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
 
 ---
 
@@ -508,10 +508,6 @@ still obey the reading-speed limit.
 
 **Restore a removed line.** The episode's review page lists its removed lines under **Removed lines**, each with its time, text and any reason or note. Choose **Restore line** (or press Tab to it and Enter) to take that removal back; the page confirms it and the pending restore is saved in the decision store. Press **Apply saved decisions** on the episode to rebuild its subtitle: the line returns, the completion stamp drops and a rebuild is queued. Restoring adds no text verdict, so other removals in the episode stay in place, including the same text at another time. A restore stays pending across a server restart and a failed Apply until one succeeds.
 
-**Review every line and declare an episode fully reviewed.** Episodes with no queued repair, removal or review record are hidden from the default list; tick **Include episodes with nothing to review** beside the turned-down toggle to list every episode in the library and open its cards (off by default so the normal list stays fast). Press **Show all lines** on an episode to list every spoken dialogue card, not only the repairs in the queue. Only the card named by an open queue entry (matched by its source timing when recorded) is marked queued; an identical line at another time keeps its Accept / Write correction / Remove line actions. A correction, removal or restore made from **Show all lines** changes that card only: an identical line in the same episode or another episode of the show stays as it was, including across Apply and later rebuilds. Verdicts made from the repair queue stay show-wide by original text as before. A card with no open queue question can be accepted, corrected (type the wording the dub says), removed with an optional reason, and a removed line whose card still exists appears under **Removed lines** where **Restore line** brings it back; removing a card supersedes any earlier saved correction on that card, so restoring it brings back the original wording. A saved correction, removal or pending restore whose card no longer exists because the pipeline changed it is listed under **Stale saved changes** with its old text, time and saved change, each with a **Discard** button; nothing is dropped automatically, and declaring stays blocked while that list is not empty (discarding the last one unblocks it, because declaring compares the saved changes that still match a card with the last Apply). Signs and songs are not part of this list.
-
-Once no queued line is open, the **Declare fully reviewed** button asks for confirmation and then marks every spoken line checked in the same write. It stays disabled with a reason while a queued line is open, a saved correction cannot be shown on its card (for example one that does not fit and has not been split), or a saved correction or removal is not covered by the last **Apply saved decisions**. Apply records what it covered in the show decision store, so declaring still works after mux mode deletes the `.srt`; a later save or pipeline card change invalidates that record. Declaring means the reviewer signed off and Apply covered every saved correction and removal — it does not wait for a queued rebuild or mux to finish. Any later card change — a new transcription, a repair, a glossary pass, or another edit — drops the declaration and the page says so until the episode is declared again. The checked-lines record uses the same format as the published `.review.json` (`review_record.py`); locally it is stored in that show's decision store under `review_records[episode_key]`, with the per-install secret beside the decisions directory. Nothing is published here: the export tool (#294) would pick the record up from the same store, reconcile it against the published files and apply the replacement guard.
-
 **Rebuilding and your saved verdicts (0.5.1).** When the model proposes different wording on a rebuild, your ruling keeps the outcome in the episode where you made it (your typed correction, the accepted or forced wording, or the original text for a rejection), and the model's proposal goes to `verdict_stale_proposal` in the all-reasons view. An exact match of the ruled `(original, proposed)` pair still applies across the show as before. A correction too long for its card with no legal two-card split keeps the original text: cards the repair loop processes are flagged `decision_unfittable` (default view), and cards repair skipped (no fansub anchor, empty reply or unreachable backend) are flagged `verdict_unfittable` (all-reasons view).
 
 If an episode was already rebuilt on 0.5.0 and lost your wording, upgrading alone leaves it as it is. On 0.5.1 press **Apply decisions to this episode** and let the next merge pass run. That drops the completion stamp and queues a rebuild for that episode. If the page says no rebuild was queued, queue the episode from the **Runs** page (choose the show and put the episode number or a matching filter in **Episode filter**). That works when the file name has no season and episode number, but not when the page said the show folder was not found, because the Runs page checks the same thing. Lines whose review queue row is still resolved to you get their saved ruling back. If a row was reopened or superseded, rule on that line and save again before pressing Apply.
@@ -519,6 +515,25 @@ If an episode was already rebuilt on 0.5.0 and lost your wording, upgrading alon
 **What to expect.** On the Wano run, about four in five rejections were right, so the queue is
 mostly confirming a guard. The ones worth finding are casing, punctuation and single-name
 respellings. See [Why the queues are smaller](Why-It-Works-This-Way.md#why-the-queues-are-smaller).
+
+---
+
+## Review every line and declare an episode fully reviewed
+
+**Problem:** the review queue shows only the lines the pipeline doubted, and you want to check the whole episode.
+
+1. Open the episode on the review page. An episode with no queued repair, removal or review record is hidden by default; tick **Include episodes with nothing to review** to list every episode.
+2. Settle the queued lines first: choose a verdict for each and press **Save choices**.
+3. Press **Show all lines**. It lists every spoken line (signs and songs are not included). For a line outside the queue, choose **Accept**, **Write correction** and then **Save correction**, or **Remove line** and then **Remove this line**. These save at once. A queued line is marked **In review queue** and is decided in the queue.
+4. Press **Apply saved decisions** to put your corrections and removals into the subtitle.
+5. If **Stale saved changes** appears, the pipeline has since changed a card you had saved something for. Read each entry and press **Discard**. Nothing is dropped unless you do.
+6. Press **Declare fully reviewed** and confirm. Every spoken line is marked checked.
+
+A correction or removal made under **Show all lines** changes that one card. An identical line elsewhere, in this episode or another, stays as it was, including after later rebuilds. Verdicts from the queue still apply across the show. To undo a removal, use **Restore line** under **Removed lines**; removing a card also replaces any earlier correction on it, so restoring brings back the original wording.
+
+**If Declare fully reviewed is disabled**, the reason is shown beside it: a queued line is still open, a correction does not fit its card, a stale saved change is listed, a saved change has not been applied yet, or the episode is already declared.
+
+Declaring means you have checked the episode and Apply has covered your saved changes. It does not mean a queued rebuild or mux has finished. A later change to any line (a new transcription, a repair, a glossary pass or an edit) drops the declaration, and the page says so until you declare again. The record stays on your install; nothing is published. See [Decision store](Reference.md#decision-store).
 
 ---
 
@@ -704,6 +719,17 @@ A range holds at most 50 seasons, and the first season may not be above the last
 
 ---
 
+## Remove a queued request
+
+**Problem:** you queued the wrong show or season and it has not started.
+
+1. Sign in as an administrator and open the **Runs** page (`#/runs`).
+2. In the **Queue** table, press **Remove** on the pending request and confirm.
+
+The request stays in the table as removed for seven days. A request that is already running, finished or failed cannot be removed.
+
+---
+
 ## Check what the builder is doing
 
 **Problem:** you want to know whether DubTitlerr is working, idle, or stuck.
@@ -845,7 +871,7 @@ A manifest entry for a mux or `.ass` sidecar delivery lists both files under `fi
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.5.3 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.4 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.

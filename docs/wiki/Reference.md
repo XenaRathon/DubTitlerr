@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.3`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.4`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -779,6 +779,13 @@ card profile, reading speed included.
 
 Restoring a removed line is named by the removal's stable id (a hash of its episode tail, normalised text pair and line start, never a list position) via `POST /api/restore`. It removes that one entry from `removals` and records a pending restore in a separate `restores` list in the same store; it adds nothing to `decisions`. The next Apply (`review_apply.apply_episode`) counts the restored line as changed, writes it back, and clears the pending restore only after the successful write, so a restore survives a server restart and a failed Apply. Episodes whose only stored activity is a removal or a pending restore are listed by `/api/episodes` with unchanged `pending`/`admitted`/`refused` counts.
 
+The review page's **Show all lines** view and **Declare fully reviewed** add these keys to the same file:
+
+- `card_rulings`: corrections made under **Show all lines**, keyed by episode, card timing and text. Each changes that card only; show-wide lookups and the exporter never read them. A removal made there goes to `removals` and matches its exact card window.
+- `review_applies`: what the last Apply of each episode covered. Declaring compares the current saved changes with it, so it still works after mux mode deletes the `.srt`.
+- `review_records`: the checked lines and declaration per episode, under `<show>/<season>/<episode>`, in the [review record format](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/review-record-format.md). The per-install secret is `review_install_secret`, beside the decisions directory and never inside it.
+- `review_notices`: why a declaration was dropped.
+
 **Normalisation for matching:** case and runs of whitespace are folded; the curly apostrophe
 `'` is folded to `'`. **Punctuation is otherwise kept** — it is part of a line's identity.
 
@@ -802,13 +809,17 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | GET    | `/`, `/index.html`        | `user`    | Classic review page; `?stem=<episode>` filters to one episode                                                |
 | GET    | `/shared`                 | `user`    | Lines appearing in two or more episodes                                                                      |
 | GET    | `/api/audio`              | `user`    | Audio dialogue clip playback for cue review                                                                  |
-| GET    | `/api/episodes`           | `user`    | List episodes with pending review items                                                                      |
+| GET    | `/api/episodes`           | `user`    | List episodes with something to review; `?all=1` adds episodes with nothing to review                        |
 | GET    | `/api/shows`              | `user`    | List library shows                                                                                           |
 | GET    | `/api/episode`            | `user`    | One episode's queue in decision order                                                                        |
 | POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
 | GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
 | POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
 | POST   | `/api/restore`            | `user`    | Restore one removed line by its stable id; the next apply brings it back                                     |
+| POST   | `/api/lines`              | `user`    | Accept, correct or remove spoken lines that are not in the queue                                             |
+| POST   | `/api/discard`            | `user`    | Drop one stale saved change by its id                                                                        |
+| POST   | `/api/declare`            | `user`    | Declare an episode fully reviewed                                                                            |
+| POST   | `/api/redeliver`          | `user`    | Make a deleted delivered sidecar again                                                                       |
 | POST   | `/api/apply`              | `user`    | Rewrite subtitle, drop done stamp for re-mux and queue its rebuild                                           |
 | GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
 | GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |
@@ -823,6 +834,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | POST   | `/api/logout`             | `user`    | End session and revoke session token                                                                         |
 | POST   | `/api/glossary/wiki-test` | `admin`   | Probe MediaWiki siteinfo for a wiki URL override                                                             |
 | POST   | `/api/requests`           | `admin`   | Enqueue a new run request                                                                                    |
+| DELETE | `/api/requests/*`         | `admin`   | Remove a pending run request                                                                                 |
 | PUT    | `/api/schedule`           | `admin`   | Update schedule window settings                                                                              |
 | PUT    | `/api/settings`           | `admin`   | Save setting values, connections, and stage assignments                                                      |
 | POST   | `/api/settings/reset`     | `admin`   | Reset settings to environment or built-in defaults                                                           |
@@ -848,6 +860,8 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 ### Run requests
 
 `POST /api/requests` (role `admin`) takes `season` as `null`, a positive integer, or `{"from": a, "to": b}` with `1 <= a <= b` and `b - a <= 49`. The request document stores `season_from` and `season_to`; an older document with only `season` reads as one season. Two pending requests are duplicates only when the show, season range, episode pattern and `force` all match. A range never matches the wrong season: 1 to 3 matches S01 to S03 and not S10 or S13.
+
+`DELETE /api/requests/<id>` (role `admin`) removes a pending request. It is kept with status `removed`, `removed_by` and `removed_at`, and pruned with done and failed requests after seven days. A malformed id answers 400, an unknown one 404, and a request that is running, done, failed or already removed 409.
 
 ### Authentication and security
 
