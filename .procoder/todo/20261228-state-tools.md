@@ -1,6 +1,6 @@
 # fix(tools): state export and requeue tools must not destroy work (#386 #387 #398)
 
-Status: open
+Status: closed 2026-12-29
 Created: 2026-12-28
 Type: code
 Review: full
@@ -18,11 +18,39 @@ Read the repo AGENTS.md first. Fix GitHub issues #386, #387 and #398 on XenaRath
 
 ## Acceptance criteria
 
-- [ ] Each listed issue is fixed with a test that failed before.
-- [ ] Result says for each what changed and whether existing state or subtitles are affected; no version is bumped.
-- [ ] `procoder check` and the Python suite pass.
+- [x] Each listed issue is fixed with a test that failed before.
+- [x] Result says for each what changed and whether existing state or subtitles are affected; no version is bumped.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=2065244e9827b6fac1ba43a04c4cf0907d3eac183b714817a0aef79a1c126ce6 -->
+
+Head: ee5932f3014a00cf60eb7bec27b6c01482c1cee9
+Criteria sha256: 35deadd6034d98a01d54bc4a6c86374625526491049a5ad26a871c7f1991d9fa
+
+- reviewer: dubtitlerr-reviewer; review_sha bdf9c2312cc63a2821b1ba2256f54cec0c4deb88; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-state-tools/reviewer-bdf9c23.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha bdf9c2312cc63a2821b1ba2256f54cec0c4deb88; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-state-tools/critic-bdf9c23.json; findings: 0 blocker, 0 should-fix, 1 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428786269/job/162182791871 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428786269/job/162182791480 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428786269/job/162182791819 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162183074419                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428790701/job/162182801562 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428790649/job/162182924600 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428790649/job/162182924041 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428790649/job/162182924841 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428790649/job/162182924582 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428790649/job/162182924525 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52428790649/job/162182924791 |
+
+<!-- close-gate:end -->
 
 ## Review
 
