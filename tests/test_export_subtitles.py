@@ -4888,3 +4888,72 @@ def test_one_unreadable_queue_skips_only_its_own_backfill_row(tmp_path, monkeypa
         ("One Pace - S31E02", "skipped"),
     ]
     assert "queue unreadable" in rows[1]["why"]
+
+
+def test_a_failed_backfill_snapshot_leaves_the_episode_already_published_alone(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    media = _paths(tmp_path)[0]
+    _no_stamp_episode(media, "One Pace - S31E01")
+    _no_stamp_episode(media, "One Pace - S31E02")
+    real = es._snapshot_published_targets
+
+    def flaky(out_root, show, season, title):
+        if title.endswith("E02"):
+            raise OSError("cannot back up")
+        return real(out_root, show, season, title)
+
+    monkeypatch.setattr(es, "_snapshot_published_targets", flaky)
+
+    assert _run_export(tmp_path, "--backfill") == 0
+
+    (entry,) = _entries(tmp_path)
+    assert entry["episode_title"] == "One Pace - S31E01"
+    assert (_paths(tmp_path)[1] / "One Pace" / "Season 31" / "One Pace - S31E01.srt").is_file()
+    assert _record(tmp_path)
+
+
+@pytest.mark.parametrize("card_scoped", [False, True])
+def test_a_superseded_rejection_does_not_check_the_wording_it_once_kept(tmp_path, card_scoped):
+    ep = _record_ep(_paths(tmp_path)[0])
+    store = decisions.record({}, "Hello world", "proposal A", "reject")
+    scope = {"episode": ep, "line_start": 0.0, "line_end": 2.0, "card_scoped": True} if card_scoped else {}
+    decisions.record(store, "Hello world", "proposal B", "correct", text="Hello, Luffy", **scope)
+    _save_store(_paths(tmp_path)[3], store)
+
+    assert _run_export(tmp_path) == 0
+
+    assert not any(line["checked"] for line in _record(tmp_path)["lines"])
+
+
+def test_a_verdict_on_another_occurrence_of_the_same_text_checks_only_that_one(tmp_path):
+    ep = _record_ep(_paths(tmp_path)[0], events=((0.0, 2.0, "Right"), (3.0, 5.0, "Right")))
+    store = decisions.record({}, "Right", "Write", "reject", episode=ep, line_start=3.0, line_end=5.0)
+    _save_store(_paths(tmp_path)[3], store)
+
+    assert _run_export(tmp_path) == 0
+
+    assert [line["checked"] for line in _record(tmp_path)["lines"]] == [False, True]
+
+
+def test_backfill_skips_an_embedded_track_whose_rebuild_awaits_delivery(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _no_stamp_episode(tmp_path, sidecar_ext=None)
+    assert common.write_pending(ep, ep + ".mkv")
+
+    rows = es.backfill_candidates(
+        "One Pace", str(tmp_path), {}, stream_probe=lambda video: [{"index": 2, "tags": {"title": common.TRACK_NAME}}]
+    )
+
+    assert [row["status"] for row in rows] == ["skipped"] and "pending-delivery" in rows[0]["why"], rows
+
+
+def test_export_episode_rechecks_a_pending_delivery_before_backfilling(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _no_stamp_episode(tmp_path)
+    assert common.write_pending(ep, ep + ".mkv")
+
+    assert es.export_episode(ep, str(tmp_path / "out"), backfill=True, probe=lambda video: 700.0) is None
+    assert not (tmp_path / "out").exists() or not [p for p in (tmp_path / "out").rglob("*") if p.is_file()]
