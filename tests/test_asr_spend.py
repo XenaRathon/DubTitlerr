@@ -7,11 +7,13 @@ a per-test CONFIG_DIR so no test touches /config.
 import calendar
 import multiprocessing
 import os
+import ssl
 import sys
 import tempfile
 import threading
 import time
 import types
+import urllib.error
 
 import pytest
 
@@ -637,12 +639,10 @@ def test_provider_contract_documents_no_internal_retries():
 @pytest.mark.parametrize(
     "message",
     [
-        "Gemini API request failed (HTTP 429): quota exhausted",
-        "Gemini API request failed (HTTP 503): overloaded",
         "Gemini mp3 audio encode failed: no ffmpeg",
         "Gemini chunk request (2000000 bytes) exceeds the 1048576 byte inline cap",
-        "ASR provider 'priced' request failed (URLError)",
-        "ASR provider 'priced' request failed (ConnectionError)",
+        "ASR provider 'priced' request failed (ConnectionRefusedError)",
+        "ASR provider 'priced' request failed (gaierror)",
         "ASR provider 'priced' has no API key",
         "ASR provider 'priced' audio file not found",
     ],
@@ -672,7 +672,23 @@ def test_unbilled_provider_failures_release_their_reservation(monkeypatch, messa
     assert spend_ledger.monthly_spend_usd() == pytest.approx(0.5)
 
 
-def test_an_unknown_cost_provider_failure_keeps_its_reservation(monkeypatch):
+@pytest.mark.parametrize(
+    "failure",
+    [
+        asr_provider.ASRProviderError("hosted reply refused"),
+        asr_provider.ASRProviderError("Gemini API request failed (HTTP 429): quota exhausted"),
+        asr_provider.ASRProviderError("Gemini API request failed (HTTP 503): overloaded"),
+        ConnectionResetError(),
+        ConnectionAbortedError(),
+        ConnectionError(),
+        OSError(),
+        ssl.SSLError(),
+        urllib.error.URLError(ConnectionResetError()),
+        TimeoutError(),
+    ],
+    ids=repr,
+)
+def test_an_unknown_cost_provider_failure_keeps_its_reservation(monkeypatch, failure):
     import spend_ledger
 
     monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
@@ -683,7 +699,7 @@ def test_an_unknown_cost_provider_failure_keeps_its_reservation(monkeypatch):
 
         def transcribe(self, request):
             self.calls.append(request.audio_path)
-            raise asr_provider.ASRProviderError("hosted reply refused")
+            raise failure
 
     provider = UnknownCostFailureProvider()
     with pytest.raises(asr_provider.ASRProviderError):

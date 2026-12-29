@@ -10,7 +10,12 @@ import array
 import base64
 import json
 import os
+import re
+import socket
+import struct
+import subprocess
 import sys
+import threading
 import types
 import wave
 
@@ -1661,3 +1666,84 @@ def test_a_last_chunk_with_silence_after_its_words_does_not_warn(tmp_path, monke
 
     assert "ends at" not in capsys.readouterr().out
     assert result.segments[0].text == "One."
+
+
+def _run_against(url, tmp_path, monkeypatch, encode=_fake_encode):
+    """One provider.run() through the real urllib transport, pointed at ``url``."""
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    monkeypatch.setenv("no_proxy", "*")
+    wav = _write_wav(tmp_path / "episode.wav")
+    real = _mod().urllib_transport
+    provider = _gemini(lambda _url, headers, body, timeout: real(url, headers, body, 10), encode=encode)
+    request = _request(wav)
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(request)
+    return provider.estimate_cost(request), raised.value
+
+
+@pytest.mark.parametrize("reply", ["rst", "close", "garbage"])
+def test_a_first_chunk_failure_after_the_body_was_sent_keeps_the_reservation(tmp_path, monkeypatch, reply):
+    received = []
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen(1)
+
+    def serve():
+        conn, _ = server.accept()
+        data = b""
+        while b"\r\n\r\n" not in data:
+            data += conn.recv(65536)
+        head, body = data.split(b"\r\n\r\n", 1)
+        length = int(re.search(rb"(?i)content-length: (\d+)", head).group(1))
+        while len(body) < length:
+            body += conn.recv(65536)
+        received.append(len(body))
+        if reply == "rst":
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        elif reply == "garbage":
+            conn.sendall(b"not http\r\n\r\n")
+        conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    try:
+        estimate, error = _run_against(f"http://127.0.0.1:{server.getsockname()[1]}/", tmp_path, monkeypatch)
+    finally:
+        thread.join(10)
+        server.close()
+
+    assert received, "the server got the whole request"
+    assert generate._hosted_failure_billed(error) is True
+    assert estimate > 0
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(estimate, abs=1e-9)
+
+
+@pytest.mark.parametrize("never_left", ["refused", "dns"])
+def test_a_request_that_never_left_releases_the_reservation(tmp_path, monkeypatch, never_left):
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{closed.getsockname()[1]}/"
+    if never_left == "dns":
+
+        def no_such_host(*args, **kwargs):
+            raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+        monkeypatch.setattr(socket, "getaddrinfo", no_such_host)
+
+    _estimate, error = _run_against(url, tmp_path, monkeypatch)
+
+    assert generate._hosted_failure_billed(error) is False
+    assert spend_ledger.monthly_spend_usd() == 0.0
+
+
+@pytest.mark.parametrize("failure", [FileNotFoundError("ffmpeg"), subprocess.TimeoutExpired("ffmpeg", 1)])
+def test_an_encoder_that_cannot_run_releases_the_reservation(tmp_path, monkeypatch, failure):
+    def broken_run(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(_mod().subprocess, "run", broken_run)
+
+    _estimate, error = _run_against("http://127.0.0.1:9/", tmp_path, monkeypatch, encode=_mod().encode_gemini_audio)
+
+    assert generate._hosted_failure_billed(error) is False
+    assert spend_ledger.monthly_spend_usd() == 0.0

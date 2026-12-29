@@ -32,6 +32,8 @@ from __future__ import annotations
 import math
 import os
 import re
+import socket
+import urllib.error
 import wave
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -78,27 +80,15 @@ class ASRSpendLimitError(ASRProviderError):
 # A friendly alias for callers that just want the interface's error type.
 ProviderError = ASRProviderError
 
-# The provider layer records why a failure is classed as billed or not: a failure that
-# cannot have reached the provider (a pre-request refusal, a local encode failure, a
-# transport error before send) releases its spending reservation; an unknown-cost
-# failure keeps it, because it may still be billed. generate.py uses the same predicate
-# when counting retry strikes, so the two decisions cannot drift.
+# A spending reservation is released, and no retry strike counted, only when the request
+# provably never left this machine: connection refused, DNS failure, or a local refusal
+# before sending. Every other failure may have billed, including an error reply and a
+# connection that dropped. generate.py uses the same predicate for strikes, so the two
+# decisions cannot drift.
 _REQUEST_FAILED_RE = re.compile(r"^asr provider .+? request failed \((?P<kind>[A-Za-z_][\w.]*)\)$", re.IGNORECASE)
-_UNBILLED_TRANSPORT_KINDS = frozenset(
-    {
-        "URLError",
-        "HTTPError",
-        "ConnectionError",
-        "ConnectionResetError",
-        "ConnectionRefusedError",
-        "ConnectionAbortedError",
-        "SSLError",
-        "gaierror",
-        "OSError",
-    }
-)
+_NEVER_SENT_ERRORS = (ConnectionRefusedError, socket.gaierror)
+_NEVER_SENT_KINDS = frozenset(error.__name__ for error in _NEVER_SENT_ERRORS)
 _UNBILLED_PREFIX_RES = (
-    re.compile(r"^gemini api request failed \(http \d", re.IGNORECASE),  # non-200 reply with no earlier billed chunk
     re.compile(r"^gemini \S+ audio encode failed", re.IGNORECASE),  # local encode, no request sent
     re.compile(r"^gemini chunk request .* inline cap", re.IGNORECASE),  # refused before sending
     re.compile(r"^asr provider .+ has no api key$", re.IGNORECASE),  # config, no request sent
@@ -112,8 +102,8 @@ def failure_may_be_billed(exc) -> bool:
 
     Decided from the error type and its ``cost_usd`` field, plus the provider layer's own
     structured transport wrapper -- never by scanning the whole message, which can carry
-    transcript text or tags. Spending-limit refusals and pre-request failures bill nothing;
-    a read timeout after send is counted, because the request may still have been billed."""
+    transcript text or tags. Spending-limit refusals and requests that never left this
+    machine bill nothing; anything else counts, because it may have been billed."""
     if isinstance(exc, ASRSpendLimitError):
         return False
     if not isinstance(exc, ASRProviderError):
@@ -125,7 +115,7 @@ def failure_may_be_billed(exc) -> bool:
     msg = str(exc)
     wrapped = _REQUEST_FAILED_RE.match(msg)
     if wrapped is not None:
-        return wrapped.group("kind") not in _UNBILLED_TRANSPORT_KINDS
+        return wrapped.group("kind") not in _NEVER_SENT_KINDS
     return not any(pattern.match(msg) for pattern in _UNBILLED_PREFIX_RES)
 
 
@@ -274,7 +264,7 @@ class ASRProvider(ABC):
 
         The reservation is durable before the request is sent and kept when the request
         fails, covering retries, possibly-billed failures and the setup test clip; a failure
-        classified as unbilled releases it. A refund/actual-cost update that cannot be written
+        that provably never left this machine releases it. A refund/actual-cost update that cannot be written
         is warned about and leaves the reservation in place instead of dropping the
         already-billed result. Providers
         must report ``ASRResult.cost_usd=None`` (not ``0.0``) when the actual cost is
@@ -299,7 +289,11 @@ class ASRProvider(ABC):
         except Exception as exc:  # noqa: BLE001 - every provider failure becomes one typed error
             # Never include the underlying message: an HTTP/client exception can echo a
             # key or request URL. Only the exception class name is safe diagnostics.
-            error = ASRProviderError(self._redact(f"ASR provider {self.label()!r} request failed ({type(exc).__name__})"))
+            # urllib wraps a refused connection or DNS failure in URLError; name the cause.
+            cause = exc
+            if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, _NEVER_SENT_ERRORS):
+                cause = exc.reason
+            error = ASRProviderError(self._redact(f"ASR provider {self.label()!r} request failed ({type(cause).__name__})"))
             if failure_may_be_billed(error):
                 self._settle_quietly(reservation, failed=True)
             else:

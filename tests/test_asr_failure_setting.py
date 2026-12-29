@@ -577,7 +577,7 @@ def test_a_changed_speech_setting_starts_the_hosted_failure_count_over(monkeypat
 
 def test_unbilled_hosted_failures_do_not_count_as_strikes(monkeypatch, tmp_path, hosted):
     clip = tmp_path / "clip.wav"
-    unreachable = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (URLError)")
+    unreachable = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (ConnectionRefusedError)")
     provider = hosted(_HostedProvider(clip_path=str(clip), fail_episode=unreachable))
     monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
     video = _episode(tmp_path)
@@ -598,7 +598,7 @@ def test_unbilled_hosted_failures_do_not_count_as_strikes(monkeypatch, tmp_path,
     generate.main()
     assert json.loads(open(crash_path).read())["consecutive_failures"] == 2
 
-    provider.fail_episode = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (ConnectionError)")
+    provider.fail_episode = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (gaierror)")
     generate.main()
     assert json.loads(open(crash_path).read())["consecutive_failures"] == 2, "an unbilled failure adds no strike"
     assert len(_episode_requests(provider, clip)) == 7
@@ -818,7 +818,6 @@ def test_a_read_timeout_after_send_counts_as_a_possible_bill():
 @pytest.mark.parametrize(
     "message",
     [
-        "Gemini API request failed (HTTP 503): overloaded",
         "ASR provider 'gemini' has no API key",
         "ASR provider 'gemini' needs an API key: set the environment variable GEMINI_KEY",
         "ASR provider 'gemini' audio file not found",
@@ -828,6 +827,11 @@ def test_a_read_timeout_after_send_counts_as_a_possible_bill():
 )
 def test_a_pre_request_refusal_is_not_a_strike(message):
     assert generate._hosted_failure_billed(asr_provider.ASRProviderError(message)) is False
+
+
+def test_an_error_reply_from_the_service_counts_as_a_strike():
+    e = asr_provider.ASRProviderError("Gemini API request failed (HTTP 503): overloaded")
+    assert generate._hosted_failure_billed(e) is True
 
 
 def test_a_spending_limit_error_is_never_a_strike():

@@ -231,6 +231,9 @@ def encode_gemini_audio(wav_path: str, codec: str, bitrate: int | None = None) -
             raise asr_provider.ASRProviderError(f"Gemini {codec} audio encode failed: {error}")
         with open(out_path, "rb") as encoded:
             return encoded.read()
+    except (OSError, subprocess.SubprocessError) as exc:
+        # Nothing has been sent yet: report it as a local encode failure, which bills nothing.
+        raise asr_provider.ASRProviderError(f"Gemini {codec} audio encode failed ({type(exc).__name__})") from None
     finally:
         try:
             os.remove(out_path)
