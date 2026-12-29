@@ -60,6 +60,25 @@ check_output_mode() {
 		;;
 	esac
 }
+# Crash-resume progress count: built .srt files under OUTPUT_ROOT plus .dubtitles.fail markers beside the media.
+# Without the OUTPUT_ROOT mirror a crash after writing a built srt looks like no progress and the show is marked stalled.
+progress_count() {
+	_show_dir="$ANIME/$1"
+	_n=$(find "$_show_dir" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
+	_out=$(PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 -c "import common,sys; print(common.out_path(sys.argv[1]))" "$_show_dir" </dev/null 2>/dev/null || printf '%s' "$_show_dir")
+	if [ "$_out" != "$_show_dir" ] && [ -d "$_out" ]; then
+		_n=$((_n + $(find "$_out" -type f -name "*.eng.dubtitles.srt" 2>/dev/null | wc -l)))
+	fi
+	printf '%s\n' "$_n"
+}
+# verify_enabled: false only for the registry's explicit off spellings (0, false, no, off, dry-run; any case, surrounding
+# whitespace ignored), like ACQUIRE_APPLY and LIBRARY_SWEEP; unset, empty or anything else keeps the per-show verify step on.
+verify_enabled() {
+	case "$(printf '%s' "${VERIFY:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in
+	0 | false | no | off | dry-run) return 1 ;;
+	*) return 0 ;;
+	esac
+}
 if [ -f "$APP_DIR/shell/lib.sh" ]; then
 	# shellcheck disable=SC1091
 	. "$APP_DIR/shell/lib.sh"
@@ -192,7 +211,10 @@ prep_show() {
 	fi
 	# wiki-verify the (mined/updated) glossary: canonical, dub-preferred spellings. Incremental +
 	# cached, and timeout-bounded + failure-swallowed so a slow/down wiki never stalls the sweep.
-	if [ -n "$_ps_gloss" ]; then
+	# VERIFY off skips only this step; arc tagging above keeps its own switch and skipped terms stay pending.
+	if ! verify_enabled; then
+		echo "gen_loop: VERIFY off, skipping verify on $_ps_show"
+	elif [ -n "$_ps_gloss" ]; then
 		if stop_requested; then
 			echo "gen_loop: soft stop, not starting VERIFY on $_ps_show"
 			_prep_stopped=1
@@ -259,7 +281,12 @@ EOF
 
 		if [ ! -d "$ANIME/$req_show" ]; then
 			echo "request show directory not found: $ANIME/$req_show"
-			if ! python3 "$APP_DIR"/review_requests.py finish "$req_path" fail "show directory not found" </dev/null 2>&1; then
+			python3 "$APP_DIR"/review_requests.py finish "$req_path" fail "show directory not found" </dev/null 2>&1 && finish_rc=0 || finish_rc=$?
+			if [ "$finish_rc" -eq 2 ]; then
+				echo "gen_loop: request $req_path vanished before it could be marked failed — skipping"
+				continue
+			fi
+			if [ "$finish_rc" -ne 0 ]; then
 				echo "gen_loop: failed to mark request $req_path as failed — stopping drain"
 				break
 			fi
@@ -267,7 +294,12 @@ EOF
 		fi
 
 		echo "#### RUN REQUEST for $req_show ($req_path) $(date)"
-		if ! python3 "$APP_DIR"/review_requests.py start "$req_path" </dev/null 2>&1; then
+		python3 "$APP_DIR"/review_requests.py start "$req_path" </dev/null 2>&1 && start_rc=0 || start_rc=$?
+		if [ "$start_rc" -eq 2 ]; then
+			echo "gen_loop: request $req_path vanished before it could start — skipping"
+			continue
+		fi
+		if [ "$start_rc" -ne 0 ]; then
 			echo "gen_loop: failed to claim request $req_path — stopping drain"
 			break
 		fi
@@ -289,11 +321,11 @@ EOF
 				break
 			fi
 			attempt=$((attempt + 1))
-			before=$(find "$ANIME/$req_show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
+			before=$(progress_count "$req_show")
 			SHOW_NAME="$req_show" GLOSSARY_FILE="$GLOSS" REQUIRE_ENG="$req_eng" COMPUTE_TYPE="${COMPUTE_TYPE:-int8}" \
 				GENERATE_ONLY_RE="$req_gen_re" \
 				python3 "$APP_DIR"/generate.py --root "$ANIME/$req_show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
-			after=$(find "$ANIME/$req_show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
+			after=$(progress_count "$req_show")
 			[ "$rc" = "0" ] && break
 			if [ "$rc" = "78" ]; then
 				echo "GENERATE stopped: GPU configuration error, see the hint above; fix COMPUTE_TYPE in Settings"
@@ -395,7 +427,7 @@ while :; do
 	python3 "$APP_DIR"/review_requests.py recover "$REQUESTS_DIR" </dev/null 2>&1 || echo "  recover failed (continuing)"
 	[ -f "$APP_DIR/review_settings_write.py" ] || python3 "$APP_DIR"/review_requests.py write-effective-env "$EFFECTIVE_ENV_FILE" </dev/null 2>&1 || echo "  effective.env write failed (continuing)"
 	drain_requests
-	while IFS= read -r show; do
+	while IFS= read -r show || [ -n "$show" ]; do
 		# generate.py exited 78 on a request above: no show starts this pass either
 		[ "$_gpu_config_stop" -eq 0 ] || break
 		if stop_requested; then
@@ -429,13 +461,13 @@ while :; do
 				break
 			fi
 			attempt=$((attempt + 1))
-			before=$(find "$ANIME/$show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
+			before=$(progress_count "$show")
 			# `&& rc=0 || rc=$?` (not a bare command + `rc=$?` on the next line) so a nonzero
 			# exit from generate.py doesn't trip `set -e` and kill the container before the
 			# crash-resume logic below ever sees it — while still capturing the real exit code.
 			SHOW_NAME="$show" GLOSSARY_FILE="$GLOSS" REQUIRE_ENG="${REQUIRE_ENG:-1}" COMPUTE_TYPE="${COMPUTE_TYPE:-int8}" \
 				python3 "$APP_DIR"/generate.py --root "$ANIME/$show" --sweep-started-at "${_sweep_started_at:-}" </dev/null && rc=0 || rc=$?
-			after=$(find "$ANIME/$show" \( -name "*.eng.dubtitles.srt" -o -name "*.dubtitles.fail" \) 2>/dev/null | wc -l)
+			after=$(progress_count "$show")
 			[ "$rc" = "0" ] && break
 			if [ "$rc" = "78" ]; then
 				echo "GENERATE stopped: GPU configuration error, see the hint above; fix COMPUTE_TYPE in Settings"

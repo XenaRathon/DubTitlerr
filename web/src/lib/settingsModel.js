@@ -167,7 +167,7 @@ export function describeSaveError(status, payload) {
   if (status === 403)
     return detail ? `${detail[0].toUpperCase()}${detail.slice(1)}.` : 'Not allowed for your role.';
   if (status === 409)
-    return 'These settings changed since you opened the page. The current values are shown; review and save again.';
+    return 'These settings changed since you opened the page. The current values are shown; redo any Connection or stage change, then save again.';
   if (status === 503) return 'The settings are busy. Nothing was saved; try again in a moment.';
   if (status === 507) return 'The config volume is full. Nothing was saved.';
   if (status === 400) return 'Some values are not valid. See the fields marked in red.';
@@ -299,9 +299,13 @@ export function blankConnection(rules) {
  */
 export function stageChoices(rules, stage, connections) {
   const kinds = rules?.stages?.find((s) => s.id === stage)?.kinds ?? [];
-  const out = connections
-    .filter((c) => c.name && kinds.includes(c.kind))
-    .map((c) => ({ value: c.name, label: c.name }));
+  const seen = new Set();
+  const out = [];
+  for (const c of connections) {
+    if (!c.name || !kinds.includes(c.kind) || seen.has(c.name)) continue;
+    seen.add(c.name);
+    out.push({ value: c.name, label: c.name });
+  }
   if (stage === 'verify' && rules?.via_decision)
     out.push({ value: rules.via_decision, label: 'Follow the decision stage' });
   return out;

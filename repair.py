@@ -119,13 +119,16 @@ import ordering
 import qc
 import reflow
 import unresolved
+from card_fit import fits_card
 from common import (
     MEDIA_GID,
     MEDIA_UID,
     atomic_write,
     dialogue_intervals,
     find_video,
+    media_path,
     out_for,
+    out_path,
     read_words,
     repair_summary_path,
     stop_requested,
@@ -613,40 +616,6 @@ def borrowed_from_ref(orig, new, ref):
     return [w for w in have if w not in had and w in in_ref]
 
 
-def fits_card(text, dur, orig=None, *, allow_over_cps=False):
-    """Whether ``text`` can be DISPLAYED legally on a card lasting ``dur`` seconds (C4).
-
-    Validates the candidate as it will actually be written: through the same
-    ``reflow.wrap_balance`` + flatten normalisation generate.py uses, so the thing checked
-    is the thing shipped. Per line, not total only -- a total-char check passes text that
-    is visually invalid (an 85-char card wraps to two legal 42-char lines but is one
-    character over the card ceiling; a 49-char card whose word boundaries fall badly wraps
-    to a 44-char line), and that blind spot is exactly how the library-wide wrapping defect
-    survived. Line lengths are integer character counts, so only cps needs EPS.
-
-    ``allow_over_cps=True`` is for a human's own `correct`/`force` wording (#309): it may
-    exceed MAX_CPS because a correction has to say what the audio says, while line length,
-    line count and card character limits still apply. An original that already breaks
-    those keeps the same non-worsening allowance on them that machine proposals get; only
-    the cps dimension is dropped from the check. The default, and the only mode machine
-    proposals and `accept` use, checks the whole profile including reading speed."""
-    wrapped = reflow.wrap_balance((text or "").replace("\n", " "))
-    if not reflow.layout_faults(wrapped, dur, check_cps=not allow_over_cps):
-        return True
-    if orig is None:
-        return False
-    # The card ALREADY breaks the profile -- ~28% of cards are over cps, and A2
-    # deliberately does not retime for cps. Refusing every repair on those would refuse
-    # to fix `Zorro`->`Zoro` on a dense line, which is the exact case repair exists to
-    # serve. Accept a repair that worsens NO dimension; reject one that worsens any.
-    # With allow_over_cps, reading speed is not a dimension: compare the other three.
-    before = reflow.layout_metrics(reflow.wrap_balance((orig or "").replace("\n", " ")), dur)
-    after = reflow.layout_metrics(wrapped, dur)
-    if allow_over_cps:
-        before, after = before[:3], after[:3]
-    return all(a <= b + reflow.EPS for a, b in zip(after, before, strict=False))
-
-
 PHONETIC_MIN = float(os.environ.get("REPAIR_PHONETIC_MIN", "0.75"))
 
 
@@ -714,11 +683,43 @@ def invents_name(orig, new, gloss):
     # as fabricated names -- two real repairs refused, caught by the existing suite.
     # (`that's` is doubly exposed: _read_words drops every wordlist entry containing an
     # apostrophe, so is_english() can never be True for a contraction.)
-    proper_cores = _proper_cores
-    orig_all = {m.group(2).lower() for m in (glossary._TOKEN_RE.match(t) for t in (orig or "").split()) if m}
+    # Normalise curly apostrophes locally: glossary._TOKEN_RE excludes U+2019, so without
+    # this the possessive branch and the tokenizer would disagree on the same word.
+    orig = (orig or "").replace("\u2019", "'")
+    new = (new or "").replace("\u2019", "'")
+    possessive = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE)
+
+    def form_parts(core):
+        """Lower-cased name parts: possessive stripped, hyphen split (Marvus-Quill's -> marvus, quill)."""
+        parts = []
+        for piece in core.split("-"):
+            piece = possessive.sub("", piece)
+            if piece:
+                parts.append(piece.lower())
+        return parts
+
+    orig_all = set()
+    for tok in (orig or "").split():
+        m = glossary._TOKEN_RE.match(tok)
+        if m:
+            orig_all.update(form_parts(m.group(2)))
     known = {n.lower() for n in gloss["names"]} | {v.lower() for v in gloss["token_fixes"].values()}
-    known |= _phrase_tokens_in(new, gloss.get("phrases") or [])
-    return any(c.lower() not in orig_all and c.lower() not in known for c in proper_cores(new))
+    phrases = gloss.get("phrases") or []
+    known |= _phrase_tokens_in(new, phrases)
+    if new and "-" in new:
+        known |= _phrase_tokens_in(new.replace("-", " "), phrases)
+
+    for c in _proper_cores(new):
+        bare = possessive.sub("", c).lower()
+        if bare in orig_all or bare in known:
+            continue
+        for part in form_parts(c):
+            if part in orig_all or part in known:
+                continue
+            if glossary.is_english(part):
+                continue
+            return True
+    return False
 
 
 def _core_tokens(text):
@@ -730,9 +731,14 @@ def _phrase_tokens_in(text, phrases):
     """The component tokens of every listed multi-word phrase that appears WHOLE (contiguous, case-insensitive) in ``text``.
     A listed phrase vouches for its own words only where it is present as a phrase: 'Decken' alone, or 'Van Decken', is not
     vouched by 'Van der Decken'. This is how a long form that verify wrote into `phrases` (not `names`) is recognised."""
-    toks, out = _core_tokens(text), set()
+    possessive_end = re.compile(r"(?:['\u2019]s|['\u2019])$", re.IGNORECASE)
+
+    def tokens(value):
+        return [possessive_end.sub("", token) for token in _core_tokens(value)]
+
+    toks, out = tokens(text), set()
     for phrase in phrases:
-        p = _core_tokens(phrase)
+        p = tokens(phrase)
         if len(p) > 1 and any(toks[i : i + len(p)] == p for i in range(len(toks) - len(p) + 1)):
             out.update(p)
     return out
@@ -1055,7 +1061,8 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     exactly ``rejecting_guard(...) is None``; the name is what the review queue records (key 'guard') so a human, and later
     measurements, can tell why a proposal was refused:
 
-        empty, unchanged, terminal_punct, invents_name, name_part, vouched_name, length_ratio, fits_card, ref_borrow
+        empty, unchanged, override_syntax, terminal_punct, invents_name, name_part, vouched_name,
+        length_ratio, fits_card, ref_borrow
 
     ``punct_case_ok`` (default: REPAIR_ACCEPT_PUNCT_CASE_ONLY=1) gives a proposal that changes only case and punctuation two
     allowances: it is not "unchanged" when the case differs (only for case changes that cannot change meaning: a sentence start,
@@ -1072,6 +1079,8 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     special = punct_case_ok and is_punct_case_only(orig, new, gloss, prev_text)
     if new.lower() == (orig or "").lower() and not special:
         return "unchanged"  # nothing changed
+    if glossary.has_override_syntax(new):
+        return "override_syntax"
     if _guard_terminal_punct() and terminal_punct_changed(orig, new):
         return "terminal_punct"  # a question became a statement (or the reverse), or an ellipsis became '.'/'!'
     if invents_name(orig, new, gloss):
@@ -1090,6 +1099,12 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     return None
 
 
+def _reply_line(out):
+    """One line of a model reply, or empty when it needs normalization."""
+    line = out.splitlines()[0].strip().strip('"').strip() if out else ""
+    return "" if glossary.has_override_syntax(line) else line
+
+
 def llm_ollama(prompt, model=None):
     """Ollama /api/generate backend (the original/default path — byte-for-byte the same
     request shape and response parsing as before A1's dispatch refactor)."""
@@ -1097,7 +1112,7 @@ def llm_ollama(prompt, model=None):
     body = {"model": model or MODEL, "prompt": prompt, "stream": False, "think": False, "options": {"temperature": 0}}
     try:
         out = _post_json(OLLAMA, body).get("response", "").strip()
-        return out.splitlines()[0].strip().strip('"').strip() if out else ""
+        return _reply_line(out)
     except Exception as e:
         if _client_rejection(e):
             return ""
@@ -1140,7 +1155,7 @@ def llm_llamacpp(prompt, model):
     try:
         msg = _post_json(LLAMACPP_URL, body)["choices"][0]["message"]
         out = (msg.get("content") or "").strip()
-        return out.splitlines()[0].strip().strip('"').strip() if out else ""
+        return _reply_line(out)
     except Exception as e:
         if _client_rejection(e):
             return ""
@@ -1258,7 +1273,7 @@ def llm_openai(prompt, model):
                     " or disable reasoning via REPAIR_EXTRA_BODY"
                 )
                 return LLM_UNREACHABLE
-            return out.splitlines()[0].strip().strip('"').strip() if out else ""
+            return _reply_line(out)
         except _HttpError as e:
             if _client_rejection(e):
                 return ""
@@ -1335,7 +1350,8 @@ def _card_ruling(c, store, stem, queued):
         episode=stem,
         line_start=c.get("start"),
         queue=queued,
-        source_start=c.get("source_start", c.get("start")),
+        source_start=decisions.card_source_times(c)[0],
+        line_end=c.get("end"),
     )
 
 
@@ -1578,8 +1594,15 @@ def _reopen_unmatched_removals(stem, unmatched_removals, store):
 
 
 def _process_episode(conf_path):
-    stem = conf_path[: -len(CONF_SUFFIX)]
-    srt = stem + SRT_SUFFIX
+    # A conf path found under OUTPUT_ROOT maps back to the media stem before the video and
+    # stamp are looked up; a media path maps forward to where the writer put the sidecars.
+    stem = media_path(conf_path)[: -len(CONF_SUFFIX)]
+    srt = out_path(stem + SRT_SUFFIX)
+    if not os.path.exists(srt) and os.path.exists(stem + SRT_SUFFIX):
+        srt = stem + SRT_SUFFIX  # pre-OUTPUT_ROOT build left beside the video: read it, write the new one under OUTPUT_ROOT
+    conf_path = out_path(stem + CONF_SUFFIX)
+    if not os.path.exists(conf_path) and os.path.exists(stem + CONF_SUFFIX):
+        conf_path = stem + CONF_SUFFIX  # pre-OUTPUT_ROOT conf left beside the video
     video = find_video(stem)
     # No conf.json is a normal state, not an error: tools/recover_dub_srt.py rebuilds the
     # sidecar straight out of the already-muxed track for episodes whose conf was long
@@ -1592,6 +1615,11 @@ def _process_episode(conf_path):
         write_stage(stem, "repair", "ok", "no-srt" if not os.path.exists(srt) else "no-conf")
         return "skip"
     conf = json.load(open(conf_path))
+    problem = decisions.card_start_problem(conf)
+    if problem:
+        log(f"  REFUSED {os.path.basename(stem)}: {problem}")
+        write_stage(stem, "repair", "refused", problem)
+        return "refused"
     # For card_split's word-alignment path only (see card_split.card_words). None on any episode
     # whose sidecar is missing/stale/version-mismatched -- word-alignment then degrades to
     # the proportional fallback for every card, same as it always has.
@@ -1663,7 +1691,7 @@ def _process_episode(conf_path):
     # example the confidence threshold or glossary changed since review). Those cards need no
     # model call; they still have to reach the render pass instead of the early clean exit.
     ruled_non_targets = []
-    if DECISIONS_APPLY and store.get("decisions"):
+    if DECISIONS_APPLY and (store.get("decisions") or store.get("card_rulings")):
         for i, c in enumerate(conf):
             if not removed_flags[i] and not is_target(c, gloss) and _card_ruling(c, store, stem, _ruled_queue) is not None:
                 ruled_non_targets.append((i, c))
@@ -2112,7 +2140,8 @@ def _process_episode(conf_path):
             # way (.procoder/todo/20260829-split-a-card-so-a-human-correction-fits.md).
             for p in c.get("_split") or ({"start": c["start"], "end": c["end"], "text": c["text"]},):
                 i += 1
-                f.write(f"{i}\n{ts_srt(p['start'])} --> {ts_srt(p['end'])}\n{reflow.wrap_balance(p['text'])}\n\n")
+                text = glossary.strip_override_syntax(p["text"])
+                f.write(f"{i}\n{ts_srt(p['start'])} --> {ts_srt(p['end'])}\n{reflow.wrap_balance(text)}\n\n")
 
     def _render_csv(f):
         w = csv.writer(f)
@@ -2202,13 +2231,18 @@ def main():
     args = sys.argv[1:]
     confs = list(args) if args else []  # explicit .conf.json paths, else walk roots
     if not confs:
+        seen = set()
         for root in ROOTS:
-            if not os.path.isdir(root):
-                continue
-            for dp, _, files in os.walk(root):
-                for f in files:
-                    if f.endswith(CONF_SUFFIX):
-                        confs.append(os.path.join(dp, f))
+            for walk_root in dict.fromkeys((root, out_path(root))):
+                if not os.path.isdir(walk_root):
+                    continue
+                for dp, _, files in os.walk(walk_root):
+                    for f in files:
+                        if f.endswith(CONF_SUFFIX):
+                            stem = media_path(os.path.join(dp, f))
+                            if stem not in seen:
+                                seen.add(stem)
+                                confs.append(stem)
     counts = {}
     for cp in sorted(confs):
         res = process(cp)

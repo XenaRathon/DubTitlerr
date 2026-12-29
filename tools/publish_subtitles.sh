@@ -20,11 +20,20 @@
 # NO LICENSE FILE is written into the subtitle repository. It is subtitle text, not code;
 # DubTitlerr itself stays GPL-3.0 and that covers the tooling, not the output.
 #
+# ISOLATION: export, failed-show rollback, staging, commit and push all happen in a
+# temporary git worktree of SUBS_REPO, removed on exit. The user's checkout is never
+# checked out or cleaned by this script: its uncommitted, staged and gitignored files are
+# untouched. A failed show is rolled back inside the worktree (its publisher-owned
+# subtitles/<show> path and manifest/<show>.json restored from the worktree HEAD). The
+# worktree starts from the fetched remote branch tip when the local branch is behind, so
+# the next scheduled run builds on the previous push; the local branch catches up with
+# `git pull --ff-only` (or any normal fast-forward merge of its upstream).
+#
 # Env:
 #   SUBS_REPO      checkout of the public subtitle repo (required)
 #   MEDIA_ROOT     library root (default /media/Anime Library)
 #   DECISIONS_DIR  decision stores, for the reviewed/unreviewed status field
-#   SHOWS          newline- or space-separated show directory names (default: all)
+#   SHOWS          newline-separated show directory names (default: all)
 #   PUBLISH_APPLY  set to 1 to commit and push; unset = dry run
 #
 # Usage: publish_subtitles.sh [--backfill]
@@ -57,6 +66,8 @@ DECISIONS_DIR="${DECISIONS_DIR:-/config/decisions}"
 	echo "publish: $SUBS_REPO is not a git checkout — refusing" >&2
 	exit 2
 }
+# cleanup runs from / so git -C still finds the checkout; keep the path absolute.
+SUBS_REPO=$(cd "$SUBS_REPO" && pwd)
 
 # git is what publishes, and it is checked HERE rather than at the commit -- the library
 # walk takes minutes, and a run that discovers its missing tool at the end has already
@@ -68,16 +79,63 @@ command -v git >/dev/null 2>&1 || {
 	exit 3
 }
 
+failed_file=$(mktemp /tmp/dubtitlerr-publish-failed.XXXXXX)
+succeeded_file=$(mktemp /tmp/dubtitlerr-publish-succeeded.XXXXXX)
+shows_file=$(mktemp /tmp/dubtitlerr-publish-shows.XXXXXX)
+worktree=""
+cleanup() {
+	cd / 2>/dev/null || true
+	if [ -n "${worktree:-}" ]; then
+		if ! git -C "$SUBS_REPO" worktree remove --force "$worktree" >/dev/null 2>&1; then
+			rm -rf -- "$worktree" >/dev/null 2>&1 || true
+			# Remove only our own administrative entry; never prune other linked
+			# worktrees (their missing directory can be an unmounted drive).
+			admin="$SUBS_REPO/.git/worktrees/${worktree##*/}"
+			if [ -d "$admin" ]; then
+				rm -rf -- "$admin" >/dev/null 2>&1 || true
+			fi
+		fi
+		worktree=""
+	fi
+	[ -n "${failed_file:-}" ] && rm -f -- "$failed_file"
+	[ -n "${succeeded_file:-}" ] && rm -f -- "$succeeded_file"
+	[ -n "${shows_file:-}" ] && rm -f -- "$shows_file"
+	return 0
+}
+trap cleanup 0
+trap 'cleanup; exit 1' HUP INT TERM
+: >"$failed_file"
+: >"$succeeded_file"
+
 shows="${SHOWS:-}"
 if [ -z "$shows" ]; then
-	shows=$(find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort)
+	find "$MEDIA_ROOT" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort >"$shows_file"
+else
+	printf '%s\n' "$shows" >"$shows_file"
 fi
+
+# Show names become repo-relative paths under subtitles/ and manifest/. Reject anything
+# that could escape them (or turn ':(literal)subtitles/..' into the repository root)
+# before creating a worktree or touching any path.
+valid_show() {
+	case "$1" in
+	"" | "." | ".." | */* | *\\*) return 1 ;;
+	esac
+	return 0
+}
+while IFS= read -r show; do
+	[ -n "$show" ] || continue
+	if ! valid_show "$show"; then
+		echo "publish: invalid show name '$show' — refusing" >&2
+		exit 2
+	fi
+done <"$shows_file"
 
 # The one-time backfill is its own opt-in mode. Its dry run is read-only: no exporter
 # write, no README render, no temp sweep and no git config change; the user reads the list
 # before any real run (--backfill with PUBLISH_APPLY=1).
 if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
-	echo "$shows" | while IFS= read -r show; do
+	while IFS= read -r show; do
 		[ -n "$show" ] || continue
 		out=$(python3 "$APP/tools/export_subtitles.py" \
 			--backfill-list \
@@ -90,7 +148,7 @@ if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
 			continue
 		}
 		printf '%s\n' "$out"
-	done
+	done <"$shows_file"
 	exit 0
 fi
 
@@ -108,29 +166,122 @@ export_show() {
 	fi
 }
 
-echo "$shows" | while IFS= read -r show; do
+branch=$(git -C "$SUBS_REPO" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
+if [ -z "$branch" ]; then
+	echo "publish: $SUBS_REPO has no checked-out branch — refusing" >&2
+	exit 2
+fi
+remote=$(git -C "$SUBS_REPO" config --get "branch.$branch.remote" 2>/dev/null || true)
+[ -n "$remote" ] || remote=origin
+merge_ref=$(git -C "$SUBS_REPO" config --get "branch.$branch.merge" 2>/dev/null || true)
+case "$merge_ref" in
+refs/heads/*) remote_branch=${merge_ref#refs/heads/} ;;
+*) remote_branch=$branch ;;
+esac
+local_head=$(git -C "$SUBS_REPO" rev-parse --verify HEAD 2>/dev/null || true)
+if [ -z "$local_head" ]; then
+	echo "publish: $SUBS_REPO has no commits — refusing" >&2
+	exit 2
+fi
+
+base=$local_head
+fetch_rc=0
+if [ -n "${GITHUB_PAT:-}" ]; then
+	# Same credential helper as push: a repo requiring GITHUB_PAT to fetch must not
+	# silently fall back to a stale local HEAD and later reject the push.
+	# shellcheck disable=SC2016
+	GIT_TERMINAL_PROMPT=0 git -C "$SUBS_REPO" \
+		-c credential.helper='!f() { printf "username=%s\npassword=%s\n" "${GITHUB_USER:-x-access-token}" "$GITHUB_PAT"; }; f' \
+		fetch -q "$remote" "$remote_branch" </dev/null || fetch_rc=$?
+else
+	GIT_TERMINAL_PROMPT=0 git -C "$SUBS_REPO" \
+		fetch -q "$remote" "$remote_branch" </dev/null || fetch_rc=$?
+fi
+if [ "$fetch_rc" -eq 0 ]; then
+	remote_tip=$(git -C "$SUBS_REPO" rev-parse --verify FETCH_HEAD 2>/dev/null || true)
+	if [ -n "$remote_tip" ] && [ "$remote_tip" != "$local_head" ]; then
+		if git -C "$SUBS_REPO" merge-base --is-ancestor "$remote_tip" "$local_head" 2>/dev/null; then
+			base=$local_head
+		elif git -C "$SUBS_REPO" merge-base --is-ancestor "$local_head" "$remote_tip" 2>/dev/null; then
+			base=$remote_tip
+		else
+			echo "publish: $branch has diverged from $remote/$remote_branch — refusing" >&2
+			exit 2
+		fi
+	fi
+else
+	echo "publish: could not fetch $remote/$remote_branch — basing on local $branch" >&2
+fi
+
+worktree=$(mktemp -d /tmp/dubtitlerr-publish-worktree.XXXXXX)
+if ! git -C "$SUBS_REPO" worktree add -q --detach "$worktree" "$base"; then
+	echo "publish: cannot create temporary worktree in $worktree — refusing" >&2
+	exit 4
+fi
+
+# Roll back publisher-owned paths inside the temporary worktree only. The argument is a
+# worktree-relative pathspec; the user's checkout is never touched.
+restore_worktree_paths() {
+	for rel in "$@"; do
+		if git -C "$worktree" cat-file -e "HEAD:$rel" 2>/dev/null; then
+			git -C "$worktree" checkout -q HEAD -- ":(literal)$rel" || return 1
+		fi
+		git -C "$worktree" clean -fdxq -- ":(literal)$rel" >/dev/null 2>&1 || return 1
+	done
+	return 0
+}
+
+while IFS= read -r show; do
 	[ -n "$show" ] || continue
-	out=$(export_show \
+	if ! out=$(export_show \
 		--show "$show" \
 		--media-root "$MEDIA_ROOT" \
-		--out "$SUBS_REPO/subtitles" \
-		--manifest "$SUBS_REPO/manifest/$show.json" \
-		--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
-		# One unreadable show must not abandon the rest of the library.
+		--out "$worktree/subtitles" \
+		--manifest "$worktree/manifest/$show.json" \
+		--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1); then
+		# One unreadable show must not abandon the rest of the library, but the
+		# failed show must never be published: roll its publisher-owned paths back to
+		# the worktree's HEAD before anything else runs, and record it for the exit
+		# status.
 		echo "publish: FAILED for $show — $out" >&2
+		if ! restore_worktree_paths "subtitles/$show" "manifest/$show.json"; then
+			echo "publish: cannot restore publisher-owned paths for failed show $show — refusing to commit anything" >&2
+			exit 4
+		fi
+		printf '%s\n' "$show" >>"$failed_file"
 		continue
-	}
-	echo "$show: $(echo "$out" | tail -1)"
-done
+	fi
+	echo "$show: $(printf '%s\n' "$out" | tail -1)"
+	# Warnings (a missing or unreadable decision store) and skipped-episode errors must
+	# show up in the publish log even on a successful run; tail -1 would drop them.
+	printf '%s\n' "$out" | while IFS= read -r line; do
+		case "$line" in
+		*"warning:"* | export:*) echo "$show: $line" ;;
+		esac
+	done
+	printf '%s\n' "$show" >>"$succeeded_file"
+done <"$shows_file"
 
-# The README's shows table is generated from the manifests just written. Non-fatal: a stale
-# table must never block publishing the subtitles themselves. A README without the
-# <!-- shows-table:start/end --> markers is left untouched by the tool.
-python3 "$APP/tools/render_readme_table.py" \
-	--manifest-dir "$SUBS_REPO/manifest" \
-	--readme "$SUBS_REPO/README.md" </dev/null || echo "publish: README table not updated" >&2
+publish_failed=0
+if [ -s "$failed_file" ]; then
+	publish_failed=1
+fi
 
-cd "$SUBS_REPO"
+# The README's shows table is generated from the manifests in the worktree. Every failed
+# show was restored to the worktree HEAD above, so its manifest (and the table) still
+# describe what the remote actually carries. Non-fatal: a stale table must never block
+# publishing the subtitles. A README without the <!-- shows-table:start/end --> markers is
+# left untouched.
+readme_ok=0
+if python3 "$APP/tools/render_readme_table.py" \
+	--manifest-dir "$worktree/manifest" \
+	--readme "$worktree/README.md" </dev/null; then
+	readme_ok=1
+else
+	echo "publish: README table not updated" >&2
+fi
+
+cd "$worktree"
 
 # Guard right before staging: a killed show export or README write can leave one of our
 # temp files behind, and the publish step must never commit it. Remove only the names our
@@ -147,25 +298,39 @@ find . -path './.git' -prune -o -type f \( \
 
 if [ -z "$(git status --porcelain)" ]; then
 	echo "publish: nothing changed — no commit"
-	exit 0
+	exit "$publish_failed"
 fi
 
-# Defense in depth: never stage a temp file even if its name was not swept above.
-git add -A -- . \
-	':(exclude,glob)*.tmp' \
-	':(exclude,glob)**/*.tmp' \
-	':(exclude,glob)*.dubtitlerr-extract-*' \
-	':(exclude,glob)**/.dubtitlerr-extract-*'
+# Stage only the publisher-owned paths of shows that succeeded this run, plus the README
+# if its writer succeeded. This worktree's index starts clean and is only ever touched by
+# this run, so no pre-existing staged file can ride along.
+if [ "$readme_ok" -eq 1 ] && { [ -e README.md ] || git cat-file -e "HEAD:README.md" 2>/dev/null; }; then
+	git add -A -- ":(literal)README.md" || {
+		echo "publish: cannot stage README.md" >&2
+		exit 4
+	}
+fi
+while IFS= read -r show; do
+	[ -n "$show" ] || continue
+	for rel in "subtitles/$show" "manifest/$show.json"; do
+		if [ -e "$rel" ] || git cat-file -e "HEAD:$rel" 2>/dev/null; then
+			git add -A -- ":(literal)$rel" || {
+				echo "publish: cannot stage $rel" >&2
+				exit 4
+			}
+		fi
+	done
+done <"$succeeded_file"
+
 n=$(git diff --cached --name-only | wc -l)
 if [ "$n" -eq 0 ]; then
 	echo "publish: nothing changed — no commit"
-	exit 0
+	exit "$publish_failed"
 fi
 if [ "${PUBLISH_APPLY:-}" != "1" ]; then
 	echo "publish: DRY RUN — $n file(s) would be committed and pushed"
 	git diff --cached --stat | tail -20
-	git reset -q
-	exit 0
+	exit "$publish_failed"
 fi
 
 git -c user.name="dubtitlerr" -c user.email="dubtitlerr@localhost" \
@@ -178,8 +343,11 @@ git -c user.name="dubtitlerr" -c user.email="dubtitlerr@localhost" \
 # credentials the environment already has -- an ssh remote, a helper, a mounted netrc.
 if [ -n "${GITHUB_PAT:-}" ]; then
 	# shellcheck disable=SC2016
-	git -c credential.helper='!f() { printf "username=%s\npassword=%s\n" "${GITHUB_USER:-x-access-token}" "$GITHUB_PAT"; }; f' push -q
+	git -c credential.helper='!f() { printf "username=%s\npassword=%s\n" "${GITHUB_USER:-x-access-token}" "$GITHUB_PAT"; }; f' \
+		push -q "$remote" "HEAD:refs/heads/$remote_branch"
 else
-	git push -q
+	git push -q "$remote" "HEAD:refs/heads/$remote_branch"
 fi
-echo "publish: pushed $n file(s)"
+echo "publish: pushed $n file(s) to $remote/$remote_branch"
+cleanup
+exit "$publish_failed"

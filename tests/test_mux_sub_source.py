@@ -113,6 +113,7 @@ def test_a_path_outside_media_root_is_not_redirected(tree, tmp_path):
 
 def test_sidecar_delivery_moves_the_subtitle_from_output_root_to_beside_the_video(tree, monkeypatch):
     src = _write_like_a_writer(tree.stem, SRT)
+    common.write_pending(tree.stem, tree.video)  # generate proves fresh work with the pending marker (#279)
     monkeypatch.setattr(mux.subprocess, "run", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no subprocess")))
     assert mux.process(tree.video, apply=True) == "sidecar"
     assert os.path.exists(tree.stem + SRT), "delivered beside the video"
@@ -123,6 +124,7 @@ def test_sidecar_delivery_moves_the_subtitle_from_output_root_to_beside_the_vide
 def test_sidecar_delivery_survives_a_cross_device_move(tree, monkeypatch):
     """OUTPUT_ROOT on another filesystem: os.replace raises EXDEV, so the move must fall back to copy + replace."""
     src = _write_like_a_writer(tree.stem, SRT)
+    common.write_pending(tree.stem, tree.video)
     real = os.replace
 
     def replace(a, b):
@@ -147,6 +149,7 @@ def test_mux_mode_cleanup_removes_the_output_root_subtitles_too(tree):
 def test_mux_process_reports_no_sub_only_when_there_is_none(tree, monkeypatch):
     assert mux.process(tree.video, apply=True) == "no-sub"
     _write_like_a_writer(tree.stem, SRT)
+    common.write_pending(tree.stem, tree.video)
     assert mux.process(tree.video, apply=True) == "sidecar"
 
 

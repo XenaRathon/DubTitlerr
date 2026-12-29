@@ -66,6 +66,13 @@ test('a stage lists only the connections of an accepted kind, and verify may fol
   );
 });
 
+test('a stage lists a shared live name once while a new connection is being typed', () => {
+  assert.deepEqual(
+    stageChoices(RULES, 'repair', [...CONNS, { ...CONNS[0], key: 'sk-typing' }]).map((c) => c.value),
+    ['local', 'cloud'],
+  );
+});
+
 test('a new connection starts with the server default timeouts and no key', () => {
   const blank = blankConnection(RULES);
   assert.deepEqual(

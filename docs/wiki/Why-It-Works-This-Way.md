@@ -283,7 +283,14 @@ gives backups up before the disk fills, and a refusal to mux when the backup can
 The stamp records which mode delivered the episode. A stamp from a different mode does not count as
 done, so switching modes delivers the library again instead of silently leaving some episodes in
 the old way. A delivered sidecar is never assembled again, and a different subtitle file that
-was already at the sidecar's name is moved to `<name>.bak` instead of being overwritten.
+was already at the sidecar's name is moved to `<name>.bak` instead of being overwritten. If the delivered
+sidecar itself is deleted while its stamp stays, nothing happens on its own: no merge pass or generate run brings it
+back. The review page reports the missing sidecar and offers **Make subtitle again**, which restores the byte-exact
+copy kept at delivery time (or, for an older delivery without that copy, re-renders from stored `conf.json`, repair
+summary replacements, human rulings/removals and embedded signs, refusing when the summary is missing/unreadable or
+the byte count differs from the stamp), without starting a transcription or a model call and leaving no new file
+beside the video when it fails. Only the episode asked for is touched; one whose sidecar is still there is untouched,
+and mux mode is unchanged.
 
 File age is not proof of freshness: a download replacement or a clock skew can leave an old
 subtitle newer than a stale stamp. So a sidecar is delivered only when a valid stamp describes it
@@ -318,7 +325,8 @@ starts transcribing, so that a crash does not loop forever. A process killed at 
 moment is indistinguishable from a crash, and it leaves the marker behind. A stop therefore
 waits for a safe point instead of interrupting: the unit in flight finishes, no new one
 starts, and the exit code is 0. The cost is that `docker stop` needs a grace period as long as
-your longest unit of work. [Stop the container without losing
+your longest unit of work (`compose.yaml` sets `stop_grace_period: 15m`; a custom compose file must add
+it under the `dubtitlerr` service). [Stop the container without losing
 work](How-To-Guides.md#stop-the-container-without-losing-work) says how to set it.
 
 ---

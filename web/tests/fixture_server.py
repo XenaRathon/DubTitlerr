@@ -113,6 +113,7 @@ def main():
                 ],
             ),
         ]
+        original_cards = {}
         for show, ep, rows in fixtures:
             (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
             season = "Season 01" if "S01" in ep else "Season 02"
@@ -120,7 +121,14 @@ def main():
             folder.mkdir(parents=True, exist_ok=True)
             stem = str(folder / f"{show} - {ep}")
             cards = [{"start": 2 + i * 3, "end": 4 + i * 3, "text": row[0]} for i, row in enumerate(rows)]
+            if ep == "S01E02":
+                # Two identical non-queued lines for the show-wide correction notice.
+                cards += [
+                    {"start": 8, "end": 10, "text": "Yes."},
+                    {"start": 11, "end": 13, "text": "Yes."},
+                ]
             Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+            original_cards[stem] = cards
             for orig, prop, stage, reason, ref in rows:
                 unresolved.record(stem, stage, reason, original_text=orig, proposed_text=prop, reference=ref)
             # A sine wave, not copyrighted dialogue. One tagged English audio stream.
@@ -146,8 +154,60 @@ def main():
                 stdin=subprocess.DEVNULL,
             )
 
+        # The "nothing to review" episode is created only when a review-all-lines test asks for it, so
+        # the dashboard fixture stays its four documented episodes.
+        empty_stem = str(media / "Neon Harbor" / "Season 01" / "Neon Harbor - S01E03")
+        empty_cards = [
+            {"start": 2, "end": 4, "text": "Nothing is queued for this episode."},
+            {"start": 5, "end": 7, "text": "Still review every spoken line."},
+        ]
+
+        def write_empty_episode():
+            Path(empty_stem + rs.CONF_SUFFIX).write_text(json.dumps(empty_cards))
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=330:duration=18",
+                    "-metadata:s:a:0",
+                    "language=eng",
+                    "-c:a",
+                    "pcm_s16le",
+                    "-y",
+                    empty_stem + ".mkv",
+                ],
+                check=True,
+                timeout=15,
+                stdin=subprocess.DEVNULL,
+            )
+
         class FixtureHandler(rs.Handler):
             def do_POST(self):
+                if self.path == "/__test/change-card" and self.headers.get("X-Api-Key") == "browser-fixture-token":
+                    length = int(self.headers.get("Content-Length", "0") or "0")
+                    try:
+                        body = json.loads(self.rfile.read(length) or b"{}")
+                        stem = str(body.get("stem", ""))
+                        index = int(body.get("index", 0))
+                        text = str(body.get("text", ""))
+                        cards = json.loads(Path(stem + rs.CONF_SUFFIX).read_text())
+                        cards[index]["text"] = text
+                        Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+                    except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
+                        return self._send(400, {"error": str(exc)})
+                    return self._send(200, {"ok": True, "stem": stem, "index": index, "text": text})
+                if self.path == "/__test/empty-episode" and self.headers.get("X-Api-Key") == "browser-fixture-token":
+                    try:
+                        write_empty_episode()
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        return self._send(400, {"error": str(exc)})
+                    rs._STEMS_CACHE = None
+                    return self._send(200, {"ok": True, "stem": empty_stem})
                 if self.path == "/__test/reset" and self.headers.get("X-Api-Key") == "browser-fixture-token":
                     for file in ddir.glob("*.json"):
                         file.unlink()
@@ -158,14 +218,40 @@ def main():
                         file.write_text("".join(json.dumps(r) + "\n" for r in records))
                     rs._QUEUE_CACHE.clear()
                     rs._THROTTLE = rs.LoginThrottle()  # every test signs in from 127.0.0.1; no lockout may leak across tests
-                    for file in (base / "requests").glob("*") if (base / "requests").is_dir() else []:
-                        file.unlink()
+                    requests_root = base / "requests"
+                    if requests_root.is_dir():
+                        for entry in sorted(requests_root.rglob("*"), key=lambda path: len(path.parts), reverse=True):
+                            if entry.is_file() or entry.is_symlink():
+                                entry.unlink()
+                            elif entry.is_dir():
+                                entry.rmdir()
                     for stale in ("settings.json", "settings.json.prev", "secrets.json", "secrets.json.prev"):
                         (base / "config" / stale).unlink(missing_ok=True)
                     (base / "stop").unlink(missing_ok=True)
                     (base / "schedule.json").unlink(missing_ok=True)
                     for show in ("Neon Harbor", "Paper Moon"):
                         (glossary_dir / f"{show}.json").write_text(json.dumps({"show": show}))
+                    for stem, cards in original_cards.items():
+                        Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+                        for suffix in (
+                            ".eng.dubtitles.srt",
+                            ".eng.dubtitles.ass",
+                            ".dubtitles.done",
+                            ".dubtitles.pending",
+                            ".dubtitles.delivered",
+                        ):
+                            Path(stem + suffix).unlink(missing_ok=True)
+                    Path(empty_stem + rs.CONF_SUFFIX).unlink(missing_ok=True)
+                    Path(empty_stem + ".mkv").unlink(missing_ok=True)
+                    for suffix in (
+                        ".eng.dubtitles.srt",
+                        ".eng.dubtitles.ass",
+                        ".dubtitles.done",
+                        ".dubtitles.pending",
+                        ".dubtitles.delivered",
+                    ):
+                        Path(empty_stem + suffix).unlink(missing_ok=True)
+                    rs._STEMS_CACHE = None
                     return self._send(200, {"ok": True})
                 return super().do_POST()
 

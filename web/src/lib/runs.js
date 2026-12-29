@@ -7,6 +7,7 @@ const STATUS_TOKENS = {
   running: 'info',
   done: 'ok',
   failed: 'bad',
+  removed: 'muted',
 };
 
 /**

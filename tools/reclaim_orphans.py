@@ -84,6 +84,7 @@ REKEY_SUFFIXES = (
     ".dubtitles.mux.log",
     ".eng.dubtitles.srt",
     ".eng.dubtitles.ass",
+    common.DELIVERED_COPY_SUFFIX,
 )
 
 # Written through common.out_for(), so under OUTPUT_ROOT they live at common.out_path(), not next to the video, and are
@@ -97,6 +98,7 @@ OUT_FOR_WRITTEN = frozenset(
         ".dubtitles.unresolved.jsonl",
         ".eng.dubtitles.srt",
         ".eng.dubtitles.ass",
+        common.DELIVERED_COPY_SUFFIX,
     )
 )
 
@@ -223,12 +225,33 @@ def find_matches(root: str) -> list[Match]:
     return out
 
 
-def reclaim(root: str, apply: bool = False, include_probable: bool = False) -> list[Match]:
+def _follow_delivered_sidecar(old_stem: str, new_stem: str) -> None:
+    """Move the sidecar the re-keyed stamp records (any OUTPUT_SUFFIX) and point the stamp at its new name."""
+    path = new_stem + common.STAMP_SUFFIX
+    stamp = common.read_stamp(path)
+    src = common.recorded_sidecar_path(old_stem, stamp)
+    if src is None:
+        return
+    name = os.path.basename(new_stem) + os.path.basename(src)[len(os.path.basename(old_stem)) :]
+    dst = os.path.join(os.path.dirname(new_stem), name)
+    try:
+        if os.path.exists(src) and not os.path.exists(dst):
+            os.replace(src, dst)  # size and mtime are unchanged, so the stamp still vouches for it
+        if os.path.exists(src):
+            print(f"  NOT moved: {os.path.basename(src)} -- {name} already exists")
+            return
+        common.write_json_atomic(path, {**stamp, "sidecar": name}, mode=common.SIDECAR_MODE)
+    except OSError as e:
+        print("  sidecar re-key failed:", src, e)
+
+
+def reclaim(root: str, apply: bool = False, include_probable: bool = False) -> list[Match] | None:
+    """The matches, or None when ``apply`` was refused because the pipeline is running."""
     matches = find_matches(root)
     if apply and pipeline_is_live():
         print("REFUSING: a pipeline process is running -- generate and mux write the very")
         print("files this renames. Stop the container, then re-run.")
-        return matches
+        return None
     for m in matches:
         allowed = {"reclaimable"} | ({"probable"} if include_probable else set())
         if not apply or m.verdict not in allowed or not m.video:
@@ -245,6 +268,8 @@ def reclaim(root: str, apply: bool = False, include_probable: bool = False) -> l
                     os.replace(src, dst)
                 except OSError as e:
                     print("  rename failed:", src, e)
+        if not os.path.exists(m.stem + common.STAMP_SUFFIX):
+            _follow_delivered_sidecar(m.stem, new_stem)
     return matches
 
 
@@ -260,6 +285,8 @@ def main() -> int:
     args = ap.parse_args()
 
     matches = reclaim(args.root, apply=args.apply, include_probable=args.include_probable)
+    if matches is None:
+        return 1
     by = collections.Counter(m.verdict for m in matches)
     print(f"{'APPLIED' if args.apply else 'DRY RUN'} — {len(matches)} orphaned stamp(s)")
     print(f"  reclaimable    : {by['reclaimable']}   (size + mtime agree)")

@@ -1328,7 +1328,7 @@ def _differential(tmp_path, monkeypatch, capsys, arc=None):
     stem = str(tmp_path / "Show S01E02")
     conf_path = stem + _prod.CONF_SUFFIX
     rows = [
-        _row("A perfectly clear line.", -0.1, 0.0, 2.0),
+        _row("A perfectly clear line.", -0.1, 6.5, 8.0),
         _row("Zorro drew his blade", -1.4, 0.0, 2.0),  # raw conf text predates the glossary fix
         _row("grbled two", -1.4, 2.5, 3.5),  # no fansub line -> production skips it
         _row("he saw spondum there", -1.4, 4.0, 6.0, source_start=4.0, source_end=5.5),

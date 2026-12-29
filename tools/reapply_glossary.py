@@ -48,6 +48,7 @@ Env: GLOSSARY_DIR (same meaning as the rest of the pipeline).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -55,8 +56,25 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import decisions  # noqa: E402
 import glossary  # noqa: E402
-from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, read_stamp, read_words, ts_srt, write_pending  # noqa: E402
+import reflow  # noqa: E402
+from common import (  # noqa: E402
+    MEDIA_GID,
+    MEDIA_UID,
+    STAMP_SUFFIX,
+    delivered_sidecar_paths,
+    log,
+    media_path,
+    out_for,
+    out_path,
+    read_stamp,
+    read_words,
+    recorded_sidecar_path,
+    remove_own_delivered_sidecar,
+    ts_srt,
+    write_pending,
+)
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
@@ -64,36 +82,84 @@ ASS_SUFFIX = ".eng.dubtitles.ass"
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
 
 
-def show_for(stem: str) -> str:
-    """The show directory name owning `stem` (``<show>/<Season NN>/<episode>``).
+def _vouched_path(path: str, stem: str, stamp: dict | None) -> bool:
+    """True when the stamp owns this exact file (media or OUTPUT_ROOT spelling), including recorded bytes if hashed."""
+    recorded = recorded_sidecar_path(stem, stamp)
+    if recorded is None:
+        return False
+    accepted = {os.path.abspath(recorded), os.path.abspath(out_path(recorded))}
+    if os.path.abspath(path) not in accepted:
+        return False
+    sha = stamp.get("sidecar_sha256") if isinstance(stamp, dict) else None
+    if isinstance(sha, str) and sha:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError:
+            return False
+        return digest.hexdigest() == sha
+    matches = delivered_sidecar_paths(stem, stamp)
+    if matches:
+        if any(os.path.abspath(candidate) == os.path.abspath(path) for candidate in matches):
+            return True
+        try:
+            with open(path, "rb") as f:
+                candidate_bytes = f.read()
+            with open(matches[0], "rb") as f:
+                delivered_bytes = f.read()
+        except OSError:
+            return False
+        return candidate_bytes == delivered_bytes
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stamp.get("sidecar_size") == st.st_size and stamp.get("sidecar_mtime") == st.st_mtime
 
-    This is the SAME string gen_loop.sh passes as SHOW_NAME when it runs generate, which
-    is what makes prompt comparison meaningful: derive a different name here and
-    prompt_for() would build a prompt whisper never saw, marking every episode
-    transcription-stale forever."""
-    return os.path.basename(os.path.dirname(os.path.dirname(stem)))
+
+def show_for(stem: str) -> str:
+    """The show whose glossary owns `stem`, walking ancestors for a matching <Show>.json.
+
+    `decisions.show_for` is the pipeline's show identity: it finds a show with or without a
+    Season NN folder (or an extra Arc folder) instead of assuming exactly two levels. Empty
+    string when no ancestor has a glossary."""
+    return decisions.show_for(stem, GLOSSARY_DIR)
 
 
 def glossary_for(stem: str) -> dict:
-    """Load the glossary for the show that owns `stem`. Mirrors repair.py's lookup."""
-    return glossary.load(os.path.join(GLOSSARY_DIR, show_for(stem) + ".json"))
+    """Load the glossary for the show that owns `stem`; an unresolved lookup is reported."""
+    show = show_for(stem)
+    if not show:
+        log(f"reapply_glossary: no glossary for {os.path.basename(stem)} under {GLOSSARY_DIR}")
+        return glossary.load("")
+    return glossary.load(os.path.join(GLOSSARY_DIR, show + ".json"))
 
 
 def find_confs(target: str) -> list[str]:
-    """A conf.json path, or every conf.json under a directory, sorted."""
+    """A conf.json path, or every conf.json under a directory, sorted (media tree and OUTPUT_ROOT mirror)."""
     if os.path.isfile(target):
-        return [target]
-    out = []
-    for dp, _, fns in os.walk(target):
-        out += [os.path.join(dp, f) for f in fns if f.endswith(CONF_SUFFIX)]
-    return sorted(out)
+        return [media_path(target)]
+    target = media_path(target)
+    found = set()
+    for walk_root in dict.fromkeys((target, out_path(target))):
+        if not os.path.isdir(walk_root):
+            continue
+        for dp, _, fns in os.walk(walk_root):
+            found.update(media_path(os.path.join(dp, f)) for f in fns if f.endswith(CONF_SUFFIX))
+    return sorted(found)
 
 
 def render_srt(cards: list[dict]) -> str:
-    """Same shape generate.py writes: 1-based index, HH:MM:SS,mmm timestamps, blank line."""
+    """Same shape generate.py writes: 1-based index, HH:MM:SS,mmm timestamps, wrapped text, blank line."""
     parts = []
-    for i, c in enumerate(cards, 1):
-        parts.append(f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{c['text']}\n\n")
+    for c in cards:
+        text = glossary.strip_override_syntax(c["text"])
+        if not text.strip():
+            continue
+        i = len(parts) + 1
+        parts.append(f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{reflow.wrap_balance(text)}\n\n")
     return "".join(parts)
 
 
@@ -105,10 +171,14 @@ def _chown(path: str) -> None:
 
 
 def process(conf_path: str, apply: bool, samples: list) -> dict:
-    stem = conf_path[: -len(CONF_SUFFIX)]
+    stem = media_path(conf_path)[: -len(CONF_SUFFIX)]
+    show = show_for(stem)
     gloss = glossary_for(stem)
+    read_conf = out_path(stem + CONF_SUFFIX)
+    if not os.path.exists(read_conf) and os.path.exists(stem + CONF_SUFFIX):
+        read_conf = stem + CONF_SUFFIX
     try:
-        cards = json.load(open(conf_path))
+        cards = json.load(open(read_conf))
     except Exception as e:
         return {"stem": stem, "error": str(e)}
 
@@ -138,6 +208,7 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
         "changed": changed_cards,
         "edits": total_edits,
         "tier": tier,
+        "glossary": show or None,
     }
     if not changed_cards or not apply:
         return res
@@ -145,13 +216,14 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
     # Write conf first: it is the record of truth. If we die between the two writes the
     # episode still has a valid stamp and its old muxed track -- consistent, just not yet
     # improved. The reverse order would leave a corrected sidecar next to a stale conf.
-    tmp = conf_path + ".tmp"
+    conf_write = out_for(stem + CONF_SUFFIX)
+    tmp = conf_write + ".tmp"
     with open(tmp, "w") as f:
         json.dump(cards, f)
-    os.replace(tmp, conf_path)
-    _chown(conf_path)
+    os.replace(tmp, conf_write)
+    _chown(conf_write)
 
-    srt = stem + SRT_SUFFIX
+    srt = out_for(stem + SRT_SUFFIX)
     tmp = srt + ".tmp"
     with open(tmp, "w") as f:
         f.write(render_srt(cards))
@@ -159,22 +231,40 @@ def process(conf_path: str, apply: bool, samples: list) -> dict:
     _chown(srt)
 
     # A stale .ass wins over the corrected srt in mux.sub_source (and merge_pass skips
-    # repair while an ass exists), so it must go or the glossary fix never lands.
-    try:
-        os.remove(stem + ASS_SUFFIX)
-        res["ass_dropped"] = True
-    except OSError:
-        pass
+    # repair while an ass exists), so it must leave that path or the glossary fix never lands.
+    # Only a file the stamp vouches for may be deleted; a hand-edited/foreign one is kept as .bak.
+    stamp = stem + STAMP_SUFFIX
+    old_stamp = read_stamp(stamp)
+    ass = out_path(stem + ASS_SUFFIX)
+    if os.path.exists(ass):
+        try:
+            if _vouched_path(ass, stem, old_stamp):
+                os.remove(ass)
+            else:
+                bak = ass + ".bak"
+                n = 0
+                while os.path.lexists(bak):
+                    n += 1
+                    bak = f"{ass}.bak.{n}"
+                os.rename(ass, bak)
+                log(f"  NOTE: kept the edited {os.path.basename(ass)} as {os.path.basename(bak)}")
+                res["ass_backup"] = bak
+            res["ass_dropped"] = True
+        except OSError:
+            pass
 
     # The marker binds the video the OLD stamp described, or an existing marker when the
     # stamp is gone; with no identity it writes nothing and the episode stays held. Write it,
-    # then drop the stamp LAST. mux.py treats a valid stamp as its only skip guard, so dropping
-    # it is what re-opens the episode; the marker proves the rebuilt sidecar is fresh work.
-    stamp = stem + STAMP_SUFFIX
-    write_pending(stem, stamp=read_stamp(stamp))
+    # then remove our own old delivered sidecar and drop the stamp LAST. mux.py treats a valid
+    # stamp as its only skip guard, so dropping it is what re-opens the episode; the marker
+    # proves the rebuilt sidecar is fresh work.
+    write_pending(stem, stamp=old_stamp)
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True
+    # After the stamp drop: if removing the stamp fails the delivered sidecar stays guarded by the valid stamp;
+    # once the stamp is gone mux._keep_foreign_subtitle still recognises the delivered copy bytes.
+    remove_own_delivered_sidecar(stem, old_stamp)
     return res
 
 

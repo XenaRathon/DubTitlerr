@@ -72,6 +72,7 @@ import qc
 import reflow
 import spend_ledger
 from common import (
+    DELIVERED_COPY_SUFFIX,
     STAMP_SUFFIX,
     TRANSCRIBE_VERSION,
     VIDEO_EXTS,
@@ -279,17 +280,49 @@ _LAST_STATS: dict = {}
 # words.json write failure or a config mismatch matters to the operator even when
 # the episode itself completes.
 _LAST_WORDS_STATS: dict = {}
+_WORDS_COUNTER_KEYS = ("words_missing", "words_version_mismatch", "words_reused")
 # Per-episode snapshots of _LAST_STATS taken right after each batch commit. process_batch()
 # commits several episodes before main() sees the statuses, so _LAST_STATS would otherwise
 # only describe the last one when the show totals are summed.
 _BATCH_STATS: dict = {}
+# The same per-episode snapshot for the words_* counters, because process_batch() touches
+# several episodes before main() can read _LAST_WORDS_STATS.
+_BATCH_WORDS_STATS: dict = {}
+# Non-empty once process() has handed a WAV to the model: main() reads it to count only episodes that were transcribed.
+_ASR_STARTED: list = []
 
 
 def _note_words_stats(rec):
     """Snapshot this episode's words_* counters so main() can add them into
     lastrun.json regardless of the episode's overall status."""
     _LAST_WORDS_STATS.clear()
-    _LAST_WORDS_STATS.update({k: rec.counters.get(k, 0) for k in ("words_missing", "words_version_mismatch", "words_reused")})
+    _LAST_WORDS_STATS.update({k: rec.counters.get(k, 0) for k in _WORDS_COUNTER_KEYS})
+
+
+def _empty_words_totals():
+    return {k: 0 for k in _WORDS_COUNTER_KEYS}
+
+
+def _add_words_totals(totals, stats):
+    for key in _WORDS_COUNTER_KEYS:
+        totals[key] = totals.get(key, 0) + stats.get(key, 0)
+
+
+def _routed_words_stats(video):
+    """The words_* counters for why this video would be transcribed, not replayed.
+
+    Call before preflight or transcription parks or overwrites words.json, and add the result only if transcription ran.
+    A stale-version cache always counts; a missing or unreadable one counts only if a cache was expected (the file exists,
+    or the stamp says the transcript is current), so a first transcription reports nothing."""
+    stem = os.path.splitext(video)[0]
+    rec = qc.Recorder()
+    read_words(stem, rec=rec, expect=decoder_identity())
+    stale = stale_tiers(read_stamp(stem + STAMP_SUFFIX), video)
+    expected = os.path.exists(out_for(stem + WORDS_SUFFIX)) or "transcribe" not in stale
+    return {
+        "words_version_mismatch": rec.counters.get("words_version_mismatch", 0),
+        "words_missing": rec.counters.get("words_missing", 0) if expected else 0,
+    }
 
 
 def _model_version() -> str:
@@ -482,6 +515,16 @@ def _log_asr_sweep_estimate(provider, videos) -> None:
         f"hosted ASR sweep estimate for {label!r}: {episodes} episode(s), estimated cost ${total:.2f}; "
         f"spent ${spent:.2f} of ${limit:.2f} limit; {report['fits']} of {episodes} episodes fit under the limit"
     )
+
+
+_ACTIVE_MODEL_LOADER = None
+
+
+def _ensure_model_loaded():
+    """Run main()'s lazy decoder loader once a file has passed preflight."""
+    loader = _ACTIVE_MODEL_LOADER
+    if loader is not None:
+        loader()
 
 
 def _load_model(provider=None):
@@ -831,7 +874,14 @@ STALE_SUFFIX = ".stale"  # parked, not deleted -- see park_stale_sidecars
 # WORDS_SUFFIX is parked with the rest: a words.json left behind by a superseded
 # pipeline would otherwise be READ by the cached text-tier path, replaying an older
 # run's transcript into a current-version episode.
-SIDECAR_SUFFIXES = (".eng.dubtitles.ass", ".eng.dubtitles.srt", ".dubtitles.conf.json", QC_SUFFIX, WORDS_SUFFIX)
+SIDECAR_SUFFIXES = (
+    ".eng.dubtitles.ass",
+    ".eng.dubtitles.srt",
+    ".dubtitles.conf.json",
+    QC_SUFFIX,
+    WORDS_SUFFIX,
+    DELIVERED_COPY_SUFFIX,
+)
 
 
 def write_words(
@@ -846,6 +896,7 @@ def write_words(
     backend=None,
     fallback=None,
     video=None,
+    video_identity=None,
 ):
     """Persist the word list so a TEXT-tier change can re-run without the GPU.
 
@@ -868,8 +919,9 @@ def write_words(
     each card's no_speech_prob from the SEGMENT list (reflow.py), and that value exists
     nowhere on a word. A sidecar without it would replay every card at nsp 0.0, silently
     disabling the music drop rule and the maybe_silence flag on the cheap path.
-    ``audio_duration`` likewise -- time_cards() clamps the tail against it and raises
-    CascadeInfeasible from it; it is measured from the wav, which is long gone by replay.
+    ``audio_duration`` likewise -- time_cards() clamps the tail against it and degrades
+    a card whose steal cannot fit inside it; it is measured from the wav, which is long
+    gone by replay.
 
     ``initial_prompt`` is stored as the STRING, not as a hash of the glossary file: the
     prompt is the only glossary-derived input the decoder ever sees, so comparing it is
@@ -904,15 +956,19 @@ def write_words(
     for key in ("audiocpp_model", "audiocpp_family"):
         if key in identity:
             doc[key] = identity[key]
-    target = video if video is not None else common.find_video(stem)
-    if target is not None:
-        try:
-            st = os.stat(target)
-        except OSError:
-            st = None
-        if st is not None:
-            doc["video_size"] = st.st_size
-            doc["video_mtime"] = st.st_mtime
+    captured = video_identity
+    if captured is None:
+        target = video if video is not None else common.find_video(stem)
+        if target is not None:
+            try:
+                st = os.stat(target)
+            except OSError:
+                st = None
+            if st is not None:
+                captured = (st.st_size, st.st_mtime)
+    if captured is not None:
+        doc["video_size"] = captured[0]
+        doc["video_mtime"] = captured[1]
     doc.update(
         {
             "confidence_source": confidence_source,
@@ -947,12 +1003,12 @@ def park_stale_sidecars(stem, suffixes=None):
 
     They are RENAMED to <name>.stale, not deleted. This ran before the already-srt guard
     and before transcription, so on a version bump under the DEFAULT SKIP_IF_SRT=1 the
-    previous srt and conf were destroyed and only THEN could reflow raise
-    CascadeInfeasible -- leaving no srt, no conf and a permanent .fail marker that
-    retires the episode until an operator clears it by hand. Deleting output before
-    knowing a replacement exists is the destructive half of a swap done in the wrong
-    order. Parked files are invisible to every consumer (mux, the assemble pass and the
-    stall detector all match on exact suffixes), so nothing muxes last version's content
+    previous srt and conf were destroyed and only THEN could reflow fail -- leaving no
+    srt, no conf and a permanent .fail marker that retires the episode until an operator
+    clears it by hand. Deleting output before knowing a replacement exists is the
+    destructive half of a swap done in the wrong order. Parked files are invisible to
+    every consumer (mux, the assemble pass and the stall detector all match on exact
+    suffixes), so nothing muxes last version's content
     while they sit there, and a failed replacement is one rename from being undone.
     drop_parked_sidecars() clears them once this run has written its own.
 
@@ -974,14 +1030,33 @@ def park_stale_sidecars(stem, suffixes=None):
     recovery marker and ``.dubtitles.fail``, none of which is parked here."""
     video = common.find_video(stem)
     if video is not None and common.pending_matches(stem, video):
-        return  # fresh work for this exact video: merge pass owns it
+        return []  # fresh work for this exact video: merge pass owns it
     # Also the file a sidecar delivery left under OUTPUT_SUFFIX (whatever that is by now): it is last version's output, or was
     # built for a video that has been replaced, and is as stale as the pipeline's own copy. Never narrowed by ``suffixes``.
     delivered = common.delivered_sidecar_paths(stem, read_stamp(stem + STAMP_SUFFIX))
+    parked = []
     for p in _sidecar_paths(stem, suffixes) + delivered:
         try:
             os.replace(p, p + STALE_SUFFIX)
+            parked.append(p)
             log("  parked stale-version sidecar", os.path.basename(p))
+        except OSError:
+            pass
+    return parked
+
+
+def restore_parked_sidecars(stem, parked):
+    """Put back sidecars a failed replacement attempt parked out of the way.
+
+    Parking is the destructive half of a swap done in the wrong order; a run that did
+    not produce a complete replacement (extract/ASR/text failure, a replaced video)
+    must leave last version's working subtitle in place, not only a .stale copy.
+    ``parked`` is the list park_stale_sidecars moved for this attempt. Best effort:
+    an I/O error restores nothing silently over a live file."""
+    for p in parked or ():
+        try:
+            os.replace(p + STALE_SUFFIX, p)
+            log("  restored previous sidecar", os.path.basename(p))
         except OSError:
             pass
 
@@ -1198,8 +1273,25 @@ def _record_cascades(rec, cards, cascades):
     displaced, shortened = set(), set()
     hops, dur_before = {}, {}
     for r in cascades:
-        if r["unfixable"]:  # the tail clamp: nothing left to steal from
+        if r["unfixable"]:  # the tail clamp or a degraded forward steal: nothing left to steal from
             rec.count("unfixable_runts")
+            if r.get("degraded"):
+                rec.count("cascade_infeasible")
+                rec.event(
+                    priority=True,
+                    reason="cascade_infeasible",
+                    card_index=r["index"],
+                    degraded=True,
+                    requested_shift=round(r["requested_shift"], 3),
+                    applied_shift=0.0,
+                    residual_shift=round(r["residual_shift"], 3),
+                    blocked_index=r.get("blocked_index"),
+                    audio_duration=r.get("audio_duration"),
+                )
+                log(
+                    f"  warning: card {r['index']} cannot be retimed before {r.get('audio_duration')}s "
+                    f"({r['requested_shift']:.3f}s steal will not fit) -- degraded card, episode kept"
+                )
             continue
         rec.count("stolen")  # the runt at r["index"] took the time
         rec.observe("cascade_depth", r["hops"])
@@ -1236,43 +1328,6 @@ def _record_cascades(rec, cards, cascades):
             dur_before=None if d0 is None else round(d0, 3),
             dur_after=round(c["end"] - c["start"], 3),
         )
-
-
-def _cascade_infeasible(stem, fail, exc):
-    """A2b (strict): the card list cannot satisfy the A5 temporal invariants, so the
-    episode is structurally unfixable. No srt/conf/ass is written and nothing is muxed.
-    The poison marker goes back down -- process() already cleared the in-flight one after
-    transcription -- so the skip-prior-crash path retires this episode instead of letting
-    every sweep re-fail it; main() must never see the exception, because its
-    non-RuntimeError branch REMOVES the marker and schedules exactly that retry loop.
-    The QC sidecar is still written: a failed episode is when the evidence matters most."""
-    try:
-        open(fail, "w").close()
-    except OSError:
-        pass
-    rec = qc.Recorder()
-    rec.count("cascade_infeasible")
-    # What survived: on a version bump this episode's previous srt/conf are parked
-    # rather than deleted, so "poisoned" is recoverable rather than terminal. Recorded
-    # here because the sidecar is the only durable account a retired episode gets.
-    parked = parked_sidecars(stem)
-    rec.event(
-        reason="cascade_infeasible",
-        card_index=exc.index,
-        requested_shift=exc.requested,
-        applied_shift=exc.applied,
-        residual_shift=exc.residual,
-        audio_duration=exc.audio_duration,
-        retained_prior_output=parked,
-    )
-    _write_qc(rec, stem)
-    log(
-        f"  cascade infeasible at card {exc.index}: {exc.residual:.3f}s of a {exc.requested:.3f}s "
-        f"steal will not fit before {exc.audio_duration}s -- no subtitle written, episode poisoned"
-    )
-    if parked:
-        log(f"  previous output kept as {', '.join(parked)} -- drop the .stale suffix to recover it")
-    return "cascade-infeasible"
 
 
 def text_stages(
@@ -1318,10 +1373,7 @@ def text_stages(
     # A1: reflow whisper's words into clean, well-timed cards. C1: name-correct each card.
     # B1: drop near-certain hallucinations, flag the suspect, collapse runaway repeat runs.
     merge_log, cascade_log = [], []
-    try:
-        cards = reflow.reflow(words, segments, merge_log=merge_log, audio_duration=audio_duration, cascade_log=cascade_log)
-    except reflow.CascadeInfeasible as e:
-        return _cascade_infeasible(stem, fail, e)
+    cards = reflow.reflow(words, segments, merge_log=merge_log, audio_duration=audio_duration, cascade_log=cascade_log)
     kept, fixes, dropped = [], 0, 0
     # a word looped across many short cards is invisible to the per-card rules; glossary names and phrases are exempt
     loops, trims = hallucination.repeat_loops(cards, known=[*GLOSS["names"], *GLOSS.get("phrases", [])])
@@ -1334,7 +1386,7 @@ def text_stages(
         lines, n = [], 0
         for ln in c["text"].split("\n"):  # correct per line so the wrap is preserved
             fixed, k = glossary.correct(ln, GLOSS)
-            lines.append(fixed)
+            lines.append(glossary.strip_override_syntax(fixed))
             n += k
         fixes += n
         kc = dict(c)
@@ -1349,6 +1401,9 @@ def text_stages(
     # the restoration pass so its counters land in this same sidecar.)
     _revalidate_after_correction(rec, collapsed)
     rows = [(c["start"], c["end"], c["text"]) for c in collapsed]
+    if not rows:
+        log("  no cues produced -- failing the text stage")
+        return "failed"
     conf = []
     for c in collapsed:
         row = {
@@ -1373,7 +1428,7 @@ def text_stages(
 
     def _render_srt(f):
         for i, (a, b, t) in enumerate(rows, 1):
-            f.write(f"{i}\n{ts_srt(a)} --> {ts_srt(b)}\n{t}\n\n")
+            f.write(f"{i}\n{ts_srt(a)} --> {ts_srt(b)}\n{glossary.strip_override_syntax(t)}\n\n")
 
     _atomic_write(srt, _render_srt)  # both atomic: the in-flight marker is
     _atomic_write(confp, lambda f: json.dump(conf, f))  # already gone by here (see helper)
@@ -1436,8 +1491,14 @@ def text_stages(
     return "ok"
 
 
-def _has_sidecar(stem):
-    return os.path.exists(stem + ".eng.dubtitles.ass") or os.path.exists(stem + ".eng.dubtitles.srt")
+def _has_sidecar(stem, stamp=None):
+    """Whether this episode already has a subtitle: built under OUTPUT_ROOT or delivered beside the video.
+
+    The delivered sidecar stays beside the video at sidecar_target(), so asking only about the built names (or only
+    about the output tree) makes a delivered library look untouched and re-transcribes it."""
+    if stamp is None:
+        stamp = read_stamp(stem + STAMP_SUFFIX)
+    return common.has_subtitle_sidecar(stem, stamp)
 
 
 def _stored_words_state(stem):
@@ -1468,11 +1529,11 @@ def _tier_for_file(v):
     stale = stale_tiers(stamp, v)
     if not stale:
         return None
-    if _has_sidecar(stem) and common.pending_matches(stem, v):
+    if _has_sidecar(stem, stamp) and common.pending_matches(stem, v):
         return None  # fresh work proven by the marker: merge pass delivers it, not generate
     words_state = _stored_words_state(stem)
     old_marker = _marker_for_another_video(stem, v)
-    if _has_sidecar(stem) and not superseded_stamp(stamp, v):
+    if _has_sidecar(stem, stamp) and not superseded_stamp(stamp, v):
         # Upgrade gap: a sidecar with no stamp and no pending marker is NOT proven fresh. A mismatch in the words'
         # recorded video identity, or an old marker for another video, is positive evidence this episode changed:
         # re-transcribe this one episode. Legacy words (no recorded identity) and words for this video replay on CPU;
@@ -1492,9 +1553,9 @@ def _tier_for_file(v):
 def _held_unverified_reason(video):
     """Why an unstamped, unmarked sidecar is held without being transcribed, or None when it is not."""
     stem = os.path.splitext(video)[0]
-    if not _has_sidecar(stem):
-        return None
     stamp = read_stamp(stem + STAMP_SUFFIX)
+    if not _has_sidecar(stem, stamp):
+        return None
     if stamp_valid(stamp, video) or superseded_stamp(stamp, video):
         return None
     if common.pending_matches(stem, video):
@@ -1544,6 +1605,7 @@ def process_text(video):
     Runs the identical text_stages() a fresh transcription runs, so a replay cannot
     quietly diverge from the run it claims to reproduce. Writes a new srt and conf;
     merge_pass then re-muxes the episode, because its stamp is text-stale."""
+    _LAST_WORDS_STATS.clear()
     stem = os.path.splitext(video)[0]
     rec = qc.Recorder()
     if _marker_for_another_video(stem, video):
@@ -1554,44 +1616,50 @@ def process_text(video):
         _note_words_stats(rec)
         return "no-words"
     _note_words_stats(rec)
-    park_stale_sidecars(stem, (".eng.dubtitles.ass",))  # no-op when a pending marker proves this is fresh work
-    words = doc["words"]
-    segments = doc.get("segments") or []
-    source = doc.get("confidence_source")
-    missing = doc.get("confidence_missing_fields")
-    model = str(doc.get("model") or "")
-    backend = doc.get("backend") or _backend_name()
-    # Pre-change audio.cpp caches stored the adapter's old neutral placeholders
-    # (prob 1.0, no_speech_prob 0.0) and had no confidence metadata. They are not real
-    # confidence: strip those values at load so the replay is treated as unknown
-    # (logged and counted) while the transcript itself stays usable. Whisper caches
-    # without metadata keep their real numeric confidence.
-    legacy_audiocpp = source not in asr_result.CONFIDENCE_SOURCES and (
-        model.startswith("audiocpp:") or doc.get("backend") == "audiocpp"
-    )
-    if legacy_audiocpp:
-        words = [{**w, "prob": None} for w in words]
-        segments = [{**s, "no_speech_prob": None, **({"avg_logprob": None} if "avg_logprob" in s else {})} for s in segments]
-        source = "none"
-        missing = list(asr_result.CONFIDENCE_FIELDS)
-        backend = "audiocpp"
-    elif source not in asr_result.CONFIDENCE_SOURCES or missing is None:
-        inferred_source, inferred_missing = asr_result.confidence_from_dicts(words, segments)
-        if source not in asr_result.CONFIDENCE_SOURCES:
-            source = inferred_source
-        if missing is None:
-            missing = inferred_missing
-    stage_kwargs = {
-        "confidence_source": source,
-        "confidence_missing_fields": missing,
-        "backend": backend,
-    }
-    fallback = doc.get("fallback")
-    if fallback is not None:
-        stage_kwargs["fallback"] = fallback
-    status = text_stages(stem, words, segments, doc.get("audio_duration"), rec, stem + ".dubtitles.fail", **stage_kwargs)
+    parked = park_stale_sidecars(stem, (".eng.dubtitles.ass",))  # no-op when a pending marker proves this is fresh work
+    try:
+        words = doc["words"]
+        segments = doc.get("segments") or []
+        source = doc.get("confidence_source")
+        missing = doc.get("confidence_missing_fields")
+        model = str(doc.get("model") or "")
+        backend = doc.get("backend") or _backend_name()
+        # Pre-change audio.cpp caches stored the adapter's old neutral placeholders
+        # (prob 1.0, no_speech_prob 0.0) and had no confidence metadata. They are not real
+        # confidence: strip those values at load so the replay is treated as unknown
+        # (logged and counted) while the transcript itself stays usable. Whisper caches
+        # without metadata keep their real numeric confidence.
+        legacy_audiocpp = source not in asr_result.CONFIDENCE_SOURCES and (
+            model.startswith("audiocpp:") or doc.get("backend") == "audiocpp"
+        )
+        if legacy_audiocpp:
+            words = [{**w, "prob": None} for w in words]
+            segments = [{**s, "no_speech_prob": None, **({"avg_logprob": None} if "avg_logprob" in s else {})} for s in segments]
+            source = "none"
+            missing = list(asr_result.CONFIDENCE_FIELDS)
+            backend = "audiocpp"
+        elif source not in asr_result.CONFIDENCE_SOURCES or missing is None:
+            inferred_source, inferred_missing = asr_result.confidence_from_dicts(words, segments)
+            if source not in asr_result.CONFIDENCE_SOURCES:
+                source = inferred_source
+            if missing is None:
+                missing = inferred_missing
+        stage_kwargs = {
+            "confidence_source": source,
+            "confidence_missing_fields": missing,
+            "backend": backend,
+        }
+        fallback = doc.get("fallback")
+        if fallback is not None:
+            stage_kwargs["fallback"] = fallback
+        status = text_stages(stem, words, segments, doc.get("audio_duration"), rec, stem + ".dubtitles.fail", **stage_kwargs)
+    except BaseException:
+        restore_parked_sidecars(stem, parked)
+        raise
     if status == "ok":
         common.write_pending(stem, video)
+    else:
+        restore_parked_sidecars(stem, parked)
     return status
 
 
@@ -1599,7 +1667,7 @@ def _preflight_video(video):
     """The stat/ffprobe-only checks every episode passes before WAV extraction.
 
     Returns a final status string when the episode is skipped, otherwise the
-    ``(stem, audio_index, fail_marker)`` tuple the extraction/commit steps need."""
+    ``(stem, audio_index, fail_marker, parked)`` tuple the extraction/commit steps need."""
     stem = os.path.splitext(video)[0]
     # The version-aware stamp (common.stamp_valid) is the ONLY "already muxed" guard.
     # The old SKIP_IF_MUXED ffprobe backstop is retired: an embedded Dubtitles track no
@@ -1616,23 +1684,58 @@ def _preflight_video(video):
     # cleared by hand).
     # Also when the stamp describes a video that has since been replaced, or the sidecar's
     # words/marker were recorded for a different video: that sidecar was built for the OLD file.
-    needs_park = superseded_stamp(stamp, video)
-    if not needs_park and _has_sidecar(stem):
+    superseded = superseded_stamp(stamp, video)
+    same_file_stale = superseded and common._stamp_matches_file(stamp, video)
+    needs_park = superseded
+    has_sidecar = _has_sidecar(stem, stamp)
+    if not needs_park and has_sidecar:
         needs_park = _marker_for_another_video(stem, video) or _stored_words_state(stem) == "mismatch"
-    if needs_park and not os.path.exists(fail):
-        park_stale_sidecars(stem)
-    if os.path.exists(stem + ".eng.dubtitles.ass"):  # assembled already -> skip (idempotent)
-        return "already-ass"
-    if os.environ.get("SKIP_IF_SRT", "1") == "1" and os.path.exists(stem + ".eng.dubtitles.srt"):
-        return "already-srt"  # generated, awaiting (a retry of) assemble
+    fresh_pending = has_sidecar and common.pending_matches(stem, video)
+
+    # "Is there a build?" counts built artifacts (writer path + raw legacy) and ownership-vouched deliveries only.
+    # An unvouched file at the current OUTPUT_SUFFIX may be Bazarr/hand-made, and a pre-#280 sidecar stamp cannot vouch
+    # its file: treating those as already-ass/already-srt deadlocked regeneration after a version bump.
+    def existing_skip():
+        sidecars = common.built_subtitle_paths(stem) + common.delivered_sidecar_paths(stem, stamp)
+        if any(p.endswith(".ass") and os.path.exists(p) for p in sidecars):  # assembled already -> skip (idempotent)
+            return "already-ass"
+        if os.environ.get("SKIP_IF_SRT", "1") == "1" and any(p.endswith(".srt") and os.path.exists(p) for p in sidecars):
+            return "already-srt"  # generated, awaiting (a retry of) assemble
+        return None
+
     if os.path.exists(fail):  # a previous attempt hard-crashed on this
-        return "skip-prior-crash"  # file -> skip it (rm the .fail to retry)
+        # A poison marker is never transcribed, so its sidecars are not discarded. Keep the
+        # old order: an existing subtitle reports already-ass/srt, else skip-prior-crash.
+        skip = existing_skip()
+        return skip or "skip-prior-crash"
+    # A sidecar left by an OLD video (or carrying words/marker for another video) is not
+    # this episode's working subtitle; park it before the skip guards so the stale-version
+    # skip does not read it as done. A same-file version bump keeps its working subtitle
+    # in place until the replacement is actually ready to be written (past preflight).
+    parked_early = []
+    if needs_park and not same_file_stale:
+        parked_early = park_stale_sidecars(stem) or []
+    if not needs_park or fresh_pending:
+        # Current version, or fresh work proven by its marker: ordinary skip guards.
+        skip = existing_skip()
+        if skip:
+            return skip
     if _hosted_retry_capped(stem, video):
         return "hosted-retry-capped"  # three billed failures -> rm the crash record to retry
     idx = eng_audio_index(video)
     if idx is None:
         return "no-eng-dub"  # sub-only release (or no audio) -> skip
-    return stem, idx, fail
+    parked = parked_early
+    if needs_park and same_file_stale:
+        # Park only after preflight passed: a no-eng-dub or capped episode must leave its
+        # working sidecars untouched, not turn them into .stale copies.
+        parked = park_stale_sidecars(stem) or []
+    if parked:
+        skip = existing_skip()
+        if skip:  # a rename failed and a live sidecar remains: do not overwrite it
+            restore_parked_sidecars(stem, parked)
+            return skip
+    return stem, idx, fail, parked
 
 
 def _coerce_asr_result(segs):
@@ -1798,7 +1901,7 @@ def _transcribe_batch_wavs(wavs):
     return out
 
 
-def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=None):
+def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=None, identity=None):
     """Persist one episode's transcription: words.json first, then every text stage."""
     result = _coerce_asr_result(segs)
     words, segments = _segs_to_words(result)
@@ -1820,69 +1923,137 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     # balance instead -- mid-phrase, across speaker changes). Any failure is a no-op; see
     # punctuation.restore's docstring.
     rec = qc.Recorder()
-    punctuation.restore(words, segments, rec, stem=stem)
-    # S-2: persist the word list HERE -- after restore() has mutated word["text"] in
-    # place, before reflow splits anything -- so a text-tier re-run replays these exact
-    # inputs with no GPU and no punctuation LLM call. Never fatal: the transcription
-    # output is already committed by this point, so a failed sidecar write costs the
-    # episode its cheap path, not its run. It is COUNTED, because an uncacheable episode
-    # that says nothing looks identical to one that simply needed transcribing.
-    words_kwargs = {
-        "initial_prompt": INITIAL_PROMPT,
-        "confidence_source": result.confidence_source,
-        "confidence_missing_fields": missing_fields,
-        "backend": backend,
-    }
-    stage_kwargs = {
-        "confidence_source": result.confidence_source,
-        "confidence_missing_fields": missing_fields,
-        "backend": backend,
-    }
-    if fallback is not None:
-        words_kwargs["fallback"] = fallback
-        stage_kwargs["fallback"] = fallback
     try:
-        write_words(stem, words, segments, audio_duration, video=video, **words_kwargs)
-    except Exception as e:
-        rec.count("words_missing")
-        log("words.json write failed (episode stays GPU-only):", stem, e)
-    try:
-        status = text_stages(stem, words, segments, audio_duration, rec, fail, **stage_kwargs)
-    except Exception as e:
-        # The hosted request already billed and these words are committed, so the next sweep
-        # would re-bill the whole episode: mark the failure so it counts as a strike.
-        if _result_billed(result, fallback):
+        punctuation.restore(words, segments, rec, stem=stem)
+        if identity is not None and not _video_identity_matches(video, identity):
+            log("  video changed during transcription; discarding the result")
+            return "video-changed"
+        # S-2: persist the word list HERE -- after restore() has mutated word["text"] in
+        # place, before reflow splits anything -- so a text-tier re-run replays these exact
+        # inputs with no GPU and no punctuation LLM call. Never fatal: the transcription
+        # output is already committed by this point, so a failed sidecar write costs the
+        # episode its cheap path, not its run. It is COUNTED, because an uncacheable episode
+        # that says nothing looks identical to one that simply needed transcribing. A zero-cue
+        # result writes no empty words cache.
+        words_kwargs = {
+            "initial_prompt": INITIAL_PROMPT,
+            "confidence_source": result.confidence_source,
+            "confidence_missing_fields": missing_fields,
+            "backend": backend,
+        }
+        stage_kwargs = {
+            "confidence_source": result.confidence_source,
+            "confidence_missing_fields": missing_fields,
+            "backend": backend,
+        }
+        if fallback is not None:
+            words_kwargs["fallback"] = fallback
+            stage_kwargs["fallback"] = fallback
+        if words:
             try:
-                setattr(e, HOSTED_BILLED_COMMIT_ATTR, True)
-            except (AttributeError, TypeError):
-                pass
-        raise
-    if status == "ok":
-        common.write_pending(stem, video)
-    _clear_hosted_retry_record(stem)
-    return status
-
-
-def process(video):
-    pre = _preflight_video(video)
-    if isinstance(pre, str):
-        return pre
-    stem, idx, fail = pre
-    with tempfile.TemporaryDirectory() as td:
-        wav = os.path.join(td, "a.wav")
-        if not extract_wav(video, idx, wav):
-            return "extract-failed"
-        audio_duration = media_duration(wav)  # measured while the wav still exists
+                write_words(stem, words, segments, audio_duration, video=video, video_identity=identity, **words_kwargs)
+            except Exception as e:
+                rec.count("words_missing")
+                log("words.json write failed (episode stays GPU-only):", stem, e)
         try:
-            open(fail, "w").close()  # mark in-flight (a segfault here leaves the
-        except OSError:
-            pass  # marker, so a resume skips this poison file)
-        segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
-    if fallback is None:
-        fallback = getattr(WMODEL, "fallback_info", None)
-    if fallback is None:
-        return _commit_transcription(video, stem, idx, fail, segs, audio_duration)
-    return _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback)
+            status = text_stages(stem, words, segments, audio_duration, rec, fail, **stage_kwargs)
+        except Exception as e:
+            # The hosted request already billed and these words are committed, so the next sweep
+            # would re-bill the whole episode: mark the failure so it counts as a strike.
+            if _result_billed(result, fallback):
+                try:
+                    setattr(e, HOSTED_BILLED_COMMIT_ATTR, True)
+                except (AttributeError, TypeError):
+                    pass
+            raise
+        if status == "ok":
+            if identity is not None:
+                common.write_pending(stem, stamp={"size": identity[0], "mtime": identity[1]})
+            else:
+                common.write_pending(stem, video)
+            _clear_hosted_retry_record(stem)
+        elif status == "failed" and _result_billed(result, fallback):
+            _record_hosted_empty_strike(stem, video)
+        return status
+    finally:
+        _note_words_stats(rec)
+
+
+def _video_identity(video):
+    """(size, mtime) of the video as it was when transcription began, or None."""
+    try:
+        st = os.stat(video)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime
+
+
+def _video_identity_matches(video, before):
+    """True when the file still has the identity recorded before extraction.
+
+    Same size+mtime tolerance as stamps and words identity. A missing file or a changed
+    size/mtime means the transcript was made from bytes that are no longer this video."""
+    after = _video_identity(video)
+    if before is None or after is None:
+        return before is None and after is None
+    return before[0] == after[0] and abs(before[1] - after[1]) < 1.0
+
+
+def process(video, prepared=None):
+    _LAST_WORDS_STATS.clear()
+    _ASR_STARTED.clear()
+    if prepared is None:
+        pre = _preflight_video(video)
+        if isinstance(pre, str):
+            return pre
+        stem, idx, fail = pre[:3]
+        parked = list(pre[3]) if len(pre) > 3 else []
+    else:
+        video, stem, idx, fail, wav, audio_duration, parked, identity = prepared[:8]
+        parked = list(parked or [])
+    try:
+        _ensure_model_loaded()
+        if prepared is None:
+            identity = _video_identity(video)
+            with tempfile.TemporaryDirectory() as td:
+                wav = os.path.join(td, "a.wav")
+                if not extract_wav(video, idx, wav):
+                    restore_parked_sidecars(stem, parked)
+                    return "extract-failed"
+                audio_duration = media_duration(wav)  # measured while the wav still exists
+                try:
+                    open(fail, "w").close()  # mark in-flight (a segfault here leaves the
+                except OSError:
+                    pass  # marker, so a resume skips this poison file)
+                _ASR_STARTED.append(video)
+                segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
+        else:
+            try:
+                open(fail, "w").close()
+            except OSError:
+                pass
+            _ASR_STARTED.append(video)
+            segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
+        if identity is not None and not _video_identity_matches(video, identity):
+            log("  video changed during transcription; discarding the result")
+            try:
+                os.remove(fail)
+            except OSError:
+                pass
+            restore_parked_sidecars(stem, parked)
+            return "video-changed"
+        if fallback is None:
+            fallback = getattr(WMODEL, "fallback_info", None)
+        if fallback is None:
+            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
+        else:
+            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
+    except BaseException:
+        restore_parked_sidecars(stem, parked)
+        raise
+    if status != "ok":
+        restore_parked_sidecars(stem, parked)
+    return status
 
 
 def _prepare_batch(videos):
@@ -1892,58 +2063,101 @@ def _prepare_batch(videos):
     td = tempfile.TemporaryDirectory(prefix="dubtitles_batch_")
     results = {}
     ready = []
+    current_stem = None
+    current_parked = []
     try:
         for i, video in enumerate(videos):
+            current_stem = None
+            current_parked = []
             try:
                 pre = _preflight_video(video)
                 if isinstance(pre, str):
                     results[video] = pre
                     continue
-                stem, idx, fail = pre
+                current_stem, idx, fail = pre[:3]
+                current_parked = list(pre[3]) if len(pre) > 3 else []
                 wav = os.path.join(td.name, f"{i:04d}.wav")
+                identity = _video_identity(video)
                 if not extract_wav(video, idx, wav):
+                    restore_parked_sidecars(current_stem, current_parked)
+                    current_stem = None
+                    current_parked = []
                     results[video] = "extract-failed"
                     continue
                 audio_duration = media_duration(wav)
-                ready.append((video, stem, idx, fail, wav, audio_duration))
+                ready.append((video, current_stem, idx, fail, wav, audio_duration, current_parked, identity))
+                current_stem = None
+                current_parked = []
             except RuntimeError:
                 raise
             except Exception as e:
+                if current_stem is not None:
+                    restore_parked_sidecars(current_stem, current_parked)
                 log("  ERROR", type(e).__name__, e)
                 _record_episode_failure(video, e)
                 results[video] = "error"
+                current_stem = None
+                current_parked = []
     except BaseException:
+        for item in ready:
+            restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
+        if current_stem is not None:
+            restore_parked_sidecars(current_stem, current_parked)
         td.cleanup()
         raise
     return td, results, ready
 
 
 def _commit_batch_item(item, segs, results, fallback=None):
-    video, stem, idx, fail, _wav, audio_duration = item
+    video, stem, idx, fail, _wav, audio_duration = item[:6]
+    parked = item[6] if len(item) > 6 else []
+    identity = item[7] if len(item) > 7 else None
+    _LAST_WORDS_STATS.clear()
     try:
-        if fallback is None:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration)
-        else:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback)
-    except RuntimeError:
-        raise
-    except Exception as e:
-        log("  ERROR", type(e).__name__, e)
-        _record_episode_failure(video, e)
-        results[video] = "error"
-        return
-    results[video] = status
-    if status == "ok":
-        _BATCH_STATS[video] = dict(_LAST_STATS)
+        if identity is not None and not _video_identity_matches(video, identity):
+            log("  video changed during transcription; discarding the result")
+            try:
+                os.remove(fail)
+            except OSError:
+                pass
+            restore_parked_sidecars(stem, parked)
+            results[video] = "video-changed"
+            return
+        try:
+            if fallback is None:
+                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
+            else:
+                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
+        except RuntimeError:
+            restore_parked_sidecars(stem, parked)
+            raise
+        except Exception as e:
+            restore_parked_sidecars(stem, parked)
+            log("  ERROR", type(e).__name__, e)
+            _record_episode_failure(video, e)
+            results[video] = "error"
+            return
+        if status != "ok":
+            restore_parked_sidecars(stem, parked)
+        results[video] = status
+        if status == "ok":
+            _BATCH_STATS[video] = dict(_LAST_STATS)
+    finally:
+        _BATCH_WORDS_STATS[video] = dict(_LAST_WORDS_STATS)
 
 
 def _transcribe_one_batch_item(item, results):
-    video, _stem, _idx, _fail, wav, audio_duration = item
+    video, stem, _idx, _fail, wav, audio_duration = item[:6]
+    parked = item[6] if len(item) > 6 else []
+    _LAST_WORDS_STATS.clear()
+    _BATCH_WORDS_STATS[video] = dict(_LAST_WORDS_STATS)
     try:
         segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
     except (RuntimeError, asr_provider.ASRSpendLimitError):
+        restore_parked_sidecars(stem, parked)
         raise
     except Exception as e:
+        restore_parked_sidecars(stem, parked)
         log("  ERROR", type(e).__name__, e)
         _record_episode_failure(video, e)
         results[video] = "error"
@@ -1957,9 +2171,9 @@ def _transcribe_one_batch_item(item, results):
 
 
 def _retry_batch_one_by_one(ready, results):
-    for _video, _stem, _idx, fail, _wav, _duration in ready:
+    for item in ready:
         try:
-            os.remove(fail)
+            os.remove(item[3])
         except OSError:
             pass
     for item in ready:
@@ -1979,10 +2193,11 @@ def process_batch(videos, *, prepared=None):
     healthy episodes in the batch still commit."""
     td, results, ready = prepared if prepared is not None else _prepare_batch(videos)
     _BATCH_STATS.clear()
+    _BATCH_WORDS_STATS.clear()
     try:
-        for _video, _stem, _idx, fail, _wav, _duration in ready:
+        for item in ready:
             try:
-                open(fail, "w").close()
+                open(item[3], "w").close()
             except OSError:
                 pass
         if not ready:
@@ -2012,6 +2227,9 @@ def process_batch(videos, *, prepared=None):
             results[video] = "error"
         return results
     finally:
+        for item in ready:
+            if results.get(item[0]) != "ok":
+                restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
         td.cleanup()
 
 
@@ -2231,39 +2449,6 @@ def _hosted_retry_capped(stem, video):
 # episode would be re-billed on the next sweep, so the failure must count as a strike.
 HOSTED_BILLED_COMMIT_ATTR = "_dubtitles_billed_commit"
 
-# The provider layer wraps any non-provider exception from transcribe() as
-# ``ASR provider '<label>' request failed (<ExceptionClass>)``. Only that structured wrapper
-# and a provider's own fixed pre-request prefix are inspected: the rest of a message can
-# carry transcript text or tags, so it is never searched for markers.
-_REQUEST_FAILED_RE = re.compile(r"^asr provider .+? request failed \((?P<kind>[A-Za-z_][\w.]*)\)$", re.IGNORECASE)
-
-# Transport failures that cannot have delivered the request, so they bill nothing. A
-# timeout is deliberately absent: a read timeout after send may still be billed.
-_UNBILLED_TRANSPORT_KINDS = frozenset(
-    {
-        "URLError",
-        "HTTPError",
-        "ConnectionError",
-        "ConnectionResetError",
-        "ConnectionRefusedError",
-        "ConnectionAbortedError",
-        "SSLError",
-        "gaierror",
-        "OSError",
-    }
-)
-
-# A provider's own refusal raised before the request is sent (so it bills nothing),
-# anchored to the start of the message so a transcript line or tag later cannot match.
-_UNBILLED_PREFIX_RES = (
-    re.compile(r"^gemini api request failed \(http \d", re.IGNORECASE),  # non-200 reply before any chunk
-    re.compile(r"^gemini \S+ audio encode failed", re.IGNORECASE),  # local encode, no request sent
-    re.compile(r"^gemini chunk request .* inline cap", re.IGNORECASE),  # refused before sending
-    re.compile(r"^asr provider .+ has no api key$", re.IGNORECASE),  # config, no request sent
-    re.compile(r"^asr provider .+ needs an api key", re.IGNORECASE),  # config, no request sent
-    re.compile(r"^asr provider .+ audio file not found$", re.IGNORECASE),  # no request sent
-)
-
 
 def _result_billed(result, fallback=None):
     """Whether a transcription result reports a billed cost (a hosted request that ran).
@@ -2285,23 +2470,9 @@ def _result_billed(result, fallback=None):
 def _hosted_failure_billed(e):
     """Whether a hosted failure may have billed and therefore counts as a strike.
 
-    Decided from the error type and its ``cost_usd`` field, plus the provider layer's own
-    structured transport wrapper -- never by scanning the whole message, which can carry
-    transcript text or tags. Spending-limit refusals and pre-request failures bill nothing;
-    a read timeout after send is counted, because the request may still have been billed."""
-    if isinstance(e, asr_provider.ASRSpendLimitError):
-        return False
-    if not isinstance(e, asr_provider.ASRProviderError):
-        return False
-    reported = getattr(e, "cost_usd", None)
-    if isinstance(reported, (int, float)) and not isinstance(reported, bool):
-        if math.isfinite(reported) and reported > 0:
-            return True
-    msg = str(e)
-    wrapped = _REQUEST_FAILED_RE.match(msg)
-    if wrapped is not None:
-        return wrapped.group("kind") not in _UNBILLED_TRANSPORT_KINDS
-    return not any(pattern.match(msg) for pattern in _UNBILLED_PREFIX_RES)
+    The classification lives with the provider layer so the strike count and the spending
+    reservation release make the same decision."""
+    return asr_provider.failure_may_be_billed(e)
 
 
 def _clear_hosted_retry_record(stem):
@@ -2331,6 +2502,21 @@ def _bump_hosted_retry_state(stem, video, msg, *, increment):
     else:
         detail = msg
     return {"consecutive_failures": count, "retry_key": key}, detail
+
+
+def _record_hosted_empty_strike(stem, video):
+    """Count a billed hosted transcription that produced no cues as a strike.
+
+    Zero cues fails the text stage instead of shipping an empty subtitle, and the hosted
+    request was billed: without a strike the next sweep re-sends and re-bills it forever."""
+    msg = "hosted provider returned an empty transcript (no cues)"
+    extra, _detail = _bump_hosted_retry_state(stem, video, msg, increment=True)
+    try:
+        doc = {"path": video, "exc_type": "EmptyTranscript", "msg": msg, "time": time.time()}
+        doc.update(extra)
+        common.write_json_atomic(out_for(stem + HOSTED_RETRY_CRASH_SUFFIX), doc)
+    except OSError:
+        pass
 
 
 def _record_hosted_failure_retry_state(stem, video, e, msg):
@@ -2384,9 +2570,11 @@ def _cleanup_prepared(future):
     if future is None:
         return
     try:
-        td, _results, _ready = future.result()
+        td, _results, ready = future.result()
     except BaseException:
         return
+    for item in ready:
+        restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
     td.cleanup()
 
 
@@ -2408,12 +2596,16 @@ def _abort_batch_gpu_error(e, batch):
     sys.exit(3)
 
 
-def _batch_transcribe(videos, batch_size, sweep):
+def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
     """The batched transcribe loop: slices ``transcribe_todo`` in order, prefetches the next
     batch's WAVs on one worker thread, and commits each episode before the next batch."""
     transcribed = 0
     totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
+    words = {} if words_totals is None else words_totals
+    _BATCH_WORDS_STATS.clear()  # a video this run skips must not re-add an earlier run's counters
     batches = [videos[i : i + batch_size] for i in range(0, len(videos), batch_size)]
+    # Read before the first prefetch: preflight parks a superseded words.json.
+    routed = {v: _routed_words_stats(v) for v in videos}
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     next_future = None
     try:
@@ -2437,11 +2629,54 @@ def _batch_transcribe(videos, batch_size, sweep):
             next_future = None
             if bi + 1 < len(batches) and not common.stop_requested():
                 next_future = pool.submit(_prepare_batch, batches[bi + 1])
+            td_prep, results_pre, ready_pre = prepared
             for v in batch:
                 log("→", os.path.basename(v))
                 _run_status(v, sweep)
+                if v not in results_pre:  # checked now: process_batch adds every status to this dict
+                    _add_words_totals(words, routed[v])
+            if ready_pre:
+                try:
+                    _ensure_model_loaded()
+                except BaseException:
+                    for item in ready_pre:
+                        restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
+                    td_prep.cleanup()
+                    raise
             try:
-                results = process_batch(batch, prepared=prepared)
+                if ready_pre and not hasattr(WMODEL, "transcribe_batch"):
+                    try:
+                        if hasattr(WMODEL, "transcribe"):
+                            results = dict(results_pre)
+                            for item in ready_pre:
+                                _transcribe_one_batch_item(item, results)
+                        else:
+                            # Cannot transcribe with the loaded model at all: fall back to the
+                            # single-episode path, which uses a test seam or reports the failure,
+                            # reusing the WAVs _prepare_batch already extracted (no second extraction).
+                            results = dict(results_pre)
+                            prepared_by_video = {item[0]: item for item in ready_pre}
+                            for v in batch:
+                                if v in results:
+                                    continue
+                                item = prepared_by_video.get(v)
+                                _LAST_WORDS_STATS.clear()
+                                try:
+                                    results[v] = process(v, prepared=item) if item is not None else process(v)
+                                except Exception as e:
+                                    log("  ERROR", type(e).__name__, e)
+                                    _record_episode_failure(v, e)
+                                    results[v] = "error"
+                                finally:
+                                    _BATCH_WORDS_STATS[v] = dict(_LAST_WORDS_STATS)
+                    finally:
+                        # Successes already dropped their parked files; failures and any
+                        # unprocessed item get the previous working sidecars back.
+                        for item in ready_pre:
+                            restore_parked_sidecars(item[1], item[6] if len(item) > 6 else [])
+                        td_prep.cleanup()
+                else:
+                    results = process_batch(batch, prepared=prepared)
             except asr_provider.ASRSpendLimitError as e:
                 _cleanup_prepared(next_future)
                 next_future = None
@@ -2469,6 +2704,7 @@ def _batch_transcribe(videos, batch_size, sweep):
                     stats = _BATCH_STATS.get(v, _LAST_STATS)
                     for k in totals:
                         totals[k] += stats.get(k, 0)
+                _add_words_totals(words, _BATCH_WORDS_STATS.get(v, {}))
     finally:
         _cleanup_prepared(next_future)
         pool.shutdown(wait=True)
@@ -2476,6 +2712,7 @@ def _batch_transcribe(videos, batch_size, sweep):
 
 
 def main():
+    global _ACTIVE_MODEL_LOADER
     args = sys.argv[1:]
     sweep = ""  # --sweep-started-at SECONDS: set by gen_loop.sh, which also owns the status file this run adds episodes to
     if "--sweep-started-at" in args:
@@ -2516,13 +2753,13 @@ def main():
             return False  # poison marker wins
         if _hosted_retry_capped(stem, v):
             return False  # three billed hosted failures -> wait until the crash record is deleted
-        if _has_sidecar(stem) and common.pending_matches(stem, v):
+        if _has_sidecar(stem, stamp) and common.pending_matches(stem, v):
             return False  # fresh work proven by its marker: merge_pass delivers it, not generate
         # Superseded output: its leftover sidecars are stale, so the checks below must not
         # read them as "done" -- process() discards them and re-transcribes.
         if superseded_stamp(stamp, v):
             return True
-        if _has_sidecar(stem):
+        if _has_sidecar(stem, stamp):
             # No matching stamp/marker for this sidecar: never treat it as done. A words/video
             # mismatch or an old marker forces a re-transcription of this one episode; usable
             # (or legacy) words replay; SKIP_IF_SRT=0 forces fresh; otherwise hold.
@@ -2570,26 +2807,36 @@ def main():
     # would have made the cheap tier quietly not cheap.
     provider = None
     setup_fallback = None
-    if provider_name and transcribe_todo:
+    prev_loader = _ACTIVE_MODEL_LOADER
+    model_loaded = False
+
+    def load_model_now():
+        """Load the decoder (and hosted provider) the first time a file actually passes preflight.
+
+        needs_work() is stat-only; a sub-only episode reaches preflight and returns
+        no-eng-dub without ever needing the ~40s GPU model load or a hosted provider
+        setup / sweep estimate. Deferring both to the first passing file keeps a sweep
+        of such files from paying them every time."""
+        nonlocal model_loaded, setup_fallback, provider
+        if model_loaded:
+            return
+        model_loaded = True
         try:
-            provider = asr_provider.create_provider(provider_name)
-            _log_asr_sweep_estimate(provider, transcribe_todo)
-        except (asr_provider.ASRProviderError, spend_ledger.SpendLimitError) as e:
-            if _fallback_to_local_enabled():
-                setup_fallback = _fallback_info(provider_name, e)
-                log(
-                    f"asr fallback: hosted provider {provider_name!r} failed during setup "
-                    f"({type(e).__name__}: {e}); using local faster-whisper model={MODEL}"
-                )
-                provider = None
-            else:
-                log(f"FATAL: {e}")
-                sys.exit(2)
-    if transcribe_todo and common.stop_requested():
-        # the loops below break on their first check; do not pay the load for nothing
-        log("stop requested: not loading the model")
-    elif transcribe_todo:
-        try:
+            if provider_name and transcribe_todo and setup_fallback is None:
+                try:
+                    provider = asr_provider.create_provider(provider_name)
+                    _log_asr_sweep_estimate(provider, transcribe_todo)
+                except (asr_provider.ASRProviderError, spend_ledger.SpendLimitError) as e:
+                    if _fallback_to_local_enabled():
+                        setup_fallback = _fallback_info(provider_name, e)
+                        log(
+                            f"asr fallback: hosted provider {provider_name!r} failed during setup "
+                            f"({type(e).__name__}: {e}); using local faster-whisper model={MODEL}"
+                        )
+                        provider = None
+                    else:
+                        log(f"FATAL: {e}")
+                        sys.exit(2)
             if setup_fallback is not None:
                 globals()["WMODEL"] = _FallbackLocalModel(_load_local_fallback_model(), setup_fallback)
             else:
@@ -2607,98 +2854,120 @@ def main():
             else:
                 log(f"FATAL: {e}")
                 sys.exit(2)
+
+    if transcribe_todo and common.stop_requested():
+        # the loops below break on their first check; do not pay the load for nothing
+        log("stop requested: not loading the model")
+        _ACTIVE_MODEL_LOADER = None
+    elif transcribe_todo:
+        globals()["WMODEL"] = None
+        _ACTIVE_MODEL_LOADER = load_model_now
     else:
+        _ACTIVE_MODEL_LOADER = None
         log("text-tier work only — skipping the model load")
-    t0 = time.monotonic()  # V2 C1: per-show run summary
-    transcribed = 0
-    totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
-    # Text tier first: it is CPU-minutes per episode, so the cheap wins land before the
-    # GPU queue starts consuming the night.
-    for v in text_todo:
-        if common.stop_requested():
-            log("stop requested: not starting", os.path.basename(v))
-            break
-        log("→", os.path.basename(v), "(text)")
-        _run_status(v, sweep)
-        try:
-            log("  ", process_text(v))
-        except Exception as e:
-            log("  ERROR", type(e).__name__, e)  # one bad sidecar must not abort the show
-    use_batch = batch_size > 1 and len(transcribe_todo) > 1 and WMODEL is not None and hasattr(WMODEL, "transcribe_batch")
-    if use_batch:
-        transcribed, totals = _batch_transcribe(transcribe_todo, batch_size, sweep)
-    else:
-        for v in transcribe_todo:
+    try:
+        t0 = time.monotonic()  # V2 C1: per-show run summary
+        transcribed = 0
+        totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
+        words_totals = _empty_words_totals()
+        # Text tier first: it is CPU-minutes per episode, so the cheap wins land before the
+        # GPU queue starts consuming the night.
+        for v in text_todo:
             if common.stop_requested():
                 log("stop requested: not starting", os.path.basename(v))
                 break
-            log("→", os.path.basename(v))
+            log("→", os.path.basename(v), "(text)")
             _run_status(v, sweep)
             try:
-                status = process(v)  # one bad episode must not abort the show
-                log("  ", status)
-                if status == "ok":
-                    transcribed += 1
-                    for k in totals:
-                        totals[k] += _LAST_STATS.get(k, 0)
+                log("  ", process_text(v))
             except Exception as e:
-                if isinstance(e, asr_provider.ASRSpendLimitError):
-                    # The monthly limit is reached: stop the sweep so later cheaper
-                    # episodes cannot still spend, remove the in-flight marker and do not
-                    # record a failed episode or crash file.
-                    try:
-                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
-                    except OSError:
-                        pass
-                    log(f"FATAL: {e}")
-                    sys.exit(2)
-                if isinstance(e, asr_provider.ASRWordTimestampsError):
-                    # A cached clip pass hid a provider that stopped returning timed words:
-                    # drop the pass and stop the show instead of re-billing episodes.
-                    _invalidate_provider_check_cache()
-                    try:
-                        os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
-                    except OSError:
-                        pass
-                    log(f"FATAL: {e}")
-                    sys.exit(2)
-                log("  ERROR", type(e).__name__, e)
-                # V2 C15: gate on the exception TYPE, not a substring match on "cuda" in the
-                # message/stacktrace. faster-whisper/ctranslate2 raise RuntimeError for real
-                # GPU errors (OOM, device ordinal, cuBLAS) -- the old `"cuda" in str(e).lower()`
-                # check also fired on a plain ValueError/ZeroDivisionError that merely mentions
-                # "cuda" somewhere in its text, which would falsely poison (and exit-3) on a bug
-                # that has nothing to do with the GPU context.
-                if isinstance(e, RuntimeError):
-                    # A CUDA OOM/device error poisons the context — every later file would also
-                    # fail and get falsely marked. Exit so the loop relauncher restarts with a
-                    # fresh context; the OOM'd file keeps its .fail (skipped on resume), the rest
-                    # transcribe cleanly. (Usually means another process grabbed the GPU.)
-                    hint = cublas_int8_hint(e, COMPUTE)
-                    if hint:
-                        # Not the episode's fault, and every restart would fail the same way: drop its .fail marker so it is tried
-                        # again once COMPUTE_TYPE is fixed, say how to fix it, and exit as a configuration error (the loop stops).
+                log("  ERROR", type(e).__name__, e)  # one bad sidecar must not abort the show
+            finally:
+                _add_words_totals(words_totals, _LAST_WORDS_STATS)
+        supports_batch = hasattr(WMODEL, "transcribe_batch") if WMODEL is not None else _asr_backend() in AUDIOCPP_BACKENDS
+        use_batch = batch_size > 1 and len(transcribe_todo) > 1 and supports_batch
+        if use_batch:
+            transcribed, totals = _batch_transcribe(transcribe_todo, batch_size, sweep, words_totals)
+        else:
+            for v in transcribe_todo:
+                if common.stop_requested():
+                    log("stop requested: not starting", os.path.basename(v))
+                    break
+                log("→", os.path.basename(v))
+                _run_status(v, sweep)
+                routed = _routed_words_stats(v)  # read before preflight can park words.json
+                _ASR_STARTED.clear()
+                _LAST_WORDS_STATS.clear()
+                try:
+                    status = process(v)  # one bad episode must not abort the show
+                    log("  ", status)
+                    if status == "ok":
+                        transcribed += 1
+                        for k in totals:
+                            totals[k] += _LAST_STATS.get(k, 0)
+                except Exception as e:
+                    if isinstance(e, asr_provider.ASRSpendLimitError):
+                        # The monthly limit is reached: stop the sweep so later cheaper
+                        # episodes cannot still spend, remove the in-flight marker and do not
+                        # record a failed episode or crash file.
                         try:
                             os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
                         except OSError:
                             pass
-                        log("  " + hint)
-                        sys.exit(EXIT_GPU_CONFIG)
-                    log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
-                    sys.exit(3)
-                # Non-RuntimeError: NOT a GPU error -> don't poison the episode. Clear the .fail
-                # marker so the next sweep retries it, and persist a small JSON record of what
-                # happened (V2 C15's retry log) for later triage.
-                _record_episode_failure(v, e)
-    # V2 C1: per-show run summary (glossaries/<show>.lastrun.json) -- one file per --root
-    # invocation, since SHOW_NAME/GLOSSARY_FILE are per-run env (see load_glossary()).
-    show = os.environ.get("SHOW_NAME", "") or GLOSS.get("show", "") or "unknown_show"
-    lastrun = build_lastrun(show, round(time.monotonic() - t0, 1), len(todo), transcribed, totals, census)
-    try:
-        os.makedirs(GLOSS_DIR, exist_ok=True)
-        common.write_json_atomic(os.path.join(GLOSS_DIR, show + ".lastrun.json"), lastrun, indent=2)
-    except OSError as e:
-        log("  lastrun.json write failed:", e)
+                        log(f"FATAL: {e}")
+                        sys.exit(2)
+                    if isinstance(e, asr_provider.ASRWordTimestampsError):
+                        # A cached clip pass hid a provider that stopped returning timed words:
+                        # drop the pass, record the billed strike for this episode and stop the
+                        # show instead of re-billing episodes forever.
+                        _invalidate_provider_check_cache()
+                        _record_episode_failure(v, e)
+                        log(f"FATAL: {e}")
+                        sys.exit(2)
+                    log("  ERROR", type(e).__name__, e)
+                    # V2 C15: gate on the exception TYPE, not a substring match on "cuda" in the
+                    # message/stacktrace. faster-whisper/ctranslate2 raise RuntimeError for real
+                    # GPU errors (OOM, device ordinal, cuBLAS) -- the old `"cuda" in str(e).lower()`
+                    # check also fired on a plain ValueError/ZeroDivisionError that merely mentions
+                    # "cuda" somewhere in its text, which would falsely poison (and exit-3) on a bug
+                    # that has nothing to do with the GPU context.
+                    if isinstance(e, RuntimeError):
+                        # A CUDA OOM/device error poisons the context — every later file would also
+                        # fail and get falsely marked. Exit so the loop relauncher restarts with a
+                        # fresh context; the OOM'd file keeps its .fail (skipped on resume), the rest
+                        # transcribe cleanly. (Usually means another process grabbed the GPU.)
+                        hint = cublas_int8_hint(e, COMPUTE)
+                        if hint:
+                            # Not the episode's fault, and every restart would fail the same way: drop
+                            # its .fail marker so it is tried again once COMPUTE_TYPE is fixed, say how
+                            # to fix it, and exit as a configuration error (the loop stops).
+                            try:
+                                os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
+                            except OSError:
+                                pass
+                            log("  " + hint)
+                            sys.exit(EXIT_GPU_CONFIG)
+                        log("  CUDA/GPU error (RuntimeError) -> exiting to rebuild a clean GPU context (show resumes on restart)")
+                        sys.exit(3)
+                    # Non-RuntimeError: NOT a GPU error -> don't poison the episode. Clear the .fail
+                    # marker so the next sweep retries it, and persist a small JSON record of what
+                    # happened (V2 C15's retry log) for later triage.
+                    _record_episode_failure(v, e)
+                finally:
+                    if _ASR_STARTED:  # a skipped or unextractable episode was never transcribed
+                        _add_words_totals(words_totals, routed)
+                    _add_words_totals(words_totals, _LAST_WORDS_STATS)
+        # V2 C1: per-show run summary (glossaries/<show>.lastrun.json) -- one file per --root
+        # invocation, since SHOW_NAME/GLOSSARY_FILE are per-run env (see load_glossary()).
+        show = os.environ.get("SHOW_NAME", "") or GLOSS.get("show", "") or "unknown_show"
+        lastrun = build_lastrun(show, round(time.monotonic() - t0, 1), len(todo), transcribed, totals, census, words_totals)
+        try:
+            os.makedirs(GLOSS_DIR, exist_ok=True)
+            common.write_json_atomic(os.path.join(GLOSS_DIR, show + ".lastrun.json"), lastrun, indent=2)
+        except OSError as e:
+            log("  lastrun.json write failed:", e)
+    finally:
+        _ACTIVE_MODEL_LOADER = prev_loader
 
 
 if __name__ == "__main__":

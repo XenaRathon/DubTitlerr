@@ -515,19 +515,21 @@ def _stale_stamped(tmp_path, monkeypatch, leftovers=(), fresh=()):
     return v
 
 
-def test_stale_version_file_discards_its_leftover_ass_sidecar(monkeypatch, tmp_path):
+def test_stale_version_file_keeps_its_working_ass_sidecar_on_a_failed_sweep(monkeypatch, tmp_path):
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"])
     monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
     assert generate.process(str(v)) == "no-eng-dub"  # NOT "already-ass"
-    assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
+    assert (tmp_path / "ep.eng.dubtitles.ass").exists()
+    assert not (tmp_path / "ep.eng.dubtitles.ass.stale").exists()
 
 
-def test_stale_version_file_discards_its_leftover_srt_and_conf(monkeypatch, tmp_path):
+def test_stale_version_file_keeps_its_working_srt_and_conf_on_a_failed_sweep(monkeypatch, tmp_path):
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
     monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
     assert generate.process(str(v)) == "no-eng-dub"  # NOT "already-srt"
-    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
-    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
 
 
 def test_current_version_file_keeps_its_sidecars(monkeypatch, tmp_path):
@@ -562,17 +564,20 @@ def test_stale_version_file_keeps_a_sidecar_newer_than_its_stamp(monkeypatch, tm
 
 
 def test_stale_version_file_discards_only_the_leftovers_not_the_fresh_work(monkeypatch, tmp_path):
-    """Mid-regeneration state: the old .ass is still lying around from the interrupted
-    previous mux; generate parks it first, then writes the fresh .srt with its pending marker.
-    The old assembly must go (or mux would embed it) and the new transcription must stay."""
+    """A failed sweep keeps the old .ass, but once the replacement actually succeeds the
+    old assembly is parked and dropped and the new transcription stays."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.ass"])
     monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
-    assert generate.process(str(v)) == "no-eng-dub"  # parks the old .ass
+    assert generate.process(str(v)) == "no-eng-dub"
+    assert (tmp_path / "ep.eng.dubtitles.ass").exists()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([seg]))
+    assert generate.process(str(v)) == "ok"
     assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
-    (tmp_path / "ep.eng.dubtitles.srt").write_text("freshly transcribed, awaiting mux")
-    common.write_pending(str(tmp_path / "ep"), str(v))
-    assert generate.process(str(v)) == "already-srt"
-    assert (tmp_path / "ep.eng.dubtitles.srt").exists()  # this run's transcription
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
     assert (tmp_path / "ep.dubtitles.pending.json").exists()
 
 
@@ -587,13 +592,18 @@ def test_poison_marked_stale_file_keeps_its_sidecars(monkeypatch, tmp_path):
 
 
 def test_stale_version_file_parks_its_leftover_qc_sidecar(monkeypatch, tmp_path):
-    """A superseded qc.json is last version's MEASUREMENT: left at its own path it
-    aggregates as this version's, and it was not in the suffix list at all."""
+    """A superseded qc.json is last version's MEASUREMENT: once the replacement succeeds
+    it must be dropped, not left at its own path aggregating as this version's."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.dubtitles.qc.json"])
-    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None)
-    assert generate.process(str(v)) == "no-eng-dub"
-    assert not (tmp_path / "ep.dubtitles.qc.json").exists()
-    assert (tmp_path / "ep.dubtitles.qc.json.stale").exists()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([seg]))
+    assert generate.process(str(v)) == "ok"
+    assert not (tmp_path / "ep.dubtitles.qc.json.stale").exists()
+    doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert doc["counters"]["cards_after"] == 1
 
 
 def _infeasible_model(monkeypatch, generate_mod):
@@ -603,31 +613,30 @@ def _infeasible_model(monkeypatch, generate_mod):
     monkeypatch.setattr(generate_mod, "WMODEL", _displaced_pair_model())
 
 
-def test_a_version_bump_that_ends_infeasible_leaves_the_prior_output_recoverable(monkeypatch, tmp_path):
-    """F5. The stale-version clear-out runs BEFORE the already-srt guard, so under the
-    DEFAULT SKIP_IF_SRT=1 a version bump destroyed the previous srt and conf and only
-    THEN hit CascadeInfeasible -- ending with no srt, no conf and a permanent .fail
-    marker that retires the episode until an operator deletes it by hand. The prior
-    output must survive its own replacement failing."""
+def test_a_version_bump_that_degrades_still_replaces_its_prior_output(monkeypatch, tmp_path):
+    """A version bump whose new cards degrade on one card now succeeds: the new srt and
+    conf land, the parked previous copies are dropped, and no .fail marker is left."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
     _infeasible_model(monkeypatch, generate)
-    assert generate.process(str(v)) == "cascade-infeasible"
-    assert (tmp_path / "ep.dubtitles.fail").exists()
-    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()  # still not muxable...
-    assert (tmp_path / "ep.eng.dubtitles.srt.stale").exists()  # ...but not destroyed
-    assert (tmp_path / "ep.dubtitles.conf.json.stale").exists()
+    assert generate.process(str(v)) == "ok"
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    assert [p.name for p in tmp_path.iterdir() if p.name.endswith(".stale")] == []
 
 
-def test_the_infeasible_sidecar_records_what_survived(monkeypatch, tmp_path, capsys):
-    """ "Recoverable" is only true if someone can find out. The sidecar names the parked
-    files and the log line says how to get them back."""
+def test_a_degraded_episode_logs_a_warning_and_records_a_qc_event(monkeypatch, tmp_path, capsys):
+    """The degraded card is never silent: the log warns with its index and the sidecar
+    names it, with one fixed shift accounting row."""
     v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
     _infeasible_model(monkeypatch, generate)
-    generate.process(str(v))
+    assert generate.process(str(v)) == "ok"
     doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
-    ev = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"][0]
-    assert ev["retained_prior_output"] == ["ep.dubtitles.conf.json.stale", "ep.eng.dubtitles.srt.stale"]
-    assert "recover" in capsys.readouterr().out
+    ev = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"]
+    assert len(ev) == 1
+    assert ev[0]["card_index"] == 0 and ev[0]["degraded"] is True
+    out = capsys.readouterr().out.lower()
+    assert "warning" in out and "degraded" in out and "card 0" in out
 
 
 def test_a_successful_regeneration_drops_the_parked_sidecars(monkeypatch, tmp_path):
@@ -1007,6 +1016,28 @@ def test_qc_counts_what_the_timing_cascade_did(monkeypatch, tmp_path):
     assert doc["quantiles"]["displacement"]["max"] > 0.0
 
 
+def test_infeasible_forward_steal_writes_a_subtitle_with_one_degraded_card(monkeypatch, tmp_path, capsys):
+    """The saved failure shape: an impossible forward steal must degrade the blocked
+    card, not poison the episode. The subtitle and conf are written, the marker does not
+    go down, QC records the degraded card, and the log warns."""
+    v = _infeasible_setup(monkeypatch, tmp_path)
+    assert generate.process(str(v)) == "ok"
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    conf = json.loads((tmp_path / "ep.dubtitles.conf.json").read_text())
+    assert len(conf) == 2
+    assert conf[1]["start"] - conf[0]["end"] >= reflow.MIN_GAP - reflow.EPS
+    assert conf[0]["end"] - conf[0]["start"] < reflow.MIN_DUR
+    doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert doc["counters"]["cascade_infeasible"] == 1
+    evs = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"]
+    assert len(evs) == 1
+    assert evs[0]["card_index"] == 0 and evs[0].get("degraded") is True
+    out = capsys.readouterr().out.lower()
+    assert "degraded" in out and "card 0" in out
+
+
 def _infeasible_setup(monkeypatch, tmp_path):
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"x" * 1000)
@@ -1018,34 +1049,34 @@ def _infeasible_setup(monkeypatch, tmp_path):
     return v
 
 
-def test_cascade_infeasible_writes_no_subtitle_and_poisons_the_episode(monkeypatch, tmp_path):
-    """A2b, strict: a card list that cannot satisfy the temporal invariants is
-    structurally unfixable. Nothing is written for muxing, and the .dubtitles.fail
-    poison marker retires the episode instead of letting every sweep re-fail it."""
+def test_cascade_infeasible_writes_a_subtitle_and_no_poison_marker(monkeypatch, tmp_path):
+    """A2b revised: an impossible forward steal degrades the blocked card. The episode
+    is written for muxing, no .dubtitles.fail marker retires it, and the next sweep can
+    still process it."""
     v = _infeasible_setup(monkeypatch, tmp_path)
-    assert generate.process(str(v)) == "cascade-infeasible"
-    assert (tmp_path / "ep.dubtitles.fail").exists()
-    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
-    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert generate.process(str(v)) == "ok"
+    assert (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
     assert not (tmp_path / "ep.eng.dubtitles.ass").exists()
-    assert generate.process(str(v)) == "skip-prior-crash"  # the next sweep moves on
+    assert generate.process(str(v)) == "ok"  # not skip-prior-crash
 
 
-def test_cascade_infeasible_never_reaches_main_and_never_clears_the_marker(monkeypatch, tmp_path):
-    """main() treats a non-RuntimeError as "not the episode's fault" and REMOVES the
-    marker, so a leaked CascadeInfeasible would re-fail forever. process() must swallow it."""
+def test_degraded_card_leaves_no_crash_record_and_logs_a_warning(monkeypatch, tmp_path):
+    """The degraded card is a warning, not an uncaught failure: main() must never see
+    CascadeInfeasible and no crash record is written."""
     v = _infeasible_setup(monkeypatch, tmp_path)
     seen = []
     monkeypatch.setattr(generate, "log", lambda *a: seen.append(" ".join(str(x) for x in a)))
-    generate.process(str(v))
-    assert (tmp_path / "ep.dubtitles.fail").exists()
+    assert generate.process(str(v)) == "ok"
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
     assert not (tmp_path / "ep.dubtitles.crash.json").exists()
-    assert any("cascade" in m.lower() for m in seen)
+    assert any("warning" in m.lower() and "card 0" in m for m in seen)
 
 
-def test_cascade_infeasible_still_writes_the_qc_sidecar(monkeypatch, tmp_path):
-    """A failed episode is exactly when the evidence matters most: the sidecar records
-    the counter plus the shift accounting, with requested == applied + residual."""
+def test_degraded_card_sidecar_has_the_shift_accounting(monkeypatch, tmp_path):
+    """The degraded card's QC record carries the counter plus the fixed accounting,
+    with requested == applied + residual, and names the hop that could not fit."""
     v = _infeasible_setup(monkeypatch, tmp_path)
     generate.process(str(v))
     doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
@@ -1053,6 +1084,7 @@ def test_cascade_infeasible_still_writes_the_qc_sidecar(monkeypatch, tmp_path):
     ev = [e for e in doc["events"] if e.get("reason") == "cascade_infeasible"]
     assert len(ev) == 1
     e = ev[0]
+    assert e["degraded"] is True and e["card_index"] == 0
     assert e["residual_shift"] > 0
     assert e["requested_shift"] == pytest.approx(e["applied_shift"] + e["residual_shift"], abs=reflow.EPS)
 
@@ -2196,3 +2228,357 @@ def test_a_schema_1_sidecar_with_no_compute_fields_still_reads(tmp_path):
     with open(path, "w") as f:
         json.dump(doc, f)
     assert common.read_words(stem) is not None
+
+
+# --- transcription safety: replaced video, zero cues, model load -------------
+
+
+@pytest.mark.parametrize("replace_in", ["extract", "transcribe"])
+def test_a_video_replaced_during_transcription_is_not_committed(monkeypatch, tmp_path, replace_in):
+    """The bytes transcribed belong to the file that was there before extraction. If
+    the video is replaced while that work runs, committing the old transcript under the
+    new file's identity would bind the wrong subtitle to the replacement forever."""
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    replaced = b"y" * 5000
+
+    def replace_video():
+        if replace_in == "extract":
+            v.write_bytes(replaced)
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+
+    def fake_extract(video, idx, wav):
+        replace_video()
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+
+    class ReplacingModel(_FakeModel):
+        def transcribe(self, *a, **kw):
+            if replace_in == "transcribe":
+                v.write_bytes(replaced)
+            return self._segs, object()
+
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", ReplacingModel([seg]))
+
+    assert generate.process(str(v)) == "video-changed"
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert not (tmp_path / "ep.dubtitles.words.json").exists()
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists(), "a changed video must be retried on the next sweep"
+    assert v.read_bytes() == replaced
+
+
+def test_a_failed_rerun_restores_the_previous_subtitle_after_a_version_bump(monkeypatch, tmp_path):
+    """A version bump parks the old sidecars before trying to replace them. Extraction
+    failing must leave the old working subtitle in place, not only a .stale copy."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
+    old_srt = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    old_conf = (tmp_path / "ep.dubtitles.conf.json").read_text()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: False)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+
+    assert generate.process(str(v)) == "extract-failed"
+    assert (tmp_path / "ep.eng.dubtitles.srt").read_text() == old_srt
+    assert (tmp_path / "ep.dubtitles.conf.json").read_text() == old_conf
+    assert not (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json.stale").exists()
+
+
+def test_a_zero_cue_transcription_is_a_failed_stage_and_keeps_the_old_subtitle(monkeypatch, tmp_path):
+    """An empty ASR result used to write a 0-byte srt, drop the parked working copy and
+    return ok, so mux delivered and stamped an empty subtitle. Zero cues is a failed
+    stage: nothing is written and the previous subtitle comes back."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
+    old_srt = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    old_conf = (tmp_path / "ep.dubtitles.conf.json").read_text()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([]))
+
+    assert generate.process(str(v)) == "failed"
+    assert (tmp_path / "ep.eng.dubtitles.srt").read_text() == old_srt
+    assert (tmp_path / "ep.dubtitles.conf.json").read_text() == old_conf
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists(), "a zero-cue failure should be retried, not poisoned"
+
+
+def test_a_video_replaced_during_punctuation_is_not_committed(monkeypatch, tmp_path):
+    """The identity checked before ASR must also be re-checked after punctuation.restore's
+    LLM calls, before anything binds the old transcript to the replacement video."""
+    v = _stale_stamped(tmp_path, monkeypatch, leftovers=["ep.eng.dubtitles.srt", "ep.dubtitles.conf.json"])
+    old_srt = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    old_conf = (tmp_path / "ep.dubtitles.conf.json").read_text()
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setattr(generate, "media_duration", lambda path: None)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    seg = _FakeSegment(0.0, 1.0, 0.05, [_FakeWord(" Hello.", 0.0, 1.0, 0.9)])
+    monkeypatch.setattr(generate, "WMODEL", _FakeModel([seg]))
+
+    def replace_video_during_restore(words, segments, rec, **kwargs):
+        v.write_bytes(b"y" * 9000)
+
+    monkeypatch.setattr(generate.punctuation, "restore", replace_video_during_restore)
+
+    assert generate.process(str(v)) == "video-changed"
+    assert (tmp_path / "ep.eng.dubtitles.srt").read_text() == old_srt
+    assert (tmp_path / "ep.dubtitles.conf.json").read_text() == old_conf
+    assert not (tmp_path / "ep.eng.dubtitles.srt.stale").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json.stale").exists()
+    assert not (tmp_path / "ep.dubtitles.words.json").exists()
+    assert not (tmp_path / "ep.dubtitles.pending.json").exists()
+    assert not (tmp_path / "ep.dubtitles.fail").exists()
+    assert v.stat().st_size == 9000
+
+
+def test_text_stages_refuses_to_write_an_empty_srt(tmp_path):
+    """The text stage itself is the guard: an empty card list returns failed before any
+    sidecar is written or a parked copy is dropped."""
+    stem = str(tmp_path / "ep")
+    os.makedirs(tmp_path, exist_ok=True)
+    rec = qc.Recorder()
+    parked = tmp_path / "ep.eng.dubtitles.srt.stale"
+    parked.write_text("1\n00:00:00,000 --> 00:00:01,000\nOld.\n")
+
+    assert generate.text_stages(stem, [], [], None, rec, stem + ".dubtitles.fail") == "failed"
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
+    assert parked.exists(), "a failed stage must not drop the parked old subtitle"
+
+
+def test_a_failed_text_replay_restores_the_parked_signs_track(tmp_path, monkeypatch):
+    """process_text parks the .ass before replaying the text tier; a failed replay must
+    put it back, not leave the episode with only a .stale signs track."""
+    words, segments = _clamped_fixture()
+    v = _stamped(tmp_path, "ep.mkv", transcribe_version=common.TRANSCRIBE_VERSION, version=4)
+    stem = os.path.splitext(v)[0]
+    monkeypatch.setattr(generate, "INITIAL_PROMPT", "p")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt="p")
+    ass = tmp_path / "ep.eng.dubtitles.ass"
+    ass.write_text("[Script Info]\n")
+    monkeypatch.setattr(generate, "text_stages", lambda *a, **k: "failed")
+
+    assert generate.process_text(v) == "failed"
+    assert ass.read_text() == "[Script Info]\n"
+    assert not (tmp_path / "ep.eng.dubtitles.ass.stale").exists()
+
+
+def test_a_sweep_of_only_no_english_audio_never_loads_the_speech_model(monkeypatch, tmp_path, capsys):
+    """A sub-only file stays in transcribe_todo (needs_work is stat-only), but preflight
+    rejects it. The model must load on the first file that passes preflight, not before."""
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda v: None)
+    monkeypatch.setattr(generate, "load_glossary", lambda: None)
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
+    monkeypatch.setattr(
+        generate,
+        "_load_model",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("speech model loaded for a no-english-audio file")),
+    )
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    out = capsys.readouterr().out
+    assert "no-eng-dub" in out
+
+
+def test_generated_srt_normalizes_override_syntax_from_a_glossary(monkeypatch, tmp_path):
+    v = _generation_setup(
+        monkeypatch,
+        tmp_path,
+        _FakeModel([_FakeSegment(0.0, 2.0, 0.05, [_FakeWord(" hello there.", 0.0, 2.0, 0.9)])]),
+    )
+    monkeypatch.setattr(generate, "GLOSS", glossary.load_dict({"hard_fixes": {"hello": "{\\fs90\\pos(0,0)}Hello"}}))
+
+    assert generate.process(str(v)) == "ok"
+    body = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    assert "{" not in body and "\\" not in body
+    assert "Hello there." in body
+
+
+def test_generated_srt_normalizes_override_syntax_in_raw_text(monkeypatch, tmp_path):
+    v = _generation_setup(
+        monkeypatch,
+        tmp_path,
+        _FakeModel([_FakeSegment(0.0, 2.0, 0.05, [_FakeWord(" {\\an8}Hello there.", 0.0, 2.0, 0.9)])]),
+    )
+    monkeypatch.setattr(generate, "GLOSS", glossary.load_dict({}))
+
+    assert generate.process(str(v)) == "ok"
+    body = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    assert "{" not in body and "\\" not in body
+    assert "Hello there." in body
+
+
+def test_lastrun_reports_words_missing_when_the_words_sidecar_write_fails(monkeypatch, tmp_path):
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+
+    words = [_FakeWord(" Hello.", 0.0, 0.9, 0.95)]
+    seg = _FakeSegment(0.0, 0.9, 0.05, words)
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([seg]))
+
+    def failing_write_words(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(generate, "write_words", failing_write_words)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(v)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["words_missing"] == 1
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0
+
+
+def test_lastrun_reports_words_reused_for_a_text_tier_replay(monkeypatch, tmp_path):
+    words, segments = _clamped_fixture()
+    v = _stamped(tmp_path, "ep.mkv", transcribe_version=common.TRANSCRIBE_VERSION, version=4)
+    stem = os.path.splitext(v)[0]
+    prompt = glossary.prompt_for({"initial_prompt": ""}, "Words Show")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=prompt, video=v)
+    (tmp_path / "ep.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nOld.\n")
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(v)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["words_reused"] == 1
+    assert lr["words_missing"] == 0
+    assert lr["words_version_mismatch"] == 0
+
+
+def test_lastrun_reports_words_version_mismatch_from_the_text_tier(monkeypatch, tmp_path):
+    words, segments = _clamped_fixture()
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(v))[0]
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(v))
+    path = stem + generate.WORDS_SUFFIX
+    doc = json.load(open(path))
+    doc["transcribe_version"] = common.TRANSCRIBE_VERSION - 1
+    with open(path, "w") as f:
+        json.dump(doc, f)
+
+    monkeypatch.setattr(generate, "partition_todo", lambda todo: ([], list(todo)))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(v)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["words_version_mismatch"] == 1
+    assert lr["words_missing"] == 0
+    assert lr["words_reused"] == 0
+
+
+def test_lastrun_counts_a_version_mismatch_that_real_routing_sends_to_transcription(monkeypatch, tmp_path):
+    old, new = tmp_path / "old.mkv", tmp_path / "new.mkv"
+    old.write_bytes(b"x" * 1000)
+    new.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(old))[0]
+    words, segments = _clamped_fixture()
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(old))
+    path = stem + generate.WORDS_SUFFIX
+    with open(path) as f:
+        doc = json.load(f)
+    doc["transcribe_version"] = common.TRANSCRIBE_VERSION - 1
+    with open(path, "w") as f:
+        json.dump(doc, f)
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    seg = _FakeSegment(0.0, 0.9, 0.05, [_FakeWord(" Hello.", 0.0, 0.9, 0.95)])
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([seg]))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(old), str(new)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 2
+    assert lr["words_version_mismatch"] == 1
+    assert lr["words_missing"] == 0  # a first transcription has no words.json: not a missing cache
+    assert lr["words_reused"] == 0
+
+
+@pytest.mark.parametrize("content", [None, "{not json"])
+def test_lastrun_counts_a_missing_cache_that_real_routing_sends_to_transcription(monkeypatch, tmp_path, content):
+    """A text-only stale episode expected a words cache: absent or unreadable, it is transcribed again and counted."""
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(video))[0]
+    common.write_stamp(stem + common.STAMP_SUFFIX, str(video))
+    with open(stem + common.STAMP_SUFFIX) as f:
+        stamp = json.load(f)
+    stamp["text_version"] = common.TEXT_VERSION - 1
+    with open(stem + common.STAMP_SUFFIX, "w") as f:
+        json.dump(stamp, f)
+    if content is not None:
+        with open(stem + generate.WORDS_SUFFIX, "w") as f:
+            f.write(content)
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    seg = _FakeSegment(0.0, 0.9, 0.05, [_FakeWord(" Hello.", 0.0, 0.9, 0.95)])
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([seg]))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 1
+    assert lr["words_missing"] == 1
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0
+
+
+@pytest.mark.parametrize("outcome", ["no-eng-dub", "extract-failed", "extract-raises"])
+def test_lastrun_counts_no_words_for_an_episode_that_is_never_transcribed(monkeypatch, tmp_path, outcome):
+    """A stale words.json on a skipped or unextractable episode is not a transcription routed by it."""
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    with open(os.path.splitext(str(video))[0] + generate.WORDS_SUFFIX, "w") as f:
+        json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+
+    def extract_wav(video, idx, wav):
+        if outcome == "extract-raises":
+            raise ValueError("bad stream")
+        return False
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None if outcome == "no-eng-dub" else 1)
+    monkeypatch.setattr(generate, "extract_wav", extract_wav)
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([]))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 0
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_missing"] == 0

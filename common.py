@@ -8,6 +8,7 @@ project modules, so any pipeline stage can import this without dragging in the r
 of the pipeline (and without risking a circular import).
 """
 
+import hashlib
 import http.client
 import json
 import math
@@ -296,6 +297,52 @@ def sidecar_target(stem: str, src: str) -> str:
     return stem + output_suffix() + (".ass" if src.endswith(".ass") else ".srt")
 
 
+BUILT_SUBTITLE_SUFFIXES = (".eng.dubtitles.ass", ".eng.dubtitles.srt")
+
+
+def built_subtitle_paths(stem: str) -> list[str]:
+    """Where a built subtitle can sit: the writer's path (out_path), then the raw path when it differs."""
+    paths = []
+    for suffix in BUILT_SUBTITLE_SUFFIXES:
+        raw = stem + suffix
+        written = out_path(raw)
+        paths.append(written)
+        if written != raw:
+            paths.append(raw)
+    return paths
+
+
+def subtitle_sidecar_paths(stem: str, stamp: dict | None = None) -> list[str]:
+    """Paths that prove this episode has our subtitle: built paths plus the delivered path the stamp claims it shipped.
+
+    A file that merely matches the current OUTPUT_SUFFIX is NOT included: that name may belong to Bazarr or a hand-made
+    subtitle (especially with OUTPUT_SUFFIX empty or a player suffix). Use delivered_sidecar_paths to vouch a recorded
+    delivery by size+mtime; use built_subtitle_paths to ask only whether a build exists."""
+    paths = built_subtitle_paths(stem)
+    recorded = recorded_sidecar_path(stem, stamp)
+    if recorded and recorded not in paths:
+        paths.append(recorded)
+    return paths
+
+
+def existing_subtitle_sidecar(stem: str, stamp: dict | None = None) -> str | None:
+    """The first existing subtitle path for this episode (built, or the delivered path the stamp claims), or None."""
+    for p in subtitle_sidecar_paths(stem, stamp):
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def has_subtitle_sidecar(stem: str, stamp: dict | None = None) -> bool:
+    """Whether this episode already has a subtitle: built under OUTPUT_ROOT/legacy, or delivered as the stamp records."""
+    return existing_subtitle_sidecar(stem, stamp) is not None
+
+
+def built_subtitle_exists(stem: str, suffix: str) -> bool:
+    """Whether the built subtitle with ``suffix`` exists at its writer path or the raw legacy path."""
+    return any(os.path.exists(p) for p in built_subtitle_paths(stem) if p.endswith(suffix))
+
+
 # TRACK_NAME: the mkv subtitle-track name mux.py stamps on our own generated dubtitle.
 # It is self-authored and used nowhere else, so it doubles as the marker that keeps the
 # pipeline from reading its OWN previous output as if it were the human fansub -- every
@@ -408,11 +455,38 @@ def log(*a):
     print(*a, flush=True)
 
 
+def _swap_root(p, src, dst):
+    """Swap a leading root prefix lexically, refusing a partial-name match (/media vs /media2)."""
+    src = src.rstrip(os.sep) or os.sep
+    dst = dst.rstrip(os.sep) or os.sep
+    if src == os.sep:
+        if not p.startswith(os.sep):
+            return p
+        rest = p[1:]
+    else:
+        if p != src and not p.startswith(src + os.sep):
+            return p
+        rest = p[len(src) :].lstrip(os.sep)
+    if not rest:
+        return dst
+    return (dst if dst == os.sep else dst + os.sep) + rest
+
+
 def out_path(p):
     """Where out_for() puts ``p``, without creating anything: the path a READER of an out_for()-written sidecar opens.
     A reader that opens the bare path instead misses the file whenever OUTPUT_ROOT is set (issue #48)."""
-    if OUTPUT_ROOT and p.startswith(MEDIA_ROOT):
-        return OUTPUT_ROOT + p[len(MEDIA_ROOT) :]
+    if OUTPUT_ROOT and MEDIA_ROOT:
+        return _swap_root(p, MEDIA_ROOT, OUTPUT_ROOT)
+    return p
+
+
+def media_path(p):
+    """Map a path written under OUTPUT_ROOT back to its MEDIA_ROOT spelling; identity otherwise.
+
+    The stem derived from a file found under OUTPUT_ROOT must be the media path before the video and the stamp are
+    looked up: those stay beside the video, not under OUTPUT_ROOT."""
+    if OUTPUT_ROOT and MEDIA_ROOT:
+        return _swap_root(p, OUTPUT_ROOT, MEDIA_ROOT)
     return p
 
 
@@ -427,12 +501,20 @@ def out_for(p):
 
 
 REPAIR_SUMMARY_SUFFIX = ".dubtitles.repair-summary.json"
+# Byte-exact copy of the subtitle a sidecar delivery shipped, written beside conf.json under out_path. It is what a
+# deleted delivered sidecar is restored from, so human verdicts, model repairs and signs all come back exactly as shipped.
+DELIVERED_COPY_SUFFIX = ".dubtitles.delivered"
 
 
 def repair_summary_path(stem: str, create: bool = False) -> str:
     """Repair's per-episode summary, for its writer (create=True: out_for, which makes the directory) and every reader
     (out_path, which creates nothing), so the two cannot disagree under OUTPUT_ROOT."""
     return (out_for if create else out_path)(stem + REPAIR_SUMMARY_SUFFIX)
+
+
+def delivered_copy_path(stem: str, create: bool = False) -> str:
+    """The shipped-sidecar copy, for its writer (create=True: out_for) and readers (out_path, which creates nothing)."""
+    return (out_for if create else out_path)(stem + DELIVERED_COPY_SUFFIX)
 
 
 def ts_srt(t):
@@ -700,9 +782,14 @@ def write_text_build(stem: str) -> None:
 def read_text_build_version(stem: str) -> int | None:
     """The TEXT_VERSION that built this episode's cards, or None when no marker exists (every build before the marker) or it is
     unreadable. Never raises: a marker must not block a delivery."""
-    doc = read_stamp(out_path(stem + TEXT_BUILD_SUFFIX))  # where write_text_build put it
-    v = doc.get("text_version") if isinstance(doc, dict) else None
-    return v if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION else None
+    written = out_path(stem + TEXT_BUILD_SUFFIX)
+    candidates = [written] + ([stem + TEXT_BUILD_SUFFIX] if written != stem + TEXT_BUILD_SUFFIX else [])
+    for path in candidates:
+        doc = read_stamp(path)  # where write_text_build put it, then a pre-OUTPUT_ROOT copy beside the video
+        v = doc.get("text_version") if isinstance(doc, dict) else None
+        if isinstance(v, int) and not isinstance(v, bool) and 0 < v <= TEXT_VERSION:
+            return v
+    return None
 
 
 def _pending_paths(stem: str) -> list[str]:
@@ -871,9 +958,15 @@ def write_stamp(path: str, video: str, stages: dict | None = None, mode: str | N
         doc["sidecar"] = sidecar
         # What the file was when we delivered it. A file at this name that no longer matches was rewritten by somebody else
         # (Bazarr writes the same names), and is not ours to overwrite or delete (delivered_sidecar_paths).
+        sidecar_path = os.path.join(os.path.dirname(path), sidecar)
         try:
-            sst = os.stat(os.path.join(os.path.dirname(path), sidecar))
+            sst = os.stat(sidecar_path)
             doc["sidecar_size"], doc["sidecar_mtime"] = sst.st_size, sst.st_mtime
+            h = hashlib.sha256()
+            with open(sidecar_path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    h.update(chunk)
+            doc["sidecar_sha256"] = h.hexdigest()
         except OSError:
             pass
     atomic_write(path, lambda f: json.dump(doc, f))
@@ -904,6 +997,22 @@ def delivered_sidecar_paths(stem: str, stamp: dict | None) -> list[str]:
     if stamp.get("sidecar_size") != st.st_size or stamp.get("sidecar_mtime") != st.st_mtime:
         return []
     return [path]
+
+
+def remove_own_delivered_sidecar(stem: str, stamp: dict | None) -> list[str]:
+    """Remove the delivered sidecar a stamp proves we shipped, before dropping the stamp to reopen the episode.
+
+    Only a file delivered_sidecar_paths vouches for (recorded name plus recorded size and mtime) is removed; a file
+    somebody else rewrote, or one no stamp names, is left alone for the next delivery to keep as .bak. Removing our
+    own old file here is what keeps mux from mistaking it for a foreign subtitle once the stamp is gone."""
+    removed = []
+    for path in delivered_sidecar_paths(stem, stamp):
+        try:
+            os.remove(path)
+            removed.append(path)
+        except OSError:
+            pass
+    return removed
 
 
 def read_stamp(path: str) -> dict | None:
@@ -1131,6 +1240,21 @@ def superseded_stamp(stamp: dict | None, video: str) -> bool:
     return bool(stamp and stamp.get("muxed")) and not stamp_valid(stamp, video)
 
 
+def missing_delivered_sidecar(stem: str, stamp: dict | None) -> str | None:
+    """The delivered sidecar path a current sidecar stamp names when that file is gone, else None.
+
+    For the review page's on-request "make it again" action, never an automatic merge-pass re-delivery. Only a named
+    delivery is considered: a stamp from before the stamp recorded its sidecar (or a hand-written stamp without one) is
+    not treated as missing, which would offer a whole legacy library. A file that still exists is left alone here even
+    when somebody else rewrote it -- delivered_sidecar_paths already refuses to own it."""
+    if not isinstance(stamp, dict) or stamp_mode(stamp) != "sidecar":
+        return None
+    path = recorded_sidecar_path(stem, stamp)
+    if path is None or os.path.exists(path):
+        return None
+    return path
+
+
 def delivery_state(stem: str) -> str:
     """What the merge pass should do with an episode whose subtitle sits beside it.
 
@@ -1138,6 +1262,7 @@ def delivery_state(stem: str) -> str:
     mode makes this the common case: the delivered file keeps the pipeline's own name at the default OUTPUT_SUFFIX, so the
     finder sees it on every pass, and without this answer each pass would run repair (LLM calls), signs and mux over it
     again. A valid stamp also clears any leftover pending marker so a later stamp removal cannot republish the subtitle.
+    A deleted delivered sidecar still reads "delivered": it is made again only when asked for on the review page.
 
     "awaiting-regeneration": a sidecar exists (the .ass, else the .srt) but neither a valid stamp nor a pending marker bound
     to the current video proves it is fresh work. That covers a missing/removed stamp, a version bump, a mode switch, a
@@ -1154,8 +1279,7 @@ def delivery_state(stem: str) -> str:
     if stamp_valid(stamp, video):
         clear_pending(stem)
         return "delivered"
-    artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
-    if artifact is not None:
+    if existing_subtitle_sidecar(stem, stamp) is not None:
         if pending_matches(stem, video):
             return "work"
         return "awaiting-regeneration"
@@ -1170,8 +1294,7 @@ def delivery_hold_reason(stem: str) -> str | None:
     stamp = read_stamp(stem + STAMP_SUFFIX)
     if stamp_valid(stamp, video):
         return None
-    artifact = next((stem + s for s in (".eng.dubtitles.ass", ".eng.dubtitles.srt") if os.path.exists(stem + s)), None)
-    if artifact is None or pending_matches(stem, video):
+    if existing_subtitle_sidecar(stem, stamp) is None or pending_matches(stem, video):
         return None
     if not superseded_stamp(stamp, video):
         return (
@@ -1307,10 +1430,17 @@ def eng_sub_streams(video, sub_langs):
     return [idx for idx, _title in eng_sub_tracks(video, sub_langs)]
 
 
+class SubtitleProbeError(RuntimeError):
+    """ffprobe could not read the video's subtitle streams (a failure, not an empty list)."""
+
+
 def eng_sub_tracks(video, sub_langs):
     """``(index, title)`` for each usable English ASS/SSA stream — the shared probe behind
     eng_sub_streams() and signs_sub_streams(). Only the latter needs the title, but both
-    must apply the same is_our_track() exclusion, so the filtering lives in one place."""
+    must apply the same is_our_track() exclusion, so the filtering lives in one place.
+
+    Raises SubtitleProbeError when ffprobe fails or times out: an empty list means the probe
+    succeeded and the video has no usable streams."""
     try:
         r = subprocess.run(
             [
@@ -1330,10 +1460,15 @@ def eng_sub_tracks(video, sub_langs):
             stdin=subprocess.DEVNULL,
             timeout=90,
         )
-        streams = json.loads(r.stdout).get("streams", [])
+        if getattr(r, "returncode", 0):
+            raise RuntimeError(f"ffprobe exited {r.returncode}: {getattr(r, 'stderr', '') or ''}".strip())
+        payload = json.loads(r.stdout)
+        streams = payload.get("streams", []) if isinstance(payload, dict) else None
+        if not isinstance(streams, list) or not all(isinstance(st, dict) for st in streams):
+            raise ValueError("ffprobe returned malformed streams")
     except Exception as e:
         log("ffprobe failed:", video, e)
-        return []
+        raise SubtitleProbeError(f"ffprobe failed for {video}: {e}") from e
     out = []
     for st in streams:
         if st.get("codec_name") not in ("ass", "ssa"):
@@ -1632,20 +1767,40 @@ def extract_sub(video, idx, out):
                 return True
         note_ssh_fallback(ssh_host, last_rc, last_tail, remote_video)
 
-    subprocess.run(
-        ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", "-c:s", "copy", out],
-        capture_output=True,
-        stdin=subprocess.DEVNULL,
-        timeout=180,
-    )
-    if not (os.path.exists(out) and os.path.getsize(out) > 0):
-        subprocess.run(
-            ["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", out],
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=180,
-        )
-    return os.path.exists(out) and os.path.getsize(out) > 0
+    def _run_extract(cmd):
+        def drop_out():
+            try:
+                os.remove(out)
+            except OSError:
+                pass
+
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                stdin=subprocess.DEVNULL,
+                timeout=180,
+            )
+        except Exception as e:
+            log("ffmpeg extract failed:", video, idx, e)
+            drop_out()
+            return "error"
+        rc = getattr(proc, "returncode", 0)
+        if rc:
+            log("ffmpeg extract failed:", video, idx, f"ffmpeg exited {rc}")
+            drop_out()
+            return "failed"
+        if not (os.path.exists(out) and os.path.getsize(out) > 0):
+            drop_out()
+            return "empty"
+        return "ok"
+
+    copy_result = _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", "-c:s", "copy", out])
+    if copy_result == "ok":
+        return True
+    if copy_result == "error":
+        return False
+    return _run_extract(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", video, "-map", f"0:{idx}", out]) == "ok"
 
 
 def is_dialogue_event(ev: "pysubs2.SSAEvent", txt: str | None = None) -> bool:

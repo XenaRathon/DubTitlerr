@@ -18,6 +18,15 @@ export const removeReasons = [
   { value: 'unintelligible', label: 'Unintelligible' },
   { value: 'not_speech', label: 'Not speech' },
 ];
+export function removeReasonLabel(value: string) {
+  return removeReasons.find((option) => option.value === value)?.label ?? value;
+}
+export function staleChangeLabel(change: { kind: string; saved_change: string }) {
+  if (change.kind === 'correction') {
+    return change.saved_change ? `Saved correction: ${change.saved_change}` : 'Saved correction';
+  }
+  return `Saved change: ${change.saved_change}`;
+}
 export function timecode(seconds: number) {
   const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const mm = Math.floor(s / 60) % 60;
@@ -33,6 +42,16 @@ export function nextOpenIndex(ids: string[], isStaged: (id: string) => boolean, 
 }
 export function diffParts(original: string, proposed: string, side: 'original' | 'proposed') {
   return diffWordsWithSpace(original, proposed).filter((p) => (side === 'original' ? !p.added : !p.removed));
+}
+export function reviewStatusLabel(status: string) {
+  if (status === 'reviewed') return 'Fully reviewed';
+  if (status === 'partially_reviewed') return 'Partially reviewed';
+  return 'Not reviewed';
+}
+export function reviewStatusTone(status: string) {
+  if (status === 'reviewed') return 'ok';
+  if (status === 'partially_reviewed') return 'info';
+  return 'muted';
 }
 export function blank(text: string) {
   return !/[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(text);
@@ -58,4 +77,28 @@ export function blockingCorrection<T extends { id: string }>(
   drafts: Record<string, { verdict: string; text: string }>,
 ): T | undefined {
   return rows.find((row) => drafts[row.id]?.verdict === 'correct' && blank(drafts[row.id].text));
+}
+
+/** The occurrence the page shows and plays: a staged Remove names one card, and that card wins over the selector. */
+export function shownOccurrence(
+  starts: number[],
+  draft: { verdict: string; line_start?: number } | undefined,
+  selected: number,
+): number {
+  const staged = draft?.verdict === 'remove' ? starts.indexOf(draft.line_start ?? NaN) : -1;
+  return staged >= 0 ? staged : selected;
+}
+
+/** The rows whose staged choice a save accepted: everything sent, minus the rows the server refused. A refusal that names
+ * no row could be any of them, so then none is reported. */
+export function savedDraftIds(
+  sent: { id: string; index?: number }[],
+  errors: { id?: string | null; index?: number | null }[],
+): string[] {
+  if (errors.some((e) => typeof e.id !== 'string' && typeof e.index !== 'number')) return [];
+  return sent
+    .filter(
+      (row) => !errors.some((e) => e.id === row.id || (row.index !== undefined && e.index === row.index)),
+    )
+    .map((row) => row.id);
 }

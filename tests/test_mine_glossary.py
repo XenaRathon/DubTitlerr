@@ -551,9 +551,7 @@ def test_dictionary_word_name_never_seen_lowercase_is_kept():
 
 def _gate(b, lo, p=0, min_count=1, word="Merry"):
     """admit() over hand-built counts, so each boundary is exact."""
-    return mine_glossary.admit(
-        {word: b}, {word: p} if p else {}, {word}, min_count, set(), set(), lower={word.lower(): lo}
-    )
+    return mine_glossary.admit({word: b}, {word: p} if p else {}, {word}, min_count, set(), set(), lower={word.lower(): lo})
 
 
 def test_evidence_guard_bites_when_share_is_over_threshold():
@@ -671,3 +669,89 @@ def test_main_passes_lowercase_counts_through_and_reports_the_drop(tmp_path, mon
     out = _run_main(tmp_path, text, monkeypatch)
     assert out["names"] == ["Brownbeard"]
     assert "Charm" in capsys.readouterr().out, "the maintainer must be able to see what the gate removed"
+
+
+# --- an unreadable existing glossary is never overwritten ---------------------
+
+
+def _main_with_glossary(tmp_path, monkeypatch, name="Some Show"):
+    show = tmp_path / name
+    show.mkdir()
+    (show / "E01.mkv").write_text("")
+    gloss = tmp_path / "gloss"
+    gloss.mkdir()
+    gpath = gloss / (name + ".json")
+    monkeypatch.setattr(mine_glossary, "GLOSS_DIR", str(gloss))
+    monkeypatch.setattr(mine_glossary, "MIN_COUNT", 3)
+    called = []
+    monkeypatch.setattr(
+        mine_glossary, "eng_sub_text", lambda p: called.append(p) or "I saw Luffy go. I saw Luffy run. I saw Luffy jump."
+    )
+    monkeypatch.setattr(sys, "argv", ["mine_glossary.py", str(show)])
+    return gpath, called
+
+
+def test_corrupt_existing_glossary_is_left_untouched_and_mining_skipped(tmp_path, monkeypatch, capsys):
+    gpath, called = _main_with_glossary(tmp_path, monkeypatch)
+    bad = "{not json\n"
+    gpath.write_text(bad)
+
+    mine_glossary.main()
+
+    assert gpath.read_text() == bad
+    assert called == [], "mining must be skipped for a show whose glossary could not be loaded"
+    out = capsys.readouterr().out
+    assert "cannot load glossary" in out and str(gpath) in out
+
+
+def test_temporarily_unreadable_glossary_is_left_untouched_and_mining_skipped(tmp_path, monkeypatch):
+    gpath, called = _main_with_glossary(tmp_path, monkeypatch)
+    original = '{"show": "Some Show", "names": ["Luffy"]}\n'
+    gpath.write_text(original)
+    gpath.chmod(0)
+    try:
+        mine_glossary.main()
+    finally:
+        gpath.chmod(0o644)
+
+    assert gpath.read_text() == original
+    assert called == []
+
+
+def test_non_object_existing_glossary_is_left_untouched_and_mining_skipped(tmp_path, monkeypatch):
+    gpath, called = _main_with_glossary(tmp_path, monkeypatch)
+    gpath.write_text("[]\n")
+
+    mine_glossary.main()
+
+    assert gpath.read_text() == "[]\n"
+    assert called == []
+
+
+def test_missing_glossary_is_still_a_new_glossary(tmp_path, monkeypatch):
+    gpath, called = _main_with_glossary(tmp_path, monkeypatch)
+
+    mine_glossary.main()
+
+    assert called, "mining runs when there is no glossary yet"
+    assert gpath.exists()
+    assert "Luffy" in json.loads(gpath.read_text())["names"]
+
+
+def test_a_name_deleted_on_the_glossary_page_is_not_re_mined(tmp_path, monkeypatch):
+    """#385: deletion leaves a tombstone the miner honours, without reusing `known`."""
+    import review_glossary
+
+    cfg = {"show": "Some Show", "names": ["Xalden", "Xbram"]}
+    after_delete, _, _ = review_glossary.apply_op(cfg, {"op": "delete", "key": "names", "term": "Xbram"})
+    text = "I saw Xbram go.\nI saw Xbram run.\nI saw Xbram jump.\nI saw Xcedar go.\nI saw Xcedar run.\nI saw Xcedar jump."
+    out = _run_main(tmp_path, text, monkeypatch, cfg=after_delete)
+    assert "Xbram" not in out["names"]
+    assert "Xcedar" in out["names"]
+    assert "Xbram" not in out.get("known", [])
+
+
+def test_a_malformed_string_deleted_names_is_ignored_by_admit():
+    """C3: a malformed tombstone value must not exclude names by single character."""
+    added, queue = mine_glossary.admit({"X": 4}, {}, {"X"}, 1, set(), set(), deleted="Xold")
+    assert added == ["X"] and queue == {}

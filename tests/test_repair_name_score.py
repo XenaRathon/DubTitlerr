@@ -228,3 +228,51 @@ def test_rescoring_a_run_dir_that_holds_its_detail_file_gives_the_same_counts(tm
         "unchanged_correct": 0,
         "net": -1,
     }
+
+
+def test_caption_labels_and_sound_cues_never_count_as_spoken_names():
+    entries = _entries(_gloss(names=("Alder", "Bramble", "Cinder")))
+    totals, details = rns.score_rows(
+        [
+            {"ref": "[Alder laughs] (Bramble sighs) Cinder runs.", "orig": "Cinder runs.", "out": "Cinder runs."},
+            {"ref": "Alder: Nobody is here.", "orig": "Nobody is here.", "out": "Nobody is here."},
+            {"ref": "(Alder) [Bramble] waits.", "orig": "Someone waits.", "out": "Someone waits."},
+        ],
+        entries,
+    )
+    assert totals == {
+        "fixed": 0,
+        "broken": 0,
+        "inserted": 0,
+        "missed": 0,
+        "unchanged_correct": 1,
+        "net": 0,
+    }
+    assert details[0]["names"] == {"Cinder": "unchanged_correct"}
+    assert details[1]["names"] == {}
+    assert details[2]["names"] == {}
+
+
+def test_spoken_text_strips_brackets_parentheses_and_a_leading_speaker_label():
+    assert rns.spoken_text("[Alder laughing] Alder: (sighs) Alder waits.") == "Alder waits."
+    assert rns.spoken_text("Alder says: wait.") == "Alder says: wait."
+
+
+def test_spacing_plural_and_possessive_listed_name_forms_match():
+    entries = _entries(_gloss(names=("Beastfolk", "Alder", "Joestar")))
+    assert rns.present_indices("The Beast Folk gig.", entries) == {0}
+    assert rns.present_indices("the Joestars arrive", entries) == {2}
+    assert rns.present_indices("Joestar's house", entries) == {2}
+    assert rns.present_indices("Joestars' house", entries) == {2}
+    assert rns.present_indices("Alder's gate", entries) == {1}
+    assert rns.present_indices("Alderwood gate", entries) == set()
+    # A different listed character's full name is not a form of the nickname.
+    nicknames = _entries(_gloss(names=("JoJo", "Jonathan")))
+    assert rns.present_indices("Jonathan's line", nicknames) == {1}
+
+
+def test_singular_and_plural_entries_match_one_occurrence_once():
+    entries = rns.name_list_entries({"names": [{"name": "Joestar"}, {"name": "Joestars"}]})
+    assert rns.present_indices("Stay with the Joestars!", entries) == {1}
+    assert rns.present_indices("Joestar's house", entries) == {0}
+    assert rns.present_indices("Joestar and the Joestars arrive", entries) == {0, 1}

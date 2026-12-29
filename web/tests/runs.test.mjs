@@ -22,6 +22,7 @@ test('statusClass maps each request status to its token', () => {
   assert.equal(statusClass('running'), 'info');
   assert.equal(statusClass('done'), 'ok');
   assert.equal(statusClass('failed'), 'bad');
+  assert.equal(statusClass('removed'), 'muted');
   assert.equal(typeof statusClass('bogus'), 'string');
 });
 

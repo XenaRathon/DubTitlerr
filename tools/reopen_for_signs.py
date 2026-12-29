@@ -42,33 +42,87 @@ Usage
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import recreate_srt  # noqa: E402
-from common import MEDIA_GID, MEDIA_UID, STAMP_SUFFIX, log, read_stamp, write_pending  # noqa: E402
+from common import (  # noqa: E402
+    MEDIA_GID,
+    MEDIA_UID,
+    STAMP_SUFFIX,
+    delivered_sidecar_paths,
+    log,
+    media_path,
+    out_path,
+    read_stamp,
+    recorded_sidecar_path,
+    remove_own_delivered_sidecar,
+    write_pending,
+)
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
 ASS_SUFFIX = ".eng.dubtitles.ass"
 
 
+def _vouched_path(path: str, stem: str, stamp: dict | None) -> bool:
+    """True when the stamp owns this exact file (media or OUTPUT_ROOT spelling), including recorded bytes if hashed."""
+    recorded = recorded_sidecar_path(stem, stamp)
+    if recorded is None:
+        return False
+    accepted = {os.path.abspath(recorded), os.path.abspath(out_path(recorded))}
+    if os.path.abspath(path) not in accepted:
+        return False
+    sha = stamp.get("sidecar_sha256") if isinstance(stamp, dict) else None
+    if isinstance(sha, str) and sha:
+        digest = hashlib.sha256()
+        try:
+            with open(path, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 20), b""):
+                    digest.update(chunk)
+        except OSError:
+            return False
+        return digest.hexdigest() == sha
+    matches = delivered_sidecar_paths(stem, stamp)
+    if matches:
+        if any(os.path.abspath(candidate) == os.path.abspath(path) for candidate in matches):
+            return True
+        try:
+            with open(path, "rb") as f:
+                candidate_bytes = f.read()
+            with open(matches[0], "rb") as f:
+                delivered_bytes = f.read()
+        except OSError:
+            return False
+        return candidate_bytes == delivered_bytes
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return stamp.get("sidecar_size") == st.st_size and stamp.get("sidecar_mtime") == st.st_mtime
+
+
 def find_confs(target: str) -> list[str]:
-    """A conf.json path, or every conf.json under a directory, sorted."""
+    """A conf.json path, or every conf.json under a directory, sorted (media tree and OUTPUT_ROOT mirror)."""
     if os.path.isfile(target):
-        return [target]
-    out = []
-    for dp, _, fns in os.walk(target):
-        out += [os.path.join(dp, f) for f in fns if f.endswith(CONF_SUFFIX)]
-    return sorted(out)
+        return [media_path(target)]
+    target = media_path(target)
+    found = set()
+    for walk_root in dict.fromkeys((target, out_path(target))):
+        if not os.path.isdir(walk_root):
+            continue
+        for dp, _, fns in os.walk(walk_root):
+            found.update(media_path(os.path.join(dp, f)) for f in fns if f.endswith(CONF_SUFFIX))
+    return sorted(found)
 
 
 def process(conf_path: str, apply: bool) -> dict:
     """Re-open one episode. `skip` names why nothing was done, so a run that changes
     nothing says which reason applied rather than reporting a silent success."""
-    stem = conf_path[: -len(CONF_SUFFIX)]
+    stem = media_path(conf_path)[: -len(CONF_SUFFIX)]
     res = {"stem": stem, "skip": None, "stale_ass": False}
     stamp = stem + STAMP_SUFFIX
     if not os.path.exists(stamp):
@@ -77,14 +131,14 @@ def process(conf_path: str, apply: bool) -> dict:
         res["skip"] = "no stamp -- already open"
         return res
 
-    ass = stem + ASS_SUFFIX
+    ass = out_path(stem + ASS_SUFFIX)
     # Counted BEFORE the dry-run return, or a dry run reports "0 stale .ass" when it means
     # "did not look" -- a count that reads as a fact and is not one.
     res["stale_ass"] = os.path.exists(ass)
     if not apply:
         return res
 
-    srt = stem + SRT_SUFFIX
+    srt = out_path(stem + SRT_SUFFIX)
     if recreate_srt.recreate(conf_path) is None and not os.path.exists(srt):
         res["skip"] = "conf.json produced no srt"
         return res
@@ -93,13 +147,28 @@ def process(conf_path: str, apply: bool) -> dict:
     except OSError:
         pass  # non-root, or a filesystem without it
 
+    old_stamp = read_stamp(stamp)
     if res["stale_ass"]:
-        os.remove(ass)
+        if _vouched_path(ass, stem, old_stamp):
+            os.remove(ass)
+        else:
+            # A changed subtitle is somebody's hand edit (or another tool's): keep it as a backup instead of
+            # deleting it. It still has to leave the path mux prefers over the rebuilt .srt.
+            bak = ass + ".bak"
+            n = 0
+            while os.path.lexists(bak):
+                n += 1
+                bak = f"{ass}.bak.{n}"
+            os.rename(ass, bak)
+            log(f"  NOTE: kept the edited {os.path.basename(ass)} as {os.path.basename(bak)}")
+            res["ass_backup"] = bak
 
     # Marker before the stamp drop; bound to the video the old stamp described (or an
     # existing marker when the stamp has no identity), never to a freshly statted video.
-    write_pending(stem, stamp=read_stamp(stamp))
+    write_pending(stem, stamp=old_stamp)
     os.remove(stamp)  # LAST -- see the module docstring
+    # After the stamp drop: a failed stamp removal leaves the delivered sidecar guarded by the valid stamp.
+    remove_own_delivered_sidecar(stem, old_stamp)
     return res
 
 

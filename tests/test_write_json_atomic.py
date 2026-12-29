@@ -205,11 +205,16 @@ def test_mine_glossary_writes_its_glossary_with_a_trailing_newline_and_unicode(m
 def test_glossary_verify_cache_writers_keep_their_bytes(monkeypatch, tmp_path):
     monkeypatch.setattr(glossary_verify, "CACHE_DIR", str(tmp_path))
     monkeypatch.setattr(glossary_verify.time, "time", lambda: 1700000000.0)
-    monkeypatch.setattr(glossary_verify, "_http_json", lambda url: {})
+    monkeypatch.setattr(glossary_verify, "_http_json", lambda url: {"query": {}})
     monkeypatch.setattr(glossary_verify, "parse_allpages", lambda resp: (["Alpha", "Bé"], None))
     assert glossary_verify.fetch_titles("https://w.example/api.php", "Show Key") == ["Alpha", "Bé"]
     got = (tmp_path / "Show_Key.json").read_bytes()
-    assert got == json.dumps({"api": "https://w.example/api.php", "fetched_at": 1700000000.0, "titles": ["Alpha", "Bé"]}).encode()
+    assert (
+        got
+        == json.dumps(
+            {"api": "https://w.example/api.php", "fetched_at": 1700000000.0, "titles": ["Alpha", "Bé"], "aliases": {}}
+        ).encode()
+    )
     monkeypatch.setattr(glossary_verify, "_http_json", lambda url: {"parse": {"wikitext": {"*": "x"}}})
     monkeypatch.setattr(glossary_verify, "plot_section_links", lambda wt: ["Zed"])
     monkeypatch.setattr(glossary_verify, "resolve_redirects", lambda api, links: set(links))

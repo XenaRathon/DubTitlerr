@@ -81,6 +81,7 @@ def test_a_user_reaches_user_routes_and_is_refused_admin_routes(people):
         ("POST", "/api/settings/test"),
         ("POST", "/api/system/restart"),
         ("POST", "/api/requests"),
+        ("DELETE", "/api/requests/20261012T100000Z-12345678"),
         ("PUT", "/api/schedule"),
         ("GET", "/api/users"),
         ("GET", "/api/apikey"),

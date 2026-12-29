@@ -18,6 +18,41 @@ ROOT="${MERGE_ROOTS:-/media/Anime Library}"
 # `sh /app/merge_pass.sh` finds its stages without APP_DIR. container_run.sh still exports it.
 APP="${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" # so inline `python3 -c "import common"` snippets resolve
+# MERGE_ROOTS is a colon-separated list (docs/wiki/Reference.md): run the pass once per root, each in
+# its own subprocess with MERGE_ROOTS set to that root and cwd changed inside the pass, so stages,
+# scope paths and MUX_ROOTS all see the root being walked instead of the whole colon list.
+case "$ROOT" in
+*:*)
+	case "$0" in
+	*/*) _self="$0" ;;
+	*) _self="$(pwd)/$0" ;;
+	esac
+	_rest="$ROOT"
+	_rc=0
+	_ran=0
+	_stopped=0
+	while [ -n "$_rest" ]; do
+		if [ -n "${STOP_FLAG:-}" ] && [ -e "$STOP_FLAG" ]; then
+			_stopped=1
+			echo "MERGE PASS STOPPED (soft stop): not starting the next merge root"
+			break
+		fi
+		_root="${_rest%%:*}"
+		case "$_rest" in
+		*:*) _rest="${_rest#*:}" ;;
+		*) _rest="" ;;
+		esac
+		[ -n "$_root" ] || continue
+		_ran=1
+		MERGE_ROOTS="$_root" sh "$_self" "$@" || _rc=$?
+	done
+	if [ "$_ran" -eq 0 ] && [ "$_stopped" -eq 0 ]; then
+		echo "merge_pass: MERGE_ROOTS='$ROOT' names no root to walk"
+		exit 1
+	fi
+	exit "$_rc"
+	;;
+esac
 # The merge loop's run status (the Runs page's "Now running"): {episode, stage, started_at, updated_at}, or idle between passes, in
 # the directory of HEARTBEAT_PATH. Written whole by common.py, only by this loop, failure-swallowed so it can never stop a pass.
 # run_status STAGE [STEM]
@@ -42,6 +77,16 @@ fi
 if [ -d "${CONFIG_DIR:-/config}" ] && [ -f "$APP/review_requests.py" ]; then
 	python3 "$APP/review_requests.py" write-effective-env "${CONFIG_DIR:-/config}/merge-effective.env" || true
 fi
+# repair_enabled: false only for the registry's explicit off spellings (0, false, no, off, dry-run; any case, surrounding
+# whitespace ignored), like LIBRARY_SWEEP and ACQUIRE_APPLY; unset, empty or anything else keeps the merge pass on.
+repair_enabled() {
+	case "$(printf '%s' "${REPAIR:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')" in
+	0 | false | no | off | dry-run) return 1 ;;
+	*) return 0 ;;
+	esac
+}
+_repair_off=0
+if ! repair_enabled; then _repair_off=1; fi
 # A wrong APP_DIR is a configuration error, not a stage failure: without this check the first episode records a
 # repair "crashed" stage (python3 cannot open repair.py) that keeps every later pass INCOMPLETE until cleared by hand.
 for _stage in repair.py dub_signs_merge.py mux.py; do
@@ -119,6 +164,47 @@ cd "$ROOT" || {
 	echo "merge_pass: missing $ROOT"
 	exit 1
 }
+# OUTPUT_ROOT mirrors the media tree onto another disk; built sidecars and stage records are written there through
+# common.out_path. A file found under _out_root maps back to its media path before video/stamp lookups, and the media
+# tree is still scanned for delivered sidecars and files left beside the video before OUTPUT_ROOT was set.
+_media_pwd=$(pwd)
+_out_root=$(python3 -c "import common,sys; print(common.out_path(sys.argv[1]))" "$_media_pwd" </dev/null 2>/dev/null || printf '%s' "$_media_pwd")
+out_path_for() {
+	_p="$1"
+	if [ "$_out_root" = "$_media_pwd" ]; then
+		printf '%s\n' "$_p"
+		return
+	fi
+	case "$_p" in
+	.) printf '%s\n' "$_out_root" ;;
+	./*) printf '%s/%s\n' "$_out_root" "${_p#./}" ;;
+	/*) case "$_p" in "$_media_pwd"/*) printf '%s/%s\n' "$_out_root" "${_p#"$_media_pwd"/}" ;; *) printf '%s\n' "$_p" ;; esac ;;
+	*) printf '%s/%s\n' "$_out_root" "$_p" ;;
+	esac
+}
+media_rel_of() {
+	_p="$1"
+	if [ "$_out_root" != "$_media_pwd" ]; then
+		case "$_p" in
+		"$_out_root"/*) _p="./${_p#"$_out_root"/}" ;;
+		"$_out_root") _p="." ;;
+		esac
+	fi
+	printf '%s\n' "$_p"
+}
+# Python readers/writers map paths with common.out_path, which matches the configured absolute MEDIA_ROOT. The shell
+# loop works in ./relative paths (cwd is the library root), so convert before handing a stem to Python.
+media_abs() {
+	if [ "$_out_root" = "$_media_pwd" ]; then
+		printf '%s\n' "$1"
+		return
+	fi
+	case "$1" in
+	.) printf '%s\n' "$_media_pwd" ;;
+	./*) printf '%s/%s\n' "$_media_pwd" "${1#./}" ;;
+	*) printf '%s\n' "$1" ;;
+	esac
+}
 # Validate every publish-gate threshold once at pass start: a typo like PUBLISH_GATE_MAX_DUR=7,5 stops the pass
 # before any stage, the same as a bad PUBLISH_GATE. Minimal stub APP_DIRs without the module skip this check.
 _gate_cfg_err=$(python3 -c "import publish_gate,sys; sys.exit(publish_gate.validate_config_cli())" 2>&1)
@@ -194,17 +280,32 @@ fi
 # episode stems from requests that named one. An exact stem is never turned into a folder
 # walk, so a sibling episode's loose sidecar is not touched by a queued Apply rebuild.
 list_sidecars() {
-	if [ "$#" -gt 0 ]; then
-		find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \)
-	fi
-	while IFS= read -r _target; do
-		[ -n "$_target" ] || continue
-		for _suffix in ".eng.dubtitles.srt" ".eng.dubtitles.ass"; do
-			[ -f "$_target$_suffix" ] && printf '%s\n' "$_target$_suffix"
-		done
-	done <<EOF
+	{
+		if [ "$#" -gt 0 ]; then
+			find "$@" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \)
+			if [ "$_out_root" != "$_media_pwd" ]; then
+				for _scan in "$@"; do
+					_outdir=$(out_path_for "$_scan")
+					[ -d "$_outdir" ] && find "$_outdir" -type f \( -name "*.eng.dubtitles.srt" -o -name "*.eng.dubtitles.ass" \)
+				done
+			fi
+		fi
+		while IFS= read -r _target; do
+			[ -n "$_target" ] || continue
+			for _suffix in ".eng.dubtitles.srt" ".eng.dubtitles.ass"; do
+				[ -f "$_target$_suffix" ] && printf '%s\n' "$_target$_suffix"
+				_outfile=$(out_path_for "$_target$_suffix")
+				if [ "$_outfile" != "$_target$_suffix" ] && [ -f "$_outfile" ]; then
+					printf '%s\n' "$_outfile"
+				fi
+			done
+		done <<EOF
 $_exact_targets
 EOF
+	} | while IFS= read -r _p; do
+		[ -n "$_p" ] || continue
+		media_rel_of "$_p"
+	done
 }
 
 list_done() {
@@ -220,15 +321,44 @@ EOF
 }
 
 list_stages_nul() {
-	if [ "$#" -gt 0 ]; then
-		find "$@" -type f -name "*.dubtitles.stages.json" -print0
-	fi
-	while IFS= read -r _target; do
-		[ -n "$_target" ] || continue
-		[ -f "$_target.dubtitles.stages.json" ] && printf '%s\0' "$_target.dubtitles.stages.json"
-	done <<EOF
+	{
+		if [ "$#" -gt 0 ]; then
+			find "$@" -type f -name "*.dubtitles.stages.json" -print0
+			if [ "$_out_root" != "$_media_pwd" ]; then
+				for _scan in "$@"; do
+					_outdir=$(out_path_for "$_scan")
+					[ -d "$_outdir" ] && find "$_outdir" -type f -name "*.dubtitles.stages.json" -print0
+				done
+			fi
+		fi
+		while IFS= read -r _target; do
+			[ -n "$_target" ] || continue
+			[ -f "$_target.dubtitles.stages.json" ] && printf '%s\0' "$_target.dubtitles.stages.json"
+			_outfile=$(out_path_for "$_target.dubtitles.stages.json")
+			if [ "$_outfile" != "$_target.dubtitles.stages.json" ] && [ -f "$_outfile" ]; then
+				printf '%s\0' "$_outfile"
+			fi
+		done <<EOF
 $_exact_targets
 EOF
+	} | python3 -c '
+import os, sys
+try:
+    import common
+    media_path = common.media_path
+except Exception:
+    def media_path(p):
+        return p
+seen = set()
+for b in sys.stdin.buffer.read().split(b"\0"):
+    if not b:
+        continue
+    ap = media_path(os.path.abspath(os.fsdecode(b)))
+    if ap in seen:
+        continue
+    seen.add(ap)
+    sys.stdout.buffer.write(os.fsencode(ap) + b"\0")
+'
 }
 
 run_prune() {
@@ -288,7 +418,7 @@ delivery_state() {
 # later, so the age is re-checked here, where the video is rewritten.
 # Fails closed: an unreadable check is "unknown" and the caller skips the stem.
 waiting_state() {
-	python3 -c 'import review_apply,sys; print(review_apply.waiting_state(sys.argv[1], sys.argv[2]))' "$1" "$ROOT" </dev/null 2>/dev/null || echo "unknown"
+	python3 -c 'import review_apply,sys; print(review_apply.waiting_state(sys.argv[1], sys.argv[2]))' "$1" "$_media_pwd" </dev/null 2>/dev/null || echo "unknown"
 }
 
 # True when this stem was named exactly by a request (an Apply rebuild), rather than found by
@@ -320,6 +450,12 @@ elif [ "$_prune_rc" -ne 0 ]; then
 	echo "WARNING: backup pruning failed (rc=$_prune_rc); continuing"
 fi
 
+_held_file=""
+if [ "$_repair_off" -eq 1 ]; then
+	_held_file="/tmp/merge_pass-held.$$"
+	: >"$_held_file" || _held_file=""
+fi
+
 before=$(list_done "$@" | wc -l)
 # episodes with a sidecar (srt or ass) -> dedup to the stem
 list_sidecars "$@" |
@@ -332,11 +468,12 @@ list_sidecars "$@" |
 		break
 	fi
 	[ -f "$stem.dubtitles.fail" ] && continue # generate crashed on it -> skip
+	_abs=$(media_abs "$stem")
 	# The .srt beside the video may not belong to it: an Apply rebuild runs at the next window,
 	# possibly hours later. Never assemble an old subtitle onto a newer (or vanished) release.
 	# Scoped to a request that named the stem exactly; a sweep's own stems keep their behaviour.
 	if is_exact_target "$stem"; then
-		_wstate=$(waiting_state "$stem")
+		_wstate=$(waiting_state "$_abs")
 		case "$_wstate" in
 		video-newer)
 			echo "skip: $stem's video is newer than its .srt (newer release)"
@@ -355,14 +492,14 @@ list_sidecars "$@" |
 	# Sidecar mode leaves the delivered subtitle beside the video for good (at the default OUTPUT_SUFFIX under the pipeline's own
 	# name), so finding one proves nothing about work waiting. The stamp says which it is. A stem that is already delivered
 	# is skipped without a word; a check that cannot run skips the stem too: assembling and stamping blind is the worse error.
-	state=$(delivery_state "$stem")
+	state=$(delivery_state "$_abs")
 	case "$state" in
 	delivered) continue ;;
 	awaiting-regeneration)
 		# the subtitle beside the video is old output with neither a valid stamp nor a pending marker for this exact video
 		# (a version bump, a mode switch, a replaced video, a removed stamp): generate.py replaces it; assembling it now
 		# would stamp the old bytes current. Say WHY it is held and what to do.
-		reason=$(python3 -c "import common,sys; print(common.delivery_hold_reason(sys.argv[1]) or '')" "$stem" </dev/null 2>/dev/null)
+		reason=$(python3 -c "import common,sys; print(common.delivery_hold_reason(sys.argv[1]) or '')" "$_abs" </dev/null 2>/dev/null)
 		if [ -n "$reason" ]; then
 			echo "skip: $stem is awaiting regeneration — $reason"
 		else
@@ -378,43 +515,57 @@ list_sidecars "$@" |
 	esac
 	# An enforce refusal is keyed on the subtitle bytes and the gate settings; while it holds, skip assembly
 	# (no repair/signs re-run) and mux (no re-gate) until the subtitle, mode or a threshold changes.
-	if [ "${PUBLISH_GATE:-report}" = enforce ] && python3 -c "import publish_gate,sys; sys.exit(0 if publish_gate.refusal_holds(sys.argv[1]) else 1)" "$stem" </dev/null >/dev/null 2>&1; then
+	if [ "${PUBLISH_GATE:-report}" = enforce ] && python3 -c "import publish_gate,sys; sys.exit(0 if publish_gate.refusal_holds(sys.argv[1]) else 1)" "$_abs" </dev/null >/dev/null 2>&1; then
 		echo "skip: $stem publish gate refusal holds (subtitle and settings unchanged)"
 		continue
 	fi
-	if [ ! -f "$stem.eng.dubtitles.ass" ] && [ -f "$stem.eng.dubtitles.srt" ]; then
+	# REPAIR off holds the episode before any stage: no repair, signs or mux, no stage record and no stamp. The
+	# episode stays a work stem and is processed normally when the switch is turned back on at a later pass.
+	if [ "$_repair_off" -eq 1 ]; then
+		echo "merge_pass: REPAIR off, holding $stem"
+		if [ -n "$_held_file" ]; then
+			echo "$stem" >>"$_held_file" || true
+		fi
+		continue
+	fi
+	_built_ass=$(out_path_for "$stem.eng.dubtitles.ass")
+	_built_srt=$(out_path_for "$stem.eng.dubtitles.srt")
+	_legacy_srt="$stem.eng.dubtitles.srt"
+	# A pre-OUTPUT_ROOT raw .srt with a fresh pending marker is still work: repair/signs must run before mux delivers it,
+	# not be skipped just because the mirrored .srt does not exist yet.
+	if [ ! -f "$_built_ass" ] && { [ -f "$_built_srt" ] || [ -f "$_legacy_srt" ]; }; then
 		echo "### assemble $stem"
 		# Drop records from older runs so the crash fallbacks and the gates below only ever see
 		# THIS run's outcome (a stale "ok" would otherwise hide a repair that died silently).
-		python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'repair', 'signs')" "$stem" </dev/null >/dev/null 2>&1 || true
+		python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'repair', 'signs')" "$_abs" </dev/null >/dev/null 2>&1 || true
 		run_status repair "$stem"
-		python3 "$APP/repair.py" "$stem.dubtitles.conf.json" </dev/null
+		python3 "$APP/repair.py" "$_abs.dubtitles.conf.json" </dev/null
 		rc=$?
 		if [ $rc -ne 0 ]; then
-			python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'repair' in common.read_stages(s) else common.write_stage(s, 'repair', 'crashed', 'rc='+rc) or 1)" "$stem" "$rc" </dev/null >/dev/null 2>&1 || true
+			python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'repair' in common.read_stages(s) else common.write_stage(s, 'repair', 'crashed', 'rc='+rc) or 1)" "$_abs" "$rc" </dev/null >/dev/null 2>&1 || true
 			# the fallback's own write can fail (unwritable sidecar): no record at all is a failure
-			if ! has_record "$stem" repair; then
+			if ! has_record "$_abs" repair; then
 				echo "skip mux: repair crashed (no record)"
 				continue
 			fi
 		fi
-		bad=$(stage_failure "$stem" repair)
+		bad=$(stage_failure "$_abs" repair)
 		if [ -n "$bad" ]; then
 			echo "skip mux: repair failed ($bad)" # the .srt stays, no .ass: the next pass retries
 			continue
 		fi
 		run_status signs "$stem"
-		python3 "$APP/dub_signs_merge.py" "$stem.eng.dubtitles.srt" </dev/null
+		python3 "$APP/dub_signs_merge.py" "$_abs.eng.dubtitles.srt" </dev/null
 		rc=$?
 		if [ $rc -ne 0 ]; then
-			python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'signs' in common.read_stages(s) else common.write_stage(s, 'signs', 'crashed', 'rc='+rc) or 1)" "$stem" "$rc" </dev/null >/dev/null 2>&1 || true
+			python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'signs' in common.read_stages(s) else common.write_stage(s, 'signs', 'crashed', 'rc='+rc) or 1)" "$_abs" "$rc" </dev/null >/dev/null 2>&1 || true
 			# the fallback's own write can fail (unwritable sidecar): no record at all is a failure
-			if ! has_record "$stem" signs; then
+			if ! has_record "$_abs" signs; then
 				echo "skip mux: signs crashed (no record)"
 				continue
 			fi
 		fi
-		bad=$(stage_failure "$stem" signs)
+		bad=$(stage_failure "$_abs" signs)
 		if [ -n "$bad" ]; then
 			echo "skip mux: signs failed ($bad)"
 			continue
@@ -424,20 +575,29 @@ list_sidecars "$@" |
 		echo "skip mux: soft stop (the assembled sidecar waits for the next pass)"
 		continue
 	fi
-	video=$(python3 -c "import common,sys; print(common.find_video(sys.argv[1]) or '')" "$stem" </dev/null 2>/dev/null)
+	video=$(python3 -c "import common,sys; print(common.find_video(sys.argv[1]) or '')" "$_abs" </dev/null 2>/dev/null)
 	if [ -n "$video" ]; then # mux the video (root); embeds + stamps
 		run_status mux "$stem"
-		python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'mux')" "$stem" </dev/null >/dev/null 2>&1 || true
+		python3 -c "import common,sys; common.clear_stage(sys.argv[1], 'mux')" "$_abs" </dev/null >/dev/null 2>&1 || true
 		# MUX_ROOTS for this one command only (not exported to repair.py or dub_signs_merge.py): the library this pass works on,
 		# so mux.py's per-backup free-space check looks in the right tree even when MERGE_ROOTS is not in the environment
 		MUX_ROOTS="$ROOT" python3 "$APP/mux.py" --apply "$video" </dev/null
 		rc=$?
 		if [ $rc -ne 0 ]; then
-			python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'mux' in common.read_stages(s) else common.write_stage(s, 'mux', 'crashed', 'rc='+rc) or 1)" "$stem" "$rc" </dev/null >/dev/null 2>&1 || true
+			python3 -c "import common,sys; s=sys.argv[1]; rc=sys.argv[2]; sys.exit(0 if 'mux' in common.read_stages(s) else common.write_stage(s, 'mux', 'crashed', 'rc='+rc) or 1)" "$_abs" "$rc" </dev/null >/dev/null 2>&1 || true
 		fi
 	fi
 done
 after=$(list_done "$@" | wc -l)
+
+if [ "$_repair_off" -eq 1 ]; then
+	_held_n=0
+	if [ -n "$_held_file" ] && [ -f "$_held_file" ]; then
+		_held_n=$(wc -l <"$_held_file" | tr -d ' ')
+	fi
+	echo "merge_pass: REPAIR off, held ${_held_n:-0} episodes"
+	[ -n "$_held_file" ] && rm -f "$_held_file"
+fi
 
 if [ "$after" -gt "$before" ] && [ -n "${PLEX_TOKEN:-}" ]; then
 	echo "muxed $((after - before)) new episode(s) -> refreshing Plex"

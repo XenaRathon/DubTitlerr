@@ -761,6 +761,36 @@ def test_acquire_reports_tier_b_adjudications(tmp_path, monkeypatch):
     assert rep["tier_b"] == {"Kasumi": "Misty"}
 
 
+def test_acquire_passes_cached_aliases_and_page_types_to_tier_b_candidates(tmp_path, monkeypatch):
+    gp = tmp_path / "One Pace.json"
+    gp.write_text(json.dumps({"show": "One Pace"}))
+    _write_conf(tmp_path, "Ep01", ["I saw Sunday walk.", "I saw Sunday again.", "I saw Sunday thrice."] * 3)
+    aliases = {"Miss All Sunday": "Robin"}
+    page_types = {"Robin": "character"}
+    monkeypatch.setattr(ga.glossary_verify, "resolve_wiki", lambda *a, **k: "https://x/api.php")
+    monkeypatch.setattr(ga.glossary_verify, "fetch_titles", lambda *a, **k: ["Robin"])
+    monkeypatch.setattr(ga.glossary_verify, "wiki_metadata", lambda *a, **k: (aliases, page_types))
+    real_candidates = ga.glossary_verify.candidates
+    calls = []
+
+    def recording(term, titles, k=ga.glossary_verify.TOPK, aliases=None, page_types=None):
+        calls.append((term, aliases, page_types))
+        return real_candidates(term, titles, k=k, aliases=aliases, page_types=page_types)
+
+    monkeypatch.setattr(ga.glossary_verify, "candidates", recording)
+    seen_cands = {}
+
+    def fake_adjudicate(term, cands, show):
+        seen_cands[term] = list(cands)
+        return {"canonical": "Robin", "confidence": "high", "dub_note": ""}
+
+    monkeypatch.setattr(ga.glossary_verify, "adjudicate", fake_adjudicate)
+    rep = ga.acquire(str(gp), str(tmp_path), apply=False)
+    assert calls == [("Sunday", aliases, page_types)]
+    assert "Robin" in seen_cands["Sunday"]
+    assert rep["tier_b"] == {"Sunday": "Robin"}
+
+
 def test_c1_acquire_rejects_a_tier_b_canonical_that_is_not_a_real_wiki_title(tmp_path, monkeypatch):
     # C1 reproduction: the reviewer's exact scenario. adjudicate() returns free-form model
     # text carrying a parenthetical -- never a real title on this wiki -- and it must NOT
@@ -1863,6 +1893,7 @@ def test_a_human_accepting_a_conflict_flag_overrides_the_curated_fix():  # guard
     assert "Edimon" not in g.get("flagged", {})
     assert "Edimon" not in g.get("known", [])
 
+
 # --- round 2: case-insensitive keys, human-approved fixes, both-states, hand edits ---------
 
 
@@ -2051,3 +2082,86 @@ def test_a_decision_reuses_the_stored_keys_case():
     gloss = {"show": "S", "hard_fixes": {"zolo": "Old"}, "flagged": {"zolo": {"reason": "x", "canonical": "Zoro"}}}
     g = ga.record_decision(gloss, "Zolo", accept=True)
     assert list(g["hard_fixes"]) == ["zolo"] and list(g["acquired"]) == ["zolo"]
+
+
+def test_acquire_tier_b_skips_a_rejected_settled_term(tmp_path, monkeypatch):
+    """#385: a term a person rejected (now in `known`) is not re-flagged by tier B."""
+    gp = tmp_path / "One Pace.json"
+    gp.write_text(json.dumps({"show": "One Pace", "known": ["Kasumi"]}))
+    _write_conf(tmp_path, "Ep01", ["I saw Kasumi walk.", "I saw Kasumi again.", "I saw Kasumi thrice."] * 3)
+    monkeypatch.setattr(ga.glossary_verify, "resolve_wiki", lambda *a, **k: "https://x/api.php")
+    monkeypatch.setattr(ga.glossary_verify, "fetch_titles", lambda *a, **k: ["Shirahoshi", "Misty"])
+    called = []
+    monkeypatch.setattr(
+        ga.glossary_verify,
+        "adjudicate",
+        lambda term, *a, **k: called.append(term) or {"canonical": "Misty", "confidence": "high", "dub_note": ""},
+    )
+    rep = ga.acquire(str(gp), str(tmp_path), apply=True)
+    assert called == [] and rep["tier_b"] == {}
+    assert "Kasumi" not in json.loads(gp.read_text()).get("flagged", {})
+
+
+def test_acquire_tier_b_does_not_replace_another_producers_flag(tmp_path, monkeypatch):
+    """#385: tier B may not overwrite a flag another producer already owns."""
+    gp = tmp_path / "One Pace.json"
+    orig_flags = {"Kasumi": {"reason": "common-word", "canonical": "Kasumi"}}
+    gp.write_text(json.dumps({"show": "One Pace", "flagged": orig_flags}))
+    _write_conf(tmp_path, "Ep01", ["I saw Kasumi walk.", "I saw Kasumi again.", "I saw Kasumi thrice."] * 3)
+    monkeypatch.setattr(ga.glossary_verify, "resolve_wiki", lambda *a, **k: "https://x/api.php")
+    monkeypatch.setattr(ga.glossary_verify, "fetch_titles", lambda *a, **k: ["Shirahoshi", "Misty"])
+    monkeypatch.setattr(
+        ga.glossary_verify, "adjudicate", lambda *a, **k: {"canonical": "Misty", "confidence": "high", "dub_note": ""}
+    )
+    rep = ga.acquire(str(gp), str(tmp_path), apply=True)
+    assert rep["tier_b"] == {"Kasumi": "Misty"}
+    assert json.loads(gp.read_text())["flagged"]["Kasumi"] == orig_flags["Kasumi"]
+
+
+def test_context_lines_matches_whole_words_for_words_with_punctuation(tmp_path):
+    """#392: the faster matcher keeps whole-word semantics for hyphen, apostrophe and multi-word terms."""
+    _write_conf(
+        tmp_path,
+        "Ep01",
+        [
+            "I saw Kin'emon and Xorvax-Kid today.",
+            "Kinemon and Xorvax and Roronoa Zoro walked.",
+            "Roronoa  Zoro and Kinemonx are not hits.",
+        ],
+    )
+    ctx = ga.context_lines(str(tmp_path), ["Kin'emon", "Xorvax-Kid", "Roronoa Zoro", "Kinemon", "Xorvax"])
+    assert ctx["Kin'emon"] == ["I saw Kin'emon and Xorvax-Kid today."]
+    assert ctx["Xorvax-Kid"] == ["I saw Kin'emon and Xorvax-Kid today."]
+    assert ctx["Roronoa Zoro"] == ["Kinemon and Xorvax and Roronoa Zoro walked."]
+    assert ctx["Kinemon"] == ["Kinemon and Xorvax and Roronoa Zoro walked."]
+    assert ctx["Xorvax"] == ["I saw Kin'emon and Xorvax-Kid today.", "Kinemon and Xorvax and Roronoa Zoro walked."]
+
+
+def test_context_lines_scales_with_lines_plus_terms(tmp_path):
+    """#392: 4,000 terms over 20,000 lines must not be a lines x terms regex scan (was ~13 s).
+
+    Most terms never occur, as rare names do, so filled terms cannot shrink the old per-term scan."""
+    import time
+
+    lines = [f"I saw Token{i % 100} and Persona today." for i in range(20000)]
+    _write_conf(tmp_path, "Ep01", lines)
+    tokens = [f"Token{i}" for i in range(3999)] + ["Persona"]
+    start = time.monotonic()
+    ctx = ga.context_lines(str(tmp_path), tokens, limit=1)
+    elapsed = time.monotonic() - start
+    assert ctx["Token23"] == ["I saw Token23 and Persona today."]
+    assert ctx["Token3000"] == []
+    assert elapsed < 3.0, f"context_lines took {elapsed:.1f}s for 4,000 terms over 20,000 lines"
+
+
+def test_context_lines_stays_linear_when_one_term_never_fills(tmp_path):
+    """#392: the early-exit check must not rescan every filled term after each line (was ~2 s)."""
+    import time
+
+    _write_conf(tmp_path, "Ep01", [f"I saw Token{i % 3999} today." for i in range(20000)])
+    tokens = [f"Token{i}" for i in range(3999)] + ["Absent"]
+    start = time.monotonic()
+    ctx = ga.context_lines(str(tmp_path), tokens, limit=1)
+    elapsed = time.monotonic() - start
+    assert ctx["Token3998"] == ["I saw Token3998 today."] and ctx["Absent"] == []
+    assert elapsed < 0.7, f"context_lines took {elapsed:.1f}s with 3,999 filled terms and one absent"

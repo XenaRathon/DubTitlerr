@@ -89,3 +89,15 @@ def test_other_reasons_keep_their_behaviour(monkeypatch):
     g = base(names=["Drake"], flagged={"Drake": {"reason": "low-confidence", "canonical": "X Drake"}})
     out = ga.record_decision(g, "Drake", accept=True)
     assert out["flagged"]["Drake"]["reason"] == "unsafe-canonical-rejected" and "X Drake" not in out["names"] + out["phrases"]
+
+
+def test_accepting_a_non_wiki_candidate_respelling_is_refused():
+    """#417: a yes on a respelling the wiki never offered must not become a show-wide hard fix."""
+    g = base(
+        names=["Zorvax"],
+        flagged={"Zorvax": {"reason": "not-a-wiki-candidate", "canonical": "Zorvaks"}},
+    )
+    assert ga.accept_effect("Zorvax", g["flagged"]["Zorvax"]) == "refused"
+    out = ga.record_decision(g, "Zorvax", accept=True)
+    assert "Zorvax" not in out.get("hard_fixes", {}) and "Zorvaks" not in out.get("names", []) + out.get("phrases", [])
+    assert out["flagged"]["Zorvax"]["reason"] == "unsafe-canonical-rejected"

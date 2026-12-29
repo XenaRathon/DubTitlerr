@@ -56,8 +56,9 @@ the show.
 ## What it does not do
 
 - It does not translate. It transcribes English audio.
-- It does not proofread. The review queue holds the lines the pipeline **doubted** — the ones
-  it was confident about were never shown to anyone, and some are wrong.
+- It does not proofread. The review queue holds only the lines the pipeline **doubted**. Some of
+  the lines it was confident about are wrong too; **Show all lines** on an episode's review page
+  lets you check them.
 - It does not redeliver an episode because you saved a verdict. That is a separate button, on
   purpose.
 - It does not rewrite your videos unless you set `OUTPUT_MODE=mux`.
@@ -75,24 +76,26 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.2` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.4` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.2
+## What's new in 0.5.4
 
-0.5.2 is a patch release. Speech recognition defaults to local faster-whisper, and existing subtitles and stamps are unchanged. Coming from 0.5.0 or earlier? Read the [0.5.1](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) and [0.5.0](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) changelog sections too: 0.5.1 changed how a rebuild treats your review decisions, and 0.5.0 added opt-in Gemini speech recognition.
+0.5.4 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. If you run your own compose file, add `stop_grace_period: 15m` to the `dubtitlerr` service first. Coming from an older version? Read the [0.5.3](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) notes and earlier too.
 
-- **Your own wording is not refused for reading speed.** A correction or forced wording you type may read faster than the usual limit. Line length, line count and the card's character limit still apply, and machine proposals keep the reading-speed limit.
-- **An old subtitle is never passed off as current.** If a video is replaced or a stamp is removed, the subtitle beside it is held as `awaiting regeneration` until it is replaced. A replaced video is transcribed again, for that one episode only. A sidecar with no stamp is rebuilt from stored words when they are usable (no GPU, nothing re-transcribed in bulk). When there are no usable words, the episode stays held, the log says `HELD`, and the status page says to remove the sidecar so the episode is transcribed again.
-- **The review server stops promptly** on `docker stop`, including in a review-only container.
-- **No credentials in the settings report.** A URL value with a user name or password has the credentials removed and the rest shown. A value it cannot parse, or one that carries user info without `scheme://`, shows as `[unparseable url]`.
-- **Known issue.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
+- **Check a whole episode.** Review every spoken line and declare the episode fully reviewed. Saved changes whose line no longer exists are listed for you to discard ([how to](How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed), [#270](https://github.com/XenaRathon/DubTitlerr/issues/270)).
+- **Take back a queued request.** Administrators can [remove it](How-To-Guides.md#remove-a-queued-request) before it starts ([#45](https://github.com/XenaRathon/DubTitlerr/issues/45)).
+- **Safer redos.** A failed transcription, or a video replaced mid-transcription, no longer costs you the subtitle you had ([#369](https://github.com/XenaRathon/DubTitlerr/issues/369), [#368](https://github.com/XenaRathon/DubTitlerr/issues/368)).
+- **Stops wait for the current episode.** The supplied `compose.yaml` now allows 15 minutes ([#375](https://github.com/XenaRathon/DubTitlerr/issues/375)).
+- **Safer publishing.** The subtitle publisher works in a temporary copy of your checkout and leaves your own files alone.
 
-The [0.5.2 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#052---2026-12-27) has the full list.
+The [0.5.4 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#054---2026-12-29) has the full list.
+
+---
 
 ## Roadmap
 
@@ -109,7 +112,7 @@ The [0.5.2 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGEL
   examples in these docs. The pipeline reads whatever is mounted at `GLOSSARY_DIR` and never
   the copy in its own source tree, so the shared repository is the one to install.
 
-- **A state database** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library. 0.5.0 adds the storage module, but nothing in the pipeline uses it yet.
+- **A state database** - progress and delivery state live in sidecar files and stamps beside each video. A database would answer "what is done" without walking the library. The storage module and `state_store.py` commands to import and export the existing files are there, but the pipeline does not use the database yet.
 - **Download-first community, 1.0** - 1.0 is the point where you can download a community glossary
   and finished subtitles instead of building everything yourself. The glossary repository
   above is the first piece.
@@ -117,8 +120,6 @@ The [0.5.2 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGEL
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
-- **Remove a queued request** - queued requests can be added but not withdrawn yet. The Runs page
-  should let you remove one before it starts.
 - **Wiki scope for more shows** - the scoped wiki lookup is built and tested live against Naruto,
   Pokémon and two one-season shows. What is left is trying it on each show's real library and
   writing the `wiki_scope` block for the shows people actually run.

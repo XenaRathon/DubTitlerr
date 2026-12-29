@@ -67,6 +67,20 @@
     if (!quiet) {
       loading = true;
       errorMsg = '';
+      version = '';
+      names = [];
+      phrases = [];
+      hardFixes = {};
+      wiki = '';
+      if (clearForm) {
+        wikiDraft = '';
+        wikiResult = null;
+        editTerm = null;
+        newTerm = '';
+        newValue = '';
+        editDraft = '';
+        editValue = '';
+      }
     }
     try {
       const data = (await api('/api/glossary?show=' + encodeURIComponent(show))) as {

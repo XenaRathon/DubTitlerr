@@ -45,6 +45,8 @@
     created_at: string | null;
     finished_at: string | null;
     error: string | null;
+    removed_by?: string | null;
+    removed_at?: string | null;
   }
 
   /** One loop's row from GET /api/runs/current (the server's words; describeRun reads them). */
@@ -75,6 +77,7 @@
   let requests = $state<RunRequest[]>([]);
   let loading = $state(false);
   let queuing = $state(false);
+  let removing = $state<string | null>(null);
   let loadSeq = 0;
   let pollTimer = 0;
   let errorMsg = $state('');
@@ -157,6 +160,32 @@
       else errorMsg = exc instanceof Error ? exc.message : 'Could not queue the run.';
     } finally {
       queuing = false;
+    }
+    await tick();
+    document.getElementById('runs-result')?.focus();
+  }
+
+  async function removeRequest(req: RunRequest) {
+    if (removing) return;
+    if (!window.confirm(`Remove queued request ${shortId(req.id)} for ${req.show}?`)) return;
+    errorMsg = '';
+    statusMsg = '';
+    removing = req.id;
+    try {
+      await api(`/api/requests/${encodeURIComponent(req.id)}`, { method: 'DELETE' });
+      statusMsg = `Removed ${shortId(req.id)}.`;
+      await load();
+    } catch (exc) {
+      if (exc instanceof ApiError) {
+        const payload = exc.payload as { error?: unknown };
+        const detail = typeof payload?.error === 'string' ? payload.error : '';
+        errorMsg =
+          exc.status === 409 && detail
+            ? `Could not remove: ${detail}.`
+            : describeError(exc.status, exc.payload as { error?: unknown; existing_id?: unknown });
+      } else errorMsg = exc instanceof Error ? exc.message : 'Could not remove the request.';
+    } finally {
+      removing = null;
     }
     await tick();
     document.getElementById('runs-result')?.focus();
@@ -374,6 +403,7 @@
             <th scope="col">Created</th>
             <th scope="col">Finished</th>
             <th scope="col">Error</th>
+            {#if isAdmin(role)}<th scope="col">Actions</th>{/if}
           </tr>
         </thead>
         <tbody>
@@ -387,9 +417,26 @@
               <td>{formatWhen(req.created_at)}</td>
               <td>{formatWhen(req.finished_at)}</td>
               <td>{req.error ?? '—'}</td>
+              {#if isAdmin(role)}
+                <td>
+                  {#if req.status === 'pending'}
+                    <button
+                      class="secondary"
+                      type="button"
+                      disabled={removing !== null}
+                      aria-label={`Remove request ${shortId(req.id)}`}
+                      onclick={() => void removeRequest(req)}
+                    >
+                      Remove
+                    </button>
+                  {:else}
+                    <span class="runs-quiet">—</span>
+                  {/if}
+                </td>
+              {/if}
             </tr>
           {:else}
-            <tr><td class="empty-row" colspan="8">No requests yet.</td></tr>
+            <tr><td class="empty-row" colspan={isAdmin(role) ? 9 : 8}>No requests yet.</td></tr>
           {/each}
         </tbody>
       </table>

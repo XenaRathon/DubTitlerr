@@ -12,8 +12,10 @@ that matches the episode's current video is the same claim mux.py itself relies 
 a re-mux -- "this episode's dubtitle track is the one actually in the file". Every episode
 that passes is exported with `"status": "unreviewed"` in its manifest entry, or
 `"partially_reviewed"` when at least one human verdict names a line the episode contains
-(queued, settled before queueing, or never opened); nothing is marked complete `"reviewed"`
-yet, because unflagged lines may still need fixes.
+(queued, settled before queueing, or never opened); a manifest entry already marked
+`"reviewed"` is never lowered, and a missing or unreadable decision store keeps existing
+statuses unchanged with a warning rather than relabelling episodes. Nothing new is marked
+complete `"reviewed"` yet, because unflagged lines may still need fixes.
 The repository README says so up front. Decision 11 is untouched; export_reviewed.py's
 stricter manifest remains the tool for a future reviewed release.
 
@@ -91,6 +93,10 @@ LEGACY_ASS_SUFFIX = ".ass"
 SRT_SUFFIX = ".srt"
 GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 XZ_PRESET = 6
+
+
+class PublishedFilesRestoreError(RuntimeError):
+    """A rollback of already-published files failed; the show must fail and be cleaned up."""
 
 
 def compress_ass(data: bytes) -> bytes:
@@ -208,6 +214,59 @@ def _write_temp_bytes(final_path: str, data: bytes) -> str:
     return tmp
 
 
+def _snapshot_published_targets(out_root: str, show: str, season: str, title: str) -> dict:
+    """Read the currently published files for one episode so a failed export or manifest
+    write can put them back byte-for-byte. Paths absent before are recorded as None so a
+    partial export removes anything it created. Raises OSError when an existing file cannot
+    be read (better to skip the episode than replace a file we cannot restore)."""
+    snapshot = {}
+    for suffix in (ASS_SUFFIX, SRT_SUFFIX, LEGACY_ASS_SUFFIX):
+        try:
+            path = _safe_join_under(out_root, show, season, title + suffix)
+        except ValueError:
+            continue
+        if os.path.islink(path):
+            continue
+        try:
+            with open(path, "rb") as handle:
+                snapshot[path] = handle.read()
+        except FileNotFoundError:
+            snapshot[path] = None
+        except OSError as exc:
+            raise OSError(f"cannot read published file {path} for backup: {exc}") from exc
+    return snapshot
+
+
+def _restore_published_targets(snapshot: dict) -> None:
+    """Put one episode's published files back to the snapshot (absent stays absent).
+
+    A restore that fails leaves published files inconsistent with the manifest, so it
+    raises PublishedFilesRestoreError instead of being swallowed: main exits non-zero
+    and publish_subtitles.sh restores the show's publisher-owned paths from HEAD."""
+    errors = []
+    for path, data in snapshot.items():
+        if data is None:
+            if os.path.lexists(path) and not os.path.islink(path):
+                try:
+                    os.remove(path)
+                except OSError as exc:
+                    errors.append(f"{path}: {exc}")
+            continue
+        try:
+            tmp = _write_temp_bytes(path, data)
+            try:
+                os.replace(tmp, path)
+            except BaseException:
+                _remove_quietly(tmp)
+                raise
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+    if errors:
+        detail = "; ".join(errors)
+        print(f"export: cannot restore published file: {detail}", file=sys.stderr)
+        raise PublishedFilesRestoreError(f"cannot restore published files: {detail}")
+
+
 def show_for(stem: str) -> str:
     """Derive the display show from the episode's grandparent directory, matching
     export_reviewed.py's own show_for."""
@@ -255,11 +314,15 @@ def completed_episodes(show: str, media_root: str, store: dict | None = None) ->
     """Every stem in `show` whose stamp describes the current video, records a delivery mode
     (mux or sidecar) and is current in both build tiers -- plus an older-text-version stamp
     when a human review changed that episode's text (``store`` supplies the verdicts). ONE
-    `os.walk` of media_root -- review_server measures this walk at 297s for 989 episodes over
-    a network mount, so a second pass would double a five-minute operation to produce nothing
-    new (same reasoning as export_reviewed.py's own single-walk test)."""
+    `os.walk`, of `media_root/<show>` only: the publisher calls this once per show, and
+    review_server measures a library walk at 297s for 989 episodes over a network mount. A
+    show folder that is a symlink, or a name that would leave the library, yields nothing."""
+    try:
+        show_dir = _safe_join_under(media_root, show)  # os.walk would follow a symlink given as its top
+    except ValueError:
+        return []
     stems = []
-    for root, _dirs, files in os.walk(media_root):
+    for root, _dirs, files in os.walk(show_dir):
         for filename in files:
             if not filename.endswith(STAMP_SUFFIX):
                 continue
@@ -625,7 +688,7 @@ def export_episode(
         return None
 
     if not backfill and store is not None:
-        status = _backfill_status(stem, store)
+        status = _status_for_episode(stem, store, status)
 
     sidecar_path = None
     delivered_srt_bytes = None
@@ -765,6 +828,14 @@ def export_episode(
         )
         return None
 
+    try:
+        published_backup = _snapshot_published_targets(out_root, show, season, episode_title)
+    except OSError as exc:
+        print(
+            f"export: {episode_title}: cannot snapshot published files: {exc}; keeping existing published files",
+            file=sys.stderr,
+        )
+        return None
     temp_xz = None
     temp_srt = None
     try:
@@ -788,43 +859,49 @@ def export_episode(
                 temp_srt = None
         except OSError as exc:
             print(
-                f"export: {episode_title}: cannot publish output: {exc}; keeping existing published files",
+                f"export: {episode_title}: cannot publish output: {exc}; restoring existing published files",
                 file=sys.stderr,
             )
+            _restore_published_targets(published_backup)
+            print(f"export: {episode_title}: keeping existing published files", file=sys.stderr)
             return None
     finally:
         if temp_xz is not None:
             _remove_quietly(temp_xz)
         if temp_srt is not None:
             _remove_quietly(temp_srt)
-    _remove_quietly(legacy_ass_path)
-    if compressed is None:
-        _remove_quietly(ass_xz_path)
+    try:
+        _remove_quietly(legacy_ass_path)
+        if compressed is None:
+            _remove_quietly(ass_xz_path)
 
-    rel_base = f"subtitles/{show}/{season}/{episode_title}"
-    files = {
-        "ass": (
-            {
-                "path": rel_base + ASS_SUFFIX,
-                "sha256": _sha256_bytes(compressed),
-                "uncompressed_sha256": _sha256_bytes(ass_bytes),
-            }
-            if compressed is not None
-            else None
-        ),
-        "srt": ({"path": rel_base + SRT_SUFFIX, "sha256": _sha256_bytes(srt_bytes)} if srt_bytes is not None else None),
-    }
-    return manifest_entry(
-        stem,
-        show,
-        season,
-        episode_title,
-        probe(video),
-        status=status,
-        sha256=content_hash(ass_text, srt_hash_text),
-        source=source_fingerprint(stem),
-        files=files,
-    )
+        rel_base = f"subtitles/{show}/{season}/{episode_title}"
+        files = {
+            "ass": (
+                {
+                    "path": rel_base + ASS_SUFFIX,
+                    "sha256": _sha256_bytes(compressed),
+                    "uncompressed_sha256": _sha256_bytes(ass_bytes),
+                }
+                if compressed is not None
+                else None
+            ),
+            "srt": ({"path": rel_base + SRT_SUFFIX, "sha256": _sha256_bytes(srt_bytes)} if srt_bytes is not None else None),
+        }
+        return manifest_entry(
+            stem,
+            show,
+            season,
+            episode_title,
+            probe(video),
+            status=status,
+            sha256=content_hash(ass_text, srt_hash_text),
+            source=source_fingerprint(stem),
+            files=files,
+        )
+    except BaseException:
+        _restore_published_targets(published_backup)
+        raise
 
 
 def read_manifest(path: str) -> dict:
@@ -1160,6 +1237,18 @@ def _backfill_status(stem: str, store: dict | None) -> str:
     return "partially_reviewed" if (store is not None and episode_verdict_count(stem, store)) else "unreviewed"
 
 
+def _status_for_episode(stem: str, store, prior_status) -> str:
+    """Review status for one episode. `reviewed` is never lowered, and when the decision
+    store did not load (`store is None`) the existing status is kept rather than relabelled
+    from an empty fallback; recomputation happens only from a loaded store."""
+    prior_status = prior_status if isinstance(prior_status, str) and prior_status else "unreviewed"
+    if prior_status == "reviewed":
+        return "reviewed"
+    if store is None:
+        return prior_status
+    return "partially_reviewed" if episode_verdict_count(stem, store) else "unreviewed"
+
+
 def _published_files_exist(out_root: str, entry: dict) -> bool:
     """True while the repository still carries either file for this manifest entry."""
     show, season, title = entry.get("show", ""), entry.get("season", ""), entry.get("episode_title", "")
@@ -1173,7 +1262,7 @@ def _published_files_exist(out_root: str, entry: dict) -> bool:
     return False
 
 
-def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw) -> tuple:
+def plan_export(stems: list, out_root: str, published: dict, *, store=None, persist=None, **kw) -> tuple:
     """(entries, stats). Exports each stem and classifies it against the previous manifest.
 
     `unchanged` episodes are skipped BEFORE the ffprobe/ffmpeg extraction: their muxed video
@@ -1184,8 +1273,15 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
     `rederived` means the video WAS re-muxed but the published bytes came out identical --
     the case a TEXT_VERSION bump creates for every show it does not actually affect. Those
     keep their existing files and produce no repository churn. Review status is recomputed
-    from the decision store even when `source` is unchanged; a status-only change rewrites
-    the manifest entry and counts as `updated`."""
+    from a loaded decision store even when `source` is unchanged; a status-only change
+    rewrites the manifest entry and counts as `updated`. A missing/unreadable store
+    (`store is None`) never relabels anything, and `reviewed` is never lowered.
+
+    A per-episode error (for example an unreadable review queue) is caught and counted as
+    `skipped`, leaving that episode's published files and manifest entry untouched. When
+    `persist` is given it is called with the current full manifest after every episode lands
+    (and after stale entries are dropped); if it raises, the files changed for that episode
+    are restored before the exception propagates."""
     entries, stats = (
         [],
         {
@@ -1199,14 +1295,20 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
         },
     )
     published_once = set()
+    manifest_map = dict(published)
     # Sorted, because two encodes of one episode publish ONE name and the walk order must
     # not decide which: an alternating winner republishes the pair on every sweep forever.
     for stem in sorted(stems):
-        key = entry_key(
-            show_for(stem),
-            os.path.basename(os.path.dirname(stem)),
-            published_title(os.path.basename(stem)),
-        )
+        try:
+            key = entry_key(
+                show_for(stem),
+                os.path.basename(os.path.dirname(stem)),
+                published_title(os.path.basename(stem)),
+            )
+        except Exception as exc:
+            print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+            stats["skipped"] += 1
+            continue
         if key in published_once:
             # A second library file for an episode already published this run -- they differ
             # only in release tags, which is exactly what published_title drops. Measured
@@ -1214,26 +1316,70 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
             stats["duplicate"] += 1
             continue
         prior = published.get(key)
-        if prior and prior.get("source") and prior["source"] == source_fingerprint(stem):
-            status = prior.get("status", "unreviewed")
-            if store is not None:
-                recomputed = "partially_reviewed" if episode_verdict_count(stem, store) else "unreviewed"
-                if recomputed != status:
-                    entries.append(dict(prior, status=recomputed))
-                    published_once.add(key)
-                    stats["updated"] += 1
-                    continue
+        try:
+            source = source_fingerprint(stem)
+        except Exception as exc:
+            print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+            stats["skipped"] += 1
+            continue
+        if prior and prior.get("source") and prior["source"] == source:
+            prior_status = prior.get("status", "unreviewed")
+            try:
+                status = _status_for_episode(stem, store, prior_status)
+            except Exception as exc:
+                print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+                stats["skipped"] += 1
+                continue
+            if status != prior_status:
+                updated_entry = dict(prior, status=status)
+                new_map = dict(manifest_map)
+                new_map[key] = updated_entry
+                if persist is not None:
+                    persist(list(new_map.values()))
+                manifest_map = new_map
+                entries.append(updated_entry)
+                published_once.add(key)
+                stats["updated"] += 1
+                continue
             entries.append(prior)
             published_once.add(key)
             stats["unchanged"] += 1
             continue
-        status = "partially_reviewed" if (store is not None and episode_verdict_count(stem, store)) else "unreviewed"
-        entry = export_episode(stem, out_root, status=status, store=store, **kw)
+        show = show_for(stem)
+        season = os.path.basename(os.path.dirname(stem))
+        title = published_title(os.path.basename(stem))
+        try:
+            status = _status_for_episode(stem, store, prior.get("status", "unreviewed") if prior else "unreviewed")
+            snapshot = _snapshot_published_targets(out_root, show, season, title)
+        except Exception as exc:
+            print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+            stats["skipped"] += 1
+            continue
+        try:
+            entry = export_episode(stem, out_root, status=status, store=store, **kw)
+        except PublishedFilesRestoreError:
+            raise
+        except Exception as exc:
+            print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+            _restore_published_targets(snapshot)
+            stats["skipped"] += 1
+            continue
         if entry is None:
+            # export_episode rolls back its own partial replace and leaves existing files
+            # untouched on every early skip; restoring here would churn inodes/mtimes.
             # The key is deliberately NOT claimed: an episode this encode cannot export
             # leaves the other encode free to try.
             stats["skipped"] += 1
             continue
+        new_map = dict(manifest_map)
+        new_map[key] = entry
+        if persist is not None:
+            try:
+                persist(list(new_map.values()))
+            except BaseException:
+                _restore_published_targets(snapshot)
+                raise
+        manifest_map = new_map
         published_once.add(key)
         if not prior:
             stats["new"] += 1
@@ -1248,11 +1394,18 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, **kw
     # measured 2026-09-04, when a library gone stale against a TEXT_VERSION bump qualified
     # nothing and emptied a manifest covering 48 episodes whose 96 files were untouched.
     # An entry is dropped only once its files are actually gone.
+    dropped = False
     for key, prior in published.items():
-        if key in published_once or not _published_files_exist(out_root, prior):
+        if key in published_once:
             continue
-        entries.append(prior)
-        stats["retained"] += 1
+        if _published_files_exist(out_root, prior):
+            entries.append(prior)
+            stats["retained"] += 1
+        elif key in manifest_map:
+            manifest_map.pop(key, None)
+            dropped = True
+    if dropped and persist is not None:
+        persist(list(manifest_map.values()))
     return entries, stats
 
 
@@ -1434,31 +1587,42 @@ def plan_backfill(rows: list, out_root: str, published: dict, *, store=None, **k
     return entries, stats
 
 
-def _load_decision_store(show: str, decisions_dir: str) -> dict:
-    """Load the show's verdict store; say why when an existing file is unreadable.
+def _load_decision_store(show: str, decisions_dir: str):
+    """Load the show's verdict store; return None (with a warning) when it did not load.
 
-    `decisions.load` deliberately falls back to {} for unreadable or corrupt stores. That
-    fallback is right for not failing the run, but silent: every partially_reviewed episode
-    would publish as unreviewed with nothing explaining the drop. Keep the fallback and log
-    the reason instead."""
+    `decisions.load` deliberately falls back to {} for missing, unreadable or corrupt stores.
+    That fallback is right for not failing the run, but using it here would relabel every
+    `partially_reviewed` episode as `unreviewed` and commit the downgrade. Returning None
+    distinguishes "no verdicts" from "could not read the verdicts"; plan_export recomputes
+    status only from a loaded store and otherwise keeps existing statuses unchanged."""
     path = decisions.path_for(show, decisions_dir)
     reason = None
     try:
         with open(path, encoding="utf-8") as f:
             doc = json.load(f)
     except FileNotFoundError:
-        pass
+        reason = "missing"
     except (OSError, ValueError) as exc:
         reason = str(exc)
     else:
         if not isinstance(doc, dict):
             reason = "not a JSON object"
+        elif "decisions" in doc and (
+            not isinstance(doc["decisions"], list) or not all(isinstance(entry, dict) for entry in doc["decisions"])
+        ):
+            reason = "decisions is not a list of objects"
+        elif "removals" in doc and (
+            not isinstance(doc["removals"], list) or not all(isinstance(entry, dict) for entry in doc["removals"])
+        ):
+            reason = "removals is not a list of objects"
     if reason is not None:
+        state = "missing" if reason == "missing" else f"unreadable ({reason})"
         print(
-            f"warning: decision store {path} is unreadable ({reason}); every episode will publish as unreviewed",
+            f"warning: decision store {path} is {state}; keeping published review statuses unchanged",
             file=sys.stderr,
         )
-    return decisions.load(show, decisions_dir)
+        return None
+    return doc
 
 
 def write_manifest(path: str, entries: list) -> None:
@@ -1523,19 +1687,33 @@ def main(argv=None):
     sweep_stale_temp_files(args.out)
     sweep_stale_temp_files(os.path.dirname(os.path.abspath(args.manifest)))
     published = read_manifest(args.manifest)
-    if args.backfill:
-        rows = backfill_candidates(args.show, args.media_root, store)
-        entries, stats = plan_backfill(rows, args.out, published, store=store)
-    else:
-        stems = completed_episodes(args.show, args.media_root, store=store)
-        entries, stats = plan_export(stems, args.out, published, store=store)
+    try:
+        if args.backfill:
+            rows = backfill_candidates(args.show, args.media_root, store)
+            entries, stats = plan_backfill(rows, args.out, published, store=store)
+        else:
+            stems = completed_episodes(args.show, args.media_root, store=store)
+            entries, stats = plan_export(
+                stems,
+                args.out,
+                published,
+                store=store,
+                persist=lambda current: write_manifest(args.manifest, current),
+            )
+    except Exception as exc:
+        print(f"export: {args.show}: failed: {exc}", file=sys.stderr)
+        return 1
     # A manifest file's EXISTENCE is the claim "this show is published". Creating one for a
     # show that exported nothing makes that claim falsely -- and the publish script runs
     # this over every directory in the library, which on 2026-09-04 was 95 shows with
     # nothing to ship. An existing manifest is still rewritten, so a set that shrinks to
     # zero is recorded rather than left stale.
-    if entries or os.path.exists(args.manifest):
-        write_manifest(args.manifest, entries)
+    try:
+        if entries or os.path.exists(args.manifest):
+            write_manifest(args.manifest, entries)
+    except OSError as exc:
+        print(f"export: {args.show}: cannot write manifest: {exc}", file=sys.stderr)
+        return 1
     _print_export_summary(entries, len(stems) if not args.backfill else len(rows), stats)
     return 0
 

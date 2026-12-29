@@ -109,3 +109,34 @@ test('a server refusal explains at the Save button and brings the blocked line i
   await expect(saveButton).toBeEnabled();
   await page.unroute('**/api/decide');
 });
+
+test('a removed line is listed and can be restored with the keyboard at both widths', async ({ page }) => {
+  await openNeonEpisode(page);
+  await page.getByLabel('Search review lines').fill('factory');
+  await page.getByRole('button', { name: /Remove line/ }).click();
+  await page.getByLabel('Reason for removing').selectOption('lyrics');
+  await page.getByRole('button', { name: /Save 1 choice/ }).click();
+  await expect(page.getByRole('status')).toContainText('1 choice saved');
+
+  await expect(page.getByRole('heading', { name: 'Removed lines' })).toBeVisible();
+  const removed = page.locator('.removed-lines');
+  await expect(removed).toContainText("We're looking for a factory.");
+  await expect(removed).toContainText('Lyrics');
+  const restore = page.getByRole('button', { name: /Restore line at .*factory/ });
+  await expect(restore).toBeVisible();
+  const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  expect(overflow).toBeLessThanOrEqual(0);
+
+  await restore.focus();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('status')).toContainText('Removed line restored');
+  await expect(page.getByRole('heading', { name: 'Removed lines' })).toHaveCount(0);
+  const episodeButton = page.getByRole('button', { name: /Neon Harbor.*S01E01/ });
+  await expect(episodeButton).toContainText('restore pending');
+  await expect(page.locator('.episode-list')).toContainText('restore pending');
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.getByRole('button', { name: 'Apply saved decisions' }).click();
+  await expect(page.getByRole('status')).toContainText(/matching card/);
+  await expect(page.locator('.episode-list')).not.toContainText('restore pending');
+});

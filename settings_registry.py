@@ -91,18 +91,31 @@ _wave('ASR_MONTHLY_LIMIT_USD', 'transcription', 'Hosted ASR monthly limit (USD)'
 _wave('ASR_FALLBACK_TO_LOCAL', 'transcription', 'Fall back to local Whisper', 'When a hosted speech service is busy, errors, is out of credit or over the monthly spending limit, transcribe that episode with local faster-whisper (WHISPER_MODEL, default large-v3-turbo) instead of leaving it for a later sweep. Off by default: the episode gets no subtitle, is retried on a later sweep and its reason is shown on the dashboard. Each fallback episode records in its metadata that the fallback was used.', 'bool', False, 'gen', 'next_show')
 _wave('ACQUIRE', 'glossary', 'Acquire missing names', 'Fill glossary names from the wiki for shows without an embedded fansub track.', 'bool', True, 'gen', 'next_show')
 _wave('ACQUIRE_APPLY', 'glossary', 'Apply acquired names', 'On: acquisition writes the names it finds. Off: it only logs proposals.', 'bool', True, 'gen', 'next_show')
+_wave('VERIFY', 'glossary', 'Verify glossary', 'Off skips the per-show glossary verify step; skipped names stay pending for the next run. Arc tagging keeps its own switch.', 'bool', True, 'gen', 'next_show')
 _wave('GLOSSARY_ARC_TAGS', 'glossary', 'Tag glossary arcs', "Fetch each season's story arc titles from the wiki and tag glossary names with them.", 'bool', False, 'gen', 'next_show')
 _wave('VERIFY_ARC_GATE', 'glossary', 'Arc gate on verify', "Only accept glossary writes that match the show's stored arc titles.", 'bool', False, 'gen', 'next_show')
 _wave('MINE_MIN_COUNT', 'glossary', 'Mining repeat threshold', 'How many times a name must appear before mining adds it.', 'int', 3, 'gen', 'next_show', min=1, max=1000)
 _wave('ACQUIRE_MIN_SIM', 'glossary', 'Acquire similarity floor', 'Minimum similarity for an acquired name to count as a match.', 'float', 0.72, 'gen', 'next_show', advanced=True, min=0, max=1)
 _wave('VERIFY_DECISION_TAU', 'glossary', 'Decision confidence floor', 'Confidence a decision-model verdict needs before it is trusted.', 'float', 0.5, 'gen', 'next_show', advanced=True, min=0, max=1)
 _wave('DECISIONS_APPLY', 'repair', 'Apply stored decisions', 'Use the rulings you already made when repairing.', 'bool', True, 'merge', 'next_merge_pass')
+_wave('REPAIR', 'repair', 'Repair', 'Off holds episodes before repair; nothing is muxed or stamped until it is back on.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('REPAIR_UNANCHORED', 'repair', 'Unanchored repair', 'Let repair fix lines that no glossary entry anchors; changes many more lines.', 'bool', False, 'merge', 'next_merge_pass')
 _wave('RESTORE_PUNCTUATION', 'repair', 'Restore punctuation', 'Run the pass that puts punctuation back into transcribed dialogue.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('REPAIR_AUTO_DISMISS_WORDS', 'repair', 'Auto-dismiss word change', 'Word-change size above which a rejected repair is hidden from the review queue.', 'int', 6, 'merge', 'next_merge_pass', min=0, max=1000)
 _wave('REPAIR_KEEP_NAME_PARTS', 'repair', 'Keep name parts', 'Stop repair from dropping part of a multi-word name the glossary knows.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('REPAIR_EPISODE_DEADLINE', 'repair', 'Episode repair deadline (s)', 'Seconds repair may spend on one episode before giving up; 0 disables the limit.', 'int', 3600, 'merge', 'next_merge_pass', advanced=True, min=0, max=604800)
 _wave('DUB_FANSUB_FONT', 'output', 'Match the fansub font', 'Reuse the font the original fansub track asked for on merged signs.', 'bool', True, 'merge', 'next_merge_pass')
+_add(
+    "DUB_FANSUB_LOOK",
+    "output",
+    "Carry the fansub look",
+    "Reuse the fansub dialogue style's bold, italic and scaled font size when its font is used.",
+    "bool",
+    True,
+    "merge",
+    "next_merge_pass",
+    advanced=True,
+)
 _wave('SIGNS_CROSS_TRACK_DEDUP', 'output', 'Drop duplicate signs across tracks', 'Remove a sign that two fansub tracks both carry.', 'bool', True, 'merge', 'next_merge_pass')
 _wave('OUTPUT_MODE', 'output', 'Output mode', 'Where the finished subtitle goes. sidecar (the default) leaves it beside the video as a subtitle file and never rewrites the video; mux embeds it in the video as the Dubtitles track and keeps a backup of the original for 14 days. Changing the mode re-delivers every finished episode in the new mode.', 'enum', 'sidecar', ['gen', 'merge', 'server'], 'next_merge_pass', enum=['sidecar', 'mux'])
 _wave('OUTPUT_SUFFIX', 'output', 'Sidecar file suffix', 'Sidecar mode names the subtitle file <video name><suffix>.ass or .srt (.ass when signs and songs were merged). The default is the pipeline\'s own file name; change it to the name your player picks up. Empty, or starting with a dot (for example .eng.dubtitles); then letters, digits, dots, dashes and underscores, up to 64 characters in all.', 'string', '.eng.dubtitles', ['gen', 'merge'], 'next_merge_pass', pattern=r"(?:\.[.A-Za-z0-9_-]{0,63})?", pattern_help='start with a dot, then letters, digits, dots, dashes and underscores (up to 64 characters)')

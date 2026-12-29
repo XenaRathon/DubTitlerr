@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.2`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.4`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -42,7 +42,10 @@ review-only container started with `--entrypoint python3 /app/review_server.py`,
 is PID 1 and an unhandled SIGTERM would otherwise be dropped by the kernel. The flag is
 deleted at startup, so a stopped container that you start again runs normally. `docker stop`
 sends SIGKILL once its `-t` grace period is over (10 seconds by
-default), so set `-t` above your longest single unit of work. Inside the glossary steps,
+default), so set `-t` above your longest single unit of work. The supplied `compose.yaml` sets
+`stop_grace_period: 15m` on the `dubtitlerr` service, which `docker compose stop` and `docker compose
+restart` honour; an operator with their own compose file must add `stop_grace_period: 15m` under that
+service. Inside the glossary steps,
 `mine_glossary.py`, `glossary_acquire.py` and `glossary_verify.py` also check the flag between
 episodes, terms and escalation pairs. Releases up to 0.2.2 check it only before a glossary step
 starts, so an acquire step runs to its end or to `ACQUIRE_TIMEOUT`.
@@ -53,13 +56,14 @@ The container runs as **root**, so `generate.py` can chown into the media tree. 
 
 ## Per-episode files
 
-All are written beside the video, sharing its basename, unless `OUTPUT_ROOT` is set (see [Output root](#output-root)). In the default sidecar mode the delivered subtitle stays beside the video as `<video name><OUTPUT_SUFFIX>.ass` or `.srt` (default suffix `.eng.dubtitles`). It is the file your player loads, so it keeps the working name unless you change `OUTPUT_SUFFIX`. If the sidecar came from subgen with `SKIP_IF_EXTERNAL_SUBTITLES_EXIST`, replacing the `.srt` with the merged `.ass` does not trigger a re-transcribe loop.
+All are written beside the video, sharing its basename, unless `OUTPUT_ROOT` is set (see [Output root](#output-root)). In the default sidecar mode the delivered subtitle stays beside the video as `<video name><OUTPUT_SUFFIX>.ass` or `.srt` (default suffix `.eng.dubtitles`). It is the file your player loads, so it keeps the working name unless you change `OUTPUT_SUFFIX`. If the sidecar came from subgen with `SKIP_IF_EXTERNAL_SUBTITLES_EXIST`, replacing the `.srt` with the merged `.ass` does not trigger a re-transcribe loop. Deleting the delivered sidecar while its `.dubtitles.done` stamp stays does not start a transcription or a model call, and no merge pass or generate run brings it back on its own. The episode's review page reports the missing sidecar and offers **Make subtitle again** (`POST /api/redeliver`, the same user role as the other write actions): it restores the byte-exact `.dubtitles.delivered` copy kept at delivery time, or for a delivery from before that copy existed re-renders from the episode's stored `conf.json`, stored repair summary replacements, decision-store human rulings/removals and the video's embedded signs for an `.ass`, refusing when the repair summary is missing or unreadable, when the stored copy does not match the stamp's recorded bytes, or when the rebuilt byte size differs from the stamp. A failed re-delivery leaves no new file beside the video. A user who deletes a subtitle on purpose sees it stay gone until they press that button; without the stored data (or the copy) it is refused with a warning instead. Episodes whose sidecar is still present and mux mode are unchanged.
 
 | Suffix                           | Written by                                                   | Read by                                      | Contents                                                                                                                                                                                                                                                                                                                                                                         |
 | -------------------------------- | ------------------------------------------------------------ | -------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `.eng.dubtitles.srt`             | `generate.py`, `repair.py`, `review_apply.py`                | `dub_signs_merge.py`, `mux.py`               | The dialogue transcript from the dub audio                                                                                                                                                                                                                                                                                                                                       |
 | `.eng.dubtitles.ass`             | `dub_signs_merge.py`, `review_apply.py`                      | `mux.py`                                     | Dialogue plus signs, songs and credits                                                                                                                                                                                                                                                                                                                                           |
 | `.dubtitles.conf.json`           | `generate.py`, `repair.py`                                   | `repair.py`, `glossary_acquire.py`, `mux.py` | Per-cue `avg_logprob` and `no_speech_prob`, `null` when the speech backend gives no confidence                                                                                                                                                                                                                                                                                   |
+| `.dubtitles.delivered`           | `mux.py` (sidecar delivery)                                  | `mux.py`                                     | Byte-exact copy of the subtitle sidecar delivery shipped (beside `conf.json` under `OUTPUT_ROOT`), restored when that file is deleted and **Make subtitle again** is requested on the review page; parked with the other sidecars on a replaced video and removed after a mux succeeds                                                                                           |
 | `.dubtitles.words.json`          | `generate.py` (words), `mux.py` (refreshes identity)         | `generate.py`                                | Per-word confidences, audio duration, `backend`, `confidence_source`, `confidence_missing_fields`, and the `video_size`/`video_mtime` of the video they were decoded from (plus `audiocpp_model`/`audiocpp_family` for audio.cpp); lets a text-tier re-run skip the GPU only for that video. After our own mux rewrites the video it moves a matching identity to the muxed file |
 | `.dubtitles.done`                | `common.py`, `mux.py`                                        | `generate.py`, `mux.py`                      | Completion stamp: delivery mode, size, mtime, tier versions. A stamp with no mode (written before 0.4.0) reads as `mux`                                                                                                                                                                                                                                                          |
 | `.dubtitles.text-build`          | `generate.py`                                                | `common.py`                                  | The `TEXT_VERSION` that built the cards, so an episode built before a bump is not stamped current                                                                                                                                                                                                                                                                                |
@@ -95,13 +99,54 @@ Words record the size and mtime of the video they were decoded from (`video_size
 credited to SaxxyToo/DubTitlerr (GPL-3.0). It lives at `STATE_DB` (default `$CONFIG_DIR/state.db`)
 and refuses a network or FUSE filesystem, a corrupt database, or an unknown schema version with an
 error naming `STATE_DB`. Keys are canonical NFC POSIX paths relative to the library root (no
-absolute paths or `..`). Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds,
-each in a `live` or `parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI
-skeleton provides `init` and `backup DEST` (both take `--db`); nothing in the pipeline reads or
-writes the store yet, so sidecar files and all existing behaviour stay unchanged.
+absolute paths or `..`); paths resolving through a symlink outside the library root are refused.
+Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each in a `live` or
+`parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI provides `init`,
+`backup DEST` and `bind ROOT`, plus the migration commands `census ROOT`, `import ROOT`,
+`export ROOT` and `prune ROOT` (all take `--db`; `import`/`export`/`prune` are dry-run unless
+`--apply` is given, `export` accepts `--kind` and `--force`, `prune` accepts `--force`, and
+`--json` prints a machine-readable result). A database is bound to one library root in
+`store_meta`: `import --apply` binds an unbound empty database and `bind ROOT` binds any database
+explicitly; import, export and prune refuse a different root, and every command refuses an unbound
+database that still holds episodes or artifacts rather than guessing which root owns them, so one
+root can never read, write or prune another root's rows. Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
+until the pipeline reads the store it still reads the sidecar files that import moves out of the
+tree, and removing `.done` stamps can start re-transcription. The apply commands refuse to
+start if any affected episode has an unexpired row in `episode_leases`; a still-running or
+hard-killed migration can leave its `state-migrate` row behind, so a rerun refuses for up to
+`MIGRATION_LEASE_TTL` (300 s) naming the other migration run (still running or crashed) and
+when it expires -- wait for it to finish or expire, or delete that row to retry immediately.
+Otherwise they take each episode's
+migration lease row only when the loop reaches that episode, renew and re-check its token
+immediately before the destructive action (unlink, export write or prune delete), and release it
+when the episode is done; a long run across episodes therefore does not fail when the lease TTL
+passes. If another owner holds or replaces an episode's lease mid-run, that episode is skipped
+and reported, the rest complete, and the command exits non-zero. Import commits each row before
+unlinking its legacy file, verifies the file's
+inode, size and mtime and re-reads its current bytes to confirm the imported payload before
+unlinking, imports dependencies first with `.dubtitles.done` last, resumes after a crash, stops on
+a conflict with a newer or different file, and never touches deliverables, mux backups, recovery
+markers or foreign `.bak`/`.tmp` files; symlinked state files and symlinked directories are
+reported as skipped, names that are not valid UTF-8 are skipped rather than crashing,
+unreadable directories are reported as skipped (and make `census`/`import` exit non-zero),
+and a file that vanishes before its read is recorded as an error while the run continues with
+the rest. Export
+restores every moved sidecar byte for byte at its original path spelling (including NFD names)
+with its recorded modification time, mode and ownership, and restores parent directory mtimes;
+a destination whose bytes differ from the row or cannot be read is skipped and listed so the
+command exits non-zero, and is only overwritten with `--force`. `prune` drops episodes whose video is gone, matching
+extensions case-insensitively and NFD/NFC names, reporting paths that escape the library root or
+videos it cannot inspect as skipped instead of pruning them (and exiting non-zero when any
+episode is skipped), and refusing to run when no episode video is found or more than 10% of
+episodes would be removed unless `--force` is passed. Dry-run planning opens an idle WAL
+database with SQLite's `immutable` flag so it creates no `-wal`/`-shm` sidecars and works on a
+read-only config directory; if a writer has left uncheckpointed WAL bytes it falls back to
+`mode=ro` and may create the shared-memory sidecar, and it refuses a network or FUSE `STATE_DB`
+like `connect`. Nothing in the pipeline reads or writes the store yet, so sidecar files and all
+existing behaviour stay unchanged. `state_store.py` is copied into the container image so
+`census`/`import`/`export`/`prune` can run there.
 
-Per **show** rather than per episode: `.lastrun.json` and the glossary's
-`.acquire-cache.json`.
+Per **show** rather than per episode: `.lastrun.json` (cards, staleness census and the `words_missing`, `words_version_mismatch` and `words_reused` words-cache counters) and the glossary's `.acquire-cache.json`.
 
 Beside each glossary: `<glossary>.json.lock` (an advisory lock; the file is harmless to delete),
 `<glossary>.json.review-pending` (answers a human gave while a stage held the lock, applied at the next `--review`)
@@ -205,10 +250,11 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 
 #### Output root
 
-`OUTPUT_ROOT` redirects the files the pipeline writes (the stage record, repair summary, quality counters, the `.srt` and `.ass` it builds) onto another branch of the same pooled filesystem, so they land on a disk with space. The video and the stamp stay at the media path. Know its limits in 0.4.0:
+`OUTPUT_ROOT` redirects the files the pipeline writes (the stage record, repair summary, quality counters, words, pending markers, `conf.json` and the `.srt`/`.ass` it builds) onto a mirror of `MEDIA_ROOT`, which may be a separate disk or mount rather than another branch of a pooled filesystem, so they land on a disk with space. The video, the `.dubtitles.done` stamp, the `.dubtitles.fail` poison marker, mux backups and the delivered subtitle in sidecar mode stay beside the video at the media path. A file found under `OUTPUT_ROOT` maps back to its media path before the video and stamp are looked up, and every reader follows the writers across both trees.
 
-- Reads follow writes for the sidecars listed above, but it is built for a mergerfs-style pool where both paths name one file. On two unrelated mounts, a delivered sidecar is moved across with a copy and an atomic replace.
-- One check still looks only at the media path: the "awaiting regeneration" hold in `common.delivery_state`. After a failed cleanup under `OUTPUT_ROOT`, a leftover built subtitle can be delivered and stamped current after a version bump. This is open as [#107](https://github.com/XenaRathon/DubTitlerr/issues/107).
+- Reads follow writes for the built sidecars listed above. When a sidecar is delivered from `OUTPUT_ROOT` onto another filesystem, it is moved with a copy that keeps its owner and mode, then an atomic replace.
+- The "awaiting regeneration" hold checks both the built subtitle under `OUTPUT_ROOT` and the delivered subtitle beside the video, so a leftover build is held and never delivered or stamped current after a version bump. A leftover build is never silently deleted.
+- Files left beside the video from before `OUTPUT_ROOT` was set are still read as legacy fallbacks: a reader uses them when the mirrored file does not exist yet, writes new builds under `OUTPUT_ROOT`, and leaves the old file in place. Generate parks stale or replaced sidecars as `.stale`; a held leftover is not delivered until it is proven fresh.
 
 ### Transcription
 
@@ -231,7 +277,7 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `ASR_BACKEND`                        | _(unset)_        | `audiocpp`/`audio.cpp`/`cohere`: experimental audio.cpp backend; `gemini`: hosted Gemini provider (episode audio sent to Google, about $0.07 per 22-minute episode); a registered hosted provider's name selects it (only `gemini` ships); unset, `faster-whisper` or `whisper`: faster-whisper. Any other value is refused |
 | `ASR_PROVIDER_TEST_CLIP`             | _(unset)_        | Path to a short speech clip; required when `ASR_BACKEND` names a hosted provider. The provider must return word timestamps for it before any episode audio is sent                                                                                                                                                          |
 | `ASR_API_KEY_ENV`                    | _(unset)_        | Name of the environment variable that holds the hosted provider's API key (the name, never the key)                                                                                                                                                                                                                         |
-| `ASR_MONTHLY_LIMIT_USD`              | `5.0`            | Monthly spending limit for hosted speech services, in US dollars; `0` turns the limit off. A provider with no known price or a zero estimate is refused while the limit is on                                                                                                                                               |
+| `ASR_MONTHLY_LIMIT_USD`              | `5.0`            | Monthly spending limit for hosted speech services, in US dollars; `0` turns the limit off. A provider with no known price or a zero estimate is refused while the limit is on; requests that never left your machine release their reservation, while every other failure keeps the estimate                                |
 | `ASR_FALLBACK_TO_LOCAL`              | `0`              | `1` transcribes with local faster-whisper (`WHISPER_MODEL`, default `large-v3-turbo`) when a hosted service fails; off by default: a failed hosted call writes no subtitle and the log says why                                                                                                                             |
 | `AUDIOCPP_MODEL`                     | _(default path)_ | GGUF model path for `ASR_BACKEND=audiocpp`; default is `MODEL_DIR/cohere-transcribe-2.gguf`                                                                                                                                                                                                                                 |
 | `AUDIOCPP_CLI_BIN`                   | `audiocpp_cli`   | `audiocpp_cli` binary name or path                                                                                                                                                                                                                                                                                          |
@@ -268,6 +314,7 @@ Each speech backend hands the pipeline a transcription result with an explicit `
 | `REPAIR_MODEL_SECONDARY`             | _(same as primary)_                                | Second-opinion model for name changes                                                                                                                                                                                                                                                                               |
 | `REPAIR_UNANCHORED`                  | `0` (off; `1` on the 2026-09-06 reference install) | Global override; per-show glossary field preferred for new installs (see How-To-Guides.md)                                                                                                                                                                                                                          |
 | `DECISIONS_APPLY`                    | `1`                                                | Apply stored human verdicts during repair                                                                                                                                                                                                                                                                           |
+| `REPAIR`                             | `1` (on)                                           | Run repair in the merge pass; off holds episodes before repair, signs and mux, writing no stage record or stamp, and logs the held count at the end of the pass (Settings > Repair, admin-only)                                                                                                                     |
 | `LOGPROB_MIN`                        | `-0.4`                                             | Below this average logprob, a line is a repair target                                                                                                                                                                                                                                                               |
 | `NSP_MAX`                            | `0.5`                                              | Above this no-speech probability, a line is skipped                                                                                                                                                                                                                                                                 |
 | `LEN_RATIO_MIN` / `LEN_RATIO_MAX`    | `0.6` / `1.5`                                      | Accepted length change                                                                                                                                                                                                                                                                                              |
@@ -353,6 +400,7 @@ new wording. Set `REPAIR_KEEP_NAME_PARTS=0` to restore the old prompt.
 | `MINE_MIN_COUNT`     | `3`                                | Occurrences before a mined term is kept                                                                  |
 | `ACQUIRE`            | `1`                                | Run the acquisition step (`gen_loop.sh`)                                                                 |
 | `ACQUIRE_APPLY`      | `True`                             | Apply acquired proper nouns by default; explicit 0, false, no, off, or dry-run enables dry-run mode      |
+| `VERIFY`             | `True`                             | Run per-show glossary verify; off skips it and logs VERIFY off. Arc tags keep own switch (admin-only)    |
 | `ACQUIRE_MIN_COUNT`  | `3`                                | Occurrences before a candidate is considered                                                             |
 | `ACQUIRE_MIN_SHARE`  | `0.80`                             | Share of occurrences that must agree                                                                     |
 | `ACQUIRE_MIN_SIM`    | `0.72`                             | Similarity floor for a candidate match                                                                   |
@@ -365,6 +413,8 @@ new wording. Set `REPAIR_KEEP_NAME_PARTS=0` to restore the old prompt.
 | `WIKI_HTTP_TIMEOUT`  | `20`                               | Seconds                                                                                                  |
 | `WIKI_CACHE_TTL`     | `2592000`                          | 30 days, in seconds                                                                                      |
 | `WORDLIST_PATH`      | `/usr/share/dict/american-english` | The real-English-word gate                                                                               |
+
+Verify and acquire build candidates from the cached wiki index. Alongside fuzzy matches on the heard term, they add up to four pages whose multi-word title or redirect alias contains the term as a whole word (`Black` → `Black Cat Pirates`, `Sunday` → `Nico Robin` through `Miss All Sunday`). A page's wiki categories mark it as a character, place, organisation or other: entity pages rank above disambiguation, episode, ship and other non-entity pages, and a page for the name itself ranks first (`Luffy` → `Monkey D. Luffy` before `Luffy, Law`). The wiki cache stores redirect aliases and page types beside the titles; if either lookup fails, or an older cache lacks them, those parts are skipped and logged and candidates rank by title alone until the cache refreshes after `WIKI_CACHE_TTL` (or is cleared).
 
 ### Glossary write guards and the review queue
 
@@ -445,16 +495,18 @@ Every wiki fetch is https-only. A redirect to another scheme is refused before t
 
 ### Mux
 
-| Var                       | Default              | Meaning                                                                                           |
-| ------------------------- | -------------------- | ------------------------------------------------------------------------------------------------- |
-| `KEEP_LANGS`              | `eng,en,und,`        | Mux mode: audio and subtitle languages kept (Dutch was dropped from the default in 0.4.0)         |
-| `SUB_LANGS`               | `eng,en,und,`        | Subtitle languages considered as a reference                                                      |
-| `MIN_FREE_GB`             | `5`                  | Skip a mux below this free space rather than failing                                              |
-| `DUR_TOL`                 | `2`                  | Seconds of duration mismatch tolerated                                                            |
-| `DUB_SUFFIX`              | `.eng.dubtitles.srt` | Sidecar the merge step looks for                                                                  |
-| `REVIEW_GATE_SHOWS`       | _(empty)_            | Show folder names whose episodes are held back from delivery while repairs wait for review        |
-| `REVIEW_GATE_STALE_DAYS`  | `7`                  | A hold older than this is reported loudly and **stays held**. It buys a log line, never a release |
-| `MEDIA_UID` / `MEDIA_GID` | `1000` / `100`       | Ownership set on written files                                                                    |
+| Var                       | Default              | Meaning                                                                                                                                                                                                                  |
+| ------------------------- | -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `KEEP_LANGS`              | `eng,en,und,`        | Mux mode: audio and subtitle languages kept (Dutch was dropped from the default in 0.4.0)                                                                                                                                |
+| `SUB_LANGS`               | `eng,en,und,`        | Subtitle languages considered as a reference                                                                                                                                                                             |
+| `MIN_FREE_GB`             | `5`                  | Skip a mux below this free space rather than failing                                                                                                                                                                     |
+| `DUR_TOL`                 | `2`                  | Seconds of duration mismatch tolerated                                                                                                                                                                                   |
+| `DUB_SUFFIX`              | `.eng.dubtitles.srt` | Sidecar the merge step looks for                                                                                                                                                                                         |
+| `DUB_FANSUB_FONT`         | `1`                  | Reuse the fansub dialogue font on the merged `Dubtitles` style when the font is in the safe set, or (mux mode only) an attachment's filename or real family name matches; `0` forces `Trebuchet MS` and the default look |
+| `DUB_FANSUB_LOOK`         | `1`                  | When the fansub font is used, carry its bold/italic flags and its `PlayResY`-scaled, clamped font size; outline, shadow, colours and margins stay as the dub defaults. `0` keeps the default look                        |
+| `REVIEW_GATE_SHOWS`       | _(empty)_            | Show folder names whose episodes are held back from delivery while repairs wait for review                                                                                                                               |
+| `REVIEW_GATE_STALE_DAYS`  | `7`                  | A hold older than this is reported loudly and **stays held**. It buys a log line, never a release                                                                                                                        |
+| `MEDIA_UID` / `MEDIA_GID` | `1000` / `100`       | Ownership set on written files                                                                                                                                                                                           |
 
 Mux mode only: the muxed `Dubtitles` track is appended last and flagged default, so the relative order of the other subtitle tracks is unchanged while players pick it up through the default flag. An MP4 or M4V source is removed only after the remuxed MKV verifies and the stamp writes. If the stamp write itself fails, the new MKV is rolled back and the original file is left untouched, so a failed run always leaves something complete on disk. Plex reads `.ass` sidecars and renders styling and positioning on direct-play clients; transcoding clients burn them in.
 
@@ -744,6 +796,8 @@ also picks the newest `at` (later file entry on a tie):
 
 **Verdicts:** `accept`, `reject`, `correct`, `force`, `remove`.
 
+Writes through the review server's decision routes (`/api/decide`, `/api/shared`, `/api/lines`, `/api/declare`, `/api/restore`, `/api/discard`), Apply record saves and `unresolved.py --review` load the store strictly: an absent file starts empty, but a file that exists and cannot be read or parsed refuses the save with an error and is left byte-for-byte unchanged. Readers keep the tolerant `load()` and log the damaged store to stderr. Each successful save fsyncs the new bytes and keeps the previous file as `<Show folder name>.json.prev` beside it, and writers hold the per-show lock around the load-modify-save.
+
 `force` admits a repair the mechanical gate refused. It overrides the judgement checks, and a
 human's `correct` or `force` wording may also exceed the reading-speed limit (`MAX_CPS`): a
 correction has to say what the audio says, so it is not shortened or refused for reading speed.
@@ -753,6 +807,17 @@ is recorded. Card timing is immutable. Machine proposals and `accept` still sati
 card profile, reading speed included.
 
 `remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review, unless another verdict already settles that text.
+
+The per-episode review queue (`<stem>.dubtitles.unresolved.jsonl`) is read line by line as bytes, so a tail cut inside a multi-byte character skips only that line instead of failing readers for the whole library. `record`, `resolve`, `reopen` and `resolve_many` take one cross-process lock file (`<stem>.dubtitles.unresolved.jsonl.lock`) beside the queue, so a pipeline append during a page save is kept rather than replaced.
+
+Restoring a removed line is named by the removal's stable id (a hash of its episode tail, normalised text pair and line start, never a list position) via `POST /api/restore`. It removes that one entry from `removals` and records a pending restore in a separate `restores` list in the same store; it adds nothing to `decisions`. The next Apply (`review_apply.apply_episode`) counts the restored line as changed, writes it back, and clears the pending restore only after the successful write, so a restore survives a server restart and a failed Apply. Episodes whose only stored activity is a removal or a pending restore are listed by `/api/episodes` with unchanged `pending`/`admitted`/`refused` counts.
+
+The review page's **Show all lines** view and **Declare fully reviewed** add these keys to the same file:
+
+- `card_rulings`: corrections made under **Show all lines**, keyed by episode, card timing and text. Each changes that card only; show-wide lookups and the exporter never read them. A removal made there goes to `removals` and matches its exact card window.
+- `review_applies`: what the last Apply of each episode covered. Declaring compares the current saved changes with it, so it still works after mux mode deletes the `.srt`.
+- `review_records`: the checked lines and declaration per episode, under `<show>/<season>/<episode>`, in the [review record format](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/review-record-format.md). The per-install secret is `review_install_secret`, beside the decisions directory and never inside it.
+- `review_notices`: why a declaration was dropped.
 
 **Normalisation for matching:** case and runs of whitespace are folded; the curly apostrophe
 `'` is folded to `'`. **Punctuation is otherwise kept** — it is part of a line's identity.
@@ -777,12 +842,17 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | GET    | `/`, `/index.html`        | `user`    | Classic review page; `?stem=<episode>` filters to one episode                                                |
 | GET    | `/shared`                 | `user`    | Lines appearing in two or more episodes                                                                      |
 | GET    | `/api/audio`              | `user`    | Audio dialogue clip playback for cue review                                                                  |
-| GET    | `/api/episodes`           | `user`    | List episodes with pending review items                                                                      |
+| GET    | `/api/episodes`           | `user`    | List episodes with something to review; `?all=1` adds episodes with nothing to review                        |
 | GET    | `/api/shows`              | `user`    | List library shows                                                                                           |
 | GET    | `/api/episode`            | `user`    | One episode's queue in decision order                                                                        |
 | POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
 | GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
 | POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
+| POST   | `/api/restore`            | `user`    | Restore one removed line by its stable id; the next apply brings it back                                     |
+| POST   | `/api/lines`              | `user`    | Accept, correct or remove spoken lines that are not in the queue                                             |
+| POST   | `/api/discard`            | `user`    | Drop one stale saved change by its id                                                                        |
+| POST   | `/api/declare`            | `user`    | Declare an episode fully reviewed                                                                            |
+| POST   | `/api/redeliver`          | `user`    | Make a deleted delivered sidecar again                                                                       |
 | POST   | `/api/apply`              | `user`    | Rewrite subtitle, drop done stamp for re-mux and queue its rebuild                                           |
 | GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
 | GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |
@@ -797,6 +867,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | POST   | `/api/logout`             | `user`    | End session and revoke session token                                                                         |
 | POST   | `/api/glossary/wiki-test` | `admin`   | Probe MediaWiki siteinfo for a wiki URL override                                                             |
 | POST   | `/api/requests`           | `admin`   | Enqueue a new run request                                                                                    |
+| DELETE | `/api/requests/*`         | `admin`   | Remove a pending run request                                                                                 |
 | PUT    | `/api/schedule`           | `admin`   | Update schedule window settings                                                                              |
 | PUT    | `/api/settings`           | `admin`   | Save setting values, connections, and stage assignments                                                      |
 | POST   | `/api/settings/reset`     | `admin`   | Reset settings to environment or built-in defaults                                                           |
@@ -822,6 +893,8 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 ### Run requests
 
 `POST /api/requests` (role `admin`) takes `season` as `null`, a positive integer, or `{"from": a, "to": b}` with `1 <= a <= b` and `b - a <= 49`. The request document stores `season_from` and `season_to`; an older document with only `season` reads as one season. Two pending requests are duplicates only when the show, season range, episode pattern and `force` all match. A range never matches the wrong season: 1 to 3 matches S01 to S03 and not S10 or S13.
+
+`DELETE /api/requests/<id>` (role `admin`) removes a pending request. It is kept with status `removed`, `removed_by` and `removed_at`, and pruned with done and failed requests after seven days. A malformed id answers 400, an unknown one 404, and a request that is running, done, failed or already removed 409.
 
 ### Authentication and security
 

@@ -1,6 +1,6 @@
 # Ignore terms heard only in Japanese preview segments
 
-Status: open
+Status: dropped 2026-12-27 (no reliable signal; #168 closed as not planned)
 Created: 2026-12-23
 Epic: glossary-quality
 Sprint: -

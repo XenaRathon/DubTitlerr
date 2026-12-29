@@ -682,11 +682,77 @@ def test_last_card_runt_extends_but_never_past_the_audio():
     assert times[-1][0] < times[-1][1]
 
 
-def test_infeasible_cascade_raises_rather_than_emitting_junk():
-    with pytest.raises(reflow.CascadeInfeasible) as e:
-        reflow.time_cards(_dense_no_slack_chain(), audio_duration=3.0)
-    assert e.value.requested == pytest.approx(e.value.applied + e.value.residual, abs=1e-6)
-    assert e.value.residual > 0
+def test_infeasible_cascade_degrades_one_card_instead_of_failing_the_episode():
+    """A dense no-slack chain that used to raise now keeps every card: only the card
+    whose steal cannot fit (card 0) is degraded; the cards after it stay as timed."""
+    groups = _dense_no_slack_chain()
+    times, records = reflow.time_cards(groups, audio_duration=3.0)
+    assert len(times) == len(groups)
+    assert times[0][1] == pytest.approx(0.067, abs=1e-3)
+    assert times[1][0] == pytest.approx(0.15)
+    for start, end in times:
+        assert start < end
+        assert end <= 3.0 + reflow.EPS
+    for (_a, b), (c, _d) in zip(times, times[1:], strict=False):
+        assert c - b >= reflow.MIN_GAP - reflow.EPS
+    degraded = [r for r in records if r.get("degraded")]
+    assert len(degraded) == 1
+    assert degraded[0]["index"] == 0 and degraded[0]["unfixable"] is True
+    assert degraded[0]["applied_shift"] == 0.0
+    assert degraded[0]["requested_shift"] == pytest.approx(degraded[0]["residual_shift"], abs=reflow.EPS)
+
+
+def test_infeasible_forward_steal_degrades_only_the_blocked_card():
+    """A card that cannot steal its MIN_DUR before the audio ends is degraded alone:
+    the episode still emits both cards, in order and without overlap, and records why."""
+    words = [mkword("Oh.", 0.0, 0.10, seg=0), mkword("A much longer line here.", 0.15, 3.0, seg=0)]
+    segs = [{"start": 0.0, "end": 3.0, "no_speech_prob": 0.1}]
+    records: list[dict] = []
+    cards = reflow.reflow(words, segs, audio_duration=0.9, cascade_log=records)
+    assert [c["text"] for c in cards] == ["Oh.", "A much longer line here."]
+    assert cards[0]["start"] < cards[0]["end"]
+    assert cards[0]["end"] - cards[0]["start"] < reflow.MIN_DUR  # the degraded card
+    assert cards[1]["start"] == pytest.approx(0.15)  # the other card is unchanged
+    assert cards[1]["start"] - cards[0]["end"] >= reflow.MIN_GAP - reflow.EPS
+    assert cards[1]["end"] <= 0.9 + reflow.EPS
+    degraded = [r for r in records if r.get("reason") == "forward_steal_infeasible"]
+    assert len(degraded) == 1
+    assert degraded[0]["index"] == 0
+    assert degraded[0]["unfixable"] is True and degraded[0]["degraded"] is True
+
+
+def test_several_degraded_cards_at_the_audio_end_never_overlap():
+    """R1: when the remaining audio is shorter than MIN_GAP + one tick per card, the
+    cards that cannot hold their own slot must not all be forced onto the audio end."""
+    groups = [
+        [mkword("a" * 11, 9.915, 9.92, seg=0)],
+        [mkword("b" * 11, 9.93, 9.94, seg=0)],
+        [mkword("c" * 11, 9.99, 9.995, seg=0)],
+    ]
+    times, records = reflow.time_cards(groups, audio_duration=10.0)
+    assert times
+    for start, end in times:
+        assert start < end
+        assert end <= 10.0 + reflow.EPS
+    for (_s0, end0), (start1, _e1) in zip(times, times[1:], strict=False):
+        assert start1 - end0 >= reflow.MIN_GAP - reflow.EPS
+    assert any(r.get("unfixable") for r in records)
+
+
+def test_several_degraded_cards_at_the_audio_end_through_reflow_never_overlap():
+    words = [
+        mkword("Alpha one.", 9.915, 9.92, seg=0),
+        mkword("Beta two.", 9.93, 9.94, seg=0),
+        mkword("Gamma three.", 9.99, 9.995, seg=0),
+    ]
+    segs = [{"start": 9.915, "end": 9.995, "no_speech_prob": 0.1}]
+    cards = reflow.reflow(words, segs, audio_duration=10.0)
+    assert [t for c in cards for t in c["text"].split()] == [t for w in words for t in w["text"].split()]
+    for c in cards:
+        assert c["start"] < c["end"]
+        assert c["end"] <= 10.0 + reflow.EPS
+    for prev, nxt in zip(cards, cards[1:], strict=False):
+        assert nxt["start"] - prev["end"] >= reflow.MIN_GAP - reflow.EPS
 
 
 def test_dense_chain_is_feasible_when_the_audio_length_is_unknown():
@@ -745,11 +811,12 @@ def test_a_successful_steal_records_only_what_it_can_measure():
         assert "residual_shift" not in r
         assert r["requested_shift"] > reflow.EPS and r["hops"] >= 1
     groups = [[mkword("Oh.", 0.0, 0.02, seg=0)], [mkword("And then this.", 0.05, 0.9, seg=0)]]
-    with pytest.raises(reflow.CascadeInfeasible) as ei:
-        reflow.time_cards(groups, audio_duration=0.5)
-    e = ei.value
-    assert e.residual > reflow.EPS and e.applied >= 0.0
-    assert e.requested == pytest.approx(e.applied + e.residual, abs=reflow.EPS)
+    times, records = reflow.time_cards(groups, audio_duration=0.5)
+    assert len(times) == 2 and times[0][1] < times[1][0]
+    r = next(x for x in records if x.get("degraded"))
+    assert r["unfixable"] is True and r["hops"] == 0
+    assert r["residual_shift"] > reflow.EPS and r["applied_shift"] == 0.0
+    assert r["requested_shift"] == pytest.approx(r["applied_shift"] + r["residual_shift"], abs=reflow.EPS)
 
 
 def test_a_stream_that_needs_nothing_records_no_cascades():
@@ -995,19 +1062,24 @@ def _dense_sentences_with_optional_tail(add_tail):
     return words, segments, hi
 
 
-def test_time_cards_genuine_in_range_cascade_still_raises_with_a_clamped_tail():
+def test_time_cards_genuine_in_range_dense_chain_degrades_with_a_clamped_tail():
     groups = _dense_no_slack_chain() + [[mkword("Tail.", 4.0, 4.1, seg=0)]]
-    with pytest.raises(reflow.CascadeInfeasible):
-        reflow.time_cards(groups, audio_duration=3.0)
+    times, records = reflow.time_cards(groups, audio_duration=3.0)
+    assert len(times) == len(groups)
+    for start, end in times:
+        assert start < end and end <= 3.0 + reflow.EPS
+    for (_a, b), (c, _d) in zip(times, times[1:], strict=False):
+        assert c - b >= reflow.MIN_GAP - reflow.EPS
+    assert any(r.get("degraded") for r in records)
 
 
-def test_reflow_genuine_in_range_cascade_still_raises_with_a_word_past_end():
-    words, segments, hi = _dense_sentences_with_optional_tail(add_tail=False)
-    with pytest.raises(reflow.CascadeInfeasible):
-        reflow.reflow(words, segments, audio_duration=hi)
-    words, segments, hi = _dense_sentences_with_optional_tail(add_tail=True)
-    with pytest.raises(reflow.CascadeInfeasible):
-        reflow.reflow(words, segments, audio_duration=hi)
+@pytest.mark.parametrize("add_tail", [False, True])
+def test_reflow_genuine_in_range_dense_chain_degrades_with_or_without_a_word_past_end(add_tail):
+    words, segments, hi = _dense_sentences_with_optional_tail(add_tail=add_tail)
+    records: list[dict] = []
+    cards = reflow.reflow(words, segments, audio_duration=hi, cascade_log=records)
+    _assert_cards_cover_words_in_order(cards, words, hi)
+    assert any(r.get("degraded") for r in records)
 
 
 def test_time_cards_direct_squeezed_tail_merges_trailing_groups():
@@ -1105,13 +1177,17 @@ def test_merged_card_source_window_is_the_union():
     assert card["source_end"] == pytest.approx(1.38, abs=reflow.EPS)
 
 
-def test_reflow_threads_audio_duration_into_the_cascade():
-    """The runt's forward steal puts its successor's start at 0.913s; declare the audio
-    0.9s long and the shift no longer fits, which only time_cards() can know."""
+def test_reflow_threads_audio_duration_into_the_degraded_steal():
+    """The runt's forward steal would put its successor's start at 0.913s; declare the
+    audio 0.9s long and the runt is degraded instead, leaving its successor in place."""
     words = _runt_then_surplus_words()
     segs = [{"start": 0.0, "end": 3.0, "no_speech_prob": 0.1}]
-    with pytest.raises(reflow.CascadeInfeasible):
-        reflow.reflow(words, segs, audio_duration=0.9)
+    records: list[dict] = []
+    cards = reflow.reflow(words, segs, audio_duration=0.9, cascade_log=records)
+    assert [c["text"] for c in cards] == ["Oh.", "A much longer line here."]
+    assert cards[0]["end"] - cards[0]["start"] < reflow.MIN_DUR
+    assert cards[1]["start"] == pytest.approx(0.15)
+    assert any(r.get("degraded") and r.get("index") == 0 for r in records)
 
 
 def test_reflow_without_an_audio_duration_stays_unbounded():

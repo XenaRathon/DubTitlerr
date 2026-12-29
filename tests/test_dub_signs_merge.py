@@ -1,6 +1,9 @@
 """Unit tests for dub_signs_merge.py: keep_event() classifier + build() layer ordering."""
 
 import os
+import shutil
+import struct
+import subprocess
 
 import pysubs2
 import pytest
@@ -1159,9 +1162,7 @@ def test_primary_track_selection_more_events_wins(tmp_path, monkeypatch, capsys)
     track1.events[0].text = r"{\pos(120,210)\fs40}Tokyo Tower"
     track1.events[0].start = 1000
     track1.events[0].end = 3000
-    track1.events.append(
-        pysubs2.SSAEvent(start=5000, end=7000, style="SignB", text=r"{\pos(200,300)}Shinjuku")
-    )
+    track1.events.append(pysubs2.SSAEvent(start=5000, end=7000, style="SignB", text=r"{\pos(200,300)}Shinjuku"))
 
     status, signs, dub, out_ass = _two_track_build(tmp_path, monkeypatch, track0, track1)
     assert status == "ok"
@@ -1269,8 +1270,6 @@ def test_secondary_sign_layer_preserved_and_style_conflict_logged(tmp_path, monk
     assert "style conflict: 'OtherSign'" not in out
 
 
-
-
 # --- Follow-up 1: PlayRes declared as a float / padded / garbage -------------
 
 
@@ -1367,9 +1366,7 @@ def test_unpositioned_drawings_with_the_same_path_are_collapsed_whatever_the_spa
 def _count_match_calls(tmp_path, monkeypatch, primary_extra):
     def tr(off):
         return [
-            pysubs2.SSAEvent(
-                start=i * 600 + off, end=i * 600 + off + 1500, style="Signs", text=f"{{\\pos(100,100)}}SIGN {i}"
-            )
+            pysubs2.SSAEvent(start=i * 600 + off, end=i * 600 + off + 1500, style="Signs", text=f"{{\\pos(100,100)}}SIGN {i}")
             for i in range(2000)
         ]
 
@@ -1396,8 +1393,7 @@ def _count_match_calls(tmp_path, monkeypatch, primary_extra):
 def test_long_primary_events_do_not_blow_up_the_number_of_comparisons(tmp_path, monkeypatch):
     base_calls, _ = _count_match_calls(tmp_path, monkeypatch, [])
     long_karaoke = [
-        pysubs2.SSAEvent(start=i * 300_000, end=i * 300_000 + 120_000, style="OP", text=r"{\k20}la{\k20}la")
-        for i in range(3)
+        pysubs2.SSAEvent(start=i * 300_000, end=i * 300_000 + 120_000, style="OP", text=r"{\k20}la{\k20}la") for i in range(3)
     ]
     calls, _ = _count_match_calls(tmp_path, monkeypatch, long_karaoke)
     assert calls <= 3 * base_calls, f"{calls} comparisons vs {base_calls} without the long events"
@@ -1415,15 +1411,11 @@ def test_bisect_window_gives_the_same_survivors_as_a_full_scan(tmp_path, monkeyp
             start = rng.randrange(0, 600_000, 10)
             dur = rng.choice([0, 500, 2000, 8000])
             t.events.append(
-                pysubs2.SSAEvent(
-                    start=start, end=start + dur, style="Signs", text=f"{{\\pos(10,10)}}{rng.choice(texts)}"
-                )
+                pysubs2.SSAEvent(start=start, end=start + dur, style="Signs", text=f"{{\\pos(10,10)}}{rng.choice(texts)}")
             )
         for _ in range(long_ones):
             start = rng.randrange(0, 400_000, 10)
-            t.events.append(
-                pysubs2.SSAEvent(start=start, end=start + 120_000, style="Signs", text=r"{\pos(10,10)}EXIT")
-            )
+            t.events.append(pysubs2.SSAEvent(start=start, end=start + 120_000, style="Signs", text=r"{\pos(10,10)}EXIT"))
         return t
 
     def kept(track):
@@ -1548,3 +1540,349 @@ def test_sidecar_mode_does_not_even_look_at_the_attachments(tmp_path, monkeypatc
 def test_mux_mode_still_keeps_an_attached_font(tmp_path, monkeypatch):
     monkeypatch.setenv("OUTPUT_MODE", "mux")
     assert _dialogue_font_after_build(tmp_path, monkeypatch, "WildWords", ["wildwords-regular.ttf"]) == "WildWords"
+
+
+# --- Issue #40: read attached font family names and carry the fansub look -------
+
+
+def _minimal_sfnt(family, typographic_family=None):
+    records = []
+    strings = b""
+    names = [(1, family)]
+    if typographic_family is not None:
+        names.append((16, typographic_family))
+    for name_id, value in names:
+        enc = value.encode("utf-16-be")
+        records.append((3, 1, 0x0409, name_id, len(enc), len(strings)))
+        strings += enc
+    name_table = struct.pack(">HHH", 0, len(records), 6 + 12 * len(records))
+    for rec in records:
+        name_table += struct.pack(">HHHHHH", *rec)
+    name_table += strings
+    header = struct.pack(">IHHHH", 0x00010000, 1, 0, 0, 0)
+    rec = b"name" + struct.pack(">III", 0, 28, len(name_table))
+    return header + rec + name_table
+
+
+def _minimal_ttc(*families):
+    count = len(families)
+    cursor = 12 + 4 * count
+    faces = []
+    offsets = []
+    for family in families:
+        blob = bytearray(_minimal_sfnt(family))
+        blob[20:24] = struct.pack(">I", cursor + 28)
+        faces.append(bytes(blob))
+        offsets.append(cursor)
+        cursor += len(blob)
+    head = b"ttcf" + struct.pack(">II", 0x00010000, count)
+    return head + b"".join(struct.pack(">I", o) for o in offsets) + b"".join(faces)
+
+
+def _patch_extracted_attachment(monkeypatch, blob, filename="a1b2c3.ttf", size=None):
+    monkeypatch.setattr(dsm, "list_attachment_filenames", lambda video: [filename])
+    entries = [{"id": 1, "file_name": filename, "size": len(blob) if size is None else size}]
+    monkeypatch.setattr(dsm, "_list_attachment_entries", lambda video: entries)
+
+    def fake_extract(video, entry, dest):
+        with open(dest, "wb") as fh:
+            fh.write(blob)
+        return True
+
+    monkeypatch.setattr(dsm, "_extract_attachment", fake_extract)
+
+
+def _dialogue_build_with_tracks(tmp_path, monkeypatch, track0, track1, fontname):
+    monkeypatch.setattr(dsm, "list_attachment_filenames", lambda video: [fontname.lower().replace(" ", "") + ".ttf"])
+    status, _signs, _dub, out_ass = _two_track_build(tmp_path, monkeypatch, track0, track1)
+    assert status == "ok"
+    return pysubs2.load(out_ass)
+
+
+def _look_build(tmp_path, monkeypatch, source_play_y, target_play_y, fontsize=40.0, bold=False, italic=False):
+    target = _sign_track(text="target sign")
+    target.info["PlayResX"] = str(round(target_play_y * 16 / 9))
+    target.info["PlayResY"] = str(target_play_y)
+    source = _track_with_dialogue(fontname="Verdana", style_name="Default")
+    source.info["PlayResX"] = str(round(source_play_y * 16 / 9))
+    source.info["PlayResY"] = str(source_play_y)
+    sty = source.styles["Default"]
+    sty.fontsize = fontsize
+    sty.bold = bold
+    sty.italic = italic
+    monkeypatch.setattr(dsm, "list_attachment_filenames", lambda video: [])
+    status, _signs, _dub, out_ass = _two_track_build(tmp_path, monkeypatch, target, source)
+    assert status == "ok"
+    return pysubs2.load(out_ass).styles["Dubtitles"]
+
+
+def test_read_font_families_from_sfnt_and_ttc(tmp_path):
+    sfnt = tmp_path / "font.ttf"
+    sfnt.write_bytes(_minimal_sfnt("Gandhi Sans", "Gandhi Sans Display"))
+    families = dsm.read_font_families(str(sfnt))
+    assert "Gandhi Sans" in families
+    assert "Gandhi Sans Display" in families
+
+    ttc = tmp_path / "fonts.ttc"
+    ttc.write_bytes(_minimal_ttc("Gandhi Sans", "Another Family"))
+    families = dsm.read_font_families(str(ttc))
+    assert {"Gandhi Sans", "Another Family"} <= set(families)
+
+
+def test_read_font_families_handles_garbage_and_huge_declared_table(tmp_path):
+    garbage = tmp_path / "garbage.ttf"
+    garbage.write_bytes(b"not a font at all" * 500)
+    assert dsm.read_font_families(str(garbage)) == []
+
+    huge = tmp_path / "huge.ttf"
+    header = struct.pack(">IHHHH", 0x00010000, 1, 0, 0, 0)
+    rec = b"name" + struct.pack(">III", 0, 28, 10**9)
+    huge.write_bytes(header + rec + struct.pack(">HHH", 0, 1, 18))
+    assert dsm.read_font_families(str(huge)) == []
+
+
+def test_fansub_font_family_match_with_mismatched_filename(tmp_path, monkeypatch, capsys):
+    _patch_extracted_attachment(monkeypatch, _minimal_sfnt("Gandhi Sans"), "a1b2c3.ttf")
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Gandhi Sans", ["a1b2c3.ttf"]) == "Gandhi Sans"
+    out = capsys.readouterr().out
+    assert "font: 'Gandhi Sans' (attached-by-family)" in out
+    assert "attached-by-filename" not in out
+
+
+def test_fansub_font_ttc_family_match_with_mismatched_filename(tmp_path, monkeypatch, capsys):
+    _patch_extracted_attachment(monkeypatch, _minimal_ttc("Other Sans", "Gandhi Sans"), "collection.ttc")
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Gandhi Sans", ["collection.ttc"]) == "Gandhi Sans"
+    assert "font: 'Gandhi Sans' (attached-by-family)" in capsys.readouterr().out
+
+
+def test_fansub_font_garbage_attachment_falls_back_to_default(tmp_path, monkeypatch, capsys):
+    _patch_extracted_attachment(monkeypatch, b"garbage bytes" * 200, "a1b2c3.ttf")
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Gandhi Sans", ["a1b2c3.ttf"]) == "Trebuchet MS"
+    out = capsys.readouterr().out
+    assert "font: 'Trebuchet MS' (fallback)" in out
+
+
+def test_fansub_font_huge_attachment_is_skipped_before_extraction(tmp_path, monkeypatch):
+    entries = [{"id": 1, "file_name": "a1b2c3.ttf", "size": dsm.MAX_ATTACHMENT_BYTES + 1}]
+    monkeypatch.setattr(dsm, "_list_attachment_entries", lambda video: entries)
+
+    def should_not_extract(video, entry, dest):
+        raise AssertionError("a huge attachment must not be extracted")
+
+    monkeypatch.setattr(dsm, "_extract_attachment", should_not_extract)
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Gandhi Sans", ["a1b2c3.ttf"]) == "Trebuchet MS"
+
+
+def test_fansub_font_no_attachments_does_not_read_family_names(tmp_path, monkeypatch):
+    called = []
+    monkeypatch.setattr(dsm, "_list_attachment_entries", lambda video: called.append(video) or [])
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Gandhi Sans", []) == "Trebuchet MS"
+    assert called == []
+
+
+def test_fansub_font_attached_by_filename_logs_reason(tmp_path, monkeypatch, capsys):
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Gandhi Sans", ["gandhi-sans-regular.ttf"]) == "Gandhi Sans"
+    assert "font: 'Gandhi Sans' (attached-by-filename)" in capsys.readouterr().out
+
+
+def test_fansub_font_safe_set_logs_reason_and_keeps_font(tmp_path, monkeypatch, capsys):
+    assert _dialogue_font_after_build(tmp_path, monkeypatch, "Verdana", []) == "Verdana"
+    assert "font: 'Verdana' (safe set)" in capsys.readouterr().out
+
+
+def test_fansub_look_scales_fontsize_across_playresy(tmp_path, monkeypatch):
+    sty = _look_build(tmp_path, monkeypatch, source_play_y=720, target_play_y=1080, fontsize=40.0, bold=False, italic=True)
+    assert sty.fontname == "Verdana"
+    assert sty.fontsize == pytest.approx(60.0)
+    assert sty.bold is False
+    assert sty.italic is True
+
+
+def test_fansub_look_clamps_extreme_fontsizes(tmp_path, monkeypatch):
+    small = _look_build(tmp_path, monkeypatch, source_play_y=720, target_play_y=1080, fontsize=1.0)
+    large = _look_build(tmp_path, monkeypatch, source_play_y=720, target_play_y=1080, fontsize=500.0)
+    assert small.fontsize == pytest.approx(round(1080 * dsm.FANSUB_LOOK_MIN_FS_FRACTION, 1))
+    assert large.fontsize == pytest.approx(round(1080 * dsm.FANSUB_LOOK_MAX_FS_FRACTION, 1))
+
+
+def test_fansub_look_keeps_outline_shadow_colours_and_margins(tmp_path, monkeypatch):
+    monkeypatch.setenv("DUB_FANSUB_LOOK", "0")
+    baseline = _look_build(tmp_path, monkeypatch, source_play_y=720, target_play_y=720, fontsize=70.0, bold=False, italic=True)
+    monkeypatch.setenv("DUB_FANSUB_LOOK", "1")
+    looked = _look_build(tmp_path, monkeypatch, source_play_y=720, target_play_y=720, fontsize=70.0, bold=False, italic=True)
+    for attr in ("outline", "shadow", "primarycolor", "outlinecolor", "alignment", "marginv"):
+        assert getattr(looked, attr) == getattr(baseline, attr), attr
+    assert looked.bold is False and looked.italic is True
+    assert looked.fontsize != baseline.fontsize
+
+
+def test_fansub_look_switch_off_keeps_font_but_default_look(tmp_path, monkeypatch):
+    monkeypatch.setenv("DUB_FANSUB_LOOK", "0")
+    sty = _look_build(tmp_path, monkeypatch, source_play_y=720, target_play_y=720, fontsize=80.0, bold=False, italic=True)
+    assert sty.fontname == "Verdana"
+    assert sty.fontsize == pytest.approx(42.0)
+    assert sty.bold is True
+    assert sty.italic is False
+
+
+def test_fansub_font_switch_off_never_changes_font_or_look(tmp_path, monkeypatch):
+    monkeypatch.setenv("DUB_FANSUB_FONT", "0")
+    sty = _look_build(tmp_path, monkeypatch, source_play_y=720, target_play_y=720, fontsize=80.0, bold=False, italic=True)
+    assert sty.fontname == "Trebuchet MS"
+    assert sty.fontsize == pytest.approx(42.0)
+    assert sty.bold is True
+    assert sty.italic is False
+
+
+def test_attachment_extraction_reads_a_real_ffmpeg_attached_font(tmp_path):
+    """The real ffmpeg dump_attachment path parses a font we attached to a temp MKV."""
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is not installed")
+    font = tmp_path / "a1b2c3.ttf"
+    font.write_bytes(_minimal_sfnt("Gandhi Sans"))
+    video = tmp_path / "video.mkv"
+    made = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=16x16:d=1",
+            "-c:v",
+            "mpeg4",
+            "-attach",
+            str(font),
+            "-metadata:s:t",
+            "mimetype=application/x-truetype-font",
+            str(video),
+        ],
+        capture_output=True,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        timeout=30,
+    )
+    if made.returncode != 0:
+        pytest.skip("ffmpeg cannot create an MKV fixture here: " + made.stderr.strip())
+    assert "Gandhi Sans" in dsm.read_attachment_families(str(video))
+
+
+# --- probe/extraction failures are not no-signs and must be retried ------------
+
+
+def test_probe_failure_is_not_recorded_as_no_signs(tmp_path, monkeypatch):
+    common.OUTPUT_ROOT = ""
+    srt = str(tmp_path / ("ep" + dsm.SUFFIX))
+    open(srt, "w").close()
+    stem = srt[: -len(dsm.SUFFIX)]
+    monkeypatch.setattr(dsm, "find_video", lambda s: str(tmp_path / "ep.mkv"))
+
+    def boom(video, langs):
+        raise common.SubtitleProbeError("ffprobe timed out")
+
+    monkeypatch.setattr(dsm, "signs_sub_streams", boom)
+
+    assert dsm.process_one(srt) == "probe-failed"
+    rec = common.read_stages(stem)["signs"]
+    assert (rec["outcome"], rec["detail"]) == ("build-error", "probe-failed")
+    assert os.path.exists(srt), "the srt must stay so the next pass retries"
+    assert not os.path.exists(stem + ".eng.dubtitles.ass")
+
+
+def test_extraction_timeout_is_a_build_error_and_keeps_the_srt(tmp_path, monkeypatch):
+    common.OUTPUT_ROOT = ""
+    srt = str(tmp_path / ("ep" + dsm.SUFFIX))
+    open(srt, "w").close()
+    stem = srt[: -len(dsm.SUFFIX)]
+    monkeypatch.setattr(dsm, "find_video", lambda s: str(tmp_path / "ep.mkv"))
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+
+    def boom(video, idx, out):
+        raise subprocess.TimeoutExpired("ffmpeg", 180)
+
+    monkeypatch.setattr(dsm, "extract", boom)
+
+    assert dsm.process_one(srt) == "extract-failed"
+    rec = common.read_stages(stem)["signs"]
+    assert (rec["outcome"], rec["detail"]) == ("build-error", "extract-failed")
+    assert os.path.exists(srt), "the srt must stay so the next pass retries"
+
+
+def test_partial_stream_extraction_failure_is_not_recorded_as_done(tmp_path, monkeypatch):
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nDub line\n\n", encoding="utf-8")
+    track = _sign_track()
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0, 1])
+
+    def extract(video, idx, out):
+        if idx == 0:
+            track.save(out)
+            return True
+        return False
+
+    monkeypatch.setattr(dsm, "extract", extract)
+    assert dsm.build("fake.mkv", str(dub_srt), str(tmp_path / "out.ass")) == ("extract-failed", 0, 0)
+
+
+@pytest.mark.parametrize("partial_kind", ["header-only", "one-sign"])
+def test_nonzero_ffmpeg_exit_with_partial_ass_is_extract_failed(tmp_path, monkeypatch, partial_kind):
+    """A real extract_sub returning rc=1 after writing a partial ASS (empty header-only or
+    one truncated sign) must not let build() report no-signs or ok."""
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\nDub line\n\n", encoding="utf-8")
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(common, "resolve_ssh_remote", lambda v: None)
+
+    def bad(cmd, **kw):
+        track = pysubs2.SSAFile()
+        if partial_kind == "one-sign":
+            track.events.append(pysubs2.SSAEvent(start=0, end=1000, text=r"{\pos(100,100)}partial", style="Default"))
+        track.save(cmd[-1])
+        return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"io error")
+
+    monkeypatch.setattr(common.subprocess, "run", bad)
+    assert dsm.build("fake.mkv", str(dub_srt), str(tmp_path / "out.ass")) == ("extract-failed", 0, 0)
+
+
+def test_dub_dialogue_override_tags_do_not_reach_ass(tmp_path, monkeypatch):
+    track = pysubs2.SSAFile()
+    track.styles["Signs"] = pysubs2.SSAStyle()
+    track.events = [pysubs2.SSAEvent(start=0, end=1000, style="Signs", text=r"{\pos(1,1)}a sign")]
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(dsm, "extract", lambda video, idx, out: track.save(out) or True)
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n{\\an8}Hello there.\n\n", encoding="utf-8")
+    out_ass = str(tmp_path / "out.ass")
+
+    status, signs, dub = dsm.build("fake-video.mkv", str(dub_srt), out_ass)
+
+    assert status == "ok" and signs == 1 and dub == 1
+    dialogue = [e for e in pysubs2.load(out_ass).events if e.style == "Dubtitles"]
+    assert len(dialogue) == 1
+    assert "{" not in dialogue[0].text and "\\" not in dialogue[0].text
+    assert dialogue[0].plaintext.strip() == "Hello there."
+
+
+@pytest.mark.parametrize(
+    "cue, expected",
+    [
+        ("I think we should go\nto the harbor now.", [r"I think we should go\Nto the harbor now."]),
+        ("{\\an8}", []),
+    ],
+)
+def test_dub_dialogue_keeps_line_breaks_and_drops_empty_cues(tmp_path, monkeypatch, cue, expected):
+    track = pysubs2.SSAFile()
+    track.styles["Signs"] = pysubs2.SSAStyle()
+    track.events = [pysubs2.SSAEvent(start=0, end=1000, style="Signs", text=r"{\pos(1,1)}a sign")]
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(dsm, "extract", lambda video, idx, out: track.save(out) or True)
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text(f"1\n00:00:00,000 --> 00:00:01,000\n{cue}\n\n", encoding="utf-8")
+    out_ass = str(tmp_path / "out.ass")
+
+    status, _, dub = dsm.build("fake-video.mkv", str(dub_srt), out_ass)
+
+    assert status == "ok" and dub == len(expected)
+    assert [e.text for e in pysubs2.load(out_ass).events if e.style == "Dubtitles"] == expected

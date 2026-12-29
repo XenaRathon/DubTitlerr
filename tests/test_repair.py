@@ -1518,6 +1518,87 @@ def test_invents_name_ignores_a_token_reached_only_via_trailing_punctuation(monk
     assert not repair.invents_name("Garnus, look out!", "Garnus look out!", g)
 
 
+def test_invents_name_accepts_possessive_of_a_known_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert not repair.invents_name("The blade rested on the wall.", "Marvus's blade rested on the wall.", g)
+
+
+def test_invents_name_accepts_possessive_of_a_name_already_in_the_original(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl()
+    assert not repair.invents_name("Marvus waited by the gate.", "Marvus's patience wore thin.", g)
+
+
+def test_invents_name_rejects_a_possessive_unknown_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("Marvus waited by the gate.", "Marvus waited for Zorvax's answer.", g)
+
+
+def test_invents_name_accepts_hyphenated_forms_of_known_names(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus", "Quill"])
+    assert not repair.invents_name("The gate opened.", "Marvus-Quill opened the gate.", g)
+
+
+def test_invents_name_accepts_hyphenating_words_already_in_the_original(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl()
+    assert not repair.invents_name("The Marvus Quill path.", "The Marvus-Quill path.", g)
+
+
+def test_invents_name_accepts_possessive_of_a_hyphenated_known_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus-Quill"])
+    assert not repair.invents_name("The gate opened.", "Marvus-Quill's seal broke.", g)
+
+
+def test_invents_name_rejects_a_hyphenated_token_with_one_unknown_part(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("Marvus waited by the gate.", "Marvus-Zorvax waited by the gate.", g)
+    assert repair.invents_name("Marvus waited by the gate.", "Zorvax-Marvus waited by the gate.", g)
+
+
+def test_invents_name_rejects_an_unknown_hyphenated_name(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("The gate opened.", "Zorvax-Trell opened the gate.", g)
+
+
+def test_invents_name_accepts_curly_possessive_of_known_and_original_names(monkeypatch):
+    _pin_words(monkeypatch)
+    assert not repair.invents_name("The blade rested on the wall.", "Marvus’s blade rested on the wall.", gl(names=["Marvus"]))
+    assert not repair.invents_name("Marvus’s seal broke.", "Marvus broke the seal.", gl())
+
+
+def test_invents_name_rejects_curly_possessive_unknown_names(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert repair.invents_name("The seal broke.", "Zorvax’s seal broke.", g)
+    assert repair.invents_name("The seal broke.", "Marvus-Zorvax’s seal broke.", g)
+
+
+def test_invents_name_handles_trailing_apostrophes(monkeypatch):
+    _pin_words(monkeypatch)
+    g = gl(names=["Marvus"])
+    assert not repair.invents_name("The gate opened.", "Marvus' seal broke.", g)
+    assert not repair.invents_name("The gate opened.", "Marvus’ seal broke.", g)
+    assert repair.invents_name("The gate opened.", "Zorvax' seal broke.", g)
+
+
+def test_invents_name_accepts_hyphenated_and_possessive_listed_phrases(monkeypatch):
+    _pin_words(monkeypatch)
+    hyphenated = gl()
+    hyphenated["phrases"] = ["Marvus Quill"]
+    assert not repair.invents_name("The seal broke.", "Marvus-Quill opened the gate.", hyphenated)
+    assert not repair.invents_name("The seal broke.", "Marvus-Quill's seal broke.", hyphenated)
+    spaced = gl()
+    spaced["phrases"] = ["Van der Decken"]
+    assert not repair.invents_name("The seal broke.", "Van der Decken's seal broke.", spaced)
+
+
 def test_process_records_rejected_name_invented_reason(tmp_path, monkeypatch):
     """The unresolved reason string must switch to "rejected_name_invented" specifically
     when the guard rejected because a name was invented -- not for e.g. a length/cps
@@ -4839,3 +4920,38 @@ def test_an_episode_line_start_ruling_survives_rebuild_for_its_verdict(tmp_path,
     srt = open(stem + repair.SRT_SUFFIX).read()
     expected = orig if verdict == "reject" else old_prop
     assert expected in srt and "Spandine" not in srt
+
+
+def test_repair_model_reply_with_override_syntax_is_refused(tmp_path, monkeypatch):
+    stem = str(tmp_path / "ep_norm_reply")
+    conf_path = _repair_env(
+        tmp_path,
+        monkeypatch,
+        stem,
+        [_conf_row(0.0, 6.0, "garbled line here")],
+        "{\\fs99}Clean line here",
+    )
+    assert repair.process(conf_path) == "repaired"
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["repaired"] == 0 and summary["rejected_guard"] == 1
+    body = open(stem + repair.SRT_SUFFIX).read()
+    assert "{" not in body and "\\" not in body
+    assert "garbled line here" in body
+
+
+def test_repair_srt_write_normalizes_override_syntax(tmp_path, monkeypatch):
+    stem = str(tmp_path / "ep_norm_write")
+    conf_path = _repair_env(
+        tmp_path,
+        monkeypatch,
+        stem,
+        [
+            _conf_row(0.0, 6.0, "garbled line here"),
+            {"start": 6.0, "end": 8.0, "text": "{\\an8}Keep this line.", "avg_logprob": -0.05, "no_speech_prob": 0.1},
+        ],
+        "A clean line here",
+    )
+    assert repair.process(conf_path) == "repaired"
+    body = open(stem + repair.SRT_SUFFIX).read()
+    assert "{" not in body and "\\" not in body
+    assert "Keep this line." in body

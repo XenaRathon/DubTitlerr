@@ -11,6 +11,32 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "tools"))
 
 import pytest  # noqa: E402
 
+# One worker per core ran the machine out of memory when several checkouts tested at once.
+MAX_DEFAULT_WORKERS = 8
+# pytest-xdist's own override, not a pipeline setting: named here so tests/test_settings_registry_scan.py does not list it.
+XDIST_WORKERS_ENV = "PYTEST_XDIST_AUTO_NUM_WORKERS"
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """Run across pytest-xdist workers whenever it is installed, unless the caller chose -n. The default is capped at
+    MAX_DEFAULT_WORKERS; -n and PYTEST_XDIST_AUTO_NUM_WORKERS are not capped."""
+    if hasattr(config, "workerinput"):
+        return
+    pm = config.pluginmanager
+    if not (pm.hasplugin("xdist") or pm.hasplugin("xdist.plugin")):
+        return
+    if getattr(config.option, "numprocesses", None) is not None:
+        return
+    workers = config.hook.pytest_xdist_auto_num_workers(config=config)
+    if not os.environ.get(XDIST_WORKERS_ENV):
+        workers = min(workers, MAX_DEFAULT_WORKERS)
+    config.option.numprocesses = workers
+    if workers:
+        if config.option.dist == "no":
+            config.option.dist = "load"
+        config.option.tx = ["popen"] * workers
+
 
 @pytest.fixture(autouse=True)
 def _fresh_word_list_cache(monkeypatch):

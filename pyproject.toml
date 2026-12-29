@@ -1,10 +1,10 @@
 [project]
 name = "dubtitlerr"
-version = "0.5.2"
+version = "0.5.4"
 requires-python = ">=3.11"
 dependencies = ["pysubs2>=1.7", "faster-whisper>=1.2", "jellyfish>=1.3.0"]
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "pytest-xdist", "ruff"]
 # analysis: tools/ scripts only (timing_compare.py's --vad webrtcvad backend), never
 # imported by the live pipeline. Split out because webrtcvad is a C-extension with no
 # prebuilt wheel for this repo's py3.14 dev venv (see tools/vad.py's module docstring) --

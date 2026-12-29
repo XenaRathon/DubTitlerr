@@ -22,11 +22,23 @@ from collections.abc import Collection
 
 import pysubs2
 
-from common import NON_DIALOGUE_STYLE, SIGNS_TITLE, is_our_track, load_extras, stop_requested, stream_title, write_json_atomic
+from common import (
+    NON_DIALOGUE_STYLE,
+    SIGNS_TITLE,
+    STAMP_SUFFIX,
+    has_subtitle_sidecar,
+    is_our_track,
+    load_extras,
+    read_stamp,
+    stop_requested,
+    stream_title,
+    write_json_atomic,
+)
 
 EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
 
 GLOSS_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
+DELETED_NAMES = "deleted_names"  # tombstones a glossary-page delete writes; the miner never re-adds these
 MIN_COUNT = int(os.environ.get("MINE_MIN_COUNT", "3"))
 # Lowercase-share gate (see admit): ordinary words show up lowercase in the same text.
 # Measured over five shows: real names sit at 0.0, the highest real word-name is Merry at 0.10;
@@ -258,7 +270,17 @@ def mine_text(text, bare, poss, midsentence, forms=None, lower=None):
                 midsentence.add(core)
 
 
-def admit(bare, poss, midsentence, min_count=None, common=None, existing: Collection = frozenset(), lower=None, dropped=None):
+def admit(
+    bare,
+    poss,
+    midsentence,
+    min_count=None,
+    common=None,
+    existing: Collection = frozenset(),
+    lower=None,
+    dropped=None,
+    deleted: Collection = frozenset(),
+):
     """Two-lane admission -> (new_names, review_queue).
 
         bare >= min_count                              -> auto-append (unchanged behaviour)
@@ -281,10 +303,12 @@ def admit(bare, poss, midsentence, min_count=None, common=None, existing: Collec
     min_count = MIN_COUNT if min_count is None else min_count
     common = COMMON if common is None else common
     new, queue = [], {}
+    # #385: a name deleted on the glossary page stays out; a malformed non-list value is ignored, not split into chars
+    deleted = {str(t).lower() for t in deleted} if isinstance(deleted, (list, tuple, set, frozenset)) else set()
     max_share = _env_num("MINE_MAX_LOWER_SHARE", MAX_LOWER_SHARE, float, MIN_SHARE_FLOOR, 1)
     min_evidence = _env_num("MINE_MIN_LOWER_EVIDENCE", MIN_LOWER_EVIDENCE, int, 1, math.inf)
     for t in sorted(midsentence):
-        if t.lower() in common or t.lower() in existing:
+        if t.lower() in common or t.lower() in existing or t.lower() in deleted:
             continue
         b, p = bare.get(t, 0), poss.get(t, 0)
         if b + p < min_count:
@@ -348,11 +372,17 @@ def main():
 
 def _mine(show_dir, show, gpath):
     cfg = {"show": show, "initial_prompt": "", "names": [], "hard_fixes": {}}
-    if os.path.exists(gpath):
-        try:
-            cfg.update(json.load(open(gpath)))
-        except Exception as e:
-            print("mine: bad glossary, starting fresh:", e)
+    try:
+        with open(gpath, encoding="utf-8") as f:
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            raise ValueError(f"expected a JSON object, got {type(loaded).__name__}")
+        cfg.update(loaded)
+    except FileNotFoundError:
+        pass  # no glossary yet: start a new one
+    except Exception as e:
+        print(f"mine: cannot load glossary {gpath}; leaving it untouched and skipping this show: {e}")
+        return
     existing = {n.lower() for n in cfg.get("names", [])}
 
     counter, poss, mid, lower = {}, {}, set(), {}
@@ -364,8 +394,9 @@ def _mine(show_dir, show, gpath):
             if not fn.lower().endswith((".mkv", ".mp4")) or SKIP_FILE_RE.search(fn):
                 continue
             stem = os.path.splitext(os.path.join(dp, fn))[0]
-            # only NEW episodes (no dubtitle yet) -> each episode mined exactly once, additively
-            if os.path.exists(stem + ".eng.dubtitles.ass") or os.path.exists(stem + ".eng.dubtitles.srt"):
+            # only NEW episodes (no dubtitle yet) -> each episode mined exactly once, additively.
+            # "Already subtitled" is the built sidecar under OUTPUT_ROOT OR the delivered sidecar beside the video.
+            if has_subtitle_sidecar(stem, read_stamp(stem + STAMP_SUFFIX)):
                 continue
             # Soft stop (SIGTERM at window close). Between episodes is the safe point: nothing
             # is persisted until the whole walk is counted, so leave WITHOUT writing -- a
@@ -381,7 +412,8 @@ def _mine(show_dir, show, gpath):
                 mined_eps += 1
 
     dropped = []
-    new, queue = admit(counter, poss, mid, MIN_COUNT, COMMON, existing, lower, dropped)
+    deleted = cfg.get(DELETED_NAMES) or []
+    new, queue = admit(counter, poss, mid, MIN_COUNT, COMMON, existing, lower, dropped, deleted=deleted)
     if dropped:
         print(f"mine[{show}]: lowercase gate dropped {len(dropped)} ordinary word(s) -> {dropped[:15]}")
     queued = queue_for_review(cfg, queue)  # D5: the crossing lane goes to a human, never auto-appended

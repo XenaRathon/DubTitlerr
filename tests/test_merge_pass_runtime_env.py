@@ -293,3 +293,13 @@ def test_the_repair_stage_connection_and_its_key_reach_the_backend_in_the_next_p
         assert key not in (harness.config / "merge-effective.env").read_text()
     finally:
         backend.close()
+
+
+def test_a_stored_repair_off_holds_the_episode_and_a_later_on_runs_it(harness):
+    seen, res = harness(values={"REPAIR": False})
+    assert seen is None, res.stdout + res.stderr
+    assert "merge_pass: REPAIR off, holding ./Show/ep01" in res.stdout
+    assert "merge_pass: REPAIR off, held 1 episodes" in res.stdout
+    seen2, res2 = harness(values={"REPAIR": True})
+    assert seen2 is not None, res2.stdout + res2.stderr
+    assert "REPAIR off, held" not in res2.stdout

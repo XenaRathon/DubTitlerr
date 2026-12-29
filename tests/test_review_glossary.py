@@ -889,7 +889,7 @@ def test_two_writes_in_the_same_clock_tick_keep_distinct_backups(gdir, monkeypat
     assert names.index(one["backup"]) < names.index(two["backup"]), "later backup sorts later, so prune keeps it"
 
 
-# --- backslashes: refused in names and phrases, kept literal in hard-fix values -----------
+# --- backslashes: refused in names and phrases, kept literal in hard fixes --------------------------------------------
 
 
 @pytest.mark.parametrize("key, term", [("names", "AC\\DC"), ("phrases", "AC\\DC band")])
@@ -910,3 +910,11 @@ def test_a_backslash_is_refused_in_a_rename_value(gdir):
 def test_a_backslash_in_a_hard_fix_value_is_still_allowed(gdir):
     p = _put(gdir)
     assert _post(gdir, p, key="hard_fixes", term="acdc band", value="AC\\DC")[0] == 200
+
+
+def test_a_malformed_string_deleted_names_does_not_split_into_characters(gdir):
+    """C3: a malformed tombstone value is ignored, not iterated character by character."""
+    p = _put(gdir, data={**RAW, "names": ["Xbram"], "deleted_names": "Xold"})
+    status, payload = _post(gdir, p, op="delete", key="names", term="Xbram")
+    assert status == 200, payload
+    assert _disk(p)["deleted_names"] == ["Xbram"]

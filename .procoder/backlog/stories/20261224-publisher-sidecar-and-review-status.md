@@ -2,7 +2,8 @@
 
 Status: open
 Created: 2026-12-24
-Sprint: 017-use-what-others-already-made
+Sprint: -
+Carried: 017-use-what-others-already-made — issue #258 closed; story still to be closed in the backlog
 Issue: #258
 
 ## Description
