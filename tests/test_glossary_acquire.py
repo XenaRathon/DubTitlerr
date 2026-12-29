@@ -2138,14 +2138,30 @@ def test_context_lines_matches_whole_words_for_words_with_punctuation(tmp_path):
 
 
 def test_context_lines_scales_with_lines_plus_terms(tmp_path):
-    """#392: 4,000 terms over 20,000 lines must not be a lines x terms regex scan (was ~21 s)."""
+    """#392: 4,000 terms over 20,000 lines must not be a lines x terms regex scan (was ~13 s).
+
+    Most terms never occur, as rare names do, so filled terms cannot shrink the old per-term scan."""
     import time
 
-    lines = [f"I saw Token{i % 4000} and Persona today." for i in range(20000)]
+    lines = [f"I saw Token{i % 100} and Persona today." for i in range(20000)]
     _write_conf(tmp_path, "Ep01", lines)
     tokens = [f"Token{i}" for i in range(3999)] + ["Persona"]
     start = time.monotonic()
     ctx = ga.context_lines(str(tmp_path), tokens, limit=1)
     elapsed = time.monotonic() - start
-    assert ctx["Token123"] == ["I saw Token123 and Persona today."]
+    assert ctx["Token23"] == ["I saw Token23 and Persona today."]
+    assert ctx["Token3000"] == []
     assert elapsed < 3.0, f"context_lines took {elapsed:.1f}s for 4,000 terms over 20,000 lines"
+
+
+def test_context_lines_stays_linear_when_one_term_never_fills(tmp_path):
+    """#392: the early-exit check must not rescan every filled term after each line (was ~2 s)."""
+    import time
+
+    _write_conf(tmp_path, "Ep01", [f"I saw Token{i % 3999} today." for i in range(20000)])
+    tokens = [f"Token{i}" for i in range(3999)] + ["Absent"]
+    start = time.monotonic()
+    ctx = ga.context_lines(str(tmp_path), tokens, limit=1)
+    elapsed = time.monotonic() - start
+    assert ctx["Token3998"] == ["I saw Token3998 today."] and ctx["Absent"] == []
+    assert elapsed < 0.7, f"context_lines took {elapsed:.1f}s with 3,999 filled terms and one absent"

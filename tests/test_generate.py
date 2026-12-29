@@ -2393,6 +2393,34 @@ def test_a_sweep_of_only_no_english_audio_never_loads_the_speech_model(monkeypat
     assert "no-eng-dub" in out
 
 
+def test_generated_srt_normalizes_override_syntax_from_a_glossary(monkeypatch, tmp_path):
+    v = _generation_setup(
+        monkeypatch,
+        tmp_path,
+        _FakeModel([_FakeSegment(0.0, 2.0, 0.05, [_FakeWord(" hello there.", 0.0, 2.0, 0.9)])]),
+    )
+    monkeypatch.setattr(generate, "GLOSS", glossary.load_dict({"hard_fixes": {"hello": "{\\fs90\\pos(0,0)}Hello"}}))
+
+    assert generate.process(str(v)) == "ok"
+    body = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    assert "{" not in body and "\\" not in body
+    assert "Hello there." in body
+
+
+def test_generated_srt_normalizes_override_syntax_in_raw_text(monkeypatch, tmp_path):
+    v = _generation_setup(
+        monkeypatch,
+        tmp_path,
+        _FakeModel([_FakeSegment(0.0, 2.0, 0.05, [_FakeWord(" {\\an8}Hello there.", 0.0, 2.0, 0.9)])]),
+    )
+    monkeypatch.setattr(generate, "GLOSS", glossary.load_dict({}))
+
+    assert generate.process(str(v)) == "ok"
+    body = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    assert "{" not in body and "\\" not in body
+    assert "Hello there." in body
+
+
 def test_lastrun_reports_words_missing_when_the_words_sidecar_write_fails(monkeypatch, tmp_path):
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"x" * 1000)
@@ -2462,3 +2490,95 @@ def test_lastrun_reports_words_version_mismatch_from_the_text_tier(monkeypatch, 
     assert lr["words_version_mismatch"] == 1
     assert lr["words_missing"] == 0
     assert lr["words_reused"] == 0
+
+
+def test_lastrun_counts_a_version_mismatch_that_real_routing_sends_to_transcription(monkeypatch, tmp_path):
+    old, new = tmp_path / "old.mkv", tmp_path / "new.mkv"
+    old.write_bytes(b"x" * 1000)
+    new.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(old))[0]
+    words, segments = _clamped_fixture()
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(old))
+    path = stem + generate.WORDS_SUFFIX
+    with open(path) as f:
+        doc = json.load(f)
+    doc["transcribe_version"] = common.TRANSCRIBE_VERSION - 1
+    with open(path, "w") as f:
+        json.dump(doc, f)
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    seg = _FakeSegment(0.0, 0.9, 0.05, [_FakeWord(" Hello.", 0.0, 0.9, 0.95)])
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([seg]))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(old), str(new)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 2
+    assert lr["words_version_mismatch"] == 1
+    assert lr["words_missing"] == 0  # a first transcription has no words.json: not a missing cache
+    assert lr["words_reused"] == 0
+
+
+@pytest.mark.parametrize("content", [None, "{not json"])
+def test_lastrun_counts_a_missing_cache_that_real_routing_sends_to_transcription(monkeypatch, tmp_path, content):
+    """A text-only stale episode expected a words cache: absent or unreadable, it is transcribed again and counted."""
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(video))[0]
+    common.write_stamp(stem + common.STAMP_SUFFIX, str(video))
+    with open(stem + common.STAMP_SUFFIX) as f:
+        stamp = json.load(f)
+    stamp["text_version"] = common.TEXT_VERSION - 1
+    with open(stem + common.STAMP_SUFFIX, "w") as f:
+        json.dump(stamp, f)
+    if content is not None:
+        with open(stem + generate.WORDS_SUFFIX, "w") as f:
+            f.write(content)
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    seg = _FakeSegment(0.0, 0.9, 0.05, [_FakeWord(" Hello.", 0.0, 0.9, 0.95)])
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([seg]))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 1
+    assert lr["words_missing"] == 1
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0
+
+
+@pytest.mark.parametrize("outcome", ["no-eng-dub", "extract-failed", "extract-raises"])
+def test_lastrun_counts_no_words_for_an_episode_that_is_never_transcribed(monkeypatch, tmp_path, outcome):
+    """A stale words.json on a skipped or unextractable episode is not a transcription routed by it."""
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    with open(os.path.splitext(str(video))[0] + generate.WORDS_SUFFIX, "w") as f:
+        json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+
+    def extract_wav(video, idx, wav):
+        if outcome == "extract-raises":
+            raise ValueError("bad stream")
+        return False
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None if outcome == "no-eng-dub" else 1)
+    monkeypatch.setattr(generate, "extract_wav", extract_wav)
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([]))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 0
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_missing"] == 0

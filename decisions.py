@@ -93,7 +93,7 @@ def _optional_number(value):
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if number == number and number not in (float("inf"), float("-inf")) else None
 
@@ -1321,47 +1321,3 @@ def decisions_for(path: str, gloss_dir: str = GLOSSARY_DIR, dir: str = DECISIONS
     ``strict`` is for a caller that acts on the store: it raises StoreError (see load_strict)."""
     show = show_for(path, gloss_dir)
     return ((load_strict if strict else load)(show, dir) if show else {}), show
-
-
-def promote(gloss: dict, promoted: dict) -> tuple:
-    """Write a term-level verdict into the show glossary. Returns ``(new_gloss, applied)``.
-
-    Some verdicts are about a LINE and some are about a TERM. `factory -> needle` is a line
-    -- it means nothing anywhere else. `Samadai -> Samurai` is a term: it belongs in
-    `hard_fixes`, where `glossary.correct()` applies it show-wide and where it ships inside
-    an artifact this repo already commits.
-
-    NO RULE decides which a verdict is. The human does, at review time, and `promoted` is
-    the record of what they chose -- an audit trail, never a classifier. Auto-classifying on
-    a single-token difference was considered and refused: `factory -> needle` is a
-    single-token difference between two ordinary English words, so the rule would promote
-    show-wide the exact regression this store exists to catch.
-
-    Deep-copies, per this repo's convention for every glossary write path
-    (`glossary_acquire.apply_proposals`, `record_decision`, `revert`,
-    `glossary_verify.apply_results`).
-
-    Refuses to overwrite an entry already present, comparing keys CASE-INSENSITIVELY
-    because `glossary.load_dict` lowercases every `hard_fixes` key at load -- `samadai` and
-    `Samadai` are one fix downstream, and writing both leaves the file contradicting itself.
-    A hand-maintained glossary outranks one reviewer's call on one line.
-
-    `applied` is what actually landed, not what was asked for, so the decision's audit trail
-    records the outcome rather than the intent."""
-    g = json.loads(json.dumps(gloss))
-    fixes = g.setdefault("hard_fixes", {})
-    existing = {str(k).lower() for k in fixes}
-    applied = {}
-    for variant, canonical in (promoted or {}).get("hard_fix", {}).items():
-        if not variant or not canonical or str(variant).lower() in existing:
-            continue
-        fixes[variant] = canonical
-        # run == "review" is the marker glossary_acquire.revert refuses to delete (R4), so
-        # an automated sweep can never undo what a person decided here.
-        g.setdefault("acquired", {})[variant] = {"canonical": canonical, "run": "review"}
-        # A human accepting a fix outranks an earlier rejection of the same spelling, the
-        # same way record_decision clears it (glossary_acquire.py:800).
-        if variant in g.get("known", []):
-            g["known"] = [k for k in g["known"] if k != variant]
-        applied[variant] = canonical
-    return g, applied

@@ -114,11 +114,14 @@ STEMS_TTL_FACTOR = float(os.environ.get("REVIEW_STEMS_TTL_FACTOR", "20"))
 
 
 class _StemsCache(tuple):
-    """(expiry, stems, filled_at) plus the roots/config key that produced it; one object so the key and list swap atomically."""
+    """(expiry, stems, filled_at) plus the roots/config key that produced it; one object so the key and list swap atomically.
 
-    def __new__(cls, expiry, stems, filled_at, key):
+    ``ttl`` is the lifetime the walk alone earned, without any queue reads."""
+
+    def __new__(cls, expiry, stems, filled_at, key, ttl=STEMS_TTL):
         obj = super().__new__(cls, (expiry, stems, filled_at))
         obj.key = key
+        obj.ttl = ttl
         return obj
 
 
@@ -148,6 +151,14 @@ _QUEUE_MTIME: dict = {}
 _MISSING_SIDECARS: dict = {}
 _MISSING_KEY = None
 CONF_SUFFIX = ".dubtitles.conf.json"
+# One walk at a time: requests that find no usable list share the one in progress (#393).
+_WALK_LOCK = threading.Lock()
+# Guards the swap of a finished walk's caches against a write that lands while it runs. Never held across media I/O.
+_CACHE_LOCK = threading.Lock()
+# True while the warm thread is at work: whatever list there is stays served, expired or not.
+_REFRESHING = False
+# The stems written during that walk, or None outside one. What the walk had already read for them is dropped at the swap.
+_DIRTY: set | None = None
 
 
 # 0.0.0.0 because the container is the point -- the operator reaches this from their LAN.
@@ -303,23 +314,35 @@ def _stems_ttl(elapsed: float) -> float:
     return max(STEMS_TTL, elapsed * STEMS_TTL_FACTOR)
 
 
+def _read_queue(stem: str) -> list:
+    """One episode's primary, still-live queue entries, from its files."""
+    return unresolved.live_only(stem, unresolved.pending(stem, primary_only=True))
+
+
 def open_entries(stem: str) -> list:
     """This episode's primary, still-live queue entries. Read once per walk, then held.
 
     NOT filtered by the decisions store. That file is small, is read once per request, and
     changes on every save -- so filtering stays live and a verdict is reflected everywhere
     the moment it lands. Callers apply unresolved.undecided themselves."""
-    if stem in _QUEUE_CACHE:
-        return _QUEUE_CACHE[stem]
-    entries = unresolved.live_only(stem, unresolved.pending(stem, primary_only=True))
-    _QUEUE_CACHE[stem] = entries
+    entries = _QUEUE_CACHE.get(stem)  # one lookup: a refresh can swap the dict between two
+    if entries is None:
+        entries = _QUEUE_CACHE[stem] = _read_queue(stem)
     return entries
+
+
+def forget_queue(stem: str) -> None:
+    """Drop one episode's cached queue, so the next open_entries reads the file."""
+    with _CACHE_LOCK:
+        _QUEUE_CACHE.pop(stem, None)
+        _QUEUE_MTIME.pop(stem, None)
+        if _DIRTY is not None:
+            _DIRTY.add(stem)
 
 
 def forget(stem: str) -> None:
     """Drop one episode's cached queue and sidecar state, after writing to it."""
-    _QUEUE_CACHE.pop(stem, None)
-    _QUEUE_MTIME.pop(stem, None)
+    forget_queue(stem)
     _MISSING_SIDECARS.pop(stem, None)
 
 
@@ -343,18 +366,8 @@ def _missing_sidecar_path(stem: str) -> str | None:
     return common.missing_delivered_sidecar(stem, stamp)
 
 
-def known_stems() -> list:
-    """Every episode stem this process can see, discovered by walking MERGE_ROOTS.
-
-    The allow-list for every route. A stem is a FILE PATH, so honouring one from a request
-    would let any caller read or overwrite anything this root process can reach."""
-    global _STEMS_CACHE, _MISSING_SIDECARS, _MISSING_KEY
-    now = time.monotonic()
-    key = _stems_cache_key()
-    # An EXPIRY, not a stamp: how long this list stays good depends on what it cost, and the
-    # caller cannot know that before the walk. A seeded plain tuple has no key and is used as-is.
-    if _STEMS_CACHE and getattr(_STEMS_CACHE, "key", key) == key and now < _STEMS_CACHE[0]:
-        return _STEMS_CACHE[1]
+def _walk_library() -> tuple:
+    """Walk MERGE_ROOTS: (every episode stem, {stem: missing delivered sidecar or None})."""
     out = []
     missing: dict = {}
     sidecar_suffix = None
@@ -400,16 +413,62 @@ def known_stems() -> list:
                         missing[stem] = None
                     else:
                         missing[stem] = _missing_sidecar_path(stem)
-    stems = sorted(set(out))
-    # Filled together, dropped together. Nothing else expires a queue entry, so a re-repaired
-    # episode would otherwise keep its old queue until the container restarted.
-    _QUEUE_CACHE.clear()
-    _QUEUE_MTIME.clear()
-    _MISSING_SIDECARS = missing
-    _MISSING_KEY = key
-    # One tuple, one assignment: a reader never sees a list paired with another fill's timestamp. ``now`` is the
-    # walk START -- the list describes the tree as the walk saw it from then on, not as of when it finished.
-    _STEMS_CACHE = _StemsCache(time.monotonic() + _stems_ttl(time.monotonic() - now), stems, now, key)
+    return sorted(set(out)), missing
+
+
+def _served_stems(key) -> list | None:
+    """The cached list, when a request may still be answered from it: unexpired, or the warm thread is at work on it."""
+    cache = _STEMS_CACHE
+    # A seeded plain tuple has no key and is used as-is.
+    if cache and getattr(cache, "key", key) == key and (_REFRESHING or time.monotonic() < cache[0]):
+        return cache[1]
+    return None
+
+
+def known_stems(refresh: bool = False) -> list:
+    """Every episode stem this process can see, discovered by walking MERGE_ROOTS.
+
+    The allow-list for every route. A stem is a FILE PATH, so honouring one from a request
+    would let any caller read or overwrite anything this root process can reach.
+
+    ``refresh=True`` (the warm thread) walks even while the cached list is valid, and goes on
+    serving it until the new one is complete."""
+    key = _stems_cache_key()
+    if not refresh and (stems := _served_stems(key)) is not None:
+        return stems
+    with _WALK_LOCK:
+        if not refresh and (stems := _served_stems(key)) is not None:
+            return stems  # the walk we waited for
+        return _fill_stems(key, refresh)
+
+
+def _fill_stems(key, refresh: bool) -> list:
+    """Walk and swap the new caches in. Called with _WALK_LOCK held."""
+    global _STEMS_CACHE, _QUEUE_CACHE, _QUEUE_MTIME, _MISSING_SIDECARS, _MISSING_KEY, _DIRTY
+    now = time.monotonic()
+    # A list is being served meanwhile, so read the new queues too before swapping: otherwise requests would pay for them.
+    aside = refresh and _STEMS_CACHE is not None and getattr(_STEMS_CACHE, "key", key) == key
+    if aside:
+        with _CACHE_LOCK:
+            _DIRTY = set()
+    try:
+        stems, missing = _walk_library()
+        ttl = _stems_ttl(time.monotonic() - now)  # the walk alone: the queue reads below must not be multiplied
+        queues = {stem: _read_queue(stem) for stem in stems} if aside else {}
+        with _CACHE_LOCK:
+            for stem in _DIRTY or ():
+                queues.pop(stem, None)
+                missing.pop(stem, None)
+            # Filled together, swapped together. Nothing else expires a queue entry, so a re-repaired
+            # episode would otherwise keep its old queue until the container restarted.
+            _QUEUE_CACHE, _QUEUE_MTIME = queues, {}
+            _MISSING_SIDECARS, _MISSING_KEY = missing, key
+            # The list goes last, as one assignment: a reader never sees it paired with another fill's timestamp. ``now`` is
+            # the walk START -- the list describes the tree as the walk saw it from then on, not as of when it finished.
+            # An EXPIRY, not a stamp: how long this list stays good depends on what it cost.
+            _STEMS_CACHE = _StemsCache(time.monotonic() + ttl, stems, now, key, ttl)
+    finally:
+        _DIRTY = None
     return stems
 
 
@@ -488,13 +547,29 @@ def _removed_lines(stem: str, removals: list) -> list:
 def queue_written_at(stem: str):
     """When this episode's queue sidecar was last written, ISO 8601 UTC, or None: the fallback for entries that carry no ts.
     Cached per walk, like the entries it describes."""
-    if stem not in _QUEUE_MTIME:
+    mtimes = _QUEUE_MTIME  # a refresh can swap the dict under us
+    if stem not in mtimes:
         try:
             when = datetime.datetime.fromtimestamp(os.path.getmtime(unresolved.path_for(stem)), datetime.timezone.utc)
-            _QUEUE_MTIME[stem] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
+            mtimes[stem] = when.strftime("%Y-%m-%dT%H:%M:%SZ")
         except OSError:
-            _QUEUE_MTIME[stem] = None
-    return _QUEUE_MTIME[stem]
+            mtimes[stem] = None
+    return mtimes[stem]
+
+
+def _undecided_by_stem(stems: list, stores: dict) -> dict:
+    """Each stem's open entries that no stored verdict settles.
+
+    unresolved.undecided indexes the whole store on every call, so it is called once per show over that show's entries, not
+    once per episode: the cost was episodes x decisions (#391). The rule itself stays in unresolved."""
+    queues = {stem: open_entries(stem) for stem in stems}
+    by_store: dict = {}
+    for stem, entries in queues.items():
+        if entries:
+            store = _store_for(stem, stores)
+            by_store.setdefault(id(store), (store, []))[1].extend(entries)
+    still_open = {id(e) for store, entries in by_store.values() for e in unresolved.undecided(entries, store)}
+    return {stem: [e for e in entries if id(e) in still_open] for stem, entries in queues.items()}
 
 
 def handle_index(include_empty: bool = False) -> dict:
@@ -523,13 +598,13 @@ def handle_index(include_empty: bool = False) -> dict:
     cache_key = getattr(snap, "key", None)
     cached = snap is not None and cache_key == _stems_cache_key() and _MISSING_KEY == cache_key and stems is snap[1]
     sidecar_mode = common.current_output_mode() == "sidecar"
+    # A verdict settles the LINE, show-wide, not the one queue row that raised it. The
+    # opening song is 24 episodes of the same question; without this the count here
+    # keeps promising work that the episode page no longer has.
+    still_open = _undecided_by_stem(stems, stores)
     for stem in stems:
-        live = open_entries(stem)
+        live = still_open[stem]
         store = _store_for(stem, stores)
-        # A verdict settles the LINE, show-wide, not the one queue row that raised it. The
-        # opening song is 24 episodes of the same question; without this the count here
-        # keeps promising work that the episode page no longer has.
-        live = unresolved.undecided(live, store)
         removable = decisions.removals_for(store, stem)
         restoring = decisions.restores_for(store, stem)
         saved_record = (store.get("review_records") or {}).get(_episode_key(stem))
@@ -712,7 +787,8 @@ def _episode_key(stem: str, show: str | None = None) -> str:
     show = show or show_for(stem) or os.path.basename(os.path.dirname(os.path.dirname(stem))) or "Show"
     season = os.path.basename(os.path.dirname(stem)) or "Season"
     title = os.path.basename(stem) or "Episode"
-    return f"{show}/{season}/{title}"
+    # A record key is public text: bytes of a file name that are not UTF-8 become U+FFFD, which review_record accepts (#402).
+    return os.fsencode(f"{show}/{season}/{title}").decode("utf-8", "replace")
 
 
 def _install_secret() -> str | None:
@@ -750,6 +826,9 @@ def _install_secret() -> str | None:
 
 def _open_queue(ep: str, store: dict) -> list:
     """The episode's open primary queue after stored verdicts and duplicate collapsing."""
+    # Read again, not from the walk's cache: the pipeline rewrites queues between walks, and a declare or a line verdict
+    # judged against rows that are gone, or without ones just queued, is wrong. One episode costs one read.
+    forget_queue(ep)
     wanted = open_entries(ep)
     wanted = unresolved.undecided(wanted, store)
     return _dedupe_identical(wanted)
@@ -856,7 +935,12 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     # Entries orphaned by a re-transcription describe text this episode no longer contains.
     # Nothing will re-queue them so nothing will ever resolve them; the mux gate has ignored
     # them since [S-6] and the page was still listing them.
-    wanted = open_entries(ep) if not all_reasons else unresolved.live_only(ep, unresolved.pending(ep))
+    # Rows and their indexes come from this one read. The walk's cache can hold a row the pipeline has since resolved or
+    # reworded, which has no index at all; it is replaced here so the episode list agrees with the page.
+    forget_queue(ep)
+    wanted = unresolved.live_only(ep, unresolved.pending(ep, primary_only=not all_reasons, entries=items))
+    if not all_reasons:
+        _QUEUE_CACHE[ep] = wanted
     # Settled elsewhere. Decided once on the episode it first appeared in, a shared line is
     # not a question here -- the same rule mux.held_for_review has applied since [S-6].
     seen = len(wanted)
@@ -964,11 +1048,12 @@ def _shared_rows_with_targets():
     """Build the shared rows and map each row id to the sorted episode stems it lists."""
     groups: dict = {}
     stores: dict = {}
-    for stem in known_stems():
-        show = show_for(stem)
-        if not show:
-            continue  # a decision has nowhere to go without one, so there is nothing to offer
-        for e in unresolved.undecided(open_entries(stem), _store_for(stem, stores)):
+    shows = {stem: show_for(stem) for stem in known_stems()}
+    # A decision has nowhere to go without a show, so there is nothing to offer for those.
+    still_open = _undecided_by_stem([stem for stem, show in shows.items() if show], stores)
+    for stem, entries in still_open.items():
+        show = shows[stem]
+        for e in entries:
             if e.get("stage") != "repair_applied":
                 continue
             orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
@@ -1022,6 +1107,19 @@ def handle_shared() -> dict:
     return {"pairs": rows}
 
 
+_TEXT_FIELD_ERROR = "text, note and reason must each be a string or null; the line stays pending"
+
+
+def _text_fields(action: dict):
+    """A verdict's (text, note, reason), with null or missing meaning "". None when any is another type: str() would store
+    "None" or "['x']" as the reviewer's own words."""
+    values = [action.get(name) for name in ("text", "note", "reason")]
+    if any(v is not None and not isinstance(v, str) for v in values):
+        return None
+    text, note, reason = (v or "" for v in values)
+    return text, note, reason.strip()
+
+
 def handle_shared_decide(verdicts: list) -> dict:
     """Record verdicts from the shared list. One store write per show.
 
@@ -1056,10 +1154,15 @@ def handle_shared_decide(verdicts: list) -> dict:
             if verdict not in r["offered"]:
                 errors.append({"id": sid, "error": "verdict not offered for this entry"})
                 continue
-            if verdict == "correct" and decisions.is_blank(d.get("text", "")):
+            fields = _text_fields(d)
+            if fields is None:
+                errors.append({"id": sid, "error": _TEXT_FIELD_ERROR})
+                continue
+            text = fields[0]
+            if verdict == "correct" and decisions.is_blank(text):
                 errors.append({"id": sid, "error": "a correction needs text; the line stays on the page"})
                 continue
-            by_show.setdefault(r["show"], []).append((r, verdict, str(d.get("text", "")), targets.get(sid, [])))
+            by_show.setdefault(r["show"], []).append((r, verdict, text, targets.get(sid, [])))
         saved, ddir = 0, decisions.DECISIONS_DIR
         for show, wanted in by_show.items():
             with decisions.locked(show, ddir):
@@ -1158,63 +1261,10 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 return {"error": str(error), "show": show, "saved": 0, "errors": errors, "queue_cleared": False}
 
             def remaining_starts(store_now, orig_text, prop_text, source_start=None, source_end=None):
-                starts = unresolved.card_starts(ep).get(decisions.key(orig_text), [])
+                starts = unresolved.row_starts(ep, orig_text, source_start, source_end)
                 if not starts:
                     return []
-                entry_start = decisions._optional_number(source_start)
-                entry_end = decisions._optional_number(source_end)
                 all_cards = _card_rows(ep)
-                if entry_start is not None or entry_end is not None:
-                    # A queue row with explicit source timing names only the card whose
-                    # shared identity (episode, text, start AND end) it carries; it must
-                    # never spill onto a twin.
-                    matched = []
-                    full_entry = entry_start is not None and entry_end is not None
-                    for card in all_cards:
-                        if decisions.key(card.get("text", "")) != decisions.key(orig_text):
-                            continue
-                        if full_entry:
-                            source_start, source_end = decisions.card_source_times(card)
-                            if not decisions.same_card(
-                                ep,
-                                orig_text,
-                                entry_start,
-                                entry_end,
-                                ep,
-                                card.get("text", ""),
-                                source_start,
-                                source_end,
-                            ):
-                                continue
-                        else:
-                            card_starts_ = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
-                            card_ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
-                            if entry_start is not None and not any(
-                                v is not None and abs(v - entry_start) <= 0.001 for v in card_starts_
-                            ):
-                                continue
-                            if entry_end is not None and not any(
-                                v is not None and abs(v - entry_end) <= 0.001 for v in card_ends
-                            ):
-                                continue
-                        display = decisions._optional_number(card.get("start"))
-                        if display is not None and display not in matched:
-                            matched.append(display)
-                    if not matched:
-                        return []
-                    earliest = min(starts)
-                    # A repair row for a repeated pair carries only the first occurrence's
-                    # timing (S3), so a matched earliest card still stands for every
-                    # occurrence; an unmatched or later-only row never does.
-                    spans_all = (
-                        entry_start is not None
-                        and abs(entry_start - earliest) <= 0.001
-                        and any(abs(value - earliest) <= 0.001 for value in matched)
-                    )
-                    if not spans_all:
-                        starts = [start for start in starts if any(abs(start - value) <= 0.001 for value in matched)]
-                        if not starts:
-                            return []
                 relevant = [
                     r
                     for r in decisions.removals_for(store_now, ep)
@@ -1264,7 +1314,11 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 if verdict not in offered:
                     errors.append({"index": index, "error": "verdict not offered for this entry"})
                     continue
-                text, note, reason = str(d.get("text", "")), str(d.get("note", "")), str(d.get("reason") or "").strip()
+                fields = _text_fields(d)
+                if fields is None:
+                    errors.append({"index": index, "error": _TEXT_FIELD_ERROR})
+                    continue
+                text, note, reason = fields
                 if verdict == "correct" and decisions.is_blank(text):
                     # Named and left pending: decisions.record would drop it silently, and a queue entry resolved for a verdict
                     # that does not exist releases an opted-in review hold with no human decision behind it.
@@ -1273,7 +1327,9 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
                 line_start = d.get("line_start")
                 if line_start is not None and (
-                    isinstance(line_start, bool) or not isinstance(line_start, (int, float)) or not math.isfinite(line_start)
+                    isinstance(line_start, bool)
+                    or not isinstance(line_start, (int, float))
+                    or decisions._optional_number(line_start) is None
                 ):
                     errors.append({"index": index, "error": "line_start must be a number; the entry stays pending"})
                     continue
@@ -1338,8 +1394,13 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 scopes = (
                     [line_start]
                     if line_start is not None
-                    else (remaining_starts(store, orig, prop, e.get("source_start"), e.get("source_end")) or [None])
+                    else remaining_starts(store, orig, prop, e.get("source_start"), e.get("source_end"))
                 )
+                if not scopes:
+                    if unresolved.is_timed(e):
+                        errors.append({"index": index, "error": "no card matches this entry's timing; the entry stays pending"})
+                        continue
+                    scopes = [None]
                 active_removals = [
                     r
                     for r in decisions.removals_for(store, ep)
@@ -1477,14 +1538,17 @@ def handle_lines(stem: str, line_decisions) -> dict:
                 if verdict not in ("accept", "correct", "remove"):
                     errors.append({"id": line_id, "error": "verdict must be accept, correct or remove"})
                     continue
-                note = str(action.get("note") or "")
+                fields = _text_fields(action)
+                if fields is None:
+                    errors.append({"id": line_id, "error": _TEXT_FIELD_ERROR})
+                    continue
+                text, note, reason = fields
                 if verdict == "accept":
                     rec = review_record.set_checked(rec, [line_id], checked=True)
                     persist_current()
                     saved += 1
                     continue
                 if verdict == "correct":
-                    text = str(action.get("text") or "")
                     if decisions.is_blank(text):
                         errors.append({"id": line_id, "error": "a correction needs text"})
                         continue
@@ -1537,7 +1601,6 @@ def handle_lines(stem: str, line_decisions) -> dict:
                     saved += 1
                     continue
                 if verdict == "remove":
-                    reason = str(action.get("reason") or "").strip()
                     if reason not in ("", *decisions.REMOVE_REASONS):
                         errors.append({"id": line_id, "error": "reason must be empty, lyrics, unintelligible, or not_speech"})
                         continue
@@ -1938,11 +2001,16 @@ def preview_audio(body: dict) -> tuple:
             for c in cards
             if isinstance(c, dict) and decisions.key(c.get("text", "")) == decisions.key(entry.get("original_text", ""))
         ]
-        card = matches[occurrence]
+        # The page leaves removed occurrences out of its list, so it names the card by start time; `occurrence` counts them all.
+        wanted = body.get("line_start")
+        if wanted is None:
+            card = matches[occurrence]
+        else:
+            card = next(c for c in matches if abs(float(c["start"]) - float(wanted)) <= 0.001)
         start, end = float(card["start"]), float(card["end"])
         if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, StopIteration):
         return 400, {"error": "no playable card for this occurrence"}
     video = common.find_video(stem)
     if not video or not any(Path(video).resolve().is_relative_to(Path(root).resolve()) for root in ROOTS):
@@ -2124,9 +2192,9 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
             str(body.get("stem", "")),
             idx if isinstance(idx, int) else -1,
             str(body.get("verdict", "")),
-            text=str(body.get("text", "")),
-            note=str(body.get("note", "")),
-            reason=str(body.get("reason", "")),
+            text=body.get("text"),
+            note=body.get("note"),
+            reason=body.get("reason"),
             line_start=body.get("line_start"),
         )
     if method == "GET" and path == "/api/shared":
@@ -2298,7 +2366,7 @@ def render_shared() -> str:
         "const rows=[...ul.querySelectorAll('li[data-pair]')];"
         "rows.sort((a,b)=>{let d=mode==='risk'?SR[a.dataset.risk]-SR[b.dataset.risk]:"
         "Number(b.dataset.repeats)-Number(a.dataset.repeats);"
-        "return d||Number(a.dataset.pair)-Number(b.dataset.pair)});rows.forEach(row=>list.appendChild(row))}"
+        "return d||Number(a.dataset.pair)-Number(b.dataset.pair)});rows.forEach(row=>ul.appendChild(row))})}"
         "const SHARED_SORT_KEY='dubtitlerr_shared_sort';"
         "try{const saved=localStorage.getItem(SHARED_SORT_KEY);if(['repeated','risk'].includes(saved))SS.value=saved}catch(e){}"
         "sortShared(SS.value);SS.addEventListener('change',()=>{sortShared(SS.value);"
@@ -2421,7 +2489,8 @@ def render_page(stem: str = "") -> str:
             removed_season = sum(1 for e in eps if e.get("removed") or e.get("restoring"))
             lis = []
             for ep in eps:
-                href = "/?stem=" + html.escape(quote(ep["stem"], safe="/"))
+                # The file system's own bytes: a name that is not valid UTF-8 cannot be quoted as text (#402).
+                href = "/?stem=" + html.escape(quote(os.fsencode(ep["stem"]), safe="/"))
                 missing_ep = bool(ep.get("missing_sidecar"))
                 removed_ep = int(ep.get("removed") or 0)
                 restoring_ep = int(ep.get("restoring") or 0)
@@ -2783,13 +2852,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _role, why = review_auth.role_for("GET", "/shared", hdrs)
             if why is not None:
                 return self._send(200, render_locked("shared", setup=why == 409).encode(), "text/html; charset=utf-8")
-            return self._send(200, render_shared().encode(), "text/html; charset=utf-8")
+            return self._send(200, render_shared().encode("utf-8", "replace"), "text/html; charset=utf-8")
         if u.path in ("/", "/index.html"):
             _role, why = review_auth.role_for("GET", u.path, hdrs)
             if why is not None:
                 return self._send(200, render_locked("page", setup=why == 409).encode(), "text/html; charset=utf-8")
-            stem = (parse_qs(u.query).get("stem") or [""])[0]
-            return self._send(200, render_page(stem).encode(), "text/html; charset=utf-8")
+            # surrogateescape turns the bytes of a non-UTF-8 file name back into the stem the walk found; the page shows
+            # such a byte as "?".
+            stem = (parse_qs(u.query, errors="surrogateescape").get("stem") or [""])[0]
+            return self._send(200, render_page(stem).encode("utf-8", "replace"), "text/html; charset=utf-8")
         if u.path == "/healthz":
             status, payload = handle_healthz()
             return self._send(status, payload)
@@ -2953,8 +3024,8 @@ class BoundedHTTPServer(http.server.ThreadingHTTPServer):
             self._slots.release()
 
 
-def warm_cache() -> None:
-    """Walk the library and read every queue, so the first request does not have to.
+def warm_cache() -> float:
+    """Walk the library and read every queue, so no request has to. Returns what that cost, 0 when it failed.
 
     The walk is unavoidable once per cache lifetime; WHO waits for it is a choice. Measured
     on the live library, a cold index took over 900s -- and the reviewer was the one sitting
@@ -2963,14 +3034,35 @@ def warm_cache() -> None:
     NEVER RAISES. This runs on a background thread while the server is already accepting
     connections, and a media tree that is not mounted yet must delay the first page rather
     than take the process down."""
+    global _REFRESHING
+    _REFRESHING = True  # until the queues are read too: requests are served, never made to walk (#393)
     try:
         t = time.monotonic()
-        stems = known_stems()
+        stems = known_stems(refresh=True)
         for stem in stems:
             open_entries(stem)
-        log(f"review server: cache warm — {len(stems)} episodes in {time.monotonic() - t:.0f}s")
+        cost = time.monotonic() - t
+        _hold_until_next_warm(cost)
+        log(f"review server: cache warm — {len(stems)} episodes in {cost:.0f}s")
+        return cost
     except Exception as exc:  # noqa: BLE001 -- a warmer must not be able to end the process
         log(f"review server: cache warm failed ({exc}) — the first request will pay for it")
+        return 0.0
+    finally:
+        _REFRESHING = False
+
+
+def _hold_until_next_warm(cost: float) -> None:
+    """Keep the list just warmed valid until the next refresh has had time to replace it.
+
+    Counted from now (the queues may have been read after the walk): the walk's own lifetime, which is what the next refresh
+    waits out, plus what that refresh will cost (#393)."""
+    global _STEMS_CACHE
+    with _WALK_LOCK:
+        cache = _STEMS_CACHE
+        if isinstance(cache, _StemsCache):
+            expiry = time.monotonic() + cache.ttl + cost + _WARM_MARGIN_S
+            _STEMS_CACHE = _StemsCache(expiry, cache[1], cache[2], cache.key, cache.ttl)
 
 
 # How long before the CURRENT cache's own tracked expiry to fire the next warm. Small on
@@ -2980,8 +3072,8 @@ def warm_cache() -> None:
 _WARM_MARGIN_S = 5.0
 
 
-def _next_warm_delay(stems_cache, now: float) -> float:
-    """Seconds until the next re-warm should run, timed to land just BEFORE the cache
+def _next_warm_delay(stems_cache, now: float, warm_cost: float = 0.0) -> float:
+    """Seconds until the next re-warm should start so that it FINISHES (it takes about ``warm_cost``) just before the cache
     warm_cache() just built would expire -- not after. Reported live 2026-09-01: warm_cache
     only ever ran once, at startup; measured on the real 968-episode library the stems TTL
     (STEMS_TTL_FACTOR=20 against a 16.82s walk) expired in ~336s, and every request landing
@@ -2998,7 +3090,7 @@ def _next_warm_delay(stems_cache, now: float) -> float:
     cache lifetime" (see its definition); reusing it here prevents the feedback loop without
     inventing a second constant that could drift from the first."""
     expiry = stems_cache[0] if stems_cache else now + STEMS_TTL
-    return max(STEMS_TTL, expiry - now - _WARM_MARGIN_S)
+    return max(STEMS_TTL, expiry - now - _WARM_MARGIN_S - warm_cost)
 
 
 def _warm_cache_forever(stop_event=None) -> None:
@@ -3011,8 +3103,8 @@ def _warm_cache_forever(stop_event=None) -> None:
     already swallows its own failures, so a transient mount hiccup delays the next warm
     rather than killing this thread."""
     while stop_event is None or not stop_event.is_set():
-        warm_cache()
-        delay = _next_warm_delay(_STEMS_CACHE, time.monotonic())
+        cost = warm_cache()
+        delay = _next_warm_delay(_STEMS_CACHE, time.monotonic(), cost)
         if stop_event is None:
             time.sleep(delay)
         elif stop_event.wait(delay):

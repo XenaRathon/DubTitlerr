@@ -118,6 +118,7 @@ import hallucination
 import ordering
 import qc
 import reflow
+import review_apply
 import unresolved
 from card_fit import fits_card
 from common import (
@@ -1061,7 +1062,8 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     exactly ``rejecting_guard(...) is None``; the name is what the review queue records (key 'guard') so a human, and later
     measurements, can tell why a proposal was refused:
 
-        empty, unchanged, terminal_punct, invents_name, name_part, vouched_name, length_ratio, fits_card, ref_borrow
+        empty, unchanged, override_syntax, terminal_punct, invents_name, name_part, vouched_name,
+        length_ratio, fits_card, ref_borrow
 
     ``punct_case_ok`` (default: REPAIR_ACCEPT_PUNCT_CASE_ONLY=1) gives a proposal that changes only case and punctuation two
     allowances: it is not "unchanged" when the case differs (only for case changes that cannot change meaning: a sentence start,
@@ -1078,6 +1080,8 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     special = punct_case_ok and is_punct_case_only(orig, new, gloss, prev_text)
     if new.lower() == (orig or "").lower() and not special:
         return "unchanged"  # nothing changed
+    if glossary.has_override_syntax(new):
+        return "override_syntax"
     if _guard_terminal_punct() and terminal_punct_changed(orig, new):
         return "terminal_punct"  # a question became a statement (or the reverse), or an ellipsis became '.'/'!'
     if invents_name(orig, new, gloss):
@@ -1096,6 +1100,12 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     return None
 
 
+def _reply_line(out):
+    """One line of a model reply, or empty when it needs normalization."""
+    line = out.splitlines()[0].strip().strip('"').strip() if out else ""
+    return "" if glossary.has_override_syntax(line) else line
+
+
 def llm_ollama(prompt, model=None):
     """Ollama /api/generate backend (the original/default path — byte-for-byte the same
     request shape and response parsing as before A1's dispatch refactor)."""
@@ -1103,7 +1113,7 @@ def llm_ollama(prompt, model=None):
     body = {"model": model or MODEL, "prompt": prompt, "stream": False, "think": False, "options": {"temperature": 0}}
     try:
         out = _post_json(OLLAMA, body).get("response", "").strip()
-        return out.splitlines()[0].strip().strip('"').strip() if out else ""
+        return _reply_line(out)
     except Exception as e:
         if _client_rejection(e):
             return ""
@@ -1146,7 +1156,7 @@ def llm_llamacpp(prompt, model):
     try:
         msg = _post_json(LLAMACPP_URL, body)["choices"][0]["message"]
         out = (msg.get("content") or "").strip()
-        return out.splitlines()[0].strip().strip('"').strip() if out else ""
+        return _reply_line(out)
     except Exception as e:
         if _client_rejection(e):
             return ""
@@ -1264,7 +1274,7 @@ def llm_openai(prompt, model):
                     " or disable reasoning via REPAIR_EXTRA_BODY"
                 )
                 return LLM_UNREACHABLE
-            return out.splitlines()[0].strip().strip('"').strip() if out else ""
+            return _reply_line(out)
         except _HttpError as e:
             if _client_rejection(e):
                 return ""
@@ -1359,9 +1369,10 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
     queue entry); `correct`, `force` and `accept` ship the stored verbatim wording, while
     `reject` and unresolvable cases keep the ASR text and stay owed and visible.
 
-    Outside that episode's own resolved queue, the origin/main fallback is kept exactly:
-    only `correct`/`force` wording is rescued on orig alone, and any other stored verdict
-    still counts as owed.
+    Outside that episode's own resolved queue, only `correct`/`force` wording is rescued,
+    from this episode's scoped ruling or, by orig alone, from a ruling with no episode scope;
+    any other such verdict counts as owed. A ruling scoped to another episode never applies
+    (#361).
 
     Returns the summary bucket this card belongs in, or None when nothing was stored and the
     caller keeps its own. "owed" is the outcome that must never be silent again: a human had
@@ -1403,8 +1414,14 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             source_end=c.get("source_end", c["end"]),
         )
         return "owed"
-    # Outside this episode's own resolved queue: origin/main's skipped-card rescue.
-    text = decisions.corrected_text(store, c["text"]) or decisions.forced_text(store, c["text"])
+    # Outside this episode's own resolved queue: this episode's scoped ruling if it has one,
+    # else only rulings that may answer by text alone (#361).
+    own = decisions.ruling_for_card(store, c["text"], stem, c.get("start"), c.get("end"))
+    visible = review_apply.text_visible_store(store, c["text"])
+    if own is None:
+        text = decisions.corrected_text(visible, c["text"]) or decisions.forced_text(visible, c["text"])
+    else:
+        text = own["text"] if own["verdict"] in ("correct", "force") else ""
     if text:
         if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=True):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
@@ -1423,7 +1440,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             c["_split"] = split
         c["text"] = text
         return "rescued"
-    if decisions.for_orig(store, c["text"]):
+    if own is not None or decisions.for_orig(visible, c["text"]):
         unresolved.record(
             stem,
             "repair",
@@ -1457,7 +1474,10 @@ def process(conf_path):
     _episode_started_at, _episode_limit_s = time.monotonic(), limit
     _episode_deadline_at = _episode_started_at + limit if limit else None
     try:
-        return _process_episode(conf_path)
+        # Held from before the decision store is loaded until the srt is written, so Apply cannot slip a
+        # verdict into that window and be overwritten (#362).
+        with review_apply.episode_lock(media_path(conf_path)[: -len(CONF_SUFFIX)]):
+            return _process_episode(conf_path)
     finally:
         _retry_budget_left = None
         _episode_deadline_at = None
@@ -1635,6 +1655,7 @@ def _process_episode(conf_path):
     # a file read, and the per-card path already pays a network round-trip per LLM call.
     # An absent or unreadable store is {} -- every install that has never reviewed anything.
     store, _ = decisions.decisions_for(video)
+    store = review_apply.episode_store(store, stem)  # another episode's ruling never reaches this one (#361)
     # Snapshot this episode's own queue BEFORE this run rewrites the srt or appends to the
     # queue: original-only ruling application is allowed only for lines this episode's own
     # queue has already resolved (source_start matching when recorded).
@@ -1692,6 +1713,9 @@ def _process_episode(conf_path):
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
     rec = qc.Recorder()  # S-6 liveness counters, merged into the summary below
     llm_empty = 0
+    # #366: targets the model judged nothing on, by cause, counted whatever bucket a human ruling then puts them in.
+    unjudged_no_ref = 0
+    unjudged_empty = 0
     unreachable = 0
     llm_calls = 0  # targets that actually reached llm(): the denominator of the unreachable guard
     refuse_pct = env_int("REPAIR_UNREACHABLE_REFUSE_PCT", 10, lo=1, hi=100)
@@ -1752,6 +1776,7 @@ def _process_episode(conf_path):
         else:
             ref = overlap_ref(ivals, c.get("source_start", c["start"]), c.get("source_end", c["end"]))
         if skips_unanchored(ref, gloss):
+            unjudged_no_ref += 1
             bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
             if bucket == "rescued":
                 verdict_rescued += 1
@@ -1820,6 +1845,7 @@ def _process_episode(conf_path):
         if was_rejected:
             rejected_4xx += 1
         if not new:
+            unjudged_empty += 1
             bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
             if bucket == "rescued":
                 verdict_rescued += 1
@@ -1846,7 +1872,8 @@ def _process_episode(conf_path):
         # has canonicalised `new`, before accept_repair judges it. In an episode whose own
         # queue has resolved the line, the episode/line_start/queue-pair ruling decides the
         # outcome even when the rebuild's model proposes different wording. Everywhere else
-        # the exact-pair lookup and stale-approval note are origin/main behaviour unchanged.
+        # the exact-pair lookup and stale-approval note see only show-wide and this
+        # episode's rulings (episode_store, #361).
         resolved = _card_ruling(c, store, stem, _ruled_queue)
         ruling = None
         human_text = ""
@@ -2037,8 +2064,8 @@ def _process_episode(conf_path):
     # repaired=0 skipped_no_ref=144), which came back as `our mods will never give up There's
     # a` where the shipped track had `Our mods will never give up. There's a fire...`.
     #
-    # Refusing is deliberately narrow: it fires only when EVERY target was skipped for want of
-    # a reference AND the last run shipped repairs. An episode that genuinely has nothing to
+    # Refusing is deliberately narrow: it fires only when the model judged NO target (see #366 below)
+    # AND the last run shipped repairs. An episode that genuinely has nothing to
     # fix still rewrites normally, and the first run of a new episode has no prior summary.
     # Refuse when the backend was down for REPAIR_UNREACHABLE_REFUSE_PCT percent or more of the targets
     # that actually reached llm() (cards skipped for want of a fansub line never asked it anything), or
@@ -2067,12 +2094,25 @@ def _process_episode(conf_path):
         )
         write_stage(stem, "repair", "backend-unreachable")
         return "refused"
-    if targets and fixed == 0 and skipped_no_ref == len(targets) and prior_repairs(stem) > 0:
+    # #366: nothing judged means the rebuild is raw ASR, whether a target had no anchor, got an empty reply or found the
+    # backend down, and whether or not a ruling covered it. Only when human wording reached every target is nothing lost.
+    unjudged = unjudged_no_ref + unjudged_empty + unreachable
+    if targets and unjudged == len(targets) and verdict_rescued < len(targets) and prior_repairs(stem) > 0:
+        if unjudged_empty or unreachable:
+            why = (
+                f"nothing was judged: the model returned an empty reply for {unjudged_empty} of {len(targets)} targets,"
+                f" was unreachable for {unreachable} and {unjudged_no_ref} had no fansub anchor"
+            )
+            remedy = "Check the repair backend (a local server with thinking left on answers empty) and re-run."
+        else:
+            why = f"every one of {len(targets)} targets was skipped for want of a fansub anchor"
+            remedy = (
+                "Declare `unanchored_repair` in this show's glossary if its copies carry no English subtitles"
+                " for the Japanese audio."
+            )
         log(
-            f"  REFUSED {os.path.basename(stem)}: every one of {len(targets)} targets was skipped for want of a"
-            f" fansub anchor, but the last run shipped {prior_repairs(stem)} repairs. Rebuilding the srt would"
-            " overwrite them with raw ASR. Declare `unanchored_repair` in this show's glossary if its copies"
-            " carry no English subtitles for the Japanese audio."
+            f"  REFUSED {os.path.basename(stem)}: {why}, but the last run shipped {prior_repairs(stem)} repairs."
+            f" Rebuilding the srt would overwrite them with raw ASR. {remedy}"
         )
         write_stage(stem, "repair", "refused", "prior-repairs")
         return "refused"
@@ -2131,7 +2171,8 @@ def _process_episode(conf_path):
             # way (.procoder/todo/20260829-split-a-card-so-a-human-correction-fits.md).
             for p in c.get("_split") or ({"start": c["start"], "end": c["end"], "text": c["text"]},):
                 i += 1
-                f.write(f"{i}\n{ts_srt(p['start'])} --> {ts_srt(p['end'])}\n{reflow.wrap_balance(p['text'])}\n\n")
+                text = glossary.strip_override_syntax(p["text"])
+                f.write(f"{i}\n{ts_srt(p['start'])} --> {ts_srt(p['end'])}\n{reflow.wrap_balance(text)}\n\n")
 
     def _render_csv(f):
         w = csv.writer(f)

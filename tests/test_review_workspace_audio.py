@@ -101,3 +101,24 @@ def test_absent_english_track_is_not_silently_replaced_with_japanese(clip, monke
     monkeypatch.setattr(rs.subprocess, "run", lambda *a, **kw: SimpleNamespace(stdout=b'{"streams":[]}'))
     status, error = rs.preview_audio(clip)
     assert status == 422 and "English" in error["error"]
+
+
+def test_line_start_picks_the_card_whatever_the_page_left_out(clip, monkeypatch):
+    """#381: the page drops removed occurrences, so its position in the list is not the card's position in the episode."""
+    cards = [{"text": "Hello.", "start": s, "end": s + 2} for s in (10.0, 40.0, 70.0)]
+    Path(clip["stem"] + rs.CONF_SUFFIX).write_text(json.dumps(cards))
+    seeks = []
+
+    def run(cmd, **kwargs):
+        if cmd[0] == "ffprobe":
+            stream = {"index": 1, "codec_type": "audio", "tags": {"language": "eng"}}
+            return SimpleNamespace(stdout=json.dumps({"streams": [stream]}).encode())
+        seeks.append(float(cmd[cmd.index("-ss") + 1]))
+        return SimpleNamespace(stdout=b"RIFF" + bytes(80))
+
+    monkeypatch.setattr(rs.subprocess, "run", run)
+
+    assert rs.preview_audio({**clip, "occurrence": "0", "line_start": "40"})[0] == 200
+    assert seeks == [38.5]
+    for bad in ("41", "nan", "x"):
+        assert rs.preview_audio({**clip, "line_start": bad})[0] == 400, bad

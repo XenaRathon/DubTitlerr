@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import common
 import decisions
 import review_apply
 import review_record as rr
@@ -25,6 +26,7 @@ def _setup_episode(tmp_path, monkeypatch, cards, queue):
     season.mkdir(parents=True)
     stem = str(season / "Test Show - S01E01")
     Path(stem + ".mkv").write_bytes(b"fixture")
+    assert common.write_pending(stem, video=stem + ".mkv")
     Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
     for entry in queue:
         unresolved.record(stem, **entry)
@@ -443,6 +445,7 @@ def test_an_open_queue_entry_only_marks_its_own_repeated_card_queued(tmp_path, m
 def _add_sibling_episode(stem, monkeypatch, cards=REPEATED_CARDS, name="Test Show - S01E02"):
     sibling = str(Path(stem).parent / name)
     Path(sibling + ".mkv").write_bytes(b"fixture")
+    assert common.write_pending(sibling, video=sibling + ".mkv")
     Path(sibling + rs.CONF_SUFFIX).write_text(json.dumps(cards))
     monkeypatch.setattr(rs, "known_stems", lambda: [stem, sibling])
     monkeypatch.setattr(rs, "_STEMS_CACHE", None)
@@ -509,7 +512,7 @@ def test_correcting_one_repeated_line_changes_only_that_card(tmp_path, monkeypat
     assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes."]
 
 
-def test_a_queue_correction_still_applies_show_wide_to_identical_lines(tmp_path, monkeypatch):
+def test_a_queue_correction_applies_to_identical_lines_in_its_own_episode_only(tmp_path, monkeypatch):
     entry = {
         "stage": "repair_applied",
         "reason": "accepted",
@@ -529,16 +532,14 @@ def test_a_queue_correction_still_applies_show_wide_to_identical_lines(tmp_path,
     assert not any(d.get("all_lines") for d in store.get("decisions", []))
     assert not store.get("card_rulings")
     assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes, sir."]
-    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes, sir.", "Yes, sir."]
+    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes.", "Yes."]
     applied = _apply(stem)
     assert applied["changed"] == 2, applied
     srt = Path(stem + ".eng.dubtitles.srt").read_text()
     assert srt.count("Yes, sir.") == 2, srt
-    # Queue verdicts stay show-wide, so applying the other episode carries the same correction.
-    applied_sibling = _apply(sibling)
-    assert applied_sibling["changed"] == 2, applied_sibling
-    sibling_srt = Path(sibling + ".eng.dubtitles.srt").read_text()
-    assert sibling_srt.count("Yes, sir.") == 2, sibling_srt
+    # The verdict is scoped to the episode it was made in (#361); the sibling's queue never names the pair.
+    assert _apply(sibling)["changed"] == 0
+    assert not Path(sibling + ".eng.dubtitles.srt").exists()
 
 
 def test_a_pipeline_rebuild_does_not_reapply_a_card_scoped_correction_to_the_wrong_card(tmp_path, monkeypatch):
@@ -818,9 +819,10 @@ def test_queue_timing_that_matches_no_card_does_not_spill_onto_twins(tmp_path, m
         stem,
         [{"index": queued["index"], "id": queued["id"], "verdict": "accept"}],
     )
-    assert res["saved"] == 1 and not res["errors"], res
-    store = _store()
-    assert not any(d.get("line_start") in (6.0, 10.0) for d in store.get("decisions", [])), store["decisions"]
+    # A verdict with no line_start would cover both twins, so none is stored and the row stays pending.
+    assert res["saved"] == 0 and len(res["errors"]) == 1, res
+    assert _store().get("decisions", []) == []
+    assert unresolved.items(stem)[0]["resolved"] is False
 
 
 def test_restored_card_scoped_removal_keeps_its_exact_card_window(tmp_path, monkeypatch):

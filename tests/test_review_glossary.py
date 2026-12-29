@@ -889,7 +889,7 @@ def test_two_writes_in_the_same_clock_tick_keep_distinct_backups(gdir, monkeypat
     assert names.index(one["backup"]) < names.index(two["backup"]), "later backup sorts later, so prune keeps it"
 
 
-# --- backslashes: refused in names and phrases, kept literal in hard-fix values -----------
+# --- backslashes: refused in names and phrases, kept literal in hard fixes --------------------------------------------
 
 
 @pytest.mark.parametrize("key, term", [("names", "AC\\DC"), ("phrases", "AC\\DC band")])

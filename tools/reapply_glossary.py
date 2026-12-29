@@ -154,8 +154,12 @@ def find_confs(target: str) -> list[str]:
 def render_srt(cards: list[dict]) -> str:
     """Same shape generate.py writes: 1-based index, HH:MM:SS,mmm timestamps, wrapped text, blank line."""
     parts = []
-    for i, c in enumerate(cards, 1):
-        parts.append(f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{reflow.wrap_balance(c['text'])}\n\n")
+    for c in cards:
+        text = glossary.strip_override_syntax(c["text"])
+        if not text.strip():
+            continue
+        i = len(parts) + 1
+        parts.append(f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{reflow.wrap_balance(text)}\n\n")
     return "".join(parts)
 
 

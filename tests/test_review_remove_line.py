@@ -35,7 +35,7 @@ def _muxed(tmp_path, name, rows):
     with open(stem + CONF, "w", encoding="utf-8") as f:
         json.dump(rows, f)
     with open(stem + STAMP, "w", encoding="utf-8") as f:
-        json.dump({"muxed": True, "version": 7}, f)
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
     return stem
 
 

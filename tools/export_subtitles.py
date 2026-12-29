@@ -287,12 +287,16 @@ def _stamp_is_exportable(stamp: dict | None, video: str) -> bool:
 
 def completed_episodes(show: str, media_root: str) -> list:
     """Every stem in `show` whose stamp describes the current video, is current in both build
-    tiers and records a delivery mode (mux or sidecar). ONE `os.walk` of media_root --
-    review_server measures this walk at 297s for 989 episodes over a network mount, so a
-    second pass would double a five-minute operation to produce nothing new (same reasoning
-    as export_reviewed.py's own single-walk test)."""
+    tiers and records a delivery mode (mux or sidecar). ONE `os.walk`, of `media_root/<show>`
+    only: the publisher calls this once per show, and review_server measures a library walk
+    at 297s for 989 episodes over a network mount. A show folder that is a symlink, or a
+    name that would leave the library, yields nothing."""
+    try:
+        show_dir = _safe_join_under(media_root, show)  # os.walk would follow a symlink given as its top
+    except ValueError:
+        return []
     stems = []
-    for root, _dirs, files in os.walk(media_root):
+    for root, _dirs, files in os.walk(show_dir):
         for filename in files:
             if not filename.endswith(STAMP_SUFFIX):
                 continue
