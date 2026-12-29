@@ -135,6 +135,7 @@ done <"$shows_file"
 # write, no README render, no temp sweep and no git config change; the user reads the list
 # before any real run (--backfill with PUBLISH_APPLY=1).
 if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
+	list_failed=0
 	while IFS= read -r show; do
 		[ -n "$show" ] || continue
 		out=$(python3 "$APP/tools/export_subtitles.py" \
@@ -145,11 +146,13 @@ if [ "$backfill" = "1" ] && [ "${PUBLISH_APPLY:-}" != "1" ]; then
 			--manifest "$SUBS_REPO/manifest/$show.json" \
 			--decisions-dir "$DECISIONS_DIR" </dev/null 2>&1) || {
 			echo "publish: FAILED to list backfill for $show — $out" >&2
+			list_failed=1
 			continue
 		}
 		printf '%s\n' "$out"
 	done <"$shows_file"
-	exit 0
+	# A list with a show missing must not read as complete.
+	exit "$list_failed"
 fi
 
 # The checkout is a bind mount into a container that runs as root, so the repository is

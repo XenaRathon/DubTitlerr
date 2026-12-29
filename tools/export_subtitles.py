@@ -695,12 +695,14 @@ def _read_published(path: str, sha256: str) -> bytes:
     return data
 
 
-def _protection(out_root: str, prior: dict | None) -> str | None:
+def _protection(out_root: str | None, prior: dict | None) -> str | None:
     """Why the backfill must leave a published entry alone, or None."""
     if not prior:
         return None
     if prior.get("status") in ("reviewed", "partially_reviewed"):
         return f"published entry is {prior['status']}"
+    if out_root is None:
+        return None
     record, problem = _read_record(out_root, prior)
     if problem:
         return problem
@@ -737,13 +739,15 @@ def _verdict_checked_ids(stem: str, store, record: dict, cards: list) -> list:
         (card["start_ms"] / 1000, card["end_ms"] / 1000, decisions.key(review_record.canonical_text(card["text"])), line)
         for card, line in zip(cards, record["lines"], strict=True)
     ]
+    view = _match_view(store)
     ids = set()
     for conf_card in _episode_cards(stem):
         start, end = _card_time_range(conf_card)
         text = conf_card.get("text") if isinstance(conf_card, dict) else None
         if start is None or not isinstance(text, str) or not decisions.key(text):
             continue
-        wording = _wording_in_force(_card_entries(stem, store, text, start, end), text)
+        entry = _ruling_in_force(stem, view, text, start, end)
+        wording = _settled_wording(entry, text) if entry else None
         if not wording:
             continue
         wanted = decisions.key(review_record.canonical_text(wording))
@@ -764,7 +768,10 @@ class _KeepPublished(Exception):
 
 def _next_record(stem, key, prior, prior_record, subtitle, ass_text, srt_text, store, *, seed: bool):
     """The record that would be published with these subtitle files, or None when the format cannot
-    describe the episode and there is no earlier record to protect."""
+    describe the episode and there is no earlier record to protect. A `reviewed` entry with no
+    record stays without one: nothing says which declaration it would carry."""
+    if prior_record is None and prior and prior.get("status") == "reviewed":
+        return None
     try:
         cards = _published_cards(ass_text, srt_text)
         if prior_record is not None:
@@ -818,6 +825,8 @@ def _check_published_lines(stem: str, out_root: str, key: str, prior: dict, stor
         subtitle = _subtitle_hashes(ass_bytes, srt_bytes)
         cards = _published_cards(ass_text, srt_text)
         if record is None:
+            if prior.get("status") == "reviewed":
+                return None  # no declaration to carry: a record would contradict the status
             record = review_record.legacy_record(key, subtitle, cards)
         elif record["subtitle"] != subtitle:
             return None
@@ -935,7 +944,6 @@ def export_episode(
 
     try:
         out_dir = _safe_join_under(out_root, show, season)
-        os.makedirs(out_dir, exist_ok=True)
         out_root_real = os.path.realpath(os.path.abspath(out_root))
         out_dir_real = os.path.realpath(out_dir)
         if os.path.commonpath([out_root_real, out_dir_real]) != out_root_real:
@@ -1043,6 +1051,12 @@ def export_episode(
         return None
     status = _higher_status(floor, label)
     record_bytes, pointer = (None, None) if record is None else _record_file(key, record)
+
+    try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError as exc:
+        print(f"export: {episode_title}: refusing output path: {exc}", file=sys.stderr)
+        return None
 
     try:
         published_backup = _snapshot_published_targets(out_root, show, season, episode_title)
@@ -1212,6 +1226,15 @@ def _entry_applies_to_card(entry: dict, stem: str, start: float | None) -> bool:
     return abs(entry_start - float(start)) <= 0.001
 
 
+def _queue_items(stem: str) -> list:
+    """`unresolved.items` for a read-only path: it creates the queue's OUTPUT_ROOT directory, so
+    do not ask it for a queue that is not there."""
+    queue = stem + unresolved.SUFFIX
+    if out_path(queue) != queue and not os.path.exists(out_path(queue)):
+        return []
+    return unresolved.items(stem)
+
+
 def episode_verdict_count(stem: str, store: dict) -> int:
     """How many lines a human has judged in this episode.
 
@@ -1226,7 +1249,7 @@ def episode_verdict_count(stem: str, store: dict) -> int:
     texts = _episode_card_texts(stem)
     texts.extend(
         text
-        for entry in unresolved.items(stem)
+        for entry in _queue_items(stem)
         if isinstance(entry, dict)
         for text in [entry.get("original_text")]
         if isinstance(text, str) and text.strip()
@@ -1265,27 +1288,35 @@ def _settled_wording(entry: dict, orig: str) -> str | None:
     return wording if isinstance(wording, str) else None
 
 
-def _card_entries(stem: str, store: dict, text: str, start, end) -> list:
-    """Every verdict that applies to one card: the text-keyed decisions plus rulings made on this card."""
-    entries = [e for e in decisions.for_orig(store, text) if _entry_applies_to_card(e, stem, start)]
-    entries.extend(
-        e
-        for e in store.get("card_rulings", [])
-        if isinstance(e, dict)
-        and e.get("orig") == decisions.key(text)
-        and decisions.same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), stem, text, start, end)
-    )
-    return entries
+def _match_view(store: dict) -> dict:
+    """The store as the ruling resolver should see it when the wording is only MATCHED against
+    published text: an old `accept`/`force` without stored wording is matched by its proposal."""
+    view = dict(store)
+    for name in ("decisions", "card_rulings"):
+        view[name] = [
+            dict(e, text=e.get("proposed"))
+            if isinstance(e, dict) and e.get("verdict") in ("accept", "force") and not str(e.get("text") or "").strip()
+            else e
+            for e in store.get(name, [])
+        ]
+    return view
 
 
-def _wording_in_force(entries: list, orig: str) -> str | None:
-    """What the line should read now: the newest dated verdict's wording. With no dates, only
-    verdicts that agree count; otherwise None."""
-    dated = [e for e in entries if _verdict_at(e) is not None]
-    if dated:
-        entries = [max(dated, key=_verdict_at)]
-    wordings = {_settled_wording(e, orig) for e in entries}
-    return wordings.pop() if len(wordings) == 1 else None
+def _ruling_in_force(stem: str, view: dict, orig: str, start, end) -> dict | None:
+    """The one verdict that decides this card now, or None when there is none or it is ambiguous.
+
+    A ruling made on this card or scoped to this episode comes first (`decisions.ruling_for_card`);
+    only without one does a legacy verdict with no episode apply. A tie at the newest date, or
+    several undated verdicts, decide nothing."""
+    ruling = decisions.ruling_for_card(view, orig, stem, start, end)
+    if ruling is None:
+        legacy = [
+            e
+            for e in decisions.for_orig(view, orig)
+            if not str(e.get("episode") or "").strip() and _entry_applies_to_card(e, stem, start)
+        ]
+        ruling = decisions._resolve_ruling_entries(legacy)
+    return ruling["entry"] if ruling and ruling["resolved"] else None
 
 
 def _changed_wording(entry: dict, orig: str) -> str | None:
@@ -1461,13 +1492,16 @@ def episode_text_changed_by_review(
         if isinstance(card, dict) and isinstance(card.get("text"), str) and card["text"].strip():
             start, end = _card_time_range(card)
             candidates.append((card["text"], start, end))
+    # A queued copy of a conf card carries no timing; the card itself decides that line.
+    carded = {decisions.key(text) for text, _start, _end in candidates}
     candidates.extend(
         (text, None, None)
-        for entry in unresolved.items(stem)
+        for entry in _queue_items(stem)
         if isinstance(entry, dict)
         for text in [entry.get("original_text")]
-        if isinstance(text, str) and text.strip()
+        if isinstance(text, str) and text.strip() and decisions.key(text) not in carded
     )
+    view = _match_view(store)
     seen = set()
     for text, start, end in candidates:
         key = decisions.key(text)
@@ -1477,10 +1511,8 @@ def episode_text_changed_by_review(
         if marker in seen:
             continue
         seen.add(marker)
-        if any(
-            _verdict_applies(entry, text, delivered_time, delivered_events, start, end)
-            for entry in _card_entries(stem, store, text, start, end)
-        ):
+        entry = _ruling_in_force(stem, view, text, start, end)
+        if entry and _verdict_applies(entry, text, delivered_time, delivered_events, start, end):
             return True
     removals = decisions.removals_for(store, stem)
     if removals:
@@ -1708,7 +1740,7 @@ def _backfill_blocked_reason(stem: str, sidecar_path: str | None, video: str | N
             return "sidecar cannot be stat'ed; skipped"
         if sidecar_mtime > mux_at:
             return f"own sidecar {os.path.basename(path)} is newer than its last finished mux stage (queued rebuild); skipped"
-    pending = unresolved.pending(stem)
+    pending = unresolved.pending(stem, entries=_queue_items(stem))
     if pending:
         return f"sidecar has {len(pending)} unresolved queue entr(ies); skipped"
     return None
@@ -1800,7 +1832,7 @@ def backfill_candidates(
             why = f"no .dubtitles.done record; cannot be checked ({exc}); skipped"
             rows.append(_backfill_row(show, episode, why, "skipped", stem))
     for row in rows:
-        if row["status"] == "skipped" or out_root is None or not published:
+        if row["status"] == "skipped" or not published:
             continue
         season = os.path.basename(os.path.dirname(row["stem"]))
         reason = _protection(out_root, published.get(entry_key(show, season, row["episode"])))
