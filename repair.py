@@ -2055,8 +2055,8 @@ def _process_episode(conf_path):
     # repaired=0 skipped_no_ref=144), which came back as `our mods will never give up There's
     # a` where the shipped track had `Our mods will never give up. There's a fire...`.
     #
-    # Refusing is deliberately narrow: it fires only when EVERY target was skipped for want of
-    # a reference AND the last run shipped repairs. An episode that genuinely has nothing to
+    # Refusing is deliberately narrow: it fires only when the model judged NO target (see #366 below)
+    # AND the last run shipped repairs. An episode that genuinely has nothing to
     # fix still rewrites normally, and the first run of a new episode has no prior summary.
     # Refuse when the backend was down for REPAIR_UNREACHABLE_REFUSE_PCT percent or more of the targets
     # that actually reached llm() (cards skipped for want of a fansub line never asked it anything), or
