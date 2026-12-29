@@ -619,7 +619,9 @@
       );
       // Accepted choices are no longer staged, even where the row stays for its other occurrences. Then refresh from the
       // authoritative store; rows that disappeared lose their drafts too.
+      const before = shown;
       for (const id of savedDraftIds(decisions, result.errors ?? [])) delete drafts[id];
+      if (shown !== before) releaseAudio(); // now, in case the reload below fails
       if (view === 'shared') shared = (await api<{ pairs: Shared[] }>('/api/shared')).pairs;
       else if (selected) await loadEpisode(selected);
       const live = new Set((view === 'shared' ? shared : entries).map((e) => e.id));

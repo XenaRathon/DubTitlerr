@@ -122,3 +122,14 @@ test('replacing a staged Remove on the last open line drops the removed card cli
   await page.keyboard.press('r');
   await expectFirstCardAndItsOwnClip(page);
 });
+
+test('a failed reload after saving a removal drops the removed card clip', async ({ page }) => {
+  await stageRemovalOfThird(page);
+  await page.getByRole('button', { name: /Review line 2/ }).click();
+  await page.getByRole('button', { name: /Review line 1/ }).click();
+  await blur(page);
+  expect(await playShown(page)).toBe('8');
+  await page.route('**/api/episode?*', (route) => route.abort());
+  await page.getByRole('button', { name: /Save 1 choice/ }).click();
+  await expectFirstCardAndItsOwnClip(page);
+});

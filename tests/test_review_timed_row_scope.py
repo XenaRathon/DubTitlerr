@@ -78,3 +78,24 @@ def test_the_review_api_refuses_the_row_and_saves_the_rest_of_the_batch(stem, ve
     assert "stays pending" in result["errors"][0]["error"]
     assert [row["resolved"] for row in unresolved.items(stem)] == [False, True]
     assert [r for r in _rulings() if r[0] == decisions.key(ORIG)] == [EARLIER]
+
+
+def test_a_timed_row_whose_cards_are_all_removed_takes_no_verdict(tmp_path, monkeypatch):
+    stem = str(tmp_path / "ep")
+    with open(stem + unresolved.CONF_SUFFIX, "w") as f:
+        json.dump([FIRST, SECOND], f)
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    monkeypatch.setattr(rs, "_resolve", lambda _: stem)
+    monkeypatch.setattr(rs, "show_for", lambda _: "Show")
+    monkeypatch.setattr(rs, "_QUEUE_CACHE", {})
+    store = decisions.record(decisions.load("Show", decisions.DECISIONS_DIR), ORIG, PROP, "remove", episode=stem, line_start=9.0)
+    assert decisions.save(store, "Show", decisions.DECISIONS_DIR)
+    unresolved.record(stem, "repair", "verdict_stale_proposal", original_text=ORIG, proposed_text=PROP, **TIMED)
+
+    result = rs.handle_decide_batch(stem, [{"index": 0, "verdict": "accept"}])
+
+    assert result["saved"] == 0 and [e["index"] for e in result["errors"]] == [0]
+    assert unresolved.items(stem)[0]["resolved"] is False
+    after = decisions.load("Show", decisions.DECISIONS_DIR)
+    assert after.get("decisions", []) == store.get("decisions", [])
+    assert [r["line_start"] for r in decisions.removals_for(after, stem)] == [9.0]
