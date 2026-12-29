@@ -45,7 +45,7 @@ Replay of the 7 captures (holdout not opened) through this build's gates with th
 | E6      | 63.72-86.94   | 1 one-word exclamation                       |
 
 - **Why (verified):** the detector reports no speech for these three stretches in all four recorded settings (0.5 and 0.3, raw and filtered), so neither the threshold nor the audio filter explains it, and the whole stretch is skipped.
-- **Unverified:** why Silero hears nothing there (short shouts or singing over music would fit), and which of these the brief meant by "one accepted line". If it counted only clear speech, E6 is the likeliest.
+- **Unverified:** why Silero hears nothing there (short shouts or singing over music would fit), and which of these the brief meant by "one accepted line"; nothing found identifies it.
 
 ### GPU cost
 
@@ -56,8 +56,8 @@ From the captured per-stretch times: 99 of 148 stretches are redone, a mean of 1
 - Red first: 14 new or updated tests failed before the change.
 - `PYTEST_XDIST_AUTO_NUM_WORKERS=8 pytest -q` (full suite, `DubTitlerr/.venv`): exit 0.
 - `procoder check` on the four changed files: exit 0, 0 blocking. `ruff check .`: clean.
-- Real Silero (faster-whisper 1.2.1) imports and runs through the new helper on a generated tone and reports no speech.
-- **Unverified:** that the helper reproduces the `vad.jsonl` spans on real audio; no media was read.
+- Real Silero (faster-whisper 1.2.1), end to end: synthesised speech (`espeak-ng`) at 100 s in a silent file, written by `extract_wav` with the default audio filter, then `_stretch_has_speech`: `True` for 90-120 s, `False` for 30-60 s and 130-160 s.
+- **Unverified:** that the helper reproduces the `vad.jsonl` spans on library audio; no media was read.
 
 ### TRANSCRIBE_VERSION
 
@@ -65,10 +65,12 @@ Stays 4. The decoder options and model are unchanged; only which stretches are r
 
 ### Judgement calls
 
+- Stretches are measured between segment spans, not between words (unchanged from before), so a silent hole inside one long segment is not checked.
 - If the detector fails on a stretch, the stretch is left alone, logged and counted; the episode does not fail.
 - CI installs neither `numpy` nor `faster-whisper`, so the one test of the real helper is skipped there.
 
 ### Escalations
 
+- **Check the image before release:** `faster_whisper.vad` needs `onnxruntime`. `faster-whisper` declares it (`uv.lock`), but `Dockerfile.builder` takes `faster-whisper` from the `mccloud/subgen` base image, which I did not inspect. Without it every stretch counts as `detect_failed` and recovery is off. Check: `python3 -c "import faster_whisper.vad, onnxruntime"` in the built image.
 - The GPU cost above now has no upper bound per episode.
 - `hallucination.py` and `asr_result.py` were changed by earlier commits on this branch and are outside `Owns:`. This change does not touch them.
