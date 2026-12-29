@@ -1,6 +1,6 @@
 # fix: lastrun word counters
 
-Status: open
+Status: closed 2026-12-29
 Created: 2026-12-29
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,37 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-lastrun, branch fix/lastrun-count
 
 ## Acceptance criteria
 
-- [ ] The issues are fixed with tests.
-- [ ] `procoder check` has no blocking finding.
+- [x] The issues are fixed with tests.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=624ee0cbc2d9582831faa60d76fa7d149d04bcb2b6374bb765961296a16ea338 -->
+
+Head: 878357b20c0595df8729e3147ac8c3b9ff70ac72
+Criteria sha256: 29ffd58e0f43c6a64147ae7f8fe9b8c9720d15f7ac1c6e5169d7b670fde7b34d
+
+- reviewer: dubtitlerr-reviewer; review_sha 878357b20c0595df8729e3147ac8c3b9ff70ac72; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-lastrun-counters/reviewer-878357b.json; findings: 0 blocker, 0 should-fix, 1 nit, 1 info
+- critic: dubtitlerr-critic; review_sha 878357b20c0595df8729e3147ac8c3b9ff70ac72; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-lastrun-counters/critic-878357b.json; findings: 0 blocker, 0 should-fix, 3 nit, 2 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583463379/job/162706135801 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583463379/job/162706136454 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583463379/job/162706136353 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162706540503                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583469101/job/162706146016 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583469101/job/162706146094 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583469101/job/162706145572 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583469101/job/162706146176 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583469101/job/162706146835 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52583469101/job/162706146061 |
+
+<!-- close-gate:end -->
 
 ## Result
 
