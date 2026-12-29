@@ -21,7 +21,14 @@ Checkout the DubTitlerr-b360 worktree, branch fix/waiting-proposals from origin/
 
 ## Result
 
-#360 is fixed in commit `2828bbd9`: a waiting proposal now expires and one peer has a limit. The issue asked for a decision and none was recorded, so the rule below is my choice and needs confirming. Not pushed, no PR.
+Three of #360's four criteria are met in commit `2828bbd9`; the spec criterion waits on the lead adding escalation 2 to the spec file. The issue asked for a decision and none was recorded, so the rule below is my choice and needs confirming. Not pushed, no PR.
+
+| #360 criterion                                    | State                                                                                                                                         |
+| ------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rule written into the record's spec               | Module docstring only; spec file pending                                                                                                      |
+| Stale or abandoned proposal cannot block for ever | `test_an_abandoned_proposal_stops_blocking_its_line_after_it_expires`, `test_a_proposal_dated_in_the_future_does_not_block`                   |
+| One peer cannot use up the pending capacity       | `test_one_peer_cannot_take_the_whole_pending_queue`, `test_one_peer_cannot_fill_the_record_with_large_proposals`                              |
+| Tests for blocked-line and full-record cases      | The expiry test above, `test_a_record_full_of_expired_proposals_accepts_a_new_one`, `test_a_record_full_of_stale_proposals_accepts_a_new_one` |
 
 ### What changed
 
@@ -38,7 +45,7 @@ Checkout the DubTitlerr-b360 worktree, branch fix/waiting-proposals from origin/
 
 ### Escalations
 
-1. **Confirm the rule and its numbers:** expiry (30 days) plus per-peer limits (16, 64 KiB), rather than withdrawal or competing proposals. The format has no record owner to override with, and the format research recommends one pending proposal per line.
+1. **Confirm the rule and its numbers:** expiry (30 days) plus per-peer limits (16, 64 KiB), rather than withdrawal or competing proposals. The format has no record owner to override with, and the format research recommends one pending proposal per line. Tradeoff: a wrong first proposal still blocks a different fix to that line for up to 30 days, including the proposer correcting their own typo. The choices are 30 days, a shorter expiry, or also letting a proposer replace their own proposal (not implemented).
 2. **Spec file outside `Owns:`.** For `.team/research/checked-lines-format.md`: "A pending proposal is live for 30 days from its first confirmation, by the publisher's clock; after that, or if dated over 5 minutes ahead, it neither blocks nor can be confirmed. One peer may have 16 live proposals and 64 KiB of them per episode. Proposals on an old base are dropped when the record is full."
 3. **For the future caller:** `at` must come from the publisher's clock. A contributor-supplied time could expire other people's proposals.
 4. **Limit of the fix:** peer tokens are cheap to mint, so someone using several can still fill the record, or resubmit after expiry, until relay rate limits exist.
