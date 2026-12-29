@@ -5,6 +5,8 @@ import os
 import threading
 import time
 
+import pytest
+
 import common
 import decisions
 import review_server
@@ -614,3 +616,19 @@ def test_status_label_of_a_film_loose_in_the_library_root_is_its_title(tmp_path,
     monkeypatch.setenv("MERGE_ROOTS", str(tmp_path / "Library"))
 
     assert _status([str(tmp_path / "Library" / "Paper Lantern")]) == [("Paper Lantern", "", "Paper Lantern")]
+
+
+@pytest.mark.parametrize("root_form", ["{lib}//", "{lib}/./", "{tmp}//Library"])
+def test_status_label_with_an_unnormalised_library_root(tmp_path, monkeypatch, root_form):
+    lib = tmp_path / "Library"
+    _create_episode(lib)
+    (lib / "Film").mkdir()
+    (lib / "Film" / "Film.dubtitles.conf.json").write_text("[]")
+    # plain strings: Path would collapse the doubled slash and dot segment that review_server's os.walk keeps
+    root = root_form.format(lib=lib, tmp=tmp_path)
+    monkeypatch.setenv("MERGE_ROOTS", root)
+    stems = [os.path.join(dp, name.removesuffix(".dubtitles.conf.json")) for dp, _dirs, names in os.walk(root) for name in names]
+    for show, season in (("ShowA", "Season 1"), ("Film", "")):
+        status, payload = review_status.handle("GET", "/api/status", {"show": show}, stems_cache=stems)
+        assert status == 200
+        assert [(e["show"], e["season"]) for e in payload["episodes"]] == [(show, season)]

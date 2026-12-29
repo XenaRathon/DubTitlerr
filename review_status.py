@@ -69,6 +69,7 @@ def _stem_metadata(stem: str) -> tuple[str, str, str]:
 
     Below a library root the show is the first folder, and the season is "" for an episode with no season folder (a
     film or a flat show). A film loose in the root is its own show. Outside every root: the two folders above."""
+    stem = os.path.normpath(stem)  # as the roots are, or a root written with "//" or "/./" matches nothing
     episode = os.path.basename(stem)
     season_dir = os.path.dirname(stem)
     season = os.path.basename(season_dir)
