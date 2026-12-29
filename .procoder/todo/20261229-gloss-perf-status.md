@@ -21,26 +21,30 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batchg, branch fix/gloss-perf-sta
 
 ## Result
 
-**Outcome:** all four issues are fixed and tested on this branch. #390 and #401 are this branch's own changes. #385 and #392 had meanwhile landed on `main` through PR #435 (`dbd352b0`, `98aad5d5`); `origin/main` (`1e2d7b12`) is merged in here (`5e7345bb`, no conflicts) and no second fix was written.
+**Outcome:** all four issues are fixed and tested on this branch. #390 and #401 are this branch's own changes. #385 and most of #392 had meanwhile landed on `main` through PR #435 (`dbd352b0`, `98aad5d5`), merged in here from `origin/main` at `1e2d7b12` (`5e7345bb`, no conflicts). #392 still had a lines x terms cost there, fixed here.
 
 ### What changed
 
+- `glossary_acquire.py`: `context_lines` counts the unfilled terms. The merged code rescanned every filled term after each line, so one rare term late in the list brought back the lines x terms cost (#392).
 - `tools/export_subtitles.py`: `completed_episodes` walks only the show's own folder (#390).
 - `review_status.py`: under a `MERGE_ROOTS` entry the show is the first folder, and a flat episode has an empty season (#401).
 - `tests/test_export_subtitles.py`, `tests/test_review_status.py`: tests for both.
-- `tests/test_glossary_acquire.py`: the merged #392 timing test now uses rare terms. As merged it failed on the old code by 3.9 s against a 3.0 s limit; it now fails at 16.9 s and passes in 0.16 s.
+- `tests/test_glossary_acquire.py`: a test for that case, which failed before the fix (1.8 s against a 0.7 s limit). The merged timing test now uses rare terms: as merged it failed on the old code by only 3.9 s against a 3.0 s limit; it now fails at 16.9 s and passes in 0.16 s.
 - `changelog.d/publish-walk-status-label.md`: two Fixed entries (outside `Owns:`; the agent guide requires a fragment). #385 and #392 have theirs in `changelog.d/glossary-tools.md`.
 
 ### Verification
 
-- **#385 and #392 fail without the fix:** a copy of the merged tree with `glossary_acquire.py`, `mine_glossary.py` and `review_glossary.py` taken from `999e58e6` (just before the fix): 7 failed, 401 passed over the four glossary test files. They pass on the branch.
+- **#385 and #392 fail without PR #435:** in a copy of the merged tree with `glossary_acquire.py`, `mine_glossary.py` and `review_glossary.py` taken from `999e58e6` (just before that fix), the tests below fail, on behaviour assertions. They pass on the branch.
   - #385: a rejected term was flagged again (`test_acquire_tier_b_skips_a_rejected_settled_term`), another producer's flag was replaced (`..._does_not_replace_another_producers_flag`), and a deleted name was mined again (`test_a_name_deleted_on_the_glossary_page_is_not_re_mined`).
   - #392: `test_context_lines_scales_with_lines_plus_terms`.
-- **#392 timing**, `context_lines` on 20,000 synthetic lines, before and after: 100 terms 0.072 s and 0.011 s; 1,000 terms 1.217 s and 0.035 s; 4,000 terms 12.669 s and 0.252 s (50x). Both returned the same number of context lines.
+- **#392 timing**, `context_lines` on 20,000 synthetic lines, before PR #435 and now: 100 terms 0.072 s and 0.012 s; 1,000 terms 1.217 s and 0.027 s; 4,000 terms 12.669 s and 0.082 s. Both returned the same number of context lines.
+- **#392 late rare term**, 3,999 terms that fill and one that never occurs: 2.149 s on the merged code, 0.070 s now.
+- **Same output:** on 3,000 random inputs (apostrophes, hyphens, multiple words, prefixes, limits 0 to 4) `context_lines` returned exactly what the original one-regex-per-term loop returns.
 - **#390:** `test_completed_episodes_visits_only_the_shows_own_folder` failed before the fix. Synthetic library of 100 shows, one call per show: 0.217 s and 30100 directory visits before, 0.003 s and 300 after (measured before the merge; the merge does not touch this file).
 - **#401:** the flat-episode, longest-root and loose-film tests failed before the fix.
-- **Suite** on the merged tree: `python -m pytest -n 8`: 7789 passed, 1 skipped, 19 warnings.
-- **Gate:** `procoder check --paths-from` over the 7 files that differ from `origin/main`: exit 0, 7 clean, 0 unformatted, 0 unchecked, 267 hygiene findings, 0 blocking.
+- **Suite** on the final code: `python -m pytest -n 8`: 7790 passed, 1 skipped, 15 warnings.
+- **Gate:** `procoder check --paths-from` over the 8 files that differ from `origin/main`: exit 0, 8 clean, 0 unformatted, 0 unchecked, 276 hygiene findings, 0 blocking.
+- **Not merged:** PR #434 reached `main` after these runs. `git merge-tree` reports no conflict with it; it was not tested here.
 
 ### Behaviour notes
 
