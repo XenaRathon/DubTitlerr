@@ -38,7 +38,10 @@ def _card(start: float, end: float, text: str) -> dict:
 def window(card: dict, previous: dict | None, following: dict | None, audio_duration: float | None = None) -> tuple:
     """``(lo, hi)``: the card's own time plus the silent gap either side, keeping MIN_GAP from
     each neighbour. A neighbour already closer than that never pushes the card off its own
-    time. With no following card the end is the audio's, or the card's when that is unknown."""
+    time. With no following card the end is the audio's, or the card's when that is unknown.
+
+    ``previous`` and ``following`` must be the neighbours as they will ship, after saved edits
+    and removals, or two cards could claim the same gap."""
     start, end = card["start"], card["end"]
     lo = 0.0 if previous is None else min(start, previous["end"] + reflow.MIN_GAP)
     hi = max(end, audio_duration or end) if following is None else max(end, following["start"] - reflow.MIN_GAP)
@@ -54,7 +57,9 @@ def _word_times(card: dict, words: dict | None) -> list | None:
     ``reflow._text``'s joining rule; a record holding several words (a segment transcribed
     without word timestamps) makes the card unusable. Only the count is compared, as in
     ``card_split``: corrected spelling still lines up with the speech."""
-    records = card_split.card_words(words, *decisions.card_source_times(card))
+    start, end = decisions.card_source_times(card)
+    # conf.json rounds source times to the millisecond; the words sidecar does not.
+    records = card_split.card_words(words, start - 0.0005, end + 0.0005)
     if not records:
         return None
     times: list = []
@@ -104,12 +109,18 @@ def _word_spans(card: dict, times: list, cuts: list) -> list | None:
 
 
 def _shared_spans(card: dict, texts: list) -> list:
-    """The card's time shared by character count, MIN_GAP between parts."""
+    """The card's time shared by character count, MIN_GAP between parts, no part under
+    MIN_DUR when the card has room for that."""
     avail = card["end"] - card["start"] - reflow.MIN_GAP * (len(texts) - 1)
     total = sum(len(t) for t in texts)
+    roomy = avail >= reflow.MIN_DUR * len(texts)
     spans, at = [], card["start"]
-    for text in texts:
-        end = round(at + avail * len(text) / total, 3)
+    for i, text in enumerate(texts):
+        end = at + avail * len(text) / total
+        if roomy:  # leave this part and every later one at least MIN_DUR
+            latest = card["end"] - (len(texts) - 1 - i) * (reflow.MIN_DUR + reflow.MIN_GAP)
+            end = min(max(end, at + reflow.MIN_DUR), latest)
+        end = round(end, 3)
         spans.append([at, end])
         at = round(end + reflow.MIN_GAP, 3)
     spans[-1][1] = card["end"]
@@ -120,10 +131,10 @@ def _stretch(spans: list, lo: float, hi: float) -> None:
     """Lengthen a short first or last part: into the pause beside it first, then outward into
     the window. Short middle parts are left for the person to adjust."""
     first, last = spans[0], spans[-1]
-    first[1] = max(first[1], min(first[0] + reflow.MIN_DUR, spans[1][0] - reflow.MIN_GAP))
-    last[0] = min(last[0], max(last[1] - reflow.MIN_DUR, spans[-2][1] + reflow.MIN_GAP))
-    first[0] = max(lo, min(first[0], first[1] - reflow.MIN_DUR))
-    last[1] = min(hi, max(last[1], last[0] + reflow.MIN_DUR))
+    first[1] = round(max(first[1], min(first[0] + reflow.MIN_DUR, spans[1][0] - reflow.MIN_GAP)), 3)
+    last[0] = round(min(last[0], max(last[1] - reflow.MIN_DUR, spans[-2][1] + reflow.MIN_GAP)), 3)
+    first[0] = max(lo, min(first[0], round(first[1] - reflow.MIN_DUR, 3)))
+    last[1] = min(hi, max(last[1], round(last[0] + reflow.MIN_DUR, 3)))
 
 
 def split_card(
@@ -211,15 +222,15 @@ def check_move(cards: list, left: dict, right: dict, to: str) -> list:
     and ``right`` are the cards as they were.
 
     Only the boundary between the two may change. The joined card must meet every limit. The
-    card that gave up words is only blamed for rules it did not already break, so words can be
-    taken off a card that is too long."""
+    card that gave up words is not blamed for a text limit it already broke, so words can be
+    taken off a card that is too long; it did lose time, so MIN_DUR is always checked."""
     donor = 0 if to == "next" else 1
     failures = []
     for i, (new, old) in enumerate(zip(cards, (left, right), strict=True)):
         rules = _card_rules(new)
         if i == donor:
             already = _card_rules(old)
-            rules = [r for r in rules if r == "bad_time" or r not in already]
+            rules = [r for r in rules if not (r.startswith("over_") and r in already)]
         elif _timed(new):
             # A join across a long silence leaves the card on screen through it.
             longest = max(reflow.MAX_DUR, old["end"] - old["start"])
@@ -266,7 +277,14 @@ def move_words(left: dict, right: dict, count: int, to: str, *, words: dict | No
         moved = after if to == "next" else before
         share = (donor["end"] - donor["start"]) * len(moved) / len(" ".join(tokens))
         start = left["end"] - share if to == "next" else right["start"] + share
+        # An estimate has no speech to protect: give both cards MIN_DUR when the pair has room.
+        earliest = left["start"] + reflow.MIN_DUR + reflow.MIN_GAP
+        latest = right["end"] - reflow.MIN_DUR
+        if earliest <= latest:
+            start = min(max(start, earliest), latest)
         boundary = _before(start, start)
 
-    cards = [_card(left["start"], boundary[0], texts[0]), _card(boundary[1], right["end"], texts[1])]
+    spans = [[left["start"], boundary[0]], [boundary[1], right["end"]]]
+    _stretch(spans, left["start"], right["end"])  # into the pause only: the outer times stay
+    cards = [_card(s, e, t) for (s, e), t in zip(spans, texts, strict=True)]
     return {"cards": cards, "failures": check_move(cards, left, right, to), "timing": timing}

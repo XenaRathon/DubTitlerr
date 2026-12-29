@@ -305,3 +305,59 @@ def test_a_word_span_that_rounds_to_nothing_falls_back_to_characters():
     got = split_edit.split_card(card(1.0001, 3.0, "a b"), card(0.0, 1.0001, "p"), words=doc, cuts=[1])
 
     assert got["timing"] == "proportional"
+
+
+@pytest.mark.parametrize(
+    "to,doc,cards,expected",
+    [
+        # "I" lands after a pause at the end of the card where someone else starts talking.
+        ("next", ((" Go.", 1.0, 1.3), (" I", 2.8, 3.0), (" do.", 3.5, 5.0)), ("Go. I", "do."), [(1.0, 1.83), (2.8, 5.0)]),
+        # The word left on the right-hand donor is short: it starts earlier, in the pause.
+        (
+            "previous",
+            ((" Hi", 1.0, 2.0), (" there", 2.1, 2.5), (" Go.", 4.7, 5.0)),
+            ("Hi", "there Go."),
+            [(1.0, 2.5), (4.17, 5.0)],
+        ),
+    ],
+)
+def test_move_lengthens_a_short_card_into_the_pause_at_the_boundary(to, doc, cards, expected):
+    left, right = card(1.0, 3.0 if to == "next" else 2.0, cards[0]), card(3.5 if to == "next" else 2.1, 5.0, cards[1])
+
+    got = split_edit.move_words(left, right, 1, to, words=words(*doc))
+
+    assert times(got["cards"]) == expected
+    assert got["failures"] == []
+
+
+def test_a_donor_that_was_already_too_short_is_still_reported_for_losing_more_time():
+    doc = words((" a", 1.0, 1.1), (" b", 1.2, 1.5), (" c", 1.6, 3.0))
+    got = split_edit.move_words(card(1.0, 1.5, "a b"), card(1.6, 3.0, "c"), 1, "next", words=doc)
+
+    assert rules(got["failures"]) == {("under_min_dur", 0)}
+
+
+def test_edge_words_are_found_when_the_cards_source_times_were_rounded_to_milliseconds():
+    # conf.json rounds source times to 3 places; the words sidecar keeps the raw values.
+    doc = words((" Go", 0.9996, 2.0), (" now", 2.5, 4.0004))
+    got = split_edit.split_card(card(1.0, 4.0, "Go now", source_start=1.0, source_end=4.0), words=doc, cuts=[1])
+
+    assert got["timing"] == "words"
+
+
+def test_an_estimated_move_boundary_leaves_both_cards_long_enough_when_the_pair_has_room():
+    got = split_edit.move_words(card(1.0, 3.0, "Go. Extraordinarily"), card(3.5, 6.0, "so."), 1, "next")
+
+    assert got["timing"] == "proportional"
+    assert times(got["cards"]) == [(1.0, 1.83), (1.913, 6.0)]
+    assert got["failures"] == []
+
+
+def test_estimated_split_parts_are_long_enough_when_the_card_has_room_and_no_gap():
+    got = split_edit.split_card(
+        card(10.0, 13.0, "No. Extraordinarily complicated. Go."), card(1.0, 10.0, "p"), card(13.0, 15.0, "n"), cuts=[1, 3]
+    )
+
+    assert got["timing"] == "proportional"
+    assert times(got["parts"]) == [(10.0, 10.83), (10.913, 12.087), (12.17, 13.0)]
+    assert split_edit.check_split(got["parts"], got["window"]) == []
