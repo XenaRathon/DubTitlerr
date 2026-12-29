@@ -21,7 +21,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batcha, branch fix/review-queue (
 
 ## Result
 
-#364, #365, #378 and #381 are fixed on `fix/review-queue`, each with tests. The critic's two should-fix findings on 5242b704 (C1, C2) are fixed in a757f4b5. The full Python suite and the procoder gate pass. Nothing is pushed.
+#364, #365, #378 and #381 are fixed on `fix/review-queue`, each with tests. The critic's two should-fix findings on 5242b704 (C1, C2) are fixed in a757f4b5 and the commit after it. The full Python suite and the procoder gate pass. Nothing is pushed.
 
 ### What changed
 
@@ -31,17 +31,17 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batcha, branch fix/review-queue (
 - `web/src/review.ts`, `web/src/App.svelte`: a staged Remove decides which occurrence is shown and played; accepted choices are unstaged after Save; Listen sends the card's start.
 - Tests: `test_review_field_types.py`, `test_review_queue_changed.py`, `test_unresolved_cli_verdicts.py`, an addition to `test_review_workspace_audio.py`, `review.test.mjs`, `browser/review-occurrences.spec.ts`.
 
-### Critic fixes (a757f4b5)
+### Critic fixes
 
 - C1: a queue row with source timing that matches no card now stays pending, in `--review` (`unresolved.py`, new `is_timed`) and in `/api/decide` (`review_server.py`, per-item error). This covers a timed row whose cards are all removed. A row with no timing still takes a verdict with no `line_start`.
 - `test_queue_timing_that_matches_no_card_does_not_spill_onto_twins` asserted the old behaviour (an unmatched timed row saved with no `line_start`, which reaches both twins). It now asserts an error and a pending row.
-- C2: clearing or replacing a staged Remove drops the clip when the shown occurrence changes (`web/src/App.svelte`, `releaseAudio`). Saving a removal already dropped it.
+- C2: clearing or replacing a staged Remove drops the clip when the shown occurrence changes (`web/src/App.svelte`, `releaseAudio`). A save already dropped it through the `stopAudio()` at the end of `save()`, but not when the reload after it failed; `save()` now releases it before the reload.
 - `/api/shared` still records a verdict with no `line_start` for an episode with no matching card: a shared verdict covers every occurrence.
 - C3 (queue cache filled outside the write lock) and C4 (`line_start=True` on a direct call, not reachable over HTTP) are unchanged.
-- Verified: `tests/test_review_timed_row_scope.py` had 30 failing cases before the fix; the two new specs in `review-occurrences.spec.ts` failed on desktop and mobile before it.
-- Verified: `uv run --frozen --extra dev pytest -n 8`: 7797 passed, 1 skipped.
-- Verified: in `web/`, `npm test` 131 pass, `npm run check` 0 errors and 0 warnings, `npm run format:check` clean, `npx playwright test` on every spec except `review-all-lines.spec.ts` (it overwrites the team screenshots): 298 passed.
-- Verified: `procoder check --paths-from <changed files>`: 0 blocking; the one unformatted file it named was formatted before the commit.
+- Verified: `tests/test_review_timed_row_scope.py` had 30 failing cases before the fix (its case for a row whose cards are all removed was added after it); the three new specs in `review-occurrences.spec.ts` failed on desktop and mobile before their fixes.
+- Verified: `uv run --frozen --extra dev pytest -n 8`: 7798 passed, 1 skipped.
+- Verified: in `web/`, `npm test` 131 pass, `npm run check` 0 errors and 0 warnings, `npm run format:check` clean, `npx playwright test` on every spec except `review-all-lines.spec.ts` (it overwrites the team screenshots): 300 passed. So `review-all-lines.spec.ts` has not run against these `App.svelte` changes.
+- Verified: `procoder check --paths-from <files changed since 5242b704>`: 0 blocking, 0 unformatted.
 
 ### Evidence (first round)
 
@@ -66,6 +66,7 @@ No blocking gate finding (verified):
 
 ### Escalations
 
+- **Open question: how should a reviewer clear a timed row that matches no card?** The page fills a row's occurrences by text alone (`_decorate`, `card_starts`), so such a row can still show a text twin's cards. Accept, reject, force and correct are now refused for it; only Remove goes through. It stays open, and can keep an opted-in review hold in place until the queue is rebuilt.
 - **Overwritten files:** the full Playwright run rewrote 38 untracked screenshots in the team folder `review/20261228-review-all-lines/` (`review-all-lines.spec.ts` writes there on every run). git cannot restore them.
 - `settings_registry.py` (outside Owns) still calls `math.isfinite` on an unbounded integer, the same `OverflowError` #364 mentions.
 - `changelog.d/` is outside Owns. Proposed `changelog.d/review-queue-correctness.md`:
