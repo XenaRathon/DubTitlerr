@@ -917,6 +917,22 @@ def test_a_proposal_dated_in_the_future_does_not_block():
     assert [entry["ops"] for entry in after["pending"]] == [[other]]
 
 
+@pytest.mark.parametrize("ahead", ["2026-12-27T18:05:11Z", "2026-12-27T18:09:11Z"])
+def test_a_proposal_dated_within_the_clock_skew_still_blocks(ahead):
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A, at=ahead)
+    with pytest.raises(rr.PendingConflictError):
+        rr.submit_proposal(once, [edit_op(rec["lines"][0], text="The ferry leaves at dusk.")], PEER_B, AT)
+
+
+def test_a_proposal_dated_just_past_the_clock_skew_does_not_block():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A, at="2026-12-27T18:09:12Z")
+    other = edit_op(rec["lines"][0], text="The ferry leaves at dusk.")
+    after = rr.submit_proposal(once, [other], PEER_B, AT)
+    assert [entry["ops"] for entry in after["pending"]] == [[other]]
+
+
 def test_an_expired_proposal_cannot_be_confirmed():
     rec = checked_record()
     once = submit_edits(rec, [0], PEER_A)
@@ -941,6 +957,28 @@ def test_one_peer_cannot_fill_the_record_with_large_proposals():
     parts = [{"start_ms": 1000, "end_ms": 2500, "text": "x" * rr.MAX_TEXT_CHARS} for _ in range(20)]
     with pytest.raises(rr.PendingLimitError):
         rr.submit_proposal(rec, [split_op(line, parts)], PEER_A, AT)
+
+
+def test_one_peers_proposals_are_limited_in_total_size():
+    rec = checked_record()
+
+    def big_split(line):
+        step = (line["end_ms"] - line["start_ms"]) // 9
+        parts = [
+            {
+                "start_ms": line["start_ms"] + n * step,
+                "end_ms": line["start_ms"] + (n + 1) * step,
+                "text": "x" * rr.MAX_TEXT_CHARS,
+            }
+            for n in range(9)
+        ]
+        return split_op(line, parts)
+
+    once = rr.submit_proposal(rec, [big_split(rec["lines"][0])], PEER_A, AT)
+    second = big_split(rec["lines"][1])
+    with pytest.raises(rr.PendingLimitError):
+        rr.submit_proposal(once, [second], PEER_A, AT)
+    assert len(rr.submit_proposal(once, [second], PEER_B, AT)["pending"]) == 2
 
 
 def test_a_record_full_of_expired_proposals_accepts_a_new_one():

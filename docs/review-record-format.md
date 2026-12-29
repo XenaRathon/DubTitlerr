@@ -168,7 +168,7 @@ uses a fresh random `l_` ID with no `.` suffix, so it cannot collide with them.
 the identical visible change compute the same value.
 
 - A change touching no checked line publishes immediately after the normal checks, and
-  keeps any unrelated pending proposals.
+  keeps any unrelated pending proposals that are still live (see _Waiting proposals_).
 - A change touching any checked line is held in `pending` with one confirmation; the
   checked line is untouched, so a first submission alone changes nothing.
 - A second, different install peer submitting the identical `change_sha256` against the
@@ -180,16 +180,40 @@ the identical visible change compute the same value.
   episode, is held in `pending` until a second distinct peer confirms; an add after an
   unchecked line publishes immediately.
 - The same peer twice does not confirm. A different change on the same checked line and
-  base is refused while one waits. A proposal built on a stale base is refused and never
+  base is refused while a live one waits. A proposal built on a stale base is refused and never
   partially applies.
 - A stored pending entry whose base is no longer current can never be confirmed and does
-  not block fresh submissions built on the current base. `prune_stale_pending()` returns
-  the record with only current-base pending entries.
+  not block fresh submissions built on the current base. `prune_stale_pending(record)`
+  returns the record with only current-base pending entries;
+  `prune_stale_pending(record, at)` also drops those that are not live at `at`.
 
 A pending entry has `id`, `change_sha256`, `base`, `line_ids` (sorted every touched ID;
 for `add`, the new line and its explicit `after_line_id` anchor), `ops` and exactly one
 `confirmations` entry `{"peer", "at"}`. Confirmation by a second peer applies
 immediately rather than persisting two confirmations.
+
+### Waiting proposals
+
+A pending proposal never holds a line or the queue for ever.
+
+- A proposal is live up to and including 30 days (`PENDING_TTL`) after its
+  `confirmations[0].at`. After that it neither blocks another proposal nor can be
+  confirmed.
+- A proposal dated more than 5 minutes (`PENDING_CLOCK_SKEW`) ahead of the submission's
+  `at` is treated the same way as an expired one.
+- The next accepted submission drops proposals that are not live. Submitting an expired
+  change again starts a new proposal with one confirmation; the same peer repeating a
+  live one keeps its original date.
+- One peer may have at most 16 proposals (`MAX_PEER_PENDING`) and 64 KiB
+  (`MAX_PEER_PENDING_BYTES`, their canonical JSON added up) waiting per episode. Only
+  live proposals on the current base count. A submission over either limit raises
+  `PendingLimitError`. A peer at a limit can still confirm another peer's proposal.
+- Proposals on an old base are kept until a new one would take the record past 128
+  pending entries or 1 MiB, then dropped to make room.
+- `at` is the clock these ages are measured against, so the publisher supplies it from
+  its own clock, never from a contribution.
+- Peer tokens are cheap to create, so the per-peer limits stop accidents, not a
+  determined sender.
 
 ## Install peer token
 
