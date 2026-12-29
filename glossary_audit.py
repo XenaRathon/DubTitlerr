@@ -175,10 +175,12 @@ def audit_gloss(gloss: dict, titles: list[str] | None) -> dict:
         if low in title_set:
             continue  # an exact wiki page protects the name, however ordinary the word looks
         # #397: no-match means the fuzzy search found no candidate, often because the wiki titles the character in
-        # full; a whole-word title match protects the name. Other junk reasons keep the exact-title rule alone.
-        if "no-match" in junk_reasons and near_titles(name, titles or []):
+        # full; a whole-word title match protects the name when no-match is its ONLY junk reason and the name is not
+        # an ordinary word. Other junk reason or the ordinary-word class keep the exact-title rule alone.
+        near = near_titles(name, titles or [])
+        if set(junk_reasons) == {"no-match"} and "ordinary-word" not in classes and near:
             continue
-        junk.append({**entry, "near_titles": near_titles(name, titles or [])})
+        junk.append({**entry, "near_titles": near})
 
     rep = {
         "show": gloss.get("show") or "",
@@ -299,7 +301,7 @@ def main(argv=None) -> None:
     ap = argparse.ArgumentParser(description="Report (and with --fix remove) junk names in a DubTitlerr glossary.")
     ap.add_argument("glossary", nargs="+", help="path to <show>.json")
     ap.add_argument("--titles", metavar="FILE", help="JSON list of wiki titles to check instead of the cache")
-    ap.add_argument("--fix", action="store_true", help="remove the reported entries from `names`, keeping a .bak")
+    ap.add_argument("--fix", action="store_true", help="remove the reported entries from `names`, keeping numbered backups")
     a = ap.parse_args(argv)
     titles = None
     if a.titles:

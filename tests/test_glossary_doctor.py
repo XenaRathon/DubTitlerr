@@ -142,6 +142,22 @@ def test_main_fix_writes_nothing_while_the_glossary_is_busy(tmp_path, monkeypatc
     before = p.read_bytes()
     with glossary_lock.locked(str(p), "verify") as held:
         assert held
-        doc.main([str(p), "--fix"])
+        assert doc.main([str(p), "--fix"]) == 1
     assert p.read_bytes() == before
     assert not os.path.exists(str(p) + ".bak")
+
+
+def test_main_fix_returns_nonzero_when_the_write_fails(tmp_path, monkeypatch, capsys):
+    """C1: a failed backup or atomic write must not report success while the file still needs repair."""
+    p = tmp_path / "Show.json"
+    payload = {"show": "S", "names": ["Boa Xancock"], "phrases": [], "hard_fixes": {}, "verified": []}
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    before = p.read_bytes()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(doc.common, "write_json_atomic", boom)
+    assert doc.main([str(p), "--fix"]) == 1
+    assert p.read_bytes() == before
+    assert "1 of 1 glossaries need repair." in capsys.readouterr().out

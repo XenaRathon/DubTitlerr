@@ -147,7 +147,7 @@ def _read_glossary(p: str):
 
 
 def _repair_one(p: str) -> str:
-    """Check and, with --fix, repair one glossary under its lock. Returns "ok", "bad" or "skip"."""
+    """Check and, with --fix, repair one glossary under its lock. Returns "ok", "repaired", "bad" or "skip"."""
     loaded = _read_glossary(p)
     if loaded is None:
         return "skip"
@@ -164,7 +164,7 @@ def _repair_one(p: str) -> str:
         print(f"         write failed: {e}")
         return "bad"
     print("         repaired.")
-    return "bad"
+    return "repaired"
 
 
 def main(argv=None):
@@ -176,6 +176,7 @@ def main(argv=None):
     paths = [a.target] if a.target.endswith(".json") else sorted(glob.glob(os.path.join(a.target, "*.json")))
     paths = [p for p in paths if not p.endswith((".lastrun.json", ".bak"))]
     bad = 0
+    repaired = 0
     for p in paths:
         if a.fix:
             with glossary_lock.locked(p, "doctor", wait=glossary_lock.interactive_wait_seconds(), announce=True) as ok:
@@ -183,8 +184,11 @@ def main(argv=None):
                     print(f"  BUSY {os.path.basename(p)}")
                     bad += 1
                     continue
-                if _repair_one(p) == "bad":
+                outcome = _repair_one(p)
+                if outcome == "bad":
                     bad += 1
+                elif outcome == "repaired":
+                    repaired += 1
             continue
         loaded = _read_glossary(p)
         if loaded is None:
@@ -194,8 +198,13 @@ def main(argv=None):
         _report(p, rep)
         if not rep["ok"]:
             bad += 1
-    print(f"\n{bad} of {len(paths)} glossaries need repair." if bad else f"\nAll {len(paths)} glossaries hold the invariant.")
-    return 1 if (bad and not a.fix) else 0
+    if bad:
+        print(f"\n{bad} of {len(paths)} glossaries need repair.")
+    elif repaired:
+        print(f"\nRepaired {repaired} of {len(paths)} glossaries.")
+    else:
+        print(f"\nAll {len(paths)} glossaries hold the invariant.")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":

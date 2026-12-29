@@ -218,7 +218,9 @@ def apply_op(cfg, req):
     items = list(new.get(key) or [])
     # Compared NFC-folded so a decomposed spelling finds its composed twin; stored entries are never rewritten.
     folded = [_nfc(i) for i in items]
-    tombstones = list(new.get("deleted_names") or [])  # #385: deleted names the miner must not re-add
+    raw_tombstones = new.get("deleted_names")
+    # #385: deleted names the miner must not re-add; a malformed non-list value is ignored, not split into characters
+    tombstones = list(raw_tombstones) if isinstance(raw_tombstones, list) else []
     before_tombstones = list(tombstones)
     if op == "add":
         if term in folded:

@@ -749,3 +749,9 @@ def test_a_name_deleted_on_the_glossary_page_is_not_re_mined(tmp_path, monkeypat
     assert "Xbram" not in out["names"]
     assert "Xcedar" in out["names"]
     assert "Xbram" not in out.get("known", [])
+
+
+def test_a_malformed_string_deleted_names_is_ignored_by_admit():
+    """C3: a malformed tombstone value must not exclude names by single character."""
+    added, queue = mine_glossary.admit({"X": 4}, {}, {"X"}, 1, set(), set(), deleted="Xold")
+    assert added == ["X"] and queue == {}

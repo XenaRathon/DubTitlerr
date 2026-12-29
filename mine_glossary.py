@@ -303,7 +303,8 @@ def admit(
     min_count = MIN_COUNT if min_count is None else min_count
     common = COMMON if common is None else common
     new, queue = [], {}
-    deleted = {str(t).lower() for t in (deleted or ())}  # #385: a name deleted on the glossary page stays out
+    # #385: a name deleted on the glossary page stays out; a malformed non-list value is ignored, not split into chars
+    deleted = {str(t).lower() for t in deleted} if isinstance(deleted, (list, tuple, set, frozenset)) else set()
     max_share = _env_num("MINE_MAX_LOWER_SHARE", MAX_LOWER_SHARE, float, MIN_SHARE_FLOOR, 1)
     min_evidence = _env_num("MINE_MIN_LOWER_EVIDENCE", MIN_LOWER_EVIDENCE, int, 1, math.inf)
     for t in sorted(midsentence):

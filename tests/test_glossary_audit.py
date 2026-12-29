@@ -359,3 +359,38 @@ def test_a_no_match_name_that_is_a_whole_word_of_a_wiki_title_is_protected():
     g = gloss(names=["Zorvax"], flagged={"zorvax": {"reason": "no-match"}})
     rep = ga.audit_gloss(g, ["Zorvax the Bold", "Other"])
     assert rep["junk"] == []
+
+
+def test_an_ordinary_word_with_a_no_match_flag_is_still_reported():
+    """C2: the no-match whole-word protection must not shield the ordinary-word class."""
+    g = gloss(names=["Northern"], flagged={"northern": {"reason": "no-match"}})
+    rep = ga.audit_gloss(g, ["Northern Kingdom", "Other"])
+    assert [e["name"] for e in rep["junk"]] == ["Northern"]
+
+
+def test_mixed_junk_flags_are_not_protected_by_a_case_variant_no_match():
+    """C2: a no-match flag merged from a case variant must not shield an english-word flag."""
+    g = gloss(
+        names=["Continental"],
+        flagged={"Continental": {"reason": "english-word"}, "continental": {"reason": "no-match"}},
+    )
+    rep = ga.audit_gloss(g, ["Continental Magic Association", "Other"])
+    assert [e["name"] for e in rep["junk"]] == ["Continental"]
+
+
+def test_a_common_word_flag_is_not_shielded_by_a_case_variant_no_match():
+    """C2: any other junk flag reason keeps the exact-title rule alone."""
+    g = gloss(
+        names=["Xalden"],
+        flagged={"Xalden": {"reason": "common-word"}, "xalden": {"reason": "no-match"}},
+    )
+    rep = ga.audit_gloss(g, ["Xalden the Bold", "Other"])
+    assert [e["name"] for e in rep["junk"]] == ["Xalden"]
+
+
+def test_fix_help_mentions_numbered_backups(capsys):
+    """C4: --fix creates .bak, .bak.1, ... rather than overwriting a single .bak."""
+    with pytest.raises(SystemExit):
+        ga.main(["--help"])
+    out = " ".join(capsys.readouterr().out.split())
+    assert "numbered backups" in out

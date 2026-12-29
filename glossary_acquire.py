@@ -1543,6 +1543,7 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
         "scope": len(scope),
         "scope_episodes": [os.path.basename(s) for s in scope],
         "proposals": proposals,
+        # What tier B adjudicated, not what was written: a flag owned by another producer is left untouched.
         "tier_b": tier_b,
         "nfo_present": nfo_present,
         "nfo_parsed": nfo_parsed,
