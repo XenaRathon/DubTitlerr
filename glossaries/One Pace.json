@@ -586,7 +586,5 @@
     "Your",
     "Zoro"
   ],
-  "exact_only": [
-    "Koby"
-  ]
+  "exact_only": ["Koby"]
 }
