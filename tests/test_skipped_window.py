@@ -1,0 +1,343 @@
+"""Recovery of speech skipped by faster-whisper's whole-window seek (issue #441).
+
+All data here is invented: fake models return synthetic segments and words.
+"""
+
+import json
+import os
+import sys
+import types
+
+if "faster_whisper" not in sys.modules:
+    _fake_whisper = types.ModuleType("faster_whisper")
+
+    class _UnusedWhisperModel:
+        def __init__(self, *a, **kw):
+            raise AssertionError("WhisperModel must never be instantiated by these tests")
+
+    _fake_whisper.WhisperModel = _UnusedWhisperModel
+    sys.modules["faster_whisper"] = _fake_whisper
+
+import asr_result  # noqa: E402
+import generate  # noqa: E402
+
+
+class _Word:
+    def __init__(self, text, start, end, prob=0.9):
+        self.word, self.start, self.end, self.probability = text, start, end, prob
+
+
+class _Segment:
+    def __init__(self, start, end, words, text="", nsp=0.01, lp=-0.1):
+        self.start, self.end = start, end
+        self.words = words
+        self.text = text or "".join(w.word for w in words)
+        self.no_speech_prob = nsp
+        self.avg_logprob = lp
+
+
+def _base_segments():
+    """One skipped 30 s window: S starts at 100 and the next segment at 130."""
+    return [
+        _Segment(100.0, 101.0, [_Word(" La.", 100.0, 101.0)]),
+        _Segment(130.0, 131.0, [_Word(" Next.", 130.0, 131.0)]),
+    ]
+
+
+class _SkipModel:
+    """Full transcribe returns a skipped window; a clip call returns speech."""
+
+    def __init__(self, full, slice_result):
+        self.full = full
+        self.slice_result = slice_result
+        self.calls = []
+        self.clip_calls = []
+
+    def transcribe(self, wav, **kwargs):
+        self.calls.append((wav, kwargs))
+        if kwargs.get("clip_timestamps"):
+            self.clip_calls.append((wav, kwargs))
+            result = self.slice_result
+            if callable(result):
+                return result(kwargs["clip_timestamps"]), object()
+            return result, object()
+        return self.full, object()
+
+
+def _wire_process(monkeypatch, tmp_path, model, duration):
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "audio_start_time", lambda video, idx: None)
+    monkeypatch.setattr(generate, "media_duration", lambda path: duration)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+
+    def fake_extract(video, idx, wav):
+        with open(wav, "wb") as f:
+            f.write(b"RIFF" + b"\0" * 100)
+        return True
+
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(generate, "WMODEL", model)
+    return str(video), video
+
+
+def test_a_skipped_window_has_its_speech_recovered_with_absolute_timestamps(monkeypatch, tmp_path):
+    recovered = [
+        _Segment(
+            112.0,
+            113.0,
+            [_Word(" Hello", 112.0, 112.5), _Word(" there.", 112.5, 113.0)],
+        )
+    ]
+    model = _SkipModel(_base_segments(), recovered)
+    video, video_path = _wire_process(monkeypatch, tmp_path, model, duration=131.0)
+
+    assert generate.process(video) == "ok"
+
+    assert len(model.clip_calls) == 1
+    _wav, clip_kwargs = model.clip_calls[0]
+    assert clip_kwargs["clip_timestamps"] == "101.000,130.000"
+    assert clip_kwargs["word_timestamps"] is True
+    assert clip_kwargs["vad_filter"] is False
+    assert clip_kwargs["condition_on_previous_text"] is False
+    assert clip_kwargs["no_speech_threshold"] == 0.9
+    assert clip_kwargs["log_prob_threshold"] == -2.0
+    assert clip_kwargs["initial_prompt"] == generate.INITIAL_PROMPT
+
+    words = json.loads((tmp_path / "ep.dubtitles.words.json").read_text())["words"]
+    assert [w["text"] for w in words] == [" La.", " Hello", " there.", " Next."]
+    assert [(w["start"], w["end"]) for w in words] == [
+        (100.0, 101.0),
+        (112.0, 112.5),
+        (112.5, 113.0),
+        (130.0, 131.0),
+    ]
+    for prev, cur in zip(words, words[1:], strict=False):
+        assert prev["end"] <= cur["start"]
+
+    conf = json.loads((tmp_path / "ep.dubtitles.conf.json").read_text())
+    assert any("Hello there." in c["text"] for c in conf)
+    qc_doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert qc_doc["counters"]["skip_window_gaps"] == 1
+    assert qc_doc["counters"]["skip_window_recovered"] == 1
+    assert qc_doc["counters"]["skip_window_empty"] == 0
+    assert qc_doc["counters"]["skip_window_capped"] == 0
+    assert qc_doc["counters"]["skip_window_failed"] == 0
+
+
+def test_music_only_slice_adds_nothing(monkeypatch, tmp_path):
+    model = _SkipModel(_base_segments(), [])
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=131.0)
+
+    assert generate.process(video) == "ok"
+    assert len(model.clip_calls) == 1
+
+    words = json.loads((tmp_path / "ep.dubtitles.words.json").read_text())["words"]
+    assert [w["text"] for w in words] == [" La.", " Next."]
+    qc_doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert qc_doc["counters"]["skip_window_gaps"] == 1
+    assert qc_doc["counters"]["skip_window_recovered"] == 0
+    assert qc_doc["counters"]["skip_window_empty"] == 1
+
+
+def test_recovered_hallucination_filler_is_dropped_by_the_normal_gates(monkeypatch, tmp_path):
+    recovered = [
+        _Segment(
+            112.0,
+            113.0,
+            [
+                _Word(" Thank", 112.0, 112.5),
+                _Word(" you", 112.5, 112.7),
+                _Word(" for", 112.7, 112.8),
+                _Word(" watching.", 112.8, 113.0),
+            ],
+        )
+    ]
+    model = _SkipModel(_base_segments(), recovered)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=131.0)
+
+    assert generate.process(video) == "ok"
+    assert len(model.clip_calls) == 1
+
+    conf = json.loads((tmp_path / "ep.dubtitles.conf.json").read_text())
+    assert all("watching" not in c["text"].lower() for c in conf)
+    srt = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    assert "watching" not in srt.lower()
+    qc_doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert qc_doc["counters"]["skip_window_recovered"] == 1
+
+
+def test_recovered_words_overlapping_existing_or_each_other_are_dropped(monkeypatch, tmp_path):
+    recovered = [
+        _Segment(
+            99.0,
+            101.5,
+            [
+                _Word(" Duplicate", 100.5, 101.5),
+                _Word(" Kept", 110.0, 111.0),
+                _Word(" Again", 110.5, 111.5),
+            ],
+        ),
+        _Segment(129.5, 130.5, [_Word(" Tail", 129.5, 130.5)]),
+    ]
+    model = _SkipModel(_base_segments(), recovered)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=131.0)
+
+    assert generate.process(video) == "ok"
+
+    words = json.loads((tmp_path / "ep.dubtitles.words.json").read_text())["words"]
+    assert [w["text"] for w in words] == [" La.", " Kept", " Next."]
+    assert words[1]["start"] == 110.0 and words[1]["end"] == 111.0
+    for prev, cur in zip(words, words[1:], strict=False):
+        assert prev["end"] <= cur["start"]
+
+
+def test_recovery_attempts_are_capped_per_episode(monkeypatch, tmp_path):
+    full = []
+    for k in range(8):
+        start = k * 30.0
+        full.append(_Segment(start, start + 1.0, [_Word(f" Line{k}.", start, start + 1.0)]))
+
+    def slice_result(clip):
+        start = float(clip.split(",")[0])
+        return [_Segment(start + 1.0, start + 2.0, [_Word(" Fill.", start + 1.0, start + 2.0)])]
+
+    model = _SkipModel(full, slice_result)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=211.0)
+
+    assert generate.process(video) == "ok"
+    assert len(model.clip_calls) == generate.SKIP_WINDOW_MAX_RECOVERIES
+    qc_doc = json.loads((tmp_path / "ep.dubtitles.qc.json").read_text())
+    assert qc_doc["counters"]["skip_window_gaps"] == 7
+    assert qc_doc["counters"]["skip_window_recovered"] == generate.SKIP_WINDOW_MAX_RECOVERIES
+    assert qc_doc["counters"]["skip_window_capped"] == 7 - generate.SKIP_WINDOW_MAX_RECOVERIES
+
+
+def test_a_last_segment_before_the_end_of_audio_is_checked(monkeypatch, tmp_path):
+    full = [
+        _Segment(0.0, 1.0, [_Word(" One.", 0.0, 1.0)]),
+        _Segment(10.0, 11.0, [_Word(" Two.", 10.0, 11.0)]),
+        _Segment(70.0, 75.0, [_Word(" Last.", 70.0, 75.0)]),
+    ]
+    recovered = [_Segment(80.0, 81.0, [_Word(" Tail.", 80.0, 81.0)])]
+    model = _SkipModel(full, recovered)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=100.0)
+
+    assert generate.process(video) == "ok"
+    assert len(model.clip_calls) == 1
+    assert model.clip_calls[0][1]["clip_timestamps"] == "75.000,100.000"
+    words = json.loads((tmp_path / "ep.dubtitles.words.json").read_text())["words"]
+    assert any(w["text"] == " Tail." and w["start"] == 80.0 for w in words)
+
+
+def test_gap_detector_ignores_an_ordinary_short_tail():
+    assert generate.skipped_window_gaps([{"start": 1404.04, "end": 1413.14}], 1421.408) == []
+    assert generate.skipped_window_gaps([{"start": 0.0, "end": 1.0}, {"start": 70.0, "end": 73.0}], 90.0) == []
+    assert generate.skipped_window_gaps([{"start": 100.0, "end": 101.0}, {"start": 130.0, "end": 131.0}], 131.0) == [
+        (101.0, 130.0)
+    ]
+
+
+def test_batch_path_recovers_skipped_windows(monkeypatch, tmp_path):
+    vids = []
+    for name in ("a.mkv", "b.mkv"):
+        p = tmp_path / name
+        p.write_bytes(b"x" * 1000)
+        vids.append(str(p))
+
+    def fake_preflight(video):
+        stem = os.path.splitext(video)[0]
+        return (stem, 1, stem + ".dubtitles.fail")
+
+    def fake_extract(video, idx, wav):
+        with open(wav, "wb") as f:
+            f.write(b"RIFF" + b"\0" * 100)
+        return True
+
+    monkeypatch.setattr(generate, "_preflight_video", fake_preflight)
+    monkeypatch.setattr(generate, "extract_wav", fake_extract)
+    monkeypatch.setattr(generate, "audio_start_time", lambda video, idx: None)
+    monkeypatch.setattr(generate, "media_duration", lambda path: 131.0)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+
+    class _BatchSkipModel:
+        def __init__(self):
+            self.batch_calls = []
+            self.single_calls = []
+
+        def transcribe_batch(self, wavs, **kwargs):
+            self.batch_calls.append(list(wavs))
+            return [(_base_segments(), None) for _ in wavs]
+
+        def transcribe(self, wav, **kwargs):
+            self.single_calls.append((wav, kwargs))
+            if kwargs.get("clip_timestamps"):
+                return [_Segment(112.0, 113.0, [_Word(" Batch", 112.0, 112.5), _Word(" found.", 112.5, 113.0)])], None
+            return _base_segments(), None
+
+    model = _BatchSkipModel()
+    monkeypatch.setattr(generate, "WMODEL", model)
+
+    td, results, ready = generate._prepare_batch(vids)
+    out = generate.process_batch(vids, prepared=(td, results, ready))
+
+    assert out == {v: "ok" for v in vids}
+    assert len(model.batch_calls) == 1
+    assert len(model.single_calls) == 2
+    for v in vids:
+        stem = os.path.splitext(v)[0]
+        words = json.loads(open(stem + ".dubtitles.words.json").read())["words"]
+        assert [w["text"] for w in words] == [" La.", " Batch", " found.", " Next."]
+        qc_doc = json.loads(open(stem + ".dubtitles.qc.json").read())
+        assert qc_doc["counters"]["skip_window_recovered"] == 1
+        assert qc_doc["counters"]["skip_window_gaps"] == 1
+
+
+def test_local_fallback_path_recovers_skipped_windows(monkeypatch, tmp_path):
+    wav = tmp_path / "a.wav"
+    wav.write_bytes(b"RIFF" + b"\0" * 100)
+    model = _SkipModel(_base_segments(), [_Segment(112.0, 113.0, [_Word(" Fallback.", 112.0, 113.0)])])
+
+    result = generate._transcribe_local_wav(model, str(wav))
+    assert any(w.word.strip() == "Fallback." for s in result.segments for w in s.words)
+    assert len(model.clip_calls) == 1
+    stats = generate._pop_recovery_stats(str(wav))
+    assert stats["gaps"] == 1 and stats["recovered"] == 1
+
+
+def test_provider_result_is_not_given_a_slice_call(monkeypatch):
+    seen = []
+
+    class _ProviderShaped:
+        def __init__(self, provider):
+            self.provider = provider
+
+        def transcribe(self, wav, **kwargs):
+            seen.append(kwargs)
+            return asr_result.ASRResult(
+                segments=[
+                    asr_result.ASRSegment(
+                        start=100.0,
+                        end=101.0,
+                        text=" La.",
+                        avg_logprob=-0.1,
+                        no_speech_prob=0.01,
+                        words=[asr_result.ASRWord(word=" La.", start=100.0, end=101.0, prob=0.9)],
+                    ),
+                    asr_result.ASRSegment(
+                        start=130.0,
+                        end=131.0,
+                        text=" Next.",
+                        avg_logprob=-0.1,
+                        no_speech_prob=0.01,
+                        words=[asr_result.ASRWord(word=" Next.", start=130.0, end=131.0, prob=0.9)],
+                    ),
+                ],
+                confidence_source="whisper",
+            )
+
+    monkeypatch.setattr(generate, "WMODEL", _ProviderShaped(object()))
+    generate._transcribe_wav("episode.wav", duration_seconds=131.0)
+    assert len(seen) == 1
+    assert "clip_timestamps" not in seen[0]

@@ -1745,6 +1745,196 @@ def _segs_to_words(segs):
     return words, segments
 
 
+# issue #441: faster-whisper can advance a whole 30 s window after a window that yielded
+# one short segment, leaving the rest of that window undecoded. Recover only the skipped
+# tail from the same wav, bounded per episode, before the words file is written.
+SKIP_WINDOW_SECONDS = 30.0
+SKIP_WINDOW_TOLERANCE = 0.1
+SKIP_WINDOW_MIN_TAIL = 5.0
+SKIP_WINDOW_MAX_RECOVERIES = 4
+_SKIP_WINDOW_EPS = 1e-6
+_SKIP_WINDOW_STATS: dict[str, dict] = {}
+
+
+def _empty_skip_window_stats():
+    return {"gaps": 0, "recovered": 0, "empty": 0, "capped": 0, "failed": 0}
+
+
+def _skip_window_recovery_applies(model, raw_is_result=False):
+    """True only for a local faster-whisper model result (not a hosted provider or audio.cpp)."""
+    if raw_is_result or isinstance(model, asr_provider.ProviderModel):
+        return False
+    if _asr_backend() in AUDIOCPP_BACKENDS:
+        return False
+    return hasattr(model, "transcribe")
+
+
+def _seg_bounds(seg):
+    if isinstance(seg, dict):
+        start, end = seg.get("start"), seg.get("end")
+    else:
+        start, end = getattr(seg, "start", None), getattr(seg, "end", None)
+    if isinstance(start, bool) or isinstance(end, bool):
+        return None
+    if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+        return None
+    return float(start), float(end)
+
+
+def skipped_window_gaps(segments, audio_duration=None):
+    """Return the (gap_start, gap_end) slices a whole-window seek skipped.
+
+    A gap lies between consecutive segments S and N when N starts 30.0 s (+-0.1)
+    after S starts and S ends more than 5 s before N starts. The last segment is
+    also checked against the end of audio when that end is 30.0 s (+-0.1) after its
+    start.
+    """
+    parsed = [b for seg in segments or [] for b in [_seg_bounds(seg)] if b is not None]
+    gaps = []
+    for (s_start, s_end), (n_start, _n_end) in zip(parsed, parsed[1:], strict=False):
+        if abs((n_start - s_start) - SKIP_WINDOW_SECONDS) <= SKIP_WINDOW_TOLERANCE and (n_start - s_end) > SKIP_WINDOW_MIN_TAIL:
+            gaps.append((s_end, n_start))
+    if parsed and isinstance(audio_duration, (int, float)) and not isinstance(audio_duration, bool) and audio_duration > 0:
+        s_start, s_end = parsed[-1]
+        if (
+            abs((audio_duration - s_start) - SKIP_WINDOW_SECONDS) <= SKIP_WINDOW_TOLERANCE
+            and (audio_duration - s_end) > SKIP_WINDOW_MIN_TAIL
+        ):
+            gaps.append((s_end, float(audio_duration)))
+    return gaps
+
+
+def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end):
+    """Merge recovered segments into the episode result without overlap or duplicates."""
+    existing_ranges = [
+        (float(w.start), float(w.end))
+        for s in existing_segments
+        for w in s.words
+        if isinstance(w.start, (int, float)) and isinstance(w.end, (int, float))
+    ]
+    kept_ranges = []
+    added = []
+    for seg in recovered.segments:
+        seg_words = list(seg.words or [])
+        if seg_words:
+            kept = []
+            for w in seg_words:
+                text = w.word or ""
+                if not text.strip():
+                    continue
+                if (
+                    not isinstance(w.start, (int, float))
+                    or not isinstance(w.end, (int, float))
+                    or isinstance(w.start, bool)
+                    or isinstance(w.end, bool)
+                ):
+                    continue
+                s, e = float(w.start), float(w.end)
+                if e <= s or e <= gap_start + _SKIP_WINDOW_EPS or s >= gap_end - _SKIP_WINDOW_EPS:
+                    continue
+                if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in existing_ranges):
+                    continue
+                if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in kept_ranges):
+                    continue
+                cs, ce = max(s, gap_start), min(e, gap_end)
+                if ce <= cs:
+                    continue
+                kept.append(asr_result.ASRWord(word=text, start=cs, end=ce, prob=w.prob))
+                kept_ranges.append((cs, ce))
+            if not kept:
+                continue
+            added.append(
+                asr_result.ASRSegment(
+                    start=min(w.start for w in kept),
+                    end=max(w.end for w in kept),
+                    text=seg.text,
+                    avg_logprob=seg.avg_logprob,
+                    no_speech_prob=seg.no_speech_prob,
+                    words=kept,
+                )
+            )
+            continue
+        text = (seg.text or "").strip()
+        if not text:
+            continue
+        s, e = seg.start, seg.end
+        if not isinstance(s, (int, float)) or not isinstance(e, (int, float)) or isinstance(s, bool) or isinstance(e, bool):
+            continue
+        s, e = float(s), float(e)
+        if e <= gap_start + _SKIP_WINDOW_EPS or s >= gap_end - _SKIP_WINDOW_EPS:
+            continue
+        if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in existing_ranges):
+            continue
+        if any(s < be - _SKIP_WINDOW_EPS and e > bs + _SKIP_WINDOW_EPS for bs, be in kept_ranges):
+            continue
+        cs, ce = max(s, gap_start), min(e, gap_end)
+        if ce <= cs:
+            continue
+        added.append(
+            asr_result.ASRSegment(
+                start=cs,
+                end=ce,
+                text=seg.text,
+                avg_logprob=seg.avg_logprob,
+                no_speech_prob=seg.no_speech_prob,
+                words=[],
+            )
+        )
+        kept_ranges.append((cs, ce))
+    if not added:
+        return list(existing_segments), False
+    merged = sorted(
+        [*existing_segments, *added],
+        key=lambda s: (s.start if isinstance(s.start, (int, float)) else 0.0, s.end if isinstance(s.end, (int, float)) else 0.0),
+    )
+    return merged, True
+
+
+def _recover_skipped_windows(result, wav, audio_duration, model):
+    """Recover speech in skipped 30 s window tails; one attempt per gap, capped, no recursion."""
+    stats = _empty_skip_window_stats()
+    gaps = skipped_window_gaps(result.segments, audio_duration) if result.segments else []
+    stats["gaps"] = len(gaps)
+    if gaps:
+        segments = list(result.segments)
+        attempted = 0
+        for gap_start, gap_end in gaps:
+            if attempted >= SKIP_WINDOW_MAX_RECOVERIES:
+                stats["capped"] += 1
+                continue
+            attempted += 1
+            try:
+                recovered = _transcribe_skip_slice(model, wav, gap_start, gap_end)
+            except Exception as e:  # noqa: BLE001 - an optional recovery must not fail the episode
+                stats["failed"] += 1
+                log(f"  skip window: recovery failed at {gap_start:.2f}-{gap_end:.2f}s ({type(e).__name__})")
+                continue
+            merged, added = _merge_recovered_segments(segments, recovered, gap_start, gap_end)
+            if added:
+                segments = merged
+                stats["recovered"] += 1
+            else:
+                stats["empty"] += 1
+        if stats["recovered"]:
+            log(f"  skip window: recovered {stats['recovered']} of {stats['gaps']} gap(s)")
+            confidence_source = result.confidence_source
+            if confidence_source == "whisper":
+                detected = asr_result.detect_confidence_source(segments)
+                if detected != "whisper":
+                    confidence_source = detected
+            result = asr_result.ASRResult(
+                segments=segments,
+                confidence_source=confidence_source,
+                cost_usd=result.cost_usd,
+            )
+    _SKIP_WINDOW_STATS[os.path.abspath(wav)] = stats
+    return result
+
+
+def _pop_recovery_stats(wav):
+    return _SKIP_WINDOW_STATS.pop(os.path.abspath(wav), None)
+
+
 def _transcribe_wav(wav, duration_seconds=None):
     """Run the configured ASR model over one extracted WAV and return real segments."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
@@ -1807,10 +1997,13 @@ def _transcribe_wav(wav, duration_seconds=None):
     if isinstance(raw, asr_result.ASRResult):
         return raw
     segs, _info = raw
-    return _coerce_asr_result(list(segs))
+    result = _coerce_asr_result(list(segs))
+    if _skip_window_recovery_applies(WMODEL):
+        result = _recover_skipped_windows(result, wav, duration_seconds, WMODEL)
+    return result
 
 
-def _transcribe_local_wav(model, wav):
+def _transcribe_local_wav(model, wav, duration_seconds=None):
     """Transcribe one WAV with a local faster-whisper model (never a provider-only keyword)."""
     beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
     raw = model.transcribe(
@@ -1829,7 +2022,10 @@ def _transcribe_local_wav(model, wav):
     if isinstance(raw, asr_result.ASRResult):
         return raw
     segs, _info = raw
-    return _coerce_asr_result(list(segs))
+    result = _coerce_asr_result(list(segs))
+    if _skip_window_recovery_applies(model):
+        result = _recover_skipped_windows(result, wav, duration_seconds, model)
+    return result
 
 
 def _transcribe_with_fallback(wav, duration_seconds=None):
@@ -1856,7 +2052,7 @@ def _transcribe_with_fallback(wav, duration_seconds=None):
         # episode-specific hiccup: switch the run's model to local so later episodes are neither sent
         # to the failing provider nor billed again. The wrapper carries the fallback record for them.
         globals()["WMODEL"] = _FallbackLocalModel(local, info)
-        return _transcribe_local_wav(local, wav), info
+        return _transcribe_local_wav(local, wav, duration_seconds=duration_seconds), info
 
 
 def _transcribe_batch_wavs(wavs):
@@ -1876,13 +2072,39 @@ def _transcribe_batch_wavs(wavs):
         initial_prompt=INITIAL_PROMPT,
     )
     out = []
-    for item in batch:
+    for i, item in enumerate(batch):
         segs = item[0] if isinstance(item, tuple) else item
-        out.append(_coerce_asr_result(segs))
+        result = _coerce_asr_result(segs)
+        if i < len(wavs) and _skip_window_recovery_applies(WMODEL):
+            result = _recover_skipped_windows(result, wavs[i], media_duration(wavs[i]), WMODEL)
+        out.append(result)
     return out
 
 
-def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=None, identity=None):
+def _transcribe_skip_slice(model, wav, gap_start, gap_end):
+    """Transcribe one skipped slice from the same wav with the same whisper options."""
+    beam_size = int(os.environ.get("WHISPER_BEAM_SIZE", "7"))
+    raw = model.transcribe(
+        wav,
+        language="en",
+        task="transcribe",
+        beam_size=beam_size,
+        best_of=beam_size,
+        word_timestamps=True,
+        vad_filter=False,
+        condition_on_previous_text=False,
+        no_speech_threshold=0.9,
+        log_prob_threshold=-2.0,
+        initial_prompt=INITIAL_PROMPT,
+        clip_timestamps=f"{gap_start:.3f},{gap_end:.3f}",
+    )
+    if isinstance(raw, asr_result.ASRResult):
+        return raw
+    segs, _info = raw
+    return _coerce_asr_result(list(segs))
+
+
+def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=None, identity=None, recovery=None):
     """Persist one episode's transcription: words.json first, then every text stage."""
     result = _coerce_asr_result(segs)
     words, segments = _segs_to_words(result)
@@ -1904,6 +2126,15 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     # balance instead -- mid-phrase, across speaker changes). Any failure is a no-op; see
     # punctuation.restore's docstring.
     rec = qc.Recorder()
+    if recovery:
+        for key, counter in (
+            ("gaps", "skip_window_gaps"),
+            ("recovered", "skip_window_recovered"),
+            ("empty", "skip_window_empty"),
+            ("capped", "skip_window_capped"),
+            ("failed", "skip_window_failed"),
+        ):
+            rec.count(counter, int(recovery.get(key, 0)))
     try:
         punctuation.restore(words, segments, rec, stem=stem)
         if identity is not None and not _video_identity_matches(video, identity):
@@ -2022,10 +2253,13 @@ def process(video, prepared=None):
             return "video-changed"
         if fallback is None:
             fallback = getattr(WMODEL, "fallback_info", None)
+        recovery = _pop_recovery_stats(wav)
         if fallback is None:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
+            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity, recovery=recovery)
         else:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
+            status = _commit_transcription(
+                video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity, recovery=recovery
+            )
     except BaseException:
         restore_parked_sidecars(stem, parked)
         raise
@@ -2087,9 +2321,10 @@ def _prepare_batch(videos):
 
 
 def _commit_batch_item(item, segs, results, fallback=None):
-    video, stem, idx, fail, _wav, audio_duration = item[:6]
+    video, stem, idx, fail, wav, audio_duration = item[:6]
     parked = item[6] if len(item) > 6 else []
     identity = item[7] if len(item) > 7 else None
+    recovery = _pop_recovery_stats(wav) if wav else None
     _LAST_WORDS_STATS.clear()
     try:
         if identity is not None and not _video_identity_matches(video, identity):
@@ -2103,9 +2338,11 @@ def _commit_batch_item(item, segs, results, fallback=None):
             return
         try:
             if fallback is None:
-                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
+                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity, recovery=recovery)
             else:
-                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
+                status = _commit_transcription(
+                    video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity, recovery=recovery
+                )
         except RuntimeError:
             restore_parked_sidecars(stem, parked)
             raise
