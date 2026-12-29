@@ -870,3 +870,95 @@ def test_an_empty_record_cannot_be_declared_reviewed():
     }
     assert rr.validate_record(claimed)["declared_reviewed"] is None
     assert rr.manifest_status(claimed) == "unreviewed"
+
+
+# --- #360: waiting proposals expire, and one peer cannot take the whole queue ----------
+
+PEERS = [rr.derive_peer(f"{n:02x}" * 32, EPISODE) for n in range(1, 11)]
+JUST_INSIDE = "2027-01-26T18:04:11Z"  # AT + 30 days
+JUST_OUTSIDE = "2027-01-26T18:04:12Z"
+
+
+def long_record(count):
+    cards = [{"start_ms": n * 1000, "end_ms": n * 1000 + 500, "text": f"Line number {n}."} for n in range(count)]
+    return rr.declare_reviewed(rr.new_record(EPISODE, SUBTITLE, cards), PEER_A, AT)
+
+
+def submit_edits(rec, indexes, peer, at=AT):
+    for index in indexes:
+        rec = rr.submit_proposal(rec, [edit_op(rec["lines"][index], text=f"Fixed line {index}.")], peer, at)
+    return rec
+
+
+def full_record(extra_lines=1):
+    rec = long_record(rr.MAX_OPS + extra_lines)
+    per_peer = rr.MAX_PEER_PENDING
+    for n in range(rr.MAX_OPS // per_peer):
+        rec = submit_edits(rec, range(n * per_peer, (n + 1) * per_peer), PEERS[n])
+    assert len(rec["pending"]) == rr.MAX_OPS
+    return rec
+
+
+def test_an_abandoned_proposal_stops_blocking_its_line_after_it_expires():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A)
+    other = edit_op(rec["lines"][0], text="The ferry leaves at dusk.")
+    with pytest.raises(rr.PendingConflictError):
+        rr.submit_proposal(once, [other], PEER_B, JUST_INSIDE)
+    after = rr.submit_proposal(once, [other], PEER_B, JUST_OUTSIDE)
+    assert [entry["ops"] for entry in after["pending"]] == [[other]]
+
+
+def test_a_proposal_dated_in_the_future_does_not_block():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A, at="9999-01-01T00:00:00Z")
+    other = edit_op(rec["lines"][0], text="The ferry leaves at dusk.")
+    after = rr.submit_proposal(once, [other], PEER_B, AT)
+    assert [entry["ops"] for entry in after["pending"]] == [[other]]
+
+
+def test_an_expired_proposal_cannot_be_confirmed():
+    rec = checked_record()
+    once = submit_edits(rec, [0], PEER_A)
+    again = rr.submit_proposal(once, once["pending"][0]["ops"], PEER_B, JUST_OUTSIDE)
+    assert again["lines"] == rec["lines"]
+    assert [entry["confirmations"] for entry in again["pending"]] == [[{"peer": PEER_B, "at": JUST_OUTSIDE}]]
+
+
+def test_one_peer_cannot_take_the_whole_pending_queue():
+    rec = submit_edits(long_record(rr.MAX_PEER_PENDING + 2), range(rr.MAX_PEER_PENDING), PEER_A)
+    with pytest.raises(rr.PendingLimitError):
+        submit_edits(rec, [rr.MAX_PEER_PENDING], PEER_A)
+    rec = submit_edits(rec, [rr.MAX_PEER_PENDING], PEER_B)
+    # At the cap, a peer can still confirm someone else's proposal.
+    confirmed = rr.submit_proposal(rec, rec["pending"][-1]["ops"], PEER_A, AT2)
+    assert len(confirmed["pending"]) == rr.MAX_PEER_PENDING
+
+
+def test_one_peer_cannot_fill_the_record_with_large_proposals():
+    rec = checked_record()
+    line = rec["lines"][0]
+    parts = [{"start_ms": 1000, "end_ms": 2500, "text": "x" * rr.MAX_TEXT_CHARS} for _ in range(20)]
+    with pytest.raises(rr.PendingLimitError):
+        rr.submit_proposal(rec, [split_op(line, parts)], PEER_A, AT)
+
+
+def test_a_record_full_of_expired_proposals_accepts_a_new_one():
+    rec = full_record()
+    after = submit_edits(rec, [rr.MAX_OPS], PEERS[-1], at=JUST_OUTSIDE)
+    assert len(after["pending"]) == 1
+
+
+def test_a_record_full_of_stale_proposals_accepts_a_new_one():
+    rec = full_record(extra_lines=2)
+    rec = rr.set_checked(rec, [rec["lines"][-1]["id"]], checked=False)
+    moved = submit_edits(rec, [-1], PEER_B)
+    assert len(moved["pending"]) == rr.MAX_OPS
+    after = submit_edits(moved, [0], PEERS[-1])
+    assert [entry["base"] for entry in after["pending"]] == [base_of(moved)]
+
+
+def test_pruning_drops_expired_proposals():
+    once = submit_edits(checked_record(), [0], PEER_A)
+    assert rr.prune_stale_pending(once, JUST_INSIDE)["pending"] == once["pending"]
+    assert rr.prune_stale_pending(once, JUST_OUTSIDE)["pending"] == []

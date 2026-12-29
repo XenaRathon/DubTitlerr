@@ -17,6 +17,20 @@ the draft text). This module owns only the record itself:
 It is intentionally free of I/O, network calls, callers and local paths: export (#294),
 download (#271) and the review page (#270) wire it in later. Spoken lines only; signs and
 songs are roadmap (#328).
+
+Waiting proposals (#360). A pending proposal never holds a line or the queue for ever:
+
+- it is live for `PENDING_TTL` (30 days) from its first confirmation, then it neither
+  blocks another proposal nor can be confirmed, and the next submission drops it;
+  resubmitting it starts a new proposal, while a repeat before expiry keeps the old date;
+- a proposal dated more than `PENDING_CLOCK_SKEW` ahead of the submission is treated as
+  expired;
+- one peer may have `MAX_PEER_PENDING` live proposals, `MAX_PEER_PENDING_BYTES` in total;
+- proposals on an old base are kept until the record is full, then dropped to make room.
+
+`at` is the clock these ages are measured against, so the publisher must supply it from
+its own clock, never from a contribution. `peer` tokens are cheap to mint, so the per-peer
+limits stop accidents, not a determined sender.
 """
 
 from __future__ import annotations
@@ -40,6 +54,10 @@ MAX_RECORD_BYTES = 1024 * 1024
 MAX_LINES = 10_000
 MAX_OPS = 128
 MAX_TEXT_CHARS = 4096
+PENDING_TTL = datetime.timedelta(days=30)
+PENDING_CLOCK_SKEW = datetime.timedelta(minutes=5)
+MAX_PEER_PENDING = 16
+MAX_PEER_PENDING_BYTES = 64 * 1024
 
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 _LINE_ID = re.compile(r"[lb]_[A-Za-z0-9]{16,64}(?:\.(?:[1-9][0-9]*))*\Z")
@@ -88,6 +106,10 @@ class StaleBaseError(ReviewRecordError):
 
 class PendingConflictError(ReviewRecordError):
     """Another pending change already waits on the same checked line and base."""
+
+
+class PendingLimitError(ReviewRecordError):
+    """This peer's waiting proposals are at their count or size limit."""
 
 
 class CheckLossError(ReviewRecordError):
@@ -1024,6 +1046,15 @@ def _apply_to_record(record: dict, ops: list[dict], *, drop_declaration: bool) -
     return new
 
 
+def _moment(timestamp: str) -> datetime.datetime:
+    return datetime.datetime.fromisoformat(timestamp[:-1] + "+00:00")
+
+
+def _unexpired(entries: list[dict], at: str) -> list[dict]:
+    now = _moment(at)
+    return [e for e in entries if -PENDING_CLOCK_SKEW <= now - _moment(e["confirmations"][0]["at"]) <= PENDING_TTL]
+
+
 def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: dict | None = None) -> dict:
     """Submit a change; apply it immediately when no checked line is touched.
 
@@ -1041,6 +1072,8 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
     - A proposal built on a stale base raises `StaleBaseError` and never partially applies;
       a stored stale pending entry never blocks a fresh submission on the current base
       (use `prune_stale_pending()` to drop stale entries).
+    - Expired proposals are dropped, and a peer over its limit raises `PendingLimitError`
+      (see the module docstring).
     """
     rec = validate_record(record)
     _peer(peer, "peer")
@@ -1055,25 +1088,27 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
             raise StaleBaseError("proposal base does not match the current record")
     change = _hash_json({"base": submit_base, "ops": normalized_ops})
 
+    pending = _unexpired(rec["pending"], at)
+
     # Per-op from-hashes must match the current record even for a first submission.
     _apply_ops(rec["lines"], normalized_ops)
 
     existing = next(
-        (entry for entry in rec["pending"] if entry["change_sha256"] == change and entry["base"] == current_base),
+        (entry for entry in pending if entry["change_sha256"] == change and entry["base"] == current_base),
         None,
     )
     if existing is not None:
         if existing["base"] != current_base:
             raise StaleBaseError("pending proposal base is stale")
         if existing["confirmations"][0]["peer"] == peer:
-            return rec
+            return validate_record(dict(rec, pending=pending))
         applied_lines = _apply_ops(rec["lines"], existing["ops"])
         new = _assemble(
             rec["episode_key"],
             rec["subtitle"],
             applied_lines,
             declared_reviewed=None,
-            pending=[copy.deepcopy(entry) for entry in rec["pending"] if entry is not existing],
+            pending=[copy.deepcopy(entry) for entry in pending if entry is not existing],
             supersedes={
                 "record_sha256": record_sha256(rec),
                 "subtitle_fingerprint": rec["subtitle_fingerprint"],
@@ -1086,16 +1121,16 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
     checked_touched = touched & checked_ids
     if not checked_touched:
         new = _apply_to_record(rec, normalized_ops, drop_declaration=True)
-        return validate_record(new)
+        return validate_record(dict(new, pending=pending))
 
-    for entry in rec["pending"]:
+    for entry in pending:
         if entry["base"] != current_base:
             continue
         if set(entry["line_ids"]) & touched:
             raise PendingConflictError("another pending proposal already waits on the same checked line and base")
 
     pending_id = "p_" + base64.b32encode(secrets.token_bytes(16)).decode("ascii").rstrip("=")
-    while pending_id in {entry["id"] for entry in rec["pending"]}:
+    while pending_id in {entry["id"] for entry in pending}:
         pending_id = "p_" + base64.b32encode(secrets.token_bytes(16)).decode("ascii").rstrip("=")
     entry = {
         "id": pending_id,
@@ -1105,26 +1140,27 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
         "ops": normalized_ops,
         "confirmations": [{"peer": peer, "at": at}],
     }
-    new = {
-        "format": FORMAT,
-        "version": VERSION,
-        "episode_key": rec["episode_key"],
-        "subtitle": copy.deepcopy(rec["subtitle"]),
-        "subtitle_fingerprint": rec["subtitle_fingerprint"],
-        "lines_digest": rec["lines_digest"],
-        "lines": copy.deepcopy(rec["lines"]),
-        "declared_reviewed": copy.deepcopy(rec["declared_reviewed"]),
-        "pending": [*copy.deepcopy(rec["pending"]), entry],
-        "supersedes": copy.deepcopy(rec["supersedes"]),
-    }
+    own = [e for e in pending if e["base"] == current_base and e["confirmations"][0]["peer"] == peer]
+    if len(own) >= MAX_PEER_PENDING:
+        raise PendingLimitError(f"this peer already has {MAX_PEER_PENDING} proposals waiting")
+    if sum(len(_canonical_json(e).encode("utf-8")) for e in [*own, entry]) > MAX_PEER_PENDING_BYTES:
+        raise PendingLimitError(f"this peer's waiting proposals would exceed {MAX_PEER_PENDING_BYTES} bytes")
+
+    new = dict(rec, pending=[*pending, entry])
+    if len(new["pending"]) > MAX_OPS or _record_size(new) > MAX_RECORD_BYTES:
+        new["pending"] = [e for e in new["pending"] if e["base"] == current_base]
     return validate_record(new)
 
 
-def prune_stale_pending(record: dict) -> dict:
-    """Return a validated record keeping only pending proposals built on the current base."""
+def prune_stale_pending(record: dict, at: str | None = None) -> dict:
+    """Return a validated record keeping only pending proposals built on the current base
+    and, when `at` is given, not expired at that time."""
     rec = validate_record(record)
     current = _current_base(rec)
-    return validate_record(dict(rec, pending=[entry for entry in rec["pending"] if entry["base"] == current]))
+    pending = rec["pending"]
+    if at is not None:
+        pending = _unexpired(pending, _timestamp(at, "at"))
+    return validate_record(dict(rec, pending=[entry for entry in pending if entry["base"] == current]))
 
 
 def declare_reviewed(record: dict, peer: str, at: str) -> dict:
