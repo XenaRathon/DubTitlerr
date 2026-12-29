@@ -375,6 +375,7 @@ def test_prune_drops_only_episodes_whose_video_disappeared(tmp_path, capsys):
     root = tmp_path / "library"
     (root / "Show").mkdir(parents=True)
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     conn = state_store.connect(db)
     try:
         for i in range(10):
@@ -468,6 +469,7 @@ def test_prune_skips_an_episode_whose_path_leaves_the_root_through_a_symlink(tmp
     (outside / "Ep01.mkv").write_bytes(b"video")
     (root / "Show").symlink_to(outside, target_is_directory=True)
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     conn = state_store.connect(db)
     try:
         state_store.put_artifact(conn, "Show/Ep01", "words", b"state")
@@ -476,7 +478,7 @@ def test_prune_skips_an_episode_whose_path_leaves_the_root_through_a_symlink(tmp
 
     rc = state_store.main(["--db", str(db), "prune", str(root), "--apply", "--json"])
 
-    assert rc == 0
+    assert rc == 1
     out = json.loads(capsys.readouterr().out)
     assert out["candidates"] == []
     assert out["removed"] == 0
@@ -494,6 +496,7 @@ def test_prune_keeps_an_episode_with_an_uppercase_video_extension(tmp_path, exte
     (root / "Show").mkdir(parents=True)
     (root / "Show" / ("Ep01" + extension)).write_bytes(b"video")
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     conn = state_store.connect(db)
     try:
         state_store.put_artifact(conn, "Show/Ep01", "words", b"state")
@@ -606,6 +609,7 @@ def test_prune_apply_refuses_a_missing_or_unmounted_library_without_force(tmp_pa
     video = folder / "Ep01.mkv"
     video.write_bytes(b"video")
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     conn = state_store.connect(db)
     try:
         state_store.put_artifact(conn, "Show/Ep01", "words", b"state")
@@ -641,6 +645,7 @@ def test_prune_refuses_when_more_than_ten_percent_of_episodes_would_be_removed(t
     (root / "Show").mkdir(parents=True)
     (root / "Show" / "Ep00.mkv").write_bytes(b"video")
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     conn = state_store.connect(db)
     try:
         state_store.put_artifact(conn, "Show/Ep00", "words", b"keep")
@@ -758,6 +763,7 @@ def test_census_reports_a_symlinked_show_folder_as_skipped(tmp_path, capsys):
 def test_apply_commands_refuse_while_a_pipeline_lease_is_held(tmp_path, capsys):
     root, _video, state_paths, _parked, _safety = _library(tmp_path)
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     key = "Show/Season 1/Show - S01E01"
     conn = state_store.connect(db)
     try:
@@ -1145,6 +1151,11 @@ def _lease_rows(db):
         conn.close()
 
 
+def _bind_root(db, root):
+    result = state_store.bind_library(root, db=db)
+    assert result["bound"] or result["root"] == state_store._library_root(root)
+
+
 def _path_key(root, path):
     return os.path.relpath(str(path), str(root)).replace(os.sep, "/").split(".dubtitles")[0]
 
@@ -1154,6 +1165,7 @@ def _prune_library(tmp_path):
     (root / "Show").mkdir(parents=True)
     (root / "Show" / "Keep.mkv").write_bytes(b"video")
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     conn = state_store.connect(db)
     try:
         state_store.put_artifact(conn, "Show/Keep", "words", b"keep")
@@ -1503,12 +1515,99 @@ def test_a_second_root_cannot_import_export_or_prune_into_a_bound_database(tmp_p
     assert not list(folder_b.glob("*.dubtitles.*")), "refused export must not write another root's rows here"
 
 
-def test_prune_skips_a_video_it_cannot_inspect_instead_of_pruning_it(tmp_path, monkeypatch):
+def test_unbound_pre_upgrade_database_refuses_prune_and_export_for_another_root(tmp_path, capsys):
+    root_a = tmp_path / "root_a"
+    folder_a = root_a / "ShowA" / "Season 1"
+    folder_a.mkdir(parents=True)
+    (folder_a / "Ep01.mkv").write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "ShowA/Season 1/Ep01", "words", b"rootA state")
+    finally:
+        conn.close()
+    raw = sqlite3.connect(db)
+    try:
+        raw.execute("DROP TABLE store_meta")
+        raw.commit()
+    finally:
+        raw.close()
+
+    root_b = tmp_path / "root_b"
+    folder_b = root_b / "ShowB" / "Season 1"
+    folder_b.mkdir(parents=True)
+    (folder_b / "Ep02.mkv").write_bytes(b"video")
+
+    for argv in (
+        ["prune", str(root_b), "--json"],
+        ["prune", str(root_b), "--apply", "--force"],
+    ):
+        rc = state_store.main(["--db", str(db), *argv])
+        err = capsys.readouterr().err.lower()
+        assert rc != 0
+        assert "not bound" in err
+        conn = state_store.connect(db)
+        try:
+            assert state_store.get_artifact(conn, "ShowA/Season 1/Ep01", "words") is not None
+            assert state_store._stored_root(conn) is None
+        finally:
+            conn.close()
+
+    rc = state_store.main(["--db", str(db), "export", str(root_b), "--apply"])
+    err = capsys.readouterr().err.lower()
+    assert rc != 0
+    assert "not bound" in err
+    assert not list(folder_b.glob("*.dubtitles.*"))
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "ShowA/Season 1/Ep01", "words") is not None
+        assert state_store._stored_root(conn) is None
+    finally:
+        conn.close()
+
+
+def test_bind_explicitly_locks_a_pre_upgrade_database_to_one_root(tmp_path, capsys):
+    root_a = tmp_path / "root_a"
+    (root_a / "ShowA").mkdir(parents=True)
+    (root_a / "ShowA" / "Ep01.mkv").write_bytes(b"video")
+    root_b = tmp_path / "root_b"
+    root_b.mkdir()
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "ShowA/Ep01", "words", b"rootA state")
+    finally:
+        conn.close()
+    raw = sqlite3.connect(db)
+    try:
+        raw.execute("DROP TABLE store_meta")
+        raw.commit()
+    finally:
+        raw.close()
+
+    assert state_store.main(["--db", str(db), "bind", str(root_a)]) == 0
+    conn = state_store.connect(db)
+    try:
+        assert state_store._stored_root(conn) == state_store._library_root(root_a)
+    finally:
+        conn.close()
+
+    rc = state_store.main(["--db", str(db), "bind", str(root_b)])
+    assert rc != 0
+    assert "bound to library root" in capsys.readouterr().err
+    rc = state_store.main(["--db", str(db), "prune", str(root_b), "--apply", "--force"])
+    assert rc != 0
+    assert state_store.main(["--db", str(db), "prune", str(root_a), "--apply"]) == 0
+
+
+def test_prune_skips_a_video_it_cannot_inspect_instead_of_pruning_it(tmp_path, monkeypatch, capsys):
     root = tmp_path / "library"
     folder = root / "Show"
     folder.mkdir(parents=True)
     (folder / "Ep01.mkv").write_bytes(b"video")
     db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
     conn = state_store.connect(db)
     try:
         state_store.put_artifact(conn, "Show/Ep01", "words", b"keep")
@@ -1549,11 +1648,13 @@ def test_prune_skips_a_video_it_cannot_inspect_instead_of_pruning_it(tmp_path, m
 
     monkeypatch.setattr(state_store.os, "scandir", fake_scandir)
 
-    result = state_store.prune(root, db=db, apply=True, force=True)
+    rc = state_store.main(["--db", str(db), "prune", str(root), "--apply", "--force", "--json"])
+    out = json.loads(capsys.readouterr().out)
 
-    assert result["removed"] == 0
-    assert result["candidates"] == []
-    assert any(entry["relpath"] == "Show/Ep01" and "cannot inspect" in entry["reason"] for entry in result["skipped"])
+    assert rc != 0
+    assert out["removed"] == 0
+    assert out["candidates"] == []
+    assert any(entry["relpath"] == "Show/Ep01" and "cannot inspect" in entry["reason"] for entry in out["skipped"])
     conn = state_store.connect(db)
     try:
         assert state_store.get_artifact(conn, "Show/Ep01", "words") is not None

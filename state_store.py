@@ -552,19 +552,65 @@ def _stored_root(conn):
     return row[0] if row is not None else None
 
 
+def _has_state_rows(conn):
+    if conn.execute("SELECT 1 FROM episodes LIMIT 1").fetchone() is not None:
+        return True
+    return conn.execute("SELECT 1 FROM artifacts LIMIT 1").fetchone() is not None
+
+
+def _write_root_binding(conn, root_key):
+    conn.execute("CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+    with transaction(conn):
+        conn.execute("INSERT INTO store_meta(key, value) VALUES ('library_root', ?)", (root_key,))
+
+
 def _check_or_bind_root(conn, root, *, action, bind, target):
-    """Refuse a command whose root differs from the one this database is bound to (#386)."""
+    """Refuse a command whose root differs from the database's bound root (#386).
+
+    import --apply establishes the bound root for an unbound database. prune and export
+    never auto-bind an unbound database that already holds state: its real root is unknown,
+    so binding it to the requested root could delete or write another root's rows."""
     root_key = _library_root(root)
     stored = _stored_root(conn)
     if stored is not None:
         if root_key != stored:
             raise StateStoreError(f"STATE_DB={target} is bound to library root {stored}; refusing to {action} {root_key}")
         return root_key
+    if action == "import":
+        if bind:
+            _write_root_binding(conn, root_key)
+        return root_key
+    if _has_state_rows(conn):
+        raise StateStoreError(
+            f"STATE_DB={target} is not bound to a library root and already holds state; "
+            f"refusing to {action} {root_key}. Bind it explicitly with "
+            f"`state_store bind {root_key} --db {target}` or import that library with --apply."
+        )
     if bind:
-        conn.execute("CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
-        with transaction(conn):
-            conn.execute("INSERT INTO store_meta(key, value) VALUES ('library_root', ?)", (root_key,))
+        raise StateStoreError(
+            f"STATE_DB={target} is not bound to a library root; refusing to bind it implicitly during {action}. "
+            f"Bind it explicitly with `state_store bind {root_key} --db {target}` or import that library with --apply."
+        )
     return root_key
+
+
+def bind_library(root, *, db=None):
+    """Explicitly bind STATE_DB to a library root; refuse a database bound to another root."""
+    target = os.fspath(db) if db is not None else db_path(os.environ)
+    if not os.path.isdir(os.fspath(root)):
+        raise StateStoreError(f"library root does not exist: {root}")
+    conn = connect(target, environ=os.environ)
+    try:
+        root_key = _library_root(root)
+        stored = _stored_root(conn)
+        if stored is not None:
+            if root_key != stored:
+                raise StateStoreError(f"STATE_DB={target} is bound to library root {stored}; refusing to bind {root_key}")
+            return {"db": target, "root": root_key, "bound": False}
+        _write_root_binding(conn, root_key)
+        return {"db": target, "root": root_key, "bound": True}
+    finally:
+        conn.close()
 
 
 def _check_kind(kind):
@@ -1737,6 +1783,11 @@ def main(argv=None):
     def add_db_option(command_parser):
         command_parser.add_argument("--db", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
+    bind_parser = sub.add_parser("bind", help="bind STATE_DB to a library root")
+    bind_parser.add_argument("root")
+    bind_parser.add_argument("--json", action="store_true")
+    add_db_option(bind_parser)
+
     census_parser = sub.add_parser("census", help="dry-run inventory of legacy state sidecars")
     census_parser.add_argument("root")
     census_parser.add_argument("--json", action="store_true")
@@ -1776,6 +1827,15 @@ def main(argv=None):
                 conn.close()
             print(f"backed up {args.db} to {dest}")
             return 0
+        if args.command == "bind":
+            result = bind_library(args.root, db=args.db)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            elif result["bound"]:
+                print(f"bound {result['db']} to {result['root']}")
+            else:
+                print(f"{result['db']} already bound to {result['root']}")
+            return 0
         if args.command == "census":
             result = census(args.root)
             if args.json:
@@ -1810,7 +1870,7 @@ def main(argv=None):
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_prune(result)
-            return 1 if result["lease_skips"] else 0
+            return 1 if result["skipped"] or result["lease_skips"] else 0
     except (StateStoreError, UnicodeError, sqlite3.Error) as e:
         print(f"state_store: error: {_safe_display(str(e))}", file=sys.stderr)
         return 1
