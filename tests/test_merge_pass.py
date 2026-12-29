@@ -1125,26 +1125,6 @@ def test_stop_flag_during_first_root_does_not_start_the_next_root(tmp_path, monk
     assert "MERGE PASS STOPPED" in res.stdout
 
 
-def test_colon_roots_work_when_the_script_is_found_on_path_from_another_cwd(tmp_path, monkeypatch):
-    """`sh merge_pass.sh` from another cwd finds the script via PATH; the child re-exec must too."""
-    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
-    roots, calls, env = _two_colon_roots(tmp_path)
-    scriptdir = tmp_path / "scriptdir"
-    scriptdir.mkdir()
-    (scriptdir / "merge_pass.sh").symlink_to(MERGE_PASS)
-    (tmp_path / "app" / "merge_pass.sh").symlink_to(MERGE_PASS)
-    env["PATH"] = str(scriptdir) + os.pathsep + env["PATH"]
-    env["MERGE_ROOTS"] = ":".join(roots)
-    res = subprocess.run(["/bin/sh", "merge_pass.sh"], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
-    entries = calls.read_text().splitlines()
-    assert res.returncode == 0, res.stdout + res.stderr
-    assert entries == ["repair epA", "signs epA", "mux epA", "repair epB", "signs epB", "mux epB"], (
-        entries,
-        res.stdout,
-        res.stderr,
-    )
-
-
 @pytest.mark.parametrize("roots", [":", "::"])
 def test_delimiter_only_merge_roots_is_a_configuration_error(tmp_path, roots):
     """An empty colon list names no root: fail loudly instead of exiting 0 after doing nothing."""

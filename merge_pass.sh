@@ -27,14 +27,6 @@ case "$ROOT" in
 	*/*) _self="$0" ;;
 	*) _self="$(pwd)/$0" ;;
 	esac
-	if [ ! -r "$_self" ]; then
-		if [ -r "$APP/merge_pass.sh" ]; then
-			_self="$APP/merge_pass.sh"
-		else
-			_found=$(command -v "$0" 2>/dev/null || true)
-			[ -n "$_found" ] && _self="$_found"
-		fi
-	fi
 	_rest="$ROOT"
 	_rc=0
 	_ran=0
