@@ -18,15 +18,17 @@ ordinary word and only a FRAGMENT of a wiki title, so it is reported. A lowercas
 entry is never reported by the ordinary-word class: `mana`/`mage` in a curated names
 list are deliberate whisper-prompt vocabulary, not mis-acquired proper nouns.
 
-ACTING (--fix). `--fix` removes the reported entries from `names`, keeping a `.bak`
-of the pre-fix bytes beside the file and writing atomically
-(common.write_json_atomic). With no cached wiki titles NOTHING is removed: the
-exact-title exemption cannot be applied, so entries stay under `unevaluated` and the
-stage reports them instead of guessing. The wiki is never fetched here.
+ACTING (--fix). `--fix` removes the reported entries from `names`, keeping a
+numbered backup (`.bak`, `.bak.1`, ...) of the pre-fix bytes beside the file and
+writing atomically (common.write_json_atomic). With no cached wiki titles NOTHING
+is removed: the wiki-title exemptions cannot be applied, so entries stay under
+`unevaluated` and the stage reports them instead of guessing. The wiki is never
+fetched here.
 
     python3 glossary_audit.py [--fix] [--titles FILE] <glossary.json>...
 
-Exit code 0 = nothing left to fix, 1 = junk remains, 2 = a glossary could not be read.
+Exit code 0 = nothing left to fix, 1 = junk remains or the glossary was busy (not
+audited), 2 = a glossary could not be read.
 """
 
 import argparse
@@ -130,9 +132,10 @@ def looks_like_proper_noun(name: str) -> bool:
 def near_titles(name: str, titles: list[str]) -> list[str]:
     """Wiki titles CONTAINING the entry as a whole word, shortest first -- the evidence for a title fragment.
 
-    Purely diagnostic; the caller decides nothing from it.
+    Word characters include digits, underscore and non-ASCII letters, so "Zorvax" does not match "Zorvax2" or
+    "Project_Zorvax". ``audit_gloss`` uses these hits to protect a no-match entry the wiki titles in full.
     """
-    pattern = re.compile(r"(?<![A-Za-z])" + re.escape(name.strip()) + r"(?![A-Za-z])", re.IGNORECASE)
+    pattern = re.compile(r"(?<!\w)" + re.escape(name.strip()) + r"(?!\w)", re.IGNORECASE)
     hits = [t for t in titles if pattern.search(t)]
     return sorted(hits, key=lambda t: (len(t), t))[:MAX_NEAR_TITLES]
 
@@ -255,13 +258,15 @@ def fix(gloss_path: str, titles: list[str] | None = None) -> dict:
 
     Takes the glossary lock around the whole read-audit-write and keeps a numbered backup (`.bak`, `.bak.1`, ...) so a
     second run never replaces the original bytes. Returns the audit report plus ``cleanup``
-    (``{"removed": n, "backup": path}``). With no cached wiki titles nothing is removed -- the exact-title exemption is
-    the protection, and a guess must never delete a name.
+    (``{"removed": n, "backup": path}``). With no cached wiki titles nothing is removed -- the wiki-title protections
+    cannot be applied, and a guess must never delete a name. When the lock is busy, returns a report marked
+    ``busy`` (``main`` exits 1) rather than a clean report.
     """
     with glossary_lock.locked(gloss_path, "audit", wait=glossary_lock.interactive_wait_seconds(), announce=True) as ok:
         if not ok:
             return {
                 "note": "glossary busy: audit skipped",
+                "busy": True,
                 "junk": [],
                 "junk_count": 0,
                 "cleanup": {"removed": 0, "backup": None},
@@ -314,6 +319,8 @@ def main(argv=None) -> None:
         note = rep.get("note", "")
         if isinstance(note, str) and note.startswith("load-failed"):
             code = 2
+        elif rep.get("busy"):
+            code = max(code, 1)
         elif a.fix:
             # --fix removed what the audit reported; junk is left only when there was
             # no wiki to decide on (removed 0 of a non-zero count).

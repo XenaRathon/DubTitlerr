@@ -106,6 +106,17 @@ def test_near_titles_match_whole_words_and_cap_at_three():
     assert ga.near_titles("Assoc", ["Continental Magic Association"]) == []
 
 
+def test_near_titles_treats_digits_and_underscore_as_word_characters():
+    assert ga.near_titles("Zorvax", ["Zorvax2", "Project_Zorvax"]) == []
+    assert ga.near_titles("Zorvax", ["Zorvax the Bold"]) == ["Zorvax the Bold"]
+
+
+def test_a_no_match_name_is_not_protected_by_an_alphanumeric_fragment():
+    g = gloss(names=["Zorvax"], flagged={"zorvax": {"reason": "no-match"}})
+    rep = ga.audit_gloss(g, ["Zorvax2", "Project_Zorvax"])
+    assert [e["name"] for e in rep["junk"]] == ["Zorvax"]
+
+
 def test_without_wiki_titles_junk_class_entries_are_unevaluated():
     g = gloss(names=["Continental"], flagged={"continental": {"reason": "english-word"}})
     rep = ga.audit_gloss(g, [])
@@ -311,6 +322,21 @@ def test_fix_takes_the_glossary_lock_and_writes_nothing_while_busy(tmp_path, mon
     assert rep["cleanup"]["removed"] == 0
     assert p.read_text() == original
     assert not os.path.exists(str(p) + ".bak")
+
+
+def test_cli_fix_on_busy_glossary_exits_nonzero(tmp_path, monkeypatch, capsys):
+    import glossary_lock
+
+    monkeypatch.setenv("GLOSSARY_LOCK_WAIT_INTERACTIVE", "0")
+    p = write_gloss(tmp_path / "Show.json", gloss(names=["Xalden"], flagged={"xalden": "common-word"}))
+    with glossary_lock.locked(p, "verify") as held:
+        assert held
+        with pytest.raises(SystemExit) as e:
+            ga.main([p, "--titles", write_titles(tmp_path, ["Other"]), "--fix"])
+    assert e.value.code == 1
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert out["note"] == "glossary busy: audit skipped"
+    assert out.get("busy") is True
 
 
 def test_fix_keeps_numbered_backups_so_a_second_run_keeps_the_original(tmp_path):

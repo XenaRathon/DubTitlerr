@@ -36,6 +36,8 @@ Read the repo AGENTS.md first. Fix GitHub issues #385, #392, #397 and #417 on Xe
 - `review_glossary.py` (**outside Owns**, see Escalations): #385 deleting a `names` entry records the stored spelling in `deleted_names`, deduplicated case-insensitively; adding/renaming a name clears a matching tombstone so an intentional re-add works.
 - `glossary_audit.py`
   - #397: `fix()` holds `glossary_lock.locked(..., wait=interactive, announce=True)` around the whole read-audit-write and returns a busy report without writing when held; `write_numbered_backup()` writes `.bak`, `.bak.1`, ... with exclusive create so a second run keeps the original.
+  - Review S1: the busy report carries `"busy": true` and `main()` exits 1 for it, so `--fix` no longer reports success with `junk_count=0` when no audit ran; CLI test `test_cli_fix_on_busy_glossary_exits_nonzero` asserts the exit code.
+  - Review N1: `near_titles()` uses real word boundaries (`(?<!\w)` / `(?!\w)`), so `Zorvax` no longer matches `Zorvax2` or `Project_Zorvax` and a no-match entry is not protected by such fragments; docstrings updated for numbered backups, wiki-title protection and `near_titles`'s caller.
   - #397 `no-match` rule decided: `no-match` stays in `JUNK_FLAG_REASONS`, but a name that is a whole word of any cached wiki title (e.g. Zorvax in "Zorvax the Bold") is protected; exact-title protection and the existing pinned removal test are unchanged.
 - `tools/glossary_doctor.py`: #397 reuses `write_numbered_backup` + `common.write_json_atomic` under `glossary_lock` for `--fix`; report mode stays read-only; busy files are counted as needing repair and not written.
 - Tests: `tests/test_glossary_acquire.py`, `tests/test_glossary_audit.py`, `tests/test_glossary_doctor.py`, `tests/test_glossary_review_accept.py`, `tests/test_mine_glossary.py` (invented names/lines only).
@@ -53,8 +55,9 @@ Read the repo AGENTS.md first. Fix GitHub issues #385, #392, #397 and #417 on Xe
 
 - Tests written first; before implementation the targeted new tests failed (9 failures including acquire tier-B skip/overwrite, mine tombstone, audit lock/backup, doctor atomic/lock, and #417 refusal). Corrected tests pass now: `.venv/bin/python -m pytest -o addopts="" -q tests/test_glossary_acquire.py tests/test_glossary_audit.py tests/test_glossary_doctor.py tests/test_mine_glossary.py tests/test_review_glossary.py tests/test_glossary_review_accept.py tests/test_glossary_lock.py tests/test_verify_safety.py tests/test_glossary_blocked_expansions.py` -> `501 passed in 1.81s`.
 - #392 benchmark: same 4,000 terms x 20,000 lines synthetic data: old per-term regex loop `3.9s`, new `context_lines` `0.225s` (about 17x); regression test asserts <3 s.
-- Full Python suite: `.venv/bin/python -m pytest -o addopts="" -n auto -q` -> exit 0, `7628 passed, 1 skipped, 6 warnings in 75.34s`.
-- Gate: `printf ... | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `procoder gate: 12 clean, 0 unformatted, 0 unchecked, 0 out of scope, ... (0 blocking)`.
+- Review fixes (S1/N1): the three new tests failed before the fix (`3 failed`: `near_titles` digit/underscore boundaries, no-match alphanumeric-fragment protection, CLI busy exit 0) and pass now; `tests/test_glossary_audit.py` -> `33 passed in 1.47s`.
+- Full Python suite: `.venv/bin/python -m pytest -o addopts="" -n auto -q` -> exit 0, `7631 passed, 1 skipped, 6 warnings in 93.70s`.
+- Gate: `git diff --name-only origin/main...HEAD | PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `procoder gate: 12 clean, 0 unformatted, 0 unchecked, 0 out of scope, 249 hygiene finding(s) (0 blocking)`.
 - `procoder format .procoder/todo/20261228-glossary-tools.md` via temp file -> already formatted.
 - `git diff --check` -> clean.
 
