@@ -823,15 +823,11 @@ def test_a_read_timeout_after_send_counts_as_a_possible_bill():
         "ASR provider 'gemini' audio file not found",
         "Gemini mp3 audio encode failed: no ffmpeg",
         "Gemini chunk request (2000000 bytes) exceeds the 1048576 byte inline cap",
+        "Gemini API request failed (HTTP 503): overloaded",
     ],
 )
 def test_a_pre_request_refusal_is_not_a_strike(message):
     assert generate._hosted_failure_billed(asr_provider.ASRProviderError(message)) is False
-
-
-def test_an_error_reply_from_the_service_counts_as_a_strike():
-    e = asr_provider.ASRProviderError("Gemini API request failed (HTTP 503): overloaded")
-    assert generate._hosted_failure_billed(e) is True
 
 
 def test_a_spending_limit_error_is_never_a_strike():

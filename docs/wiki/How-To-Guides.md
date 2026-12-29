@@ -138,7 +138,7 @@ delete the marker:
 rm "Show - S01E05".dubtitles.fail
 ```
 
-For a hosted speech service, after three failures that may have been billed the episode stays paused and the dashboard names its `.dubtitles.crash.json`; delete that crash file to force a retry (a changed video or speech setting starts the count over). An untimed reply is a billed failure too. A request releases its spending reservation, and counts no failure, only when it never left your machine: connection refused, DNS failure, a local encode failure, the inline size cap, or a missing key or file. Every other failure, including an error reply such as HTTP 429 or 503 and a dropped connection, keeps the estimate and counts.
+For a hosted speech service, after three failures that may have been billed the episode stays paused and the dashboard names its `.dubtitles.crash.json`; delete that crash file to force a retry (a changed video or speech setting starts the count over). An untimed reply is a billed failure too. A request releases its spending reservation, and counts no failure, only when it cannot have been billed: it never left your machine (connection refused, DNS failure, a local encode failure, the inline size cap, or a missing key or file), or Gemini answered with an HTTP 4xx or 5xx error such as 429 or 503, which [Google does not bill](https://ai.google.dev/gemini-api/docs/billing). Every other failure, including a dropped connection, keeps the estimate and counts. So does a failure after an earlier piece of the same episode was already answered.
 
 From 0.2.2, stopping the container with `docker stop` no longer leaves this marker, so one now
 means a real crash. A SIGKILL or a power cut during transcription can still leave one. See

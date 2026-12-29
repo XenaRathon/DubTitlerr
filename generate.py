@@ -2580,6 +2580,7 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
     transcribed = 0
     totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
     words = {} if words_totals is None else words_totals
+    _BATCH_WORDS_STATS.clear()  # a video this run skips must not re-add an earlier run's counters
     batches = [videos[i : i + batch_size] for i in range(0, len(videos), batch_size)]
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     next_future = None

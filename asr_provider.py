@@ -80,10 +80,11 @@ class ASRSpendLimitError(ASRProviderError):
 # A friendly alias for callers that just want the interface's error type.
 ProviderError = ASRProviderError
 
-# A spending reservation is released, and no retry strike counted, only when the request
-# provably never left this machine: connection refused, DNS failure, or a local refusal
-# before sending. Every other failure may have billed, including an error reply and a
-# connection that dropped. generate.py uses the same predicate for strikes, so the two
+# A spending reservation is released, and no retry strike counted, only when nothing can have
+# been billed: the request never left this machine (connection refused, DNS failure, or a local
+# refusal before sending), or Gemini answered with an HTTP 4xx or 5xx error, which Google does
+# not bill (https://ai.google.dev/gemini-api/docs/billing, read 2026-12-29). Every other failure
+# may have billed, including a connection that dropped. generate.py uses the same predicate for strikes, so the two
 # decisions cannot drift.
 _REQUEST_FAILED_RE = re.compile(r"^asr provider .+? request failed \((?P<kind>[A-Za-z_][\w.]*)\)$", re.IGNORECASE)
 _NEVER_SENT_ERRORS = (ConnectionRefusedError, socket.gaierror)
@@ -94,6 +95,7 @@ _UNBILLED_PREFIX_RES = (
     re.compile(r"^asr provider .+ has no api key$", re.IGNORECASE),  # config, no request sent
     re.compile(r"^asr provider .+ needs an api key", re.IGNORECASE),  # config, no request sent
     re.compile(r"^asr provider .+ audio file not found$", re.IGNORECASE),  # no request sent
+    re.compile(r"^gemini api request failed \(http [45]\d\d\)", re.IGNORECASE),  # error reply, not billed
 )
 
 
@@ -102,8 +104,9 @@ def failure_may_be_billed(exc) -> bool:
 
     Decided from the error type and its ``cost_usd`` field, plus the provider layer's own
     structured transport wrapper -- never by scanning the whole message, which can carry
-    transcript text or tags. Spending-limit refusals and requests that never left this
-    machine bill nothing; anything else counts, because it may have been billed."""
+    transcript text or tags. Spending-limit refusals, requests that never left this machine
+    and Gemini HTTP 4xx/5xx replies bill nothing; anything else counts, because it may have
+    been billed."""
     if isinstance(exc, ASRSpendLimitError):
         return False
     if not isinstance(exc, ASRProviderError):
@@ -264,9 +267,9 @@ class ASRProvider(ABC):
 
         The reservation is durable before the request is sent and kept when the request
         fails, covering retries, possibly-billed failures and the setup test clip; a failure
-        that provably never left this machine releases it. A refund/actual-cost update that cannot be written
-        is warned about and leaves the reservation in place instead of dropping the
-        already-billed result. Providers
+        that cannot have billed (see :func:`failure_may_be_billed`) releases it. A refund/actual-cost
+        update that cannot be written is warned about and leaves the reservation in place instead of
+        dropping the already-billed result. Providers
         must report ``ASRResult.cost_usd=None`` (not ``0.0``) when the actual cost is
         unknown; zero and non-numeric values keep the estimated reservation."""
         reservation = None

@@ -38,15 +38,25 @@ except ImportError:  # pragma: no cover
 __version__ = "audio.cpp"
 
 SENTENCE_END_MARKS = ".。!！?？"
+# Each branch needs a failure word on the same line as the backend: a start-up banner is not a GPU
+# error, and a match stops the whole batch.
+_GPU_BACKEND = r"(?:cuda|vulkan|opencl|hip|metal)"
+_GPU_FAILURE = r"(?:error|failure|failed|fatal|assert(?:ion)?)"
 _GPU_ERROR_RE = re.compile(
     r"(?:"
-    r"\b(?:cuda|vulkan|opencl|hip|metal)\s+(?:error|failure|failed|fatal|assert(?:ion)?|device\s+lost|out\s+of\s+memory)\b"
-    r"|\bout\s+of\s+memory\b"
-    r"|\bdevice\s+lost\b"
+    rf"\b{_GPU_BACKEND}(?:[ \t]+(?:runtime|driver|launch|backend|device|kernel))?[ \t]+"
+    rf"(?:{_GPU_FAILURE}|device[ \t]+lost|out[ \t]+of[ \t]+memory|oom)\b"
+    rf"|\bfailed[ \t]+to[ \t]+(?:initiali[sz]e|init|create)[ \t]+{_GPU_BACKEND}\b"
+    rf"|\bggml_{_GPU_BACKEND}\w*[^\r\n]{{0,120}}\b{_GPU_FAILURE}\b"
+    r"|\bout[ \t]+of[ \t]+memory\b"
+    r"|\bdevice[ \t]+lost\b"
     r"|\bcuda[_-]?error\w*"
     r"|\bcuda(?:malloc|memcpy)\w*"
+    r"|(?-i:\bhipError(?!Success)[A-Z]\w*)"
+    r"|\bvk_error_\w+"
+    r"|\bcl_out_of_\w+"
     r"|\b(?:cublas|cudnn)_(?:status|get_error|geterror)\w*\b"
-    r"|\b(?:cublas|cudnn)\b[^\r\n]{0,80}\b(?:error|failure|failed|fatal|assert(?:ion)?|invalid|unsupported|out\s+of\s+memory)\b"
+    rf"|\b(?:cublas|cudnn)\b[^\r\n]{{0,80}}\b(?:{_GPU_FAILURE}|invalid|unsupported|out[ \t]+of[ \t]+memory)\b"
     r")",
     re.I,
 )

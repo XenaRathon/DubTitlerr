@@ -645,6 +645,8 @@ def test_provider_contract_documents_no_internal_retries():
         "ASR provider 'priced' request failed (gaierror)",
         "ASR provider 'priced' has no API key",
         "ASR provider 'priced' audio file not found",
+        "Gemini API request failed (HTTP 429): quota exhausted",
+        "Gemini API request failed (HTTP 503): overloaded",
     ],
 )
 def test_unbilled_provider_failures_release_their_reservation(monkeypatch, message):
@@ -676,8 +678,6 @@ def test_unbilled_provider_failures_release_their_reservation(monkeypatch, messa
     "failure",
     [
         asr_provider.ASRProviderError("hosted reply refused"),
-        asr_provider.ASRProviderError("Gemini API request failed (HTTP 429): quota exhausted"),
-        asr_provider.ASRProviderError("Gemini API request failed (HTTP 503): overloaded"),
         ConnectionResetError(),
         ConnectionAbortedError(),
         ConnectionError(),

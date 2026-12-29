@@ -829,6 +829,8 @@ def test_nonzero_exit_with_cuda_error_is_still_a_gpu_error(monkeypatch, tmp_path
         "error: --metal-mode unsupported\n",
         "error: started with cuda backend and found no room\n",
         "error: no room left for one more request\n",
+        "using CUDA\nerror: unknown request option\n",
+        "ggml_cuda_init: found 1 CUDA devices\nerror: unknown request option\n",
     ],
 )
 def test_nonzero_exit_with_non_gpu_output_is_an_ordinary_value_error(monkeypatch, tmp_path, stderr):
@@ -858,6 +860,17 @@ def test_nonzero_exit_with_non_gpu_output_is_an_ordinary_value_error(monkeypatch
         "metal error: command buffer failed",
         "cublas_status_alloc_failed",
         "cudnn error: bad input",
+        "CUDA runtime error: no kernel image is available for execution on the device",
+        "CUDA driver error: insufficient driver",
+        "CUDA launch failure",
+        "hipErrorOutOfMemory",
+        "CUDA backend failed to initialize",
+        "ggml_cuda_init: failed to initialize CUDA",
+        "ggml_vulkan: vkCreateDevice failed",
+        "vkQueueSubmit returned VK_ERROR_DEVICE_LOST",
+        "clEnqueueNDRangeKernel: CL_OUT_OF_RESOURCES",
+        "CUDA OOM",
+        "failed to initialize Vulkan",
     ],
 )
 def test_real_gpu_failure_messages_are_still_gpu_errors(monkeypatch, tmp_path, stderr):

@@ -1718,6 +1718,19 @@ def test_a_first_chunk_failure_after_the_body_was_sent_keeps_the_reservation(tmp
     assert spend_ledger.monthly_spend_usd() == pytest.approx(estimate, abs=1e-9)
 
 
+@pytest.mark.parametrize("status", [400, 401, 402, 403, 429, 500, 503, 504])
+def test_an_http_error_reply_releases_the_reservation_and_adds_no_strike(tmp_path, monkeypatch, status):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "episode.wav")
+    transport = FakeTransport((status, {}, json.dumps({"error": {"message": "refused"}}).encode("utf-8")))
+
+    with pytest.raises(asr_provider.ASRProviderError, match=f"HTTP {status}") as raised:
+        _gemini(transport).run(_request(wav))
+
+    assert generate._hosted_failure_billed(raised.value) is False
+    assert spend_ledger.monthly_spend_usd() == 0.0
+
+
 @pytest.mark.parametrize("never_left", ["refused", "dns"])
 def test_a_request_that_never_left_releases_the_reservation(tmp_path, monkeypatch, never_left):
     with socket.socket() as closed:
