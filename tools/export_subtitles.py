@@ -1306,8 +1306,8 @@ def _ruling_in_force(stem: str, view: dict, orig: str, start, end) -> dict | Non
     """The one verdict that decides this card now, or None when there is none or it is ambiguous.
 
     A ruling made on this card or scoped to this episode comes first (`decisions.ruling_for_card`);
-    only without one does a legacy verdict with no episode apply. A tie at the newest date, or
-    several undated verdicts, decide nothing."""
+    only without one does a legacy verdict with no episode apply. A tie at the newest date
+    decides nothing; undated legacy verdicts count only when their wording agrees."""
     ruling = decisions.ruling_for_card(view, orig, stem, start, end)
     if ruling is None:
         legacy = [
@@ -1315,6 +1315,9 @@ def _ruling_in_force(stem: str, view: dict, orig: str, start, end) -> dict | Non
             for e in decisions.for_orig(view, orig)
             if not str(e.get("episode") or "").strip() and _entry_applies_to_card(e, stem, start)
         ]
+        if legacy and all(_verdict_at(e) is None for e in legacy):
+            wordings = {decisions.key(_settled_wording(e, orig) or "") for e in legacy}
+            return legacy[0] if len(wordings) == 1 and "" not in wordings else None
         ruling = decisions._resolve_ruling_entries(legacy)
     return ruling["entry"] if ruling and ruling["resolved"] else None
 

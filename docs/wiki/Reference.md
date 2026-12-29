@@ -762,8 +762,8 @@ after publishing checks its line on the next run, without re-extracting the subt
 
 Only the verdict in force on a line counts, here and when deciding whether an older-text episode
 is published: a ruling made on that card comes first, then one scoped to the episode, then a
-legacy verdict with no episode. Within one of those the newest wins; a tie at the newest date, or
-several undated verdicts, decide nothing.
+legacy verdict with no episode. Within one of those the newest wins, and a tie at the newest date
+decides nothing. Undated verdicts decide nothing either, except legacy ones whose wording agrees.
 
 A status is never lowered. The published files and entry are kept, and the run prints
 `export: <episode>: keeping the published files: <reason>`, when a new export would:
