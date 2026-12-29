@@ -856,7 +856,7 @@ def next_pending(dir: str | None = None) -> str | None:
 
 def _check_requests_dir_containment(path: str, requests_dir: str | None = None) -> None:
     """Ensure path is directly inside REQUESTS_DIR."""
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR")
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or None
     if rdir is None:
         if os.path.isdir(REQUESTS_DIR):
             rdir = REQUESTS_DIR

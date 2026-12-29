@@ -114,11 +114,14 @@ STEMS_TTL_FACTOR = float(os.environ.get("REVIEW_STEMS_TTL_FACTOR", "20"))
 
 
 class _StemsCache(tuple):
-    """(expiry, stems, filled_at) plus the roots/config key that produced it; one object so the key and list swap atomically."""
+    """(expiry, stems, filled_at) plus the roots/config key that produced it; one object so the key and list swap atomically.
 
-    def __new__(cls, expiry, stems, filled_at, key):
+    ``ttl`` is the lifetime the walk alone earned, without any queue reads."""
+
+    def __new__(cls, expiry, stems, filled_at, key, ttl=STEMS_TTL):
         obj = super().__new__(cls, (expiry, stems, filled_at))
         obj.key = key
+        obj.ttl = ttl
         return obj
 
 
@@ -152,7 +155,7 @@ CONF_SUFFIX = ".dubtitles.conf.json"
 _WALK_LOCK = threading.Lock()
 # Guards the swap of a finished walk's caches against a write that lands while it runs. Never held across media I/O.
 _CACHE_LOCK = threading.Lock()
-# True while a walk is replacing a list that is still being served: the old one stays valid until the swap.
+# True while the warm thread is at work: whatever list there is stays served, expired or not.
 _REFRESHING = False
 # The stems written during that walk, or None outside one. What the walk had already read for them is dropped at the swap.
 _DIRTY: set | None = None
@@ -414,7 +417,7 @@ def _walk_library() -> tuple:
 
 
 def _served_stems(key) -> list | None:
-    """The cached list, when a request may still be answered from it: unexpired, or being replaced by a running walk."""
+    """The cached list, when a request may still be answered from it: unexpired, or the warm thread is at work on it."""
     cache = _STEMS_CACHE
     # A seeded plain tuple has no key and is used as-is.
     if cache and getattr(cache, "key", key) == key and (_REFRESHING or time.monotonic() < cache[0]):
@@ -441,16 +444,16 @@ def known_stems(refresh: bool = False) -> list:
 
 def _fill_stems(key, refresh: bool) -> list:
     """Walk and swap the new caches in. Called with _WALK_LOCK held."""
-    global _STEMS_CACHE, _QUEUE_CACHE, _QUEUE_MTIME, _MISSING_SIDECARS, _MISSING_KEY, _REFRESHING, _DIRTY
+    global _STEMS_CACHE, _QUEUE_CACHE, _QUEUE_MTIME, _MISSING_SIDECARS, _MISSING_KEY, _DIRTY
     now = time.monotonic()
     # A list is being served meanwhile, so read the new queues too before swapping: otherwise requests would pay for them.
     aside = refresh and _STEMS_CACHE is not None and getattr(_STEMS_CACHE, "key", key) == key
     if aside:
         with _CACHE_LOCK:
             _DIRTY = set()
-        _REFRESHING = True
     try:
         stems, missing = _walk_library()
+        ttl = _stems_ttl(time.monotonic() - now)  # the walk alone: the queue reads below must not be multiplied
         queues = {stem: _read_queue(stem) for stem in stems} if aside else {}
         with _CACHE_LOCK:
             for stem in _DIRTY or ():
@@ -463,9 +466,8 @@ def _fill_stems(key, refresh: bool) -> list:
             # The list goes last, as one assignment: a reader never sees it paired with another fill's timestamp. ``now`` is
             # the walk START -- the list describes the tree as the walk saw it from then on, not as of when it finished.
             # An EXPIRY, not a stamp: how long this list stays good depends on what it cost.
-            _STEMS_CACHE = _StemsCache(time.monotonic() + _stems_ttl(time.monotonic() - now), stems, now, key)
+            _STEMS_CACHE = _StemsCache(time.monotonic() + ttl, stems, now, key, ttl)
     finally:
-        _REFRESHING = False
         _DIRTY = None
     return stems
 
@@ -3027,6 +3029,8 @@ def warm_cache() -> float:
     NEVER RAISES. This runs on a background thread while the server is already accepting
     connections, and a media tree that is not mounted yet must delay the first page rather
     than take the process down."""
+    global _REFRESHING
+    _REFRESHING = True  # until the queues are read too: requests are served, never made to walk (#393)
     try:
         t = time.monotonic()
         stems = known_stems(refresh=True)
@@ -3039,19 +3043,21 @@ def warm_cache() -> float:
     except Exception as exc:  # noqa: BLE001 -- a warmer must not be able to end the process
         log(f"review server: cache warm failed ({exc}) — the first request will pay for it")
         return 0.0
+    finally:
+        _REFRESHING = False
 
 
 def _hold_until_next_warm(cost: float) -> None:
     """Keep the list just warmed valid until the next refresh has had time to replace it.
 
-    Its lifetime is counted from now (the queues are read after the walk) and includes what the next refresh will cost, so it
-    stays above the STEMS_TTL floor on the delay even after a fast walk (#393)."""
+    Counted from now (the queues may have been read after the walk): the walk's own lifetime, which is what the next refresh
+    waits out, plus what that refresh will cost (#393)."""
     global _STEMS_CACHE
     with _WALK_LOCK:
         cache = _STEMS_CACHE
         if isinstance(cache, _StemsCache):
-            expiry = time.monotonic() + _stems_ttl(cost) + cost + _WARM_MARGIN_S
-            _STEMS_CACHE = _StemsCache(max(cache[0], expiry), cache[1], cache[2], cache.key)
+            expiry = time.monotonic() + cache.ttl + cost + _WARM_MARGIN_S
+            _STEMS_CACHE = _StemsCache(expiry, cache[1], cache[2], cache.key, cache.ttl)
 
 
 # How long before the CURRENT cache's own tracked expiry to fire the next warm. Small on

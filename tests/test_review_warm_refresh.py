@@ -38,13 +38,13 @@ def test_the_list_never_expires_between_warm_refreshes(library, monkeypatch, wal
     _episode(library, "e01")
     clock = [1000.0]
     warming = threading.current_thread()
-    between = [False]  # probing starts once the first warm has finished
+    between = [False]  # true once the first warm has finished
     expired, request_walks, stuck, warm_walks = [], [], [], []
 
     def probe():
-        if not between[0]:
-            return
-        if clock[0] >= review_server._STEMS_CACHE[0]:
+        if review_server._STEMS_CACHE is None:
+            return  # nothing to serve yet: a request can only wait for the first walk
+        if between[0] and clock[0] >= review_server._STEMS_CACHE[0]:
             expired.append(clock[0])
         request = threading.Thread(target=review_server.known_stems, daemon=True)
         request.start()
@@ -96,7 +96,11 @@ def test_the_list_never_expires_between_warm_refreshes(library, monkeypatch, wal
 
     assert len(warm_walks) == 5, "every wake-up refreshes the list"
     assert not expired, f"the list was expired at {expired[:3]}"
-    assert not request_walks and not stuck
+    assert not request_walks and not stuck, "no request walked or waited, the first warm's queue reads included"
+    # A new episode appears by the next walk: the queue reads delay it once, they are not multiplied into the list's lifetime.
+    longest = review_server._stems_ttl(walk_s) + walk_s + queue_s + review_server.STEMS_TTL + review_server._WARM_MARGIN_S
+    gaps = [b - a for a, b in zip(warm_walks, warm_walks[1:], strict=False)]
+    assert max(gaps) <= longest, f"walks started {gaps} apart"
 
 
 def test_a_request_is_served_the_old_list_while_a_slow_refresh_is_running(library, monkeypatch):

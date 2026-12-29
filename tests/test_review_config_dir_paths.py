@@ -49,3 +49,12 @@ def test_the_server_and_the_loops_agree_when_only_config_dir_is_set(tmp_path, ex
     assert [server["requests"], server["schedule"]] == _shell_paths(env)
     assert server["requests"] == str(tmp_path / "requests")
     assert server["open_at_noon"] is False, "is_window_open must read the schedule under CONFIG_DIR"
+
+
+def test_an_empty_requests_dir_variable_does_not_reject_a_queued_path(tmp_path, monkeypatch):
+    import review_requests
+
+    monkeypatch.setenv("REQUESTS_DIR", "")
+    monkeypatch.setattr(review_requests, "REQUESTS_DIR", str(tmp_path))
+
+    review_requests._check_requests_dir_containment(str(tmp_path / "a.json"))
