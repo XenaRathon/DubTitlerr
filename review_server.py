@@ -1795,12 +1795,10 @@ def handle_apply(stem: str) -> dict:
     ep = _resolve(stem)
     if ep is None:
         return {"error": "unknown episode"}
-    store, show = decisions.decisions_for(ep)
-    if show and os.path.exists(decisions.path_for(show, decisions.DECISIONS_DIR)):
-        try:
-            store = decisions.load_strict(show, decisions.DECISIONS_DIR)
-        except decisions.StoreError as error:
-            return {"error": str(error)}
+    try:
+        store, show = decisions.decisions_for(ep, dir=decisions.DECISIONS_DIR, strict=True)
+    except decisions.StoreError as error:
+        return {"error": str(error)}
     forget(ep)  # apply_episode drops the stamp and rewrites sidecars; the cached queue is stale
     res = review_apply.apply_episode(ep, store, apply=True)
     consume_ids = res.pop("_consume_restores", None)

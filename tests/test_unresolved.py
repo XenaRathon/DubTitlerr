@@ -665,3 +665,26 @@ def test_resolve_and_resolve_many_keep_the_ts_of_every_entry_they_rewrite(tmp_pa
     after = unresolved.items(stem)
     assert [e["ts"] for e in after] == before
     assert after[0]["resolved"] and after[1]["resolved"] and not after[2]["resolved"]
+
+
+def test_resolve_many_with_no_updates_leaves_a_torn_only_queue_byte_for_byte(tmp_path):
+    stem = str(tmp_path / "ep")
+    raw = b'{"stage":"repair","original_text":"caf\xc3'
+    with open(unresolved.path_for(stem), "wb") as f:
+        f.write(raw)
+
+    assert unresolved.resolve_many(stem, []) is True
+    with open(unresolved.path_for(stem), "rb") as f:
+        assert f.read() == raw
+
+
+def test_a_queue_lock_that_cannot_be_taken_is_reported_once_and_does_not_fail_the_write(tmp_path, capsys):
+    stem = str(tmp_path / "ep")
+    os.mkdir(unresolved.path_for(stem) + ".lock")
+
+    assert unresolved.record(stem, "repair", "rejected_guard", original_text="a") is True
+    assert unresolved.record(stem, "repair", "rejected_guard", original_text="b") is True
+
+    err = capsys.readouterr().err
+    assert err.count("without the queue lock") == 1 and ".lock" in err, err
+    assert [e["original_text"] for e in unresolved.items(stem)] == ["a", "b"]

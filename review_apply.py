@@ -1000,13 +1000,11 @@ def main(argv=None):
         show_key = os.path.dirname(stem)
         entry = stores.get(show_key)
         if entry is None:
-            store, show = decisions.decisions_for(stem)
-            store_error = ""
-            if show and os.path.exists(decisions.path_for(show, decisions.DECISIONS_DIR)):
-                try:
-                    store = decisions.load_strict(show, decisions.DECISIONS_DIR)
-                except decisions.StoreError as error:
-                    store_error = str(error)
+            store, show, store_error = {}, "", ""
+            try:
+                store, show = decisions.decisions_for(stem, dir=decisions.DECISIONS_DIR, strict=True)
+            except decisions.StoreError as error:
+                store_error = str(error)
             entry = stores[show_key] = (store, show, store_error)
         store, show, store_error = entry
         if store_error:

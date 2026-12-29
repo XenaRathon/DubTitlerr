@@ -2567,3 +2567,35 @@ def test_api_shows_requires_the_token(tmp_path, monkeypatch):
 
 def test_api_shows_is_empty_when_the_root_is_missing(tmp_path, monkeypatch):
     assert _shows_route(tmp_path, monkeypatch, tmp_path / "nope") == (200, {"shows": []})
+
+
+@pytest.mark.parametrize("kind", ["store", "directory"])
+def test_apply_refuses_a_store_that_looks_absent_but_is_unreadable(tmp_path, monkeypatch, kind):
+    root, stem = _applyable_episode(tmp_path)
+    ddir = tmp_path / "decisions"
+    if kind == "store":
+        ddir.mkdir()
+        os.symlink("Frieren.json", ddir / "Frieren.json")
+    else:
+        os.symlink("decisions", ddir)
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    monkeypatch.setattr(decisions, "show_for", lambda *a, **k: "Frieren")
+
+    res = review_server.handle_apply(stem)
+
+    assert "decision store" in res.get("error", ""), res
+    assert not os.path.exists(stem + ".eng.dubtitles.srt")
+
+
+def test_apply_still_runs_when_the_store_is_truly_absent(tmp_path, monkeypatch):
+    root, stem = _applyable_episode(tmp_path)
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    monkeypatch.setattr(decisions, "show_for", lambda *a, **k: "Frieren")
+
+    res = review_server.handle_apply(stem)
+
+    assert not res.get("error") and res["changed"] == 0, res

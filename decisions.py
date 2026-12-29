@@ -32,6 +32,8 @@ import tempfile
 import time
 import unicodedata
 
+from common import SIDECAR_MODE
+
 # The four show-wide text-pair outcomes plus `remove`, which is an episode-and-line-scoped
 # removal verdict stored separately so it never applies to the same text elsewhere.
 # `force` admits a repair accept_repair refused; it overrides the judgement gates, and
@@ -1178,19 +1180,11 @@ def load(show: str, dir: str = DECISIONS_DIR) -> dict:
     that way falls silently through to accept_repair -- the failure this module exists to
     stop. An unreadable existing store is logged to stderr; write paths use load_strict()
     and refuse to save over it instead."""
-    path = path_for(show, dir)
     try:
-        with open(path, encoding="utf-8") as f:
-            doc = json.load(f)
-    except FileNotFoundError:
+        return load_strict(show, dir)
+    except StoreError as e:
+        print(f"decisions: {e}; treating it as an empty store", file=sys.stderr)
         return {}
-    except (OSError, ValueError, RecursionError) as e:
-        print(f"decisions: {path} could not be loaded ({e}); treating it as an empty store", file=sys.stderr)
-        return {}
-    if not isinstance(doc, dict):
-        print(f"decisions: {path} is not a JSON object; treating it as an empty store", file=sys.stderr)
-        return {}
-    return doc
 
 
 def load_strict(show: str, dir: str = DECISIONS_DIR) -> dict:
@@ -1266,6 +1260,7 @@ def save(store: dict, show: str, dir: str = DECISIONS_DIR) -> bool:
             json.dump(store, f, ensure_ascii=False, indent=2, sort_keys=True)
             f.flush()
             os.fsync(f.fileno())
+        os.chmod(tmp, SIDECAR_MODE)  # mkstemp creates 0600; another user reading the store must not see it as empty
         try:
             with open(path, "rb") as f:
                 previous = f.read()
@@ -1277,6 +1272,7 @@ def save(store: dict, show: str, dir: str = DECISIONS_DIR) -> bool:
                 pf.write(previous)
                 pf.flush()
                 os.fsync(pf.fileno())
+            os.chmod(prev_tmp, SIDECAR_MODE)
             os.replace(prev_tmp, path + ".prev")
             prev_tmp = None
         os.replace(tmp, path)
@@ -1317,13 +1313,14 @@ def show_for(path: str, gloss_dir: str = GLOSSARY_DIR) -> str:
     return ""
 
 
-def decisions_for(path: str, gloss_dir: str = GLOSSARY_DIR, dir: str = DECISIONS_DIR) -> tuple:
+def decisions_for(path: str, gloss_dir: str = GLOSSARY_DIR, dir: str = DECISIONS_DIR, strict: bool = False) -> tuple:
     """``(store, show)`` for an episode path. Both are empty when nothing resolves.
 
     An absent DECISIONS_DIR is the pre-existing state of every install and costs nothing:
-    the caller gets {} and falls through to accept_repair, which is today's behaviour."""
+    the caller gets {} and falls through to accept_repair, which is today's behaviour.
+    ``strict`` is for a caller that acts on the store: it raises StoreError (see load_strict)."""
     show = show_for(path, gloss_dir)
-    return (load(show, dir) if show else {}), show
+    return ((load_strict if strict else load)(show, dir) if show else {}), show
 
 
 def promote(gloss: dict, promoted: dict) -> tuple:

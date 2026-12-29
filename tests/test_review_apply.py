@@ -316,9 +316,8 @@ def test_cli_refuses_a_damaged_store_instead_of_applying_the_stale_loaded_one(tm
     raw = b'{"show": "Show A", "decisions": [{"orig": "alpha"'
     store_path = ddir / "Show A.json"
     store_path.write_bytes(raw)
-    stale = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
     monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
-    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (stale, "Show A"))
+    monkeypatch.setattr(decisions, "show_for", lambda *a, **k: "Show A")
 
     review_apply.main([str(tmp_path), "--apply"])
 
@@ -808,3 +807,28 @@ def test_waiting_state_serves_a_top_level_video_under_root_slash(tmp_path):
     os.utime(srt, (2000, 2000))
 
     assert review_apply.waiting_state(str(stem), root="/") == "waiting"
+
+
+def _unreadable_store(tmp_path, monkeypatch, kind):
+    """A store path that fails with something other than FileNotFoundError (ELOOP, root-safe): os.path.exists says False."""
+    ddir = tmp_path / "decisions"
+    if kind == "store":
+        ddir.mkdir()
+        os.symlink("Show A.json", ddir / "Show A.json")
+    else:
+        os.symlink("decisions", ddir)
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    monkeypatch.setattr(decisions, "show_for", lambda *a, **k: "Show A")
+
+
+@pytest.mark.parametrize("kind", ["store", "directory"])
+def test_cli_refuses_every_episode_when_the_store_looks_absent_but_is_unreadable(tmp_path, monkeypatch, capsys, kind):
+    stems = [_muxed(tmp_path, n, [{"start": 0.0, "end": 2.0, "text": "I saw spondum"}]) for n in ("ep1", "ep2")]
+    _unreadable_store(tmp_path, monkeypatch, kind)
+
+    review_apply.main([str(tmp_path), "--apply"])
+
+    out = capsys.readouterr().out
+    assert out.count("REFUSED") == 2 and '"refused": 2' in out, out
+    for stem in stems:
+        assert os.path.exists(stem + STAMP) and not os.path.exists(stem + SRT)

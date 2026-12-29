@@ -47,6 +47,7 @@ import fcntl
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 
@@ -130,6 +131,9 @@ def path_for(stem: str) -> str:
     return out_for(stem + SUFFIX)
 
 
+_WARNED_LOCKS: set = set()
+
+
 @contextlib.contextmanager
 def locked(stem: str):
     """Hold this episode's queue cross-process lock for an append or read-modify-write.
@@ -143,7 +147,11 @@ def locked(stem: str):
     try:
         fd = os.open(path_for(stem) + ".lock", os.O_CREAT | os.O_RDWR, SIDECAR_MODE)
         fcntl.flock(fd, fcntl.LOCK_EX)
-    except OSError:
+    except OSError as e:
+        lock = path_for(stem) + ".lock"
+        if lock not in _WARNED_LOCKS:
+            _WARNED_LOCKS.add(lock)
+            print(f"unresolved: {lock} could not be locked ({e}); writing without the queue lock", file=sys.stderr)
         if fd is not None:
             with contextlib.suppress(OSError):
                 os.close(fd)
@@ -491,6 +499,8 @@ def resolve_many(stem: str, updates: list) -> bool:
 
     ALL OR NOTHING on a bad index. A caller that miscounted would otherwise land some
     verdicts and not others, with nothing telling the reviewer which."""
+    if not updates:
+        return True  # nothing to mark; a rewrite here could replace an unreadable queue with an empty file
     with locked(stem):
         doc = items(stem)
         if any(not (0 <= i < len(doc)) for i, _a, _n in updates):

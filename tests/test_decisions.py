@@ -6,6 +6,7 @@ verdicts lived only as prose in `docs/Adversarial Reviews/`. These tests cover t
 that makes them software.
 """
 
+import os
 import random
 import threading
 import time
@@ -1310,3 +1311,11 @@ def test_random_histories_match_origin_main_unreviewed_and_use_the_episode_lates
                         f"shipped {shipped!r}, expected {expected!r}"
                     )
     assert saw_undated and saw_own and saw_no_own
+
+
+def test_save_keeps_the_store_and_its_previous_copy_readable_by_other_users(tmp_path):
+    for text in ("alpha", "beta"):
+        assert decisions.save(decisions.record({}, text, text + ".", "accept"), "Alpha Show", dir=str(tmp_path))
+
+    for name in ("Alpha Show.json", "Alpha Show.json.prev"):
+        assert os.stat(tmp_path / name).st_mode & 0o777 == 0o664, name
