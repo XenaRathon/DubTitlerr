@@ -831,6 +831,7 @@ def test_nonzero_exit_with_cuda_error_is_still_a_gpu_error(monkeypatch, tmp_path
         "error: no room left for one more request\n",
         "using CUDA\nerror: unknown request option\n",
         "ggml_cuda_init: found 1 CUDA devices\nerror: unknown request option\n",
+        "ggml_backend_cuda_init: using CUDA0\nerror: unknown request option\n",
     ],
 )
 def test_nonzero_exit_with_non_gpu_output_is_an_ordinary_value_error(monkeypatch, tmp_path, stderr):
@@ -871,6 +872,12 @@ def test_nonzero_exit_with_non_gpu_output_is_an_ordinary_value_error(monkeypatch
         "clEnqueueNDRangeKernel: CL_OUT_OF_RESOURCES",
         "CUDA OOM",
         "failed to initialize Vulkan",
+        "ggml_backend_cuda_init: failed to allocate context",
+        "ggml_gallocr_reserve_n: failed to allocate CUDA0 buffer of size 123",
+        "ggml_gallocr_reserve_n: failed to allocate Vulkan0 buffer of size 123",
+        "CUDA initialization failed",
+        "CUDA initialization error",
+        "CUDA kernel launch failed",
     ],
 )
 def test_real_gpu_failure_messages_are_still_gpu_errors(monkeypatch, tmp_path, stderr):
