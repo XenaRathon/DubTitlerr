@@ -69,3 +69,9 @@ Critic fix `1bf20e26`, seen failing before the change (**verified**): 8 tests (6
 8. **The wider #366 guard can hold a correction back:** an episode with prior repairs, no anchor, and a mix of ruled and unruled targets is now refused on every pass. The human wording is not delivered through repair until an anchor exists or `unanchored_repair` is set. This follows from counting ruled targets.
 9. **Rest of critic C2:** between the stamp removal and the second marker write, `common.delivery_state` can still read the episode as awaiting regeneration. Closing that needs `common.py` (outside `Owns:`).
 10. **Critic C4, not fixed:** Apply on a nonexistent stem under `OUTPUT_ROOT` leaves a new folder and an empty lock file (the critic's finding, not re-run here).
+
+### CI after merging `main`
+
+- Cause (**verified**): fixtures, not Apply. `test_review_apply_srt_write_normalizes_override_syntax` wrote a stamp with no `size`/`mtime`, and `web/tests/fixture_server.py` wrote neither a stamp nor a pending marker. Apply refuses both since #363. `common.write_stamp` and `scripts/migrate_write_v1_stamps.py` both record the identity.
+- Fix: the two fixtures gained a delivery identity; no product code changed.
+- After the fix: `python -m pytest -q` (project venv) exit 0; `npm run format:check`, `check`, `test`, `build` passed; `npm run test:browser` 318 passed (12 failed before); `ruff check .` clean; `procoder check` on the branch's Python files, 0 blocking.
