@@ -47,17 +47,22 @@ and `/healthz` to the Python server at `127.0.0.1:8842`.
    **Keep original** or **Override guard** (button or key) moves on to the next line that has no
    choice yet, and stays on the last line when none follows; **Write correction** stays put so
    you can type.
-5. **Save choices** records the batch. It does not rewrite media. A network or save failure
+5. The save button (**Save 2 choices**, counting what you staged) records the batch. It does not rewrite media. A network or save failure
    keeps your staged choices available in the tab. Partial failures are displayed; refresh
    reconciles successful choices against the server's authoritative queue.
 6. For an episode already muxed, **Apply saved decisions** is a separate confirmed action.
    It rebuilds sidecars and queues the existing merge loop to remux. It does not run a mux
    in the browser request. Existing timing/layout guards still apply.
 
-A decision saved from the queue is show-wide, keyed on the original/proposed text pair. **Shared lines**
+A decision saved from the queue is show-wide, keyed on the original/proposed text pair,
+except **Remove line**, which affects only that line in that episode. **Shared lines**
 lets you settle an admitted pair appearing in multiple episodes once. This first version
 has audio evidence on episode reviews, not the shared-line view. Use the episode inbox
 when a repeated line needs occurrence-specific listening.
+
+There is no automatic approval, bulk approval by risk category, or timing editor.
+Drafts live in memory, not durable storage: navigation warns before discarding them, but
+browser crashes can still lose unsaved choices. Save periodically.
 
 ## Check a whole episode
 
@@ -66,10 +71,6 @@ corrected or removed, and a correction or removal there changes that card only. 
 changes** lists saved work whose card the pipeline has since changed, each with a **Discard**
 button. **Declare fully reviewed** records that the episode has been checked. The steps are in
 [Review every line](wiki/How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed).
-
-There is no automatic approval, bulk approval by risk category, or timing editor.
-Drafts live in memory, not durable storage: navigation warns before discarding them, but
-browser crashes can still lose unsaved choices. Save periodically.
 
 ## Keyboard controls
 

@@ -87,7 +87,7 @@ the default output changed from muxing to a sidecar file.
 
 0.5.4 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. If you run your own compose file, add `stop_grace_period: 15m` to the `dubtitlerr` service first. Coming from an older version? Read the [0.5.3](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) notes and earlier too.
 
-- **Check a whole episode.** Review every spoken line and declare the episode fully reviewed ([how to](How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed), [#270](https://github.com/XenaRathon/DubTitlerr/issues/270)).
+- **Check a whole episode.** Review every spoken line and declare the episode fully reviewed. Saved changes whose line no longer exists are listed for you to discard ([how to](How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed), [#270](https://github.com/XenaRathon/DubTitlerr/issues/270)).
 - **Take back a queued request.** Administrators can [remove it](How-To-Guides.md#remove-a-queued-request) before it starts ([#45](https://github.com/XenaRathon/DubTitlerr/issues/45)).
 - **Safer redos.** A failed transcription, or a video replaced mid-transcription, no longer costs you the subtitle you had ([#369](https://github.com/XenaRathon/DubTitlerr/issues/369), [#368](https://github.com/XenaRathon/DubTitlerr/issues/368)).
 - **Stops wait for the current episode.** The supplied `compose.yaml` now allows 15 minutes ([#375](https://github.com/XenaRathon/DubTitlerr/issues/375)).

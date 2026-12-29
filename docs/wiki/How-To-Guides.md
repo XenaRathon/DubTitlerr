@@ -523,13 +523,13 @@ respellings. See [Why the queues are smaller](Why-It-Works-This-Way.md#why-the-q
 **Problem:** the review queue shows only the lines the pipeline doubted, and you want to check the whole episode.
 
 1. Open the episode on the review page. An episode with no queued repair, removal or review record is hidden by default; tick **Include episodes with nothing to review** to list every episode.
-2. Settle the queued lines first: choose a verdict for each and press **Save choices**.
+2. Settle the queued lines first: choose a verdict for each, then press the save button, which counts your choices (for example **Save 2 choices**).
 3. Press **Show all lines**. It lists every spoken line (signs and songs are not included). For a line outside the queue, choose **Accept**, **Write correction** and then **Save correction**, or **Remove line** and then **Remove this line**. These save at once. A queued line is marked **In review queue** and is decided in the queue.
 4. Press **Apply saved decisions** to put your corrections and removals into the subtitle.
 5. If **Stale saved changes** appears, the pipeline has since changed a card you had saved something for. Read each entry and press **Discard**. Nothing is dropped unless you do.
 6. Press **Declare fully reviewed** and confirm. Every spoken line is marked checked.
 
-A correction or removal made under **Show all lines** changes that one card. An identical line elsewhere, in this episode or another, stays as it was, including after later rebuilds. Verdicts from the queue still apply across the show. To undo a removal, use **Restore line** under **Removed lines**; removing a card also replaces any earlier correction on it, so restoring brings back the original wording.
+A correction or removal made under **Show all lines** changes that one card. An identical line elsewhere, in this episode or another, stays as it was, including after later rebuilds. Verdicts from the queue apply across the show, except **Remove line**, which affects only that line in that episode. To undo a removal, use **Restore line** under **Removed lines**; removing a card also replaces any earlier correction on it, so restoring brings back the original wording.
 
 **If Declare fully reviewed is disabled**, the reason is shown beside it: a queued line is still open, a correction does not fit its card, a stale saved change is listed, a saved change has not been applied yet, or the episode is already declared.
 
