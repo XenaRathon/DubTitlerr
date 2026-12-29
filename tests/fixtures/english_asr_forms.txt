@@ -1,4 +1,4 @@
-# English words for tests/test_glossary_additions.py: words wamerican lacks: wamerican-large entries with Zipf >= 2.0, and contractions without the apostrophe (wordfreq, CC BY-SA 4.0, filtered by SCOWL wamerican-large).
+# English words for tests/test_glossary_additions.py: words wamerican lacks: wamerican-large entries with Zipf >= 2.0, contractions without the apostrophe, and slang or British spellings no list carries (wordfreq, CC BY-SA 4.0, filtered by SCOWL wamerican-large).
 abba
 abies
 abigail
@@ -342,6 +342,7 @@ asexuality
 asker
 aspergillus
 aspirational
+asshat
 assignee
 assistive
 astragalus
@@ -1803,6 +1804,7 @@ discretely
 discriminative
 disequilibrium
 disestablishment
+dishonour
 disincentives
 disinfection
 disinvestment
@@ -5600,6 +5602,7 @@ sheerness
 sheeted
 sheila
 shelly
+shemale
 sher
 sherif
 shew
