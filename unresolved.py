@@ -557,6 +557,11 @@ def _render(i: int, e: dict) -> str:
 #       proposal); needing fixing says the ASR is wrong and the refused proposal should
 #       stand, which is `force`.
 #
+#   repair/decision_unfittable, verdict_unfittable -- the reviewer's own wording did not fit, so the card shows the ASR text
+#       and either answer drops that wording.
+#   repair/verdict_stale_proposal -- the model worded a ruled line differently. The card shows the outcome of the earlier
+#       ruling, so keeping it as-is must not undo that ruling: see _record_verdict for the approved wording.
+#
 # Recording `reject` for a "needs fixing" on both stages would silently invert the
 # reviewer's meaning on half of them.
 _CLI_VERDICT = {
@@ -565,30 +570,60 @@ _CLI_VERDICT = {
     ("repair", "rejected_name_invented"): {"k": "reject", "f": "force"},
     ("repair", "rejected_name_part"): {"k": "reject", "f": "force"},
     ("repair", "decision_unfittable"): {"k": "reject", "f": "reject"},
+    ("repair", "verdict_unfittable"): {"k": "reject", "f": "reject"},
+    ("repair", "verdict_stale_proposal"): {"k": "reject", "f": "force"},
 }
+
+# The only rows an answer may resolve with nothing stored: none carries a proposal, so there is no pair to key a verdict on.
+# Every other row is stored or stays pending; `verdict_owed` has no proposal either, but a human's ruling is still owed on it.
+_NOTHING_TO_STORE = (("repair", "no_reference"), ("repair", "llm_empty"), ("punctuation", "llm_empty"))
 
 
 def _record_verdict(stem: str, e: dict, ans: str, note: str) -> bool:
-    """Persist the CLI's answer as a real verdict. True when it is safely stored.
+    """Persist the CLI's answer as a real verdict. True when the entry may be resolved.
 
-    Returns True for an entry there is nothing to store -- `no_reference` and `llm_empty`
-    carry no proposal, so they have no pair to key on and were never decisions in the first
-    place. False means a verdict was WANTED and could not be written, which must stop the
-    entry being marked resolved: a review that silently discards the human's decision is
-    worse than one that errors, because the human believes the line is settled."""
-    verdict = _CLI_VERDICT.get((str(e.get("stage", "")), str(e.get("reason", ""))), {}).get(ans)
-    if not verdict or not e.get("proposed_text"):
+    That is when the verdict is safely stored, or the row is listed in _NOTHING_TO_STORE. False leaves it pending: a review
+    that silently discards the human's decision is worse than one that errors, because the human believes the line is
+    settled.
+
+    The verdict is scoped to this episode and to every card the line is on, as the review page scopes one, so it is not
+    outranked by an older episode verdict."""
+    kind = (str(e.get("stage", "")), str(e.get("reason", "")))
+    proposed = e.get("proposed_text")
+    if not proposed and kind in _NOTHING_TO_STORE:
         return True
+    verdict = _CLI_VERDICT.get(kind, {}).get(ans)
+    if not verdict or not proposed:
+        print("  NOT SAVED: this entry cannot be settled here and stays pending; rule on the line in the review page")
+        return False
+    text = ""
+    if kind == ("repair", "verdict_stale_proposal") and ans == "k" and e.get("approved_text"):
+        verdict, text = "correct", e["approved_text"]
     show = show_for(stem)
     if not show:
         print("  NOT SAVED: cannot resolve a show for this episode — check GLOSSARY_DIR")
         return False
     ddir = decisions.DECISIONS_DIR
+    orig = e.get("original_text", "")
+    episode = os.path.abspath(stem)
     try:
         with decisions.locked(show, ddir):
-            store = decisions.record(
-                decisions.load_strict(show, ddir), e.get("original_text", ""), e["proposed_text"], verdict, note=note
-            )
+            store = decisions.load_strict(show, ddir)
+            for line_start in card_starts(stem).get(decisions.key(orig)) or [None]:
+                store = decisions.record(
+                    store,
+                    orig,
+                    proposed,
+                    verdict,
+                    text=text,
+                    note=note,
+                    episode=episode,
+                    line_start=line_start,
+                    clear_removals=False,
+                )
+                if decisions.lookup_scoped(store, orig, proposed, episode=episode, line_start=line_start) is None:
+                    print("  NOT SAVED: the verdict for this line could not be stored")
+                    return False
             if not decisions.save(store, show, ddir):
                 print(f"  NOT SAVED: the verdict for this line could not be written to {ddir}")
                 return False
