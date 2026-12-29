@@ -5161,3 +5161,47 @@ def test_publish_backfill_dry_run_fails_when_one_show_cannot_be_listed(tmp_path)
     assert proc.returncode != 0, proc.stdout + proc.stderr
     assert "One Pace - S01E01" in proc.stdout and "FAILED to list backfill for Broken Show" in proc.stderr
     assert (_tree_snapshot(subs), _tree_snapshot(media)) == before
+
+
+def _undated_corrections(*wordings):
+    store = {}
+    for proposed, wording in zip(("proposal A", "proposal B"), wordings, strict=True):
+        decisions.record(store, "Hello world", proposed, "correct", text=wording)
+        del store["decisions"][-1]["at"]
+    return store
+
+
+def test_agreeing_undated_corrections_check_the_published_line(tmp_path):
+    ep = _record_ep(_paths(tmp_path)[0])
+    _redeliver(ep, [(0.0, 2.0, "Human wording"), (3.0, 5.0, "Second line")])
+    _save_store(_paths(tmp_path)[3], _undated_corrections("Human wording", "human wording"))
+
+    assert _run_export(tmp_path) == 0
+
+    assert [line["checked"] for line in _record(tmp_path)["lines"]] == [True, False]
+
+
+def test_agreeing_undated_corrections_publish_an_older_text_version(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path, sidecar=_delivered_sidecar(".ass", [(0.0, 2.0, "Human wording")]))
+    store = _undated_corrections("Human wording", "human wording")
+
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [ep]
+
+
+@pytest.mark.parametrize("wordings", [("Other wording", "Human wording"), ("Human wording", "Other wording")])
+def test_disagreeing_undated_corrections_decide_nothing(tmp_path, wordings):
+    import tools.export_subtitles as es
+
+    media = _paths(tmp_path)[0]
+    ep = _record_ep(media)
+    _redeliver(ep, [(0.0, 2.0, "Human wording"), (3.0, 5.0, "Second line")])
+    store = _undated_corrections(*wordings)
+    _save_store(_paths(tmp_path)[3], store)
+
+    assert _run_export(tmp_path) == 0
+    assert not any(line["checked"] for line in _record(tmp_path)["lines"])
+
+    old = _old_text_episode(tmp_path / "old", sidecar=_delivered_sidecar(".ass", [(0.0, 2.0, "Human wording")]))
+    assert es.episode_text_changed_by_review(old, store) is False
