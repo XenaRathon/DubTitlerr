@@ -21,24 +21,50 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-gnames, branch feat/glossary-name
 
 ## Result
 
-Fixed the reviewer's R1, R2, R3 and R5 in commits `4062ef19` and `354db346` (not pushed): 250 names and 98 phrases remain added (were 378 and 159). Criterion 2 is still not met: the glossary audit exits 1 on findings that predate this task (R4). Dub spellings are not checked against dub subtitles (**unverified**).
+Removed 9 ordinary-word names that predate this task (commit `49e9e5c8`, not pushed) and kept the other 11 the audit reported. Criterion 2 is still not met as written: the audit exits 1 on those 11 keeps, and `procoder check` exits 1 on the unchecked Frieren JSON. The reviewer's R1, R2, R3 and R5 were fixed earlier (`4062ef19`, `354db346`): 250 names and 98 phrases remain added. Dub spellings are not checked against dub subtitles (**unverified**).
+
+### Cleanup of pre-existing names (R4, part of #230)
+
+The call on each entry is my judgement from the glossary's own phrases and the show's premise; how often dub dialogue says the word alone is **unverified**.
+
+| Glossary                    | Removed                  | Why                                                 | Still carried by                                             |
+| --------------------------- | ------------------------ | --------------------------------------------------- | ------------------------------------------------------------ |
+| Cowboy Bebop                | Black, Syndicate         | Jet Black's surname, rarely used alone; common noun | Jet Black, European syndicate, Red Dragon Crime Syndicate    |
+| Reborn as a Vending Machine | Association, Hunters     | fragment; plain plural noun                         | Hunter Association (nothing else carries the plural Hunters) |
+| Spy x Family                | Academy, Princess, Thorn | fragments                                           | Eden Academy, Princess Lorelei, Thorn Princess               |
+| Trigun, Trigun Stampede     | Millions                 | only part of Millions Knives                        | Millions Knives                                              |
+
+| Glossary         | Kept (audit still reports it) | Why                                        |
+| ---------------- | ----------------------------- | ------------------------------------------ |
+| Cowboy Bebop     | Swordfish, Valentine          | Spike's ship; Faye's surname               |
+| Fire Force       | pyrokinetic                   | setting term, lowercase curated vocabulary |
+| My Hero Academia | Toga                          | character                                  |
+| Spy x Family     | Bond, Briar, Forger           | the dog; two family names                  |
+| Lain             | Wired, Knights                | the network and the hacker group           |
+| Both Trigun      | Stampede                      | Vash's epithet; no phrase carries it       |
+
+- The five removed names that were in `verified` and not yet flagged (Black, Syndicate, Association, Academy, Princess) are now in `flagged` as `common-word`. Without that, `test_the_committed_glossaries_hold_the_invariant` fails.
+- `tests/test_glossary_cleanup.py` (new) pins the removed and kept names. It failed on 5 glossaries before the removal.
+- `test_additions_do_not_exempt_common_words_from_loop_removal` now counts the removed names in its baseline. `millions` and `thorn` are still exempt from loop removal through Millions Knives and Thorn Princess, as they were before this task.
+- `correct()` gives the same output with and without the removed names, on each removed word and its full terms, under both word lists.
 
 ### Escalations
 
-1. **R4, criterion 2:** decide: revise it to "no new findings", or authorise cleaning the 20 existing audit entries. I did not touch them, since the task says not to change what existing entries mean.
-2. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
-3. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
-4. **Short names and `correct()` (`glossary.py`, outside `Owns:`):** many removed names are real dub names (`Andy`, `Enji`, `Shinso`, `Viktor`). Fuzzy and phonetic matching rewrites ordinary words towards them. A names list that is prompt-only would keep them.
-5. **Limit of the check:** it covers words above a frequency floor. Under the full word list, 58 (word, glossary) rewrites remain across the 113,864 lowercase `wamerican-large` words, on rare ones such as `quadroon` -> `Katerina` and `soothsay` -> `Cithis`.
-6. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
-7. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
-8. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
-9. **Licence, your call:** the two corpus files are about 29,000 lines derived from `wordfreq` (CC BY-SA 4.0) and SCOWL, committed to a public repo. They are unfiltered and contain slurs.
-10. `gh issue view` was unavailable to the first pass (403); #353 was read from the public API.
+1. **Criterion 2, your call:** accept the 11 kept audit findings and the Frieren `unchecked` exit, or revise the criterion. `glossary_audit.py` has no exemption for verified or curated names, so any real name without its own wiki page or redirect keeps it at exit 1.
+2. **#230 conflicts with this cleanup:** its criterion says verified and curated names are kept, and `share_copy` keeps them. These glossaries are curated, so I removed names on the dispatch instruction instead. Only the shipped glossaries changed; the contribution-cleaning criterion of #230 is untouched.
+3. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
+4. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
+5. **Short names and `correct()` (`glossary.py`, outside `Owns:`):** many removed names are real dub names (`Andy`, `Enji`, `Shinso`, `Viktor`). Fuzzy and phonetic matching rewrites ordinary words towards them. A names list that is prompt-only would keep them.
+6. **Limit of the check:** it covers words above a frequency floor. Under the full word list, 58 (word, glossary) rewrites remain across the 113,864 lowercase `wamerican-large` words, on rare ones such as `quadroon` -> `Katerina` and `soothsay` -> `Cithis`.
+7. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
+8. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
+9. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
+10. **Licence, your call:** the two corpus files are about 29,000 lines derived from `wordfreq` (CC BY-SA 4.0) and SCOWL, committed to a public repo. They are unfiltered and contain slurs.
+11. `gh issue view` returns 403 or 401 from this seat; #353 and #230 were read from the public API.
 
 ### What changed
 
-- `glossaries/*.json` (15 files): against `4ac0bef4`, entries are only appended.
+- `glossaries/*.json` (15 files): against `4ac0bef4`, entries are appended, except the 9 removals and their `flagged` records above.
 - `tests/fixtures/glossary_additions_353.json`: per glossary, the wiki API and each added term with the wiki title or redirect that carries it.
 - `tests/fixtures/english_common_words.txt`, `english_asr_forms.txt`: the test corpus, from `wordfreq` (CC BY-SA 4.0) filtered by SCOWL. 21,870 common words, and 6,994 forms `wamerican` lacks, including apostrophe-less contractions, slang and British spellings.
 - `tests/test_glossary_additions.py`: new tests for rewrites, loop-removal exemption, prompt eviction and generic nouns.
@@ -80,7 +106,7 @@ Verification is unchanged: the term appears as whole words in a main-namespace t
 - **Words no list carries:** of the 60,000 most frequent `wordfreq` words, 9,412 are in neither list. Of the rewrites among them, `dishonour`, `asshat` and `shemale` were slang or British spellings (fixed: `Toshinori`, `Ashido`, `Shimelai` removed); the rest are proper names or foreign words.
 - **Reviewer's R1 examples:** all 22 words give the same output with and without the additions, under both the full and the bundled word list.
 - **Criterion 1:** the record has 15 keys matching `glossaries/*.json` (`test_record_covers_every_shipped_glossary`).
-- **Criterion 2, `procoder check`:** `--paths-from` over every file changed since `4ac0bef4`: `17 clean, 0 unformatted, 1 unchecked, 2 out of scope, 11 hygiene finding(s) (0 blocking)`. The unchecked file is the Frieren JSON, which a prettier ignore glob excludes.
-- **Criterion 2, audit:** `glossary_audit.py --titles` (fresh ns=0 titles, `wamerican` as `WORDLIST_PATH`) gives the same exit code and junk names before and after for all 15 files. Exit 1 on 8: Bebop (Black, Swordfish, Syndicate, Valentine), Fire Force (pyrokinetic), MHA (Toga), Vending Machine (Association, Hunters), Spy x Family (Academy, Bond, Briar, Forger, Princess, Thorn), Lain (Knights, Wired), both Trigun files (Millions, Stampede).
-- **Tests:** `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -n auto`: `7965 passed, 1 skipped`.
+- **Criterion 2, `procoder check`:** with `.venv/bin` on `PATH`, `--paths-from` over every file changed since `4ac0bef4`: `18 clean, 0 unformatted, 1 unchecked, 2 out of scope, 15 hygiene finding(s) (0 blocking)`, exit 1. The unchecked file is the Frieren JSON, which a prettier ignore glob excludes; I did not change tool config. Without `.venv/bin` on `PATH` the gate reports the python tests as failed.
+- **Criterion 2, audit:** `glossary_audit.audit()` on all 15 files, with `wamerican` 2020.12.07 as `WORDLIST_PATH` and each wiki's ns=0 titles including redirects: 20 findings before (matching the earlier count), 11 after, all listed as kept above. No added name is reported.
+- **Tests:** `PYTEST_XDIST_AUTO_NUM_WORKERS=8 .venv/bin/python -m pytest -n auto`: `7982 passed, 1 skipped`.
 - `glossary_verify.py` was not run (no local LLM backend), so the new terms are not in `verified`.
