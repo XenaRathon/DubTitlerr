@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import common
 import decisions
 import review_apply
 import review_record as rr
@@ -25,6 +26,7 @@ def _setup_episode(tmp_path, monkeypatch, cards, queue):
     season.mkdir(parents=True)
     stem = str(season / "Test Show - S01E01")
     Path(stem + ".mkv").write_bytes(b"fixture")
+    assert common.write_pending(stem, video=stem + ".mkv")
     Path(stem + rs.CONF_SUFFIX).write_text(json.dumps(cards))
     for entry in queue:
         unresolved.record(stem, **entry)
@@ -443,6 +445,7 @@ def test_an_open_queue_entry_only_marks_its_own_repeated_card_queued(tmp_path, m
 def _add_sibling_episode(stem, monkeypatch, cards=REPEATED_CARDS, name="Test Show - S01E02"):
     sibling = str(Path(stem).parent / name)
     Path(sibling + ".mkv").write_bytes(b"fixture")
+    assert common.write_pending(sibling, video=sibling + ".mkv")
     Path(sibling + rs.CONF_SUFFIX).write_text(json.dumps(cards))
     monkeypatch.setattr(rs, "known_stems", lambda: [stem, sibling])
     monkeypatch.setattr(rs, "_STEMS_CACHE", None)

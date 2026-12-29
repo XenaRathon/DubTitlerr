@@ -429,6 +429,7 @@ def _applyable_episode(tmp_path, name="Frieren - S01E05 - Title"):
     with open(stem + ".dubtitles.conf.json", "w") as f:
         json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
     open(stem + ".mkv", "w").close()
+    assert common.write_pending(stem, video=stem + ".mkv")  # as generate leaves a fresh build
     return root, stem
 
 

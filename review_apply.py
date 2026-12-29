@@ -949,6 +949,18 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["error"] = "the loose subtitle is older than the video; refusing to apply an old subtitle to a new release"
         return res
 
+    # Marker FIRST, before anything is written or removed (#363): the delivered sidecar can be the very file
+    # written below, and without a marker a dropped stamp leaves the episode held for regeneration. The marker
+    # binds the video the OLD stamp described, or an already-present marker when the stamp is gone (never a
+    # freshly statted replacement); mux writes the new stamp first and clears the marker after it.
+    stamp = stem + STAMP_SUFFIX
+    old_stamp = read_stamp(stamp)
+    if not write_pending(stem, stamp=old_stamp):
+        res["error"] = (
+            "could not write the pending-delivery marker (no video identity, or the folder is not writable),"
+            " so the change could not be delivered; the stamp and subtitle are unchanged"
+        )
+        return res
     _write_srt(common.out_for(stem + SRT_SUFFIX), out_rows, texts)
     # The stale .ass must go, or mux embeds it and ignores the srt just written -- and
     # merge_pass skips repair.py, so the verdict never reaches the video. Silent, because
@@ -958,12 +970,6 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["ass_dropped"] = True
     except OSError:
         pass
-    # Marker then stamp: the marker binds the video the OLD stamp described, or an already-present
-    # marker when the stamp is gone (never a freshly statted replacement), and is written before
-    # the stamp is dropped. mux writes the new stamp first and clears the marker after it.
-    stamp = stem + STAMP_SUFFIX
-    old_stamp = read_stamp(stamp)
-    write_pending(stem, stamp=old_stamp)
     # Before the stamp is gone, remove the delivered sidecar it proves is ours: once the stamp is dropped mux would
     # see it as a foreign file at the destination and rename our own subtitle to .bak (or leave a second one beside
     # the new delivery when the extension or OUTPUT_SUFFIX changed). A file somebody else rewrote is left alone.

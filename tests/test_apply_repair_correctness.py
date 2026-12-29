@@ -120,3 +120,36 @@ def test_an_exact_pair_in_this_episodes_queue_applies_a_ruling_from_another_epis
     _repair_env(monkeypatch, tmp_path, store)
     repair.process(ep2 + CONF)
     assert "Norway." in _read(ep2 + SRT)
+
+
+# --- #363 ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("suffix", [SRT, ASS])
+def test_apply_without_a_video_identity_errors_and_keeps_what_was_delivered(tmp_path, suffix):
+    stem = _episode(tmp_path, "ep1", [_card("No way.")])
+    with open(stem + STAMP, "w") as f:
+        json.dump({"muxed": True, "sidecar": "ep1" + suffix, "mode": "sidecar"}, f)
+    with open(stem + suffix, "w") as f:
+        f.write("delivered bytes")
+    stamp = _read(stem + STAMP)
+    store = _scoped("correct", stem)
+
+    res = review_apply.apply_episode(stem, store, apply=True)
+
+    assert "pending-delivery marker" in res["error"]
+    assert _read(stem + STAMP) == stamp and _read(stem + suffix) == "delivered bytes"
+    assert not store.get("review_applies") and "_review_apply" not in res
+    assert not (tmp_path / ("ep1" + (ASS if suffix == SRT else SRT))).exists()
+
+
+def test_the_review_page_gets_the_marker_error_from_apply(tmp_path, monkeypatch):
+    import review_server
+
+    stem = _episode(tmp_path, "ep1", [_card("No way.")])
+    with open(stem + STAMP, "w") as f:
+        json.dump({"muxed": True}, f)
+    monkeypatch.setattr(review_server, "_resolve", lambda s: stem)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (_scoped("correct", stem), "Show"))
+
+    assert "pending-delivery marker" in review_server.handle_apply("x")["error"]

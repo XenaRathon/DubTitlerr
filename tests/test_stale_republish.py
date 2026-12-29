@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -509,27 +510,21 @@ def test_review_apply_second_apply_after_replacement_keeps_the_old_marker(tmp_pa
     assert mux.process(video, apply=True) == "awaiting-regeneration"
 
 
-def test_review_apply_without_stamp_identity_writes_no_marker_and_holds(tmp_path, monkeypatch):
-    generate = _generate()
+def test_review_apply_without_stamp_identity_refuses_and_keeps_the_stamp(tmp_path):
     video, stem = _episode(tmp_path)
     with open(stem + CONF, "w") as f:
         json.dump([{"start": 0.0, "end": 2.0, "text": "I saw spondum"}], f)
     with open(stem + STAMP, "w") as f:
         json.dump({"muxed": True, "version": common.TEXT_VERSION}, f)
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    srt = stem + ".eng.dubtitles.srt"
+    before = Path(srt).read_bytes()
 
     res = review_apply.apply_episode(stem, store, apply=True)
-    assert res["changed"] == 1 and res["stamp_dropped"]
-    assert not os.path.exists(stem + PENDING)
-    assert common.pending_matches(stem, video) is False
-    assert common.delivery_state(stem) == "awaiting-regeneration"
-    assert mux.process(video, apply=True) == "awaiting-regeneration"
-    reason = common.delivery_hold_reason(stem)
-    assert reason and "stamp" in reason and "remove the sidecar" in reason
-    monkeypatch.setattr(generate, "read_words", lambda *a, **k: None)
-    assert "remove the sidecar" in (generate._held_unverified_reason(video) or "")
-    monkeypatch.setattr(generate, "read_words", lambda *a, **k: {"words": []})
-    assert generate._tier_for_file(video) == "text"
+
+    assert "pending-delivery marker" in res["error"] and not res.get("stamp_dropped")
+    assert os.path.exists(stem + STAMP) and not os.path.exists(stem + PENDING)
+    assert Path(srt).read_bytes() == before
 
 
 def test_reapply_glossary_second_apply_after_replacement_keeps_the_old_marker(tmp_path, monkeypatch):

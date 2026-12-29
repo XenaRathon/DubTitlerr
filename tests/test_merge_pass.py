@@ -753,6 +753,7 @@ def test_sweep_off_skips_a_queued_episode_whose_video_was_replaced_after_apply(t
     store = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
 
+    assert common.write_pending(stem, video=str(video))
     applied = rs.handle_apply(stem)
     assert applied["changed"] == 1 and applied["queued"] is True, applied
 
