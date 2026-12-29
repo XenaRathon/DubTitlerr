@@ -1,6 +1,8 @@
 """The watch gate. Its failure mode is not crashing -- it is returning a confident,
 correctly-sorted, incomplete list, which is what each source does on its own."""
 
+import importlib
+
 import pytest
 
 import watch_queue as wq
@@ -286,3 +288,11 @@ def test_a_failed_plex_show_lookup_keeps_the_bare_title(monkeypatch):
     monkeypatch.setattr(wq, "PLEX_TOKEN", "t")
     monkeypatch.setattr(wq, "_get", fake_get)
     assert wq.from_plex(0) == {"One Pace": 400}
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", "7"), ("   ", "7"), (" 9 ", "9")])
+def test_plex_section_is_stripped_and_blank_falls_back_to_the_default(monkeypatch, value, expected):
+    with monkeypatch.context() as m:
+        m.setenv("PLEX_SECTION", value)
+        assert importlib.reload(wq).PLEX_SECTION == expected
+    importlib.reload(wq)  # restore ambient config for the rest of the session

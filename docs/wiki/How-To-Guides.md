@@ -164,6 +164,16 @@ softly: it starts no new work, lets the unit already running finish, and exits 0
    docker stop -t 900 dubtitle-builder
    ```
 
+   The supplied `compose.yaml` sets `stop_grace_period: 15m` on the `dubtitlerr` service, so `docker compose stop` and `docker compose restart` wait for the unit in flight. If you run your own compose file, add that under the same service:
+
+   ```yaml
+   services:
+     dubtitlerr:
+       stop_grace_period: 15m
+   ```
+
+   Compose's default is 10 seconds, which sends SIGKILL mid-transcription and can leave a `.dubtitles.fail` marker.
+
 2. Check how it ended. The exit code is 0 after a soft stop and 137 if the grace ran out and
    SIGKILL landed. The container log ends with `soft stop complete`.
 

@@ -1046,3 +1046,90 @@ def test_sweep_off_a_queued_episode_keeps_every_step_path_within_its_episode_or_
         assert not (untouched.parent / (untouched.name + ".eng.dubtitles.ass")).exists()
         assert not (untouched.parent / (untouched.name + ".dubtitles.done")).exists()
         assert not (untouched.parent / (untouched.name + ".dubtitles.stages.json")).exists()
+
+
+def test_colon_separated_merge_roots_walks_every_root(tmp_path, monkeypatch):
+    """MERGE_ROOTS is a colon list in the docs and Python stages; merge_pass.sh must visit each root."""
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    app = _stub_app(tmp_path)
+    bindir = _fake_bin(tmp_path, "mkvmerge")
+    _fake_bin(tmp_path, "ffmpeg")
+    roots = []
+    for dirname, show, ep in (("libA", "ShowA", "epA"), ("libB", "ShowB", "epB")):
+        root = tmp_path / dirname
+        folder = root / show
+        folder.mkdir(parents=True)
+        (folder / f"{ep}.mkv").write_text("")
+        (folder / f"{ep}.eng.dubtitles.srt").write_text("")
+        common.write_pending(str(folder / ep), str(folder / f"{ep}.mkv"))
+        roots.append(str(root))
+    calls = tmp_path / "calls.log"
+    calls.write_text("")
+    env = dict(os.environ)
+    env["PATH"] = bindir + os.pathsep + env["PATH"]
+    env.update(
+        MERGE_ROOTS=":".join(roots),
+        APP_DIR=str(app),
+        PYTHONPATH=_REPO,
+        CALLLOG=str(calls),
+        CONFIG_DIR=str(tmp_path / "nocfg"),
+    )
+    res = subprocess.run(["/bin/sh", MERGE_PASS], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    entries = calls.read_text().splitlines()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert entries == ["repair epA", "signs epA", "mux epA", "repair epB", "signs epB", "mux epB"], (
+        entries,
+        res.stdout,
+        res.stderr,
+    )
+
+
+def _two_colon_roots(tmp_path):
+    """Two library roots with one pending episode each, plus the stubbed APP_DIR and call log."""
+    app = _stub_app(tmp_path)
+    bindir = _fake_bin(tmp_path, "mkvmerge")
+    _fake_bin(tmp_path, "ffmpeg")
+    roots = []
+    for dirname, show, ep in (("libA", "ShowA", "epA"), ("libB", "ShowB", "epB")):
+        root = tmp_path / dirname
+        folder = root / show
+        folder.mkdir(parents=True)
+        (folder / f"{ep}.mkv").write_text("")
+        (folder / f"{ep}.eng.dubtitles.srt").write_text("")
+        common.write_pending(str(folder / ep), str(folder / f"{ep}.mkv"))
+        roots.append(str(root))
+    calls = tmp_path / "calls.log"
+    calls.write_text("")
+    env = dict(os.environ)
+    env["PATH"] = bindir + os.pathsep + env["PATH"]
+    env.update(
+        APP_DIR=str(app),
+        PYTHONPATH=_REPO,
+        CALLLOG=str(calls),
+        CONFIG_DIR=str(tmp_path / "nocfg"),
+    )
+    return roots, calls, env
+
+
+def test_stop_flag_during_first_root_does_not_start_the_next_root(tmp_path, monkeypatch):
+    """The parent root loop must honour the soft stop between roots, not launch root B."""
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    roots, calls, env = _two_colon_roots(tmp_path)
+    flag = tmp_path / "stop.flag"
+    env.update(MERGE_ROOTS=":".join(roots), STOP_FLAG=str(flag), STUB_STOP_AFTER="repair")
+    res = subprocess.run(["/bin/sh", MERGE_PASS], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    entries = calls.read_text().splitlines()
+    assert res.returncode == 0, res.stdout + res.stderr
+    assert entries == ["repair epA", "signs epA"], (entries, res.stdout, res.stderr)
+    assert res.stdout.count("MERGE_PASS_DONE") == 1, res.stdout
+    assert "MERGE PASS STOPPED" in res.stdout
+
+
+@pytest.mark.parametrize("roots", [":", "::"])
+def test_delimiter_only_merge_roots_is_a_configuration_error(tmp_path, roots):
+    """An empty colon list names no root: fail loudly instead of exiting 0 after doing nothing."""
+    env = dict(os.environ)
+    env.update(MERGE_ROOTS=roots, APP_DIR=str(tmp_path), PYTHONPATH=_REPO, CONFIG_DIR=str(tmp_path / "nocfg"))
+    res = subprocess.run(["/bin/sh", MERGE_PASS], env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=60)
+    assert res.returncode != 0, res.stdout + res.stderr
+    assert "MERGE_ROOTS" in res.stdout + res.stderr

@@ -42,7 +42,10 @@ review-only container started with `--entrypoint python3 /app/review_server.py`,
 is PID 1 and an unhandled SIGTERM would otherwise be dropped by the kernel. The flag is
 deleted at startup, so a stopped container that you start again runs normally. `docker stop`
 sends SIGKILL once its `-t` grace period is over (10 seconds by
-default), so set `-t` above your longest single unit of work. Inside the glossary steps,
+default), so set `-t` above your longest single unit of work. The supplied `compose.yaml` sets
+`stop_grace_period: 15m` on the `dubtitlerr` service, which `docker compose stop` and `docker compose
+restart` honour; an operator with their own compose file must add `stop_grace_period: 15m` under that
+service. Inside the glossary steps,
 `mine_glossary.py`, `glossary_acquire.py` and `glossary_verify.py` also check the flag between
 episodes, terms and escalation pairs. Releases up to 0.2.2 check it only before a glossary step
 starts, so an acquire step runs to its end or to `ACQUIRE_TIMEOUT`.

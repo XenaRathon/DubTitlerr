@@ -14,7 +14,7 @@ if not base:
 tok = os.environ.get("PLEX_TOKEN", "")
 if not tok:
     sys.exit("PLEX_TOKEN not set")
-sec = os.environ.get("PLEX_SECTION", "7")
+sec = os.environ.get("PLEX_SECTION", "").strip() or "7"
 path = os.environ.get("PLEX_PATH", "")
 q = "?X-Plex-Token=" + tok + ("&path=" + urllib.parse.quote(path) if path else "")
 url = f"{base}/library/sections/{sec}/refresh{q}"
