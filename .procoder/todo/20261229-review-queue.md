@@ -21,7 +21,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batcha, branch fix/review-queue (
 
 ## Result
 
-#364, #365, #378 and #381 are fixed on `fix/review-queue`, each with tests. The full suite and the procoder gate pass. Nothing is pushed.
+#364, #365, #378 and #381 are fixed on `fix/review-queue`, each with tests. The critic's two should-fix findings on 5242b704 (C1, C2) are fixed in a757f4b5. The full Python suite and the procoder gate pass. Nothing is pushed.
 
 ### What changed
 
@@ -31,7 +31,19 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batcha, branch fix/review-queue (
 - `web/src/review.ts`, `web/src/App.svelte`: a staged Remove decides which occurrence is shown and played; accepted choices are unstaged after Save; Listen sends the card's start.
 - Tests: `test_review_field_types.py`, `test_review_queue_changed.py`, `test_unresolved_cli_verdicts.py`, an addition to `test_review_workspace_audio.py`, `review.test.mjs`, `browser/review-occurrences.spec.ts`.
 
-### Evidence
+### Critic fixes (a757f4b5)
+
+- C1: a queue row with source timing that matches no card now stays pending, in `--review` (`unresolved.py`, new `is_timed`) and in `/api/decide` (`review_server.py`, per-item error). This covers a timed row whose cards are all removed. A row with no timing still takes a verdict with no `line_start`.
+- `test_queue_timing_that_matches_no_card_does_not_spill_onto_twins` asserted the old behaviour (an unmatched timed row saved with no `line_start`, which reaches both twins). It now asserts an error and a pending row.
+- C2: clearing or replacing a staged Remove drops the clip when the shown occurrence changes (`web/src/App.svelte`, `releaseAudio`). Saving a removal already dropped it.
+- `/api/shared` still records a verdict with no `line_start` for an episode with no matching card: a shared verdict covers every occurrence.
+- C3 (queue cache filled outside the write lock) and C4 (`line_start=True` on a direct call, not reachable over HTTP) are unchanged.
+- Verified: `tests/test_review_timed_row_scope.py` had 30 failing cases before the fix; the two new specs in `review-occurrences.spec.ts` failed on desktop and mobile before it.
+- Verified: `uv run --frozen --extra dev pytest -n 8`: 7797 passed, 1 skipped.
+- Verified: in `web/`, `npm test` 131 pass, `npm run check` 0 errors and 0 warnings, `npm run format:check` clean, `npx playwright test` on every spec except `review-all-lines.spec.ts` (it overwrites the team screenshots): 298 passed.
+- Verified: `procoder check --paths-from <changed files>`: 0 blocking; the one unformatted file it named was formatted before the commit.
+
+### Evidence (first round)
 
 Issues fixed with tests (verified):
 
@@ -64,10 +76,12 @@ No blocking gate finding (verified):
   - `unresolved.py --review` no longer marks a row resolved without storing the answer.
   - An episode page loads after the pipeline changes its queue.
   - Removing one occurrence of a repeated line shows and plays the occurrence it removes, and leaves nothing staged after Save.
+  - A queued line whose timing matches no card stays pending instead of taking a verdict for the whole episode.
 
   ### Contract changes
   - `/api/decide`, `/api/shared` and `/api/lines` return a per-item error for a non-string `text`, `note` or `reason`.
   - `/api/audio` accepts an optional `line_start`.
+  - `/api/decide` returns a per-item error for a timed queue row that matches no card and has no `line_start`.
   ```
 
 - The API docs (outside Owns) may need the two contract changes above.
