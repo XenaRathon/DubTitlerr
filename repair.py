@@ -1361,9 +1361,9 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
     `reject` and unresolvable cases keep the ASR text and stay owed and visible.
 
     Outside that episode's own resolved queue, only `correct`/`force` wording is rescued,
-    from this episode's scoped ruling or, by orig alone, from a ruling with no episode scope
-    (or an exact pair in this episode's queue); any other such verdict counts as owed. A
-    ruling scoped to another episode never applies by text (#361).
+    from this episode's scoped ruling or, by orig alone, from a ruling with no episode scope;
+    any other such verdict counts as owed. A ruling scoped to another episode never applies
+    (#361).
 
     Returns the summary bucket this card belongs in, or None when nothing was stored and the
     caller keeps its own. "owed" is the outcome that must never be silent again: a human had
@@ -1408,7 +1408,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
     # Outside this episode's own resolved queue: this episode's scoped ruling if it has one,
     # else only rulings that may answer by text alone (#361).
     own = decisions.ruling_for_card(store, c["text"], stem, c.get("start"), c.get("end"))
-    visible = review_apply.text_visible_store(store, c["text"], stem, unresolved.items(stem) if queued is None else queued)
+    visible = review_apply.text_visible_store(store, c["text"])
     if own is None:
         text = decisions.corrected_text(visible, c["text"]) or decisions.forced_text(visible, c["text"])
     else:
@@ -1646,6 +1646,7 @@ def _process_episode(conf_path):
     # a file read, and the per-card path already pays a network round-trip per LLM call.
     # An absent or unreadable store is {} -- every install that has never reviewed anything.
     store, _ = decisions.decisions_for(video)
+    store = review_apply.episode_store(store, stem)  # another episode's ruling never reaches this one (#361)
     # Snapshot this episode's own queue BEFORE this run rewrites the srt or appends to the
     # queue: original-only ruling application is allowed only for lines this episode's own
     # queue has already resolved (source_start matching when recorded).

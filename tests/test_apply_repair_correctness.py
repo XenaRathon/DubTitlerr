@@ -49,6 +49,13 @@ def _repair_env(monkeypatch, tmp_path, store, reply=""):
     monkeypatch.setattr(repair, "llm", reply if callable(reply) else lambda prompt, model=None: reply)
 
 
+def _asr_episode(tmp_path, name):
+    stem = _episode(tmp_path, name, [_card(ASR, logprob=-0.6)])
+    with open(stem + SRT, "w") as f:
+        f.write("")
+    return stem
+
+
 def _read(path):
     with open(path) as f:
         return f.read()
@@ -109,17 +116,69 @@ def test_a_show_wide_correction_applies_everywhere(tmp_path, monkeypatch):
     assert "Norway." in _read(ep2 + SRT)
 
 
-def test_an_exact_pair_in_this_episodes_queue_applies_a_ruling_from_another_episode(tmp_path, monkeypatch):
+@pytest.mark.parametrize("resolved", [False, True], ids=["open-row", "resolved-row"])
+def test_a_queue_row_naming_the_same_pair_does_not_let_another_episodes_ruling_in(tmp_path, monkeypatch, resolved):
     ep1 = str(tmp_path / "ep1")
     ep2 = _episode(tmp_path, "ep2", [_card("No way.", logprob=-0.6)])
     unresolved.record(ep2, "repair", "rejected_guard", original_text="No way.", proposed_text="No day.", source_start=0.0)
+    if resolved:
+        unresolved.resolve(ep2, 0, accept=False)
     store = _scoped("correct", ep1)
 
-    assert review_apply.apply_episode(ep2, store, apply=True)["changed"] == 1
-    assert "Norway." in _read(ep2 + SRT)
+    assert review_apply.apply_episode(ep2, store, apply=True)["changed"] == 0
     _repair_env(monkeypatch, tmp_path, store)
+    with open(ep2 + SRT, "w") as f:
+        f.write("")
     repair.process(ep2 + CONF)
-    assert "Norway." in _read(ep2 + SRT)
+    assert "Norway." not in _read(ep2 + SRT)
+
+
+ASR, FIX, TYPED = "we have to go know", "we have to go now", "we have to go, Norway"
+
+
+@pytest.mark.parametrize("verdict", ["correct", "force", "reject"])
+def test_repairs_model_loop_ignores_another_episodes_ruling_on_the_same_pair(tmp_path, monkeypatch, verdict):
+    ep1 = str(tmp_path / "ep1")
+    ep2 = _asr_episode(tmp_path, "ep2")
+    _repair_env(monkeypatch, tmp_path, _scoped(verdict, ep1, orig=ASR, proposed=FIX, text=TYPED), reply=FIX)
+
+    repair.process(ep2 + CONF)
+
+    assert FIX in _read(ep2 + SRT), "the model's own proposal is judged as if nobody had ruled"
+    assert not [e for e in unresolved.items(ep2) if e["reason"].startswith("verdict")]
+
+
+def test_another_episodes_ruling_on_a_different_proposal_is_not_reported_as_stale_here(tmp_path, monkeypatch):
+    ep1 = str(tmp_path / "ep1")
+    ep2 = _asr_episode(tmp_path, "ep2")
+    _repair_env(monkeypatch, tmp_path, _scoped("correct", ep1, orig=ASR, proposed="we had to go now", text=TYPED), reply=FIX)
+
+    repair.process(ep2 + CONF)
+
+    assert TYPED not in json.dumps(unresolved.items(ep2))
+
+
+def test_repairs_model_loop_still_honours_this_episodes_ruling_on_the_pair(tmp_path, monkeypatch):
+    stem = _asr_episode(tmp_path, "ep1")
+    _repair_env(monkeypatch, tmp_path, _scoped("correct", stem, orig=ASR, proposed=FIX, text=TYPED), reply=FIX)
+
+    repair.process(stem + CONF)
+
+    assert TYPED in _read(stem + SRT)
+
+
+def test_another_episodes_ruling_does_not_keep_a_removed_lines_queue_entry_closed(tmp_path, monkeypatch):
+    ep1 = str(tmp_path / "ep1")
+    ep2 = _asr_episode(tmp_path, "ep2")
+    unresolved.record(ep2, "repair_applied", "accepted", original_text=ASR, proposed_text=FIX, source_start=50.0)
+    unresolved.resolve(ep2, 0, accept=False)
+    store = _scoped("correct", ep1, orig=ASR, proposed=FIX, text=TYPED)
+    decisions.record(store, ASR, FIX, "remove", episode=ep2, line_start=50.0, line_end=52.0)
+    _repair_env(monkeypatch, tmp_path, store, reply=ASR)
+
+    repair.process(ep2 + CONF)
+
+    assert unresolved.items(ep2)[0]["resolved"] is False
 
 
 # --- #363 ----------------------------------------------------------------------------------

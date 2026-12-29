@@ -27,8 +27,7 @@ That is also why rebuilding from conf.json does not lose the LLM repairs or the 
 rulings: repair.py re-runs immediately afterwards, re-derives the machine repairs, ships the
 stored human outcome in the episode whose queue resolved the line, and records any
 unwelcome new proposal as `verdict_stale_proposal` for review instead of letting it ship.
-A ruling scoped to another episode reaches this one only as an exact (original,
-proposed) pair; see :func:`text_visible_store`.
+A ruling scoped to another episode never reaches this one; see :func:`episode_store`.
 
 A stale `.ass` is REMOVED. mux.sub_source prefers it over the srt (mux.py:296-302) and
 merge_pass only re-runs repair when no ass is present, so leaving one behind would re-mux
@@ -586,23 +585,26 @@ def queued_card_indices(cards: list, queue: list, episode: str | None = None) ->
     return queued
 
 
-def text_visible_store(store: dict, orig: str, stem: str, queued: list) -> dict:
-    """The decisions that may answer for ``orig`` on this episode by its text alone (#361).
+def episode_store(store: dict, stem: str) -> dict:
+    """``store`` without the decisions scoped to another episode (#361).
 
-    A ruling made on one episode's line applies there, resolved by episode and line start.
-    By text alone only a ruling with no episode scope applies, or one whose exact
-    (original, proposed) pair this episode's own queue names."""
-    o = decisions.key(orig)
-    paired = {
-        decisions.key(q.get("proposed_text", ""))
-        for q in queued
-        if isinstance(q, dict) and decisions.key(q.get("original_text", "")) == o and q.get("proposed_text")
-    }
+    decisions.lookup and for_orig match on text and ignore scope."""
     return {
+        **store,
         "decisions": [
-            e for e in decisions.for_orig(store, orig) if not str(e.get("episode") or "").strip() or e.get("proposed") in paired
-        ]
+            e
+            for e in store.get("decisions", [])
+            if isinstance(e, dict)
+            and (not str(e.get("episode") or "").strip() or decisions._same_episode(e.get("episode"), stem))
+        ],
     }
+
+
+def text_visible_store(store: dict, orig: str) -> dict:
+    """The decisions that may answer for ``orig`` by its text alone (#361): those with no
+    episode scope. A scoped ruling resolves by episode and line start, through
+    :func:`episode_card_ruling`."""
+    return {"decisions": [e for e in decisions.for_orig(store, orig) if not str(e.get("episode") or "").strip()]}
 
 
 def episode_card_ruling(store: dict, stem: str, card: dict, queued: list):
@@ -709,7 +711,7 @@ def plan_lines(
                         break
             # reject and unresolved rulings keep the original on screen.
         elif ruling is None:
-            visible = text_visible_store(store, orig, stem, queued)
+            visible = text_visible_store(store, orig)
             human = decisions.corrected_text(visible, orig) or decisions.forced_text(visible, orig) or ""
             if human:
                 desired = human
@@ -903,8 +905,8 @@ def _apply_episode(stem: str, store: dict, apply: bool, root: str | None) -> dic
             restored += 1
         want = orig
         # A ruling made on an episode's line applies only there; by text alone only show-wide
-        # rulings (and this queue's exact pairs) answer. A scoped ruling wins over both.
-        visible = text_visible_store(store, orig, stem, queued)
+        # rulings answer. A scoped ruling wins over them.
+        visible = text_visible_store(store, orig)
         wide = decisions.for_orig(visible, orig) if orig else []
         card_rule = episode_card_ruling(store, stem, c, queued) if orig else None
         if wide or card_rule:
