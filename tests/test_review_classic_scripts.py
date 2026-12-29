@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import threading
 import urllib.request
+from html.parser import HTMLParser
 
 import pytest
 
@@ -41,8 +42,28 @@ def root(tmp_path, monkeypatch):
     return str(tmp_path / "media")
 
 
+class _Scripts(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.inside, self.text = False, []
+
+    def handle_starttag(self, tag, attrs):
+        self.inside = tag == "script"
+
+    def handle_endtag(self, tag):
+        self.inside = False
+
+    def handle_data(self, data):
+        if self.inside:
+            self.text.append(data)
+
+
 def _script(page):
-    return re.search(r"<script>(.*)</script>", page, re.S).group(1)
+    parser = _Scripts()
+    parser.feed(page)
+    parser.close()
+    assert parser.text, "no script on the page"
+    return "".join(parser.text)
 
 
 @needs_node
