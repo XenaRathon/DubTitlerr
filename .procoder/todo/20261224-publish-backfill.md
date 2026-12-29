@@ -126,32 +126,33 @@ Round 3 addresses reviewer-42577d8 (S1). The wording fallback now matches only t
 
 ### Round after critic-df0a8ad (20261229)
 
-**Outcome:** all six critic findings and the two confirmed reviewer nits (N1, N2) are fixed or covered. Full suite 8122 passed, 1 skipped; gate 0 blocking; not pushed; nothing was run against a real library.
+**Outcome:** all six critic findings and the two confirmed reviewer nits (N1, N2) are fixed or covered. Full suite 8126 passed, 1 skipped; gate 0 blocking; not pushed; nothing was run against a real library.
 
-**What changed** (test `285a0cdf`, fix `238a0478`, docs `b4ee26e0`)
+**What changed** (test `285a0cdf`, fix `238a0478`, docs `b4ee26e0`; agreeing undated verdicts: test `19a0d226`, fix `567a054c`)
 
-- `tools/export_subtitles.py`: one `_ruling_in_force` per card (S2, S3), built on `decisions.ruling_for_card` and its tie rule, then legacy no-episode verdicts; a queued copy of a conf card no longer bypasses the card's ruling.
+- `tools/export_subtitles.py`: one `_ruling_in_force` per card (S2, S3), built on `decisions.ruling_for_card` and its tie rule, then legacy no-episode verdicts (undated ones count when their wording agrees, as before); a queued copy of a conf card no longer bypasses the card's ruling.
 - Same file: a `reviewed` entry with no record gets none (S1); the status protects without `--out` (N1); the output directory is created only when something is written (N2); queue reads create no `OUTPUT_ROOT` directory (reviewer N2).
 - `tools/publish_subtitles.sh`: the dry run lists the remaining shows, then exits non-zero if any failed (I1).
 - `tests/test_export_subtitles.py`, `docs/wiki/Reference.md`, `docs/AGENT-GUIDE.md`, `changelog.d/publish-backfill.md`: tests and docs for the above. No existing test was changed.
 
 **Evidence** (project venv on `PATH`, `-n 8`)
 
-- Red first: 11 new tests failed on `df0a8ad1` code (criterion 1: S3 and the queued copy; criterion 2: list tests; criterion 3: S1, S2), then 260 passed in `tests/test_export_subtitles.py`.
-- The guards that already passed fail under their mutants: `status = label`, the backfill `if reason:` -> `if False:` (reviewer N1), and no wording fallback for old `accept` entries: 1 failure each.
-- `python -m pytest -o addopts="" -q -n 8 tests` -> 8122 passed, 1 skipped, exit 0 (criteria 1-4; the warnings are from `tests/test_asr_spend.py`, not touched here).
+- Red first: 11 new tests failed on `df0a8ad1` code (criterion 1: S3 and the queued copy; criterion 2: list tests; criterion 3: S1, S2), then passed. `19a0d226` (agreeing undated wording, a regression of `238a0478` found before hand-back) fails 2 tests without `567a054c`; `tests/test_export_subtitles.py` now 264 passed.
+- Of the new cases that passed before the fix, three fail under their mutants (1 failure each): `status = label`, the backfill `if reason:` -> `if False:` (reviewer N1), and no wording fallback for old `accept` entries. The other two are not proof: the `("Alpha", "Hello world")` tie order is the companion of the order that did fail, and the `OUTPUT_ROOT` `sidecar` case cannot fail (its fixture already creates the mirror directory); the embedded-track case proves that fix.
+- `python -m pytest -o addopts="" -q -n 8 tests` -> 8126 passed, 1 skipped, exit 0 (criteria 1-4).
 - `git diff --name-only df0a8ad1 HEAD | procoder check --paths-from -` -> 6 clean, 0 unformatted, 0 blocking. `sh -n` and `shellcheck tools/publish_subtitles.sh` clean.
 - No commit hook is installed in this worktree, so the suite and gate were run by hand.
 
 **Judgement calls**
 
-- Several undated verdicts now decide nothing even when their wording agrees, as in `decisions.py`.
+- Undated verdicts on a card or scoped to an episode decide nothing when there are several, as in `decisions.py`.
 - An old `accept`/`force` without stored wording is still matched by its proposal; the resolver alone would have dropped it.
 - A queued line with no conf card no longer counts a line-scoped verdict (no timing to match).
 
 **Escalations**
 
 - Escalations 1-7 of the previous round stand; this is another review round (item 7).
+- Outside `Owns:`: `tests/test_repair_transport_retry.py:267` intermittently raises `IndexError` in a server thread (a suite warning, no failure).
 
 ## Review
 
