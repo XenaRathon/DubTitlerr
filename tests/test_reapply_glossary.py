@@ -8,6 +8,7 @@ dropped only after the sidecar is on disk, and an unreadable conf is reported ra
 than crashing the sweep.
 """
 
+import hashlib
 import json
 import os
 
@@ -134,11 +135,15 @@ def _episode_with_words(tmp_path, cards, stored_prompt, gloss):
     return stem, str(gdir)
 
 
-def test_show_for_matches_the_name_gen_loop_uses(tmp_path):
+def test_show_for_matches_the_name_gen_loop_uses(tmp_path, monkeypatch):
     """gen_loop.sh runs generate with SHOW_NAME="$show", the show DIRECTORY name. If this
     derived a different string, prompt_for() would produce a different prompt here than
     the one whisper actually got, and every episode would read as transcription-stale
     forever -- a permanent silent GPU queue."""
+    gdir = tmp_path / "glossaries"
+    gdir.mkdir()
+    (gdir / "One Pace.json").write_text(json.dumps(GLOSS), encoding="utf-8")
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
     season = tmp_path / "One Pace" / "Season 01"
     season.mkdir(parents=True)
     assert rg.show_for(str(season / "One Pace - S01E01")) == "One Pace"
@@ -194,3 +199,124 @@ def test_a_dry_run_still_reports_the_tier(tmp_path, monkeypatch):
     monkeypatch.setattr(rg, "GLOSSARY_DIR", gdir)
 
     assert rg.process(stem + rg.CONF_SUFFIX, apply=False, samples=[])["tier"] == "transcribe"
+
+
+def test_cues_are_wrapped_like_recreate_srt(tmp_path):
+    import reflow
+
+    text = "This is a very long subtitle line that has to wrap onto two balanced lines before muxing."
+    assert len(text) > reflow.MAX_LINE
+    expected = "1\n00:00:00,000 --> 00:00:01,500\n" + reflow.wrap_balance(text) + "\n\n"
+    assert rg.render_srt([{"text": text, "start": 0.0, "end": 1.5}]) == expected
+
+
+def test_an_edited_delivered_ass_is_kept_as_a_backup_and_the_srt_still_ships(tmp_path, monkeypatch):
+    stem, gdir = _episode(tmp_path, [{"text": "He used hockey", "start": 0.0, "end": 1.0}])
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", gdir)
+    ass = stem + rg.ASS_SUFFIX
+    delivered = "[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Dubtitles,,0,0,0,,as delivered\n"
+    with open(ass, "w") as f:
+        f.write(delivered)
+    st = os.stat(ass)
+    with open(stem + rg.STAMP_SUFFIX, "w") as f:
+        json.dump(
+            {
+                "muxed": True,
+                "mode": "sidecar",
+                "sidecar": os.path.basename(ass),
+                "sidecar_size": st.st_size,
+                "sidecar_mtime": st.st_mtime,
+            },
+            f,
+        )
+    edited = "[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Dubtitles,,0,0,0,,hand edited after delivery\n"
+    with open(ass, "w") as f:
+        f.write(edited)
+
+    res = rg.process(stem + rg.CONF_SUFFIX, apply=True, samples=[])
+
+    assert res["changed"] == 1
+    assert not os.path.exists(ass), "the stale .ass must leave the path mux prefers over the new .srt"
+    backups = [p for p in (ass + ".bak", ass + ".bak.1") if os.path.exists(p)]
+    assert backups, "the hand-edited subtitle was deleted instead of kept under a backup name"
+    assert open(backups[0]).read() == edited
+    assert os.path.exists(stem + rg.SRT_SUFFIX)
+    assert "He used Haki" in open(stem + rg.SRT_SUFFIX).read()
+    assert not os.path.exists(stem + rg.STAMP_SUFFIX)
+
+
+def test_flat_and_nested_layouts_resolve_the_show_glossary(tmp_path, monkeypatch):
+    gdir = tmp_path / "glossaries"
+    gdir.mkdir()
+    (gdir / "MyShow.json").write_text(json.dumps({"show": "MyShow", "hard_fixes": {"hockey": "Haki"}}))
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
+
+    flat = tmp_path / "library" / "MyShow" / "MyShow - 01"
+    flat.parent.mkdir(parents=True)
+    flat.with_suffix(rg.CONF_SUFFIX).write_text(json.dumps([{"text": "He used hockey", "start": 0.0, "end": 1.0}]))
+
+    nested = tmp_path / "library" / "MyShow" / "Arc" / "Season 2"
+    nested.mkdir(parents=True)
+    nested_stem = str(nested / "MyShow - S02E01")
+    with open(nested_stem + rg.CONF_SUFFIX, "w") as f:
+        json.dump([{"text": "He used hockey", "start": 0.0, "end": 1.0}], f)
+
+    assert rg.show_for(str(flat)) == "MyShow"
+    assert rg.show_for(nested_stem) == "MyShow"
+    assert rg.process(str(flat) + rg.CONF_SUFFIX, apply=False, samples=[])["changed"] == 1
+    assert rg.process(nested_stem + rg.CONF_SUFFIX, apply=False, samples=[])["changed"] == 1
+
+
+def test_a_missing_glossary_is_reported(tmp_path, monkeypatch, capsys):
+    empty = tmp_path / "empty_glossaries"
+    empty.mkdir()
+    stem, _gdir = _episode(tmp_path, [{"text": "He used hockey", "start": 0.0, "end": 1.0}])
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(empty))
+
+    res = rg.process(stem + rg.CONF_SUFFIX, apply=False, samples=[])
+
+    assert res["changed"] == 0
+    output = capsys.readouterr().out.lower()
+    assert "no glossary" in output
+    assert rg.show_for(stem) == ""
+
+
+def test_an_unmodified_ass_under_output_root_is_removed_without_a_backup(tmp_path, monkeypatch, capsys):
+    media = tmp_path / "media"
+    out = tmp_path / "out"
+    season = media / "Test" / "Season 01"
+    season.mkdir(parents=True)
+    stem = str(season / "Test - S01E01")
+    gdir = tmp_path / "glossaries"
+    gdir.mkdir()
+    with open(gdir / "Test.json", "w") as f:
+        json.dump(GLOSS, f)
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(out))
+    with open(stem + rg.CONF_SUFFIX, "w") as f:
+        json.dump([{"text": "He used hockey", "start": 0.0, "end": 1.0}], f)
+    built_ass = out / "Test" / "Season 01" / ("Test - S01E01" + rg.ASS_SUFFIX)
+    built_ass.parent.mkdir(parents=True)
+    built = b"[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Dubtitles,,0,0,0,,pipeline built\n"
+    built_ass.write_bytes(built)
+    st = built_ass.stat()
+    with open(stem + rg.STAMP_SUFFIX, "w") as f:
+        json.dump(
+            {
+                "muxed": True,
+                "mode": "sidecar",
+                "sidecar": built_ass.name,
+                "sidecar_size": st.st_size,
+                "sidecar_mtime": st.st_mtime,
+                "sidecar_sha256": hashlib.sha256(built).hexdigest(),
+            },
+            f,
+        )
+
+    res = rg.process(stem + rg.CONF_SUFFIX, apply=True, samples=[])
+
+    assert res["changed"] == 1
+    assert not built_ass.exists()
+    assert not os.path.exists(str(built_ass) + ".bak"), "an unmodified pipeline-built ass needs no backup"
+    assert "kept the edited" not in capsys.readouterr().out

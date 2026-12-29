@@ -139,6 +139,12 @@ _SCHEMA = (
         expires_at REAL
     )
     """,
+    """
+    CREATE TABLE store_meta(
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID
+    """,
 )
 
 # Filesystem types where SQLite WAL cannot be trusted: network filesystems and FUSE-based
@@ -529,6 +535,82 @@ def connect(path=None, *, environ=None):
             conn.close()
         raise
     return conn
+
+
+def _library_root(root):
+    """Canonical identity for a library root: same directory via symlink/relative form matches."""
+    return os.path.realpath(os.path.abspath(os.fspath(root)))
+
+
+def _stored_root(conn):
+    if conn is None:
+        return None
+    table = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='store_meta'").fetchone()
+    if table is None:
+        return None
+    row = conn.execute("SELECT value FROM store_meta WHERE key='library_root'").fetchone()
+    return row[0] if row is not None else None
+
+
+def _has_state_rows(conn):
+    if conn.execute("SELECT 1 FROM episodes LIMIT 1").fetchone() is not None:
+        return True
+    return conn.execute("SELECT 1 FROM artifacts LIMIT 1").fetchone() is not None
+
+
+def _write_root_binding(conn, root_key):
+    conn.execute("CREATE TABLE IF NOT EXISTS store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+    with transaction(conn):
+        conn.execute("INSERT INTO store_meta(key, value) VALUES ('library_root', ?)", (root_key,))
+
+
+def _check_or_bind_root(conn, root, *, action, bind, target):
+    """Refuse a command whose root differs from the database's bound root (#386).
+
+    import --apply establishes the bound root only for an unbound database with no state.
+    An unbound database that already holds episodes or artifacts is never bound implicitly:
+    its real root is unknown, so guessing one could delete or write another root's rows."""
+    root_key = _library_root(root)
+    stored = _stored_root(conn)
+    if stored is not None:
+        if root_key != stored:
+            raise StateStoreError(f"STATE_DB={target} is bound to library root {stored}; refusing to {action} {root_key}")
+        return root_key
+    if _has_state_rows(conn):
+        raise StateStoreError(
+            f"STATE_DB={target} is not bound to a library root and already holds state; "
+            f"refusing to {action} {root_key}. Bind it explicitly with "
+            f"`state_store bind {root_key} --db {target}`."
+        )
+    if action == "import":
+        if bind:
+            _write_root_binding(conn, root_key)
+        return root_key
+    if bind:
+        raise StateStoreError(
+            f"STATE_DB={target} is not bound to a library root; refusing to bind it implicitly during {action}. "
+            f"Bind it explicitly with `state_store bind {root_key} --db {target}`."
+        )
+    return root_key
+
+
+def bind_library(root, *, db=None):
+    """Explicitly bind STATE_DB to a library root; refuse a database bound to another root."""
+    target = os.fspath(db) if db is not None else db_path(os.environ)
+    if not os.path.isdir(os.fspath(root)):
+        raise StateStoreError(f"library root does not exist: {root}")
+    conn = connect(target, environ=os.environ)
+    try:
+        root_key = _library_root(root)
+        stored = _stored_root(conn)
+        if stored is not None:
+            if root_key != stored:
+                raise StateStoreError(f"STATE_DB={target} is bound to library root {stored}; refusing to bind {root_key}")
+            return {"db": target, "root": root_key, "bound": False}
+        _write_root_binding(conn, root_key)
+        return {"db": target, "root": root_key, "bound": True}
+    finally:
+        conn.close()
 
 
 def _check_kind(kind):
@@ -1152,6 +1234,8 @@ def import_library(root, *, db=None, apply=False):
     }
     conn = connect(target, environ=os.environ) if apply else _open_readonly(target)
     try:
+        if conn is not None:
+            _check_or_bind_root(conn, root, action="import", bind=bool(apply), target=target)
         affected = [entry["relpath"] for entry in entries]
         if apply or conn is not None:
             _refuse_active_leases(conn, target, "import", affected)
@@ -1326,11 +1410,12 @@ def _write_export_file(dest, payload, meta):
         raise StateStoreError(f"could not export state file {dest}: {e}") from e
 
 
-def export_library(root, *, db=None, apply=False, kind=None):
+def export_library(root, *, db=None, apply=False, kind=None, force=False):
     """Export rows back to legacy sidecars byte-for-byte with their recorded mtime/mode.
 
     Dry-run by default; --apply writes atomically and keeps the rows. --kind limits the
-    export to one artifact kind (live and parked)."""
+    export to one artifact kind (live and parked). A differing destination is a conflict:
+    apply skips it and reports it unless force is set."""
     target = os.fspath(db) if db is not None else db_path(os.environ)
     if kind is not None:
         _check_kind(kind)
@@ -1360,6 +1445,7 @@ def export_library(root, *, db=None, apply=False, kind=None):
         return result
     parent_restores = {}
     try:
+        _check_or_bind_root(conn, root, action="export", bind=bool(apply), target=target)
         if kind is None:
             raw_rows = conn.execute("SELECT relpath, kind, slot, payload, meta, updated_at FROM artifacts").fetchall()
         else:
@@ -1407,32 +1493,44 @@ def export_library(root, *, db=None, apply=False, kind=None):
                         result["skipped"].append({"path": _safe_display(rel_out), "reason": str(e)})
                         continue
                     meta = row["meta"]
-                    parent_mtime_ns = meta.get("parent_mtime_ns")
-                    if isinstance(parent_mtime_ns, int) and not isinstance(parent_mtime_ns, bool):
-                        parent_atime_ns = meta.get("parent_atime_ns")
-                        if not isinstance(parent_atime_ns, int) or isinstance(parent_atime_ns, bool):
-                            parent_atime_ns = parent_mtime_ns
-                        parent_dir = os.path.dirname(dest)
-                        previous = parent_restores.get(parent_dir)
-                        if previous is None or parent_mtime_ns < previous[1]:
-                            parent_restores[parent_dir] = (parent_atime_ns, parent_mtime_ns)
                     state = _export_file_state(dest, row["payload"], meta)
+                    if state == "different":
+                        result["mismatched"] += 1
                     if state == "current":
                         result["current"] += 1
                         action = "current"
+                    elif apply and state in ("different", "unreadable") and not force:
+                        result["skipped"].append(
+                            {
+                                "path": _safe_display(rel_out),
+                                "reason": (
+                                    "destination cannot be read; pass --force to overwrite it"
+                                    if state == "unreadable"
+                                    else "destination differs; pass --force to overwrite it"
+                                ),
+                            }
+                        )
+                        continue
                     elif apply:
                         try:
                             _verify_migration_lease(conn, row["relpath"], token)
                         except MigrationLeaseLost as e:
                             _record_lease_skip(result, relpath, str(e), key="path")
                             break
+                        parent_mtime_ns = meta.get("parent_mtime_ns")
+                        if isinstance(parent_mtime_ns, int) and not isinstance(parent_mtime_ns, bool):
+                            parent_atime_ns = meta.get("parent_atime_ns")
+                            if not isinstance(parent_atime_ns, int) or isinstance(parent_atime_ns, bool):
+                                parent_atime_ns = parent_mtime_ns
+                            parent_dir = os.path.dirname(dest)
+                            previous = parent_restores.get(parent_dir)
+                            if previous is None or parent_mtime_ns < previous[1]:
+                                parent_restores[parent_dir] = (parent_atime_ns, parent_mtime_ns)
                         _write_export_file(dest, row["payload"], meta)
                         result["written"] += 1
                         action = "written"
                     else:
                         result["would_write"] += 1
-                        if state == "different":
-                            result["mismatched"] += 1
                         action = state
                     result["files"].append(
                         {
@@ -1529,8 +1627,8 @@ def _episode_video_state(root, relpath):
                     try:
                         if entry.is_file():
                             return True, None
-                    except OSError:
-                        continue
+                    except OSError as e:
+                        return False, f"cannot inspect video {_safe_display(name_nfc)}: {e}"
     except (FileNotFoundError, NotADirectoryError):
         return False, None
     except OSError as e:
@@ -1563,6 +1661,7 @@ def prune(root, *, db=None, apply=False, force=False):
     if conn is None:
         return result
     try:
+        _check_or_bind_root(conn, root, action="prune", bind=bool(apply), target=target)
         episodes = [row[0] for row in conn.execute("SELECT relpath FROM episodes ORDER BY relpath").fetchall()]
         result["episodes"] = len(episodes)
         if apply or conn is not None:
@@ -1688,6 +1787,11 @@ def main(argv=None):
     def add_db_option(command_parser):
         command_parser.add_argument("--db", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
 
+    bind_parser = sub.add_parser("bind", help="bind STATE_DB to a library root")
+    bind_parser.add_argument("root")
+    bind_parser.add_argument("--json", action="store_true")
+    add_db_option(bind_parser)
+
     census_parser = sub.add_parser("census", help="dry-run inventory of legacy state sidecars")
     census_parser.add_argument("root")
     census_parser.add_argument("--json", action="store_true")
@@ -1702,6 +1806,7 @@ def main(argv=None):
     export_parser = sub.add_parser("export", help="export STATE_DB rows back to legacy sidecars (dry run default)")
     export_parser.add_argument("root")
     export_parser.add_argument("--apply", action="store_true")
+    export_parser.add_argument("--force", action="store_true", help="overwrite differing destination files")
     export_parser.add_argument("--kind", default=None)
     export_parser.add_argument("--json", action="store_true")
     add_db_option(export_parser)
@@ -1726,6 +1831,15 @@ def main(argv=None):
                 conn.close()
             print(f"backed up {args.db} to {dest}")
             return 0
+        if args.command == "bind":
+            result = bind_library(args.root, db=args.db)
+            if args.json:
+                print(json.dumps(result, sort_keys=True))
+            elif result["bound"]:
+                print(f"bound {result['db']} to {result['root']}")
+            else:
+                print(f"{result['db']} already bound to {result['root']}")
+            return 0
         if args.command == "census":
             result = census(args.root)
             if args.json:
@@ -1746,7 +1860,7 @@ def main(argv=None):
                 else 0
             )
         if args.command == "export":
-            result = export_library(args.root, db=args.db, apply=args.apply, kind=args.kind)
+            result = export_library(args.root, db=args.db, apply=args.apply, kind=args.kind, force=args.force)
             _report_lease_skips(result)
             if args.json:
                 print(json.dumps(result, sort_keys=True))
@@ -1760,7 +1874,7 @@ def main(argv=None):
                 print(json.dumps(result, sort_keys=True))
             else:
                 _print_prune(result)
-            return 1 if result["lease_skips"] else 0
+            return 1 if result["skipped"] or result["lease_skips"] else 0
     except (StateStoreError, UnicodeError, sqlite3.Error) as e:
         print(f"state_store: error: {_safe_display(str(e))}", file=sys.stderr)
         return 1
