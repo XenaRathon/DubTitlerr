@@ -65,6 +65,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import decisions
 import reflow
+import review_record
 import unresolved
 from common import (
     DEFAULT_OUTPUT_SUFFIX,
@@ -93,6 +94,10 @@ LEGACY_ASS_SUFFIX = ".ass"
 SRT_SUFFIX = ".srt"
 GITHUB_MAX_FILE_BYTES = 100 * 1024 * 1024
 XZ_PRESET = 6
+REVIEW_SUFFIX = review_record.REVIEW_SUFFIX
+STATUS_RANK = {status: rank for rank, status in enumerate(("unreviewed", "partially_reviewed", "reviewed"))}
+# The dialogue style dub_signs_merge gives our own lines in a merged .ass; every other event there is a sign or a song.
+DIALOGUE_STYLE = "Dubtitles"
 
 
 class PublishedFilesRestoreError(RuntimeError):
@@ -220,7 +225,7 @@ def _snapshot_published_targets(out_root: str, show: str, season: str, title: st
     partial export removes anything it created. Raises OSError when an existing file cannot
     be read (better to skip the episode than replace a file we cannot restore)."""
     snapshot = {}
-    for suffix in (ASS_SUFFIX, SRT_SUFFIX, LEGACY_ASS_SUFFIX):
+    for suffix in (ASS_SUFFIX, SRT_SUFFIX, LEGACY_ASS_SUFFIX, REVIEW_SUFFIX):
         try:
             path = _safe_join_under(out_root, show, season, title + suffix)
         except ValueError:
@@ -337,11 +342,17 @@ def completed_episodes(show: str, media_root: str, store: dict | None = None) ->
             stamp = read_stamp(stem + STAMP_SUFFIX)
             if _stamp_is_exportable(stamp, video):
                 stems.append(stem)
-            elif (
-                store is not None
-                and _stamp_is_exportable(stamp, video, allow_older_text=True)
-                and episode_text_changed_by_review(stem, store, stamp=stamp)
-            ):
+                continue
+            try:
+                allow_older = (
+                    store is not None
+                    and _stamp_is_exportable(stamp, video, allow_older_text=True)
+                    and episode_text_changed_by_review(stem, store, stamp=stamp)
+                )
+            except Exception as exc:
+                print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+                continue
+            if allow_older:
                 stems.append(stem)
     stems.sort()
     return stems
@@ -538,8 +549,9 @@ def manifest_entry(
     sha256: str = "",
     source: str | None = None,
     files: dict | None = None,
+    review: dict | None = None,
 ) -> dict:
-    return {
+    entry = {
         "show": show,
         "season": season,
         "episode_title": episode_title,
@@ -549,6 +561,9 @@ def manifest_entry(
         "source": source,
         "files": files if files is not None else {"ass": None, "srt": None},
     }
+    if review is not None:  # entries published before records existed have no pointer and stay valid
+        entry["review"] = review
+    return entry
 
 
 def _read_owned_sidecar(sidecar_path: str, stamp: dict, episode_title: str) -> bytes | None:
@@ -650,6 +665,178 @@ def _read_backfill_sidecar(path: str, episode_title: str) -> bytes | None:
             os.close(fd)
 
 
+def _higher_status(*statuses) -> str:
+    """The most reviewed of the given statuses; anything else counts as unreviewed."""
+    return max((status for status in statuses if status in STATUS_RANK), key=STATUS_RANK.get, default="unreviewed")
+
+
+def _read_record(out_root: str, entry: dict | None) -> tuple:
+    """(record, problem) for a manifest entry. No pointer is (None, None); a pointer whose record
+    cannot be verified is a problem, never the same as having no record."""
+    pointer = entry.get("review") if entry else None
+    if pointer is None:
+        return None, None
+    try:
+        pointer = review_record.validate_review_pointer(pointer)
+        show, season, title = entry["show"], entry["season"], entry["episode_title"]
+        if pointer["path"] != f"subtitles/{show}/{season}/{title}{REVIEW_SUFFIX}":
+            raise ValueError("the pointer names another file")
+        data = _read_published(_safe_join_under(out_root, show, season, title + REVIEW_SUFFIX), pointer["sha256"])
+        return review_record.load_record(data), None
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return None, f"its checked-lines record cannot be verified ({exc})"
+
+
+def _read_published(path: str, sha256: str) -> bytes:
+    """A published file's bytes, only when they still match the manifest's hash."""
+    with open(path, "rb") as handle:
+        data = handle.read()
+    if _sha256_bytes(data) != sha256:
+        raise ValueError(f"{os.path.basename(path)} does not match its recorded hash")
+    return data
+
+
+def _protection(out_root: str, prior: dict | None) -> str | None:
+    """Why the backfill must leave a published entry alone, or None."""
+    if not prior:
+        return None
+    if prior.get("status") in ("reviewed", "partially_reviewed"):
+        return f"published entry is {prior['status']}"
+    record, problem = _read_record(out_root, prior)
+    if problem:
+        return problem
+    if record and (record["declared_reviewed"] or any(line["checked"] for line in record["lines"])):
+        return "published record has checked lines"
+    return None
+
+
+def _published_cards(ass_text: str | None, srt_text: str | None) -> list:
+    """The spoken lines of the published subtitle: the merged .ass's dialogue, which carries the
+    repaired wording, or the .srt when that is all there is."""
+    source = ass_text if ass_text is not None else srt_text
+    if source is None:
+        return []
+    subs = pysubs2.SSAFile.from_string(source)
+    merged = ass_text is not None and DIALOGUE_STYLE in subs.styles
+    cards = []
+    for ev in subs:
+        if ev.is_comment or (merged and ev.style != DIALOGUE_STYLE) or not review_record.canonical_text(ev.text):
+            continue
+        start = max(0, int(ev.start))
+        cards.append({"start_ms": start, "end_ms": max(start, int(ev.end)), "text": ev.text})
+    return cards
+
+
+def _verdict_checked_ids(stem: str, store, record: dict, cards: list) -> list:
+    """IDs of unchecked published lines that read exactly what a human ruled the line should read.
+
+    A verdict that has not reached the published text checks nothing: a check on the old wording
+    would block the corrected export later."""
+    if not isinstance(store, dict):
+        return []
+    published = [
+        (card["start_ms"] / 1000, card["end_ms"] / 1000, decisions.key(review_record.canonical_text(card["text"])), line)
+        for card, line in zip(cards, record["lines"], strict=True)
+    ]
+    ids = set()
+    for conf_card in _episode_cards(stem):
+        start, end = _card_time_range(conf_card)
+        text = conf_card.get("text") if isinstance(conf_card, dict) else None
+        if start is None or not isinstance(text, str) or not decisions.key(text):
+            continue
+        for entry in _card_entries(stem, store, text, start, end):
+            wording = _settled_wording(entry, text)
+            if not wording:
+                continue
+            wanted = decisions.key(review_record.canonical_text(wording))
+            ids.update(
+                line["id"] for s, e, key, line in published if not line["checked"] and s < end and e > start and key == wanted
+            )
+    return sorted(ids)
+
+
+def _subtitle_hashes(ass_bytes: bytes | None, srt_bytes: bytes | None) -> dict:
+    return {
+        "ass_uncompressed_sha256": None if ass_bytes is None else _sha256_bytes(ass_bytes),
+        "srt_sha256": None if srt_bytes is None else _sha256_bytes(srt_bytes),
+    }
+
+
+class _KeepPublished(Exception):
+    """The published files must stay as they are; the message says why."""
+
+
+def _next_record(stem, key, prior, prior_record, subtitle, ass_text, srt_text, store, *, seed: bool):
+    """The record that would be published with these subtitle files, or None when the format cannot
+    describe the episode and there is no earlier record to protect."""
+    try:
+        cards = _published_cards(ass_text, srt_text)
+        if prior_record is not None:
+            record = review_record.reconcile(prior_record, subtitle, cards)
+            review_record.guard_replacement(prior_record, record)
+        elif prior:
+            record = review_record.legacy_record(key, subtitle, cards)
+        else:
+            record = review_record.new_record(key, subtitle, cards)
+        checked = _verdict_checked_ids(stem, store, record, cards) if seed else []
+        return review_record.set_checked(record, checked) if checked else record
+    except review_record.CheckLossError as exc:
+        raise _KeepPublished(f"the new export would lose human review: {exc}") from exc
+    except Exception as exc:
+        if prior_record is not None:
+            raise _KeepPublished(f"its checked lines cannot be carried over: {exc}") from exc
+        print(f"export: {key}: publishing with no checked-lines record: {exc}", file=sys.stderr)
+        return None
+
+
+def _record_file(key: str, record: dict) -> tuple:
+    """(bytes, manifest pointer) for a record."""
+    data = review_record.dumps_record(record).encode("utf-8")
+    return data, {"path": review_record.record_path(key), "sha256": _sha256_bytes(data)}
+
+
+def _check_published_lines(stem: str, out_root: str, key: str, prior: dict, store) -> tuple | None:
+    """(record bytes, updated entry) when a verdict recorded since the last publish settles a line of
+    an unchanged delivery, else None. Never lowers a status or removes a check."""
+    if not isinstance(store, dict):
+        return None
+    record, problem = _read_record(out_root, prior)
+    if problem:
+        print(f"export: {key}: {problem}; left as published", file=sys.stderr)
+        return None
+    files = prior.get("files") or {}
+    try:
+        ass_bytes = srt_bytes = None
+        if files.get("ass"):
+            name = os.path.basename(files["ass"]["path"])
+            path = _safe_join_under(out_root, prior["show"], prior["season"], name)
+            ass_bytes = decompress_ass(_read_published(path, files["ass"]["sha256"]))
+        if files.get("srt"):
+            name = os.path.basename(files["srt"]["path"])
+            path = _safe_join_under(out_root, prior["show"], prior["season"], name)
+            srt_bytes = _read_published(path, files["srt"]["sha256"])
+        if ass_bytes is None and srt_bytes is None:
+            return None
+        ass_text = None if ass_bytes is None else ass_bytes.decode("utf-8", errors="replace")
+        srt_text = None if srt_bytes is None else srt_bytes.decode("utf-8", errors="replace")
+        subtitle = _subtitle_hashes(ass_bytes, srt_bytes)
+        cards = _published_cards(ass_text, srt_text)
+        if record is None:
+            record = review_record.legacy_record(key, subtitle, cards)
+        elif record["subtitle"] != subtitle:
+            return None
+        checked = _verdict_checked_ids(stem, store, record, cards)
+        if not checked:
+            return None
+        record = review_record.set_checked(record, checked)
+        data, pointer = _record_file(key, record)
+    except Exception as exc:
+        print(f"export: {key}: cannot read the published lines: {exc}; left as published", file=sys.stderr)
+        return None
+    status = _higher_status(prior.get("status"), review_record.manifest_status(record))
+    return data, dict(prior, status=status, review=pointer)
+
+
 def export_episode(
     stem: str,
     out_root: str,
@@ -660,6 +847,7 @@ def export_episode(
     status: str = "unreviewed",
     store: dict | None = None,
     backfill: bool = False,
+    prior: dict | None = None,
 ) -> dict | None:
     """Export one episode's subtitles into `out_root/<show>/<season>/`. The stamp's recorded
     mode decides the source: `mux` extracts the video's TRACK_NAME stream, `sidecar` reads
@@ -670,8 +858,10 @@ def export_episode(
     always computes a partially_reviewed/unreviewed status (never reviewed).
 
     Writes the compressed `.ass.xz` and readable `.srt` (or `.srt` alone for a delivered
-    `.srt` sidecar), and returns the manifest entry carrying their content hash and file
-    records. Deciding whether that hash is NEW is the caller's job (`plan_export`), because
+    `.srt` sidecar) with the episode's checked-lines record, and returns the manifest entry
+    carrying their content hash and file records. ``prior`` is the published manifest entry:
+    nothing is written when replacing it would lose human review (None, with the reason on
+    stderr). The status comes from the record and is never lower than ``prior``'s or ``status``. Deciding whether that hash is NEW is the caller's job (`plan_export`), because
     only the caller has the previous manifest."""
     video = find_video(stem)
     if video is None:
@@ -687,9 +877,6 @@ def export_episode(
         print(f"export: {episode_title}: refusing episode with a {FAIL_SUFFIX} marker", file=sys.stderr)
         return None
 
-    if not backfill and store is not None:
-        status = _status_for_episode(stem, store, status)
-
     sidecar_path = None
     delivered_srt_bytes = None
     sidecar_ass_bytes = None
@@ -698,7 +885,6 @@ def export_episode(
         if os.path.lexists(stem + STAMP_SUFFIX):
             print(f"export: {episode_title}: refusing backfill of an episode with a .dubtitles.done record", file=sys.stderr)
             return None
-        status = _backfill_status(stem, store)
         sidecar_path = _backfill_sidecar(stem)
         blocked = _backfill_blocked_reason(stem, sidecar_path, video)
         if blocked is not None:
@@ -760,6 +946,7 @@ def export_episode(
         ass_xz_path = _safe_join_under(out_root, show, season, episode_title + ASS_SUFFIX)
         srt_path = _safe_join_under(out_root, show, season, episode_title + SRT_SUFFIX)
         legacy_ass_path = _safe_join_under(out_root, show, season, episode_title + LEGACY_ASS_SUFFIX)
+        record_path = _safe_join_under(out_root, show, season, episode_title + REVIEW_SUFFIX)
     except (OSError, ValueError) as exc:
         print(f"export: {episode_title}: refusing output path: {exc}", file=sys.stderr)
         return None
@@ -828,6 +1015,38 @@ def export_episode(
         )
         return None
 
+    key = entry_key(show, season, episode_title)
+    prior_status = prior.get("status") if prior else None
+    floor = _higher_status(status, prior_status)
+    digest = content_hash(ass_text, srt_hash_text)
+    try:
+        if backfill:
+            reason = _protection(out_root, prior)
+            if reason:
+                raise _KeepPublished(reason)
+        prior_record, problem = _read_record(out_root, prior)
+        if problem:
+            raise _KeepPublished(problem)
+        subtitle = _subtitle_hashes(ass_bytes, srt_bytes)
+        record = _next_record(stem, key, prior, prior_record, subtitle, ass_text, srt_hash_text, store, seed=not backfill)
+        if backfill:
+            label = _backfill_status(stem, store)
+        elif record is None:
+            label = _status_for_episode(stem, store, floor)
+        else:
+            label = review_record.manifest_status(record)
+        if prior and prior.get("sha256") != digest:
+            if prior_status == "reviewed":
+                raise _KeepPublished("it is reviewed and the new export differs")
+            unchecked = record is None or review_record.manifest_status(record) == "unreviewed"
+            if prior_status == "partially_reviewed" and unchecked:
+                raise _KeepPublished("it is partially_reviewed and no line of the new export is known to be checked")
+    except _KeepPublished as exc:
+        print(f"export: {episode_title}: keeping the published files: {exc}", file=sys.stderr)
+        return None
+    status = _higher_status(floor, label)
+    record_bytes, pointer = (None, None) if record is None else _record_file(key, record)
+
     try:
         published_backup = _snapshot_published_targets(out_root, show, season, episode_title)
     except OSError as exc:
@@ -838,12 +1057,15 @@ def export_episode(
         return None
     temp_xz = None
     temp_srt = None
+    temp_record = None
     try:
         try:
             if compressed is not None:
                 temp_xz = _write_temp_bytes(ass_xz_path, compressed)
             if srt_bytes is not None:
                 temp_srt = _write_temp_bytes(srt_path, srt_bytes)
+            if record_bytes is not None:
+                temp_record = _write_temp_bytes(record_path, record_bytes)
         except OSError as exc:
             print(
                 f"export: {episode_title}: cannot write output: {exc}; keeping existing published files",
@@ -857,6 +1079,9 @@ def export_episode(
             if temp_srt is not None:
                 os.replace(temp_srt, srt_path)
                 temp_srt = None
+            if temp_record is not None:
+                os.replace(temp_record, record_path)
+                temp_record = None
         except OSError as exc:
             print(
                 f"export: {episode_title}: cannot publish output: {exc}; restoring existing published files",
@@ -870,6 +1095,8 @@ def export_episode(
             _remove_quietly(temp_xz)
         if temp_srt is not None:
             _remove_quietly(temp_srt)
+        if temp_record is not None:
+            _remove_quietly(temp_record)
     try:
         _remove_quietly(legacy_ass_path)
         if compressed is None:
@@ -895,9 +1122,10 @@ def export_episode(
             episode_title,
             probe(video),
             status=status,
-            sha256=content_hash(ass_text, srt_hash_text),
+            sha256=digest,
             source=source_fingerprint(stem),
             files=files,
+            review=pointer,
         )
     except BaseException:
         _restore_published_targets(published_backup)
@@ -921,6 +1149,17 @@ def read_manifest(path: str) -> dict:
         if isinstance(e, dict) and e.get("episode_title"):
             out[entry_key(e.get("show", ""), e.get("season", ""), e["episode_title"])] = e
     return out
+
+
+def _manifest_is_readable(path: str) -> bool:
+    """False only for a manifest that is there and is not a list."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return isinstance(json.load(f), list)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def _episode_card_texts(stem: str) -> list:
@@ -1014,16 +1253,11 @@ def _episode_cards(stem: str) -> list:
     return cards if isinstance(cards, list) else []
 
 
-def _changed_wording(entry: dict, orig: str) -> str | None:
-    """The wording of an applying verdict when it differs from the original ASR text.
-
-    `reject` keeps the original text and never qualifies. `correct` ships the human's typed
-    text; `force` ships its stored wording (falling back to the model proposal for old
-    entries); `accept` ships the model proposal the human approved. Returns None when the
-    verdict does not change the line."""
-    if not isinstance(entry, dict) or entry.get("orig") != decisions.key(orig):
-        return None
-    verdict = entry.get("verdict")
+def _settled_wording(entry: dict, orig: str) -> str | None:
+    """The text a verdict says the line should read: the original for `reject`."""
+    verdict = entry.get("verdict") if isinstance(entry, dict) else None
+    if verdict == "reject":
+        return orig
     if verdict == "correct":
         wording = entry.get("text")
     elif verdict == "force":
@@ -1032,7 +1266,29 @@ def _changed_wording(entry: dict, orig: str) -> str | None:
         wording = entry.get("proposed") or entry.get("text")
     else:
         return None
-    if not isinstance(wording, str):
+    return wording if isinstance(wording, str) else None
+
+
+def _card_entries(stem: str, store: dict, text: str, start, end) -> list:
+    """Every verdict that applies to one card: the text-keyed decisions plus a ruling made on this card."""
+    entries = [e for e in decisions.for_orig(store, text) if _entry_applies_to_card(e, stem, start)]
+    ruling = decisions.ruling_for_card(store, text, stem, start, end)
+    if ruling is not None and ruling.get("entry") is not None and ruling["entry"] not in entries:
+        entries.append(ruling["entry"])
+    return entries
+
+
+def _changed_wording(entry: dict, orig: str) -> str | None:
+    """The wording of an applying verdict when it differs from the original ASR text.
+
+    `reject` keeps the original text and never qualifies. `correct` ships the human's typed
+    text; `force` ships its stored wording (falling back to the model proposal for old
+    entries); `accept` ships the model proposal the human approved. Returns None when the
+    verdict does not change the line."""
+    if not isinstance(entry, dict) or entry.get("orig") != decisions.key(orig) or entry.get("verdict") == "reject":
+        return None
+    wording = _settled_wording(entry, orig)
+    if wording is None:
         return None
     key = decisions.key(wording)
     return wording if key and key != decisions.key(orig) else None
@@ -1217,8 +1473,7 @@ def episode_text_changed_by_review(
         seen.add(marker)
         if any(
             _verdict_applies(entry, text, delivered_time, delivered_events, start, end)
-            for entry in decisions.for_orig(store, text)
-            if _entry_applies_to_card(entry, stem, start)
+            for entry in _card_entries(stem, store, text, start, end)
         ):
             return True
     removals = decisions.removals_for(store, stem)
@@ -1268,14 +1523,13 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, pers
     `unchanged` episodes are skipped BEFORE the ffprobe/ffmpeg extraction: their muxed video
     carries the same stamp fingerprint it did at the last publish, so the content cannot
     have moved. That is what makes a periodic sweep cheap on the ~99% of runs where nothing
-    was re-muxed.
+    was re-muxed. A verdict recorded since then can still check a published line, read from
+    the published files themselves.
 
     `rederived` means the video WAS re-muxed but the published bytes came out identical --
     the case a TEXT_VERSION bump creates for every show it does not actually affect. Those
-    keep their existing files and produce no repository churn. Review status is recomputed
-    from a loaded decision store even when `source` is unchanged; a status-only change
-    rewrites the manifest entry and counts as `updated`. A missing/unreadable store
-    (`store is None`) never relabels anything, and `reviewed` is never lowered.
+    keep their existing files and produce no repository churn. A status is never lowered, and
+    a missing/unreadable store (`store is None`) never relabels anything.
 
     A per-episode error (for example an unreadable review queue) is caught and counted as
     `skipped`, leaving that episode's published files and manifest entry untouched. When
@@ -1323,40 +1577,45 @@ def plan_export(stems: list, out_root: str, published: dict, *, store=None, pers
             stats["skipped"] += 1
             continue
         if prior and prior.get("source") and prior["source"] == source:
-            prior_status = prior.get("status", "unreviewed")
             try:
-                status = _status_for_episode(stem, store, prior_status)
+                checked = _check_published_lines(stem, out_root, key, prior, store)
+                if checked is not None:
+                    data, updated_entry = checked
+                    snapshot = _snapshot_published_targets(out_root, prior["show"], prior["season"], prior["episode_title"])
             except Exception as exc:
                 print(f"export: skipping {stem}: {exc}", file=sys.stderr)
                 stats["skipped"] += 1
                 continue
-            if status != prior_status:
-                updated_entry = dict(prior, status=status)
-                new_map = dict(manifest_map)
-                new_map[key] = updated_entry
+            published_once.add(key)
+            if checked is None:
+                entries.append(prior)
+                stats["unchanged"] += 1
+                continue
+            new_map = dict(manifest_map)
+            new_map[key] = updated_entry
+            try:
+                path = _safe_join_under(out_root, prior["show"], prior["season"], prior["episode_title"] + REVIEW_SUFFIX)
+                os.replace(_write_temp_bytes(path, data), path)
                 if persist is not None:
                     persist(list(new_map.values()))
-                manifest_map = new_map
-                entries.append(updated_entry)
-                published_once.add(key)
-                stats["updated"] += 1
-                continue
-            entries.append(prior)
-            published_once.add(key)
-            stats["unchanged"] += 1
+            except BaseException:
+                _restore_published_targets(snapshot)
+                raise
+            manifest_map = new_map
+            entries.append(updated_entry)
+            stats["updated"] += 1
             continue
         show = show_for(stem)
         season = os.path.basename(os.path.dirname(stem))
         title = published_title(os.path.basename(stem))
         try:
-            status = _status_for_episode(stem, store, prior.get("status", "unreviewed") if prior else "unreviewed")
             snapshot = _snapshot_published_targets(out_root, show, season, title)
         except Exception as exc:
             print(f"export: skipping {stem}: {exc}", file=sys.stderr)
             stats["skipped"] += 1
             continue
         try:
-            entry = export_episode(stem, out_root, status=status, store=store, **kw)
+            entry = export_episode(stem, out_root, store=store, prior=prior, **kw)
         except PublishedFilesRestoreError:
             raise
         except Exception as exc:
@@ -1453,7 +1712,15 @@ def _backfill_row(show: str, episode: str, why: str, status: str, stem: str) -> 
     return {"show": show, "episode": episode, "why": why, "status": status, "stem": stem}
 
 
-def backfill_candidates(show: str, media_root: str, store: dict | None = None, *, stream_probe=None) -> list:
+def backfill_candidates(
+    show: str,
+    media_root: str,
+    store: dict | None = None,
+    *,
+    stream_probe=None,
+    out_root: str | None = None,
+    published: dict | None = None,
+) -> list:
     """Every unstamped episode in `show` carrying our own sidecar or Dubtitles track, plus
     any unstamped episode whose subtitle track cannot be shown to be ours (listed with
     status `skipped`). Never writes; a dry run calls this alone.
@@ -1461,11 +1728,16 @@ def backfill_candidates(show: str, media_root: str, store: dict | None = None, *
     Episodes with any .dubtitles.done record -- including shared-origin downloads and stamps
     describing other work -- are excluded before any track probe, so downloaded subtitles
     stay skipped. A foreign sidecar at a name that is not our delivery suffix is not a
-    candidate either."""
+    candidate either. With ``out_root`` and ``published``, a candidate whose published entry
+    carries human review is listed as `skipped`."""
     if stream_probe is None:
         stream_probe = subtitle_stream_infos
+    try:
+        show_dir = _safe_join_under(media_root, show)  # the same one-show walk as completed_episodes
+    except ValueError:
+        return []
     videos = {}
-    for root, _dirs, files in os.walk(media_root):
+    for root, _dirs, files in os.walk(show_dir):
         for filename in files:
             stem_name, ext = os.path.splitext(filename)
             lower_ext = ext.lower()
@@ -1482,40 +1754,52 @@ def backfill_candidates(show: str, media_root: str, store: dict | None = None, *
         if os.path.lexists(stem + STAMP_SUFFIX):
             continue
         episode = published_title(os.path.basename(stem))
-        sidecar = _backfill_sidecar(stem)
-        if sidecar is not None:
-            blocked = _backfill_blocked_reason(stem, sidecar, videos[stem])
+        try:
+            sidecar = _backfill_sidecar(stem)
+            if sidecar is not None:
+                blocked = _backfill_blocked_reason(stem, sidecar, videos[stem])
+                if blocked is not None:
+                    why = f"no .dubtitles.done record; {blocked}"
+                    rows.append(_backfill_row(show, episode, why, "skipped", stem))
+                    continue
+                why = f"no .dubtitles.done record; finished own sidecar {os.path.basename(sidecar)}"
+                rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
+                continue
+            blocked = _backfill_blocked_reason(stem, None, videos[stem])
             if blocked is not None:
                 why = f"no .dubtitles.done record; {blocked}"
                 rows.append(_backfill_row(show, episode, why, "skipped", stem))
                 continue
-            why = f"no .dubtitles.done record; finished own sidecar {os.path.basename(sidecar)}"
-            rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
-            continue
-        blocked = _backfill_blocked_reason(stem, None, videos[stem])
-        if blocked is not None:
-            why = f"no .dubtitles.done record; {blocked}"
+            streams = stream_probe(videos[stem])
+            if streams is None:
+                why = "no .dubtitles.done record; cannot inspect subtitle tracks (ffprobe failed); skipped"
+                rows.append(_backfill_row(show, episode, why, "skipped", stem))
+                continue
+            own = [s for s in streams if _stream_is_our_dubtitles(s)]
+            if own:
+                why = f"no .dubtitles.done record; own embedded Dubtitles track {own[0].get('index')}"
+                rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
+                continue
+            if streams:
+                described = ", ".join(
+                    f"track {s.get('index')} title {((s.get('tags') or {}).get('title') or 'untitled').strip()!r}" for s in streams
+                )
+                why = (
+                    f"no .dubtitles.done record; subtitle {described} cannot be shown to be "
+                    "DubTitlerr's own (title is not Dubtitles); skipped"
+                )
+                rows.append(_backfill_row(show, episode, why, "skipped", stem))
+        except Exception as exc:
+            why = f"no .dubtitles.done record; cannot be checked ({exc}); skipped"
             rows.append(_backfill_row(show, episode, why, "skipped", stem))
+    for row in rows:
+        if row["status"] == "skipped" or out_root is None or not published:
             continue
-        streams = stream_probe(videos[stem])
-        if streams is None:
-            why = "no .dubtitles.done record; cannot inspect subtitle tracks (ffprobe failed); skipped"
-            rows.append(_backfill_row(show, episode, why, "skipped", stem))
-            continue
-        own = [s for s in streams if _stream_is_our_dubtitles(s)]
-        if own:
-            why = f"no .dubtitles.done record; own embedded Dubtitles track {own[0].get('index')}"
-            rows.append(_backfill_row(show, episode, why, _backfill_status(stem, store), stem))
-            continue
-        if streams:
-            described = ", ".join(
-                f"track {s.get('index')} title {((s.get('tags') or {}).get('title') or 'untitled').strip()!r}" for s in streams
-            )
-            why = (
-                f"no .dubtitles.done record; subtitle {described} cannot be shown to be "
-                "DubTitlerr's own (title is not Dubtitles); skipped"
-            )
-            rows.append(_backfill_row(show, episode, why, "skipped", stem))
+        season = os.path.basename(os.path.dirname(row["stem"]))
+        reason = _protection(out_root, published.get(entry_key(show, season, row["episode"])))
+        if reason:
+            row["why"] += f"; {reason}, so it is kept"
+            row["status"] = "skipped"
     rows.sort(key=lambda row: (row["show"], row["episode"], row["why"]))
     return rows
 
@@ -1535,11 +1819,12 @@ def format_backfill_list(rows: list) -> str:
     return "\n".join(lines)
 
 
-def plan_backfill(rows: list, out_root: str, published: dict, *, store=None, **kw) -> tuple:
+def plan_backfill(rows: list, out_root: str, published: dict, *, store=None, persist=None, **kw) -> tuple:
     """(entries, stats). Export only the publishable backfill candidates, retaining prior
-    manifest entries whose published files still exist. Backfilled entries always carry
-    partially_reviewed/unreviewed status (never reviewed), even when a prior manifest entry
-    for the same key was reviewed."""
+    manifest entries whose published files still exist. An entry with human review is never
+    touched; a new record starts with no checked line, and nothing is published as reviewed.
+
+    Errors, rollback and ``persist`` work as in `plan_export`."""
     entries = []
     stats = {
         "new": 0,
@@ -1551,34 +1836,48 @@ def plan_backfill(rows: list, out_root: str, published: dict, *, store=None, **k
         "retained": 0,
     }
     published_once = set()
+    manifest_map = dict(published)
     for row in sorted(rows, key=lambda r: (r.get("stem", ""), r.get("why", ""))):
         stem = row.get("stem")
         if not stem or row.get("status") == "skipped":
             stats["skipped"] += 1
             continue
-        key = entry_key(
-            show_for(stem),
-            os.path.basename(os.path.dirname(stem)),
-            published_title(os.path.basename(stem)),
-        )
+        show, season = show_for(stem), os.path.basename(os.path.dirname(stem))
+        title = published_title(os.path.basename(stem))
+        key = entry_key(show, season, title)
         if key in published_once:
             stats["duplicate"] += 1
             continue
         prior = published.get(key)
-        entry = export_episode(stem, out_root, status=row.get("status", "unreviewed"), store=store, backfill=True, **kw)
+        try:
+            snapshot = _snapshot_published_targets(out_root, show, season, title)
+            entry = export_episode(stem, out_root, store=store, backfill=True, prior=prior, **kw)
+        except PublishedFilesRestoreError:
+            raise
+        except Exception as exc:
+            print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+            _restore_published_targets(snapshot)
+            stats["skipped"] += 1
+            continue
         if entry is None:
             stats["skipped"] += 1
             continue
         published_once.add(key)
-        if prior and all(prior.get(field) == entry.get(field) for field in ("status", "sha256", "source", "files")):
+        if prior and all(prior.get(field) == entry.get(field) for field in ("status", "sha256", "source", "files", "review")):
             entries.append(prior)
             stats["unchanged"] += 1
-        else:
-            entries.append(entry)
-            if prior:
-                stats["updated"] += 1
-            else:
-                stats["new"] += 1
+            continue
+        new_map = dict(manifest_map)
+        new_map[key] = entry
+        if persist is not None:
+            try:
+                persist(list(new_map.values()))
+            except BaseException:
+                _restore_published_targets(snapshot)
+                raise
+        manifest_map = new_map
+        entries.append(entry)
+        stats["updated" if prior else "new"] += 1
     for key, prior in published.items():
         if key in published_once or not _published_files_exist(out_root, prior):
             continue
@@ -1678,9 +1977,14 @@ def main(argv=None):
     if not args.backfill_list and (not args.out or not args.manifest):
         parser.error("--out and --manifest are required unless --backfill-list is used")
 
+    # read_manifest answers {} for a damaged file, which would hide every entry that must be kept.
+    if args.manifest and not _manifest_is_readable(args.manifest):
+        print(f"export: {args.show}: cannot read manifest {args.manifest}; nothing changed", file=sys.stderr)
+        return 1
     store = _load_decision_store(args.show, args.decisions_dir)
     if args.backfill_list:
-        rows = backfill_candidates(args.show, args.media_root, store)
+        published = read_manifest(args.manifest) if args.manifest else {}
+        rows = backfill_candidates(args.show, args.media_root, store, out_root=args.out, published=published)
         print(format_backfill_list(rows))
         return 0
 
@@ -1689,8 +1993,14 @@ def main(argv=None):
     published = read_manifest(args.manifest)
     try:
         if args.backfill:
-            rows = backfill_candidates(args.show, args.media_root, store)
-            entries, stats = plan_backfill(rows, args.out, published, store=store)
+            rows = backfill_candidates(args.show, args.media_root, store, out_root=args.out, published=published)
+            entries, stats = plan_backfill(
+                rows,
+                args.out,
+                published,
+                store=store,
+                persist=lambda current: write_manifest(args.manifest, current),
+            )
         else:
             stems = completed_episodes(args.show, args.media_root, store=store)
             entries, stats = plan_export(
