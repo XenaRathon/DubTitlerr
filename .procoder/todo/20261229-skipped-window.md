@@ -31,18 +31,18 @@ Recovery is now gated by the speech detector, with no slice or second limit (use
 
 - `generate.py`: every word-free stretch of 10 s or more is read from the extracted (already filtered) 16 kHz wav and given to `faster_whisper.vad.get_speech_timestamps` (CPU, `threshold=0.3`, other options at their defaults). A stretch with speech is re-transcribed whole, once, in time order; the rest are skipped. The ranking, both caps and the 34 s limit are removed. A transcript with no segments now counts as one stretch. The recovered-slice gates and the no-duplicate merge are unchanged.
 - `qc.py` (schema stays 6, which is not released yet): `skip_window_checked`, `_redone`, `_skipped`, `_recovered`, `_empty`, `_failed`, `_detect_failed`. `checked = redone + skipped + detect_failed`; `redone = recovered + empty + failed`. `_gaps` and `_capped` are gone. Each episode with a stretch logs checked, redone, skipped and recovered.
-- `tests/test_skipped_window.py`: 0 tests with invented data and a fake detector; the cap, budget and ranking tests are replaced.
+- `tests/test_skipped_window.py`: 33 tests with invented data and a fake detector; the cap, budget and ranking tests are replaced.
 - `changelog.d/skipped-window.md`: updated.
 
 ### What the setting misses
 
 Replay of the 7 captures (holdout not opened) through this build's gates with the show-title gate on, against `vad.jsonl` setting `filtered_t0.3`: 47 segments pass, 41 in stretches the detector hears speech in.
 
-| Capture | Stretch (s)   | Missed                                        |
-| ------- | ------------- | --------------------------------------------- |
-| E2      | 195.34-205.34 | 4 one-word segments, the same word each time  |
-| E3      | 67.76-86.96   | 1 segment of 7 words (reads as a theme song)  |
-| E6      | 63.72-86.94   | 1 one-word exclamation                        |
+| Capture | Stretch (s)   | Missed                                       |
+| ------- | ------------- | -------------------------------------------- |
+| E2      | 195.34-205.34 | 4 one-word segments, the same word each time |
+| E3      | 67.76-86.96   | 1 segment of 7 words (reads as a theme song) |
+| E6      | 63.72-86.94   | 1 one-word exclamation                       |
 
 - **Why (verified):** the detector reports no speech for these three stretches in all four recorded settings (0.5 and 0.3, raw and filtered), so neither the threshold nor the audio filter explains it, and the whole stretch is skipped.
 - **Unverified:** why Silero hears nothing there (short shouts or singing over music would fit), and which of these the brief meant by "one accepted line". If it counted only clear speech, E6 is the likeliest.
