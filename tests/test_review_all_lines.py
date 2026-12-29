@@ -42,7 +42,7 @@ def _setup_episode(tmp_path, monkeypatch, cards, queue):
     monkeypatch.setattr(
         decisions,
         "decisions_for",
-        lambda path, *a, **k: (decisions.load("Test Show", decisions.DECISIONS_DIR), "Test Show"),
+        lambda path, *a, strict=False, **k: ((decisions.load_strict if strict else decisions.load)("Test Show", decisions.DECISIONS_DIR), "Test Show"),
     )
     monkeypatch.setenv("ANIME_ROOT", str(tmp_path / "media"))
     monkeypatch.setenv("REQUESTS_DIR", str(tmp_path / "requests"))
