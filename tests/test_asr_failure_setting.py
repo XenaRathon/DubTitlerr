@@ -975,3 +975,26 @@ def test_a_local_unknown_cost_result_is_not_billed(monkeypatch):
     monkeypatch.delenv("ASR_BACKEND", raising=False)
 
     assert generate._result_billed(_word_result(cost_usd=None), fallback=None) is False
+
+
+def test_an_untimed_episode_counts_three_billed_strikes_and_then_stays_capped(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(_HostedProvider(clip_path=str(clip), untimed_episode=True))
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    crash_path = stem + ".dubtitles.crash.json"
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(generate.HOSTED_RETRY_LIMIT):
+        with pytest.raises(SystemExit) as exited:
+            generate.main()
+        assert exited.value.code == 2
+
+    assert len(_episode_requests(provider, clip)) == generate.HOSTED_RETRY_LIMIT
+    crash = json.loads(open(crash_path).read())
+    assert crash["consecutive_failures"] == generate.HOSTED_RETRY_LIMIT
+
+    before = list(provider.requests)
+    generate.main()
+    assert provider.requests == before, "a capped untimed episode must not be sent again"

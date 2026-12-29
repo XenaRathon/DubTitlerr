@@ -38,7 +38,18 @@ except ImportError:  # pragma: no cover
 __version__ = "audio.cpp"
 
 SENTENCE_END_MARKS = ".。!！?？"
-_GPU_ERROR_RE = re.compile(r"(?:cuda|vulkan|opencl|hip|metal|out of memory|oom|device lost)", re.I)
+_GPU_ERROR_RE = re.compile(
+    r"(?:"
+    r"\b(?:cuda|vulkan|opencl|hip|metal)\s+(?:error|failure|failed|fatal|assert(?:ion)?|device\s+lost|out\s+of\s+memory)\b"
+    r"|\bout\s+of\s+memory\b"
+    r"|\bdevice\s+lost\b"
+    r"|\bcuda[_-]?error\w*"
+    r"|\bcuda(?:malloc|memcpy)\w*"
+    r"|\bcublas(?:_\w+)?\b"
+    r"|\bcudnn(?:_\w+)?\b"
+    r")",
+    re.I,
+)
 
 
 @dataclass

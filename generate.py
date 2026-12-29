@@ -280,17 +280,30 @@ _LAST_STATS: dict = {}
 # words.json write failure or a config mismatch matters to the operator even when
 # the episode itself completes.
 _LAST_WORDS_STATS: dict = {}
+_WORDS_COUNTER_KEYS = ("words_missing", "words_version_mismatch", "words_reused")
 # Per-episode snapshots of _LAST_STATS taken right after each batch commit. process_batch()
 # commits several episodes before main() sees the statuses, so _LAST_STATS would otherwise
 # only describe the last one when the show totals are summed.
 _BATCH_STATS: dict = {}
+# The same per-episode snapshot for the words_* counters, because process_batch() touches
+# several episodes before main() can read _LAST_WORDS_STATS.
+_BATCH_WORDS_STATS: dict = {}
 
 
 def _note_words_stats(rec):
     """Snapshot this episode's words_* counters so main() can add them into
     lastrun.json regardless of the episode's overall status."""
     _LAST_WORDS_STATS.clear()
-    _LAST_WORDS_STATS.update({k: rec.counters.get(k, 0) for k in ("words_missing", "words_version_mismatch", "words_reused")})
+    _LAST_WORDS_STATS.update({k: rec.counters.get(k, 0) for k in _WORDS_COUNTER_KEYS})
+
+
+def _empty_words_totals():
+    return {k: 0 for k in _WORDS_COUNTER_KEYS}
+
+
+def _add_words_totals(totals, stats):
+    for key in _WORDS_COUNTER_KEYS:
+        totals[key] = totals.get(key, 0) + stats.get(key, 0)
 
 
 def _model_version() -> str:
@@ -1573,6 +1586,7 @@ def process_text(video):
     Runs the identical text_stages() a fresh transcription runs, so a replay cannot
     quietly diverge from the run it claims to reproduce. Writes a new srt and conf;
     merge_pass then re-muxes the episode, because its stamp is text-stale."""
+    _LAST_WORDS_STATS.clear()
     stem = os.path.splitext(video)[0]
     rec = qc.Recorder()
     if _marker_for_another_video(stem, video):
@@ -1890,57 +1904,60 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     # balance instead -- mid-phrase, across speaker changes). Any failure is a no-op; see
     # punctuation.restore's docstring.
     rec = qc.Recorder()
-    punctuation.restore(words, segments, rec, stem=stem)
-    if identity is not None and not _video_identity_matches(video, identity):
-        log("  video changed during transcription; discarding the result")
-        return "video-changed"
-    # S-2: persist the word list HERE -- after restore() has mutated word["text"] in
-    # place, before reflow splits anything -- so a text-tier re-run replays these exact
-    # inputs with no GPU and no punctuation LLM call. Never fatal: the transcription
-    # output is already committed by this point, so a failed sidecar write costs the
-    # episode its cheap path, not its run. It is COUNTED, because an uncacheable episode
-    # that says nothing looks identical to one that simply needed transcribing. A zero-cue
-    # result writes no empty words cache.
-    words_kwargs = {
-        "initial_prompt": INITIAL_PROMPT,
-        "confidence_source": result.confidence_source,
-        "confidence_missing_fields": missing_fields,
-        "backend": backend,
-    }
-    stage_kwargs = {
-        "confidence_source": result.confidence_source,
-        "confidence_missing_fields": missing_fields,
-        "backend": backend,
-    }
-    if fallback is not None:
-        words_kwargs["fallback"] = fallback
-        stage_kwargs["fallback"] = fallback
-    if words:
-        try:
-            write_words(stem, words, segments, audio_duration, video=video, video_identity=identity, **words_kwargs)
-        except Exception as e:
-            rec.count("words_missing")
-            log("words.json write failed (episode stays GPU-only):", stem, e)
     try:
-        status = text_stages(stem, words, segments, audio_duration, rec, fail, **stage_kwargs)
-    except Exception as e:
-        # The hosted request already billed and these words are committed, so the next sweep
-        # would re-bill the whole episode: mark the failure so it counts as a strike.
-        if _result_billed(result, fallback):
+        punctuation.restore(words, segments, rec, stem=stem)
+        if identity is not None and not _video_identity_matches(video, identity):
+            log("  video changed during transcription; discarding the result")
+            return "video-changed"
+        # S-2: persist the word list HERE -- after restore() has mutated word["text"] in
+        # place, before reflow splits anything -- so a text-tier re-run replays these exact
+        # inputs with no GPU and no punctuation LLM call. Never fatal: the transcription
+        # output is already committed by this point, so a failed sidecar write costs the
+        # episode its cheap path, not its run. It is COUNTED, because an uncacheable episode
+        # that says nothing looks identical to one that simply needed transcribing. A zero-cue
+        # result writes no empty words cache.
+        words_kwargs = {
+            "initial_prompt": INITIAL_PROMPT,
+            "confidence_source": result.confidence_source,
+            "confidence_missing_fields": missing_fields,
+            "backend": backend,
+        }
+        stage_kwargs = {
+            "confidence_source": result.confidence_source,
+            "confidence_missing_fields": missing_fields,
+            "backend": backend,
+        }
+        if fallback is not None:
+            words_kwargs["fallback"] = fallback
+            stage_kwargs["fallback"] = fallback
+        if words:
             try:
-                setattr(e, HOSTED_BILLED_COMMIT_ATTR, True)
-            except (AttributeError, TypeError):
-                pass
-        raise
-    if status == "ok":
-        if identity is not None:
-            common.write_pending(stem, stamp={"size": identity[0], "mtime": identity[1]})
-        else:
-            common.write_pending(stem, video)
-        _clear_hosted_retry_record(stem)
-    elif status == "failed" and _result_billed(result, fallback):
-        _record_hosted_empty_strike(stem, video)
-    return status
+                write_words(stem, words, segments, audio_duration, video=video, video_identity=identity, **words_kwargs)
+            except Exception as e:
+                rec.count("words_missing")
+                log("words.json write failed (episode stays GPU-only):", stem, e)
+        try:
+            status = text_stages(stem, words, segments, audio_duration, rec, fail, **stage_kwargs)
+        except Exception as e:
+            # The hosted request already billed and these words are committed, so the next sweep
+            # would re-bill the whole episode: mark the failure so it counts as a strike.
+            if _result_billed(result, fallback):
+                try:
+                    setattr(e, HOSTED_BILLED_COMMIT_ATTR, True)
+                except (AttributeError, TypeError):
+                    pass
+            raise
+        if status == "ok":
+            if identity is not None:
+                common.write_pending(stem, stamp={"size": identity[0], "mtime": identity[1]})
+            else:
+                common.write_pending(stem, video)
+            _clear_hosted_retry_record(stem)
+        elif status == "failed" and _result_billed(result, fallback):
+            _record_hosted_empty_strike(stem, video)
+        return status
+    finally:
+        _note_words_stats(rec)
 
 
 def _video_identity(video):
@@ -1964,6 +1981,7 @@ def _video_identity_matches(video, before):
 
 
 def process(video, prepared=None):
+    _LAST_WORDS_STATS.clear()
     if prepared is None:
         pre = _preflight_video(video)
         if isinstance(pre, str):
@@ -2072,39 +2090,45 @@ def _commit_batch_item(item, segs, results, fallback=None):
     video, stem, idx, fail, _wav, audio_duration = item[:6]
     parked = item[6] if len(item) > 6 else []
     identity = item[7] if len(item) > 7 else None
-    if identity is not None and not _video_identity_matches(video, identity):
-        log("  video changed during transcription; discarding the result")
-        try:
-            os.remove(fail)
-        except OSError:
-            pass
-        restore_parked_sidecars(stem, parked)
-        results[video] = "video-changed"
-        return
+    _LAST_WORDS_STATS.clear()
     try:
-        if fallback is None:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
-        else:
-            status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
-    except RuntimeError:
-        restore_parked_sidecars(stem, parked)
-        raise
-    except Exception as e:
-        restore_parked_sidecars(stem, parked)
-        log("  ERROR", type(e).__name__, e)
-        _record_episode_failure(video, e)
-        results[video] = "error"
-        return
-    if status != "ok":
-        restore_parked_sidecars(stem, parked)
-    results[video] = status
-    if status == "ok":
-        _BATCH_STATS[video] = dict(_LAST_STATS)
+        if identity is not None and not _video_identity_matches(video, identity):
+            log("  video changed during transcription; discarding the result")
+            try:
+                os.remove(fail)
+            except OSError:
+                pass
+            restore_parked_sidecars(stem, parked)
+            results[video] = "video-changed"
+            return
+        try:
+            if fallback is None:
+                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, identity=identity)
+            else:
+                status = _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback=fallback, identity=identity)
+        except RuntimeError:
+            restore_parked_sidecars(stem, parked)
+            raise
+        except Exception as e:
+            restore_parked_sidecars(stem, parked)
+            log("  ERROR", type(e).__name__, e)
+            _record_episode_failure(video, e)
+            results[video] = "error"
+            return
+        if status != "ok":
+            restore_parked_sidecars(stem, parked)
+        results[video] = status
+        if status == "ok":
+            _BATCH_STATS[video] = dict(_LAST_STATS)
+    finally:
+        _BATCH_WORDS_STATS[video] = dict(_LAST_WORDS_STATS)
 
 
 def _transcribe_one_batch_item(item, results):
     video, stem, _idx, _fail, wav, audio_duration = item[:6]
     parked = item[6] if len(item) > 6 else []
+    _LAST_WORDS_STATS.clear()
+    _BATCH_WORDS_STATS[video] = dict(_LAST_WORDS_STATS)
     try:
         segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
     except (RuntimeError, asr_provider.ASRSpendLimitError):
@@ -2147,6 +2171,7 @@ def process_batch(videos, *, prepared=None):
     healthy episodes in the batch still commit."""
     td, results, ready = prepared if prepared is not None else _prepare_batch(videos)
     _BATCH_STATS.clear()
+    _BATCH_WORDS_STATS.clear()
     try:
         for item in ready:
             try:
@@ -2402,39 +2427,6 @@ def _hosted_retry_capped(stem, video):
 # episode would be re-billed on the next sweep, so the failure must count as a strike.
 HOSTED_BILLED_COMMIT_ATTR = "_dubtitles_billed_commit"
 
-# The provider layer wraps any non-provider exception from transcribe() as
-# ``ASR provider '<label>' request failed (<ExceptionClass>)``. Only that structured wrapper
-# and a provider's own fixed pre-request prefix are inspected: the rest of a message can
-# carry transcript text or tags, so it is never searched for markers.
-_REQUEST_FAILED_RE = re.compile(r"^asr provider .+? request failed \((?P<kind>[A-Za-z_][\w.]*)\)$", re.IGNORECASE)
-
-# Transport failures that cannot have delivered the request, so they bill nothing. A
-# timeout is deliberately absent: a read timeout after send may still be billed.
-_UNBILLED_TRANSPORT_KINDS = frozenset(
-    {
-        "URLError",
-        "HTTPError",
-        "ConnectionError",
-        "ConnectionResetError",
-        "ConnectionRefusedError",
-        "ConnectionAbortedError",
-        "SSLError",
-        "gaierror",
-        "OSError",
-    }
-)
-
-# A provider's own refusal raised before the request is sent (so it bills nothing),
-# anchored to the start of the message so a transcript line or tag later cannot match.
-_UNBILLED_PREFIX_RES = (
-    re.compile(r"^gemini api request failed \(http \d", re.IGNORECASE),  # non-200 reply before any chunk
-    re.compile(r"^gemini \S+ audio encode failed", re.IGNORECASE),  # local encode, no request sent
-    re.compile(r"^gemini chunk request .* inline cap", re.IGNORECASE),  # refused before sending
-    re.compile(r"^asr provider .+ has no api key$", re.IGNORECASE),  # config, no request sent
-    re.compile(r"^asr provider .+ needs an api key", re.IGNORECASE),  # config, no request sent
-    re.compile(r"^asr provider .+ audio file not found$", re.IGNORECASE),  # no request sent
-)
-
 
 def _result_billed(result, fallback=None):
     """Whether a transcription result reports a billed cost (a hosted request that ran).
@@ -2456,23 +2448,9 @@ def _result_billed(result, fallback=None):
 def _hosted_failure_billed(e):
     """Whether a hosted failure may have billed and therefore counts as a strike.
 
-    Decided from the error type and its ``cost_usd`` field, plus the provider layer's own
-    structured transport wrapper -- never by scanning the whole message, which can carry
-    transcript text or tags. Spending-limit refusals and pre-request failures bill nothing;
-    a read timeout after send is counted, because the request may still have been billed."""
-    if isinstance(e, asr_provider.ASRSpendLimitError):
-        return False
-    if not isinstance(e, asr_provider.ASRProviderError):
-        return False
-    reported = getattr(e, "cost_usd", None)
-    if isinstance(reported, (int, float)) and not isinstance(reported, bool):
-        if math.isfinite(reported) and reported > 0:
-            return True
-    msg = str(e)
-    wrapped = _REQUEST_FAILED_RE.match(msg)
-    if wrapped is not None:
-        return wrapped.group("kind") not in _UNBILLED_TRANSPORT_KINDS
-    return not any(pattern.match(msg) for pattern in _UNBILLED_PREFIX_RES)
+    The classification lives with the provider layer so the strike count and the spending
+    reservation release make the same decision."""
+    return asr_provider.failure_may_be_billed(e)
 
 
 def _clear_hosted_retry_record(stem):
@@ -2596,11 +2574,12 @@ def _abort_batch_gpu_error(e, batch):
     sys.exit(3)
 
 
-def _batch_transcribe(videos, batch_size, sweep):
+def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
     """The batched transcribe loop: slices ``transcribe_todo`` in order, prefetches the next
     batch's WAVs on one worker thread, and commits each episode before the next batch."""
     transcribed = 0
     totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
+    words = {} if words_totals is None else words_totals
     batches = [videos[i : i + batch_size] for i in range(0, len(videos), batch_size)]
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     next_future = None
@@ -2654,12 +2633,15 @@ def _batch_transcribe(videos, batch_size, sweep):
                                 if v in results:
                                     continue
                                 item = prepared_by_video.get(v)
+                                _LAST_WORDS_STATS.clear()
                                 try:
                                     results[v] = process(v, prepared=item) if item is not None else process(v)
                                 except Exception as e:
                                     log("  ERROR", type(e).__name__, e)
                                     _record_episode_failure(v, e)
                                     results[v] = "error"
+                                finally:
+                                    _BATCH_WORDS_STATS[v] = dict(_LAST_WORDS_STATS)
                     finally:
                         # Successes already dropped their parked files; failures and any
                         # unprocessed item get the previous working sidecars back.
@@ -2695,6 +2677,7 @@ def _batch_transcribe(videos, batch_size, sweep):
                     stats = _BATCH_STATS.get(v, _LAST_STATS)
                     for k in totals:
                         totals[k] += stats.get(k, 0)
+                _add_words_totals(words, _BATCH_WORDS_STATS.get(v, {}))
     finally:
         _cleanup_prepared(next_future)
         pool.shutdown(wait=True)
@@ -2859,6 +2842,7 @@ def main():
         t0 = time.monotonic()  # V2 C1: per-show run summary
         transcribed = 0
         totals = {"cards_written": 0, "dropped_hallucination": 0, "collapsed_runs": 0, "flagged": 0, "unknown_conf": 0}
+        words_totals = _empty_words_totals()
         # Text tier first: it is CPU-minutes per episode, so the cheap wins land before the
         # GPU queue starts consuming the night.
         for v in text_todo:
@@ -2871,10 +2855,12 @@ def main():
                 log("  ", process_text(v))
             except Exception as e:
                 log("  ERROR", type(e).__name__, e)  # one bad sidecar must not abort the show
+            finally:
+                _add_words_totals(words_totals, _LAST_WORDS_STATS)
         supports_batch = hasattr(WMODEL, "transcribe_batch") if WMODEL is not None else _asr_backend() in AUDIOCPP_BACKENDS
         use_batch = batch_size > 1 and len(transcribe_todo) > 1 and supports_batch
         if use_batch:
-            transcribed, totals = _batch_transcribe(transcribe_todo, batch_size, sweep)
+            transcribed, totals = _batch_transcribe(transcribe_todo, batch_size, sweep, words_totals)
         else:
             for v in transcribe_todo:
                 if common.stop_requested():
@@ -2882,6 +2868,7 @@ def main():
                     break
                 log("→", os.path.basename(v))
                 _run_status(v, sweep)
+                _LAST_WORDS_STATS.clear()
                 try:
                     status = process(v)  # one bad episode must not abort the show
                     log("  ", status)
@@ -2902,12 +2889,10 @@ def main():
                         sys.exit(2)
                     if isinstance(e, asr_provider.ASRWordTimestampsError):
                         # A cached clip pass hid a provider that stopped returning timed words:
-                        # drop the pass and stop the show instead of re-billing episodes.
+                        # drop the pass, record the billed strike for this episode and stop the
+                        # show instead of re-billing episodes forever.
                         _invalidate_provider_check_cache()
-                        try:
-                            os.remove(os.path.splitext(v)[0] + ".dubtitles.fail")
-                        except OSError:
-                            pass
+                        _record_episode_failure(v, e)
                         log(f"FATAL: {e}")
                         sys.exit(2)
                     log("  ERROR", type(e).__name__, e)
@@ -2939,10 +2924,12 @@ def main():
                     # marker so the next sweep retries it, and persist a small JSON record of what
                     # happened (V2 C15's retry log) for later triage.
                     _record_episode_failure(v, e)
+                finally:
+                    _add_words_totals(words_totals, _LAST_WORDS_STATS)
         # V2 C1: per-show run summary (glossaries/<show>.lastrun.json) -- one file per --root
         # invocation, since SHOW_NAME/GLOSSARY_FILE are per-run env (see load_glossary()).
         show = os.environ.get("SHOW_NAME", "") or GLOSS.get("show", "") or "unknown_show"
-        lastrun = build_lastrun(show, round(time.monotonic() - t0, 1), len(todo), transcribed, totals, census)
+        lastrun = build_lastrun(show, round(time.monotonic() - t0, 1), len(todo), transcribed, totals, census, words_totals)
         try:
             os.makedirs(GLOSS_DIR, exist_ok=True)
             common.write_json_atomic(os.path.join(GLOSS_DIR, show + ".lastrun.json"), lastrun, indent=2)

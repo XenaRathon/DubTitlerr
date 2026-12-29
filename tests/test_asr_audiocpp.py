@@ -815,3 +815,56 @@ def test_nonzero_exit_with_cuda_error_is_still_a_gpu_error(monkeypatch, tmp_path
     with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
         with pytest.raises(RuntimeError, match="CUDA out of memory"):
             m.transcribe("/tmp/a.wav")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "CUDA device 0 ready\nCUDA backend initialized\nerror: unknown request option\n",
+        "error: unknown request option --room\n",
+        "error: could not open hip_hop_track.wav\n",
+        "error: could not open ship_metal_ep1.wav\n",
+        "error: championship decode failed\n",
+        "error: opencl plugin unavailable\n",
+        "error: --metal-mode unsupported\n",
+        "error: started with cuda backend and found no room\n",
+        "error: no room left for one more request\n",
+    ],
+)
+def test_nonzero_exit_with_non_gpu_output_is_an_ordinary_value_error(monkeypatch, tmp_path, stderr):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "CUDA out of memory",
+        "CUDA error: out of memory",
+        "out of memory allocating audio buffer",
+        "CUDA device lost",
+        "GPU device lost",
+        "cublas initialization failed",
+        "cudaMalloc failed",
+        "vulkan error: device lost",
+        "hip error: out of memory",
+        "metal error: command buffer failed",
+    ],
+)
+def test_real_gpu_failure_messages_are_still_gpu_errors(monkeypatch, tmp_path, stderr):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(RuntimeError, match="failed"):
+            m.transcribe("/tmp/a.wav")

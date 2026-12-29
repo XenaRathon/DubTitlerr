@@ -523,3 +523,30 @@ def test_main_audiocpp_model_without_transcribe_extracts_each_wav_once(tmp_path,
     _run_main(monkeypatch, tmp_path, vids, object(), batch_size=4)
 
     assert extracted == ["ep0.mkv", "ep1.mkv"]
+
+
+def test_main_batch_reports_words_counters_in_lastrun(tmp_path, monkeypatch):
+    import qc
+
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+
+    def fake_commit(video, stem, idx, fail, segs, duration, **kwargs):
+        rec = qc.Recorder()
+        rec.count("words_missing")
+        generate._note_words_stats(rec)
+        try:
+            os.remove(fail)
+        except OSError:
+            pass
+        generate._LAST_STATS.clear()
+        return "ok"
+
+    monkeypatch.setattr(generate, "_commit_transcription", fake_commit)
+    model = _BatchModel()
+    _run_main(monkeypatch, tmp_path, vids, model, batch_size=2)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["words_missing"] == len(vids)
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0

@@ -632,3 +632,63 @@ def test_a_zero_estimate_is_treated_as_unknown_while_the_limit_is_on(monkeypatch
 def test_provider_contract_documents_no_internal_retries():
     doc = " ".join((asr_provider.ASRProvider.__doc__ or "").split()).lower()
     assert "retry" in doc and "run()" in doc
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "Gemini API request failed (HTTP 429): quota exhausted",
+        "Gemini API request failed (HTTP 503): overloaded",
+        "Gemini mp3 audio encode failed: no ffmpeg",
+        "Gemini chunk request (2000000 bytes) exceeds the 1048576 byte inline cap",
+        "ASR provider 'priced' request failed (URLError)",
+        "ASR provider 'priced' request failed (ConnectionError)",
+        "ASR provider 'priced' has no API key",
+        "ASR provider 'priced' audio file not found",
+    ],
+)
+def test_unbilled_provider_failures_release_their_reservation(monkeypatch, message):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+
+    class RefusingProvider(PricedProvider):
+        def __init__(self):
+            super().__init__(estimate=1.0)
+
+        def transcribe(self, request):
+            self.calls.append(request.audio_path)
+            raise asr_provider.ASRProviderError(message)
+
+    provider = RefusingProvider()
+    with pytest.raises(asr_provider.ASRProviderError):
+        provider.run(asr_provider.ASRRequest(audio_path="episode.wav"))
+
+    assert spend_ledger.monthly_spend_usd() == 0.0, "an unbilled refusal must not reduce the monthly limit"
+
+    ok = PricedProvider(estimate=1.0, cost_usd=0.5)
+    asr_provider.ProviderModel(ok).transcribe("episode2.wav")
+    assert ok.calls == ["episode2.wav"], "the released reservation leaves room for the next request"
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(0.5)
+
+
+def test_an_unknown_cost_provider_failure_keeps_its_reservation(monkeypatch):
+    import spend_ledger
+
+    monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "1.0")
+
+    class UnknownCostFailureProvider(PricedProvider):
+        def __init__(self):
+            super().__init__(estimate=1.0)
+
+        def transcribe(self, request):
+            self.calls.append(request.audio_path)
+            raise asr_provider.ASRProviderError("hosted reply refused")
+
+    provider = UnknownCostFailureProvider()
+    with pytest.raises(asr_provider.ASRProviderError):
+        provider.run(asr_provider.ASRRequest(audio_path="episode.wav"))
+
+    assert spend_ledger.monthly_spend_usd() == 1.0, "an unknown-cost failure keeps the estimate"
+    with pytest.raises(asr_provider.ASRProviderError, match="limit"):
+        PricedProvider(estimate=0.01).run(asr_provider.ASRRequest(audio_path="episode2.wav"))
