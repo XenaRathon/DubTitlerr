@@ -1322,8 +1322,13 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 scopes = (
                     [line_start]
                     if line_start is not None
-                    else (remaining_starts(store, orig, prop, e.get("source_start"), e.get("source_end")) or [None])
+                    else remaining_starts(store, orig, prop, e.get("source_start"), e.get("source_end"))
                 )
+                if not scopes:
+                    if unresolved.is_timed(e):
+                        errors.append({"index": index, "error": "no card matches this entry's timing; the entry stays pending"})
+                        continue
+                    scopes = [None]
                 active_removals = [
                     r
                     for r in decisions.removals_for(store, ep)

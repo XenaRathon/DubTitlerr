@@ -66,3 +66,59 @@ test('after the first occurrence is removed, Listen plays the card the page show
   await page.getByRole('button', { name: /Listen to dub/ }).click();
   expect(new URL((await clip).url()).searchParams.get('line_start')).toBe('5');
 });
+
+// A clip belongs to one card: once the page shows another one, Listen has to ask for that card's audio.
+
+async function playShown(page: Page) {
+  const clip = page.waitForRequest((req) => req.url().includes('/api/audio'));
+  await page.keyboard.press('Space');
+  const start = new URL((await clip).url()).searchParams.get('line_start');
+  await expect(page.locator('audio')).toHaveCount(1);
+  return start;
+}
+
+async function blur(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+}
+
+async function stageThirdThenReturn(page: Page) {
+  await stageRemovalOfThird(page);
+  await page.getByRole('button', { name: /Review line 2/ }).click();
+  await page.getByRole('button', { name: /Review line 1/ }).click();
+  await expect(timecode(page)).toContainText('0:08');
+  await blur(page);
+  expect(await playShown(page)).toBe('8');
+}
+
+async function expectFirstCardAndItsOwnClip(page: Page) {
+  await expect(selector(page)).toHaveValue('0');
+  await expect(page.locator('audio')).toHaveCount(0);
+  await blur(page);
+  expect(await playShown(page)).toBe('2');
+}
+
+test('clearing a staged Remove never leaves the removed card clip under another card', async ({ page }) => {
+  await stageThirdThenReturn(page);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.save-count')).toHaveText('0');
+  await expectFirstCardAndItsOwnClip(page);
+});
+
+test('replacing a staged Remove on the last open line drops the removed card clip', async ({ page }) => {
+  await stageRemovalOfThird(page);
+  const others = page.getByRole('button', { name: /Review line (?!1\b)\d+/ });
+  const count = await others.count();
+  for (let i = 0; i < count; i++) {
+    await others.nth(i).click();
+    await page
+      .getByRole('button', { name: /Keep original|Reject/ })
+      .first()
+      .click();
+  }
+  await page.getByRole('button', { name: /Review line 1/ }).click();
+  await expect(timecode(page)).toContainText('0:08');
+  await blur(page);
+  expect(await playShown(page)).toBe('8');
+  await page.keyboard.press('r');
+  await expectFirstCardAndItsOwnClip(page);
+});

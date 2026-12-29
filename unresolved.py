@@ -334,6 +334,12 @@ def card_starts(stem: str) -> dict:
     return out
 
 
+def is_timed(entry: dict) -> bool:
+    """Whether a queue row carries source timing. A timed row that row_starts matches to no card takes no verdict: one with
+    no line start would cover every occurrence and override the rulings made on them."""
+    return any(decisions._optional_number(entry.get(k)) is not None for k in ("source_start", "source_end"))
+
+
 def row_starts(stem: str, orig: str, source_start=None, source_end=None) -> list:
     """The card starts one queue row stands for, among the cards carrying its original text.
 
@@ -651,10 +657,14 @@ def _record_verdict(stem: str, e: dict, ans: str, note: str) -> bool:
     ddir = decisions.DECISIONS_DIR
     orig = e.get("original_text", "")
     episode = os.path.abspath(stem)
+    starts = row_starts(stem, orig, e.get("source_start"), e.get("source_end"))
+    if not starts and is_timed(e):
+        print("  NOT SAVED: no card matches this entry's timing, so it stays pending")
+        return False
     try:
         with decisions.locked(show, ddir):
             store = decisions.load_strict(show, ddir)
-            for line_start in row_starts(stem, orig, e.get("source_start"), e.get("source_end")) or [None]:
+            for line_start in starts or [None]:
                 store = decisions.record(
                     store,
                     orig,

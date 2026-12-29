@@ -306,6 +306,11 @@
     }
   }
   function stopAudio() {
+    releaseAudio();
+    occurrence = 0;
+  }
+  // Drops the loaded or loading clip and leaves the selector where it is.
+  function releaseAudio() {
     audioRequest++;
     player?.pause();
     if (audioUrl) URL.revokeObjectURL(audioUrl);
@@ -314,7 +319,6 @@
     audioLoading = false;
     audioTime = 0;
     audioDuration = 0;
-    occurrence = 0;
   }
   // The glossary page reports unsaved add-form/edit-row text through bind:dirty.
   let glossaryDirty = $state(false);
@@ -535,7 +539,9 @@
           }
         : {}),
     };
+    const before = shown;
     drafts[current.id] = nextDraft;
+    if (shown !== before) releaseAudio(); // the clip belongs to the card that was shown
     if (verdict === 'correct') void tick().then(() => correction?.focus());
     else if (verdict === 'remove') {
       // Stay on the line so the optional reason and note stay next to the choice.
@@ -555,7 +561,9 @@
   }
   function clearChoice() {
     if (current && !saving) {
+      const before = shown;
       delete drafts[current.id];
+      if (shown !== before) releaseAudio();
       saveError = '';
     }
   }
