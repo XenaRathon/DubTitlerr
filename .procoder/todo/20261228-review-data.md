@@ -53,7 +53,7 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 
 ### Existing data affected (per issue)
 
-- **#354:** Existing queues are not rewritten. A queue that already has a torn multi-byte line becomes readable: intact rows are returned, that damaged line is skipped, and later pipeline appends still land as new intact rows. `/api/episodes`, `/api/shared`, repair and publishing no longer fail the whole library/episode for that damaged line.
+- **#354:** Upgrading rewrites no queue, but the first verdict saved on a queue with an already-torn line drops that line (see Escalations). A queue that already has a torn multi-byte line becomes readable: intact rows are returned, that damaged line is skipped, and later pipeline appends still land as new intact rows. `/api/episodes`, `/api/shared`, repair and publishing no longer fail the whole library/episode for that damaged line.
 - **#355:** Existing stores need no migration. A store that exists but is damaged now blocks a write with an error and stays byte-for-byte unchanged (previously it was read as `{}` and overwritten). The first successful save after upgrade creates one `.prev` copy; older stores have none until then. Card rulings, removals, restores and Apply records live in the same store and get the same protection. Readers still load tolerant `{}` from a damaged store, now logging it.
 - **#356:** Existing queue rows are unchanged; writers create a `<queue>.lock` sidecar beside the queue. Saves now preserve rows appended by the pipeline during the read-replace window; no migration is needed.
 - **Version:** no bump (`pyproject.toml` unchanged).
@@ -61,7 +61,7 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 ### Evidence
 
 - Criterion 1, first round: the selected new tests failed before implementation (`16 failed`), then passed (`16 passed`).
-- Criterion 1, critic fixes: current `tests/` run against an archive of `f8d21f7` gave `7 failed, 295 passed` (the 7 new cases: store mode, CLI symlink x2, Apply symlink x2, empty `resolve_many`, lock warning). The truly-absent guard test passes on both.
+- Criterion 1, critic fixes: `tests/test_decisions.py`, `test_review_apply.py`, `test_review_server.py` and `test_unresolved.py`, run against an archive of `f8d21f7`, gave `7 failed, 295 passed` (the 7 new cases: store mode, CLI symlink x2, Apply symlink x2, empty `resolve_many`, lock warning). The truly-absent guard test passes on both.
 - Criterion 2: see the per-issue section above; `git diff <merge-base> -- pyproject.toml web/package.json` is empty.
 - Criterion 3, suite: `PYTEST_XDIST_AUTO_NUM_WORKERS=6 .venv/bin/python -m pytest -o addopts="" -n auto` -> `7710 passed, 1 skipped`. A later format-only edit to `tests/test_review_all_lines.py` was rechecked with that file alone (`60 passed`).
 - Criterion 3, gate: every file changed since the merge base with `origin/main`, passed to `procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 0 out of scope, 216 hygiene finding(s) (0 blocking)`.
@@ -69,4 +69,5 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 ### Escalations
 
 - **Torn queue lines are still dropped on rewrite** (critic F5, info, predates this task): `resolve`, `reopen` and `resolve_many` rewrite the queue from the rows that parse, so an already-torn line is removed. It was unreadable before, but this is short of the task's "keep the damaged file" invariant. Whether to preserve such lines (a follow-up issue) is the lead's call.
+- **Pipeline readers stay tolerant:** `mux.py:703`, `mux.py:1109` and `repair.py:1637` call `decisions_for` without `strict`, so with a damaged store they log to stderr and carry on as if it were empty. The store is not written. They are outside `Owns:` and unchanged; whether they should refuse instead is the lead's call.
 - **Branch is behind `origin/main`** (8 commits at the start of this round); not rebased or pushed.
