@@ -1977,11 +1977,16 @@ def preview_audio(body: dict) -> tuple:
             for c in cards
             if isinstance(c, dict) and decisions.key(c.get("text", "")) == decisions.key(entry.get("original_text", ""))
         ]
-        card = matches[occurrence]
+        # The page leaves removed occurrences out of its list, so it names the card by start time; `occurrence` counts them all.
+        wanted = body.get("line_start")
+        if wanted is None:
+            card = matches[occurrence]
+        else:
+            card = next(c for c in matches if abs(float(c["start"]) - float(wanted)) <= 0.001)
         start, end = float(card["start"]), float(card["end"])
         if not math.isfinite(start) or not math.isfinite(end) or start < 0 or end <= start:
             raise ValueError
-    except (OSError, ValueError, KeyError, TypeError, IndexError):
+    except (OSError, ValueError, KeyError, TypeError, IndexError, OverflowError, StopIteration):
         return 400, {"error": "no playable card for this occurrence"}
     video = common.find_video(stem)
     if not video or not any(Path(video).resolve().is_relative_to(Path(root).resolve()) for root in ROOTS):
