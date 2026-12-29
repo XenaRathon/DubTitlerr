@@ -23,7 +23,19 @@ Criterion corrected by the lead 2026-12-29: the first wording required a clean a
 
 ## Result
 
-Removed 9 ordinary-word names that predate this task (commit `49e9e5c8`, not pushed) and kept the other 11 the audit reported. Criterion 2 is still not met as written: the audit exits 1 on those 11 keeps, and `procoder check` exits 1 on the unchecked Frieren JSON. The reviewer's R1, R2, R3 and R5 were fixed earlier (`4062ef19`, `354db346`): 250 names and 98 phrases remain added. Dub spellings are not checked against dub subtitles (**unverified**).
+The critic's REJECT on `1af5c8de` (C1) is fixed at its cause: the 250 names and 98 phrases this task added are now exact-only, so they are never a fuzzy or phonetic target. Across 386,225 English words they change neither `correct()` nor `name_suspect()`. The price is that `correct()` no longer repairs misspellings of them. Not pushed.
+
+Earlier rounds removed 9 ordinary-word names that predate this task (`49e9e5c8`) and kept the other 11 the audit reported, listed below with sources.
+
+### Exact-only fix (critic C1-C6)
+
+- **Mark:** each glossary has an `exact_only` list of exactly the entries this task added. `glossary.load_dict` carries it; `correct()` and the near-name test in `name_suspect()` leave those names out of their targets. An exactly spelled name is still known and protected, and older entries behave as before. `correct()` never read `phrases`, so marking them changes no behaviour.
+- **Do the misses still get repaired?** Not by `correct()`: a misspelled added name now stays as written. What remains: every added term is still in the repair prompt; a capitalised unknown word still flags its line for repair; a lowercase near-miss of an added name no longer does. How many of the original misses the repair LLM recovers is **unverified** (the miss lists are off limits).
+- **Tests:** the old rewrite test filtered words through the added names alone, which would have passed vacuously with the mark, so it now compares with and without the additions for every word: the two committed word files, dropped-g forms ('makin') and every word C1 names. The new tests failed before the change. One-off run over `dwyl/english-words` `words_alpha.txt` plus the committed files, dropped-g and apostrophe-less forms: 386,225 words, 0 differences in all 15 glossaries, on the merged head (bundled word gate only, the strictest; not committed).
+- **C2** (`Dullahan`, `Chessmaster`): kept. They can no longer rewrite anything; `Dullahan` and `Chessmaster` stay exempt from loop removal and listed as names.
+- **C3:** not changed. Loop-removal exemption is separate from `correct()`: `kaka`, `flam`, `gran`, `mina`, `franklin` remain exempt through added names, and `thorn`, `millions` through added phrases.
+- **C4:** stale sentence replaced and sources added to the kept table. `Syndicate` stays in Darker Than Black, where it alone names the organisation, and stays removed from Cowboy Bebop.
+- **Merge:** `origin/main` merged; one conflict in `glossary.py`, resolved so the fuzzy targets come from `main`'s sanitised names.
 
 ### Cleanup of pre-existing names (R4, part of #230)
 
@@ -36,14 +48,14 @@ The calls are my judgement from the audit's wiki title matches, the glossary's p
 | Spy x Family                | Academy, Princess, Thorn | wiki titles give only the full terms (Eden Academy, Princess Lorelei); `Thorn` has no title match and is part of the Thorn Princess phrase                  | Eden Academy, Princess Lorelei, Thorn Princess                     |
 | Trigun, Trigun Stampede     | Millions                 | only part of the listed phrase Millions Knives                                                                                                              | Millions Knives                                                    |
 
-| Glossary         | Kept (audit still reports it) | Why                                        |
-| ---------------- | ----------------------------- | ------------------------------------------ |
-| Cowboy Bebop     | Swordfish, Valentine          | Spike's ship; Faye's surname               |
-| Fire Force       | pyrokinetic                   | setting term, lowercase curated vocabulary |
-| My Hero Academia | Toga                          | character                                  |
-| Spy x Family     | Bond, Briar, Forger           | the dog; two family names                  |
-| Lain             | Wired, Knights                | the network and the hacker group           |
-| Both Trigun      | Stampede                      | Vash's epithet; no phrase carries it       |
+| Glossary         | Kept (audit still reports it) | Why                                        | Source (`*.fandom.com` pages)                                                   |
+| ---------------- | ----------------------------- | ------------------------------------------ | ------------------------------------------------------------------------------- |
+| Cowboy Bebop     | Swordfish, Valentine          | Spike's ship; Faye's surname               | cowboybebop: Swordfish II, Faye Valentine                                       |
+| Fire Force       | pyrokinetic                   | setting term, lowercase curated vocabulary | fireforce: search hits Third Generation, Ignition Ability (no title of its own) |
+| My Hero Academia | Toga                          | character                                  | myheroacademia: Himiko Toga                                                     |
+| Spy x Family     | Bond, Briar, Forger           | the dog; two family names                  | spy-x-family: Bond Forger, Briar Family, Forger Family                          |
+| Lain             | Wired, Knights                | the network and the hacker group           | lain: The Wired, The Knights                                                    |
+| Both Trigun      | Stampede                      | Vash's epithet; no phrase carries it       | trigun: Vash the Stampede                                                       |
 
 - The five removed names that were in `verified` and not yet flagged (Black, Syndicate, Association, Academy, Princess) are now in `flagged` as `common-word`. Without that, `test_the_committed_glossaries_hold_the_invariant` fails.
 - `tests/test_glossary_cleanup.py` (new) pins the removed and kept names. It failed on 5 glossaries before the removal.
@@ -52,18 +64,20 @@ The calls are my judgement from the audit's wiki title matches, the glossary's p
 
 ### Escalations
 
-1. **Criterion 2, your call:** accept the 11 kept audit findings and the Frieren `unchecked` exit, or revise the criterion. `glossary_audit.py` has no exemption for verified or curated names, so any real name without its own wiki page or redirect keeps it at exit 1.
+1. **Criterion 2:** the corrected wording allows the 11 kept findings, listed above with sources. The gate still exits 1 on the `unchecked` Frieren JSON, with 0 blocking findings.
 2. **#230 conflicts with this cleanup:** its criterion says verified and curated names are kept, and `share_copy` keeps them. These glossaries are curated, so I removed names on the dispatch instruction instead. Only the shipped glossaries changed; the contribution-cleaning criterion of #230 is untouched.
 3. **Spelling mismatch:** the Vending Machine `initial_prompt` says "Hunters Association" while `phrases` says `Hunter Association`. I changed neither; which one the dub uses is **unverified**.
 4. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
 5. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
-6. **Short names and `correct()` (`glossary.py`, outside `Owns:`):** many removed names are real dub names (`Andy`, `Enji`, `Shinso`, `Viktor`). Fuzzy and phonetic matching rewrites ordinary words towards them. A names list that is prompt-only would keep them.
-7. **Limit of the check:** it covers words above a frequency floor. Under the full word list, 58 (word, glossary) rewrites remain across the 113,864 lowercase `wamerican-large` words, on rare ones such as `quadroon` -> `Katerina` and `soothsay` -> `Cithis`.
-8. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
-9. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
-10. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
-11. **Licence, your call:** the two corpus files are about 29,000 lines derived from `wordfreq` (CC BY-SA 4.0) and SCOWL, committed to a public repo. They are unfiltered and contain slurs.
-12. `gh issue view` returns 403 or 401 from this seat; #353 and #230 were read from the public API.
+6. **Sharing drops the mark (`community_glossary.py`, outside `Owns:`):** `exact_only` is not in `SHAREABLE_KEYS`, so `share_copy` sends the added names without it (checked on Fire Force), and an install that imports a shared copy would fuzzy-match them. Fix before these names are published: add the key to the shared schema and merge. Names mined or acquired later are fuzzy as before, and a name deleted on the glossary page and added again stays exact-only.
+7. **Older names still rewrite ordinary words:** `correct()` with the bundled list alone changes hundreds of words per glossary through names that predate this task. Not changed here. The names removed in earlier rounds for colliding (`Andy`, `Enji` and others) would now be safe to restore as exact-only; your call.
+8. **Repair guard (`repair.py`, outside `Owns:`):** added names count as known names there, so the LLM may still write one where it judges the sound close. Unchanged by this fix.
+9. **Docs (outside `Owns:`):** `exact_only` is not described in the glossary documentation.
+10. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
+11. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
+12. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
+13. **Licence, your call:** the two corpus files are about 29,000 lines derived from `wordfreq` (CC BY-SA 4.0) and SCOWL, committed to a public repo. They are unfiltered and contain slurs.
+14. `gh issue view` returns 403 or 401 from this seat; #353 and #230 were read from the public API.
 
 ### What changed
 
@@ -109,7 +123,7 @@ Verification is unchanged: the term appears as whole words in a main-namespace t
 - **Words no list carries:** of the 60,000 most frequent `wordfreq` words, 9,412 are in neither list. Of the rewrites among them, `dishonour`, `asshat` and `shemale` were slang or British spellings (fixed: `Toshinori`, `Ashido`, `Shimelai` removed); the rest are proper names or foreign words.
 - **Reviewer's R1 examples:** all 22 words give the same output with and without the additions, under both the full and the bundled word list.
 - **Criterion 1:** the record has 15 keys matching `glossaries/*.json` (`test_record_covers_every_shipped_glossary`).
-- **Criterion 2, `procoder check`:** with `.venv/bin` on `PATH`, `--paths-from` over every file changed since `4ac0bef4`: `18 clean, 0 unformatted, 1 unchecked, 2 out of scope, 15 hygiene finding(s) (0 blocking)`, exit 1. The unchecked file is the Frieren JSON, which a prettier ignore glob excludes; I did not change tool config. Without `.venv/bin` on `PATH` the gate reports the python tests as failed.
-- **Criterion 2, audit:** `glossary_audit.audit()` on all 15 files, with `wamerican` 2020.12.07 as `WORDLIST_PATH` and each wiki's ns=0 titles including redirects: 20 findings before (matching the earlier count), 11 after, all listed as kept above. No added name is reported.
-- **Tests:** `PYTEST_XDIST_AUTO_NUM_WORKERS=8 .venv/bin/python -m pytest -n auto`: `7982 passed, 1 skipped`.
+- **Criterion 2, `procoder check`:** `--paths-from` over `git diff --name-only origin/main` on the merged head: `19 clean, 0 unformatted, 1 unchecked, 2 out of scope, 19 hygiene finding(s) (0 blocking)`, exit 1. The unchecked file is the Frieren JSON, which a prettier ignore glob excludes; I did not change tool config.
+- **Criterion 2, audit:** `glossary_audit.audit()` on all 15 files, with `wamerican` 2020.12.07 as `WORDLIST_PATH` and each wiki's ns=0 titles including redirects: 20 findings before (matching the earlier count), 11 after, all listed as kept above. No added name is reported. Not rerun for the exact-only change, which leaves `names` as they were.
+- **Tests:** full suite on the merged head with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8289 passed, 1 skipped`.
 - `glossary_verify.py` was not run (no local LLM backend), so the new terms are not in `verified`.
