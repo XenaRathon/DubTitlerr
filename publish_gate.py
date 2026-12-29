@@ -509,6 +509,8 @@ def evaluate(cues, duration=None, mishears=(), max_chars=None, max_line=None):
 # A re-pass stage keeps its work when the file it was handed already failed: the refusal
 # is the input's, and the stage downstream repairs it. `evaluate()`'s messages are the
 # vocabulary; this table is how they are compared.
+# No production caller yet: this cluster, up to regressions(), is kept for that re-pass stage
+# to use; only the tests call it (#409).
 #   direction +1: a larger number is better (more coverage, more punctuation)
 #   direction -1: a smaller number is better (shorter lines, fewer over-long cards)
 #   direction  0: presence alone is the failure; already present is not a regression.
