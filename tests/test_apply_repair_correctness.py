@@ -304,3 +304,85 @@ def test_a_rerun_with_one_judged_target_still_rewrites(tmp_path, monkeypatch):
 
     assert repair.process(stem + CONF) == "repaired"
     assert "we have to go know" in _read(stem + SRT)
+
+
+def _ruled(stem, bucket, start):
+    """A store whose one ruling sends the card "see you" at ``start`` to ``bucket`` when repair cannot judge it."""
+    verdict = "reject" if bucket == "owed" else "correct"
+    text = "see you " + "very " * 60 + "soon" if bucket == "unfittable" else "See you, Norway."
+    return decisions.record({}, "see you", "see ya", verdict, text=text, episode=stem, line_start=start)
+
+
+@pytest.mark.parametrize("anchored", [True, False], ids=["empty-reply", "no-reference"])
+@pytest.mark.parametrize("bucket", ["rescued", "unfittable", "owed"])
+def test_a_ruled_card_does_not_let_an_unjudged_rerun_overwrite_shipped_repairs(tmp_path, monkeypatch, bucket, anchored):
+    first = 0.0 if anchored else 100.0
+    stem = _shipped(
+        tmp_path, [_card("we have to go know", start=first, logprob=-0.6), _card("see you", start=first + 10, logprob=-0.6)]
+    )
+    summary = _read(stem + ".dubtitles.repair-summary.json")
+    _repair_env(monkeypatch, tmp_path, _ruled(stem, bucket, first + 10), reply="")
+
+    assert repair.process(stem + CONF) == "refused"
+
+    assert _read(stem + SRT) == "shipped repairs"
+    assert _read(stem + ".dubtitles.repair-summary.json") == summary
+
+
+def test_one_unreachable_target_among_empty_replies_still_refuses(tmp_path, monkeypatch):
+    stem = _shipped(tmp_path, [_card("we have to go know", start=i * 3.0, logprob=-0.6) for i in range(11)])
+    replies = iter([repair.LLM_UNREACHABLE] + [""] * 10)  # 1 of 11 is below the unreachable threshold
+    _repair_env(monkeypatch, tmp_path, {}, reply=lambda prompt, model=None: next(replies))
+
+    assert repair.process(stem + CONF) == "refused"
+    assert _read(stem + SRT) == "shipped repairs"
+
+
+def test_an_unjudged_rerun_whose_every_target_has_human_wording_still_rewrites(tmp_path, monkeypatch):
+    stem = _shipped(tmp_path, [_card("see you", logprob=-0.6)])
+    _repair_env(monkeypatch, tmp_path, _ruled(stem, "rescued", 0.0), reply="")
+
+    assert repair.process(stem + CONF) == "repaired"
+    assert "See you, Norway." in _read(stem + SRT)
+
+
+def test_a_model_answer_on_a_line_whose_ruling_cannot_fit_counts_as_judged(tmp_path, monkeypatch):
+    stem = _shipped(tmp_path, [_card("see you", logprob=-0.6)])
+    _repair_env(monkeypatch, tmp_path, _ruled(stem, "unfittable", 0.0), reply="see ya")
+
+    assert repair.process(stem + CONF) == "repaired"
+
+
+def test_a_lost_pending_marker_is_reported_not_silent(tmp_path, monkeypatch, capsys):
+    stem = _episode(tmp_path, "ep1", [_card("No way.")])
+    real_write, real_pending = review_apply._write_srt, review_apply.write_pending
+    calls = []
+
+    def write_then_pass_looks(*args):
+        real_write(*args)
+        common.clear_pending(stem)
+
+    def second_write_fails(*args, **kwargs):
+        calls.append(1)
+        return False if len(calls) == 2 else real_pending(*args, **kwargs)
+
+    monkeypatch.setattr(review_apply, "_write_srt", write_then_pass_looks)
+    monkeypatch.setattr(review_apply, "write_pending", second_write_fails)
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (_scoped("correct", stem), None))
+
+    review_apply.main([stem, "--apply"])
+
+    assert "pending-delivery marker was lost" in capsys.readouterr().out
+
+
+def test_plan_lines_judges_every_card_against_the_queue_it_was_given(tmp_path):
+    stem = _episode(tmp_path, "ep1", [_card("No way.")])
+    store = decisions.record({}, "No way.", "No day.", "correct", text="Norway.")
+    unresolved.record(stem, "repair", "rejected_guard", original_text="No way.", proposed_text="No day.", source_start=0.0)
+    unresolved.resolve(stem, 0, accept=False)
+    queue = unresolved.items(stem)
+    from_disk = review_apply.plan_lines(stem, store)["cards"]
+    assert from_disk[0]["verdict"] == "correct", "precondition"
+    (tmp_path / "ep1.dubtitles.unresolved.jsonl").unlink()
+
+    assert review_apply.plan_lines(stem, store, queue=queue)["cards"][0]["verdict"] == "correct"

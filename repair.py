@@ -1704,6 +1704,9 @@ def _process_episode(conf_path):
     audit, fixed, skipped_no_ref, rejected = [], 0, 0, 0
     rec = qc.Recorder()  # S-6 liveness counters, merged into the summary below
     llm_empty = 0
+    # #366: targets the model judged nothing on, by cause, counted whatever bucket a human ruling then puts them in.
+    unjudged_no_ref = 0
+    unjudged_empty = 0
     unreachable = 0
     llm_calls = 0  # targets that actually reached llm(): the denominator of the unreachable guard
     refuse_pct = env_int("REPAIR_UNREACHABLE_REFUSE_PCT", 10, lo=1, hi=100)
@@ -1764,6 +1767,7 @@ def _process_episode(conf_path):
         else:
             ref = overlap_ref(ivals, c.get("source_start", c["start"]), c.get("source_end", c["end"]))
         if skips_unanchored(ref, gloss):
+            unjudged_no_ref += 1
             bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
             if bucket == "rescued":
                 verdict_rescued += 1
@@ -1832,6 +1836,7 @@ def _process_episode(conf_path):
         if was_rejected:
             rejected_4xx += 1
         if not new:
+            unjudged_empty += 1
             bucket = apply_human_text(c, store, stem, words_doc, _ruled_queue)
             if bucket == "rescued":
                 verdict_rescued += 1
@@ -2080,12 +2085,14 @@ def _process_episode(conf_path):
         )
         write_stage(stem, "repair", "backend-unreachable")
         return "refused"
-    # #366: an empty reply judged nothing either, alone or mixed with no-anchor skips.
-    if targets and fixed == 0 and skipped_no_ref + llm_empty == len(targets) and prior_repairs(stem) > 0:
-        if llm_empty:
+    # #366: nothing judged means the rebuild is raw ASR, whether a target had no anchor, got an empty reply or found the
+    # backend down, and whether or not a ruling covered it. Only when human wording reached every target is nothing lost.
+    unjudged = unjudged_no_ref + unjudged_empty + unreachable
+    if targets and unjudged == len(targets) and verdict_rescued < len(targets) and prior_repairs(stem) > 0:
+        if unjudged_empty or unreachable:
             why = (
-                f"nothing was judged: the model returned an empty reply for {llm_empty} of {len(targets)} targets and"
-                f" {skipped_no_ref} had no fansub anchor"
+                f"nothing was judged: the model returned an empty reply for {unjudged_empty} of {len(targets)} targets,"
+                f" was unreachable for {unreachable} and {unjudged_no_ref} had no fansub anchor"
             )
             remedy = "Check the repair backend (a local server with thinking left on answers empty) and re-run."
         else:

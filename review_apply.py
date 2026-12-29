@@ -70,6 +70,7 @@ from common import (
     STAMP_SUFFIX,
     find_video,
     log,
+    read_pending,
     read_stamp,
     read_words,
     ts_srt,
@@ -667,7 +668,7 @@ def plan_lines(
     matched_restores = [r for r in restores if not any(r is u for u in unmatched_restores)]
     unmatched_rulings = _unmatched_card_rulings(store, stem, rows)
     words_doc = None
-    queued = unresolved.items(stem)
+    queued = unresolved.items(stem) if queue is None else queue
     cards, unfittable, disk_expect = [], [], []
     for index, c in enumerate(rows):
         if index in removed_cards:
@@ -1039,7 +1040,12 @@ def _apply_episode(stem: str, store: dict, apply: bool, root: str | None) -> dic
         os.remove(stamp)
         res["stamp_dropped"] = True
         # Again, now the stamp is gone: a merge pass that looked while it was still valid cleared the marker.
-        write_pending(stem, stamp=old_stamp)
+        if not write_pending(stem, stamp=old_stamp) and read_pending(stem) is None:
+            lost = (
+                "the pending-delivery marker was lost after the stamp was dropped, so the episode is held until"
+                " generate rebuilds it"
+            )
+            res["warning"] = f"{res['warning']} {lost}" if res.get("warning") else lost
     common.remove_own_delivered_sidecar(stem, old_stamp)
     consume_ids = [r.get("removal_id") or decisions.removal_id(r) for r in matched_restores]
     consume_ids = [rid for rid in consume_ids if rid]
@@ -1141,6 +1147,8 @@ def main(argv=None):
             refused += 1
             log(f"  REFUSED {os.path.basename(stem)}: {res['error']}")
             continue
+        if res.get("warning"):
+            log(f"  WARNING: {os.path.basename(stem)}: {res['warning']}")
         if res["changed"]:
             changed_eps += 1
             log(f"  {'APPLIED' if a.apply else 'PLAN'} {os.path.basename(stem)}  {res['changed']} card(s)")
