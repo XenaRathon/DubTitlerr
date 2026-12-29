@@ -105,6 +105,7 @@ services:
   dubtitlerr:
     image: ghcr.io/xenarathon/dubtitlerr:v0.5.4
     restart: unless-stopped
+    stop_grace_period: 15m
     ports:
       - "8842:8842"
     environment:
