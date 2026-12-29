@@ -58,14 +58,28 @@ def _extract_stems(stems_cache) -> tuple[list[str], float | None]:
     return [], None
 
 
+def _library_roots() -> list[str]:
+    """review_server's MERGE_ROOTS (same variable and default), longest first. Read here because it imports this module."""
+    raw = os.environ.get("MERGE_ROOTS", "/data/Media/Anime Library")
+    return sorted((os.path.normpath(r) for r in raw.split(":") if r), key=len, reverse=True)
+
+
 def _stem_metadata(stem: str) -> tuple[str, str, str]:
-    """Derive (show, season, episode) from stem path without filesystem access."""
+    """Derive (show, season, episode) from stem path without filesystem access.
+
+    Below a library root the show is the first folder, and the season is "" for an episode with no season folder (a
+    film or a flat show). A film loose in the root is its own show. Outside every root: the two folders above."""
     episode = os.path.basename(stem)
     season_dir = os.path.dirname(stem)
     season = os.path.basename(season_dir)
-    show_dir = os.path.dirname(season_dir)
-    show = os.path.basename(show_dir)
-    return show, season, episode
+    for root in _library_roots():
+        prefix = os.path.join(root, "")
+        if stem.startswith(prefix):
+            folders = stem[len(prefix) :].split("/")[:-1]
+            if not folders:
+                return episode, "", episode
+            return folders[0], season if len(folders) > 1 else "", episode
+    return os.path.basename(os.path.dirname(season_dir)), season, episode
 
 
 def _read_repair_summary(stem: str) -> tuple[str | None, int]:

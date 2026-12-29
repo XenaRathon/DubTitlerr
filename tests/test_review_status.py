@@ -572,3 +572,45 @@ def test_a_stamp_stale_only_by_size_shows_as_stale_for_an_upper_case_extension(t
         f.write(b"\0")
     os.utime(video, (1_700_000_000, 1_700_000_000))  # same mtime: only the size moved
     assert _stage(stem) == "stale"
+
+
+def _status(stems, **query):
+    status, payload = review_status.handle("GET", "/api/status", query, stems_cache=(0, stems, 0.0), now=1.0)
+    assert status == 200
+    return [(e["show"], e["season"], e["episode"]) for e in payload["episodes"]]
+
+
+def test_status_flat_episode_is_listed_and_filtered_under_its_own_show(tmp_path, monkeypatch):
+    """#401: <library>/<Title>/<Title> has no season folder; the show is the folder below the library root."""
+    library = tmp_path / "Library"
+    films = tmp_path / "Films"
+    # trailing slash and an empty entry, as a hand-written MERGE_ROOTS may carry
+    monkeypatch.setenv("MERGE_ROOTS", f"{films}/::{library}")
+    flat = str(library / "Paper Lantern" / "Paper Lantern")
+    nested = str(library / "ShowA" / "Season 1" / "ShowA - E01")
+
+    assert _status([flat, nested]) == [("Paper Lantern", "", "Paper Lantern"), ("ShowA", "Season 1", "ShowA - E01")]
+    assert _status([flat, nested], show="Paper Lantern") == [("Paper Lantern", "", "Paper Lantern")]
+    assert _status([flat, nested], show="Library") == []
+
+
+def test_status_label_uses_the_longest_matching_root(tmp_path, monkeypatch):
+    outer = tmp_path / "media"
+    monkeypatch.setenv("MERGE_ROOTS", f"{outer}:{outer / 'Anime'}")
+    stem = str(outer / "Anime" / "Paper Lantern" / "Paper Lantern")
+
+    assert _status([stem]) == [("Paper Lantern", "", "Paper Lantern")]
+
+
+def test_status_label_outside_every_root_keeps_the_two_folders_above(tmp_path, monkeypatch):
+    # "Lib" is a name prefix of "Library", not a parent of it
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path / "Lib"))
+    stem = str(tmp_path / "Library" / "ShowA" / "Season 1" / "ShowA - E01")
+
+    assert _status([stem]) == [("ShowA", "Season 1", "ShowA - E01")]
+
+
+def test_status_label_of_a_film_loose_in_the_library_root_is_its_title(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path / "Library"))
+
+    assert _status([str(tmp_path / "Library" / "Paper Lantern")]) == [("Paper Lantern", "", "Paper Lantern")]
