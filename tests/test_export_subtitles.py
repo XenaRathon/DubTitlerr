@@ -2614,11 +2614,10 @@ def test_publish_log_surfaces_warnings_on_a_successful_show(tmp_path):
     assert "warning: decision store" in out
 
 
-def test_main_a_failing_episode_is_skipped_and_published_files_stay_consistent(tmp_path, capsys):
+def test_main_a_failing_episode_is_skipped_and_published_files_stay_consistent(tmp_path, capsys, monkeypatch):
     import hashlib
 
     import tools.export_subtitles as es
-    import unresolved
 
     media_root = tmp_path / "media"
     ep1, sidecar1 = _completed_sidecar_ep(media_root, "One Pace - S31E01", b"[Script Info]\nTitle: v1\n")
@@ -2637,10 +2636,15 @@ def test_main_a_failing_episode_is_skipped_and_published_files_stay_consistent(t
     with open(sidecar1, "wb") as handle:
         handle.write(b"[Script Info]\nTitle: v2 changed\n")
     common.write_stamp(ep1 + common.STAMP_SUFFIX, ep1 + ".mkv", mode="sidecar", sidecar=os.path.basename(sidecar1))
-    queue_path = unresolved.path_for(ep2)
-    os.makedirs(os.path.dirname(queue_path), exist_ok=True)
-    with open(queue_path, "wb") as handle:
-        handle.write(b'{"original_text": "hi"}\n{"original_text": "ca\xc3')
+    real_verdict_count = es.episode_verdict_count
+
+    def fail_ep2(stem, store):
+        if stem == ep2:
+            raise UnicodeDecodeError("utf-8", b"\xc3", 0, 1, "unexpected end of data")
+        return real_verdict_count(stem, store)
+
+    # #354 made a torn multi-byte queue line tolerated, so simulate a per-episode read failure.
+    monkeypatch.setattr(es, "episode_verdict_count", fail_ep2)
     capsys.readouterr()
 
     code = es.main(args)

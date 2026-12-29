@@ -466,6 +466,9 @@ def create(
                     try:
                         with open(entry.path, encoding="utf-8") as f:
                             existing = json.load(f)
+                        if not isinstance(existing, dict):
+                            _reject_non_object(entry.path)
+                            continue
                         if existing.get("status") == "pending":
                             if (
                                 existing.get("show") == clean["show"]
@@ -822,6 +825,25 @@ def request_scope(requests_dir: str | None = None, days: int = 7, *, include_sup
     return _scope_entries(requests_dir, days, include_superseded=include_superseded)
 
 
+def _reject_non_object(path: str) -> str:
+    """Move a request file whose JSON is not an object into failed/, under a free name, and record why. Logs to stderr
+    (stdout carries the CLI's answer) and to failed/rejected.log (gen_loop.sh discards stderr)."""
+    failed = os.path.join(os.path.dirname(os.path.abspath(path)), "failed")
+    os.makedirs(failed, exist_ok=True)
+    name = os.path.basename(path)
+    stem = os.path.splitext(name)[0]
+    dest, n = os.path.join(failed, stem + ".json"), 0
+    while os.path.lexists(dest):
+        n += 1
+        dest = os.path.join(failed, f"{stem}.{n}.json")
+    os.rename(path, dest)
+    message = f"rejected {name}: not a JSON object, moved to failed/{os.path.basename(dest)}"
+    print(f"review_requests: {message}", file=sys.stderr, flush=True)
+    with contextlib.suppress(OSError), open(os.path.join(failed, "rejected.log"), "a", encoding="utf-8") as f:
+        f.write(f"{_as_utc(None).isoformat()} {message}\n")
+    return dest
+
+
 def next_pending(dir: str | None = None) -> str | None:
     """Find the oldest pending request path (FIFO by filename timestamp)."""
     rdir = dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
@@ -844,7 +866,9 @@ def next_pending(dir: str | None = None) -> str | None:
         try:
             with open(path, encoding="utf-8") as f:
                 data = json.load(f)
-            if data.get("status") == "pending":
+            if not isinstance(data, dict):
+                _reject_non_object(path)
+            elif data.get("status") == "pending":
                 return path
         except (OSError, ValueError):
             continue
@@ -948,6 +972,8 @@ def finish(
     _check_requests_dir_containment(actual_path, requests_dir)
     with open(actual_path, encoding="utf-8") as f:
         data = json.load(f)
+    if not isinstance(data, dict):
+        return _reject_non_object(actual_path)
 
     if now is None:
         dt = datetime.datetime.now(datetime.timezone.utc)

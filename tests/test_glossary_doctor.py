@@ -6,6 +6,7 @@ the run reported moved the right way (129 verified, 105 known, 7 flagged) while 
 dictionary lost 23 terms. These tests are the alarm that was missing."""
 
 import json
+import os
 
 from tools import glossary_doctor as doc
 
@@ -107,3 +108,56 @@ def test_the_committed_glossaries_hold_the_invariant():
         if not rep["ok"]:
             bad[os.path.basename(p)] = rep
     assert not bad, f"glossaries violating the invariant: {bad}"
+
+
+def test_main_fix_writes_atomically_with_a_backup(tmp_path, monkeypatch, capsys):
+    """#397: doctor --fix keeps a backup and rewrites atomically, preserving the file style."""
+    p = tmp_path / "Show.json"
+    payload = {"show": "S", "names": ["Xalden", "Boa Xancock"], "phrases": [], "hard_fixes": {}, "verified": []}
+    p.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    original = p.read_bytes()
+
+    assert doc.main([str(p), "--fix"]) == 0
+    fixed = json.loads(p.read_text(encoding="utf-8"))
+    assert fixed["names"] == ["Xalden"] and fixed["phrases"] == ["Boa Xancock"]
+    assert p.read_text(encoding="utf-8").endswith("\n")
+    assert open(str(p) + ".bak", "rb").read() == original
+
+    # A second repair must not overwrite the original backup.
+    broken = dict(fixed, verified=["Xalden", "Xstranded"])
+    p.write_text(json.dumps(broken, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert doc.main([str(p), "--fix"]) == 0
+    assert open(str(p) + ".bak", "rb").read() == original
+    assert json.loads(open(str(p) + ".bak.1", encoding="utf-8").read())["verified"] == ["Xalden", "Xstranded"]
+
+
+def test_main_fix_writes_nothing_while_the_glossary_is_busy(tmp_path, monkeypatch, capsys):
+    """#397: doctor --fix takes the glossary lock, so it cannot clobber a concurrent stage."""
+    import glossary_lock
+
+    monkeypatch.setenv("GLOSSARY_LOCK_WAIT_INTERACTIVE", "0")
+    p = tmp_path / "Show.json"
+    payload = {"show": "S", "names": ["Boa Xancock"], "phrases": [], "hard_fixes": {}, "verified": []}
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    before = p.read_bytes()
+    with glossary_lock.locked(str(p), "verify") as held:
+        assert held
+        assert doc.main([str(p), "--fix"]) == 1
+    assert p.read_bytes() == before
+    assert not os.path.exists(str(p) + ".bak")
+
+
+def test_main_fix_returns_nonzero_when_the_write_fails(tmp_path, monkeypatch, capsys):
+    """C1: a failed backup or atomic write must not report success while the file still needs repair."""
+    p = tmp_path / "Show.json"
+    payload = {"show": "S", "names": ["Boa Xancock"], "phrases": [], "hard_fixes": {}, "verified": []}
+    p.write_text(json.dumps(payload), encoding="utf-8")
+    before = p.read_bytes()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(doc.common, "write_json_atomic", boom)
+    assert doc.main([str(p), "--fix"]) == 1
+    assert p.read_bytes() == before
+    assert "1 of 1 glossaries need repair." in capsys.readouterr().out

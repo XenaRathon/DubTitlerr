@@ -74,6 +74,31 @@ def test_torn_final_line_costs_only_that_entry(tmp_path):
     assert len(got) == 1 and got[0]["original_text"] == "intact"
 
 
+def test_torn_multibyte_final_line_is_skipped_with_the_intact_rows(tmp_path):
+    """#354: a tail cut inside a multi-byte character must not raise from items()."""
+    stem = str(tmp_path / "ep")
+    unresolved.record(stem, "repair", "no_reference", original_text="Alpha intact")
+    with open(stem + unresolved.SUFFIX, "ab") as f:
+        f.write(b'{"stage": "repair", "original_text": "Caf\xe2\x80')  # cut inside a 3-byte character
+
+    got = unresolved.items(stem)
+
+    assert [e["original_text"] for e in got] == ["Alpha intact"]
+
+
+def test_record_after_a_torn_multibyte_line_keeps_both_intact_rows(tmp_path):
+    """#354: later appends start on a fresh line, and every intact row stays readable."""
+    stem = str(tmp_path / "ep")
+    unresolved.record(stem, "repair", "no_reference", original_text="Alpha intact")
+    with open(stem + unresolved.SUFFIX, "ab") as f:
+        f.write(b'{"stage": "repair", "original_text": "Caf\xe2\x80')
+
+    assert unresolved.record(stem, "repair", "no_reference", original_text="Beta after") is True
+    got = unresolved.items(stem)
+
+    assert [e["original_text"] for e in got] == ["Alpha intact", "Beta after"]
+
+
 def test_resolve_marks_without_deleting_evidence(tmp_path):
     """A reviewed entry keeps its evidence -- the queue is the audit trail, not a worklist
     that shrinks. Mirrors glossary_acquire.record_decision."""
@@ -266,6 +291,26 @@ def test_a_store_write_failure_is_reported_not_swallowed(tmp_path, monkeypatch, 
     assert u.items(stem)[0].get("resolved") is False, "an unsaved verdict must stay in the queue"
 
 
+def test_review_cli_refuses_to_overwrite_a_damaged_store(tmp_path, monkeypatch, capsys):
+    """#355: a store that exists but cannot be parsed is not treated as empty by --review."""
+    import decisions
+    import unresolved as u
+
+    stem = _queued(tmp_path, "ep_corrupt", "repair_applied", "accepted", "Alpha orig", "Alpha fixed")
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(u, "show_for", lambda p: "Show")
+    store_path = tmp_path / "Show.json"
+    raw = b'{"show": "Show", "decisions": [{"orig": "alpha"'
+    store_path.write_bytes(raw)
+    _answers(monkeypatch, "f", "")
+
+    u.main([stem, "--review"])
+
+    assert store_path.read_bytes() == raw, "the damaged store must be left byte-for-byte unchanged"
+    assert "not saved" in capsys.readouterr().out.lower()
+    assert u.items(stem)[0].get("resolved") is False, "an unsaved verdict must stay in the queue"
+
+
 # --- live vs orphaned entries ------------------------------------------------
 # mux.held_for_review already had to answer this; the review page needs the same answer, and
 # two implementations of "is this entry still about a line the episode contains" would drift.
@@ -382,6 +427,74 @@ def test_resolve_many_writes_nothing_when_any_index_is_out_of_range(tmp_path):
 
     assert unresolved.resolve_many(stem, [(0, True, ""), (9, True, "")]) is False
     assert unresolved.items(stem)[0].get("resolved") is False, "the good index did not land either"
+
+
+def test_an_append_during_resolve_many_is_not_lost(tmp_path, monkeypatch):
+    """#356: an append between a rewrite's read and replace must survive the replace."""
+    import threading
+    import time
+
+    stem = str(tmp_path / "ep")
+    unresolved.record(stem, "repair_applied", "accepted", original_text="Alpha old", proposed_text="Alpha OLD")
+    started, release = threading.Event(), threading.Event()
+    real_rewrite = unresolved._rewrite
+
+    def paused_rewrite(stem_arg, doc):
+        started.set()
+        release.wait(5)
+        return real_rewrite(stem_arg, doc)
+
+    monkeypatch.setattr(unresolved, "_rewrite", paused_rewrite)
+    result = {}
+    resolver = threading.Thread(target=lambda: result.setdefault("resolved", unresolved.resolve_many(stem, [(0, True, "")])))
+    resolver.start()
+    assert started.wait(5), "resolve_many did not reach its rewrite"
+
+    appended = {}
+
+    def append():
+        appended["ok"] = unresolved.record(stem, "repair_applied", "accepted", original_text="Beta new", proposed_text="Beta NEW")
+
+    adder = threading.Thread(target=append)
+    adder.start()
+    time.sleep(0.1)
+    release.set()
+    resolver.join(5)
+    adder.join(5)
+
+    assert result.get("resolved") is True and appended.get("ok") is True
+    got = unresolved.items(stem)
+    assert [e.get("original_text") for e in got] == ["Alpha old", "Beta new"], got
+
+
+def test_concurrent_appends_and_resolve_many_lose_no_rows(tmp_path):
+    """#356: all queue writers hold one cross-process lock, so no row is dropped."""
+    import threading
+
+    stem = str(tmp_path / "ep")
+    for i in range(20):
+        unresolved.record(stem, "repair_applied", "accepted", original_text=f"Base {i}", proposed_text=f"BASE {i}")
+    failures = []
+
+    def append_many():
+        for i in range(100):
+            if not unresolved.record(stem, "repair_applied", "accepted", original_text=f"Added {i}", proposed_text=f"ADDED {i}"):
+                failures.append(i)
+
+    def batch_resolve():
+        for _ in range(40):
+            unresolved.resolve_many(stem, [(0, True, "")])
+
+    threads = [threading.Thread(target=append_many), threading.Thread(target=batch_resolve)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(30)
+
+    got = unresolved.items(stem)
+    assert not failures
+    assert len(got) == 120, f"expected all 120 rows, got {len(got)}"
+    assert len({e.get("original_text") for e in got}) == 120
 
 
 def test_undecided_drops_the_entries_a_stored_verdict_already_settles(tmp_path):
@@ -552,3 +665,26 @@ def test_resolve_and_resolve_many_keep_the_ts_of_every_entry_they_rewrite(tmp_pa
     after = unresolved.items(stem)
     assert [e["ts"] for e in after] == before
     assert after[0]["resolved"] and after[1]["resolved"] and not after[2]["resolved"]
+
+
+def test_resolve_many_with_no_updates_leaves_a_torn_only_queue_byte_for_byte(tmp_path):
+    stem = str(tmp_path / "ep")
+    raw = b'{"stage":"repair","original_text":"caf\xc3'
+    with open(unresolved.path_for(stem), "wb") as f:
+        f.write(raw)
+
+    assert unresolved.resolve_many(stem, []) is True
+    with open(unresolved.path_for(stem), "rb") as f:
+        assert f.read() == raw
+
+
+def test_a_queue_lock_that_cannot_be_taken_is_reported_once_and_does_not_fail_the_write(tmp_path, capsys):
+    stem = str(tmp_path / "ep")
+    os.mkdir(unresolved.path_for(stem) + ".lock")
+
+    assert unresolved.record(stem, "repair", "rejected_guard", original_text="a") is True
+    assert unresolved.record(stem, "repair", "rejected_guard", original_text="b") is True
+
+    err = capsys.readouterr().err
+    assert err.count("without the queue lock") == 1 and ".lock" in err, err
+    assert [e["original_text"] for e in unresolved.items(stem)] == ["a", "b"]

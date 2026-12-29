@@ -30,8 +30,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pysubs2  # noqa: E402
 
-from common import TRACK_NAME, extract_sub, log, out_for, stream_title, ts_srt  # noqa: E402
+from common import TRACK_NAME, atomic_write, extract_sub, log, out_for, stream_title, ts_srt  # noqa: E402
 from common import subprocess as _sp  # noqa: E402
+from recreate_srt import queue_for_delivery  # noqa: E402
 
 
 def dub_events(ass_path, srt_origin=False):
@@ -77,9 +78,12 @@ def write_srt(events, out_path):
     in it — quietly destroying the episode's dubtitles instead of rebuilding them."""
     if not events:
         raise ValueError(f"refusing to write an empty dubtitle sidecar: {out_path}")
-    with open(out_path, "w", encoding="utf-8") as f:
+
+    def render(f):
         for i, ev in enumerate(events, 1):
             f.write(f"{i}\n{ts_srt(ev.start / 1000.0)} --> {ts_srt(ev.end / 1000.0)}\n{ev.plaintext.strip()}\n\n")
+
+    atomic_write(out_path, render)
     return len(events)
 
 
@@ -157,6 +161,8 @@ def main():
             )
         else:
             res = recover(video, out)
+            if res == "recovered":
+                queue_for_delivery(stem, out)
         counts[res] = counts.get(res, 0) + 1
         log(f"{res}: {os.path.basename(video)}")
     log("SUMMARY", counts)

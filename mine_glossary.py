@@ -38,6 +38,7 @@ from common import (
 EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
 
 GLOSS_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
+DELETED_NAMES = "deleted_names"  # tombstones a glossary-page delete writes; the miner never re-adds these
 MIN_COUNT = int(os.environ.get("MINE_MIN_COUNT", "3"))
 # Lowercase-share gate (see admit): ordinary words show up lowercase in the same text.
 # Measured over five shows: real names sit at 0.0, the highest real word-name is Merry at 0.10;
@@ -269,7 +270,17 @@ def mine_text(text, bare, poss, midsentence, forms=None, lower=None):
                 midsentence.add(core)
 
 
-def admit(bare, poss, midsentence, min_count=None, common=None, existing: Collection = frozenset(), lower=None, dropped=None):
+def admit(
+    bare,
+    poss,
+    midsentence,
+    min_count=None,
+    common=None,
+    existing: Collection = frozenset(),
+    lower=None,
+    dropped=None,
+    deleted: Collection = frozenset(),
+):
     """Two-lane admission -> (new_names, review_queue).
 
         bare >= min_count                              -> auto-append (unchanged behaviour)
@@ -292,10 +303,12 @@ def admit(bare, poss, midsentence, min_count=None, common=None, existing: Collec
     min_count = MIN_COUNT if min_count is None else min_count
     common = COMMON if common is None else common
     new, queue = [], {}
+    # #385: a name deleted on the glossary page stays out; a malformed non-list value is ignored, not split into chars
+    deleted = {str(t).lower() for t in deleted} if isinstance(deleted, (list, tuple, set, frozenset)) else set()
     max_share = _env_num("MINE_MAX_LOWER_SHARE", MAX_LOWER_SHARE, float, MIN_SHARE_FLOOR, 1)
     min_evidence = _env_num("MINE_MIN_LOWER_EVIDENCE", MIN_LOWER_EVIDENCE, int, 1, math.inf)
     for t in sorted(midsentence):
-        if t.lower() in common or t.lower() in existing:
+        if t.lower() in common or t.lower() in existing or t.lower() in deleted:
             continue
         b, p = bare.get(t, 0), poss.get(t, 0)
         if b + p < min_count:
@@ -399,7 +412,8 @@ def _mine(show_dir, show, gpath):
                 mined_eps += 1
 
     dropped = []
-    new, queue = admit(counter, poss, mid, MIN_COUNT, COMMON, existing, lower, dropped)
+    deleted = cfg.get(DELETED_NAMES) or []
+    new, queue = admit(counter, poss, mid, MIN_COUNT, COMMON, existing, lower, dropped, deleted=deleted)
     if dropped:
         print(f"mine[{show}]: lowercase gate dropped {len(dropped)} ordinary word(s) -> {dropped[:15]}")
     queued = queue_for_review(cfg, queue)  # D5: the crossing lane goes to a human, never auto-appended
