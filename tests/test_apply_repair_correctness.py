@@ -155,6 +155,21 @@ def test_the_review_page_gets_the_marker_error_from_apply(tmp_path, monkeypatch)
     assert "pending-delivery marker" in review_server.handle_apply("x")["error"]
 
 
+def test_a_merge_pass_check_during_apply_does_not_lose_the_marker(tmp_path, monkeypatch):
+    stem = _episode(tmp_path, "ep1", [_card("No way.")])
+    real_write = review_apply._write_srt
+
+    def write_then_pass_looks(*args):
+        real_write(*args)
+        common.clear_pending(stem)  # what delivery_state does while the old stamp is still valid
+
+    monkeypatch.setattr(review_apply, "_write_srt", write_then_pass_looks)
+
+    review_apply.apply_episode(stem, _scoped("correct", stem), apply=True)
+
+    assert common.read_pending(stem) == {"size": 1, "mtime": 1.0, "at": common.read_pending(stem)["at"]}
+
+
 # --- #362 ----------------------------------------------------------------------------------
 
 

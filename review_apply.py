@@ -1036,6 +1036,8 @@ def _apply_episode(stem: str, store: dict, apply: bool, root: str | None) -> dic
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True
+        # Again, now the stamp is gone: a merge pass that looked while it was still valid cleared the marker.
+        write_pending(stem, stamp=old_stamp)
     common.remove_own_delivered_sidecar(stem, old_stamp)
     consume_ids = [r.get("removal_id") or decisions.removal_id(r) for r in matched_restores]
     consume_ids = [rid for rid in consume_ids if rid]
