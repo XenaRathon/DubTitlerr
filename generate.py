@@ -986,7 +986,7 @@ def write_words(
 def _sidecar_paths(stem, suffixes=None):
     """Where each pipeline sidecar is parked, found and dropped: the writer's path (common.out_path: all of
     SIDECAR_SUFFIXES are written through out_for), then the raw path where it differs. park_stale_sidecars,
-    parked_sidecars and drop_parked_sidecars all use this one list, so parking and restoring cannot disagree under
+    and drop_parked_sidecars both use this one list, so parking and restoring cannot disagree under
     OUTPUT_ROOT."""
     written = [stem + s for s in suffixes or SIDECAR_SUFFIXES]
     at_writer = [common.out_path(p) for p in written]
@@ -995,7 +995,7 @@ def _sidecar_paths(stem, suffixes=None):
 
 def park_stale_sidecars(stem, suffixes=None):
     """Move the sidecars LEFT BEHIND by a superseded pipeline version (see
-    common.stale_tiers) out of the way. They are last version's output, not
+    common.superseded_stamp) out of the way. They are last version's output, not
     pending work: left in place they'd make the skips in process() return
     "already-ass"/"already-srt" forever while mux re-embedded that same old subtitle and
     stamped it as current -- and a leftover qc.json would aggregate as this version's
@@ -1059,12 +1059,6 @@ def restore_parked_sidecars(stem, parked):
             log("  restored previous sidecar", os.path.basename(p))
         except OSError:
             pass
-
-
-def parked_sidecars(stem):
-    """Basenames of this episode's parked previous output, sorted, each name once (a copy parked at both the writer's and
-    the raw path is one sidecar). Empty when there is none."""
-    return sorted({os.path.basename(p + STALE_SUFFIX) for p in _sidecar_paths(stem) if os.path.exists(p + STALE_SUFFIX)})
 
 
 def drop_parked_sidecars(stem):
