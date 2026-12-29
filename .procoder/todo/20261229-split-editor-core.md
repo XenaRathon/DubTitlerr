@@ -23,26 +23,26 @@ Provide: (1) split one card into two or more parts, each with its own text and t
 
 ## Result
 
-The split and word-move core is in place and committed on `feat/split-editor-core` (two commits after the dispatch commit, not pushed). Nothing calls it yet. The acceptance boxes are left for close.
+The split and word-move core is in place and committed on `feat/split-editor-core` (not pushed), with the findings of both reviews of `af84aa49` addressed in `19a93b4b`. Nothing calls it yet. The acceptance boxes are left for close.
 
 ### What changed
 
 - `split_edit.py` (new): `window`, `split_card` and `move_words` (prefills), `check_split` and `check_move` (which rule fails, and on which part).
-- `tests/test_split_edit.py` (new): 60 cases.
+- `tests/test_split_edit.py` (new): 88 cases.
 - `Dockerfile.builder`: `split_edit.py` added to the module `COPY`.
 
 ### Interface for parts 2 and 3
 
 - `split_card(card, previous, following, words=, text=, cuts=, audio_duration=)` returns `{parts, window, timing}`. `timing` is `words` or `proportional` (estimated by character count), so the page can say which.
 - `move_words(left, right, count, "next"|"previous", words=)` returns `{cards, failures, timing}`.
-- Failure rules: `empty_text`, `bad_time`, `under_min_dur`, `over_line_len`, `over_lines`, `over_chars`, `parts_overlap`; split also `too_few_parts`, `overlaps_previous`, `overlaps_next`; move also `over_max_dur`, `outer_time_changed`. Reading speed is never a failure.
-- A request that cannot be built raises `EditError` with `rule` `bad_cut`, `bad_count` or `bad_direction`.
+- Failure rules: `empty_text`, `bad_time`, `under_min_dur`, `over_line_len`, `over_chars`, `parts_overlap`; split also `too_few_parts`, `overlaps_previous`, `overlaps_next`; move also `over_max_dur`, `outer_time_changed`. Reading speed is never a failure. `over_lines` is reserved: text is rewrapped to two lines first, so it is never returned.
+- A request that cannot be built or checked raises `EditError` with `rule` `bad_cut`, `bad_count`, `bad_direction` or `bad_time` (a card or bound given as it stands has no finite number for a time). Bad times on submitted parts are returned as `bad_time` failures.
 
 ### Evidence
 
-- **Split and word-move tests (gaps, neighbours, limits, missing word timings):** tests written first and seen failing; `python -m pytest tests/test_split_edit.py` gives 60 passed. Full suite with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8078 passed, 1 skipped, exit 0. It prints thread-exception warnings from `tests/test_repair_transport_retry.py:267`, a file this branch does not touch.
-- **`procoder check`:** `--paths-from` the three changed files gives 0 blocking findings.
-- **Randomised check** (throwaway script, 200,000 random cards): no overlap, outer-time change or empty span in prefills for cards with room for their parts, and no short moved card where a free pause was left.
+- **Split and word-move tests (gaps, neighbours, limits, missing word timings):** tests written first and seen failing; `python -m pytest tests/test_split_edit.py` gives 88 passed. Full suite on `19a93b4b` with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8106 passed, 1 skipped, exit 0.
+- **`procoder check`:** with the main checkout's `.venv/bin` on `PATH` and semgrep 1.182.0, `--paths-from` the three changed files exits 0: 2 clean, 0 unformatted, 0 unchecked, 1 out of scope (`Dockerfile.builder`), 0 blocking.
+- **Randomised check** (throwaway script, 150,000 splits and 150,000 estimated moves on millisecond times, weighted to exact minimum room and very short cards): no short or inverted part where the card had room, nothing outside the window, no outer-time change, and no inverted card on a move where the pair spanned over 90 ms.
 - **Unverified:** word matching against a real conf/words pair; the repo has no such fixture. The case found by reading (conf source times are rounded to ms, `generate.py:1396`; word times are not) is tested.
 
 ### Proposal for part 2
@@ -50,7 +50,7 @@ The split and word-move core is in place and committed on `feat/split-editor-cor
 1. **Store:** a new `card_edits` list in the show store, apart from `decisions`. One entry per edited group of raw conf.json cards (one for a split, two for a move): `{episode, sources: [{orig, line_start, line_end}], results: [{start, end, text}], at}`. Match each source by `decisions.card_identity` (episode, text, start, end).
 2. **Re-edit** (split, then move on a part): replace the group's entry with the final results. A move that joins two groups merges them into one entry.
 3. **Re-run:** apply at subtitle write time in both `repair.py` and `review_apply.apply_episode`; never write conf.json. If any source has no unique match, apply nothing from the entry and reopen it, as unmatched removals do.
-4. **Precedence:** the edit carries the final text, so it replaces earlier one-card corrections on its sources (clear their `card_rulings`). A later removal or correction of one result updates that entry.
+4. **Precedence:** the edit carries the final text, so at apply time `card_edits` override both earlier one-card corrections on its sources (clear their `card_rulings`) and show-wide `decisions` entries. A later removal or correction of one result updates that entry.
 5. **Validation at apply:** build neighbours from the cards as they will ship (after other edits and removals), recompute `window()` and re-run the checks. Do not trust bounds sent by the page. Otherwise two splits can claim the same gap.
 6. **Fully reviewed:** `review_record.reconcile` matches lines on start, end and text, so new parts get new IDs, start unchecked and drop the declaration. I propose keeping that for part 2: the person can declare again. If parts should inherit "checked", use the existing `split` / `move_words` op shapes and child IDs, but not `submit_proposal`, which holds a change to a checked line until a second peer confirms.
 7. **Work needed in existing code:** `review_apply._missing_on_disk` joins every cue overlapping the original card's time, so after a move or a split into a gap it would report the edit as missing; it needs one expectation per result card. `plan_lines` must list parts as separate cards. The two subtitle writers already loop over any number of pieces (`repair.py:2141`, `review_apply.py:106`).
