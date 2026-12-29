@@ -8,6 +8,7 @@ dropped only after the sidecar is on disk, and an unreadable conf is reported ra
 than crashing the sweep.
 """
 
+import hashlib
 import json
 import os
 
@@ -278,3 +279,44 @@ def test_a_missing_glossary_is_reported(tmp_path, monkeypatch, capsys):
     output = capsys.readouterr().out.lower()
     assert "no glossary" in output
     assert rg.show_for(stem) == ""
+
+
+def test_an_unmodified_ass_under_output_root_is_removed_without_a_backup(tmp_path, monkeypatch, capsys):
+    media = tmp_path / "media"
+    out = tmp_path / "out"
+    season = media / "Test" / "Season 01"
+    season.mkdir(parents=True)
+    stem = str(season / "Test - S01E01")
+    gdir = tmp_path / "glossaries"
+    gdir.mkdir()
+    with open(gdir / "Test.json", "w") as f:
+        json.dump(GLOSS, f)
+    monkeypatch.setattr(rg, "GLOSSARY_DIR", str(gdir))
+    monkeypatch.setattr(common, "MEDIA_ROOT", str(media))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", str(out))
+    with open(stem + rg.CONF_SUFFIX, "w") as f:
+        json.dump([{"text": "He used hockey", "start": 0.0, "end": 1.0}], f)
+    built_ass = out / "Test" / "Season 01" / ("Test - S01E01" + rg.ASS_SUFFIX)
+    built_ass.parent.mkdir(parents=True)
+    built = b"[Events]\nDialogue: 0,0:00:00.00,0:00:01.00,Dubtitles,,0,0,0,,pipeline built\n"
+    built_ass.write_bytes(built)
+    st = built_ass.stat()
+    with open(stem + rg.STAMP_SUFFIX, "w") as f:
+        json.dump(
+            {
+                "muxed": True,
+                "mode": "sidecar",
+                "sidecar": built_ass.name,
+                "sidecar_size": st.st_size,
+                "sidecar_mtime": st.st_mtime,
+                "sidecar_sha256": hashlib.sha256(built).hexdigest(),
+            },
+            f,
+        )
+
+    res = rg.process(stem + rg.CONF_SUFFIX, apply=True, samples=[])
+
+    assert res["changed"] == 1
+    assert not built_ass.exists()
+    assert not os.path.exists(str(built_ass) + ".bak"), "an unmodified pipeline-built ass needs no backup"
+    assert "kept the edited" not in capsys.readouterr().out

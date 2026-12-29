@@ -567,29 +567,29 @@ def _write_root_binding(conn, root_key):
 def _check_or_bind_root(conn, root, *, action, bind, target):
     """Refuse a command whose root differs from the database's bound root (#386).
 
-    import --apply establishes the bound root for an unbound database. prune and export
-    never auto-bind an unbound database that already holds state: its real root is unknown,
-    so binding it to the requested root could delete or write another root's rows."""
+    import --apply establishes the bound root only for an unbound database with no state.
+    An unbound database that already holds episodes or artifacts is never bound implicitly:
+    its real root is unknown, so guessing one could delete or write another root's rows."""
     root_key = _library_root(root)
     stored = _stored_root(conn)
     if stored is not None:
         if root_key != stored:
             raise StateStoreError(f"STATE_DB={target} is bound to library root {stored}; refusing to {action} {root_key}")
         return root_key
-    if action == "import":
-        if bind:
-            _write_root_binding(conn, root_key)
-        return root_key
     if _has_state_rows(conn):
         raise StateStoreError(
             f"STATE_DB={target} is not bound to a library root and already holds state; "
             f"refusing to {action} {root_key}. Bind it explicitly with "
-            f"`state_store bind {root_key} --db {target}` or import that library with --apply."
+            f"`state_store bind {root_key} --db {target}`."
         )
+    if action == "import":
+        if bind:
+            _write_root_binding(conn, root_key)
+        return root_key
     if bind:
         raise StateStoreError(
             f"STATE_DB={target} is not bound to a library root; refusing to bind it implicitly during {action}. "
-            f"Bind it explicitly with `state_store bind {root_key} --db {target}` or import that library with --apply."
+            f"Bind it explicitly with `state_store bind {root_key} --db {target}`."
         )
     return root_key
 
@@ -1493,26 +1493,21 @@ def export_library(root, *, db=None, apply=False, kind=None, force=False):
                         result["skipped"].append({"path": _safe_display(rel_out), "reason": str(e)})
                         continue
                     meta = row["meta"]
-                    parent_mtime_ns = meta.get("parent_mtime_ns")
-                    if isinstance(parent_mtime_ns, int) and not isinstance(parent_mtime_ns, bool):
-                        parent_atime_ns = meta.get("parent_atime_ns")
-                        if not isinstance(parent_atime_ns, int) or isinstance(parent_atime_ns, bool):
-                            parent_atime_ns = parent_mtime_ns
-                        parent_dir = os.path.dirname(dest)
-                        previous = parent_restores.get(parent_dir)
-                        if previous is None or parent_mtime_ns < previous[1]:
-                            parent_restores[parent_dir] = (parent_atime_ns, parent_mtime_ns)
                     state = _export_file_state(dest, row["payload"], meta)
                     if state == "different":
                         result["mismatched"] += 1
                     if state == "current":
                         result["current"] += 1
                         action = "current"
-                    elif apply and state == "different" and not force:
+                    elif apply and state in ("different", "unreadable") and not force:
                         result["skipped"].append(
                             {
                                 "path": _safe_display(rel_out),
-                                "reason": "destination differs; pass --force to overwrite it",
+                                "reason": (
+                                    "destination cannot be read; pass --force to overwrite it"
+                                    if state == "unreadable"
+                                    else "destination differs; pass --force to overwrite it"
+                                ),
                             }
                         )
                         continue
@@ -1522,6 +1517,15 @@ def export_library(root, *, db=None, apply=False, kind=None, force=False):
                         except MigrationLeaseLost as e:
                             _record_lease_skip(result, relpath, str(e), key="path")
                             break
+                        parent_mtime_ns = meta.get("parent_mtime_ns")
+                        if isinstance(parent_mtime_ns, int) and not isinstance(parent_mtime_ns, bool):
+                            parent_atime_ns = meta.get("parent_atime_ns")
+                            if not isinstance(parent_atime_ns, int) or isinstance(parent_atime_ns, bool):
+                                parent_atime_ns = parent_mtime_ns
+                            parent_dir = os.path.dirname(dest)
+                            previous = parent_restores.get(parent_dir)
+                            if previous is None or parent_mtime_ns < previous[1]:
+                                parent_restores[parent_dir] = (parent_atime_ns, parent_mtime_ns)
                         _write_export_file(dest, row["payload"], meta)
                         result["written"] += 1
                         action = "written"

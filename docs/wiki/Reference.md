@@ -103,10 +103,10 @@ Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each i
 `export ROOT` and `prune ROOT` (all take `--db`; `import`/`export`/`prune` are dry-run unless
 `--apply` is given, `export` accepts `--kind` and `--force`, `prune` accepts `--force`, and
 `--json` prints a machine-readable result). A database is bound to one library root in
-`store_meta`: `import --apply` binds an unbound database and `bind ROOT` binds it explicitly;
-import, export and prune refuse a different root, and prune/export refuse an unbound database
-that still holds episodes or artifacts rather than guessing which root owns them, so one root
-can never read, write or prune another root's rows. Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
+`store_meta`: `import --apply` binds an unbound empty database and `bind ROOT` binds any database
+explicitly; import, export and prune refuse a different root, and every command refuses an unbound
+database that still holds episodes or artifacts rather than guessing which root owns them, so one
+root can never read, write or prune another root's rows. Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
 until the pipeline reads the store it still reads the sidecar files that import moves out of the
 tree, and removing `.done` stamps can start re-transcription. The apply commands refuse to
 start if any affected episode has an unexpired row in `episode_leases`; a still-running or
@@ -130,8 +130,8 @@ and a file that vanishes before its read is recorded as an error while the run c
 the rest. Export
 restores every moved sidecar byte for byte at its original path spelling (including NFD names)
 with its recorded modification time, mode and ownership, and restores parent directory mtimes;
-a differing destination is skipped and listed so the command exits non-zero, and is only
-overwritten with `--force`. `prune` drops episodes whose video is gone, matching
+a destination whose bytes differ from the row or cannot be read is skipped and listed so the
+command exits non-zero, and is only overwritten with `--force`. `prune` drops episodes whose video is gone, matching
 extensions case-insensitively and NFD/NFC names, reporting paths that escape the library root or
 videos it cannot inspect as skipped instead of pruning them (and exiting non-zero when any
 episode is skipped), and refusing to run when no episode video is found or more than 10% of

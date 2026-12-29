@@ -440,6 +440,7 @@ def test_import_payload_check_conflicts_when_checksum_meta_is_absent(tmp_path, c
     os.chmod(words, 0o640)
     os.utime(words, ns=(base_ns, base_ns))
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     conn = state_store.connect(db)
     try:
         state_store.put_artifact(conn, "Show/Ep01", "words", b"AAAA", meta={"size": 4, "mtime_ns": base_ns, "mode": 0o640})
@@ -851,6 +852,7 @@ def test_import_keeps_a_file_overwritten_with_same_size_and_mtime_between_read_a
 def test_import_aborts_and_keeps_the_file_if_an_external_lease_replaces_its_migration_lease(tmp_path, monkeypatch, capsys):
     root, _video, state_paths, _parked, _safety = _library(tmp_path)
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     key = "Show/Season 1/Show - S01E01"
     target = str(state_paths["words"])
     conn = state_store.connect(db)
@@ -939,6 +941,7 @@ def test_export_apply_exits_nonzero_when_a_row_is_skipped(tmp_path, capsys):
 def test_refusal_names_a_crashed_migration_lease_and_the_wait(tmp_path, capsys):
     root, _video, _state_paths, _parked, _safety = _library(tmp_path)
     db = tmp_path / "state.db"
+    _bind_root(db, root)
     _replace_lease(db, "Show/Season 1/Show - S01E01", owner="state-migrate", token="crashed", expires_in=300)
 
     for args in (["import", str(root)], ["import", str(root), "--apply"]):
@@ -1660,3 +1663,87 @@ def test_prune_skips_a_video_it_cannot_inspect_instead_of_pruning_it(tmp_path, m
         assert state_store.get_artifact(conn, "Show/Ep01", "words") is not None
     finally:
         conn.close()
+
+
+def test_unbound_pre_upgrade_database_refuses_import_for_another_root(tmp_path, capsys):
+    root_a = tmp_path / "root_a"
+    folder_a = root_a / "ShowA" / "Season 1"
+    folder_a.mkdir(parents=True)
+    (folder_a / "Ep01.mkv").write_bytes(b"video")
+    db = tmp_path / "state.db"
+    conn = state_store.connect(db)
+    try:
+        state_store.put_artifact(conn, "ShowA/Season 1/Ep01", "words", b"rootA state")
+    finally:
+        conn.close()
+    raw = sqlite3.connect(db)
+    try:
+        raw.execute("DROP TABLE store_meta")
+        raw.commit()
+    finally:
+        raw.close()
+
+    root_b = tmp_path / "root_b"
+    folder_b = root_b / "ShowB" / "Season 1"
+    folder_b.mkdir(parents=True)
+    (folder_b / "Ep02.mkv").write_bytes(b"video")
+    sidecar = folder_b / "Ep02.dubtitles.words.json"
+    sidecar.write_text("{}")
+
+    rc = state_store.main(["--db", str(db), "import", str(root_b), "--apply", "--json"])
+    captured = capsys.readouterr()
+    assert rc != 0, "a populated unbound database must not be bound implicitly by import --apply"
+    assert "not bound" in captured.err.lower()
+    assert sidecar.exists(), "refused import must not remove the other root's file"
+    conn = state_store.connect(db)
+    try:
+        assert state_store.get_artifact(conn, "ShowA/Season 1/Ep01", "words") is not None
+        assert state_store._stored_root(conn) is None
+    finally:
+        conn.close()
+
+
+def test_export_apply_refuses_to_overwrite_an_unreadable_file_and_honours_force(tmp_path, capsys):
+    if os.geteuid() == 0:
+        pytest.skip("permission check needs a non-root user")
+    root, state_paths = _episode_library(tmp_path, 1)
+    db = tmp_path / "state.db"
+    dest = state_paths[("Show - S01E01", "words")]
+    original = dest.read_bytes()
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    newer = b'{"newer_hand_edit": true}'
+    dest.write_bytes(newer)
+    os.chmod(dest, 0o000)
+    try:
+        rc = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--apply", "--json"])
+        out = json.loads(capsys.readouterr().out)
+        assert rc != 0, "an unreadable destination must not be overwritten silently"
+        assert out["written"] == 0
+        assert any(entry["path"].endswith(KIND_SUFFIXES["words"]) for entry in out["skipped"])
+    finally:
+        os.chmod(dest, 0o640)
+    assert dest.read_bytes() == newer, "the unreadable destination was overwritten without --force"
+
+    rc = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--apply", "--force"])
+    assert rc == 0
+    assert dest.read_bytes() == original, "--force is the explicit overwrite flag"
+
+
+def test_export_apply_skip_leaves_the_parent_directory_mtime_alone(tmp_path, capsys):
+    root, state_paths = _episode_library(tmp_path, 1)
+    db = tmp_path / "state.db"
+    assert state_store.main(["--db", str(db), "import", str(root), "--apply"]) == 0
+    capsys.readouterr()
+    dest = state_paths[("Show - S01E01", "words")]
+    folder = dest.parent
+    dest.write_bytes(b'{"newer_hand_edit": true}')
+    touched_ns = 1_750_000_000_000_000_000
+    os.utime(folder, ns=(touched_ns, touched_ns))
+
+    rc = state_store.main(["--db", str(db), "export", str(root), "--kind", "words", "--apply", "--json"])
+    out = json.loads(capsys.readouterr().out)
+
+    assert rc != 0
+    assert out["written"] == 0
+    assert os.stat(folder).st_mtime_ns == touched_ns, "a skipped export must not touch the parent directory"
