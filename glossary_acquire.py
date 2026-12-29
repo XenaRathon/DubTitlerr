@@ -349,6 +349,7 @@ def context_lines(show_dir: str, tokens: list, limit: int = CONTEXT_LINES, texts
         return out
     unique = list(dict.fromkeys(tokens))
     root, fallback = _context_matcher(unique)
+    remaining = len(out) if limit > 0 else 0  # counted, not rescanned: all() per line was lines x terms (#392)
     episodes = _iter_episode_texts(show_dir) if texts is None else texts
     for _stem, text in episodes:
         for ln in text.splitlines():
@@ -378,7 +379,9 @@ def context_lines(show_dir: str, tokens: list, limit: int = CONTEXT_LINES, texts
             for t in matched:
                 if len(out[t]) < limit:
                     out[t].append(ln.strip())
-            if all(len(v) >= limit for v in out.values()):
+                    if len(out[t]) == limit:
+                        remaining -= 1
+            if not remaining:
                 return out
     return out
 
