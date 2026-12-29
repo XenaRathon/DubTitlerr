@@ -1,6 +1,6 @@
 # chore: remove unreferenced code
 
-Status: open
+Status: closed 2026-12-29
 Created: 2026-12-29
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,11 +14,38 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b409, branch chore/unreferenced-c
 
 ## Acceptance criteria
 
-- [ ] High-confidence items with no caller on main or on those branches are removed, and the test suite passes.
-- [ ] Each medium item is removed or annotated.
-- [ ] `review_users.py reset-admin` still works.
+- [x] High-confidence items with no caller on main or on those branches are removed, and the test suite passes.
+- [x] Each medium item is removed or annotated.
+- [x] `review_users.py reset-admin` still works.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=0be25834f2b0946645eb25bc73435c9a0bcb77f0f2f56387584471965407d01e -->
+
+Head: ae746b8a738279ff261a65dd7e2b9dd9835130ea
+Criteria sha256: 8c528b2ecfb62829145ec196278dc111f56bc3056a0425ea1265d3cb3db1e381
+
+- reviewer: dubtitlerr-reviewer; review_sha ae746b8a738279ff261a65dd7e2b9dd9835130ea; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-unreferenced-code/reviewer-ae746b8.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: dubtitlerr-critic; review_sha ae746b8a738279ff261a65dd7e2b9dd9835130ea; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-unreferenced-code/critic-ae746b8.json; findings: 0 blocker, 0 should-fix, 2 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617184793/job/162822130988 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617184793/job/162822130700 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617184793/job/162822131227 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162822473423                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617189318/job/162822138426 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617189318/job/162822139046 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617189318/job/162822139182 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617189318/job/162822138978 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617189318/job/162822139254 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52617189318/job/162822138962 |
+
+<!-- close-gate:end -->
 
 ## Result
 
