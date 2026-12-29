@@ -149,6 +149,79 @@ def test_an_unknown_stem_is_refused_by_every_route(tmp_path, monkeypatch):
         assert review_server.handle_apply(probe).get("error") == "unknown episode", probe
 
 
+def test_one_torn_multibyte_queue_does_not_fail_the_episode_list(tmp_path, monkeypatch):
+    """#354: a damaged queue for one episode must not break /api/episodes for the library."""
+    torn = _episode(tmp_path, "torn")
+    healthy = _episode(tmp_path, "healthy")
+    with open(torn + unresolved.SUFFIX, "ab") as f:
+        f.write(b'{"stage": "repair", "original_text": "Caf\xe2\x80')
+    monkeypatch.setattr(review_server, "known_stems", lambda: [torn, healthy])
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server, "_MISSING_SIDECARS", {})
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, [torn, healthy]))
+
+    data = review_server.handle_index()
+
+    names = {e["name"]: e["pending"] for e in data["episodes"]}
+    assert names.get("healthy") == 2
+
+
+def test_one_torn_multibyte_queue_does_not_fail_the_shared_list(tmp_path, monkeypatch):
+    """#354: a damaged queue for one episode must not fail /api/shared for all episodes."""
+    torn = _episode(tmp_path, "torn")
+    with open(torn + unresolved.SUFFIX, "ab") as f:
+        f.write(b'{"stage": "repair", "original_text": "Caf\xe2\x80')
+    shared = []
+    for name in ("e01", "e02"):
+        stem = str(tmp_path / name)
+        with open(stem + review_server.CONF_SUFFIX, "w") as f:
+            json.dump([{"start": 1.0, "end": 2.0, "text": "Shared alpha line"}], f)
+        unresolved.record(stem, "repair_applied", "accepted", original_text="Shared alpha line", proposed_text="Shared ALFA line")
+        shared.append(stem)
+    monkeypatch.setattr(review_server, "known_stems", lambda: [torn, *shared])
+    monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
+    monkeypatch.setattr(review_server.decisions, "DECISIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "show_for", lambda s: "Show")
+
+    rows = review_server.handle_shared()["pairs"]
+
+    assert any(r["original_text"] == "Shared alpha line" for r in rows), rows
+
+
+def test_decide_batch_refuses_a_damaged_store_and_leaves_it_byte_for_byte(tmp_path, monkeypatch):
+    """#355: /api/decide must not overwrite a store that exists but cannot be parsed."""
+    stem = _episode(tmp_path)
+    monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path)])
+    monkeypatch.setattr(review_server, "_STEMS_CACHE", (0.0, []))
+    monkeypatch.setattr(review_server.decisions, "DECISIONS_DIR", str(tmp_path))
+    monkeypatch.setattr(review_server, "show_for", lambda s: "One Pace")
+    store_path = tmp_path / "One Pace.json"
+    raw = b'{"show": "One Pace", "decisions": [{"orig": "alpha"'
+    store_path.write_bytes(raw)
+
+    res = review_server.handle_decide_batch(stem, [{"index": 0, "verdict": "reject"}])
+
+    assert res.get("error"), res
+    assert res.get("saved", 0) == 0
+    assert store_path.read_bytes() == raw
+    assert unresolved.items(stem)[0].get("resolved") is False
+
+
+def test_shared_decide_refuses_a_damaged_store_and_leaves_it_byte_for_byte(tmp_path, monkeypatch):
+    """#355: /api/shared must not overwrite a store that exists but cannot be parsed."""
+    pairs = _two_shared_pairs(tmp_path, monkeypatch)
+    store_path = tmp_path / "S.json"
+    raw = b'{"show": "S", "decisions": [{"orig": "alpha"'
+    store_path.write_bytes(raw)
+    rows = review_server.handle_shared()["pairs"]
+    row = next(r for r in rows if r["original_text"] == pairs[0][0])
+
+    res = review_server.handle_shared_decide([{"id": row["id"], "verdict": "reject"}])
+
+    assert res["saved"] == 0 and res["errors"], res
+    assert store_path.read_bytes() == raw
+
+
 def test_the_default_view_omits_non_primary_reasons(tmp_path, monkeypatch):
     """Asserted on the ABSENCE. unresolved.pending() applies no stage filter of its own, so
     a server that simply returned everything would pass a presence-only check."""
@@ -2494,3 +2567,35 @@ def test_api_shows_requires_the_token(tmp_path, monkeypatch):
 
 def test_api_shows_is_empty_when_the_root_is_missing(tmp_path, monkeypatch):
     assert _shows_route(tmp_path, monkeypatch, tmp_path / "nope") == (200, {"shows": []})
+
+
+@pytest.mark.parametrize("kind", ["store", "directory"])
+def test_apply_refuses_a_store_that_looks_absent_but_is_unreadable(tmp_path, monkeypatch, kind):
+    root, stem = _applyable_episode(tmp_path)
+    ddir = tmp_path / "decisions"
+    if kind == "store":
+        ddir.mkdir()
+        os.symlink("Frieren.json", ddir / "Frieren.json")
+    else:
+        os.symlink("decisions", ddir)
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    monkeypatch.setattr(decisions, "show_for", lambda *a, **k: "Frieren")
+
+    res = review_server.handle_apply(stem)
+
+    assert "decision store" in res.get("error", ""), res
+    assert not os.path.exists(stem + ".eng.dubtitles.srt")
+
+
+def test_apply_still_runs_when_the_store_is_truly_absent(tmp_path, monkeypatch):
+    root, stem = _applyable_episode(tmp_path)
+    monkeypatch.setattr(review_server, "ROOTS", [str(root)])
+    monkeypatch.setattr(review_server, "known_stems", lambda: [stem])
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(tmp_path / "decisions"))
+    monkeypatch.setattr(decisions, "show_for", lambda *a, **k: "Frieren")
+
+    res = review_server.handle_apply(stem)
+
+    assert not res.get("error") and res["changed"] == 0, res

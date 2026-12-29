@@ -42,9 +42,12 @@ Contract, mirroring qc.write: this is OBSERVABILITY. It must never raise and nev
 episode that otherwise generated correctly. Every entry point returns a bool.
 """
 
+import contextlib
+import fcntl
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 
@@ -128,21 +131,61 @@ def path_for(stem: str) -> str:
     return out_for(stem + SUFFIX)
 
 
+_WARNED_LOCKS: set = set()
+
+
+@contextlib.contextmanager
+def locked(stem: str):
+    """Hold this episode's queue cross-process lock for an append or read-modify-write.
+
+    One flock sidecar beside the queue file, for the same reason decisions.locked uses one:
+    the queue is replaced by os.replace, so locking the queue inode itself would stop
+    protecting anything after the first rewrite. If the lock file cannot be created (an
+    unwritable directory), the writer proceeds unlocked and its own OSError handling applies,
+    matching the module's never-fail-an-episode contract."""
+    fd = None
+    try:
+        fd = os.open(path_for(stem) + ".lock", os.O_CREAT | os.O_RDWR, SIDECAR_MODE)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+    except OSError as e:
+        lock = path_for(stem) + ".lock"
+        if lock not in _WARNED_LOCKS:
+            _WARNED_LOCKS.add(lock)
+            print(f"unresolved: {lock} could not be locked ({e}); writing without the queue lock", file=sys.stderr)
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
 def items(stem: str) -> list:
     """Every entry, resolved and pending. Returns [] rather than raising.
 
     JSONL, one entry per line. A trailing partial line -- the only thing a crash mid-append
-    can produce -- is skipped, so a torn write costs the last entry rather than the file."""
+    can produce -- is skipped, so a torn write costs the last entry rather than the file. A
+    line whose bytes are cut inside a multi-byte character is skipped the same way: read as
+    bytes and decoded per line, never letting one damaged line fail the whole file."""
     out = []
     try:
-        with open(path_for(stem), encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
+        with open(path_for(stem), "rb") as f:
+            for raw in f:
+                try:
+                    line = raw.decode("utf-8").strip()
+                except UnicodeDecodeError:
+                    continue  # torn bytes inside a multi-byte character; earlier lines are intact
                 if not line:
                     continue
                 try:
                     e = json.loads(line)
-                except ValueError:
+                except (ValueError, RecursionError):
                     continue  # torn final line; everything before it is intact
                 if isinstance(e, dict):
                     out.append(e)
@@ -364,7 +407,7 @@ def undecided(entries: list, store: dict) -> list:
 
 
 def _rewrite(stem: str, doc: list) -> bool:
-    """Whole-file replace, used only by resolve(). Atomic via temp + os.replace."""
+    """Whole-file replace, called by the writers while they hold ``locked(stem)``. Atomic via temp + os.replace."""
     path = path_for(stem)
     d = os.path.dirname(path) or "."
     tmp = None
@@ -394,21 +437,22 @@ def record(stem: str, stage: str, reason: str, **fields) -> bool:
     entry.update({k: v for k, v in fields.items() if v is not None})
     path = path_for(stem)
     try:
-        # O(1) append. The array version re-read and re-wrote the whole file per card --
-        # O(n^2) I/O, and one CIFS round-trip each, on a path that fires ~86x per episode.
-        exists = os.path.exists(path)
-        line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
-        with open(path, "a+b") as f:
-            # A crash mid-append leaves an unterminated tail. Writing straight after it would join this record to the broken
-            # bytes on one line and lose BOTH; start on a fresh line instead and keep the damaged bytes (items() skips them).
-            # One write() call, so the newline and the record go out together.
-            if f.seek(0, os.SEEK_END):
-                f.seek(-1, os.SEEK_END)
-                if f.read(1) != b"\n":
-                    line = b"\n" + line
-            f.write(line)
-        if not exists:
-            os.chmod(path, SIDECAR_MODE)  # only the creator sets the mode
+        with locked(stem):
+            # O(1) append. The array version re-read and re-wrote the whole file per card --
+            # O(n^2) I/O, and one CIFS round-trip each, on a path that fires ~86x per episode.
+            exists = os.path.exists(path)
+            line = (json.dumps(entry, ensure_ascii=False) + "\n").encode("utf-8")
+            with open(path, "a+b") as f:
+                # A crash mid-append leaves an unterminated tail. Writing straight after it would join this record to the broken
+                # bytes on one line and lose BOTH; start on a fresh line instead and keep the damaged bytes (items() skips them).
+                # One write() call, so the newline and the record go out together.
+                if f.seek(0, os.SEEK_END):
+                    f.seek(-1, os.SEEK_END)
+                    if f.read(1) != b"\n":
+                        line = b"\n" + line
+                f.write(line)
+            if not exists:
+                os.chmod(path, SIDECAR_MODE)  # only the creator sets the mode
         return True
     except (OSError, ValueError):
         return False
@@ -418,28 +462,30 @@ def resolve(stem: str, index: int, accept: bool, note: str = "") -> bool:
     """Mark one entry reviewed. The entry KEEPS its evidence: this file is the audit trail,
     not a worklist that shrinks. Mirrors glossary_acquire.record_decision, where a human
     rejection is itself durable information (it stops the next sweep re-proposing it)."""
-    doc = items(stem)
-    if not (0 <= index < len(doc)):
-        return False
-    doc[index]["resolved"] = True
-    doc[index]["accepted"] = bool(accept)
-    if note:
-        doc[index]["note"] = note
-    return _rewrite(stem, doc)
+    with locked(stem):
+        doc = items(stem)
+        if not (0 <= index < len(doc)):
+            return False
+        doc[index]["resolved"] = True
+        doc[index]["accepted"] = bool(accept)
+        if note:
+            doc[index]["note"] = note
+        return _rewrite(stem, doc)
 
 
 def reopen(stem: str, index: int) -> bool:
     """Make a resolved entry pending again (the model proposed the same pair once more after it was superseded). The evidence
     stays; the old resolution is dropped and counted in `reopened`, so the audit trail shows it happened."""
-    doc = items(stem)
-    if not (0 <= index < len(doc)):
-        return False
-    e = doc[index]
-    e["resolved"] = False
-    e.pop("accepted", None)
-    e.pop("note", None)
-    e["reopened"] = int(e.get("reopened") or 0) + 1
-    return _rewrite(stem, doc)
+    with locked(stem):
+        doc = items(stem)
+        if not (0 <= index < len(doc)):
+            return False
+        e = doc[index]
+        e["resolved"] = False
+        e.pop("accepted", None)
+        e.pop("note", None)
+        e["reopened"] = int(e.get("reopened") or 0) + 1
+        return _rewrite(stem, doc)
 
 
 def resolve_many(stem: str, updates: list) -> bool:
@@ -453,15 +499,18 @@ def resolve_many(stem: str, updates: list) -> bool:
 
     ALL OR NOTHING on a bad index. A caller that miscounted would otherwise land some
     verdicts and not others, with nothing telling the reviewer which."""
-    doc = items(stem)
-    if any(not (0 <= i < len(doc)) for i, _a, _n in updates):
-        return False
-    for index, accept, note in updates:
-        doc[index]["resolved"] = True
-        doc[index]["accepted"] = bool(accept)
-        if note:
-            doc[index]["note"] = note
-    return _rewrite(stem, doc)
+    if not updates:
+        return True  # nothing to mark; a rewrite here could replace an unreadable queue with an empty file
+    with locked(stem):
+        doc = items(stem)
+        if any(not (0 <= i < len(doc)) for i, _a, _n in updates):
+            return False
+        for index, accept, note in updates:
+            doc[index]["resolved"] = True
+            doc[index]["accepted"] = bool(accept)
+            if note:
+                doc[index]["note"] = note
+        return _rewrite(stem, doc)
 
 
 # --- review CLI ---------------------------------------------------------------------------
@@ -533,11 +582,17 @@ def _record_verdict(stem: str, e: dict, ans: str, note: str) -> bool:
         print("  NOT SAVED: cannot resolve a show for this episode — check GLOSSARY_DIR")
         return False
     ddir = decisions.DECISIONS_DIR
-    with decisions.locked(show, ddir):
-        store = decisions.record(decisions.load(show, ddir), e.get("original_text", ""), e["proposed_text"], verdict, note=note)
-        if not decisions.save(store, show, ddir):
-            print(f"  NOT SAVED: the verdict for this line could not be written to {ddir}")
-            return False
+    try:
+        with decisions.locked(show, ddir):
+            store = decisions.record(
+                decisions.load_strict(show, ddir), e.get("original_text", ""), e["proposed_text"], verdict, note=note
+            )
+            if not decisions.save(store, show, ddir):
+                print(f"  NOT SAVED: the verdict for this line could not be written to {ddir}")
+                return False
+    except decisions.StoreError as error:
+        print(f"  NOT SAVED: {error}")
+        return False
     print(f"  recorded {verdict} for {show}")
     return True
 
