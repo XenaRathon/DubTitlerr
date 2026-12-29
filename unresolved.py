@@ -263,12 +263,14 @@ def _is_dismissed(entry: dict) -> bool:
     return bool(entry.get("dismissed")) and entry.get("reason") in DISMISSIBLE
 
 
-def pending(stem: str, primary_only: bool = False) -> list:
+def pending(stem: str, primary_only: bool = False, entries: list | None = None) -> list:
     """Unresolved entries; with ``primary_only``, only those worth a human's attention (and not dismissed as a large change).
 
     The filter lives here, not in the caller, so the review UI and the --review CLI cannot
-    disagree about what "the queue" means -- the same reason REASONS is a module constant."""
-    out = [e for e in items(stem) if not e.get("resolved")]
+    disagree about what "the queue" means -- the same reason REASONS is a module constant.
+
+    ``entries`` filters an ``items(stem)`` result the caller already holds, so its rows and their positions come from one read."""
+    out = [e for e in (items(stem) if entries is None else entries) if not e.get("resolved")]
     if primary_only:
         out = [e for e in out if (e.get("stage"), e.get("reason")) in PRIMARY and not _is_dismissed(e)]
     return out
@@ -330,6 +332,57 @@ def card_starts(stem: str) -> dict:
     except (OSError, ValueError, TypeError):
         return {}
     return out
+
+
+def is_timed(entry: dict) -> bool:
+    """Whether a queue row carries source timing. A timed row that row_starts matches to no card takes no verdict: one with
+    no line start would cover every occurrence and override the rulings made on them."""
+    return any(decisions._optional_number(entry.get(k)) is not None for k in ("source_start", "source_end"))
+
+
+def row_starts(stem: str, orig: str, source_start=None, source_end=None) -> list:
+    """The card starts one queue row stands for, among the cards carrying its original text.
+
+    One rule for the review page and --review, so they scope a verdict alike. A row with no source timing stands for every
+    occurrence. A row with timing names only the card whose identity it carries, and never spills onto a twin, except that
+    repair.py queues one row for a repeated pair with the FIRST occurrence's timing: that row stands for all of them."""
+    starts = card_starts(stem).get(decisions.key(orig), [])
+    entry_start = decisions._optional_number(source_start)
+    entry_end = decisions._optional_number(source_end)
+    if not starts or (entry_start is None and entry_end is None):
+        return starts
+    try:
+        with open(out_for(stem + CONF_SUFFIX), encoding="utf-8") as f:
+            cards = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if decisions.card_start_problem(cards):
+        return []
+    matched = []
+    for card in cards:
+        if not isinstance(card, dict) or decisions.key(card.get("text", "")) != decisions.key(orig):
+            continue
+        if entry_start is not None and entry_end is not None:
+            card_start, card_end = decisions.card_source_times(card)
+            if not decisions.same_card(stem, orig, entry_start, entry_end, stem, card.get("text", ""), card_start, card_end):
+                continue
+        else:
+            sides = ((entry_start, ("source_start", "start")), (entry_end, ("source_end", "end")))
+            if any(
+                wanted is not None
+                and not any(
+                    (v := decisions._optional_number(card.get(k))) is not None and abs(v - wanted) <= 0.001 for k in names
+                )
+                for wanted, names in sides
+            ):
+                continue
+        display = decisions._optional_number(card.get("start"))
+        if display is not None and display not in matched:
+            matched.append(display)
+    earliest = min(starts)
+    if entry_start is not None and abs(entry_start - earliest) <= 0.001 and any(abs(v - earliest) <= 0.001 for v in matched):
+        return starts
+    return [start for start in starts if any(abs(start - v) <= 0.001 for v in matched)]
 
 
 def card_context(stem: str, width: int = 1) -> dict:
@@ -555,6 +608,11 @@ def _render(i: int, e: dict) -> str:
 #       proposal); needing fixing says the ASR is wrong and the refused proposal should
 #       stand, which is `force`.
 #
+#   repair/decision_unfittable, verdict_unfittable -- the reviewer's own wording did not fit, so the card shows the ASR text
+#       and either answer drops that wording.
+#   repair/verdict_stale_proposal -- the model worded a ruled line differently. The card shows the outcome of the earlier
+#       ruling, so keeping it as-is must not undo that ruling: see _record_verdict for the approved wording.
+#
 # Recording `reject` for a "needs fixing" on both stages would silently invert the
 # reviewer's meaning on half of them.
 _CLI_VERDICT = {
@@ -563,30 +621,64 @@ _CLI_VERDICT = {
     ("repair", "rejected_name_invented"): {"k": "reject", "f": "force"},
     ("repair", "rejected_name_part"): {"k": "reject", "f": "force"},
     ("repair", "decision_unfittable"): {"k": "reject", "f": "reject"},
+    ("repair", "verdict_unfittable"): {"k": "reject", "f": "reject"},
+    ("repair", "verdict_stale_proposal"): {"k": "reject", "f": "force"},
 }
+
+# The only rows an answer may resolve with nothing stored: none carries a proposal, so there is no pair to key a verdict on.
+# Every other row is stored or stays pending; `verdict_owed` has no proposal either, but a human's ruling is still owed on it.
+_NOTHING_TO_STORE = (("repair", "no_reference"), ("repair", "llm_empty"), ("punctuation", "llm_empty"))
 
 
 def _record_verdict(stem: str, e: dict, ans: str, note: str) -> bool:
-    """Persist the CLI's answer as a real verdict. True when it is safely stored.
+    """Persist the CLI's answer as a real verdict. True when the entry may be resolved.
 
-    Returns True for an entry there is nothing to store -- `no_reference` and `llm_empty`
-    carry no proposal, so they have no pair to key on and were never decisions in the first
-    place. False means a verdict was WANTED and could not be written, which must stop the
-    entry being marked resolved: a review that silently discards the human's decision is
-    worse than one that errors, because the human believes the line is settled."""
-    verdict = _CLI_VERDICT.get((str(e.get("stage", "")), str(e.get("reason", ""))), {}).get(ans)
-    if not verdict or not e.get("proposed_text"):
+    That is when the verdict is safely stored, or the row is listed in _NOTHING_TO_STORE. False leaves it pending: a review
+    that silently discards the human's decision is worse than one that errors, because the human believes the line is
+    settled.
+
+    The verdict is scoped to this episode and to the cards the row stands for (row_starts, the review page's rule), so it is
+    not outranked by an older episode verdict and does not override one made on another occurrence."""
+    kind = (str(e.get("stage", "")), str(e.get("reason", "")))
+    proposed = e.get("proposed_text")
+    if not proposed and kind in _NOTHING_TO_STORE:
         return True
+    verdict = _CLI_VERDICT.get(kind, {}).get(ans)
+    if not verdict or not proposed:
+        print("  NOT SAVED: --review has no verdict it can store for this entry, so it stays pending")
+        return False
+    text = ""
+    if kind == ("repair", "verdict_stale_proposal") and ans == "k" and e.get("approved_text"):
+        verdict, text = "correct", e["approved_text"]
     show = show_for(stem)
     if not show:
         print("  NOT SAVED: cannot resolve a show for this episode — check GLOSSARY_DIR")
         return False
     ddir = decisions.DECISIONS_DIR
+    orig = e.get("original_text", "")
+    episode = os.path.abspath(stem)
+    starts = row_starts(stem, orig, e.get("source_start"), e.get("source_end"))
+    if not starts and is_timed(e):
+        print("  NOT SAVED: no card matches this entry's timing, so it stays pending")
+        return False
     try:
         with decisions.locked(show, ddir):
-            store = decisions.record(
-                decisions.load_strict(show, ddir), e.get("original_text", ""), e["proposed_text"], verdict, note=note
-            )
+            store = decisions.load_strict(show, ddir)
+            for line_start in starts or [None]:
+                store = decisions.record(
+                    store,
+                    orig,
+                    proposed,
+                    verdict,
+                    text=text,
+                    note=note,
+                    episode=episode,
+                    line_start=line_start,
+                    clear_removals=False,
+                )
+                if decisions.lookup_scoped(store, orig, proposed, episode=episode, line_start=line_start) is None:
+                    print("  NOT SAVED: the verdict for this line could not be stored")
+                    return False
             if not decisions.save(store, show, ddir):
                 print(f"  NOT SAVED: the verdict for this line could not be written to {ddir}")
                 return False

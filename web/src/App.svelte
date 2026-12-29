@@ -61,6 +61,8 @@
     reviewStatusLabel,
     reviewStatusTone,
     riskLabels,
+    savedDraftIds,
+    shownOccurrence,
     staleChangeLabel,
     timecode,
     verdictLabels,
@@ -225,6 +227,9 @@
   );
   const activeIndex = $derived(current ? visible.findIndex((e) => e.id === current.id) : -1);
   const draft = $derived(current ? drafts[current.id] : undefined);
+  const shown = $derived(
+    current && 'starts' in current ? shownOccurrence(current.starts, draft, occurrence) : 0,
+  );
   const remaining = $derived(visible.filter((e) => !drafts[e.id]).length);
 
   // `extra` carries per-call headers; they go in the request headers, never in the JSON body.
@@ -301,6 +306,11 @@
     }
   }
   function stopAudio() {
+    releaseAudio();
+    occurrence = 0;
+  }
+  // Drops the loaded or loading clip and leaves the selector where it is.
+  function releaseAudio() {
     audioRequest++;
     player?.pause();
     if (audioUrl) URL.revokeObjectURL(audioUrl);
@@ -309,7 +319,6 @@
     audioLoading = false;
     audioTime = 0;
     audioDuration = 0;
-    occurrence = 0;
   }
   // The glossary page reports unsaved add-form/edit-row text through bind:dirty.
   let glossaryDirty = $state(false);
@@ -525,12 +534,14 @@
         ? {
             reason: previous?.reason ?? '',
             ...('starts' in current && current.starts.length
-              ? { line_start: current.starts[occurrence] ?? current.starts[0] }
+              ? { line_start: current.starts[shown] ?? current.starts[0] }
               : {}),
           }
         : {}),
     };
+    const before = shown;
     drafts[current.id] = nextDraft;
+    if (shown !== before) releaseAudio(); // the clip belongs to the card that was shown
     if (verdict === 'correct') void tick().then(() => correction?.focus());
     else if (verdict === 'remove') {
       // Stay on the line so the optional reason and note stay next to the choice.
@@ -550,7 +561,9 @@
   }
   function clearChoice() {
     if (current && !saving) {
+      const before = shown;
       delete drafts[current.id];
+      if (shown !== before) releaseAudio();
       saveError = '';
     }
   }
@@ -604,7 +617,11 @@
         view === 'shared' ? '/api/shared' : '/api/decide',
         view === 'shared' ? { decisions } : { stem: selected?.stem, decisions },
       );
-      // Refresh from the authoritative store. On partial success, only questions that disappeared lose their drafts.
+      // Accepted choices are no longer staged, even where the row stays for its other occurrences. Then refresh from the
+      // authoritative store; rows that disappeared lose their drafts too.
+      const before = shown;
+      for (const id of savedDraftIds(decisions, result.errors ?? [])) delete drafts[id];
+      if (shown !== before) releaseAudio(); // now, in case the reload below fails
       if (view === 'shared') shared = (await api<{ pairs: Shared[] }>('/api/shared')).pairs;
       else if (selected) await loadEpisode(selected);
       const live = new Set((view === 'shared' ? shared : entries).map((e) => e.id));
@@ -841,8 +858,10 @@
         stem: selected.stem,
         index: String(current.index),
         id: current.id,
-        occurrence: String(occurrence),
+        occurrence: String(shown),
       });
+      const start = 'starts' in current ? current.starts[shown] : undefined;
+      if (start !== undefined) params.set('line_start', String(start));
       const res = await apiFetch('/api/audio?' + params);
       if (!res.ok) {
         const data = await res.json();
@@ -1486,10 +1505,10 @@
                           <span class="timecode">
                             {audioUrl && audioDuration > 0
                               ? `${timecode(audioTime)} / ${timecode(audioDuration)}`
-                              : timecode(current.starts[occurrence] ?? current.starts[0])}
+                              : timecode(current.starts[shown] ?? current.starts[0])}
                           </span>{#if current.starts.length > 1}<select
                               aria-label="Audio occurrence"
-                              value={occurrence}
+                              value={shown}
                               onchange={(e) => {
                                 stopAudio();
                                 occurrence = Number(e.currentTarget.value);
@@ -1522,9 +1541,8 @@
                             : 0)}
                         onended={() => (audioTime = audioDuration)}
                       ></audio>{/if}{#if audioError}<p class="inline-error" role="alert">{audioError}</p>{/if}
-                    {#if 'context' in current && current.context[occurrence]}<div class="context-line">
-                        <span>Before</span>{current.context[occurrence].before.join(' ') ||
-                          'Start of episode'}
+                    {#if 'context' in current && current.context[shown]}<div class="context-line">
+                        <span>Before</span>{current.context[shown].before.join(' ') || 'Start of episode'}
                       </div>{/if}
                     <div class="diff-grid">
                       <div class="diff-box original">
@@ -1558,8 +1576,8 @@
                           </div>{/if}
                       </div>
                     </div>
-                    {#if 'context' in current && current.context[occurrence]}<div class="context-line">
-                        <span>After</span>{current.context[occurrence].after.join(' ') || 'End of episode'}
+                    {#if 'context' in current && current.context[shown]}<div class="context-line">
+                        <span>After</span>{current.context[shown].after.join(' ') || 'End of episode'}
                       </div>{/if}
                     {#if current.reference}<div class="reference">
                         <BookOpen size={16} />

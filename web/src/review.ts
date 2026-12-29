@@ -78,3 +78,27 @@ export function blockingCorrection<T extends { id: string }>(
 ): T | undefined {
   return rows.find((row) => drafts[row.id]?.verdict === 'correct' && blank(drafts[row.id].text));
 }
+
+/** The occurrence the page shows and plays: a staged Remove names one card, and that card wins over the selector. */
+export function shownOccurrence(
+  starts: number[],
+  draft: { verdict: string; line_start?: number } | undefined,
+  selected: number,
+): number {
+  const staged = draft?.verdict === 'remove' ? starts.indexOf(draft.line_start ?? NaN) : -1;
+  return staged >= 0 ? staged : selected;
+}
+
+/** The rows whose staged choice a save accepted: everything sent, minus the rows the server refused. A refusal that names
+ * no row could be any of them, so then none is reported. */
+export function savedDraftIds(
+  sent: { id: string; index?: number }[],
+  errors: { id?: string | null; index?: number | null }[],
+): string[] {
+  if (errors.some((e) => typeof e.id !== 'string' && typeof e.index !== 'number')) return [];
+  return sent
+    .filter(
+      (row) => !errors.some((e) => e.id === row.id || (row.index !== undefined && e.index === row.index)),
+    )
+    .map((row) => row.id);
+}
