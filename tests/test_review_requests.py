@@ -2078,3 +2078,17 @@ def test_recover_moves_a_non_object_running_file_aside_and_keeps_going(tmp_path,
     assert (tmp_path / "failed" / "00-notes.json").read_text() == "an earlier rejection"
     assert (tmp_path / "failed" / "00-notes.1.json").read_text() == "[]"
     assert (tmp_path / "failed" / "99-real.json").exists()
+
+
+def test_readers_tolerate_a_non_object_file_before_and_after_it_is_moved(tmp_path):
+    (tmp_path / "00-notes.json").write_text("[]")
+    (tmp_path / "99-real.json").write_text('{"id": "99-real", "status": "pending", "show": "Lantern Keep"}')
+
+    for _ in range(2):
+        assert [r["id"] for r in review_requests.list_requests(str(tmp_path))] == ["99-real"]
+        assert review_requests.request_scope(str(tmp_path)) == [("show", "Lantern Keep")]
+        assert review_requests.request_shows(str(tmp_path)) == ["Lantern Keep"]
+        review_requests.prune(str(tmp_path / "done"), str(tmp_path / "failed"))
+        review_requests.next_pending(str(tmp_path))
+
+    assert (tmp_path / "failed" / "00-notes.json").exists()
