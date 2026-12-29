@@ -732,7 +732,8 @@ def _episode_key(stem: str, show: str | None = None) -> str:
     show = show or show_for(stem) or os.path.basename(os.path.dirname(os.path.dirname(stem))) or "Show"
     season = os.path.basename(os.path.dirname(stem)) or "Season"
     title = os.path.basename(stem) or "Episode"
-    return f"{show}/{season}/{title}"
+    # A record key is public text: bytes of a file name that are not UTF-8 become U+FFFD, which review_record accepts (#402).
+    return os.fsencode(f"{show}/{season}/{title}").decode("utf-8", "replace")
 
 
 def _install_secret() -> str | None:
@@ -2305,7 +2306,7 @@ def render_shared() -> str:
         "const rows=[...ul.querySelectorAll('li[data-pair]')];"
         "rows.sort((a,b)=>{let d=mode==='risk'?SR[a.dataset.risk]-SR[b.dataset.risk]:"
         "Number(b.dataset.repeats)-Number(a.dataset.repeats);"
-        "return d||Number(a.dataset.pair)-Number(b.dataset.pair)});rows.forEach(row=>list.appendChild(row))}"
+        "return d||Number(a.dataset.pair)-Number(b.dataset.pair)});rows.forEach(row=>ul.appendChild(row))})}"
         "const SHARED_SORT_KEY='dubtitlerr_shared_sort';"
         "try{const saved=localStorage.getItem(SHARED_SORT_KEY);if(['repeated','risk'].includes(saved))SS.value=saved}catch(e){}"
         "sortShared(SS.value);SS.addEventListener('change',()=>{sortShared(SS.value);"
@@ -2428,7 +2429,8 @@ def render_page(stem: str = "") -> str:
             removed_season = sum(1 for e in eps if e.get("removed") or e.get("restoring"))
             lis = []
             for ep in eps:
-                href = "/?stem=" + html.escape(quote(ep["stem"], safe="/"))
+                # The file system's own bytes: a name that is not valid UTF-8 cannot be quoted as text (#402).
+                href = "/?stem=" + html.escape(quote(os.fsencode(ep["stem"]), safe="/"))
                 missing_ep = bool(ep.get("missing_sidecar"))
                 removed_ep = int(ep.get("removed") or 0)
                 restoring_ep = int(ep.get("restoring") or 0)
@@ -2790,13 +2792,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
             _role, why = review_auth.role_for("GET", "/shared", hdrs)
             if why is not None:
                 return self._send(200, render_locked("shared", setup=why == 409).encode(), "text/html; charset=utf-8")
-            return self._send(200, render_shared().encode(), "text/html; charset=utf-8")
+            return self._send(200, render_shared().encode("utf-8", "replace"), "text/html; charset=utf-8")
         if u.path in ("/", "/index.html"):
             _role, why = review_auth.role_for("GET", u.path, hdrs)
             if why is not None:
                 return self._send(200, render_locked("page", setup=why == 409).encode(), "text/html; charset=utf-8")
-            stem = (parse_qs(u.query).get("stem") or [""])[0]
-            return self._send(200, render_page(stem).encode(), "text/html; charset=utf-8")
+            # surrogateescape turns the bytes of a non-UTF-8 file name back into the stem the walk found; the page shows
+            # such a byte as "?".
+            stem = (parse_qs(u.query, errors="surrogateescape").get("stem") or [""])[0]
+            return self._send(200, render_page(stem).encode("utf-8", "replace"), "text/html; charset=utf-8")
         if u.path == "/healthz":
             status, payload = handle_healthz()
             return self._send(status, payload)
