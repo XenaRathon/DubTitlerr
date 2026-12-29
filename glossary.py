@@ -147,6 +147,23 @@ def is_english(token: str) -> bool:
     return token.lower() in _load_words()
 
 
+def exact_only_names(value, show: str = "") -> list[str]:
+    """The string entries of an ``exact_only`` value. Absent or null is empty; anything else that is not a list of
+    strings is reported, because a mark that is silently dropped turns fuzzy rewriting back on."""
+    if value is None:
+        return []
+    kept = [n for n in value if isinstance(n, str)] if isinstance(value, list) else []
+    if not isinstance(value, list) or len(kept) != len(value):
+        print(f"glossary {show!r}: exact_only must be a list of strings, ignoring the rest of {value!r:.200}", flush=True)
+    return kept
+
+
+def clean_exact_only(doc: dict) -> None:
+    """Call before writing a glossary: leaves ``exact_only`` a list of strings, and an absent one absent."""
+    if doc.get("exact_only") is not None:
+        doc["exact_only"] = exact_only_names(doc["exact_only"], doc.get("show", ""))
+
+
 def load_dict(cfg: dict) -> dict:
     """Normalize a raw glossary dict into {names, phrases, exact_only, token_fixes, phrase_fixes,
     initial_prompt, show}: split hard_fixes into phrase (has space) vs token maps."""
@@ -158,7 +175,7 @@ def load_dict(cfg: dict) -> dict:
         "show": cfg.get("show", ""),
         "names": list(cfg.get("names") or []),
         "phrases": list(cfg.get("phrases") or []),
-        "exact_only": [n for n in cfg["exact_only"] if isinstance(n, str)] if isinstance(cfg.get("exact_only"), list) else [],
+        "exact_only": exact_only_names(cfg.get("exact_only"), cfg.get("show", "")),
         "token_fixes": token_fixes,
         "phrase_fixes": phrase_fixes,
         "initial_prompt": cfg.get("initial_prompt") or "",

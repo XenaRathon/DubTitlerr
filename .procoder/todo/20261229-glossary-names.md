@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-29
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
-Owns: glossaries/, tests/, glossary.py (added after the critic REJECT on `1af5c8de`: exact-only matching for the added names needs the loader and the correction tiers to read the mark)
+Owns: glossaries/, tests/, glossary.py (added after the critic REJECT on `1af5c8de`: exact-only matching for the added names needs the loader and the correction tiers to read the mark), community_glossary.py (added after the reviewer REJECT on `b5bc71e8`, so sharing keeps the mark), and for `exact_only` validation before a write only: glossary_acquire.py, glossary_audit.py, mine_glossary.py, review_glossary.py, tools/glossary_doctor.py (dispatch: "every writer")
 Review: full
 Route: none
 
@@ -27,6 +27,13 @@ The critic's REJECT on `1af5c8de` (C1) is fixed at its cause: the 250 names and 
 
 Earlier rounds removed 9 ordinary-word names that predate this task (`49e9e5c8`) and kept the other 11 the audit reported, listed below with sources.
 
+### Reviewer REJECT on `b5bc71e8` (R1, first item of R2)
+
+- **R1, load:** `glossary.exact_only_names` keeps the string entries and prints a warning for any other shape or element. Absent or null is silent. `f6b911d4` had already stopped the crashes, but silently.
+- **R1, writers:** `glossary.clean_exact_only` runs before each glossary write: acquire and verify (`glossary_acquire._write_json`), miner, audit fix, doctor fix, web editor, and community merge. A malformed value is replaced by its string entries, and the warning prints the old value (first 200 characters). A string value such as `"Frieren"` becomes empty, not a one-name list.
+- **R2, sharing:** `exact_only` is shareable and validated. `share_copy` sends marks only for names and phrases it sends. `merge_into` adds marks only for terms it adds, so a name the local file already had unmarked stays fuzzy.
+- **Tests:** `tests/test_exact_only.py` (new). Copied onto a `b5bc71e8` tree with `test_glossary_additions.py`, the selected load, writer, share and merge cases gave `31 failed, 5 passed`. All pass now. The round trip covers all 15 shipped glossaries.
+
 ### Exact-only fix (critic C1-C6)
 
 - **Mark:** each glossary has an `exact_only` list of exactly the entries this task added. `glossary.load_dict` carries it; `correct()` and the near-name test in `name_suspect()` leave those names out of their targets. An exactly spelled name is still known and protected, and older entries behave as before. `correct()` never read `phrases`, so marking them changes no behaviour.
@@ -36,7 +43,7 @@ Earlier rounds removed 9 ordinary-word names that predate this task (`49e9e5c8`)
 - **C3:** not changed. Loop-removal exemption is separate from `correct()`: `kaka`, `flam`, `gran`, `mina`, `franklin` remain exempt through added names, and `thorn`, `millions` through added phrases.
 - **C4:** stale sentence replaced and sources added to the kept table. `Syndicate` stays in Darker Than Black, where it alone names the organisation, and stays removed from Cowboy Bebop.
 - **Merge:** `origin/main` merged; one conflict in `glossary.py`, resolved so the fuzzy targets come from `main`'s sanitised names.
-- **What changed now:** `glossary.py` (load, skip and ignore a malformed `exact_only`), an `exact_only` list in each of the 15 `glossaries/*.json`, and `tests/test_glossary_additions.py`.
+- **What changed in that round:** `glossary.py` (load, skip and ignore a malformed `exact_only`), an `exact_only` list in each of the 15 `glossaries/*.json`, and `tests/test_glossary_additions.py`.
 
 ### Cleanup of pre-existing names (R4, part of #230)
 
@@ -70,7 +77,7 @@ The calls are my judgement from the audit's wiki title matches, the glossary's p
 3. **Spelling mismatch:** the Vending Machine `initial_prompt` says "Hunters Association" while `phrases` says `Hunter Association`. I changed neither; which one the dub uses is **unverified**.
 4. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
 5. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
-6. **Sharing drops the mark (`community_glossary.py`, outside `Owns:`):** `exact_only` is not in `SHAREABLE_KEYS`, so `share_copy` sends the added names without it (checked on Fire Force), and an install that imports a shared copy would fuzzy-match them. Fix before these names are published: add the key to the shared schema and merge. Names mined or acquired later are fuzzy as before, and a name deleted on the glossary page and added again stays exact-only. No code in this repo calls the import or merge path outside tests, so nothing does this automatically today. `glossary_verify.py` can also add the wiki spelling of an added name it adjudicates (the added term stays); that new spelling would not carry the mark.
+6. **Marks still lost in two places (not in this dispatch):** `glossary_verify.py` can add the wiki spelling of an added name it adjudicates, and that new spelling is unmarked (second item of R2). Renaming a marked name on the glossary page also leaves the new spelling unmarked. A name deleted there and added again stays exact-only. Sharing now keeps the mark; an install older than this change rejects the `exact_only` key and would fuzzy-match an imported copy.
 7. **Older names still rewrite ordinary words:** `correct()` with the bundled list alone changes hundreds of words per glossary through names that predate this task. Not changed here. The names removed in earlier rounds for colliding (`Andy`, `Enji` and others) would now be safe to restore as exact-only; your call.
 8. **Repair guard (`repair.py`, outside `Owns:`):** added names count as known names there, so the LLM may still write one where it judges the sound close. Unchanged by this fix.
 9. **Docs (outside `Owns:`):** `exact_only` is not described in the glossary documentation. No `changelog.d` entry either.
@@ -95,6 +102,8 @@ The calls are my judgement from the audit's wiki title matches, the glossary's p
 - Where the wiki title of a removed name is a full name that passes the same checks, I added it to `phrases` (`Enji Todoroki`, `Vincent Volaju`).
 
 The exact removed terms are the diff `c732a8a8..354db346` of the record fixture.
+
+Changed after the reviewer REJECT: `glossary.py`, `community_glossary.py`, `glossary_acquire.py`, `glossary_audit.py`, `mine_glossary.py`, `review_glossary.py`, `tools/glossary_doctor.py` and `tests/test_exact_only.py`.
 
 ### Per show
 
@@ -127,4 +136,5 @@ Verification is unchanged: the term appears as whole words in a main-namespace t
 - **Criterion 2, `procoder check`:** `--paths-from` over `git diff --name-only origin/main` on the merged head: `19 clean, 0 unformatted, 1 unchecked, 2 out of scope, 19 hygiene finding(s) (0 blocking)`, exit 1. The unchecked file is the Frieren JSON, which a prettier ignore glob excludes; I did not change tool config.
 - **Criterion 2, audit:** `glossary_audit.audit()` on all 15 files, with `wamerican` 2020.12.07 as `WORDLIST_PATH` and each wiki's ns=0 titles including redirects: 20 findings before (matching the earlier count), 11 after, all listed as kept above. No added name is reported. Not rerun for the exact-only change, which leaves `names` as they were.
 - **Tests:** full suite on the merged head with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8292 passed, 1 skipped`.
+- **After the `b5bc71e8` fixes:** full suite with `.venv` and `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8331 passed, 1 skipped`. `procoder check` on the 8 changed files with `.venv/bin` first on `PATH`: `8 clean, 0 unformatted, 0 unchecked, 35 hygiene finding(s) (0 blocking)`, exit 0. With system Python (3.14) first, 3 deep-nesting and ffmpeg-stdin tests outside this change fail.
 - `glossary_verify.py` was not run (no local LLM backend), so the new terms are not in `verified`.

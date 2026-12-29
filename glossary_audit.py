@@ -288,6 +288,7 @@ def fix(gloss_path: str, titles: list[str] | None = None) -> dict:
             if removed:
                 try:
                     backup = write_numbered_backup(gloss_path, raw)
+                    glossary.clean_exact_only(doc)
                     common.write_json_atomic(gloss_path, doc, indent=2, ensure_ascii=False, trailing_newline=True)
                 except OSError as e:
                     rep["cleanup"] = {"removed": 0, "backup": None, "note": f"write-failed: {e}"}

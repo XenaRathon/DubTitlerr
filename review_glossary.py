@@ -342,6 +342,7 @@ def write_show(body, operator, role="user"):
                     new["wiki"] = wiki
                 else:
                     new.pop("wiki", None)
+            glossary.clean_exact_only(new)
             new_bytes = _dump(raw, new)
             try:
                 backup = _write(path, new_bytes)

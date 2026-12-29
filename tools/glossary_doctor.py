@@ -35,6 +35,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import common  # noqa: E402
+import glossary  # noqa: E402
 import glossary_audit  # noqa: E402
 import glossary_lock  # noqa: E402
 
@@ -159,6 +160,7 @@ def _repair_one(p: str) -> str:
     fixed, _ = repair(g)
     try:
         glossary_audit.write_numbered_backup(p, raw)
+        glossary.clean_exact_only(fixed)
         common.write_json_atomic(p, fixed, indent=2, ensure_ascii=False, trailing_newline=True)
     except OSError as e:
         print(f"         write failed: {e}")

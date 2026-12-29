@@ -34,6 +34,7 @@ from common import (
     stream_title,
     write_json_atomic,
 )
+from glossary import clean_exact_only
 
 EXTRA_DIRS = load_extras()  # data/extras.txt is the source (see common.load_extras)
 
@@ -427,6 +428,7 @@ def _mine(show_dir, show, gpath):
         title = re.sub(r"\s*\{tvdb-\d+\}|\s*\(\d{4}\)", "", show)
         cfg["initial_prompt"] = f"This is {title}, a Japanese anime (English dub). Spell names correctly: " + ", ".join(top) + "."
     os.makedirs(GLOSS_DIR, exist_ok=True)
+    clean_exact_only(cfg)
     # POSIX line at the end (trailing_newline): prettier flags a glossary without it. The lock this runs under is unchanged.
     write_json_atomic(gpath, cfg, trailing_newline=True, indent=2, ensure_ascii=False)
     review = f" | {len(queued)} queued for review: {queued[:5]}" if queued else ""
