@@ -41,7 +41,7 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batchg, branch fix/gloss-perf-sta
 
 ### Behaviour notes
 
-- **Deeper layouts (#401):** for `<root>/<category>/<Show>/<Season>/<episode>` the status page now names the category as the show, as the issue's proposal and the webhook resolver do.
+- **Deeper layouts (#401):** for `<root>/<category>/<Show>/<Season>/<episode>` the status page now names the category as the show, as the issue's proposal and the webhook resolver do. The shipped and documented `MERGE_ROOTS` values point at the folder that holds the shows (`compose.yaml:46`, `.env.example:23-24`, `docs/wiki/Your-First-Show.md:113`), so the normal layout is unaffected; a root set one level higher would label every show with the library folder.
 - **Nested shows (#390):** `--show X` no longer finds a folder `X` nested below another top-level folder. The publish script lists only top-level folders, so this affects only a hand-set `SHOWS` naming a nested one.
 
 ### Escalations
