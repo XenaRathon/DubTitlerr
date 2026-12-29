@@ -56,8 +56,9 @@ the show.
 ## What it does not do
 
 - It does not translate. It transcribes English audio.
-- It does not proofread. The review queue holds the lines the pipeline **doubted** — the ones
-  it was confident about were never shown to anyone, and some are wrong.
+- It does not proofread. The review queue holds only the lines the pipeline **doubted**. Some of
+  the lines it was confident about are wrong too; **Show all lines** on an episode's review page
+  lets you check them.
 - It does not redeliver an episode because you saved a verdict. That is a separate button, on
   purpose.
 - It does not rewrite your videos unless you set `OUTPUT_MODE=mux`.
@@ -75,25 +76,26 @@ the show.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`. `:latest` follows the project's
 releases, which land about nightly, so a restart can pull a newer version. To stay on one version, pin a
-release tag such as `v0.5.3` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
+release tag such as `v0.5.4` with `DUBTITLERR_TAG` in `.env`; [Your first show](Your-First-Show.md)
 shows where. Upgrading from 0.3.0? Read the
 [0.4.0 upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#040---2026-12-15) first:
 the default output changed from muxing to a sidecar file.
 
 ---
 
-## What's new in 0.5.3
+## What's new in 0.5.4
 
-0.5.3 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. Coming from an older version? Read the [0.5.2](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#052---2026-12-27), [0.5.1](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#051---2026-12-26) and [0.5.0](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#050---2026-12-25) notes too.
+0.5.4 is a patch release. `TRANSCRIBE_VERSION` (4) and `TEXT_VERSION` (12) are unchanged, so existing subtitles and stamps stay valid. If you run your own compose file, add `stop_grace_period: 15m` to the `dubtitlerr` service first. Coming from an older version? Read the [0.5.3](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) notes and earlier too.
 
-- **Make a deleted subtitle again.** If you delete a subtitle saved beside a video, it stays deleted until you press **Make subtitle again** on the episode's review page. No transcription or model call is needed ([#280](https://github.com/XenaRathon/DubTitlerr/issues/280)).
-- **Undo a removed line.** The episode's review page lists removed lines. Press **Restore line**, then **Apply saved decisions**, to put one back ([#251](https://github.com/XenaRathon/DubTitlerr/issues/251)).
-- **Switch off verify or repair.** Two admin toggles in Settings. With repair off, episodes wait and nothing is delivered until you turn it back on ([#44](https://github.com/XenaRathon/DubTitlerr/issues/44)).
-- **Closer to the fansub look.** When the fansub font is reused, its bold, italic and size come with it. In mux mode the font is also found by its family name. Sidecar mode still keeps only fonts every player has ([#40](https://github.com/XenaRathon/DubTitlerr/issues/40)).
-- **Generated files can live in their own folder tree.** `OUTPUT_ROOT` no longer has to be part of the same pooled filesystem as your media ([#107](https://github.com/XenaRathon/DubTitlerr/issues/107)). Read the [upgrade notes](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) first if you use a separate tree.
-- **Better glossary suggestions.** Names that are one word of a longer wiki page title or alias are now offered ([#166](https://github.com/XenaRathon/DubTitlerr/issues/166), [#167](https://github.com/XenaRathon/DubTitlerr/issues/167)).
+- **Check a whole episode.** Review every spoken line and declare the episode fully reviewed. Saved changes whose line no longer exists are listed for you to discard ([how to](How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed), [#270](https://github.com/XenaRathon/DubTitlerr/issues/270)).
+- **Take back a queued request.** Administrators can [remove it](How-To-Guides.md#remove-a-queued-request) before it starts ([#45](https://github.com/XenaRathon/DubTitlerr/issues/45)).
+- **Safer redos.** A failed transcription, or a video replaced mid-transcription, no longer costs you the subtitle you had ([#369](https://github.com/XenaRathon/DubTitlerr/issues/369), [#368](https://github.com/XenaRathon/DubTitlerr/issues/368)).
+- **Stops wait for the current episode.** The supplied `compose.yaml` now allows 15 minutes ([#375](https://github.com/XenaRathon/DubTitlerr/issues/375)).
+- **Safer publishing.** The subtitle publisher works in a temporary copy of your checkout and leaves your own files alone.
 
-The [0.5.3 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#053---2026-12-28) has the full list.
+The [0.5.4 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGELOG.md#054---2026-12-29) has the full list.
+
+---
 
 ## Roadmap
 
@@ -118,8 +120,6 @@ The [0.5.3 changelog](https://github.com/XenaRathon/DubTitlerr/blob/main/CHANGEL
 - **Run a show again from the Runs page** - a show that already ran is skipped. Queueing it again
   will ask whether you want to run it again or cancel, so you don't redo one by mistake. Run again
   redoes only that show and season. This helps after a new version changes the output.
-- **Remove a queued request** - queued requests can be added but not withdrawn yet. The Runs page
-  should let you remove one before it starts.
 - **Wiki scope for more shows** - the scoped wiki lookup is built and tested live against Naruto,
   Pokémon and two one-season shows. What is left is trying it on each show's real library and
   writing the `wiki_scope` block for the shows people actually run.

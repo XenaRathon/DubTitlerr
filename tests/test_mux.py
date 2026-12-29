@@ -1764,3 +1764,68 @@ def test_source_unchanged_same_size_same_mtime_replacement_is_accepted_blind_spo
 
     # Inode/device are dropped, so this is an accepted blind spot (considered unchanged)
     assert mux._source_unchanged(str(f), st0) is True
+
+
+# --- #373: muxing ep.mp4 must not replace an unrelated ep.mkv ----------------------------------------------------------
+
+
+def test_mp4_mux_refuses_to_replace_a_different_mkv(tmp_path, monkeypatch):
+    v, stem = _real_stamp_setup(tmp_path, monkeypatch, name="ep.mp4")
+    other = tmp_path / "ep.mkv"
+    other.write_bytes(b"an unrelated episode")
+
+    assert mux.process(str(v), apply=True) == "refused"
+    assert v.read_bytes() == b"original-bytes"
+    assert other.read_bytes() == b"an unrelated episode"
+    assert common.read_stages(stem)["mux"] == {**common.read_stages(stem)["mux"], "outcome": "refused", "detail": "target-exists"}
+    assert not os.path.exists(stem + mux.STAMP_SUFFIX)
+
+
+@pytest.mark.parametrize("record", ["pending-marker", "stamp"])
+def test_mp4_mux_refuses_when_the_mkv_owns_the_shared_record(tmp_path, monkeypatch, record):
+    v, stem = _real_stamp_setup(tmp_path, monkeypatch, name="ep.mp4")
+    other = tmp_path / "ep.mkv"
+    other.write_bytes(b"an unrelated episode")
+    if record == "pending-marker":
+        common.write_pending(stem, str(other))
+    else:
+        common.write_stamp(stem + mux.STAMP_SUFFIX, str(other))
+
+    assert mux.process(str(v), apply=True) == "refused"
+    assert v.read_bytes() == b"original-bytes"
+    assert other.read_bytes() == b"an unrelated episode"
+    assert os.path.exists(stem + mux.STAMP_SUFFIX) == (record == "stamp")
+
+
+def test_mp4_mux_dry_run_reports_the_refusal_and_writes_nothing(tmp_path, monkeypatch):
+    v, stem = _real_stamp_setup(tmp_path, monkeypatch, name="ep.mp4")
+    (tmp_path / "ep.mkv").write_bytes(b"an unrelated episode")
+
+    assert mux.process(str(v), apply=False) == "refused"
+    assert "mux" not in common.read_stages(stem)
+
+
+def test_mp4_mux_refuses_an_mkv_that_appeared_during_the_mux(tmp_path, monkeypatch):
+    v, stem = _real_stamp_setup(tmp_path, monkeypatch, name="ep.mp4")
+    other = tmp_path / "ep.mkv"
+
+    def mux_while_a_download_lands(cmd, **kw):
+        with open(cmd[cmd.index("-o") + 1], "wb") as f:
+            f.write(b"muxed")
+        other.write_bytes(b"a new download")
+
+    monkeypatch.setattr(mux.subprocess, "run", mux_while_a_download_lands)
+
+    assert mux.process(str(v), apply=True) == "refused"
+    assert v.read_bytes() == b"original-bytes"
+    assert other.read_bytes() == b"a new download"
+    assert not os.path.exists(stem + mux.STAMP_SUFFIX)
+    assert not list(tmp_path.glob("ep*.muxtmp.mkv"))
+
+
+def test_mp4_mux_with_no_mkv_beside_it_still_muxes(tmp_path, monkeypatch):
+    v, _stem = _real_stamp_setup(tmp_path, monkeypatch, name="ep.mp4")
+
+    assert mux.process(str(v), apply=True) == "muxed"
+    assert (tmp_path / "ep.mkv").read_bytes() == b"muxed-complete-payload"
+    assert not v.exists()

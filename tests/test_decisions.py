@@ -6,6 +6,7 @@ verdicts lived only as prose in `docs/Adversarial Reviews/`. These tests cover t
 that makes them software.
 """
 
+import os
 import random
 import threading
 import time
@@ -133,6 +134,43 @@ def test_a_failed_save_leaves_the_previous_file_intact_and_no_debris(tmp_path, m
     assert decisions.save(store, "One Pace", dir=str(tmp_path)) is False
     assert (tmp_path / "One Pace.json").read_text() == before
     assert [p.name for p in tmp_path.iterdir()] == ["One Pace.json"], "a failed save left a temp file behind"
+
+
+def test_load_strict_starts_empty_only_when_the_store_is_absent(tmp_path):
+    """#355: write paths need a load that refuses a damaged store instead of returning {}."""
+    assert decisions.load_strict("Alpha Show", dir=str(tmp_path)) == {}
+    store_path = tmp_path / "Alpha Show.json"
+    store_path.write_text('{"decisions": [{"orig": "alpha"')
+    with pytest.raises(decisions.StoreError, match="decision store"):
+        decisions.load_strict("Alpha Show", dir=str(tmp_path))
+    store_path.write_text("[]")
+    with pytest.raises(decisions.StoreError, match="decision store"):
+        decisions.load_strict("Alpha Show", dir=str(tmp_path))
+
+
+def test_tolerant_load_logs_when_an_existing_store_did_not_load(tmp_path, capsys):
+    """#355: readers keep load()'s tolerant {}, but a damaged existing store is said out loud."""
+    (tmp_path / "Alpha Show.json").write_text('{"decisions": [')
+    assert decisions.load("Alpha Show", dir=str(tmp_path)) == {}
+    assert "Alpha Show.json" in capsys.readouterr().err
+
+
+def test_save_fsyncs_and_keeps_one_prev_copy(tmp_path, monkeypatch):
+    """#355: a successful save fsyncs the new bytes and keeps the previous file as .prev."""
+    first = decisions.record({}, "Alpha old", "Alpha fixed", "accept")
+    assert decisions.save(first, "One Pace", dir=str(tmp_path)) is True
+    store_path = tmp_path / "One Pace.json"
+    first_bytes = store_path.read_bytes()
+    assert not (tmp_path / "One Pace.json.prev").exists()
+
+    second = decisions.record(decisions.load("One Pace", str(tmp_path)), "Beta old", "Beta fixed", "reject")
+    fsyncs = []
+    real_fsync = decisions.os.fsync
+    monkeypatch.setattr(decisions.os, "fsync", lambda fd: (fsyncs.append(fd), real_fsync(fd))[1])
+    assert decisions.save(second, "One Pace", dir=str(tmp_path)) is True
+
+    assert fsyncs, "save() must fsync the new file before replacing the store"
+    assert (tmp_path / "One Pace.json.prev").read_bytes() == first_bytes
 
 
 def _library(tmp_path, show_dirname):
@@ -1273,3 +1311,11 @@ def test_random_histories_match_origin_main_unreviewed_and_use_the_episode_lates
                         f"shipped {shipped!r}, expected {expected!r}"
                     )
     assert saw_undated and saw_own and saw_no_own
+
+
+def test_save_keeps_the_store_and_its_previous_copy_readable_by_other_users(tmp_path):
+    for text in ("alpha", "beta"):
+        assert decisions.save(decisions.record({}, text, text + ".", "accept"), "Alpha Show", dir=str(tmp_path))
+
+    for name in ("Alpha Show.json", "Alpha Show.json.prev"):
+        assert os.stat(tmp_path / name).st_mode & 0o777 == 0o664, name

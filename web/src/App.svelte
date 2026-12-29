@@ -37,16 +37,31 @@
   import { canonicalHash, hashFor, parseHash, parseSettingsCategory } from './lib/route.js';
   import { isSaveShortcut } from './lib/settingsModel.js';
   import { EPISODE_SORTS, LINE_SORTS, readSortPref, sortEpisodes, writeSortPref } from './lib/episodeSort.js';
-  import type { Draft, Entry, Episode, RemovedLine, SaveResult, Shared, Verdict } from './types';
+  import type {
+    Draft,
+    Entry,
+    Episode,
+    EpisodeReview,
+    RemovedLine,
+    ReviewLine,
+    StaleChange,
+    SaveResult,
+    Shared,
+    Verdict,
+  } from './types';
   import {
     applySummary,
+    blank,
     blockingCorrection,
     changedWordCount,
     diffParts,
     nextOpenIndex,
     removeReasonLabel,
     removeReasons,
+    reviewStatusLabel,
+    reviewStatusTone,
     riskLabels,
+    staleChangeLabel,
     timecode,
     verdictLabels,
   } from './review';
@@ -85,6 +100,18 @@
   let sidecarMissing = $state(false);
   let sidecarName = $state('');
   let removedLines = $state<RemovedLine[]>([]);
+  let staleChanges = $state<StaleChange[]>([]);
+  let staleRemovalIds = $derived(new Set(staleChanges.filter((c) => c.kind === 'removal').map((c) => c.id)));
+  let visibleRemovedLines = $derived(removedLines.filter((line) => !staleRemovalIds.has(line.id)));
+  let lines = $state<ReviewLine[]>([]);
+  let review = $state<EpisodeReview | null>(null);
+  let showAllLines = $state(false);
+  let lineActionId = $state('');
+  let lineActionMode = $state<'' | 'correct' | 'remove'>('');
+  let lineCorrectionText = $state('');
+  let lineRemoveReason = $state('');
+  let lineNote = $state('');
+  let lineError = $state('');
   let shared = $state<Shared[]>([]);
   let drafts = $state<Record<string, Draft>>({});
   let activeId = $state('');
@@ -92,6 +119,7 @@
   let lineQuery = $state('');
   let show = $state('all');
   let showRefused = $state(false);
+  let showEmpty = $state(false);
   let risk = $state('all');
   // Both sort choices are remembered per browser; a stored value this build does not know falls back to the default.
   const EPISODE_SORT_KEY = 'dubtitlerr_episode_sort';
@@ -129,6 +157,11 @@
     }
   });
 
+  const visibleLines = $derived(
+    lines.filter((line) =>
+      `${line.text} ${line.original_text}`.toLowerCase().includes(lineQuery.toLowerCase()),
+    ),
+  );
   const staged = $derived(Object.keys(drafts).length);
   const admitted = $derived(episodes.reduce((n, ep) => n + ep.admitted, 0));
   const refused = $derived(episodes.reduce((n, ep) => n + ep.refused, 0));
@@ -145,15 +178,23 @@
             ? ` ${plural(refused, 'other repair')} turned down by the safety check kept the original text.`
             : ''),
   );
+  const nothingToReview = (ep: Episode) =>
+    ep.pending === 0 &&
+    !ep.missing_sidecar &&
+    (ep.removed ?? 0) === 0 &&
+    (ep.restoring ?? 0) === 0 &&
+    !ep.review_status;
+  const hasReviewWork = (ep: Episode) =>
+    ep.admitted > 0 ||
+    !!ep.missing_sidecar ||
+    (ep.removed ?? 0) > 0 ||
+    (ep.restoring ?? 0) > 0 ||
+    Boolean(ep.review_status);
   const filteredEpisodes = $derived(
     sortEpisodes(
       episodes.filter(
         (ep) =>
-          (showRefused ||
-            ep.admitted > 0 ||
-            ep.missing_sidecar ||
-            (ep.removed ?? 0) > 0 ||
-            (ep.restoring ?? 0) > 0) &&
+          (showEmpty || hasReviewWork(ep) || (showRefused && ep.refused > 0)) &&
           (show === 'all' || ep.show === show) &&
           `${ep.show} ${ep.name} ${ep.season}`.toLowerCase().includes(query.toLowerCase()),
       ),
@@ -224,7 +265,20 @@
     error = exc instanceof Error ? exc.message : 'Request failed. Please try again.';
   }
   async function loadIndex() {
-    episodes = (await api<{ episodes: Episode[] }>('/api/episodes')).episodes;
+    episodes = (await api<{ episodes: Episode[] }>(`/api/episodes${showEmpty ? '?all=1' : ''}`)).episodes;
+  }
+  async function setShowEmpty(on: boolean) {
+    if (showEmpty === on || loading || saving) return;
+    showEmpty = on;
+    loading = true;
+    error = '';
+    try {
+      await loadIndex();
+    } catch (exc) {
+      report(exc);
+    } finally {
+      loading = false;
+    }
   }
   // Called once a session exists (a restored one on page load, or a fresh sign-in or setup).
   async function enter(user: { username: string; role: string }) {
@@ -354,6 +408,11 @@
     settingsDirty = false; // likewise the settings page
     drafts = {};
     stopAudio();
+    lines = [];
+    review = null;
+    showAllLines = false;
+    lineActionId = '';
+    lineActionMode = '';
     view = next;
     void focusHeading();
     activeId = '';
@@ -393,14 +452,23 @@
       missing_sidecar?: boolean;
       missing_sidecar_name?: string;
       removals?: RemovedLine[];
+      stale_changes?: StaleChange[];
+      lines?: ReviewLine[];
+      review?: EpisodeReview;
     }>('/api/episode?stem=' + encodeURIComponent(ep.stem));
     entries = data.entries;
     sidecarMissing = !!data.missing_sidecar;
     sidecarName = data.missing_sidecar_name ?? '';
     removedLines = data.removals ?? [];
+    staleChanges = data.stale_changes ?? [];
+    lines = data.lines ?? [];
+    review = data.review ?? null;
     selected = ep;
     activeId = entries[0]?.id ?? '';
     saveError = '';
+    lineError = '';
+    lineActionId = '';
+    lineActionMode = '';
   }
   // Single-column layout (same breakpoint as app.css): the editor sits below the list, so bring it into view.
   async function revealReviewPanel() {
@@ -422,6 +490,10 @@
     sidecarMissing = false;
     sidecarName = '';
     removedLines = [];
+    staleChanges = [];
+    lines = [];
+    review = null;
+    showAllLines = false;
     try {
       await loadEpisode(ep);
       order = storedLineSort();
@@ -599,6 +671,114 @@
       saving = false;
     }
   }
+  async function discardStale(id: string) {
+    if (!selected || saving || loading) return;
+    saving = true;
+    error = '';
+    message = '';
+    try {
+      const result = await api<{ discarded: boolean; error?: string }>('/api/discard', {
+        stem: selected.stem,
+        id,
+      });
+      if (!result.discarded) throw new Error(result.error || 'The stale change could not be discarded.');
+      await loadEpisode(selected);
+      await loadIndex();
+      message = 'Stale saved change discarded.';
+    } catch (exc) {
+      report(exc);
+    } finally {
+      saving = false;
+    }
+  }
+  function openLineForm(line: ReviewLine, mode: 'correct' | 'remove') {
+    lineActionId = line.id;
+    lineActionMode = mode;
+    lineCorrectionText = mode === 'correct' ? (line.correction ?? line.text) : '';
+    lineRemoveReason = '';
+    lineNote = '';
+    lineError = '';
+    void tick().then(() => {
+      if (mode === 'correct') document.getElementById(`line-correction-${line.id}`)?.focus();
+      else document.getElementById(`line-remove-reason-${line.id}`)?.focus();
+    });
+  }
+  function closeLineForm() {
+    lineActionId = '';
+    lineActionMode = '';
+    lineNote = '';
+    lineError = '';
+  }
+  async function lineAction(line: ReviewLine, verdict: 'accept' | 'correct' | 'remove') {
+    if (!selected || saving || loading) return;
+    if (verdict === 'correct' && blank(lineCorrectionText)) {
+      lineError = 'A correction needs visible text.';
+      return;
+    }
+    saving = true;
+    lineError = '';
+    error = '';
+    message = '';
+    try {
+      const decision: {
+        id: string;
+        verdict: 'accept' | 'correct' | 'remove';
+        text?: string;
+        reason?: string;
+        note?: string;
+      } = { id: line.id, verdict, note: lineNote };
+      if (verdict === 'correct') decision.text = lineCorrectionText;
+      if (verdict === 'remove') decision.reason = lineRemoveReason;
+      const result = await api<{
+        saved: number;
+        error?: string;
+        errors?: { id?: string; error: string }[];
+      }>('/api/lines', { stem: selected.stem, decisions: [decision] });
+      if (result.error) throw new Error(result.error);
+      if (result.errors?.length) {
+        lineError = result.errors.map((item) => item.error).join(' · ');
+        return;
+      }
+      await loadEpisode(selected);
+      await loadIndex();
+      message =
+        verdict === 'remove'
+          ? 'Line removed. Apply saved decisions to update the subtitle.'
+          : verdict === 'correct'
+            ? 'Correction saved. Apply saved decisions to update the subtitle.'
+            : 'Line accepted and marked checked.';
+    } catch (exc) {
+      lineError = exc instanceof Error ? exc.message : 'Request failed. Please try again.';
+    } finally {
+      saving = false;
+    }
+  }
+  async function declareReviewed() {
+    if (!selected || saving || loading || !review?.can_declare) return;
+    if (
+      !window.confirm(
+        'Declare this episode fully reviewed and corrected? This marks every spoken line checked.',
+      )
+    )
+      return;
+    saving = true;
+    error = '';
+    message = '';
+    try {
+      const result = await api<{ declared: boolean; error?: string; status?: string }>('/api/declare', {
+        stem: selected.stem,
+      });
+      if (result.error) throw new Error(result.error);
+      if (!result.declared) throw new Error('The episode could not be declared reviewed.');
+      await loadEpisode(selected);
+      await loadIndex();
+      message = 'Episode declared fully reviewed and corrected.';
+    } catch (exc) {
+      report(exc);
+    } finally {
+      saving = false;
+    }
+  }
   async function redeliver() {
     if (!selected || saving || loading) return;
     saving = true;
@@ -636,6 +816,7 @@
       );
       const summary = applySummary(result);
       await loadIndex();
+      if (selected) await loadEpisode(selected);
       message = result.warning ? `${summary} ${result.warning}.` : summary;
     } catch (exc) {
       report(exc);
@@ -741,9 +922,13 @@
     stopAudio();
     drafts = {};
     entries = [];
+    lines = [];
+    review = null;
+    showAllLines = false;
     sidecarMissing = false;
     sidecarName = '';
     removedLines = [];
+    staleChanges = [];
     shared = [];
     episodes = [];
     selected = null;
@@ -928,6 +1113,13 @@
                 <input type="checkbox" bind:checked={showRefused} /><span>
                   Include episodes where every repair was turned down
                 </span>
+              </label><label class="toggle">
+                <input
+                  type="checkbox"
+                  checked={showEmpty}
+                  onchange={(event) => setShowEmpty(event.currentTarget.checked)}
+                  disabled={loading || saving}
+                /><span>Include episodes with nothing to review</span>
               </label>
               <div class="episode-list">
                 {#each filteredEpisodes as ep (ep.stem)}<button
@@ -949,12 +1141,18 @@
                           ? `${ep.pending} left`
                           : ep.restoring
                             ? 'restore pending'
-                            : `${ep.removed ?? 0} removed`}
+                            : ep.review_status === 'reviewed'
+                              ? 'fully reviewed'
+                              : ep.review_status === 'partially_reviewed'
+                                ? 'partially reviewed'
+                                : nothingToReview(ep)
+                                  ? 'nothing to review'
+                                  : `${ep.removed ?? 0} removed`}
                     </span>
                   </button>{:else}<div class="empty-small">
                     <Inbox size={28} />
                     <p>No episodes match.</p>
-                    <small>Try another filter, or include episodes where every repair was turned down.</small>
+                    <small>Try another filter, or include turned-down or untouched episodes.</small>
                   </div>{/each}
               </div>
               <div class="panel-footer">
@@ -985,6 +1183,77 @@
                   Make subtitle again
                 </button>
               </div>
+            {/if}
+            {#if view === 'inbox' && selected && !loading && review}
+              <section class="review-status" aria-label="Episode review status" data-testid="review-status">
+                <div class="review-status-top">
+                  <span class="badge" data-tone={reviewStatusTone(review.status)}>
+                    {reviewStatusLabel(review.status)}
+                  </span>
+                  <span class="muted">
+                    {review.checked_count} of {review.line_count} lines checked
+                  </span>
+                </div>
+                {#if review.declaration_dropped}
+                  <p class="review-drop-notice">
+                    Declaration dropped:
+                    {review.declaration_dropped_reason || 'a card changed'}. Declare the episode again when it
+                    is ready.
+                  </p>
+                {/if}
+                <div class="declare-row">
+                  <button
+                    class="primary declare-button"
+                    onclick={declareReviewed}
+                    disabled={saving || loading || !review.can_declare}
+                  >
+                    Declare fully reviewed
+                  </button>
+                  {#if review.blocked_reason}
+                    <p class="declare-reason">{review.blocked_reason}</p>
+                  {/if}
+                </div>
+              </section>
+            {/if}
+            {#if view === 'inbox' && selected && !loading && staleChanges.length > 0}
+              <section
+                class="stale-changes"
+                aria-labelledby="stale-changes-heading"
+                data-testid="stale-changes"
+              >
+                <div class="stale-head">
+                  <h3 id="stale-changes-heading">Stale saved changes</h3>
+                  <span class="badge neutral">{staleChanges.length}</span>
+                </div>
+                <p class="stale-hint">
+                  These saved changes name a card that no longer exists. Nothing is dropped automatically;
+                  discard each one to unblock declaring.
+                </p>
+                <ul class="stale-list">
+                  {#each staleChanges as change (change.id)}
+                    <li class="stale-line">
+                      <div class="stale-copy">
+                        <span class="timecode">
+                          {change.line_start !== null ? timecode(change.line_start) : 'no time'}
+                        </span>
+                        <p class="stale-old">{change.text}</p>
+                        <p class="stale-change">{staleChangeLabel(change)}</p>
+                        {#if change.note}<small>{change.note}</small>{/if}
+                      </div>
+                      <button
+                        class="secondary danger discard-button"
+                        onclick={() => discardStale(change.id)}
+                        disabled={saving || loading}
+                        aria-label={`Discard stale change at ${
+                          change.line_start !== null ? timecode(change.line_start) : 'no time'
+                        }: ${change.text}`}
+                      >
+                        <X size={15} />Discard
+                      </button>
+                    </li>
+                  {/each}
+                </ul>
+              </section>
             {/if}
             {#if loading}<div class="empty-state">
                 <LoaderCircle size={32} class="spin" />
@@ -1027,232 +1296,386 @@
                       Most repeated
                     </option>{:else}<option value="time">Time order</option>{/if}
                 </select>
+                {#if view === 'inbox'}
+                  <button
+                    class="secondary all-lines-toggle"
+                    aria-pressed={showAllLines}
+                    onclick={() => (showAllLines = !showAllLines)}
+                    disabled={saving || loading}
+                  >
+                    Show all lines
+                  </button>
+                {/if}
               </div>
-              {#if current}
-                <div class="line-strip" aria-label="Review lines">
-                  {#each visible as e, i (e.id)}<button
-                      class:active={current.id === e.id}
-                      class:decided={!!drafts[e.id]}
-                      onclick={() => activate(e.id)}
-                      aria-label={`Review line ${i + 1}${drafts[e.id] ? ', staged' : ''}`}
-                      aria-pressed={current.id === e.id}
-                    >
-                      {#if drafts[e.id]}<Check size={13} />{:else}{i + 1}{/if}
-                    </button>{/each}
-                </div>
-                <div class="evidence" data-testid="evidence" bind:this={evidenceEl}>
-                  <div class="card-meta">
-                    <div>
-                      <span class="badge neutral">{riskLabels[current.risk]}</span>{#if 'stage' in current}
-                        <!-- An admitted repair waits for a verdict; a turned-down one already kept the original text. -->
-                        {#if current.stage === 'repair_applied'}<StatusBadge
-                            status="pending"
-                            label="Repair to check"
-                          />{:else}<StatusBadge
-                            status="stale"
-                            label="Turned down, original kept"
-                          />{/if}{:else}<span class="badge neutral">{current.episodes} episodes</span>{/if}
-                    </div>
-                    <span class="muted">Line {activeIndex + 1} of {visible.length}</span>
+              {#if showAllLines}
+                <section class="all-lines" aria-label="All spoken lines" data-testid="all-lines">
+                  <div class="all-lines-head">
+                    <h3>All spoken lines</h3>
+                    <span class="badge neutral">{visibleLines.length}</span>
+                    <p class="all-lines-hint">
+                      Every dialogue card in this episode. Signs and songs are not included.
+                    </p>
                   </div>
-                  {#if 'show' in current}<div class="shared-show">{current.show}</div>{/if}
-                  {#if 'starts' in current && current.starts.length}<div class="audio-studio-bar">
-                      <button class="play-dub-btn" onclick={playClip} disabled={audioLoading}>
-                        {#if audioLoading}<LoaderCircle size={17} class="spin" />{:else}<Play
-                            size={17}
-                          />{/if}{audioLoading ? 'Preparing clip…' : 'Listen to dub'}<kbd>Space</kbd>
-                      </button>
-                      <div class="audio-meta">
-                        <span class="timecode">
-                          {audioUrl && audioDuration > 0
-                            ? `${timecode(audioTime)} / ${timecode(audioDuration)}`
-                            : timecode(current.starts[occurrence] ?? current.starts[0])}
-                        </span>{#if current.starts.length > 1}<select
-                            aria-label="Audio occurrence"
-                            value={occurrence}
-                            onchange={(e) => {
-                              stopAudio();
-                              occurrence = Number(e.currentTarget.value);
-                              if (
-                                current &&
-                                drafts[current.id]?.verdict === 'remove' &&
-                                'starts' in current
-                              ) {
-                                const start = current.starts[occurrence] ?? current.starts[0];
-                                if (start !== undefined) drafts[current.id].line_start = start;
-                              }
-                            }}
-                          >
-                            {#each current.starts as start, i}<option value={i}>
-                                Occurrence {i + 1} · {timecode(start)}
-                              </option>{/each}
-                          </select>{/if}<small>Up to 20s · English track</small>
-                      </div>
-                    </div>{/if}
-                  {#if audioUrl}<audio
-                      bind:this={player}
-                      src={audioUrl}
-                      controls
-                      preload="none"
-                      aria-label="English dub preview"
-                      ontimeupdate={(e) => (audioTime = e.currentTarget.currentTime)}
-                      onloadedmetadata={(e) =>
-                        (audioDuration = Number.isFinite(e.currentTarget.duration)
-                          ? e.currentTarget.duration
-                          : 0)}
-                      onended={() => (audioTime = audioDuration)}
-                    ></audio>{/if}{#if audioError}<p class="inline-error" role="alert">{audioError}</p>{/if}
-                  {#if 'context' in current && current.context[occurrence]}<div class="context-line">
-                      <span>Before</span>{current.context[occurrence].before.join(' ') || 'Start of episode'}
-                    </div>{/if}
-                  <div class="diff-grid">
-                    <div class="diff-box original">
-                      <div class="diff-label">
-                        <span class="diff-label-name"><span class="tiny-dot"></span>Original transcript</span>
-                        {#if 'starts' in current}<span class="diff-sub-tag">Raw transcript</span>{/if}
-                      </div>
-                      <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del>
-                              {part.value}
-                            </del>{:else}{part.value}{/if}{/each}
-                      </p>
-                      {#if 'starts' in current}<div class="diff-hint">
-                          {removedWords} word{removedWords === 1 ? '' : 's'} removed from original
-                        </div>{/if}
+                  {#if visibleLines.length === 0}
+                    <div class="empty-small">
+                      <p>No spoken lines match.</p>
+                      <small>Try another search.</small>
                     </div>
-                    <div class="diff-box proposed">
-                      <div class="diff-label">
-                        <span class="diff-label-name"><Sparkles size={13} />Proposed repair</span>
-                        {#if 'starts' in current}<span class="diff-sub-tag">DubTitlerr</span>{/if}
-                      </div>
-                      <p>
-                        {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins>
-                              {part.value}
-                            </ins>{:else}{part.value}{/if}{/each}
-                      </p>
-                      {#if 'starts' in current}<div class="diff-hint">
-                          {current.proposed_text.length} chars
-                        </div>{/if}
-                    </div>
-                  </div>
-                  {#if 'context' in current && current.context[occurrence]}<div class="context-line">
-                      <span>After</span>{current.context[occurrence].after.join(' ') || 'End of episode'}
-                    </div>{/if}
-                  {#if current.reference}<div class="reference">
-                      <BookOpen size={16} />
-                      <div>
-                        <strong>Subtitle reference</strong>
-                        <p>{current.reference}</p>
-                        <small>A different translation, not the answer. Follow the dub audio.</small>
-                      </div>
-                    </div>{:else if 'permanent' in current && current.permanent}<div
-                      class="reference no-reference"
-                    >
-                      <ShieldCheck size={17} />
-                      <div>
-                        <strong>No subtitle anchor</strong>
-                        <p>Check the audio carefully. This change has no independent fansub reference.</p>
-                      </div>
-                    </div>{/if}
-                  <div class="decision-heading">
-                    <h3>Your verdict</h3>
-                    <span>{draft ? 'Choice staged, not saved' : 'Nothing selected yet'}</span>
-                  </div>
-                  <div class="verdicts">
-                    {#each current.offered as verdict (verdict)}<button
-                        class:chosen={draft?.verdict === verdict}
-                        class="verdict {verdict}"
-                        onclick={() => choose(verdict)}
-                        disabled={saving}
-                        aria-pressed={draft?.verdict === verdict}
+                  {:else}
+                    <ul class="all-line-list">
+                      {#each visibleLines as line (line.id)}
+                        <li class="all-line" class:is-checked={line.checked} class:is-queued={line.queued}>
+                          <div class="all-line-head">
+                            <span class="timecode">{timecode(line.start)}</span>
+                            <div class="all-line-badges">
+                              {#if line.queued}
+                                <span class="badge" data-tone="info">In review queue</span>
+                              {/if}
+                              {#if line.checked}
+                                <span class="badge" data-tone="ok">Checked</span>
+                              {:else}
+                                <span class="badge neutral">Not checked</span>
+                              {/if}
+                              {#if line.correction && line.fits === false}
+                                <span class="badge" data-tone="bad">Not on screen</span>
+                              {/if}
+                            </div>
+                          </div>
+                          <p class="all-line-text">{line.text}</p>
+                          {#if line.correction && line.correction !== line.text}
+                            <p class="all-line-correction">Correction: {line.correction}</p>
+                          {/if}
+                          {#if line.correction && line.fits === false}
+                            <p class="all-line-warning">
+                              Saved correction does not fit this card and is not on screen.
+                            </p>
+                          {/if}
+                          {#if !line.queued}
+                            <div class="all-line-actions">
+                              <button
+                                class="secondary"
+                                onclick={() => lineAction(line, 'accept')}
+                                disabled={saving || loading}
+                              >
+                                Accept
+                              </button>
+                              <button
+                                class="secondary"
+                                onclick={() => openLineForm(line, 'correct')}
+                                disabled={saving || loading}
+                              >
+                                Write correction
+                              </button>
+                              <button
+                                class="secondary"
+                                onclick={() => openLineForm(line, 'remove')}
+                                disabled={saving || loading}
+                              >
+                                Remove line
+                              </button>
+                            </div>
+                            {#if lineActionId === line.id && lineActionMode === 'correct'}
+                              <div class="all-line-form">
+                                <label for={`line-correction-${line.id}`}>
+                                  Correct line at {timecode(line.start)}
+                                </label>
+                                <textarea
+                                  id={`line-correction-${line.id}`}
+                                  bind:value={lineCorrectionText}
+                                  rows="3"
+                                  disabled={saving}
+                                  placeholder="Write what the dub actually says…"></textarea>
+                                <div class="all-line-form-actions">
+                                  <input
+                                    aria-label={`Note for line at ${timecode(line.start)}`}
+                                    bind:value={lineNote}
+                                    placeholder="Optional note"
+                                    disabled={saving}
+                                  />
+                                  <button
+                                    class="primary"
+                                    onclick={() => lineAction(line, 'correct')}
+                                    disabled={saving || loading}
+                                  >
+                                    Save correction
+                                  </button>
+                                  <button class="text-button" onclick={closeLineForm} disabled={saving}>
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            {/if}
+                            {#if lineActionId === line.id && lineActionMode === 'remove'}
+                              <div class="all-line-form">
+                                <label for={`line-remove-reason-${line.id}`}>
+                                  Reason for removing line at {timecode(line.start)}
+                                </label>
+                                <select
+                                  id={`line-remove-reason-${line.id}`}
+                                  bind:value={lineRemoveReason}
+                                  disabled={saving}
+                                >
+                                  {#each removeReasons as option (option.value)}
+                                    <option value={option.value}>{option.label}</option>
+                                  {/each}
+                                </select>
+                                <div class="all-line-form-actions">
+                                  <input
+                                    aria-label={`Note for line at ${timecode(line.start)}`}
+                                    bind:value={lineNote}
+                                    placeholder="Optional note"
+                                    disabled={saving}
+                                  />
+                                  <button
+                                    class="primary"
+                                    onclick={() => lineAction(line, 'remove')}
+                                    disabled={saving || loading}
+                                  >
+                                    Remove this line
+                                  </button>
+                                  <button class="text-button" onclick={closeLineForm} disabled={saving}>
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                            {/if}
+                          {/if}
+                        </li>
+                      {/each}
+                    </ul>
+                  {/if}
+                  {#if lineError}<p class="inline-error" role="alert">{lineError}</p>{/if}
+                </section>
+              {:else}
+                {#if current}
+                  <div class="line-strip" aria-label="Review lines">
+                    {#each visible as e, i (e.id)}<button
+                        class:active={current.id === e.id}
+                        class:decided={!!drafts[e.id]}
+                        onclick={() => activate(e.id)}
+                        aria-label={`Review line ${i + 1}${drafts[e.id] ? ', staged' : ''}`}
+                        aria-pressed={current.id === e.id}
                       >
-                        {#if verdict === 'accept'}<Check
-                            size={17}
-                          />{:else if verdict === 'reject'}<ShieldCheck
-                            size={17}
-                          />{:else if verdict === 'force'}<LockKeyhole
-                            size={17}
-                          />{:else if verdict === 'remove'}<X size={17} />{:else}<ClipboardCheck
-                            size={17}
-                          />{/if}{verdictLabels[verdict]}<kbd>
-                          {verdict === 'accept'
-                            ? 'A'
-                            : verdict === 'reject'
-                              ? 'R'
-                              : verdict === 'correct'
-                                ? 'C'
-                                : verdict === 'remove'
-                                  ? 'D'
-                                  : '!'}
-                        </kbd>
+                        {#if drafts[e.id]}<Check size={13} />{:else}{i + 1}{/if}
                       </button>{/each}
                   </div>
-                  {#if draft?.verdict === 'correct'}<label class="correction-label" for="correction">
-                      Corrected subtitle
-                    </label><textarea
-                      id="correction"
-                      bind:this={correction}
-                      value={draft.text}
-                      oninput={(e) => editDraft('text', e.currentTarget.value)}
-                      rows="3"
-                      disabled={saving}
-                      placeholder="Write what the dub actually says…"></textarea>{/if}
-                  {#if draft?.verdict === 'remove'}<label class="correction-label" for="remove-reason">
-                      Reason for removing
-                    </label><select
-                      id="remove-reason"
-                      value={draft.reason ?? ''}
-                      onchange={(e) => editDraft('reason', e.currentTarget.value)}
-                      disabled={saving}
-                    >
-                      {#each removeReasons as option (option.value)}<option value={option.value}>
-                          {option.label}
-                        </option>{/each}
-                    </select>{/if}
-                  {#if draft}<div class="draft-tools">
-                      {#if view === 'inbox'}<input
-                          aria-label="Review note"
-                          value={draft.note}
-                          oninput={(e) => editDraft('note', e.currentTarget.value)}
-                          placeholder="Optional note for the audit trail"
+                  <div class="evidence" data-testid="evidence" bind:this={evidenceEl}>
+                    <div class="card-meta">
+                      <div>
+                        <span class="badge neutral">{riskLabels[current.risk]}</span>{#if 'stage' in current}
+                          <!-- An admitted repair waits for a verdict; a turned-down one already kept the original text. -->
+                          {#if current.stage === 'repair_applied'}<StatusBadge
+                              status="pending"
+                              label="Repair to check"
+                            />{:else}<StatusBadge
+                              status="stale"
+                              label="Turned down, original kept"
+                            />{/if}{:else}<span class="badge neutral">{current.episodes} episodes</span>{/if}
+                      </div>
+                      <span class="muted">Line {activeIndex + 1} of {visible.length}</span>
+                    </div>
+                    {#if 'show' in current}<div class="shared-show">{current.show}</div>{/if}
+                    {#if 'starts' in current && current.starts.length}<div class="audio-studio-bar">
+                        <button class="play-dub-btn" onclick={playClip} disabled={audioLoading}>
+                          {#if audioLoading}<LoaderCircle size={17} class="spin" />{:else}<Play
+                              size={17}
+                            />{/if}{audioLoading ? 'Preparing clip…' : 'Listen to dub'}<kbd>Space</kbd>
+                        </button>
+                        <div class="audio-meta">
+                          <span class="timecode">
+                            {audioUrl && audioDuration > 0
+                              ? `${timecode(audioTime)} / ${timecode(audioDuration)}`
+                              : timecode(current.starts[occurrence] ?? current.starts[0])}
+                          </span>{#if current.starts.length > 1}<select
+                              aria-label="Audio occurrence"
+                              value={occurrence}
+                              onchange={(e) => {
+                                stopAudio();
+                                occurrence = Number(e.currentTarget.value);
+                                if (
+                                  current &&
+                                  drafts[current.id]?.verdict === 'remove' &&
+                                  'starts' in current
+                                ) {
+                                  const start = current.starts[occurrence] ?? current.starts[0];
+                                  if (start !== undefined) drafts[current.id].line_start = start;
+                                }
+                              }}
+                            >
+                              {#each current.starts as start, i}<option value={i}>
+                                  Occurrence {i + 1} · {timecode(start)}
+                                </option>{/each}
+                            </select>{/if}<small>Up to 20s · English track</small>
+                        </div>
+                      </div>{/if}
+                    {#if audioUrl}<audio
+                        bind:this={player}
+                        src={audioUrl}
+                        controls
+                        preload="none"
+                        aria-label="English dub preview"
+                        ontimeupdate={(e) => (audioTime = e.currentTarget.currentTime)}
+                        onloadedmetadata={(e) =>
+                          (audioDuration = Number.isFinite(e.currentTarget.duration)
+                            ? e.currentTarget.duration
+                            : 0)}
+                        onended={() => (audioTime = audioDuration)}
+                      ></audio>{/if}{#if audioError}<p class="inline-error" role="alert">{audioError}</p>{/if}
+                    {#if 'context' in current && current.context[occurrence]}<div class="context-line">
+                        <span>Before</span>{current.context[occurrence].before.join(' ') ||
+                          'Start of episode'}
+                      </div>{/if}
+                    <div class="diff-grid">
+                      <div class="diff-box original">
+                        <div class="diff-label">
+                          <span class="diff-label-name">
+                            <span class="tiny-dot"></span>Original transcript
+                          </span>
+                          {#if 'starts' in current}<span class="diff-sub-tag">Raw transcript</span>{/if}
+                        </div>
+                        <p>
+                          {#each diffParts(current.original_text, current.proposed_text, 'original') as part}{#if part.removed}<del>
+                                {part.value}
+                              </del>{:else}{part.value}{/if}{/each}
+                        </p>
+                        {#if 'starts' in current}<div class="diff-hint">
+                            {removedWords} word{removedWords === 1 ? '' : 's'} removed from original
+                          </div>{/if}
+                      </div>
+                      <div class="diff-box proposed">
+                        <div class="diff-label">
+                          <span class="diff-label-name"><Sparkles size={13} />Proposed repair</span>
+                          {#if 'starts' in current}<span class="diff-sub-tag">DubTitlerr</span>{/if}
+                        </div>
+                        <p>
+                          {#each diffParts(current.original_text, current.proposed_text, 'proposed') as part}{#if part.added}<ins>
+                                {part.value}
+                              </ins>{:else}{part.value}{/if}{/each}
+                        </p>
+                        {#if 'starts' in current}<div class="diff-hint">
+                            {current.proposed_text.length} chars
+                          </div>{/if}
+                      </div>
+                    </div>
+                    {#if 'context' in current && current.context[occurrence]}<div class="context-line">
+                        <span>After</span>{current.context[occurrence].after.join(' ') || 'End of episode'}
+                      </div>{/if}
+                    {#if current.reference}<div class="reference">
+                        <BookOpen size={16} />
+                        <div>
+                          <strong>Subtitle reference</strong>
+                          <p>{current.reference}</p>
+                          <small>A different translation, not the answer. Follow the dub audio.</small>
+                        </div>
+                      </div>{:else if 'permanent' in current && current.permanent}<div
+                        class="reference no-reference"
+                      >
+                        <ShieldCheck size={17} />
+                        <div>
+                          <strong>No subtitle anchor</strong>
+                          <p>Check the audio carefully. This change has no independent fansub reference.</p>
+                        </div>
+                      </div>{/if}
+                    <div class="decision-heading">
+                      <h3>Your verdict</h3>
+                      <span>{draft ? 'Choice staged, not saved' : 'Nothing selected yet'}</span>
+                    </div>
+                    <div class="verdicts">
+                      {#each current.offered as verdict (verdict)}<button
+                          class:chosen={draft?.verdict === verdict}
+                          class="verdict {verdict}"
+                          onclick={() => choose(verdict)}
                           disabled={saving}
-                        />{/if}<button class="text-button" onclick={clearChoice} disabled={saving}>
-                        <X size={14} />Clear choice
+                          aria-pressed={draft?.verdict === verdict}
+                        >
+                          {#if verdict === 'accept'}<Check
+                              size={17}
+                            />{:else if verdict === 'reject'}<ShieldCheck
+                              size={17}
+                            />{:else if verdict === 'force'}<LockKeyhole
+                              size={17}
+                            />{:else if verdict === 'remove'}<X size={17} />{:else}<ClipboardCheck
+                              size={17}
+                            />{/if}{verdictLabels[verdict]}<kbd>
+                            {verdict === 'accept'
+                              ? 'A'
+                              : verdict === 'reject'
+                                ? 'R'
+                                : verdict === 'correct'
+                                  ? 'C'
+                                  : verdict === 'remove'
+                                    ? 'D'
+                                    : '!'}
+                          </kbd>
+                        </button>{/each}
+                    </div>
+                    {#if draft?.verdict === 'correct'}<label class="correction-label" for="correction">
+                        Corrected subtitle
+                      </label><textarea
+                        id="correction"
+                        bind:this={correction}
+                        value={draft.text}
+                        oninput={(e) => editDraft('text', e.currentTarget.value)}
+                        rows="3"
+                        disabled={saving}
+                        placeholder="Write what the dub actually says…"></textarea>{/if}
+                    {#if draft?.verdict === 'remove'}<label class="correction-label" for="remove-reason">
+                        Reason for removing
+                      </label><select
+                        id="remove-reason"
+                        value={draft.reason ?? ''}
+                        onchange={(e) => editDraft('reason', e.currentTarget.value)}
+                        disabled={saving}
+                      >
+                        {#each removeReasons as option (option.value)}<option value={option.value}>
+                            {option.label}
+                          </option>{/each}
+                      </select>{/if}
+                    {#if draft}<div class="draft-tools">
+                        {#if view === 'inbox'}<input
+                            aria-label="Review note"
+                            value={draft.note}
+                            oninput={(e) => editDraft('note', e.currentTarget.value)}
+                            placeholder="Optional note for the audit trail"
+                            disabled={saving}
+                          />{/if}<button class="text-button" onclick={clearChoice} disabled={saving}>
+                          <X size={14} />Clear choice
+                        </button>
+                      </div>{/if}
+                    <div class="card-navigation">
+                      <button class="secondary" onclick={() => move(-1)} disabled={visible.length < 2}>
+                        <ChevronLeft size={16} />Previous<kbd>K</kbd>
+                      </button><span>{remaining} still to decide</span><button
+                        class="secondary"
+                        onclick={() => move(1)}
+                        disabled={visible.length < 2}
+                      >
+                        Next line<kbd>J</kbd><ChevronRight size={16} />
                       </button>
-                    </div>{/if}
-                  <div class="card-navigation">
-                    <button class="secondary" onclick={() => move(-1)} disabled={visible.length < 2}>
-                      <ChevronLeft size={16} />Previous<kbd>K</kbd>
-                    </button><span>{remaining} still to decide</span><button
-                      class="secondary"
-                      onclick={() => move(1)}
-                      disabled={visible.length < 2}
-                    >
-                      Next line<kbd>J</kbd><ChevronRight size={16} />
-                    </button>
+                    </div>
                   </div>
-                </div>
-              {:else}<div class="empty-state">
-                  <Check size={32} aria-hidden="true" />
-                  <h3>{lineQuery || risk !== 'all' ? 'No matching changes' : 'This queue is clear.'}</h3>
-                  <p>
-                    {lineQuery || risk !== 'all'
-                      ? 'Try another search or risk filter.'
-                      : 'No undecided repairs remain in this view.'}
-                  </p>
-                </div>{/if}
+                {:else}<div class="empty-state">
+                    <Check size={32} aria-hidden="true" />
+                    <h3>{lineQuery || risk !== 'all' ? 'No matching changes' : 'This queue is clear.'}</h3>
+                    <p>
+                      {lineQuery || risk !== 'all'
+                        ? 'Try another search or risk filter.'
+                        : 'No undecided repairs remain in this view.'}
+                    </p>
+                  </div>{/if}
+              {/if}
             {/if}
-            {#if view === 'inbox' && selected && !loading && removedLines.length > 0}
+            {#if view === 'inbox' && selected && !loading && visibleRemovedLines.length > 0}
               <section class="removed-lines" aria-labelledby="removed-lines-heading">
                 <div class="removed-head">
                   <h3 id="removed-lines-heading">Removed lines</h3>
-                  <span class="badge neutral">{removedLines.length}</span>
+                  <span class="badge neutral">{visibleRemovedLines.length}</span>
                 </div>
                 <p class="removed-hint">
                   Left out of this episode's subtitles. Restoring one brings it back on the next apply.
                 </p>
                 <ul class="removed-list">
-                  {#each removedLines as line (line.id)}
+                  {#each visibleRemovedLines as line (line.id)}
                     <li class="removed-line">
                       <div class="removed-copy">
                         <span class="timecode">

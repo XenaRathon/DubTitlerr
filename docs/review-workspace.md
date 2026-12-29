@@ -10,7 +10,6 @@ Images built with `Dockerfile.builder` include the compiled Svelte + Vite applic
 Open `http://<your-container-host>:8842/review` and enter your existing review token, or,
 if the operator enabled the optional login, the username and password (see
 [Optional password login](#optional-password-login)).
-This feature branch has not been deployed or published automatically.
 
 For a source checkout, build the static assets first (Node 24):
 
@@ -34,7 +33,8 @@ and `/healthz` to the Python server at `127.0.0.1:8842`.
 ## Review a line
 
 1. Find a show or episode in **Review inbox**. Admitted repairs appear first; enable
-   **Include refusal-only episodes** to audit episodes where the guard retained ASR.
+   **Include episodes where every repair was turned down** to audit episodes where the guard
+   retained ASR, or **Include episodes with nothing to review** to list every episode.
 2. Filter changes by risk or search the text. Compare the highlighted original and proposal,
    neighboring cards, and reference text. The reference is a different translation, not
    proof of what was spoken.
@@ -47,14 +47,15 @@ and `/healthz` to the Python server at `127.0.0.1:8842`.
    **Keep original** or **Override guard** (button or key) moves on to the next line that has no
    choice yet, and stays on the last line when none follows; **Write correction** stays put so
    you can type.
-5. **Save choices** records the batch. It does not rewrite media. A network or save failure
+5. The save button (**Save 2 choices**, counting what you staged) records the batch. It does not rewrite media. A network or save failure
    keeps your staged choices available in the tab. Partial failures are displayed; refresh
    reconciles successful choices against the server's authoritative queue.
 6. For an episode already muxed, **Apply saved decisions** is a separate confirmed action.
    It rebuilds sidecars and queues the existing merge loop to remux. It does not run a mux
    in the browser request. Existing timing/layout guards still apply.
 
-A saved decision is show-wide, keyed on the original/proposed text pair. **Shared lines**
+A decision saved from the queue is show-wide, keyed on the original/proposed text pair,
+except **Remove line**, which affects only that line in that episode. **Shared lines**
 lets you settle an admitted pair appearing in multiple episodes once. This first version
 has audio evidence on episode reviews, not the shared-line view. Use the episode inbox
 when a repeated line needs occurrence-specific listening.
@@ -63,19 +64,28 @@ There is no automatic approval, bulk approval by risk category, or timing editor
 Drafts live in memory, not durable storage: navigation warns before discarding them, but
 browser crashes can still lose unsaved choices. Save periodically.
 
+## Check a whole episode
+
+**Show all lines** lists every spoken card. Lines outside the queue can be accepted,
+corrected or removed, and a correction or removal there changes that card only. **Stale saved
+changes** lists saved work whose card the pipeline has since changed, each with a **Discard**
+button. **Declare fully reviewed** records that the episode has been checked. The steps are in
+[Review every line](wiki/How-To-Guides.md#review-every-line-and-declare-an-episode-fully-reviewed).
+
 ## Keyboard controls
 
-| Key | Action |
-| --- | --- |
-| J / Down | Next line |
-| K / Up | Previous line |
-| A | Keep repair, when offered |
-| R | Keep original |
-| C | Write correction |
-| Space | Play / pause audio evidence |
-| Escape | Clear current choice |
-| Ctrl / Command + S | Save staged choices |
-| ? | Open shortcut help |
+| Key                | Action                      |
+| ------------------ | --------------------------- |
+| J / Down           | Next line                   |
+| K / Up             | Previous line               |
+| A                  | Keep repair, when offered   |
+| R                  | Keep original               |
+| C                  | Write correction            |
+| D                  | Remove line                 |
+| Space              | Play / pause audio evidence |
+| Escape             | Clear current choice        |
+| Ctrl / Command + S | Save staged choices         |
+| ?                  | Open shortcut help          |
 
 Single-key shortcuts do not fire in form controls. Save works while typing. The help
 window traps focus using a native modal dialog and closes with Escape. Layout adapts to

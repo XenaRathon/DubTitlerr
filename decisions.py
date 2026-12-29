@@ -27,9 +27,12 @@ import fcntl
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import time
 import unicodedata
+
+from common import SIDECAR_MODE
 
 # The four show-wide text-pair outcomes plus `remove`, which is an episode-and-line-scoped
 # removal verdict stored separately so it never applies to the same text elsewhere.
@@ -48,6 +51,10 @@ REMOVAL_START_TOLERANCE = 0.25
 DECISIONS_DIR = os.environ.get("DECISIONS_DIR", "/config/decisions")
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
 STORE_VERSION = 1
+
+
+class StoreError(Exception):
+    """The decision store exists but cannot be read as a store; write paths refuse to save over it."""
 
 
 def key(text: str) -> str:
@@ -111,6 +118,71 @@ def _same_episode(left, right) -> bool:
     return bool(a) and a == b
 
 
+def card_identity(episode, text, start, end):
+    """The ONE identity of a card: episode, normalised text, start and end.
+
+    Every part is required: no optional end, no partial identity. Times are compared at
+    SRT's millisecond resolution. Returns None when any part is missing or unusable so a
+    caller can fail closed instead of matching a wider card than the one named.
+
+    INVARIANT: cards in one episode never share a start. ``reflow.time_cards()`` keeps card
+    starts strictly ordered and at least ``reflow.MIN_GAP`` apart (pinned by
+    tests/test_reflow_properties.py::test_whole_list_invariants and the tail test), and
+    ``card_split.find_legal_split()`` puts the second half at ``mid + reflow.MIN_GAP``
+    (pinned by tests/test_card_split.py::test_find_legal_split_places_min_gap_between_the_two_halves).
+    So within one episode the start identifies the occurrence; ``end`` is carried to notice
+    a card whose window changed, and a conf.json whose cards share a start is malformed and
+    must be refused by its loader (see :func:`card_start_problem`).
+    """
+    ep = _episode_tail(episode)
+    o = key(text)
+    s = _optional_number(start)
+    e = _optional_number(end)
+    if not ep or not o or s is None or e is None:
+        return None
+    return (ep, o, int(round(s * 1000)), int(round(e * 1000)))
+
+
+def same_card(episode, text, start, end, other_episode, other_text, other_start, other_end) -> bool:
+    """Whether two cards, each named by ``(episode, text, start, end)``, are the same card.
+
+    The one shared same-card comparison every card-scoped reader uses (rulings, removals,
+    restores, queue timing and the stale-change list). Both sides go through
+    :func:`card_identity`; a missing field fails closed instead of widening the match."""
+    left = card_identity(episode, text, start, end)
+    return left is not None and left == card_identity(other_episode, other_text, other_start, other_end)
+
+
+def card_start_problem(cards) -> str | None:
+    """Why ``cards`` breaks the one-card-one-start invariant, or None when it holds."""
+    if not isinstance(cards, list):
+        return "cards is not a list"
+    seen: dict[int, int] = {}
+    for index, card in enumerate(cards):
+        if not isinstance(card, dict):
+            continue
+        start = _optional_number(card.get("start"))
+        if start is None:
+            continue
+        slot = int(round(start * 1000))
+        if slot in seen:
+            return f"conf cards {seen[slot]} and {index} share start {start:g}s; cards in one episode must have unique starts"
+        seen[slot] = index
+    return None
+
+
+def card_source_times(card: dict) -> tuple:
+    """``(source_start, source_end)`` with an explicit null/omitted field falling back to
+    the display timing, the same normalisation plan_lines() uses."""
+    if not isinstance(card, dict):
+        return (None, None)
+    source_start = _optional_number(card.get("source_start"))
+    source_end = _optional_number(card.get("source_end"))
+    start = _optional_number(card.get("start"))
+    end = _optional_number(card.get("end"))
+    return (start if source_start is None else source_start, end if source_end is None else source_end)
+
+
 def removal_line_matches(entry: dict, line_start) -> bool:
     """Whether a stored removal's line marker matches a requested line start.
 
@@ -125,11 +197,21 @@ def removal_line_matches(entry: dict, line_start) -> bool:
 def removal_matches_card(removal: dict, text: str, start=None, end=None) -> bool:
     """Whether a removal audit entry targets this exact card occurrence.
 
-    The original text must match the store key, and the stored start time is REQUIRED: a
-    removal recorded without a time cannot safely pick one of possibly several identical
-    cards. When the removal also stores an end time, it must match too."""
+    Card-scoped removals use the shared card identity (episode, text, start, end); legacy
+    removals keep their tolerant start/end match so older stores keep working."""
     if not isinstance(removal, dict) or removal.get("orig") != key(text):
         return False
+    if removal.get("card_scoped") is True:
+        return same_card(
+            removal.get("episode"),
+            removal.get("orig", ""),
+            removal.get("line_start"),
+            removal.get("line_end"),
+            removal.get("episode"),
+            text,
+            start,
+            end,
+        )
     old_start = _optional_number(removal.get("line_start"))
     new_start = _optional_number(start)
     if old_start is None or new_start is None or abs(old_start - new_start) > 0.001:
@@ -160,19 +242,44 @@ def _tolerant_removal_text(text) -> str:
 
 
 def _removal_candidates(removal: dict, cards: list) -> list:
-    """Card indices whose normalised text and start are within the removal's exact window."""
+    """Card indices whose text and timing name this exact removal.
+
+    A removal recorded from Show all lines carries ``card_scoped: True`` and is matched by
+    :func:`card_identity` (episode, text, start AND end). Earlier/queue removals keep their
+    original 0.25 s start tolerance so a reflow shift still finds its line; punctuation and
+    apostrophe differences stay tolerated for them."""
     old_start = _optional_number(removal.get("line_start"))
+    old_end = _optional_number(removal.get("line_end"))
     orig = _tolerant_removal_text(removal.get("orig", ""))
     if old_start is None or not orig:
+        return []
+    card_scoped = removal.get("card_scoped") is True
+    if card_scoped and card_identity(removal.get("episode"), removal.get("orig", ""), old_start, old_end) is None:
         return []
     out = []
     for ci, card in enumerate(cards):
         if not isinstance(card, dict):
             continue
+        if card_scoped:
+            if not same_card(
+                removal.get("episode"),
+                removal.get("orig", ""),
+                old_start,
+                old_end,
+                removal.get("episode"),
+                card.get("text", ""),
+                card.get("start"),
+                card.get("end"),
+            ):
+                continue
+            out.append(ci)
+            continue
         if _tolerant_removal_text(card.get("text", "")) != orig:
             continue
         start = _optional_number(card.get("start"))
-        if start is None or abs(old_start - start) > REMOVAL_START_TOLERANCE:
+        if start is None:
+            continue
+        if abs(old_start - start) > REMOVAL_START_TOLERANCE:
             continue
         out.append(ci)
     return out
@@ -181,11 +288,12 @@ def _removal_candidates(removal: dict, cards: list) -> list:
 def match_removals_to_cards(removals: list, cards: list) -> tuple[set, list]:
     """Resolve this episode's removals to card indices. Returns ``(removed_indices, unmatched)``.
 
-    A removal applies only to its own line: normalised text equal and start within
-    ``REMOVAL_START_TOLERANCE`` (0.25 s), and exactly one card must satisfy both. No unique
-    match (zero cards, or two candidates in the window) deletes nothing and returns the
-    removal in ``unmatched`` so callers surface it as needing a decision again. Each card is
-    removed at most once; never guess across a larger shift or a repeated line."""
+    A removal applies only to its own line: normalised text equal and its card timing equal
+    (exact start+end for a Show-all-lines ``card_scoped`` removal, legacy start within
+    ``REMOVAL_START_TOLERANCE`` 0.25 s otherwise), and exactly one card must satisfy both. No
+    unique match (zero cards, or two candidates) deletes nothing and returns the removal in
+    ``unmatched`` so callers surface it as needing a decision again. Each card is removed at
+    most once; never guess across a shift or a repeated line."""
     removed_cards: set = set()
     unmatched: list = []
     for removal in removals:
@@ -217,6 +325,7 @@ def record_removal(
     line_end=None,
     reason: str = "",
     note: str = "",
+    card_scoped: bool = False,
 ) -> dict:
     """Record a Remove line verdict for ONE episode and line occurrence.
 
@@ -232,8 +341,15 @@ def record_removal(
     if not o or not ep or (reason and reason not in REMOVE_REASONS):
         return store
     ls, le = _optional_number(line_start), _optional_number(line_end)
-    _clear_restores(store, o, p, ep, ls)
+    if card_scoped and (ls is None or le is None):
+        return store
+    _clear_restores(store, o, p, ep, ls, le)
+    _clear_card_rulings(store, o, ep, ls, le)
     entry = {"orig": o, "proposed": p, "verdict": REMOVE_VERDICT, "run": "review", "at": time.time(), "episode": ep}
+    if isinstance(orig, str) and orig.strip():
+        entry["orig_text"] = orig
+    if card_scoped:
+        entry["card_scoped"] = True
     if ls is not None:
         entry["line_start"] = ls
     if le is not None:
@@ -244,14 +360,19 @@ def record_removal(
         entry["note"] = str(note)
     entries = store.setdefault("removals", [])
     for i, e in enumerate(entries):
-        if (
+        if not (
             isinstance(e, dict)
             and e.get("orig") == o
             and e.get("proposed") == p
             and e.get("verdict") == REMOVE_VERDICT
             and _same_episode(e.get("episode", ""), ep)
-            and _same_line(e, ls)
         ):
+            continue
+        if ls is not None and le is not None:
+            same = same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), ep, o, ls, le)
+        else:
+            same = _same_line(e, ls) and _optional_number(e.get("line_end")) is None and le is None
+        if same:
             entries[i] = entry
             return store
     entries.append(entry)
@@ -268,17 +389,26 @@ def removals_for(store: dict, episode) -> list:
 
 
 def removal_id(removal: dict) -> str:
-    """A stable handle for one stored removal: its episode, pair and line occurrence.
+    """A stable handle for one stored removal: its card identity plus its pair.
 
     Not a list position: a removal list changes as verdicts are added and replaced, and a
     stale page must name the same removal or be refused. The fields are the ones
     :func:`record_removal` replaces on, so editing the reason or note keeps the identity."""
     if not isinstance(removal, dict):
         return ""
-    ls = _optional_number(removal.get("line_start"))
-    if ls is not None:
-        ls = round(ls, 6) + 0.0
-    payload = [list(_episode_tail(removal.get("episode", ""))), removal.get("orig", ""), removal.get("proposed", ""), ls]
+    ident = card_identity(removal.get("episode", ""), removal.get("orig", ""), removal.get("line_start"), removal.get("line_end"))
+    if ident is None:
+        ls = _optional_number(removal.get("line_start"))
+        le = _optional_number(removal.get("line_end"))
+        payload = [
+            list(_episode_tail(removal.get("episode", ""))),
+            removal.get("orig", ""),
+            removal.get("proposed", ""),
+            None if ls is None else round(ls, 6) + 0.0,
+            None if le is None else round(le, 6) + 0.0,
+        ]
+    else:
+        payload = [list(ident[0]), ident[1], ident[2], ident[3], removal.get("proposed", "")]
     return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()[:24]
 
 
@@ -321,9 +451,12 @@ def restore_removal(store: dict, episode, removal_id_value) -> dict | None:
             "episode": str(entry.get("episode") or episode).strip(),
             "line_start": entry.get("line_start"),
             "line_end": entry.get("line_end"),
+            "card_scoped": True if entry.get("card_scoped") is True else None,
             "removal_id": removal_id_value,
             "restored_at": time.time(),
         }
+        if isinstance(entry.get("orig_text"), str) and entry.get("orig_text").strip():
+            pending["orig_text"] = entry["orig_text"]
         pending = {k: v for k, v in pending.items() if v is not None}
         store.setdefault("restores", []).append(pending)
     return entry
@@ -346,7 +479,81 @@ def consume_restores(store: dict, removal_ids) -> int:
     return dropped
 
 
-def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
+def stale_change_id(kind: str, entry: dict) -> str:
+    """Stable id for one stale saved change (correction, removal or restore).
+
+    Hashes its kind and stored fields, never a list position, so a stale row on the page
+    names the same entry after reloads and store rewrites."""
+    if not isinstance(entry, dict):
+        return ""
+    if kind == "removal":
+        return removal_id(entry)
+    payload = [
+        str(kind),
+        list(_episode_tail(entry.get("episode", ""))),
+        str(entry.get("orig", "")),
+        str(entry.get("proposed", "")),
+        str(entry.get("verdict", "")),
+        str(entry.get("text", "")),
+        _optional_number(entry.get("line_start")),
+        _optional_number(entry.get("line_end")),
+        str(entry.get("reason", "")),
+        str(entry.get("note", "")),
+        str(entry.get("removal_id", "")),
+    ]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False).encode()).hexdigest()[:24]
+
+
+def drop_stale_change(store: dict, episode, stale_id_value) -> str | None:
+    """Remove one stale saved change named by ``stale_id_value`` from this episode.
+
+    Returns its kind (``correction``, ``removal`` or ``restore``) or None when no stored
+    entry of this episode has that id. The caller decides staleness (against the current
+    cards); this only edits the named entry and makes no other change."""
+    if not isinstance(stale_id_value, str) or not stale_id_value or not isinstance(store, dict):
+        return None
+    for kind, list_name in (("correction", "card_rulings"), ("removal", "removals"), ("restore", "restores")):
+        entries = store.get(list_name)
+        if not isinstance(entries, list):
+            continue
+        for index, entry in enumerate(entries):
+            if not isinstance(entry, dict):
+                continue
+            if not _same_episode(entry.get("episode", ""), episode):
+                continue
+            if stale_change_id(kind, entry) != stale_id_value:
+                continue
+            entries.pop(index)
+            if not entries:
+                store.pop(list_name, None)
+            return kind
+    return None
+
+
+def _same_occurrence(entry: dict, episode, orig, line_start, line_end=None) -> bool:
+    """Whether a stored entry names this occurrence.
+
+    Card-scoped entries use the shared four-part :func:`same_card` and fail closed when the
+    caller supplies no end (a missing end must never match by start alone). Legacy entries
+    keep their start-only match when either end is absent."""
+    if not isinstance(entry, dict):
+        return False
+    stored_end = _optional_number(entry.get("line_end"))
+    if entry.get("card_scoped") is True or (stored_end is not None and line_end is not None):
+        return same_card(
+            entry.get("episode"),
+            entry.get("orig"),
+            entry.get("line_start"),
+            stored_end,
+            episode,
+            orig,
+            line_start,
+            line_end,
+        )
+    return _same_line(entry, line_start)
+
+
+def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None, line_end=None) -> None:
     """A new verdict on this scope cancels any pending restore of the same line pair."""
     entries = store.get("restores")
     if not entries or not episode:
@@ -358,7 +565,7 @@ def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None) 
     for e in entries:
         same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
         if same and _same_episode(e.get("episode", ""), episode):
-            if line_start is None or _same_line(e, line):
+            if line_start is None or _same_occurrence(e, episode, o, line, line_end):
                 continue
         keep.append(e)
     if keep:
@@ -367,7 +574,7 @@ def _clear_restores(store: dict, o: str, p: str, episode=None, line_start=None) 
         store.pop("restores", None)
 
 
-def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) -> None:
+def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None, line_end=None) -> None:
     """A later verdict for the same pair replaces an earlier removal ONLY when it names an
     explicit, matching episode (and, when given, the same line occurrence).
 
@@ -385,13 +592,49 @@ def _clear_removals(store: dict, o: str, p: str, episode=None, line_start=None) 
     for e in entries:
         same = isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p
         if same and _same_episode(e.get("episode", ""), episode):
-            if line_start is None or _same_line(e, line):
+            if line_start is None or _same_occurrence(e, episode, o, line, line_end):
                 continue
         keep.append(e)
     if keep:
         store["removals"] = keep
     else:
         store.pop("removals", None)
+
+
+def _clear_card_rulings(store: dict, o: str, episode=None, line_start=None, line_end=None) -> None:
+    """A removal on a card supersedes any card-scoped correction on that same card.
+
+    Card-scoped rulings match by the shared four-part card identity, so a removal with no
+    end (or another card) leaves them untouched; a show-wide removal never runs this."""
+    entries = store.get("card_rulings")
+    if not entries or not episode:
+        return
+    ls = _optional_number(line_start)
+    le = _optional_number(line_end)
+    if ls is None or le is None:
+        return
+    keep = []
+    for e in entries:
+        same = (
+            isinstance(e, dict)
+            and e.get("orig") == o
+            and same_card(
+                e.get("episode"),
+                e.get("orig"),
+                e.get("line_start"),
+                e.get("line_end"),
+                episode,
+                o,
+                ls,
+                le,
+            )
+        )
+        if not same:
+            keep.append(e)
+    if keep:
+        store["card_rulings"] = keep
+    else:
+        store.pop("card_rulings", None)
 
 
 def _same_record_scope(entry: dict, episode, line_start) -> bool:
@@ -408,6 +651,29 @@ def _same_record_scope(entry: dict, episode, line_start) -> bool:
     return _same_line(entry, line_start) if isinstance(entry, dict) else False
 
 
+def _card_ruling_hits(store: dict, orig: str, episode, line_start=None, line_end=None) -> list:
+    """Every ``card_rulings`` entry for this original text on this exact card."""
+    o = key(orig)
+    if not o or episode is None or _optional_number(line_start) is None:
+        return []
+    return [
+        e
+        for e in store.get("card_rulings", [])
+        if isinstance(e, dict)
+        and e.get("orig") == o
+        and same_card(
+            e.get("episode"),
+            e.get("orig"),
+            e.get("line_start"),
+            e.get("line_end"),
+            episode,
+            orig,
+            line_start,
+            line_end,
+        )
+    ]
+
+
 def record(
     store: dict,
     orig: str,
@@ -422,19 +688,23 @@ def record(
     line_start=None,
     line_end=None,
     clear_removals=True,
+    card_scoped: bool = False,
 ) -> dict:
     """Append one human verdict. Returns the SAME store, mutated -- callers hold it and
     hand it to save().
 
     ``verdict == "remove"`` is delegated to :func:`record_removal`, which requires an
     episode and stores in the separate ``removals`` audit list; it never becomes a show-wide
-    text pair. A normal verdict clears matching removals only when it carries an explicit
-    matching episode (and line marker when given), so a show-wide shared verdict leaves
-    episode removals alone; replacing a removal in its episode restores the line. A
-    text-pair verdict records its ``episode`` and ``line_start`` when supplied and replaces
-    only an entry with the same pair AND scope (so two episodes can rule differently on the
-    same pair); ``clear_removals=False`` keeps an active removal intact for a caller that
-    still stores the episode scope.
+    text pair. ``card_scoped=True`` records one card's verdict in the separate
+    ``card_rulings`` list, keyed by episode + card timing + text pair, so show-wide readers
+    of ``decisions`` never see it; it requires an episode and a line_start. A normal verdict
+    clears matching removals only when it carries an explicit matching episode (and line
+    marker when given), so a show-wide shared verdict leaves episode removals alone;
+    replacing a removal in its episode restores the line. A text-pair verdict records its
+    ``episode`` and ``line_start`` when supplied and replaces only an entry with the same
+    pair AND scope (so two episodes can rule differently on the same pair);
+    ``clear_removals=False`` keeps an active removal intact for a caller that still stores
+    the episode scope.
 
     Two verdicts are refused or rewritten here rather than downstream, so that lookup has
     exactly one spelling per outcome:
@@ -453,7 +723,17 @@ def record(
       consult tests, so the line falls through to accept_repair as though it were never
       reviewed while the store claims that it was."""
     if verdict == REMOVE_VERDICT:
-        return record_removal(store, orig, proposed, episode, line_start=line_start, line_end=line_end, reason=reason, note=note)
+        return record_removal(
+            store,
+            orig,
+            proposed,
+            episode,
+            line_start=line_start,
+            line_end=line_end,
+            reason=reason,
+            note=note,
+            card_scoped=card_scoped,
+        )
     o, p = key(orig), key(proposed)
     if not o or not p:
         return store
@@ -489,7 +769,12 @@ def record(
         text = proposed
     ep = str(episode or "").strip()
     ls = _optional_number(line_start)
+    le = _optional_number(line_end)
+    if card_scoped and (not ep or ls is None or le is None):
+        return store
     entry = {"orig": o, "proposed": p, "verdict": verdict, "run": "review", "at": time.time()}
+    if isinstance(orig, str) and orig.strip():
+        entry["orig_text"] = orig
     if text:
         entry["text"] = text  # the human's wording, verbatim and un-normalised
     if note:
@@ -500,6 +785,27 @@ def record(
         entry["episode"] = ep
     if ls is not None:
         entry["line_start"] = ls
+    if le is not None:
+        entry["line_end"] = le
+    if card_scoped:
+        entries = store.setdefault("card_rulings", [])
+        for i, e in enumerate(entries):
+            if (
+                isinstance(e, dict)
+                and e.get("orig") == o
+                and e.get("proposed") == p
+                and same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), ep, orig, ls, le)
+            ):
+                entries[i] = entry
+                if clear_removals:
+                    _clear_removals(store, o, p, episode, line_start, line_end)
+                    _clear_restores(store, o, p, episode, line_start, line_end)
+                return store
+        entries.append(entry)
+        if clear_removals:
+            _clear_removals(store, o, p, episode, line_start, line_end)
+            _clear_restores(store, o, p, episode, line_start, line_end)
+        return store
     # REPLACE, never append a second verdict for one pair in the same scope, so the store
     # keeps one authoritative entry per scope and a reviewer's changed mind clears the old
     # entry (and its removals) instead of leaving two dated rulings for one scope. The
@@ -513,13 +819,13 @@ def record(
         if e.get("orig") == o and e.get("proposed") == p and _same_record_scope(e, ep, ls):
             entries[i] = entry
             if clear_removals:
-                _clear_removals(store, o, p, episode, line_start)
-                _clear_restores(store, o, p, episode, line_start)
+                _clear_removals(store, o, p, episode, line_start, line_end)
+                _clear_restores(store, o, p, episode, line_start, line_end)
             return store
     entries.append(entry)
     if clear_removals:
-        _clear_removals(store, o, p, episode, line_start)
-        _clear_restores(store, o, p, episode, line_start)
+        _clear_removals(store, o, p, episode, line_start, line_end)
+        _clear_restores(store, o, p, episode, line_start, line_end)
     return store
 
 
@@ -557,6 +863,22 @@ def lookup_scoped(store: dict, orig: str, proposed: str, episode=None, line_star
     o, p = key(orig), key(proposed)
     for e in store.get("decisions", []):
         if isinstance(e, dict) and e.get("orig") == o and e.get("proposed") == p and _same_record_scope(e, episode, line_start):
+            return e
+    return None
+
+
+def lookup_card_ruling(store: dict, orig: str, proposed: str, episode, line_start=None, line_end=None):
+    """The stored ``card_rulings`` entry for this exact pair on this card, or None."""
+    o, p = key(orig), key(proposed)
+    for e in store.get("card_rulings", []):
+        if (
+            isinstance(e, dict)
+            and e.get("orig") == o
+            and e.get("proposed") == p
+            and same_card(
+                e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), episode, orig, line_start, line_end
+            )
+        ):
             return e
     return None
 
@@ -638,12 +960,18 @@ def ruling_for(
     line_start=None,
     queue=None,
     source_start=None,
+    line_end=None,
 ):
     """The human ruling for an ORIGINAL line, scoped to where that ruling applies.
 
     ``lookup`` answers only for an exact (orig, proposed) pair. A rebuild can run a model
     whose wording has moved on, and then the pair lookup misses even though a human already
     ruled on the line. ``ruling_for`` is the write-side resolution for that case.
+
+    A card-scoped ruling in ``card_rulings`` for this exact episode + card timing is
+    authoritative and returned first, with no queue gate: a show-wide verdict never
+    overwrites it. Card rulings live outside ``decisions``, so every show-wide text reader
+    never sees them.
 
     Without episode/queue it is the legacy show-wide resolver used by the unit tests and by
     non-episode callers: latest dated ruling across every proposal ever stored for the line.
@@ -672,6 +1000,10 @@ def ruling_for(
     the winner; a dated ruling beats an undated one and the latest dated entry wins. At an
     exact tie inside the episode scope, a line-specific entry breaks the tie.
     """
+    if episode is not None:
+        card_hits = _card_ruling_hits(store, orig, episode, line_start, line_end)
+        if card_hits:
+            return _resolve_ruling_entries(card_hits, prefer_line_specific=True)
     if episode is None and queue is None:
         return _resolve_ruling_entries(for_orig(store, orig))
     o = key(orig)
@@ -685,7 +1017,7 @@ def ruling_for(
                 continue
             if _optional_number(e.get("line_start")) is None:
                 own_episode.append(e)
-            elif _same_line(e, line_start):
+            elif _same_occurrence(e, episode, o, line_start, line_end):
                 own_line.append(e)
         own = own_line + own_episode
         if own:
@@ -707,6 +1039,38 @@ def ruling_for(
     return _resolve_ruling_entries(legacy)
 
 
+def ruling_for_card(store: dict, orig: str, episode, line_start=None, line_end=None):
+    """The newest ruling that applies to one card of this episode, for display and planning.
+
+    Unlike :func:`ruling_for`, this does not require a resolved queue row: the all-lines
+    review records stand-alone rulings for cards the repair stage never queued. A
+    card-scoped entry in ``card_rulings`` for this exact episode + timing is authoritative
+    and checked first; otherwise only episode-scoped entries in ``decisions`` participate.
+    Legacy show-wide entries are resolved by the caller's existing corrected_text/forced_text
+    fallback, which never reads ``card_rulings``. Returns None when nothing fits.
+    """
+    o = key(orig)
+    if not o:
+        return None
+    card_hits = _card_ruling_hits(store, orig, episode, line_start, line_end)
+    if card_hits:
+        return _resolve_ruling_entries(card_hits, prefer_line_specific=True)
+    own_line, own_episode = [], []
+    for e in store.get("decisions", []):
+        if not isinstance(e, dict) or e.get("orig") != o:
+            continue
+        if not str(e.get("episode") or "").strip() or not _same_episode(e.get("episode"), episode):
+            continue
+        if _optional_number(e.get("line_start")) is None:
+            own_episode.append(e)
+        elif _same_occurrence(e, episode, o, line_start, line_end):
+            own_line.append(e)
+    own = own_line + own_episode
+    if not own:
+        return None
+    return _resolve_ruling_entries(own, prefer_line_specific=True)
+
+
 def path_for(show: str, dir: str = DECISIONS_DIR) -> str:
     """This show's store file. Named for the show DIRECTORY, matching `glossaries/`."""
     return os.path.join(dir, show + ".json")
@@ -725,7 +1089,7 @@ def for_orig(store: dict, orig: str) -> list:
     That restriction is unchanged: `corrected_text` below is the write-side sibling, and it
     is where the "which wording" question is answered and bounded to `correct` verdicts."""
     o = key(orig)
-    return [e for e in store.get("decisions", []) if e.get("orig") == o]
+    return [e for e in store.get("decisions", []) if isinstance(e, dict) and e.get("orig") == o]
 
 
 def corrected_text(store: dict, orig: str):
@@ -750,7 +1114,11 @@ def corrected_text(store: dict, orig: str):
     2026-08-29 have no `at`; a dated correction therefore beats an undated one, and when
     two undated ones disagree this returns None rather than guessing. The caller sees a
     non-empty `for_orig` with no text and counts that as owed-but-unresolved, which is the
-    outcome that must never be silent."""
+    outcome that must never be silent.
+
+    Card-scoped rulings live in their own ``card_rulings`` list and are never read here;
+    they apply only to their own card through ruling_for/ruling_for_card. Queue verdicts
+    remain show-wide."""
     hits = [e for e in for_orig(store, orig) if e.get("verdict") == "correct" and (e.get("text") or "").strip()]
     if not hits:
         return None
@@ -810,13 +1178,32 @@ def load(show: str, dir: str = DECISIONS_DIR) -> dict:
     partial parse is not a shorter store, it is an arbitrary one. A store read as smaller
     than it is looks identical to a store with fewer verdicts, and every decision lost
     that way falls silently through to accept_repair -- the failure this module exists to
-    stop. An unreadable store means today's behaviour, loudly typed as {}."""
+    stop. An unreadable existing store is logged to stderr; write paths use load_strict()
+    and refuse to save over it instead."""
     try:
-        with open(path_for(show, dir), encoding="utf-8") as f:
-            doc = json.load(f)
-    except (OSError, ValueError):
+        return load_strict(show, dir)
+    except StoreError as e:
+        print(f"decisions: {e}; treating it as an empty store", file=sys.stderr)
         return {}
-    return doc if isinstance(doc, dict) else {}
+
+
+def load_strict(show: str, dir: str = DECISIONS_DIR) -> dict:
+    """This show's store for a write path: {} only when the file is absent.
+
+    A file that exists but cannot be read, parsed or shaped as an object raises StoreError,
+    so the caller refuses the save and leaves the damaged bytes where they are -- never
+    treating damage as an empty store and overwriting every verdict in it."""
+    path = path_for(show, dir)
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as e:
+        raise StoreError(f"the decision store {path} could not be read ({e}); it was left untouched") from e
+    if not isinstance(doc, dict):
+        raise StoreError(f"the decision store {path} is not a JSON object; it was left untouched")
+    return doc
 
 
 @contextlib.contextmanager
@@ -852,32 +1239,56 @@ def locked(show: str, dir: str = DECISIONS_DIR):
 def save(store: dict, show: str, dir: str = DECISIONS_DIR) -> bool:
     """Write the store atomically. Returns False rather than raising.
 
-    Atomic via mkstemp + os.replace, mirroring `unresolved._rewrite`: a reader in
-    `repair.py` sees the old file or the new one, never a partial. False is not cosmetic --
-    a review that silently discards the human's verdict is worse than one that errors,
-    because the human believes the line is settled and never revisits it.
+    Atomic via mkstemp + fsync + os.replace, mirroring `unresolved._rewrite`: a reader in
+    `repair.py` sees the old file or the new one, never a partial. The previous file is kept
+    as `<name>.prev` on each successful overwrite, like the settings store. False is not
+    cosmetic -- a review that silently discards the human's verdict is worse than one that
+    errors, because the human believes the line is settled and never revisits it.
 
     ATOMIC WRITE, NOT ATOMIC READ-MODIFY-WRITE. Two callers that both load() before either
-    save()s will lose one of the two verdicts, and nothing here prevents that. The review
-    server is the only writer and handles one request at a time, which is what makes this
-    safe today -- if that ever stops being true this needs a lock, not a bigger docstring."""
+    save()s will lose one of the two verdicts; writers hold `locked()` around load-modify-save
+    (and use load_strict() so a damaged store is never overwritten)."""
     store["show"], store["version"] = show, STORE_VERSION
     store.setdefault("decisions", [])
     path = path_for(show, dir)
     tmp = None
+    prev_tmp = None
     try:
         os.makedirs(dir, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=dir, prefix=os.path.basename(path) + ".", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(store, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, SIDECAR_MODE)  # mkstemp creates 0600; another user reading the store must not see it as empty
+        try:
+            with open(path, "rb") as f:
+                previous = f.read()
+        except FileNotFoundError:
+            previous = None
+        if previous is not None:
+            pfd, prev_tmp = tempfile.mkstemp(dir=dir, prefix=os.path.basename(path) + ".", suffix=".prev.tmp")
+            with os.fdopen(pfd, "wb") as pf:
+                pf.write(previous)
+                pf.flush()
+                os.fsync(pf.fileno())
+            os.chmod(prev_tmp, SIDECAR_MODE)
+            os.replace(prev_tmp, path + ".prev")
+            prev_tmp = None
         os.replace(tmp, path)
+        tmp = None
+        with contextlib.suppress(OSError):
+            dfd = os.open(dir, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
         return True
     except (OSError, ValueError):
-        if tmp is not None:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        for leftover in (tmp, prev_tmp):
+            if leftover is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(leftover)
         return False
 
 
@@ -902,13 +1313,14 @@ def show_for(path: str, gloss_dir: str = GLOSSARY_DIR) -> str:
     return ""
 
 
-def decisions_for(path: str, gloss_dir: str = GLOSSARY_DIR, dir: str = DECISIONS_DIR) -> tuple:
+def decisions_for(path: str, gloss_dir: str = GLOSSARY_DIR, dir: str = DECISIONS_DIR, strict: bool = False) -> tuple:
     """``(store, show)`` for an episode path. Both are empty when nothing resolves.
 
     An absent DECISIONS_DIR is the pre-existing state of every install and costs nothing:
-    the caller gets {} and falls through to accept_repair, which is today's behaviour."""
+    the caller gets {} and falls through to accept_repair, which is today's behaviour.
+    ``strict`` is for a caller that acts on the store: it raises StoreError (see load_strict)."""
     show = show_for(path, gloss_dir)
-    return (load(show, dir) if show else {}), show
+    return ((load_strict if strict else load)(show, dir) if show else {}), show
 
 
 def promote(gloss: dict, promoted: dict) -> tuple:

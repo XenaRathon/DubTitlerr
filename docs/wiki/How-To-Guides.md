@@ -138,7 +138,7 @@ delete the marker:
 rm "Show - S01E05".dubtitles.fail
 ```
 
-For a hosted speech service, after three failures that may have been billed the episode stays paused and the dashboard names its `.dubtitles.crash.json`; delete that crash file to force a retry (a changed video or speech setting starts the count over).
+For a hosted speech service, after three failures that may have been billed the episode stays paused and the dashboard names its `.dubtitles.crash.json`; delete that crash file to force a retry (a changed video or speech setting starts the count over). An untimed reply is a billed failure too. A request releases its spending reservation, and counts no failure, only when it cannot have been billed: it never left your machine (connection refused, DNS failure, a local encode failure, the inline size cap, or a missing key or file), or Gemini answered with an HTTP 4xx or 5xx error such as 429 or 503, which [Google does not bill](https://ai.google.dev/gemini-api/docs/billing). Every other failure, including a dropped connection, keeps the estimate and counts. So does a failure after an earlier piece of the same episode was already answered.
 
 From 0.2.2, stopping the container with `docker stop` no longer leaves this marker, so one now
 means a real crash. A SIGKILL or a power cut during transcription can still leave one. See
@@ -163,6 +163,16 @@ softly: it starts no new work, lets the unit already running finish, and exits 0
    ```sh
    docker stop -t 900 dubtitle-builder
    ```
+
+   The supplied `compose.yaml` sets `stop_grace_period: 15m` on the `dubtitlerr` service, so `docker compose stop` and `docker compose restart` wait for the unit in flight. If you run your own compose file, add that under the same service:
+
+   ```yaml
+   services:
+     dubtitlerr:
+       stop_grace_period: 15m
+   ```
+
+   Compose's default is 10 seconds, which sends SIGKILL mid-transcription and can leave a `.dubtitles.fail` marker.
 
 2. Check how it ended. The exit code is 0 after a soft stop and 137 if the grace ran out and
    SIGKILL landed. The container log ends with `soft stop complete`.
@@ -325,7 +335,8 @@ path** to a short speech WAV inside the container (for example `/config/test-cli
 ASR API key variable** empty to use `GEMINI_API_KEY`, or name another variable. The test clip checks
 word timestamps before any episode audio is sent and is cached per provider, clip and decoder identity.
 Save; setting changes apply from the next show. The hosted ASR monthly limit (default $5, `0` turns it
-off) is enforced before each request, and `ASR_FALLBACK_TO_LOCAL` optionally sends an episode to local
+off) is enforced before each request; requests that never left your machine release their reservation, while
+every other failure keeps the estimate. `ASR_FALLBACK_TO_LOCAL` optionally sends an episode to local
 faster-whisper when Gemini fails instead of leaving it for a later sweep.
 
 **3. Run a sweep.** Gemini is never selected unless you choose it; with `ASR_BACKEND` empty the local
@@ -340,7 +351,7 @@ reply where the audio has speech is refused and handled by the failure setting, 
 
 **If Gemini fails.** A failed call writes no subtitle and the log says why. Turn on `ASR_FALLBACK_TO_LOCAL` to use local faster-whisper instead; a fallback transcript is judged as local. A request that would take the month over the limit is refused and the log says why.
 
-**Known issue in 0.5.2 and 0.5.3.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
+**Known issue since 0.5.2.** Gemini may log "the tail may be missing" for an episode's last chunk; it often fires on ending songs and other non-dialogue audio, so treat it as a prompt to look, not a fault, and the episode still completes.
 
 ---
 
@@ -505,6 +516,25 @@ If an episode was already rebuilt on 0.5.0 and lost your wording, upgrading alon
 **What to expect.** On the Wano run, about four in five rejections were right, so the queue is
 mostly confirming a guard. The ones worth finding are casing, punctuation and single-name
 respellings. See [Why the queues are smaller](Why-It-Works-This-Way.md#why-the-queues-are-smaller).
+
+---
+
+## Review every line and declare an episode fully reviewed
+
+**Problem:** the review queue shows only the lines the pipeline doubted, and you want to check the whole episode.
+
+1. Open the episode on the review page. An episode with no queued repair, removal or review record is hidden by default; tick **Include episodes with nothing to review** to list every episode.
+2. Settle the queued lines first: choose a verdict for each, then press the save button, which counts your choices (for example **Save 2 choices**).
+3. Press **Show all lines**. It lists every spoken line (signs and songs are not included). For a line outside the queue, choose **Accept**, **Write correction** and then **Save correction**, or **Remove line** and then **Remove this line**. These save at once. A queued line is marked **In review queue** and is decided in the queue.
+4. Press **Apply saved decisions** to put your corrections and removals into the subtitle.
+5. If **Stale saved changes** appears, the pipeline has since changed a card you had saved something for. Read each entry and press **Discard**. Nothing is dropped unless you do.
+6. Press **Declare fully reviewed** and confirm. Every spoken line is marked checked.
+
+A correction or removal made under **Show all lines** changes that one card. An identical line elsewhere, in this episode or another, stays as it was, including after later rebuilds. Verdicts from the queue apply across the show, except **Remove line**, which affects only that line in that episode. To undo a removal, use **Restore line** under **Removed lines**; removing a card also replaces any earlier correction on it, so restoring brings back the original wording.
+
+**If Declare fully reviewed is disabled**, the reason is shown beside it: a queued line is still open, a correction does not fit its card, a stale saved change is listed, a saved change has not been applied yet, or the episode is already declared.
+
+Declaring means you have checked the episode and Apply has covered your saved changes. It does not mean a queued rebuild or mux has finished. A later change to any line (a new transcription, a repair, a glossary pass or an edit) drops the declaration, and the page says so until you declare again. The record stays on your install; nothing is published. See [Decision store](Reference.md#decision-store).
 
 ---
 
@@ -690,6 +720,17 @@ A range holds at most 50 seasons, and the first season may not be above the last
 
 ---
 
+## Remove a queued request
+
+**Problem:** you queued the wrong show or season and it has not started.
+
+1. Sign in as an administrator and open the **Runs** page (`#/runs`).
+2. In the **Queue** table, press **Remove** on the pending request and confirm.
+
+The request stays in the table as removed for seven days. A request that is already running, finished or failed cannot be removed.
+
+---
+
 ## Check what the builder is doing
 
 **Problem:** you want to know whether DubTitlerr is working, idle, or stuck.
@@ -831,7 +872,7 @@ A manifest entry for a mux or `.ass` sidecar delivery lists both files under `fi
    ```sh
    docker run --rm --entrypoint python3 \
      -v /path/to/subtitles-checkout:/subs \
-     ghcr.io/xenarathon/dubtitlerr:v0.5.3 /app/tools/compress_subtitles.py --repo /subs
+     ghcr.io/xenarathon/dubtitlerr:v0.5.4 /app/tools/compress_subtitles.py --repo /subs
    ```
 
    For every `.ass` it writes a `.ass.xz`, checks that the compressed file unpacks to the original bytes, and only then removes the original. It also updates the manifests and the README (with how to read a compressed file) and prints the largest file against GitHub's 100 MB limit.

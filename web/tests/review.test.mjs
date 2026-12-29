@@ -8,6 +8,9 @@ import {
   diffParts,
   nextOpenIndex,
   removeReasons,
+  reviewStatusLabel,
+  reviewStatusTone,
+  staleChangeLabel,
   timecode,
   verdictLabels,
 } from '../src/review.ts';
@@ -103,4 +106,29 @@ test('the apply message says queued only when the server queued a rebuild', () =
   assert.doesNotMatch(notQueued, /remux queued/);
   assert.equal(applySummary({ changed: 0 }), 'No matching saved decisions to apply.');
   assert.doesNotMatch(applySummary({ changed: 0, queued: true }), /queued/);
+});
+
+test('review status labels and tones cover the three derived states', () => {
+  assert.equal(reviewStatusLabel('reviewed'), 'Fully reviewed');
+  assert.equal(reviewStatusLabel('partially_reviewed'), 'Partially reviewed');
+  assert.equal(reviewStatusLabel('unreviewed'), 'Not reviewed');
+  assert.equal(reviewStatusLabel('anything else'), 'Not reviewed');
+  assert.equal(reviewStatusTone('reviewed'), 'ok');
+  assert.equal(reviewStatusTone('partially_reviewed'), 'info');
+  assert.equal(reviewStatusTone('unreviewed'), 'muted');
+});
+
+test('stale saved changes label their saved change by kind', () => {
+  assert.equal(
+    staleChangeLabel({ kind: 'correction', saved_change: 'Yes, sir.' }),
+    'Saved correction: Yes, sir.',
+  );
+  assert.equal(
+    staleChangeLabel({ kind: 'removal', saved_change: 'removed (lyrics)' }),
+    'Saved change: removed (lyrics)',
+  );
+  assert.equal(
+    staleChangeLabel({ kind: 'restore', saved_change: 'restore requested' }),
+    'Saved change: restore requested',
+  );
 });

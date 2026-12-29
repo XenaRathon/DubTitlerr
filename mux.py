@@ -879,6 +879,28 @@ def _remove_old_deliveries(stem, previous, keep=None):
             log(f"  WARNING: could not remove the previous sidecar {os.path.basename(p)} ({e})")
 
 
+def _is_other_file(orig: str, final: str) -> bool:
+    """True when ``final`` is a file other than ``orig``, so writing the mux there would destroy it. Anything that
+    cannot be proven the same file counts as another one."""
+    if os.path.abspath(orig) == os.path.abspath(final) or not os.path.lexists(final):
+        return False
+    try:
+        if _only_case_differs(orig, final):
+            # one entry on a case-insensitive share, two on a case-sensitive one (samefile is unreliable on CIFS)
+            entries = os.listdir(os.path.dirname(os.path.abspath(orig)))
+            return os.path.basename(orig) in entries and os.path.basename(final) in entries
+        return not os.path.samefile(orig, final)
+    except OSError:
+        return True
+
+
+def _refuse_taken_target(stem: str, orig: str, final: str, apply: bool) -> str:
+    log(f"  ERROR: {os.path.basename(final)} already exists and is not {os.path.basename(orig)}: mux refused, both untouched")
+    if apply:
+        write_stage(stem, "mux", "refused", "target-exists")
+    return "refused"
+
+
 def deliver_sidecar(orig, stem, src, stamp, apply) -> str:
     """OUTPUT_MODE=sidecar: leave the assembled subtitle beside the video and touch no video.
 
@@ -1101,6 +1123,10 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
     if not isinstance(cards, list) or not cards:
         log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: {os.path.basename(conf_path)} holds no cards")
         return False
+    problem = decisions.card_start_problem(cards)
+    if problem:
+        log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: {problem}")
+        return False
     try:
         store, _ = decisions.decisions_for(video)
         removed, _ = decisions.match_removals_to_cards(decisions.removals_for(store, stem), cards)
@@ -1150,8 +1176,9 @@ def _rebuild_deleted_sidecar(stem, video, stamp) -> bool:
                         orig_text,
                         episode=stem,
                         line_start=start,
+                        line_end=end,
                         queue=queued,
-                        source_start=card.get("source_start", start),
+                        source_start=decisions.card_source_times(card)[0],
                     )
                 except Exception as e:  # noqa: BLE001 - refuse rather than guess a human wording
                     log(f"  WARNING: cannot re-deliver {os.path.basename(stem)}: decision lookup failed ({e})")
@@ -1514,6 +1541,10 @@ def process(orig, apply, redeliver=False):
     if not missing_sidecar and stamp_valid(previous_stamp, orig):
         clear_pending(stem)  # a valid stamp always wins over any leftover marker
         return "already-muxed" if mode == "mux" else "already-sidecar"  # stat-only, version-aware stamp is the ONLY guard
+    final = stem + ".mkv"  # every episode ends as an mkv
+    # Before delivery_state: it resolves the stem to that other .mkv, so its marker or stamp would let this mux through.
+    if mode == "mux" and _is_other_file(orig, final):
+        return _refuse_taken_target(stem, orig, final, apply)
     # AFTER the stamp check, not before it (the plan sketched the reverse). An episode that
     # already shipped cannot be held back -- reporting a hold for it would inflate the
     # backlog count with episodes no review can affect, and hide "already-muxed" behind a
@@ -1578,7 +1609,6 @@ def process(orig, apply, redeliver=False):
         log("  skip (low disk):", os.path.basename(orig))
         return "skip-no-room"
     out = temp_path(stem)
-    final = stem + ".mkv"  # every episode ends as an mkv
     cmd, dropped = build_cmd(identify(orig), orig, src, out)
     if not apply:
         log(f"  PLAN mux {os.path.basename(orig)} ({ext}->mkv)  drop-tracks={dropped}")
@@ -1650,6 +1680,14 @@ def process(orig, apply, redeliver=False):
             log(f"  ERROR: {os.path.basename(orig)} changed during mux — aborting replace")
             write_stage(stem, "mux", "refused", "source-changed")
             return "refused"
+        if _is_other_file(orig, final):  # it can arrive while mkvmerge runs
+            for path in (stamp, out):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            stamped = False
+            return _refuse_taken_target(stem, orig, final, apply)
         # The original's bytes survive the replace. Right before it, so a mux that fails earlier leaves no backup behind. If
         # neither a link nor a copy is possible the mux is refused: opt-in mux must not be the only copy of the episode.
         # MUX_BACKUP_MIN_FREE_PCT: make room first if the filesystem is below the floor, oldest backups first, never this

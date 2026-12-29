@@ -18,6 +18,41 @@ ROOT="${MERGE_ROOTS:-/media/Anime Library}"
 # `sh /app/merge_pass.sh` finds its stages without APP_DIR. container_run.sh still exports it.
 APP="${APP_DIR:-$(cd "$(dirname "$0")" && pwd)}"
 export PYTHONPATH="$APP${PYTHONPATH:+:$PYTHONPATH}" # so inline `python3 -c "import common"` snippets resolve
+# MERGE_ROOTS is a colon-separated list (docs/wiki/Reference.md): run the pass once per root, each in
+# its own subprocess with MERGE_ROOTS set to that root and cwd changed inside the pass, so stages,
+# scope paths and MUX_ROOTS all see the root being walked instead of the whole colon list.
+case "$ROOT" in
+*:*)
+	case "$0" in
+	*/*) _self="$0" ;;
+	*) _self="$(pwd)/$0" ;;
+	esac
+	_rest="$ROOT"
+	_rc=0
+	_ran=0
+	_stopped=0
+	while [ -n "$_rest" ]; do
+		if [ -n "${STOP_FLAG:-}" ] && [ -e "$STOP_FLAG" ]; then
+			_stopped=1
+			echo "MERGE PASS STOPPED (soft stop): not starting the next merge root"
+			break
+		fi
+		_root="${_rest%%:*}"
+		case "$_rest" in
+		*:*) _rest="${_rest#*:}" ;;
+		*) _rest="" ;;
+		esac
+		[ -n "$_root" ] || continue
+		_ran=1
+		MERGE_ROOTS="$_root" sh "$_self" "$@" || _rc=$?
+	done
+	if [ "$_ran" -eq 0 ] && [ "$_stopped" -eq 0 ]; then
+		echo "merge_pass: MERGE_ROOTS='$ROOT' names no root to walk"
+		exit 1
+	fi
+	exit "$_rc"
+	;;
+esac
 # The merge loop's run status (the Runs page's "Now running"): {episode, stage, started_at, updated_at}, or idle between passes, in
 # the directory of HEARTBEAT_PATH. Written whole by common.py, only by this loop, failure-swallowed so it can never stop a pass.
 # run_status STAGE [STEM]

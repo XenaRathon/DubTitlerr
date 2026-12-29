@@ -21,7 +21,7 @@ sys.exit(int(os.environ.get("RC", "78")))
 """
 
 
-def _run_loop(tmp_path, order, request_show=None, _stub=None, **extra):
+def _run_loop(tmp_path, order, request_show=None, _stub=None, final_newline=True, **extra):
     app = tmp_path / "app"
     (app / "shell").mkdir(parents=True)
     for rel in ("shell/lib.sh", "review_requests.py", "common.py"):
@@ -32,7 +32,7 @@ def _run_loop(tmp_path, order, request_show=None, _stub=None, **extra):
     anime = tmp_path / "anime"
     for show in set(order) | ({request_show} if request_show else set()):
         (anime / show).mkdir(parents=True)
-    (tmp_path / "order.txt").write_text("\n".join(order) + "\n")
+    (tmp_path / "order.txt").write_text("\n".join(order) + ("\n" if final_newline else ""))
     cfg = tmp_path / "config"
     requests_dir = cfg / "requests"
     requests_dir.mkdir(parents=True)
@@ -133,3 +133,10 @@ def test_a_request_that_arrives_mid_sweep_and_hits_78_stops_the_show_that_was_ne
     assert calls == ["Alpha|", "Frieren|S01E01", "Frieren|S01E01"], calls
     assert json.loads((requests_dir / "20261012T100000Z-22222222.json").read_text())["status"] == "pending"
     assert not list((tmp_path / "anime").rglob("*.dubtitles.fail"))
+
+
+def test_order_file_without_a_final_newline_still_runs_the_last_show(tmp_path):
+    # Mutation caught: `while read` drops the final partial line, so the last show never started.
+    proc, calls, _, _ = _run_loop(tmp_path, ["Alpha", "Beta"], RC="0", STOP_ON_CALL="2", final_newline=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert calls == ["Alpha|", "Beta|"], calls

@@ -34,6 +34,8 @@ services:
       context: .
       dockerfile: Dockerfile.builder
     restart: unless-stopped
+    # Long enough for one episode transcription or mux to finish on SIGTERM (Docker default 10s).
+    stop_grace_period: 15m
     ports:
       - "8842:8842" # repair-review web UI
     environment:
@@ -107,7 +109,7 @@ services:
       # --- Plex refresh (optional: blank skips it) ---
       PLEX_URL: ${PLEX_URL:-}
       PLEX_TOKEN: ${PLEX_TOKEN:-}
-      PLEX_SECTION: ${PLEX_SECTION:-}
+      PLEX_SECTION: ${PLEX_SECTION:-7}
 
       # --- repair-review web UI auth: accounts live in users.json; visit /review/setup on first start ---
       REVIEW_TOKEN: ${REVIEW_TOKEN:-}
