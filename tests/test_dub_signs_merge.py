@@ -1844,3 +1844,45 @@ def test_nonzero_ffmpeg_exit_with_partial_ass_is_extract_failed(tmp_path, monkey
 
     monkeypatch.setattr(common.subprocess, "run", bad)
     assert dsm.build("fake.mkv", str(dub_srt), str(tmp_path / "out.ass")) == ("extract-failed", 0, 0)
+
+
+def test_dub_dialogue_override_tags_do_not_reach_ass(tmp_path, monkeypatch):
+    track = pysubs2.SSAFile()
+    track.styles["Signs"] = pysubs2.SSAStyle()
+    track.events = [pysubs2.SSAEvent(start=0, end=1000, style="Signs", text=r"{\pos(1,1)}a sign")]
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(dsm, "extract", lambda video, idx, out: track.save(out) or True)
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text("1\n00:00:00,000 --> 00:00:01,000\n{\\an8}Hello there.\n\n", encoding="utf-8")
+    out_ass = str(tmp_path / "out.ass")
+
+    status, signs, dub = dsm.build("fake-video.mkv", str(dub_srt), out_ass)
+
+    assert status == "ok" and signs == 1 and dub == 1
+    dialogue = [e for e in pysubs2.load(out_ass).events if e.style == "Dubtitles"]
+    assert len(dialogue) == 1
+    assert "{" not in dialogue[0].text and "\\" not in dialogue[0].text
+    assert dialogue[0].plaintext.strip() == "Hello there."
+
+
+@pytest.mark.parametrize(
+    "cue, expected",
+    [
+        ("I think we should go\nto the harbor now.", [r"I think we should go\Nto the harbor now."]),
+        ("{\\an8}", []),
+    ],
+)
+def test_dub_dialogue_keeps_line_breaks_and_drops_empty_cues(tmp_path, monkeypatch, cue, expected):
+    track = pysubs2.SSAFile()
+    track.styles["Signs"] = pysubs2.SSAStyle()
+    track.events = [pysubs2.SSAEvent(start=0, end=1000, style="Signs", text=r"{\pos(1,1)}a sign")]
+    monkeypatch.setattr(dsm, "signs_sub_streams", lambda video, langs: [0])
+    monkeypatch.setattr(dsm, "extract", lambda video, idx, out: track.save(out) or True)
+    dub_srt = tmp_path / "dub.srt"
+    dub_srt.write_text(f"1\n00:00:00,000 --> 00:00:01,000\n{cue}\n\n", encoding="utf-8")
+    out_ass = str(tmp_path / "out.ass")
+
+    status, _, dub = dsm.build("fake-video.mkv", str(dub_srt), out_ass)
+
+    assert status == "ok" and dub == len(expected)
+    assert [e.text for e in pysubs2.load(out_ass).events if e.style == "Dubtitles"] == expected

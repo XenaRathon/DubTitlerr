@@ -45,6 +45,7 @@ from collections import Counter
 
 import pysubs2
 
+import glossary
 from common import (
     MEDIA_GID,
     MEDIA_UID,
@@ -932,6 +933,10 @@ def build(video, dub_srt, out_ass):
     added = dropped_song = 0
     for ev in dub:
         if ev.is_comment:
+            continue
+        # load() turned the SRT's line breaks into \N: undo that around the cleanup so they survive it
+        ev.text = glossary.strip_override_syntax(ev.text.replace(r"\N", "\n")).replace("\n", r"\N")
+        if not ev.text.strip():
             continue
         # debt: a card of real spoken dialogue over an opening/ending is dropped along with
         # the lyrics, since the whole song span is cut regardless of what's actually sung

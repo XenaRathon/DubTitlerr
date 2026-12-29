@@ -32,6 +32,29 @@ except ImportError:
 MIN_FUZZY_LEN = 4
 # Metaphone codes shorter than this collide too often ('soba' and 'Sabo' are both 'SB').
 MIN_PHONETIC_CODE_LEN = 3
+_OVERRIDE_ESCAPES = re.compile(r"\\+[Nnh]")
+
+
+def strip_override_syntax(text: str) -> str:
+    """Normalize dialogue text: drop brace-delimited markup (nested too) and stray braces, and turn line-break
+    and hard-space escapes into a space. Real newlines are kept."""
+    out: list[str] = []
+    starts: list[int] = []  # where each still-open brace began; an unclosed one loses only the brace
+    for ch in text or "":
+        if ch == "{":
+            starts.append(len(out))
+        elif ch == "}":
+            if starts:
+                del out[starts.pop() :]
+        else:
+            out.append(ch)
+    return _OVERRIDE_ESCAPES.sub(" ", "".join(out))  # after the braces, so removal cannot leave a new escape
+
+
+def has_override_syntax(text: str) -> bool:
+    """Whether ``text`` holds a brace or a line-break or hard-space code. Any other backslash is ordinary text."""
+    text = text or ""
+    return "{" in text or "}" in text or _OVERRIDE_ESCAPES.search(text) is not None
 
 
 def fuzzy_cutoff(n: int) -> float:
@@ -406,17 +429,35 @@ def _fix_token(tok: str, names: list[str], token_fixes: dict) -> tuple[str, int]
     return tok, 0
 
 
+def _clean_fix_map(fixes) -> dict:
+    if not isinstance(fixes, dict):
+        return {}
+    cleaned = {
+        key: strip_override_syntax(value).strip()
+        for key, value in fixes.items()
+        if isinstance(key, str) and isinstance(value, str) and not has_override_syntax(key)
+    }
+    return {key: value for key, value in cleaned.items() if value}
+
+
 def correct(text: str, gloss: dict) -> tuple[str, int]:
     """Apply the tiered correction to one line; return (corrected, n_changes)."""
+    names = [
+        name
+        for name in (gloss.get("names") if isinstance(gloss.get("names"), list) else [])
+        if isinstance(name, str) and not has_override_syntax(name)
+    ]
+    phrase_fixes = _clean_fix_map(gloss.get("phrase_fixes"))
+    token_fixes = _clean_fix_map(gloss.get("token_fixes"))
     n = 0
-    for key in sorted(gloss["phrase_fixes"], key=len, reverse=True):  # phrases first
+    for key in sorted(phrase_fixes, key=len, reverse=True):  # phrases first
         # A function replacement, not the value itself: a str is a re template, so a backslash or \g<0> in a
         # hard_fixes value (hand-edited or from the web editor) would raise or silently change the replacement.
-        text, c = re.compile(r"\b" + re.escape(key) + r"\b", re.I).subn(lambda _m, v=gloss["phrase_fixes"][key]: v, text)
+        text, c = re.compile(r"\b" + re.escape(key) + r"\b", re.I).subn(lambda _m, v=phrase_fixes[key]: v, text)
         n += c
     out = []
     for tok in text.split():
-        new, ch = _fix_token(tok, gloss["names"], gloss["token_fixes"])
+        new, ch = _fix_token(tok, names, token_fixes)
         out.append(new)
         n += ch
     return " ".join(out), n
