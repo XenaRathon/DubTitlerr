@@ -1149,6 +1149,24 @@ def declare_reviewed(record: dict, peer: str, at: str) -> dict:
     return validate_record(new)
 
 
+def set_checked(record: dict, line_ids, *, checked: bool = True) -> dict:
+    """Set `checked` on named lines, validating the result.
+
+    Dropping a check invalidates an existing declaration, so validation drops it to null;
+    checking lines without a declaration never invents one. A new declaration is still made
+    only by `declare_reviewed()`."""
+    rec = validate_record(record)
+    if isinstance(line_ids, str):
+        line_ids = [line_ids]
+    wanted = set(line_ids)
+    known = {line["id"] for line in rec["lines"]}
+    missing = sorted(wanted - known)
+    if missing:
+        raise ValidationError(f"line {missing[0]} is not present")
+    lines = [dict(line, checked=bool(checked)) if line["id"] in wanted else dict(line) for line in rec["lines"]]
+    return validate_record(dict(rec, lines=lines))
+
+
 # --- derived status and replacement guard ---------------------------------------------
 
 

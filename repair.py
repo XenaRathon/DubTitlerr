@@ -119,6 +119,7 @@ import ordering
 import qc
 import reflow
 import unresolved
+from card_fit import fits_card
 from common import (
     MEDIA_GID,
     MEDIA_UID,
@@ -613,40 +614,6 @@ def borrowed_from_ref(orig, new, ref):
     hallucination, a different failure with its own guards."""
     had, have, in_ref = set(_words(orig)), _words(new), set(_words(ref))
     return [w for w in have if w not in had and w in in_ref]
-
-
-def fits_card(text, dur, orig=None, *, allow_over_cps=False):
-    """Whether ``text`` can be DISPLAYED legally on a card lasting ``dur`` seconds (C4).
-
-    Validates the candidate as it will actually be written: through the same
-    ``reflow.wrap_balance`` + flatten normalisation generate.py uses, so the thing checked
-    is the thing shipped. Per line, not total only -- a total-char check passes text that
-    is visually invalid (an 85-char card wraps to two legal 42-char lines but is one
-    character over the card ceiling; a 49-char card whose word boundaries fall badly wraps
-    to a 44-char line), and that blind spot is exactly how the library-wide wrapping defect
-    survived. Line lengths are integer character counts, so only cps needs EPS.
-
-    ``allow_over_cps=True`` is for a human's own `correct`/`force` wording (#309): it may
-    exceed MAX_CPS because a correction has to say what the audio says, while line length,
-    line count and card character limits still apply. An original that already breaks
-    those keeps the same non-worsening allowance on them that machine proposals get; only
-    the cps dimension is dropped from the check. The default, and the only mode machine
-    proposals and `accept` use, checks the whole profile including reading speed."""
-    wrapped = reflow.wrap_balance((text or "").replace("\n", " "))
-    if not reflow.layout_faults(wrapped, dur, check_cps=not allow_over_cps):
-        return True
-    if orig is None:
-        return False
-    # The card ALREADY breaks the profile -- ~28% of cards are over cps, and A2
-    # deliberately does not retime for cps. Refusing every repair on those would refuse
-    # to fix `Zorro`->`Zoro` on a dense line, which is the exact case repair exists to
-    # serve. Accept a repair that worsens NO dimension; reject one that worsens any.
-    # With allow_over_cps, reading speed is not a dimension: compare the other three.
-    before = reflow.layout_metrics(reflow.wrap_balance((orig or "").replace("\n", " ")), dur)
-    after = reflow.layout_metrics(wrapped, dur)
-    if allow_over_cps:
-        before, after = before[:3], after[:3]
-    return all(a <= b + reflow.EPS for a, b in zip(after, before, strict=False))
 
 
 PHONETIC_MIN = float(os.environ.get("REPAIR_PHONETIC_MIN", "0.75"))
@@ -1374,7 +1341,8 @@ def _card_ruling(c, store, stem, queued):
         episode=stem,
         line_start=c.get("start"),
         queue=queued,
-        source_start=c.get("source_start", c.get("start")),
+        source_start=decisions.card_source_times(c)[0],
+        line_end=c.get("end"),
     )
 
 
@@ -1638,6 +1606,11 @@ def _process_episode(conf_path):
         write_stage(stem, "repair", "ok", "no-srt" if not os.path.exists(srt) else "no-conf")
         return "skip"
     conf = json.load(open(conf_path))
+    problem = decisions.card_start_problem(conf)
+    if problem:
+        log(f"  REFUSED {os.path.basename(stem)}: {problem}")
+        write_stage(stem, "repair", "refused", problem)
+        return "refused"
     # For card_split's word-alignment path only (see card_split.card_words). None on any episode
     # whose sidecar is missing/stale/version-mismatched -- word-alignment then degrades to
     # the proportional fallback for every card, same as it always has.
@@ -1709,7 +1682,7 @@ def _process_episode(conf_path):
     # example the confidence threshold or glossary changed since review). Those cards need no
     # model call; they still have to reach the render pass instead of the early clean exit.
     ruled_non_targets = []
-    if DECISIONS_APPLY and store.get("decisions"):
+    if DECISIONS_APPLY and (store.get("decisions") or store.get("card_rulings")):
         for i, c in enumerate(conf):
             if not removed_flags[i] and not is_target(c, gloss) and _card_ruling(c, store, stem, _ruled_queue) is not None:
                 ruled_non_targets.append((i, c))

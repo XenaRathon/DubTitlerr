@@ -21,6 +21,12 @@ export const removeReasons = [
 export function removeReasonLabel(value: string) {
   return removeReasons.find((option) => option.value === value)?.label ?? value;
 }
+export function staleChangeLabel(change: { kind: string; saved_change: string }) {
+  if (change.kind === 'correction') {
+    return change.saved_change ? `Saved correction: ${change.saved_change}` : 'Saved correction';
+  }
+  return `Saved change: ${change.saved_change}`;
+}
 export function timecode(seconds: number) {
   const s = Number.isFinite(seconds) ? Math.max(0, Math.floor(seconds)) : 0;
   const mm = Math.floor(s / 60) % 60;
@@ -36,6 +42,16 @@ export function nextOpenIndex(ids: string[], isStaged: (id: string) => boolean, 
 }
 export function diffParts(original: string, proposed: string, side: 'original' | 'proposed') {
   return diffWordsWithSpace(original, proposed).filter((p) => (side === 'original' ? !p.added : !p.removed));
+}
+export function reviewStatusLabel(status: string) {
+  if (status === 'reviewed') return 'Fully reviewed';
+  if (status === 'partially_reviewed') return 'Partially reviewed';
+  return 'Not reviewed';
+}
+export function reviewStatusTone(status: string) {
+  if (status === 'reviewed') return 'ok';
+  if (status === 'partially_reviewed') return 'info';
+  return 'muted';
 }
 export function blank(text: string) {
   return !/[^\s\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(text);
