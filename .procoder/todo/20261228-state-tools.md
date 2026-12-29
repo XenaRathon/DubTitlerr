@@ -49,6 +49,17 @@ prior findings: R1 fixed, R2 fixed
 3. [C3] `state_store.py:1503` — nit: `export_library` records `parent_restores[parent_dir]` before checking whether the row is skipped for differing content without `--force`, so a skipped `export --apply` still runs `os.utime` on the parent directory even when nothing was written there. Reproduced: parent mtime reverted from `1750000000000000000` to `1700000000000000000` despite `written: 0` and `SKIPPED`. Populate `parent_restores` only inside the apply branch that writes the file.
 4. [C4] `tools/reapply_glossary.py:217` — nit: When `OUTPUT_ROOT` is set, `_vouched_path(out_path(stem + ASS_SUFFIX), stem, old_stamp)` compares the mirror path against `delivered_sidecar_paths(stem, old_stamp)`, which returns the media-dir path. Even an unmodified pipeline-built `.ass` under `OUTPUT_ROOT` fails the check and is renamed to `.ass.bak` with the misleading log `NOTE: kept the edited ...` (reproduced). No data is lost (it is a conservative backup), only a spurious backup and log line in mirror-output setups.
 
+bdf9c23 reviewer @ dubtitlerr-reviewer: PASS, verdict file reviews/20261228-state-tools/reviewer-bdf9c23.json
+criteria 3/3 met
+
+bdf9c23 critic @ dubtitlerr-critic: PASS, verdict file reviews/20261228-state-tools/critic-bdf9c23.json
+criteria 3/3 met
+prior findings: C1 fixed, C2 fixed, C3 fixed, C4 fixed
+
+1. [C5] `state_store.py:1497` — nit: `export` dry-run (`apply=False`) does not treat `state == 'unreadable'` like `state == 'different'`: for a chmod-000 file or a directory at the destination, dry-run reports `would_write: 1`, `mismatched: 0`, `skipped: []`, `action: 'unreadable'` and exits 0 (reproduced), whereas `export --apply` skips it and exits 1. Non-destructive since dry-run writes nothing, but reporting it as skipped or mismatched on dry-run would match `--apply` and the docs.
+2. [C6] `tools/reapply_glossary.py:85` — info: `_vouched_path` is duplicated verbatim in `tools/reapply_glossary.py:85` and `tools/reopen_for_signs.py:71` (35 lines each). Keeping it in both tools respected `Owns:` since `common.py` is owned elsewhere; consider lifting it into `common.py` in a follow-up.
+3. [C7] `state_store.py:555` — info: `_has_state_rows` checks `episodes` and `artifacts` only, not `spend_entries` (which has no FK to `episodes` and is not root-scoped), so an unbound database holding only `spend_entries` rows still auto-binds on `import --apply` (reproduced). Matches the docstring wording and poses no episode-row destruction risk.
+
 ## Result
 
 - **R1 fixed (`state_store.py`, `docs/wiki/Reference.md`, `changelog.d/state-tools.md`).** `_check_or_bind_root` binds an unbound database only on `import --apply` when it is empty; `prune` and `export` refuse an unbound database that holds episodes or artifacts (both dry-run and apply) instead of binding it to the requested root. A new explicit `bind ROOT` command establishes the root for a pre-upgrade database that already holds state and refuses to rebind a database bound to another root. Existing state: a pre-upgrade unbound database with rows is no longer mutated by `prune --apply` or `export --apply`; its rows and sidecar files stay untouched and no `store_meta` binding is written, while an operator can establish the root with `bind ROOT`. Tests added in `tests/test_state_store_migrate.py` failed before the fix (unbound prune deleted rootA rows and bound rootB, unbound export wrote rootA state under rootB, and `bind` was missing) and pass now.
