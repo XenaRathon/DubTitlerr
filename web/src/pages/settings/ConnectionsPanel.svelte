@@ -50,7 +50,7 @@
   const label = (c: Connection, i: number) => c.name || String(i);
   const fieldError = (c: Connection, i: number, field: string) =>
     errors[`connections.${label(c, i)}.${field}`] ?? '';
-  const savedCopy = (c: Connection) => saved.find((s) => s.name === c.name);
+  const savedCopy = (c: Connection) => (c.saved ? saved.find((s) => s.name === c.name) : undefined);
   /** A connection can be tested only as the server holds it: unedited and already saved. */
   const testable = (c: Connection) => {
     const s = savedCopy(c);
@@ -126,7 +126,7 @@
           id={`conn-${i}-name`}
           type="text"
           value={c.name}
-          readonly={Boolean(savedCopy(c))}
+          readonly={Boolean(c.saved)}
           autocomplete="off"
           spellcheck="false"
           oninput={(e) => update(i, { name: e.currentTarget.value })}

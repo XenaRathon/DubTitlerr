@@ -879,6 +879,7 @@
       void save();
       return;
     }
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (input || showHelp || !authenticated || saving || loading) return;
     const key = e.key.toLowerCase();
     if (key === 'j' || key === 'arrowdown') {

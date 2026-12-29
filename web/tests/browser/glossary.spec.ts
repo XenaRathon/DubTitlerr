@@ -144,6 +144,26 @@ test.describe('glossary editor on the fixture server', () => {
     await expect(page.getByText('No terms match.')).toBeVisible();
   });
 
+  test('a failed show switch shows the error and no terms from the previous show', async ({ page }) => {
+    await openGlossary(page);
+    await add(page, 'Nami');
+    await expect(row(page, 'Nami')).toBeVisible();
+    await page.route(/\/api\/glossary\?show=/, (route) => {
+      const url = new URL(route.request().url());
+      if (url.searchParams.get('show') === 'Paper Moon')
+        return route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'glossary file is corrupt' }),
+        });
+      return route.continue();
+    });
+    await page.getByLabel('Show', { exact: true }).selectOption('Paper Moon');
+    await expect(page.getByRole('alert')).toContainText('glossary file is corrupt');
+    await expect(page.getByRole('cell', { name: 'Nami', exact: true })).toHaveCount(0);
+    await expect(page.getByText('No terms match.')).toBeVisible();
+  });
+
   test('adds a name, edits it, and the saved list shows each change', async ({ page }) => {
     await openGlossary(page);
     await add(page, 'Nami');
