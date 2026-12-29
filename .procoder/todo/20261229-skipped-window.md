@@ -71,3 +71,44 @@ Stays 4 (not bumped). `common.py`'s rule bumps for decoder-affecting changes; th
 - Title-line matching uses `SHOW_NAME` (or the glossary's show name) with the year and TVDB suffix stripped; a sentence that merely mentions the show name stays.
 - Merge protects whole existing segment spans, not only their words, so recovered words can never be inserted inside an existing segment (which would also break word order for wordless or sparse segments).
 - No qc schema bump: rejected slices count as `empty`, and stretches longer than the single-window bound count as `capped`; a separate counter would require schema 7 and is not needed for the recovery totals.
+
+### Offline tuning (2026-12-29, on top of 7a050fc0)
+
+**One change:** a recovered segment that is only "thank you", "you" or "the end" is now rejected (`generate.py`, `SKIP_WINDOW_STOCK_PHRASES`, new parametrised test, changelog). Ranking, the 2-slice / 60 s cap and every threshold are unchanged. The GPU cost stated above (16-26 s) is superseded by the figures below.
+
+**Method:** a throwaway replay outside the repo ran the module's own ranking and merge gates on the raw captured segments of 7 episodes (E0-E6, in capture filename order). The held-out captures were not opened. 259 segments were labelled from text alone, with no audio: 17 clear speech, 73 unsure, 169 non-speech (lyrics, theme lines, sign-offs, credits, grunts, gibberish). Recall is against speech the captures surfaced, not all speech in the episodes.
+
+**Gates, every stretch attempted:**
+
+|        | clear | unsure | non-speech | precision / recall, unsure excluded | precision / recall, unsure as speech |
+| ------ | ----- | ------ | ---------- | ----------------------------------- | ------------------------------------ |
+| before | 17    | 25     | 24         | 0.41 / 1.00                         | 0.64 / 0.47                          |
+| after  | 17    | 25     | 5          | 0.77 / 1.00                         | 0.89 / 0.47                          |
+
+- The 5 that still pass are 3 song-lyric segments, 1 theme-song line and 1 bare "goodbye". No gate tried removes the lyrics without costing speech.
+- `avg_logprob` swept from -1.0 to -0.45: clear speech survives to -0.5, but from -1.0 to -0.6 (with the phrase gate) it removes 19 unsure segments and only 2 non-speech ones. Kept at -1.0.
+- `no_speech_prob` was about 1e-9 or lower on every captured segment, so that gate never fires here. Tighter compression-ratio limits removed at most 1 more non-speech segment and lost 5 unsure ones; seconds-per-word limits gave no gain.
+- The phrase list does not change if any one episode is left out: each of "thank you" and "you" occurs in at least two.
+
+**Cap and ranking, after the gate change** (GPU seconds are the captured per-slice figures, extra per episode):
+
+| slices         | clear speech of 17, ranking without neighbours | best / worst case with neighbours | mean GPU s | worst GPU s |
+| -------------- | ---------------------------------------------- | --------------------------------- | ---------- | ----------- |
+| 1              | 7                                              | 8 / 0                             | 19         | 74          |
+| 2              | 7                                              | 16 / 0                            | 32         | 79          |
+| 3              | 7                                              | 16 / 0                            | 40         | 83          |
+| 4              | 7                                              | 16 / 0                            | 50         | 93          |
+| 6              | 8                                              | 16 / 7                            | 67         | 109         |
+| all up to 34 s | 17                                             | 17 / 17                           | 190        | 597         |
+
+- At the chosen 2 slices, without neighbours: clear 7, unsure 2, non-speech 1 (3 before the change).
+- **Unverified:** the captures hold no main-pass segments, so the window-skip geometry ranking cannot be replayed except on E4, where real neighbours rank the known skipped stretch first and all 4 of its lines survive. The best and worst columns bound the other six; the true figure is somewhere between.
+- Tried and not adopted: ranking by closeness to a target stretch length. It looked good fitted on all episodes (12 of 17 at 2 slices, half the GPU), but leave-one-episode-out gave 3 of 17 at 2 slices. There are only 5 speech-bearing stretches, too few to fit an order. Trying leading and trailing stretches last made no material difference.
+- Budget 60/90/120 s and maximum length 34/36/50 s did not improve on 60 s and 34 s.
+- A real "thank you" that stands alone as its own segment inside a recovered slice is now lost. Main-pass lines are unaffected.
+
+**Escalations**
+
+- To validate the ranking and cap: capture the main-pass segments for the other six episodes. Without them the choice of 2 slices rests on one episode.
+- Idea only, not implemented: slice cost varies widely (up to 74 s for one slice), probably from temperature fallback (unverified). Limiting it on recovery slices would break the "same options" requirement, so it needs a decision.
+- `hallucination.py` and `asr_result.py` were changed by earlier commits on this branch but are outside `Owns:`. This change does not touch them.

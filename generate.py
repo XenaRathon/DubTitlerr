@@ -1758,9 +1758,10 @@ SKIP_WINDOW_MIN_GAP_SECONDS = 10.0
 # after a short one (measured 30.00 s and 33.8 s start-to-start), so that geometry ranks first;
 # bounded stretches of 20 s or more next, short bounded stretches after; a stretch longer than
 # 34 s cannot come from one 30 s window and is not attempted. Cap: 2 slices and 60 s of audio per
-# episode. Measured recovery cost was 8.0-13.1 GPU s per attempted slice (0.39-0.63 GPU s per
-# audio second), so 2 slices cost about 16-26 s extra, 18-29% of a 24-minute episode's normal
-# ~89 s GPU (GTX 1060 bakeoff, large-v3-turbo int8), against 36-59% for the old 4-slice cap.
+# episode. Offline replay of uncapped captures (2026-12-29, 7 episodes): 2 slices cost a mean of
+# 32 s of GPU and at worst 79 s per episode, against ~89 s for a normal 24-minute episode (GTX 1060
+# bakeoff, large-v3-turbo int8). A 3rd and 4th slice added 18 s mean and no clear speech in this
+# order. The captures lack main-pass neighbours, so the geometry ranking is checked on one episode only.
 SKIP_WINDOW_MAX_RECOVERIES = 2
 SKIP_WINDOW_MAX_AUDIO_SECONDS = 60.0
 SKIP_WINDOW_MAX_GAP_SECONDS = 34.0
@@ -1819,6 +1820,11 @@ SKIP_WINDOW_FILLER_WORDS = frozenset(
         "ngh",
     }
 )
+# Whole-segment stock phrases whisper emits over silence or music, rejected in recovered slices only.
+# Offline replay (2026-12-29, 7 captured episodes, every stretch): 19 of the 24 non-speech segments
+# that passed the other gates were one of these, and no speech segment was. avg_logprob did not
+# separate them (-0.24 to -0.99), so tightening it lost unsure dialogue first.
+SKIP_WINDOW_STOCK_PHRASES = frozenset({"thank you", "you", "the end"})
 _SKIP_WINDOW_EPS = 1e-6
 _SKIP_WINDOW_STATS: dict[str, dict] = {}
 
@@ -1933,10 +1939,13 @@ def _skip_window_show_name():
 def _recovered_segment_usable(seg, show_name=None):
     """Strict gates for one recovered segment: real words, plausible timing, the normal
     hallucination drop rules (blocklist, CJK in the English dub, repetition), plus the strict
-    recovery-only gates: confidence limits, credits, foreign script, repeated filler, title line."""
+    recovery-only gates: stock phrases, confidence limits, credits, foreign script, repeated filler,
+    title line."""
     text = _recovered_segment_text(seg)
     tokens = re.findall(r"[a-z0-9']+", text.lower())
     if not tokens or all(_filler_token(t) for t in tokens):
+        return False
+    if " ".join(tokens) in SKIP_WINDOW_STOCK_PHRASES:
         return False
     if hallucination.drop_reason({"text": text}):
         return False

@@ -651,3 +651,17 @@ def test_a_recovered_show_title_line_is_dropped_but_a_sentence_mentioning_it_is_
     assert generate.process(video) == "ok"
     words = json.loads((tmp_path / "ep.dubtitles.words.json").read_text())["words"]
     assert [w["text"] for w in words] == [" La.", " I", " watched", " The", " Invented", " Show", " yesterday.", " Next."]
+
+
+@pytest.mark.parametrize("stock", ["Thank you.", "You", "The End"])
+def test_a_bare_stock_phrase_is_dropped_but_a_sentence_containing_it_is_kept(monkeypatch, tmp_path, stock):
+    recovered = [
+        _Segment(5.0, 6.0, [_Word(" " + stock, 5.0, 6.0)]),
+        _Segment(7.0, 8.0, [_Word(" Thank", 7.0, 7.3), _Word(" you,", 7.3, 7.6), _Word(" captain.", 7.6, 8.0)]),
+    ]
+    model = _SkipModel(_base_segments(), recovered)
+    video, _video_path = _wire_process(monkeypatch, tmp_path, model, duration=31.0)
+
+    assert generate.process(video) == "ok"
+    words = json.loads((tmp_path / "ep.dubtitles.words.json").read_text())["words"]
+    assert [w["text"] for w in words] == [" La.", " Thank", " you,", " captain.", " Next."]
