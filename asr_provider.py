@@ -98,7 +98,7 @@ _UNBILLED_TRANSPORT_KINDS = frozenset(
     }
 )
 _UNBILLED_PREFIX_RES = (
-    re.compile(r"^gemini api request failed \(http \d", re.IGNORECASE),  # non-200 reply before any chunk
+    re.compile(r"^gemini api request failed \(http \d", re.IGNORECASE),  # non-200 reply with no earlier billed chunk
     re.compile(r"^gemini \S+ audio encode failed", re.IGNORECASE),  # local encode, no request sent
     re.compile(r"^gemini chunk request .* inline cap", re.IGNORECASE),  # refused before sending
     re.compile(r"^asr provider .+ has no api key$", re.IGNORECASE),  # config, no request sent
@@ -273,9 +273,10 @@ class ASRProvider(ABC):
         """Invoke one provider request with the shared spending ledger, pre-checks and typed error boundary.
 
         The reservation is durable before the request is sent and kept when the request
-        fails, covering retries, possibly-billed failures and the setup test clip. A
-        refund/actual-cost update that cannot be written is warned about and leaves the
-        reservation in place instead of dropping the already-billed result. Providers
+        fails, covering retries, possibly-billed failures and the setup test clip; a failure
+        classified as unbilled releases it. A refund/actual-cost update that cannot be written
+        is warned about and leaves the reservation in place instead of dropping the
+        already-billed result. Providers
         must report ``ASRResult.cost_usd=None`` (not ``0.0``) when the actual cost is
         unknown; zero and non-numeric values keep the estimated reservation."""
         reservation = None

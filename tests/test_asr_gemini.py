@@ -517,6 +517,57 @@ def test_missing_usage_keeps_the_estimated_reservation_instead_of_zero(tmp_path,
     assert spend_ledger.monthly_spend_usd() == pytest.approx(provider.estimate_cost(request), abs=1e-9)
 
 
+@pytest.mark.parametrize("later_failure", ["http_429", "encode", "inline_cap", "transport_reset"])
+def test_a_failure_after_a_billed_chunk_without_usage_keeps_the_reservation(tmp_path, monkeypatch, later_failure):
+    monkeypatch.setenv("GEMINI_API_KEY", SECRET)
+    wav = _write_wav(tmp_path / "long.wav", seconds=850.0, rate=100, quiet_s=(500.0, 501.0))
+    first = _timed_doc("a", [("a", 0.1, 0.2)], usage=False)
+    encode_calls = []
+
+    if later_failure == "http_429":
+        transport = FakeTransport(
+            first,
+            (429, {}, json.dumps({"error": {"message": "quota exhausted"}}).encode("utf-8")),
+        )
+        encode = _fake_encode
+    elif later_failure == "transport_reset":
+        transport = FakeTransport(first, ConnectionResetError("reset while reading the reply"))
+        encode = _fake_encode
+    elif later_failure == "encode":
+        transport = FakeTransport(first)
+
+        def encode(path, codec, bitrate=None):
+            encode_calls.append(codec)
+            if len(encode_calls) > 1:
+                raise asr_provider.ASRProviderError(f"Gemini {codec} audio encode failed: no ffmpeg")
+            return _fake_encode(path, codec, bitrate)
+    else:
+        monkeypatch.setattr(_mod(), "INLINE_MAX_BYTES", 2000)
+        transport = FakeTransport(first)
+
+        def encode(path, codec, bitrate=None):
+            encode_calls.append(codec)
+            return b"A" if len(encode_calls) == 1 else b"X" * 3000
+
+    provider = _gemini(transport, encode=encode)
+    request = _request(wav, duration_seconds=850.0)
+
+    with pytest.raises(asr_provider.ASRProviderError) as raised:
+        provider.run(request)
+
+    assert asr_provider.failure_may_be_billed(raised.value) is True
+    assert generate._hosted_failure_billed(raised.value) is True
+    estimate = provider.estimate_cost(request)
+    assert estimate > 0
+    assert spend_ledger.monthly_spend_usd() == pytest.approx(estimate, abs=1e-9)
+    with spend_ledger._locked(spend_ledger.ledger_path()):
+        entries = spend_ledger._read_ledger(spend_ledger.ledger_path())["entries"]
+    assert len(entries) == 1
+    assert entries[0]["status"] == "failed"
+    assert entries[0]["amount_usd"] == pytest.approx(estimate, abs=1e-9)
+    assert len(transport.calls) == (2 if later_failure in {"http_429", "transport_reset"} else 1)
+
+
 def test_the_monthly_limit_refuses_a_gemini_request_before_it_is_sent(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", SECRET)
     monkeypatch.setenv("ASR_MONTHLY_LIMIT_USD", "0.01")

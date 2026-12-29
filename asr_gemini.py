@@ -827,6 +827,7 @@ class GeminiProvider(asr_provider.ASRProvider):
         segments: list[asr_result.ASRSegment] = []
         total_cost = 0.0
         billed_cost = 0.0
+        earlier_chunk_billed = False
         cost_known = True
         with tempfile.TemporaryDirectory(prefix="gemini-chunks-") as work_dir:
             chunks = chunk_wav(request.audio_path, work_dir)
@@ -875,15 +876,23 @@ class GeminiProvider(asr_provider.ASRProvider):
                         cost_known = False
                     else:
                         total_cost += cost
+                    earlier_chunk_billed = True
             except asr_provider.ASRProviderError as exc:
                 if billed_cost > 0:
                     exc.cost_usd = max(getattr(exc, "cost_usd", None) or 0.0, billed_cost)
+                elif earlier_chunk_billed:
+                    # An earlier chunk's HTTP 200 reply may have billed even when its
+                    # usageMetadata was absent, so a later failure keeps the estimate.
+                    raise asr_provider.ASRProviderError(
+                        f"Gemini request failed after an earlier billed chunk: {self._redact(str(exc))}",
+                        cost_usd=getattr(exc, "cost_usd", None),
+                    ) from None
                 raise
             except Exception as exc:
-                if billed_cost > 0:
+                if billed_cost > 0 or earlier_chunk_billed:
                     raise asr_provider.ASRProviderError(
                         f"Gemini request failed after an earlier billed chunk ({type(exc).__name__})",
-                        cost_usd=billed_cost,
+                        cost_usd=billed_cost if billed_cost > 0 else None,
                     ) from None
                 raise
         return asr_result.ASRResult(
