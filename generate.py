@@ -1752,9 +1752,27 @@ def _segs_to_words(segs):
 # old-signature gap in the library scan (11.12 s), covers wider seeks, and the issue ep
 # has 11 stretches >= 10 s in 24 min (vs 7 >= 15 s and 30 >= 5 s).
 SKIP_WINDOW_MIN_GAP_SECONDS = 10.0
-SKIP_WINDOW_MAX_RECOVERIES = 4
-SKIP_WINDOW_MAX_AUDIO_SECONDS = 120.0
+# Ranking and cap evidence (realrun2 2026-12-29): 4 slices / 120 s attempted in time order spent
+# 32.1-52.5 GPU s per episode on 11-17 stretches, mostly songs and silence, and capped the real
+# skipped windows later in the episode. A skipped window makes the next segment start 30-34 s
+# after a short one (measured 30.00 s and 33.8 s start-to-start), so that geometry ranks first;
+# bounded stretches of 20 s or more next, short bounded stretches after; a stretch longer than
+# 34 s cannot come from one 30 s window and is not attempted. Cap: 2 slices and 60 s of audio per
+# episode. Measured recovery cost was 8.0-13.1 GPU s per attempted slice (0.39-0.63 GPU s per
+# audio second), so 2 slices cost about 16-26 s extra, 18-29% of a 24-minute episode's normal
+# ~89 s GPU (GTX 1060 bakeoff, large-v3-turbo int8), against 36-59% for the old 4-slice cap.
+SKIP_WINDOW_MAX_RECOVERIES = 2
+SKIP_WINDOW_MAX_AUDIO_SECONDS = 60.0
+SKIP_WINDOW_MAX_GAP_SECONDS = 34.0
+SKIP_WINDOW_MIN_CANDIDATE_SECONDS = 20.0
+SKIP_WINDOW_SHORT_SEGMENT_SECONDS = 10.0
 SKIP_WINDOW_MAX_SECONDS_PER_WORD = 2.5
+# Strict confidence gates for recovered slices only: faster-whisper's default no_speech threshold
+# (0.6), half the decode log_prob threshold (0.9 margin above the measured real recovered lines at
+# -0.36 to -0.42), and whisper's default compression_ratio_threshold (2.4).
+SKIP_WINDOW_MAX_NO_SPEECH_PROB = 0.6
+SKIP_WINDOW_MIN_AVG_LOGPROB = -1.0
+SKIP_WINDOW_MAX_COMPRESSION_RATIO = 2.4
 SKIP_WINDOW_FILLER_WORDS = frozenset(
     {
         "ah",
@@ -1867,14 +1885,66 @@ def _filler_token(token):
     return re.sub(r"(.)\1+", r"\1", token) in SKIP_WINDOW_FILLER_WORDS
 
 
-def _recovered_segment_usable(seg):
-    """Strict gates for one recovered segment: real words, plausible timing, and the normal
-    hallucination drop rules (blocklist, CJK in the English dub, repetition)."""
+def _skip_window_rank(gap, intervals):
+    """Sort key for one gap: lower ranks are more likely to hold speech skipped by a decoder
+    window. ``intervals`` is ``_speech_intervals(segments)``."""
+    gap_start, gap_end = gap
+    length = gap_end - gap_start
+    if length > SKIP_WINDOW_MAX_GAP_SECONDS + _SKIP_WINDOW_EPS:
+        tier = 4  # one 30 s window cannot skip this much: song, silence or action
+    else:
+        prev = max((iv for iv in intervals if iv[1] <= gap_start + _SKIP_WINDOW_EPS), default=None, key=lambda iv: iv[1])
+        nxt = min((iv for iv in intervals if iv[0] >= gap_end - _SKIP_WINDOW_EPS), default=None, key=lambda iv: iv[0])
+        if prev is not None and nxt is not None and 30.0 - _SKIP_WINDOW_EPS <= nxt[0] - prev[0] <= 34.0 + _SKIP_WINDOW_EPS:
+            tier = 0 if prev[1] - prev[0] <= SKIP_WINDOW_SHORT_SEGMENT_SECONDS else 1
+        elif length >= SKIP_WINDOW_MIN_CANDIDATE_SECONDS:
+            tier = 2
+        else:
+            tier = 3
+    return (tier, gap_start)
+
+
+def _rank_skipped_window_gaps(segments, gaps):
+    """The detected gaps ordered by how likely each is to hide speech skipped by a window."""
+    intervals = _speech_intervals(segments)
+    return sorted(gaps, key=lambda gap: _skip_window_rank(gap, intervals))
+
+
+def _skip_window_confidence_rejects(seg):
+    """Strict confidence gates for a recovered segment (unknown values do not fire)."""
+
+    def known(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    nsp = getattr(seg, "no_speech_prob", None)
+    if known(nsp) and nsp > SKIP_WINDOW_MAX_NO_SPEECH_PROB:
+        return True
+    lp = getattr(seg, "avg_logprob", None)
+    if known(lp) and lp < SKIP_WINDOW_MIN_AVG_LOGPROB:
+        return True
+    cr = getattr(seg, "compression_ratio", None)
+    return known(cr) and cr > SKIP_WINDOW_MAX_COMPRESSION_RATIO
+
+
+def _skip_window_show_name():
+    return os.environ.get("SHOW_NAME", "") or GLOSS.get("show", "")
+
+
+def _recovered_segment_usable(seg, show_name=None):
+    """Strict gates for one recovered segment: real words, plausible timing, the normal
+    hallucination drop rules (blocklist, CJK in the English dub, repetition), plus the strict
+    recovery-only gates: confidence limits, credits, foreign script, repeated filler, title line."""
     text = _recovered_segment_text(seg)
     tokens = re.findall(r"[a-z0-9']+", text.lower())
     if not tokens or all(_filler_token(t) for t in tokens):
         return False
     if hallucination.drop_reason({"text": text}):
+        return False
+    if hallucination.is_credit_line(text) or hallucination.has_foreign_script(text):
+        return False
+    if hallucination.is_repeated_filler(text) or hallucination.is_show_title_line(text, show_name):
+        return False
+    if _skip_window_confidence_rejects(seg):
         return False
     word_bounds = [b for w in (getattr(seg, "words", None) or []) for b in [_seg_bounds(w)] if b is not None]
     if word_bounds:
@@ -1887,13 +1957,13 @@ def _recovered_segment_usable(seg):
     return span > 0 and span / len(tokens) <= SKIP_WINDOW_MAX_SECONDS_PER_WORD
 
 
-def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end):
+def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end, show_name=None):
     """Merge usable recovered segments into the episode result without overlap or duplicates."""
     existing_ranges = _speech_intervals(existing_segments)
     kept_ranges = []
     added = []
     for seg in recovered.segments:
-        if not _recovered_segment_usable(seg):
+        if not _recovered_segment_usable(seg, show_name):
             continue
         seg_words = list(seg.words or [])
         if seg_words:
@@ -1931,6 +2001,7 @@ def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end):
                     avg_logprob=seg.avg_logprob,
                     no_speech_prob=seg.no_speech_prob,
                     words=kept,
+                    compression_ratio=getattr(seg, "compression_ratio", None),
                 )
             )
             continue
@@ -1958,6 +2029,7 @@ def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end):
                 avg_logprob=seg.avg_logprob,
                 no_speech_prob=seg.no_speech_prob,
                 words=[],
+                compression_ratio=getattr(seg, "compression_ratio", None),
             )
         )
         kept_ranges.append((cs, ce))
@@ -1980,8 +2052,12 @@ def _recover_skipped_windows(result, wav, audio_duration, model):
         segments = list(result.segments)
         attempted = 0
         budget = SKIP_WINDOW_MAX_AUDIO_SECONDS
-        for gap_start, gap_end in gaps:
+        show_name = _skip_window_show_name()
+        for gap_start, gap_end in _rank_skipped_window_gaps(segments, gaps):
             length = gap_end - gap_start
+            if length > SKIP_WINDOW_MAX_GAP_SECONDS + _SKIP_WINDOW_EPS:
+                stats["capped"] += 1
+                continue
             if attempted >= SKIP_WINDOW_MAX_RECOVERIES or length > budget + _SKIP_WINDOW_EPS:
                 stats["capped"] += 1
                 continue
@@ -1993,7 +2069,7 @@ def _recover_skipped_windows(result, wav, audio_duration, model):
                 stats["failed"] += 1
                 log(f"  skip window: recovery failed at {gap_start:.2f}-{gap_end:.2f}s ({type(e).__name__})")
                 continue
-            merged, added = _merge_recovered_segments(segments, recovered, gap_start, gap_end)
+            merged, added = _merge_recovered_segments(segments, recovered, gap_start, gap_end, show_name)
             if added:
                 segments = merged
                 stats["recovered"] += 1
