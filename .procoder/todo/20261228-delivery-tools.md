@@ -21,3 +21,31 @@ Read the repo AGENTS.md first. Fix GitHub issues #373, #388, #389 and #399 on Xe
 - [ ] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+## Result
+
+All four issues are fixed with tests that fail on the base commit. The full Python suite exits 0 and `procoder check` reports 0 blocking. No version bumped, no box ticked.
+
+### Changes and effect on processed episodes
+
+- **#373** (`mux.py`, `tests/test_mux.py`): mux mode refuses (`refused`, `target-exists`) when `<stem>.mkv` is a different file from the source, before the delivery-state check and again just before the replace. Already processed episodes: not changed by this fix; an `.mkv` that was already overwritten is not restored. The `refused` stage is recorded on the stem both videos share.
+- **#388** (`recreate_srt.py`, `tools/recover_dub_srt.py`, `tests/test_delivery_after_rebuild.py`): both tools write the `.srt` atomically, write the pending marker and drop the stamp; an older `.ass` or recorded sidecar is kept as `.bak`. Already processed episodes: files stranded by earlier runs stay stranded, because both tools skip an existing `.srt`. To requeue one, move that `.srt` aside and rerun the tool.
+- **#389** (`tools/reclaim_orphans.py`, `tests/test_reclaim_orphans.py`): the recorded sidecar and delivered copy follow the rename, the stamp records the new name, and a refused run exits 1. Already processed episodes: a stamp the old tool already moved is no longer an orphan, so a rerun does not find it; a subtitle left under the old name needs a manual rename.
+- **#399** (`review_requests.py`, `tests/test_review_requests.py`): a request file that is valid JSON but not an object moves to `failed/` and is logged in `failed/rejected.log`. Already processed episodes: none affected.
+- `changelog.d/delivery-tools.md`: one entry per issue.
+
+### Verification
+
+All commands ran with `PYTEST_XDIST_AUTO_NUM_WORKERS=6`, except the first, partial full-suite runs made before that instruction arrived.
+
+- Red (criterion 1): the four changed test files, copied into a detached worktree of the base commit, fail for each of the four issues; the controls pass there.
+- The `recreate_srt` tests fail on the base partly because `main()` did not exist. Checked separately: the base script leaves the episode `delivered` with no pending marker.
+- Green (criteria 1 and 3): the four files pass; `python -m pytest -q` (in `.venv`) exits 0.
+- Gate (criterion 3): `PATH="$PWD/.venv/bin:$PATH" procoder check`: exit 0, 0 blocking.
+
+### Escalations
+
+- `gh` returned HTTP 401, so the issue texts were not read. Worked from rows 21, 37, 38 and 48 of the audit and the two verification files.
+- Outside `Owns:`: `common.find_video` resolves a stem to one video, so `ep.mp4` and `ep.mkv` still share stamp, marker and stage records.
+- `procoder check` without `.venv/bin` on PATH reported `python tests: FAILED`; I did not read the cause.
+- Seen in a full run, unverified whether it predates this branch: `tests/test_repair_transport_retry.py:267` raises `IndexError` in a server thread (a warning, not a failure).

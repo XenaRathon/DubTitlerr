@@ -9,7 +9,7 @@ import sys
 
 import common
 import reflow
-from common import ts_srt
+from common import STAMP_SUFFIX, ts_srt, write_pending
 
 CONF_SUFFIX = ".dubtitles.conf.json"
 
@@ -35,14 +35,51 @@ def recreate(conf: str) -> str | None:
     # here -- same defect, same fix as repair.py's srt rewrite. Without it every episode
     # recreated this way ships as unwrapped single lines.
     srt = common.out_for(stem + ".eng.dubtitles.srt")
-    with open(srt, "w") as f:
+
+    def render(f):
         for i, c in enumerate(d, 1):
             f.write(f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{reflow.wrap_balance(c['text'])}\n\n")
+
+    common.atomic_write(srt, render)
     return srt
 
 
-if __name__ == "__main__":
-    for conf in sys.argv[1:]:
+def _keep_as_backup(path: str) -> None:
+    bak, n = path + ".bak", 0
+    while os.path.lexists(bak):
+        n += 1
+        bak = f"{path}.bak.{n}"
+    os.rename(path, bak)
+    common.log(f"  NOTE: kept the older {os.path.basename(path)} as {os.path.basename(bak)}")
+
+
+def queue_for_delivery(stem: str, srt: str) -> bool:
+    """Make the next merge pass deliver a just-rebuilt ``srt``: bind a pending marker to the video, then drop the stamp.
+    For the standalone tools only; reopen_for_signs does its own. False (stamp kept) when there is no video or no marker.
+
+    An older .ass, which mux would prefer over ``srt``, and the file the stamp says was delivered are kept as .bak."""
+    video = common.find_video(stem)
+    if video is None or not write_pending(stem, video=video):
+        common.log(f"  WARNING: {os.path.basename(srt)} is written but NOT queued for delivery (no video or no marker)")
+        return False
+    stamp = stem + STAMP_SUFFIX
+    delivered = common.recorded_sidecar_path(stem, common.read_stamp(stamp))
+    older = [common.out_path(stem + ".eng.dubtitles.ass"), stem + ".eng.dubtitles.ass", delivered]
+    for path in dict.fromkeys(p for p in older if p and p != srt):
+        if os.path.exists(path):
+            _keep_as_backup(path)
+    if os.path.exists(stamp):
+        os.remove(stamp)  # last: until here a failure leaves the old delivery on record
+    return True
+
+
+def main(confs: list[str]) -> None:
+    for conf in confs:
         out = recreate(conf)
         if out:
             print("recreated", os.path.basename(out))
+            queue_for_delivery(common.media_path(conf)[: -len(CONF_SUFFIX)], out)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

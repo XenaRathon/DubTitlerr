@@ -2033,3 +2033,48 @@ def test_handle_delete_request_route(tmp_path):
         "DELETE", "/api/requests/20261012T100000.000000Z-00000000", {}, requests_dir=str(req_dir), anime_root=str(anime_root)
     )
     assert status == 404
+
+
+# --- #399: a request file that is JSON but not an object ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("payload", ["[]", '"note"', "7", "null"])
+def test_next_moves_a_non_object_file_aside_and_finds_the_real_request(tmp_path, capsys, payload):
+    (tmp_path / "00-notes.json").write_text(payload)
+    (tmp_path / "99-real.json").write_text('{"status": "pending"}')
+
+    assert review_requests.next_pending(str(tmp_path)) == str(tmp_path / "99-real.json")
+
+    assert (tmp_path / "failed" / "00-notes.json").read_text() == payload
+    assert not (tmp_path / "00-notes.json").exists()
+    captured = capsys.readouterr()
+    assert "00-notes.json" in captured.err and captured.out == ""
+    assert "00-notes.json" in (tmp_path / "failed" / "rejected.log").read_text()
+
+
+def test_create_moves_a_non_object_file_aside(tmp_path):
+    anime = tmp_path / "anime"
+    (anime / "Lantern Keep").mkdir(parents=True)
+    rdir = tmp_path / "requests"
+    rdir.mkdir()
+    (rdir / "00-notes.json").write_text("[]")
+
+    status, _ = review_requests.create({"show": "Lantern Keep"}, anime_root=str(anime), requests_dir=str(rdir))
+
+    assert status == 201
+    assert (rdir / "failed" / "00-notes.json").exists()
+
+
+def test_recover_moves_a_non_object_running_file_aside_and_keeps_going(tmp_path, monkeypatch):
+    monkeypatch.setenv("REQUESTS_DIR", str(tmp_path))
+    (tmp_path / "00-notes.running").write_text("[]")
+    (tmp_path / "99-real.running").write_text('{"id": "99-real", "status": "running"}')
+    (tmp_path / "failed").mkdir()
+    (tmp_path / "failed" / "00-notes.json").write_text("an earlier rejection")
+
+    review_requests.recover_running(str(tmp_path))
+
+    assert not list(tmp_path.glob("*.running"))
+    assert (tmp_path / "failed" / "00-notes.json").read_text() == "an earlier rejection"
+    assert (tmp_path / "failed" / "00-notes.1.json").read_text() == "[]"
+    assert (tmp_path / "failed" / "99-real.json").exists()
