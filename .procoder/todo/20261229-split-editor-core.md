@@ -40,8 +40,8 @@ The split and word-move core is in place and committed on `feat/split-editor-cor
 
 ### Evidence
 
-- **Split and word-move tests (gaps, neighbours, limits, missing word timings):** tests written first and seen failing; `python -m pytest tests/test_split_edit.py` gives 88 passed. Full suite on `19a93b4b` with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8106 passed, 1 skipped, exit 0.
-- **`procoder check`:** with the main checkout's `.venv/bin` on `PATH` and semgrep 1.182.0, `--paths-from` the three changed files exits 0: 2 clean, 0 unformatted, 0 unchecked, 1 out of scope (`Dockerfile.builder`), 0 blocking.
+- **Split and word-move tests (gaps, neighbours, limits, missing word timings):** tests written first and seen failing (the 1 ms short card and the no-room-anywhere split passed before the review fixes and are regression guards); `python -m pytest tests/test_split_edit.py` gives 88 passed. Full suite on `19a93b4b` with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: 8106 passed, 1 skipped, exit 0. It prints a thread-exception warning from `tests/test_repair_transport_retry.py:267`, a file this branch does not touch.
+- **`procoder check`:** `printf 'split_edit.py\ntests/test_split_edit.py\nDockerfile.builder\n' | PATH=../DubTitlerr/.venv/bin:$PATH PYTEST_XDIST_AUTO_NUM_WORKERS=8 procoder check --paths-from -` exits 0: 2 clean, 0 unformatted, 0 unchecked, 1 out of scope (`Dockerfile.builder`), 0 blocking. A logging shim on `semgrep` showed the gate calling it on the three files, exit 0 (semgrep 1.182.0). Without the `.venv/bin` entry the same command fails with `python tests: FAILED`, so the Python tests are part of this run.
 - **Randomised check** (throwaway script, 150,000 splits and 150,000 estimated moves on millisecond times, weighted to exact minimum room and very short cards): no short or inverted part where the card had room, nothing outside the window, no outer-time change, and no inverted card on a move where the pair spanned over 90 ms.
 - **Unverified:** word matching against a real conf/words pair; the repo has no such fixture. The case found by reading (conf source times are rounded to ms, `generate.py:1396`; word times are not) is tested.
 
@@ -60,6 +60,7 @@ The split and word-move core is in place and committed on `feat/split-editor-cor
 - **Judgement call:** I added `over_max_dur` for a joined card longer than 7 s (a move across a long silence), which is not one of the three card limits in the task. Split parts that use a long gap have no such rule.
 - **Judgement call:** the card giving up words is not blamed for a text limit it already broke; `under_min_dur` is always checked.
 - **Outside `Owns:`:** `card_split.card_words` callers pass times straight from conf.json, so the same rounding can drop an edge word there (read from the code, not reproduced).
+- **Review environment:** this worktree has no `.venv`, so a seat that runs the gate without the main checkout's `.venv/bin` on `PATH` gets `python tests: FAILED`; the critic also reported semgrep missing from its `PATH`.
 - **Access:** `with-secret GH_TOKEN=GITHUB_PAT` returned 403 for this seat. I read issue #308 and its comments through GitHub's public API without a token.
 - There is no plain `Dockerfile` in the repo, only `Dockerfile.builder`.
 - No `changelog.d/` fragment: nothing is user-visible until the page exists.
