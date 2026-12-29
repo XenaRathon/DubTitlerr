@@ -26,7 +26,7 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 
 ## Result
 
-**Outcome:** #354, #355 and #356 are fixed on `fix/review-data`, each with regression tests that failed before the fix; the 7,702-test Python suite and the procoder gate pass. No version bump.
+**Outcome:** #354, #355 and #356 are fixed on `fix/review-data`, each with regression tests that failed before the fix; the Python suite and the procoder gate pass. No version bump. Critic's findings F1 to F4 on `f8d21f7` are fixed; F5 needed no change and its leftover is under Escalations.
 
 ### What changed
 
@@ -34,15 +34,22 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
   - #355: added `StoreError` and `load_strict()`: an absent store still loads as `{}`, but a file that exists and cannot be read, parsed, recursed or shaped as a JSON object raises instead of returning `{}`. Tolerant `load()` keeps returning `{}` for readers and now logs the damaged path to stderr.
   - #355: `save()` fsyncs the temp file and directory before/around `os.replace` and keeps the previous file as `<show>.json.prev` on each successful overwrite; failed saves still leave the old store and no temp debris.
 - `review_server.py`
-  - #355: every decision-store write path now uses `load_strict()` and returns an error instead of saving over a damaged store: `handle_episode` refresh, `handle_decide_batch`, `handle_shared_decide`, `handle_lines` (card rulings and line removals), `handle_declare` (checked-lines record), `handle_restore` (removals/restores), `handle_discard`, and `handle_apply` (refuses before applying, and its Apply-record save is strict too).
+  - #355: every decision-store write path now uses `load_strict()` and returns an error instead of saving over a damaged store: `handle_episode` refresh, `handle_decide_batch`, `handle_shared_decide`, `handle_lines` (card rulings and line removals), `handle_declare` (checked-lines record), `handle_restore` (removals/restores), `handle_discard`, and `handle_apply` (refuses before applying through `decisions_for(strict=True)`, and its Apply-record save is strict too).
 - `review_apply.py`
-  - #355: the Apply CLI refuses an episode whose store exists but did not load and leaves the store untouched, and its Apply-record/pending-restore write-back now uses `load_strict()` and reports the failure.
+  - #355: the Apply CLI loads through `decisions_for(strict=True)`, refuses an episode whose store cannot be read and leaves the store untouched, and its Apply-record/pending-restore write-back now uses `load_strict()` and reports the failure.
 - `unresolved.py`
   - #354: `items()` reads the queue as bytes and decodes each line separately, catching `UnicodeDecodeError` per line, so a tail cut inside a multi-byte character skips only that line and never raises for file content; every intact row is returned and later `record()` appends on a fresh line.
   - #355: `unresolved.py --review` (`_record_verdict`) uses `decisions.load_strict()` under the show lock, prints `NOT SAVED: ...` and leaves the damaged store byte-for-byte unchanged and the queue row unresolved.
   - #356: added `locked(stem)` (one flock lock file beside the queue), and `record`, `resolve`, `reopen` and `resolve_many` hold it across their append or read-modify-replace.
 - `docs/wiki/Reference.md`, `changelog.d/review-data.md`: documented strict write loading, `.prev`, per-line queue decoding and the queue lock; added Fixed changelog entries for the three issues.
 - Tests: new coverage in `tests/test_decisions.py`, `tests/test_unresolved.py`, `tests/test_review_server.py`, `tests/test_review_all_lines.py`, `tests/test_review_apply.py` (invented names/lines only). `tests/test_export_subtitles.py`'s per-episode failure test now raises a simulated per-episode read failure instead of relying on a torn multi-byte queue, because #354 intentionally makes that queue tolerated.
+
+### Critic findings
+
+- **F1:** `decisions_for()` gained `strict=`; both Apply paths use it instead of gating on `os.path.exists`, so a symlink loop or unreadable directory now refuses and a truly absent store still applies. `load()` is now `load_strict()` plus the stderr log. The stub in `tests/test_review_all_lines.py` was made to honour `strict`; its assertions are unchanged.
+- **F2:** `resolve_many(stem, [])` returns without rewriting the queue.
+- **F3:** `save()` sets the store and `.prev` to `SIDECAR_MODE` (0664).
+- **F4:** a queue lock that cannot be taken is logged to stderr, once per lock file per process; the write still happens.
 
 ### Existing data affected (per issue)
 
@@ -53,13 +60,13 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 
 ### Evidence
 
-- Tests written first: the new strict-load, save-`.prev`/fsync, damaged-store handlers, torn-multi-byte queue and queue-lock tests failed before implementation (selected run: `16 failed`), then passed after (`16 passed in 0.89s`).
-- Affected suites: `.venv/bin/python -m pytest -o addopts="" -q tests/test_unresolved.py tests/test_decisions.py tests/test_review_server.py tests/test_review_apply.py tests/test_review_all_lines.py tests/test_review_restore_line.py tests/test_review_server_http.py` -> `367 passed in 1.70s`.
-- Full Python suite: `.venv/bin/python -m pytest -o addopts="" -n auto -q` -> exit 0, `7702 passed, 1 skipped, 6 warnings in 82.38s (0:01:22)`.
-- Gate: changed and untracked files passed to `PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `procoder gate: 13 clean, 0 unformatted, 0 unchecked, 0 out of scope, 209 hygiene finding(s) (0 blocking)`.
-- `procoder format .procoder/todo/20261228-review-data.md` via temp file -> already formatted.
-- `git diff --check` -> clean.
+- Criterion 1, first round: the selected new tests failed before implementation (`16 failed`), then passed (`16 passed`).
+- Criterion 1, critic fixes: current `tests/` run against an archive of `f8d21f7` gave `7 failed, 295 passed` (the 7 new cases: store mode, CLI symlink x2, Apply symlink x2, empty `resolve_many`, lock warning). The truly-absent guard test passes on both.
+- Criterion 2: see the per-issue section above; `git diff <merge-base> -- pyproject.toml web/package.json` is empty.
+- Criterion 3, suite: `PYTEST_XDIST_AUTO_NUM_WORKERS=6 .venv/bin/python -m pytest -o addopts="" -n auto` -> `7710 passed, 1 skipped`. A later format-only edit to `tests/test_review_all_lines.py` was rechecked with that file alone (`60 passed`).
+- Criterion 3, gate: every file changed since the merge base with `origin/main`, passed to `procoder check --paths-from -` -> exit 0, `13 clean, 0 unformatted, 0 unchecked, 0 out of scope, 216 hygiene finding(s) (0 blocking)`.
 
 ### Escalations
 
-- None. No files outside `Owns:` were changed, and no decision needed from the user.
+- **Torn queue lines are still dropped on rewrite** (critic F5, info, predates this task): `resolve`, `reopen` and `resolve_many` rewrite the queue from the rows that parse, so an already-torn line is removed. It was unreadable before, but this is short of the task's "keep the damaged file" invariant. Whether to preserve such lines (a follow-up issue) is the lead's call.
+- **Branch is behind `origin/main`** (8 commits at the start of this round); not rebased or pushed.
