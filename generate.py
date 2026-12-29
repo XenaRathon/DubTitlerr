@@ -306,6 +306,23 @@ def _add_words_totals(totals, stats):
         totals[key] = totals.get(key, 0) + stats.get(key, 0)
 
 
+def _routed_words_stats(video):
+    """The words_* counters for why this video is being transcribed, not replayed.
+
+    Call before the transcription overwrites words.json. A stale-version cache always counts; a missing or unreadable one
+    counts only if a cache was expected (the file exists, or the stamp says the transcript is current), so a first
+    transcription reports nothing."""
+    stem = os.path.splitext(video)[0]
+    rec = qc.Recorder()
+    read_words(stem, rec=rec, expect=decoder_identity())
+    stale = stale_tiers(read_stamp(stem + STAMP_SUFFIX), video)
+    expected = os.path.exists(out_for(stem + WORDS_SUFFIX)) or "transcribe" not in stale
+    return {
+        "words_version_mismatch": rec.counters.get("words_version_mismatch", 0),
+        "words_missing": rec.counters.get("words_missing", 0) if expected else 0,
+    }
+
+
 def _model_version() -> str:
     """The selected ASR backend's version, for the lastrun.json audit trail. faster-whisper's is read from the
     already-imported module (real or the tests' stub); audio.cpp's module is imported lazily only when selected."""
@@ -2608,6 +2625,7 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
             for v in batch:
                 log("→", os.path.basename(v))
                 _run_status(v, sweep)
+                _add_words_totals(words, _routed_words_stats(v))
             td_prep, results_pre, ready_pre = prepared
             if ready_pre:
                 try:
@@ -2869,6 +2887,7 @@ def main():
                     break
                 log("→", os.path.basename(v))
                 _run_status(v, sweep)
+                _add_words_totals(words_totals, _routed_words_stats(v))
                 _LAST_WORDS_STATS.clear()
                 try:
                     status = process(v)  # one bad episode must not abort the show

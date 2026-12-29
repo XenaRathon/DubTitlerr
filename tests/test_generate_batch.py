@@ -10,6 +10,7 @@ import types
 
 import pytest
 
+import common
 import generate
 
 
@@ -223,7 +224,7 @@ def test_prefetched_batch_temp_wavs_are_removed_on_early_stop(tmp_path, monkeypa
         assert not os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
 
 
-def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_size=None, process_fn=None):
+def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_size=None, process_fn=None, real_routing=False):
     if backend:
         monkeypatch.setenv("ASR_BACKEND", backend)
     else:
@@ -236,7 +237,8 @@ def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_s
     monkeypatch.setenv("SKIP_IF_SRT", "0")
     monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
     monkeypatch.setattr(generate, "_load_model", lambda: model)
-    monkeypatch.setattr(generate, "partition_todo", lambda todo: (list(todo), []))
+    if not real_routing:
+        monkeypatch.setattr(generate, "partition_todo", lambda todo: (list(todo), []))
     monkeypatch.setattr(generate, "_staleness_census", lambda files: {"transcribe_stale": len(files), "text_stale": len(files)})
     if process_fn is not None:
         monkeypatch.setattr(generate, "process", process_fn)
@@ -551,6 +553,22 @@ def test_main_batch_reports_words_counters_in_lastrun(tmp_path, monkeypatch):
     lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
     assert lr["words_missing"] == len(vids)
     assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0
+
+
+def test_main_batch_counts_version_mismatched_words_under_real_routing(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    for v in vids:
+        with open(os.path.splitext(v)[0] + generate.WORDS_SUFFIX, "w") as f:
+            json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+    _wire_process_batch(monkeypatch)
+
+    _run_main(monkeypatch, tmp_path, vids, _BatchModel(), batch_size=2, real_routing=True)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 2
+    assert lr["words_version_mismatch"] == 2
+    assert lr["words_missing"] == 0
     assert lr["words_reused"] == 0
 
 
