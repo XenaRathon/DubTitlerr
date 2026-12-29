@@ -1394,3 +1394,54 @@ def test_a_later_show_wide_correction_on_a_card_blocks_until_applied(tmp_path, m
     assert "last Apply" in opened["review"]["blocked_reason"]
     _apply(stem2)
     assert rs.handle_episode(stem2)["review"]["can_declare"] is True
+
+
+def test_line_actions_refuse_a_damaged_store_and_leave_it_untouched(episode):
+    """#355 + #270: a card ruling write must not overwrite a damaged store."""
+    line = rs.handle_episode(episode)["lines"][1]
+    store_path = Path(decisions.DECISIONS_DIR) / "Test Show.json"
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    raw = b'{"show": "Test Show", "card_rulings": [{"orig": "alpha"'
+    store_path.write_bytes(raw)
+
+    res = rs.handle_lines(episode, [{"id": line["id"], "verdict": "correct", "text": "The ferry departs at dawn."}])
+
+    assert res.get("error") and res.get("saved", 0) == 0, res
+    assert store_path.read_bytes() == raw
+
+
+def test_restore_refuses_a_damaged_store_and_names_it(episode):
+    """#355 + #270: a removal/restore write refuses a damaged store instead of acting on {}."""
+    line = rs.handle_episode(episode)["lines"][1]
+    removed = rs.handle_lines(episode, [{"id": line["id"], "verdict": "remove", "reason": "lyrics"}])
+    assert removed["saved"] == 1 and not removed["errors"], removed
+    removal_id = rs.handle_episode(episode)["removals"][0]["id"]
+    store_path = Path(decisions.DECISIONS_DIR) / "Test Show.json"
+    raw = store_path.read_bytes()[:25]
+    store_path.write_bytes(raw)
+
+    res = rs.handle_restore(episode, removal_id)
+
+    assert not res.get("restored")
+    assert "decision store" in res.get("error", "").lower(), res
+    assert store_path.read_bytes() == raw
+
+
+def test_apply_refuses_a_damaged_store_before_writing(episode, monkeypatch):
+    """#355 + #270: an Apply record write must not overwrite a damaged store."""
+    store_path = Path(decisions.DECISIONS_DIR) / "Test Show.json"
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    raw = b'{"show": "Test Show", "review_applies": {'
+    store_path.write_bytes(raw)
+    called = []
+    monkeypatch.setattr(
+        rs.review_apply,
+        "apply_episode",
+        lambda *a, **k: called.append(1) or {"changed": 1, "_review_apply": {"signature": "s"}},
+    )
+
+    res = rs.handle_apply(episode)
+
+    assert res.get("error"), res
+    assert not called, "a damaged store must refuse before applying from an empty store"
+    assert store_path.read_bytes() == raw

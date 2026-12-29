@@ -16,8 +16,48 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 
 ## Acceptance criteria
 
-- [ ] Each listed issue is fixed with a test that failed before.
-- [ ] Result says for each what changed and whether existing stores or queues are affected; no version is bumped.
-- [ ] `procoder check` and the Python suite pass.
+- [x] Each listed issue is fixed with a test that failed before.
+- [x] Result says for each what changed and whether existing stores or queues are affected; no version is bumped.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+## Result
+
+**Outcome:** #354, #355 and #356 are fixed on `fix/review-data`, each with regression tests that failed before the fix; the 7,702-test Python suite and the procoder gate pass. No version bump.
+
+### What changed
+
+- `decisions.py`
+  - #355: added `StoreError` and `load_strict()`: an absent store still loads as `{}`, but a file that exists and cannot be read, parsed, recursed or shaped as a JSON object raises instead of returning `{}`. Tolerant `load()` keeps returning `{}` for readers and now logs the damaged path to stderr.
+  - #355: `save()` fsyncs the temp file and directory before/around `os.replace` and keeps the previous file as `<show>.json.prev` on each successful overwrite; failed saves still leave the old store and no temp debris.
+- `review_server.py`
+  - #355: every decision-store write path now uses `load_strict()` and returns an error instead of saving over a damaged store: `handle_episode` refresh, `handle_decide_batch`, `handle_shared_decide`, `handle_lines` (card rulings and line removals), `handle_declare` (checked-lines record), `handle_restore` (removals/restores), `handle_discard`, and `handle_apply` (refuses before applying, and its Apply-record save is strict too).
+- `review_apply.py`
+  - #355: the Apply CLI refuses an episode whose store exists but did not load and leaves the store untouched, and its Apply-record/pending-restore write-back now uses `load_strict()` and reports the failure.
+- `unresolved.py`
+  - #354: `items()` reads the queue as bytes and decodes each line separately, catching `UnicodeDecodeError` per line, so a tail cut inside a multi-byte character skips only that line and never raises for file content; every intact row is returned and later `record()` appends on a fresh line.
+  - #355: `unresolved.py --review` (`_record_verdict`) uses `decisions.load_strict()` under the show lock, prints `NOT SAVED: ...` and leaves the damaged store byte-for-byte unchanged and the queue row unresolved.
+  - #356: added `locked(stem)` (one flock lock file beside the queue), and `record`, `resolve`, `reopen` and `resolve_many` hold it across their append or read-modify-replace.
+- `docs/wiki/Reference.md`, `changelog.d/review-data.md`: documented strict write loading, `.prev`, per-line queue decoding and the queue lock; added Fixed changelog entries for the three issues.
+- Tests: new coverage in `tests/test_decisions.py`, `tests/test_unresolved.py`, `tests/test_review_server.py`, `tests/test_review_all_lines.py`, `tests/test_review_apply.py` (invented names/lines only). `tests/test_export_subtitles.py`'s per-episode failure test now raises a simulated per-episode read failure instead of relying on a torn multi-byte queue, because #354 intentionally makes that queue tolerated.
+
+### Existing data affected (per issue)
+
+- **#354:** Existing queues are not rewritten. A queue that already has a torn multi-byte line becomes readable: intact rows are returned, that damaged line is skipped, and later pipeline appends still land as new intact rows. `/api/episodes`, `/api/shared`, repair and publishing no longer fail the whole library/episode for that damaged line.
+- **#355:** Existing stores need no migration. A store that exists but is damaged now blocks a write with an error and stays byte-for-byte unchanged (previously it was read as `{}` and overwritten). The first successful save after upgrade creates one `.prev` copy; older stores have none until then. Card rulings, removals, restores and Apply records live in the same store and get the same protection. Readers still load tolerant `{}` from a damaged store, now logging it.
+- **#356:** Existing queue rows are unchanged; writers create a `<queue>.lock` sidecar beside the queue. Saves now preserve rows appended by the pipeline during the read-replace window; no migration is needed.
+- **Version:** no bump (`pyproject.toml` unchanged).
+
+### Evidence
+
+- Tests written first: the new strict-load, save-`.prev`/fsync, damaged-store handlers, torn-multi-byte queue and queue-lock tests failed before implementation (selected run: `16 failed`), then passed after (`16 passed in 0.89s`).
+- Affected suites: `.venv/bin/python -m pytest -o addopts="" -q tests/test_unresolved.py tests/test_decisions.py tests/test_review_server.py tests/test_review_apply.py tests/test_review_all_lines.py tests/test_review_restore_line.py tests/test_review_server_http.py` -> `367 passed in 1.70s`.
+- Full Python suite: `.venv/bin/python -m pytest -o addopts="" -n auto -q` -> exit 0, `7702 passed, 1 skipped, 6 warnings in 82.38s (0:01:22)`.
+- Gate: changed and untracked files passed to `PATH="$PWD/.venv/bin:$PATH" procoder check --paths-from -` -> exit 0, `procoder gate: 13 clean, 0 unformatted, 0 unchecked, 0 out of scope, 209 hygiene finding(s) (0 blocking)`.
+- `procoder format .procoder/todo/20261228-review-data.md` via temp file -> already formatted.
+- `git diff --check` -> clean.
+
+### Escalations
+
+- None. No files outside `Owns:` were changed, and no decision needed from the user.

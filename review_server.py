@@ -916,7 +916,10 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
         with _WRITE_LOCK:
             ddir = decisions.DECISIONS_DIR
             with decisions.locked(show, ddir):
-                fresh = decisions.load(show, ddir)
+                try:
+                    fresh = decisions.load_strict(show, ddir)
+                except decisions.StoreError as error:
+                    return {"error": str(error)}
                 plan = review_apply.plan_lines(ep, fresh, items, record_key=record_key)
                 if plan.get("error"):
                     return {"error": plan["error"]}
@@ -1060,7 +1063,11 @@ def handle_shared_decide(verdicts: list) -> dict:
         saved, ddir = 0, decisions.DECISIONS_DIR
         for show, wanted in by_show.items():
             with decisions.locked(show, ddir):
-                store = decisions.load(show, ddir)
+                try:
+                    store = decisions.load_strict(show, ddir)
+                except decisions.StoreError as error:
+                    errors.append({"id": None, "error": str(error)})
+                    continue
                 stored_rows = []
                 for r, verdict, text, stems in wanted:
                     orig, prop = r["original_text"], r["proposed_text"]
@@ -1145,7 +1152,10 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
         updates: list = []
         saved_count = 0
         with decisions.locked(show, ddir):
-            store = decisions.load(show, ddir)
+            try:
+                store = decisions.load_strict(show, ddir)
+            except decisions.StoreError as error:
+                return {"error": str(error), "show": show, "saved": 0, "errors": errors, "queue_cleared": False}
 
             def remaining_starts(store_now, orig_text, prop_text, source_start=None, source_end=None):
                 starts = unresolved.card_starts(ep).get(decisions.key(orig_text), [])
@@ -1413,7 +1423,11 @@ def handle_lines(stem: str, line_decisions) -> dict:
     with _WRITE_LOCK:
         ddir = decisions.DECISIONS_DIR
         with decisions.locked(show, ddir):
-            store = decisions.load(show, ddir)
+            try:
+                store = decisions.load_strict(show, ddir)
+            except decisions.StoreError as error:
+                message = str(error)
+                return {"saved": 0, "errors": [{"id": None, "error": message}], "error": message, "show": show}
             items = unresolved.items(ep)
 
             record_key = _episode_key(ep, show)
@@ -1577,7 +1591,15 @@ def handle_declare(stem: str) -> dict:
     with _WRITE_LOCK:
         ddir = decisions.DECISIONS_DIR
         with decisions.locked(show, ddir):
-            store = decisions.load(show, ddir)
+            try:
+                store = decisions.load_strict(show, ddir)
+            except decisions.StoreError as error:
+                message = str(error)
+                return {
+                    "declared": False,
+                    "error": message,
+                    "review": {"can_declare": False, "blocked_reason": message, "declared_reviewed": None},
+                }
             items = unresolved.items(ep)
             queued = _open_queue(ep, store)
             record_key = _episode_key(ep, show)
@@ -1713,7 +1735,10 @@ def handle_restore(stem: str, removal_id_value) -> dict:
     with _WRITE_LOCK:
         ddir = decisions.DECISIONS_DIR
         with decisions.locked(show, ddir):
-            store = decisions.load(show, ddir)
+            try:
+                store = decisions.load_strict(show, ddir)
+            except decisions.StoreError as error:
+                return {"restored": False, "error": str(error)}
             restored = decisions.restore_removal(store, ep, removal_id_value)
             if restored is None:
                 return {
@@ -1745,7 +1770,10 @@ def handle_discard(stem: str, stale_id_value) -> dict:
     with _WRITE_LOCK:
         ddir = decisions.DECISIONS_DIR
         with decisions.locked(show, ddir):
-            store = decisions.load(show, ddir)
+            try:
+                store = decisions.load_strict(show, ddir)
+            except decisions.StoreError as error:
+                return {"discarded": False, "error": str(error)}
             items = unresolved.items(ep)
             record_key = _episode_key(ep, show)
             plan = review_apply.plan_lines(ep, store, items, record_key=record_key)
@@ -1768,6 +1796,11 @@ def handle_apply(stem: str) -> dict:
     if ep is None:
         return {"error": "unknown episode"}
     store, show = decisions.decisions_for(ep)
+    if show and os.path.exists(decisions.path_for(show, decisions.DECISIONS_DIR)):
+        try:
+            store = decisions.load_strict(show, decisions.DECISIONS_DIR)
+        except decisions.StoreError as error:
+            return {"error": str(error)}
     forget(ep)  # apply_episode drops the stamp and rewrites sidecars; the cached queue is stale
     res = review_apply.apply_episode(ep, store, apply=True)
     consume_ids = res.pop("_consume_restores", None)
@@ -1779,7 +1812,7 @@ def handle_apply(stem: str) -> dict:
             warning = "the apply record or consumed restore could not be saved to the store"
             try:
                 with decisions.locked(target_show, ddir):
-                    fresh = decisions.load(target_show, ddir)
+                    fresh = decisions.load_strict(target_show, ddir)
                     changed_store = False
                     if consume_ids and decisions.consume_restores(fresh, consume_ids):
                         changed_store = True
@@ -1788,8 +1821,9 @@ def handle_apply(stem: str) -> dict:
                         changed_store = True
                     if changed_store and not decisions.save(fresh, target_show, ddir):
                         res["warning"] = f"{res['warning']} {warning}" if res.get("warning") else warning
-            except OSError:
-                res["warning"] = f"{res['warning']} {warning}" if res.get("warning") else warning
+            except (OSError, decisions.StoreError) as error:
+                detail = f"{warning} ({error})"
+                res["warning"] = f"{res['warning']} {detail}" if res.get("warning") else detail
     if res.get("error") or not res.get("changed"):
         return res
     res.update(_queue_rebuild(ep))

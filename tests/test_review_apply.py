@@ -308,6 +308,26 @@ def test_a_show_that_cannot_be_resolved_is_reported_not_silently_empty(tmp_path,
     assert os.path.exists(ep + STAMP)
 
 
+def test_cli_refuses_a_damaged_store_instead_of_applying_the_stale_loaded_one(tmp_path, monkeypatch, capsys):
+    """#355: the Apply CLI must not apply from a stale/empty store or overwrite a damaged one."""
+    stem = _muxed(tmp_path, "ep_damaged", [{"start": 0.0, "end": 2.0, "text": "I saw spondum"}])
+    ddir = tmp_path / "decisions"
+    ddir.mkdir()
+    raw = b'{"show": "Show A", "decisions": [{"orig": "alpha"'
+    store_path = ddir / "Show A.json"
+    store_path.write_bytes(raw)
+    stale = decisions.record({}, "I saw spondum", "I saw Spandam", "reject")
+    monkeypatch.setattr(decisions, "DECISIONS_DIR", str(ddir))
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (stale, "Show A"))
+
+    review_apply.main([str(tmp_path), "--apply"])
+
+    assert "decision store" in capsys.readouterr().out.lower()
+    assert store_path.read_bytes() == raw
+    assert not os.path.exists(stem + SRT), "nothing may be applied from a store that did not load"
+    assert os.path.exists(stem + STAMP)
+
+
 # --- [F-3] the write-back against a signs merge that fails -------------------
 # Both pre-merge reviews reached this path and disagreed about it, which is why it gets a
 # test rather than an argument. `dub_signs_merge.build()` returns "no-signs", 0, 0 at

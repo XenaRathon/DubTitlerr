@@ -761,6 +761,8 @@ also picks the newest `at` (later file entry on a tie):
 
 **Verdicts:** `accept`, `reject`, `correct`, `force`, `remove`.
 
+Writes through the review server's decision routes (`/api/decide`, `/api/shared`, `/api/lines`, `/api/declare`, `/api/restore`, `/api/discard`), Apply record saves and `unresolved.py --review` load the store strictly: an absent file starts empty, but a file that exists and cannot be read or parsed refuses the save with an error and is left byte-for-byte unchanged. Readers keep the tolerant `load()` and log the damaged store to stderr. Each successful save fsyncs the new bytes and keeps the previous file as `<Show folder name>.json.prev` beside it, and writers hold the per-show lock around the load-modify-save.
+
 `force` admits a repair the mechanical gate refused. It overrides the judgement checks, and a
 human's `correct` or `force` wording may also exceed the reading-speed limit (`MAX_CPS`): a
 correction has to say what the audio says, so it is not shortened or refused for reading speed.
@@ -770,6 +772,8 @@ is recorded. Card timing is immutable. Machine proposals and `accept` still sati
 card profile, reading speed included.
 
 `remove` (Remove line, new in 0.5.0) is not keyed on the text pair. It is stored under a separate `removals` list in the same file, for one episode and one line occurrence (the same normalised text with a start within 0.25 s), with an optional `reason` (`lyrics`, `unintelligible` or `not_speech`) and `note`. The same text in another episode or at another time keeps its card. A removal that no longer matches exactly one card deletes nothing and reopens the line for review, unless another verdict already settles that text.
+
+The per-episode review queue (`<stem>.dubtitles.unresolved.jsonl`) is read line by line as bytes, so a tail cut inside a multi-byte character skips only that line instead of failing readers for the whole library. `record`, `resolve`, `reopen` and `resolve_many` take one cross-process lock file (`<stem>.dubtitles.unresolved.jsonl.lock`) beside the queue, so a pipeline append during a page save is kept rather than replaced.
 
 Restoring a removed line is named by the removal's stable id (a hash of its episode tail, normalised text pair and line start, never a list position) via `POST /api/restore`. It removes that one entry from `removals` and records a pending restore in a separate `restores` list in the same store; it adds nothing to `decisions`. The next Apply (`review_apply.apply_episode`) counts the restored line as changed, writes it back, and clears the pending restore only after the successful write, so a restore survives a server restart and a failed Apply. Episodes whose only stored activity is a removal or a pending restore are listed by `/api/episodes` with unchanged `pending`/`admitted`/`refused` counts.
 

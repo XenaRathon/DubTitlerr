@@ -998,9 +998,21 @@ def main(argv=None):
     changed_eps, refused, unresolved_shows = 0, 0, set()
     for stem in stems:
         show_key = os.path.dirname(stem)
-        if show_key not in stores:
-            stores[show_key] = decisions.decisions_for(stem)
-        store, show = stores[show_key]
+        entry = stores.get(show_key)
+        if entry is None:
+            store, show = decisions.decisions_for(stem)
+            store_error = ""
+            if show and os.path.exists(decisions.path_for(show, decisions.DECISIONS_DIR)):
+                try:
+                    store = decisions.load_strict(show, decisions.DECISIONS_DIR)
+                except decisions.StoreError as error:
+                    store_error = str(error)
+            entry = stores[show_key] = (store, show, store_error)
+        store, show, store_error = entry
+        if store_error:
+            refused += 1
+            log(f"  REFUSED {os.path.basename(stem)}: {store_error}")
+            continue
         if not show:
             # An empty store and an unresolvable show produce the same "0 changed" output.
             # Only one of them is good news, so they must not look alike.
@@ -1015,7 +1027,7 @@ def main(argv=None):
             warning = f"the apply record or consumed restore could not be saved for {os.path.basename(stem)}"
             try:
                 with decisions.locked(show, ddir):
-                    fresh = decisions.load(show, ddir)
+                    fresh = decisions.load_strict(show, ddir)
                     changed_store = False
                     if consume_ids and decisions.consume_restores(fresh, consume_ids):
                         changed_store = True
@@ -1024,8 +1036,8 @@ def main(argv=None):
                         changed_store = True
                     if changed_store and not decisions.save(fresh, show, ddir):
                         log(f"  WARNING: {warning}")
-            except OSError:
-                log(f"  WARNING: {warning}")
+            except (OSError, decisions.StoreError) as error:
+                log(f"  WARNING: {warning} ({error})")
         if res.get("error"):
             refused += 1
             log(f"  REFUSED {os.path.basename(stem)}: {res['error']}")

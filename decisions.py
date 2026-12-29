@@ -27,6 +27,7 @@ import fcntl
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import time
 import unicodedata
@@ -48,6 +49,10 @@ REMOVAL_START_TOLERANCE = 0.25
 DECISIONS_DIR = os.environ.get("DECISIONS_DIR", "/config/decisions")
 GLOSSARY_DIR = os.environ.get("GLOSSARY_DIR", "/config/glossaries")
 STORE_VERSION = 1
+
+
+class StoreError(Exception):
+    """The decision store exists but cannot be read as a store; write paths refuse to save over it."""
 
 
 def key(text: str) -> str:
@@ -1171,13 +1176,40 @@ def load(show: str, dir: str = DECISIONS_DIR) -> dict:
     partial parse is not a shorter store, it is an arbitrary one. A store read as smaller
     than it is looks identical to a store with fewer verdicts, and every decision lost
     that way falls silently through to accept_repair -- the failure this module exists to
-    stop. An unreadable store means today's behaviour, loudly typed as {}."""
+    stop. An unreadable existing store is logged to stderr; write paths use load_strict()
+    and refuse to save over it instead."""
+    path = path_for(show, dir)
     try:
-        with open(path_for(show, dir), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             doc = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError:
         return {}
-    return doc if isinstance(doc, dict) else {}
+    except (OSError, ValueError, RecursionError) as e:
+        print(f"decisions: {path} could not be loaded ({e}); treating it as an empty store", file=sys.stderr)
+        return {}
+    if not isinstance(doc, dict):
+        print(f"decisions: {path} is not a JSON object; treating it as an empty store", file=sys.stderr)
+        return {}
+    return doc
+
+
+def load_strict(show: str, dir: str = DECISIONS_DIR) -> dict:
+    """This show's store for a write path: {} only when the file is absent.
+
+    A file that exists but cannot be read, parsed or shaped as an object raises StoreError,
+    so the caller refuses the save and leaves the damaged bytes where they are -- never
+    treating damage as an empty store and overwriting every verdict in it."""
+    path = path_for(show, dir)
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = json.load(f)
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, RecursionError) as e:
+        raise StoreError(f"the decision store {path} could not be read ({e}); it was left untouched") from e
+    if not isinstance(doc, dict):
+        raise StoreError(f"the decision store {path} is not a JSON object; it was left untouched")
+    return doc
 
 
 @contextlib.contextmanager
@@ -1213,32 +1245,54 @@ def locked(show: str, dir: str = DECISIONS_DIR):
 def save(store: dict, show: str, dir: str = DECISIONS_DIR) -> bool:
     """Write the store atomically. Returns False rather than raising.
 
-    Atomic via mkstemp + os.replace, mirroring `unresolved._rewrite`: a reader in
-    `repair.py` sees the old file or the new one, never a partial. False is not cosmetic --
-    a review that silently discards the human's verdict is worse than one that errors,
-    because the human believes the line is settled and never revisits it.
+    Atomic via mkstemp + fsync + os.replace, mirroring `unresolved._rewrite`: a reader in
+    `repair.py` sees the old file or the new one, never a partial. The previous file is kept
+    as `<name>.prev` on each successful overwrite, like the settings store. False is not
+    cosmetic -- a review that silently discards the human's verdict is worse than one that
+    errors, because the human believes the line is settled and never revisits it.
 
     ATOMIC WRITE, NOT ATOMIC READ-MODIFY-WRITE. Two callers that both load() before either
-    save()s will lose one of the two verdicts, and nothing here prevents that. The review
-    server is the only writer and handles one request at a time, which is what makes this
-    safe today -- if that ever stops being true this needs a lock, not a bigger docstring."""
+    save()s will lose one of the two verdicts; writers hold `locked()` around load-modify-save
+    (and use load_strict() so a damaged store is never overwritten)."""
     store["show"], store["version"] = show, STORE_VERSION
     store.setdefault("decisions", [])
     path = path_for(show, dir)
     tmp = None
+    prev_tmp = None
     try:
         os.makedirs(dir, exist_ok=True)
         fd, tmp = tempfile.mkstemp(dir=dir, prefix=os.path.basename(path) + ".", suffix=".tmp")
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(store, f, ensure_ascii=False, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            with open(path, "rb") as f:
+                previous = f.read()
+        except FileNotFoundError:
+            previous = None
+        if previous is not None:
+            pfd, prev_tmp = tempfile.mkstemp(dir=dir, prefix=os.path.basename(path) + ".", suffix=".prev.tmp")
+            with os.fdopen(pfd, "wb") as pf:
+                pf.write(previous)
+                pf.flush()
+                os.fsync(pf.fileno())
+            os.replace(prev_tmp, path + ".prev")
+            prev_tmp = None
         os.replace(tmp, path)
+        tmp = None
+        with contextlib.suppress(OSError):
+            dfd = os.open(dir, os.O_RDONLY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
         return True
     except (OSError, ValueError):
-        if tmp is not None:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+        for leftover in (tmp, prev_tmp):
+            if leftover is not None:
+                with contextlib.suppress(OSError):
+                    os.unlink(leftover)
         return False
 
 
