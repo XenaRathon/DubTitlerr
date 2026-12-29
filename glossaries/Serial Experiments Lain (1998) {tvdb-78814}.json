@@ -12,8 +12,33 @@
     "Alice",
     "Mika",
     "protocol",
-    "Cyberia"
+    "Cyberia",
+    "Mizuki",
+    "Chisa",
+    "Yomoda",
+    "Yasuo",
+    "Miho",
+    "Reika",
+    "Yamamoto",
+    "Kato",
+    "Juri",
+    "Myu-Myu",
+    "Nezumi",
+    "Cheshire",
+    "Tachibana"
   ],
   "hard_fixes": {},
-  "_curated": true
+  "_curated": true,
+  "phrases": [
+    "Alice Mizuki",
+    "Chisa Yomoda",
+    "Lain Iwakura",
+    "Yasuo Iwakura",
+    "Miho Iwakura",
+    "Mika Iwakura",
+    "Masami Eiri",
+    "Tachibana General Laboratories",
+    "Protocol 7",
+    "The Wired"
+  ]
 }

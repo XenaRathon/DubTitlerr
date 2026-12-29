@@ -19,8 +19,41 @@
     "netrunner",
     "ripperdoc",
     "cyberpsycho",
-    "Trauma"
+    "Trauma",
+    "Faraday",
+    "Katsuo",
+    "Wakako",
+    "Okada",
+    "Kurosaki",
+    "Amendiares",
+    "Delamain",
+    "Sasha",
+    "Julio",
+    "Gunnarsdottir",
+    "Kushinada",
+    "Lucyna",
+    "Konpeki",
+    "Pacifica",
+    "Heywood",
+    "Westbrook",
+    "Kabuki",
+    "Sandevistan",
+    "braindance",
+    "Biotechnica"
   ],
   "hard_fixes": {},
-  "_curated": true
+  "_curated": true,
+  "phrases": [
+    "David Martinez",
+    "Gloria Martinez",
+    "Adam Smasher",
+    "Night City",
+    "Katsuo Tanaka",
+    "Jimmy Kurosaki",
+    "Trauma Team",
+    "Santo Domingo",
+    "Konpeki Plaza",
+    "Arasaka Academy",
+    "Lizzie's Bar"
+  ]
 }
