@@ -109,7 +109,8 @@ def render_srt(cards: list[dict]) -> str:
     """Same shape generate.py writes: 1-based index, HH:MM:SS,mmm timestamps, blank line."""
     parts = []
     for i, c in enumerate(cards, 1):
-        parts.append(f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{c['text']}\n\n")
+        text = glossary.strip_override_syntax(c["text"])
+        parts.append(f"{i}\n{ts_srt(c['start'])} --> {ts_srt(c['end'])}\n{text}\n\n")
     return "".join(parts)
 
 

@@ -707,12 +707,10 @@ def test_a_failing_prune_after_the_swap_is_still_a_200_with_an_audit_line(gdir, 
 
 
 @pytest.mark.parametrize("value", ["AC\\DC", "\\g<0>x", "\\1", "a\\\\b"], ids=["backslash-D", "g0", "group-ref", "double"])
-def test_a_hard_fix_value_is_inserted_literally_by_correct(gdir, value):
+def test_a_hard_fix_value_is_inserted_literally_by_correct(value):
     import glossary
 
-    p = _put(gdir)
-    assert _post(gdir, p, key="hard_fixes", term="acdc band", value=value)[0] == 200
-    loaded = glossary.load_dict(_disk(p))
+    loaded = glossary.load_dict({"hard_fixes": {"acdc band": value}})
 
     out, n = glossary.correct("I like the ACDC band a lot", loaded)
     assert (out, n) == (f"I like the {value} a lot", 1)
@@ -889,7 +887,7 @@ def test_two_writes_in_the_same_clock_tick_keep_distinct_backups(gdir, monkeypat
     assert names.index(one["backup"]) < names.index(two["backup"]), "later backup sorts later, so prune keeps it"
 
 
-# --- backslashes: refused in names and phrases, kept literal in hard-fix values -----------
+# --- backslashes: refused in every term kind --------------------------------------------
 
 
 @pytest.mark.parametrize("key, term", [("names", "AC\\DC"), ("phrases", "AC\\DC band")])
@@ -907,6 +905,9 @@ def test_a_backslash_is_refused_in_a_rename_value(gdir):
     assert status == 400 and "backslash" in payload["error"]
 
 
-def test_a_backslash_in_a_hard_fix_value_is_still_allowed(gdir):
+def test_a_backslash_in_a_hard_fix_value_is_refused(gdir):
     p = _put(gdir)
-    assert _post(gdir, p, key="hard_fixes", term="acdc band", value="AC\\DC")[0] == 200
+    before = p.read_bytes()
+    status, payload = _post(gdir, p, key="hard_fixes", term="acdc band", value="AC\\DC")
+    assert status == 400 and "backslash" in payload["error"]
+    assert p.read_bytes() == before

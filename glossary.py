@@ -32,6 +32,21 @@ except ImportError:
 MIN_FUZZY_LEN = 4
 # Metaphone codes shorter than this collide too often ('soba' and 'Sabo' are both 'SB').
 MIN_PHONETIC_CODE_LEN = 3
+_OVERRIDE_BLOCK = re.compile(r"\{[^{}]*\}")
+_OVERRIDE_ESCAPES = re.compile(r"\\[Nnh]")
+_OVERRIDE_CHARS = ("{", "}", "\\")
+
+
+def strip_override_syntax(text: str) -> str:
+    """Normalize dialogue text by removing brace-delimited markup, stray braces and line-break escapes."""
+    text = _OVERRIDE_BLOCK.sub("", text or "")
+    text = _OVERRIDE_ESCAPES.sub("", text)
+    return text.replace("{", "").replace("}", "")
+
+
+def has_override_syntax(text: str) -> bool:
+    """Whether ``text`` contains characters that need normalization before writing."""
+    return any(ch in (text or "") for ch in _OVERRIDE_CHARS)
 
 
 def fuzzy_cutoff(n: int) -> float:
@@ -406,17 +421,35 @@ def _fix_token(tok: str, names: list[str], token_fixes: dict) -> tuple[str, int]
     return tok, 0
 
 
+def _clean_fix_map(fixes) -> dict:
+    if not isinstance(fixes, dict):
+        return {}
+    cleaned = {
+        key: strip_override_syntax(str(value)).strip()
+        for key, value in fixes.items()
+        if isinstance(key, str) and not has_override_syntax(key)
+    }
+    return {key: value for key, value in cleaned.items() if value}
+
+
 def correct(text: str, gloss: dict) -> tuple[str, int]:
     """Apply the tiered correction to one line; return (corrected, n_changes)."""
+    names = [
+        name
+        for name in (gloss.get("names") if isinstance(gloss.get("names"), list) else [])
+        if isinstance(name, str) and not has_override_syntax(name)
+    ]
+    phrase_fixes = _clean_fix_map(gloss.get("phrase_fixes"))
+    token_fixes = _clean_fix_map(gloss.get("token_fixes"))
     n = 0
-    for key in sorted(gloss["phrase_fixes"], key=len, reverse=True):  # phrases first
+    for key in sorted(phrase_fixes, key=len, reverse=True):  # phrases first
         # A function replacement, not the value itself: a str is a re template, so a backslash or \g<0> in a
         # hard_fixes value (hand-edited or from the web editor) would raise or silently change the replacement.
-        text, c = re.compile(r"\b" + re.escape(key) + r"\b", re.I).subn(lambda _m, v=gloss["phrase_fixes"][key]: v, text)
+        text, c = re.compile(r"\b" + re.escape(key) + r"\b", re.I).subn(lambda _m, v=phrase_fixes[key]: v, text)
         n += c
     out = []
     for tok in text.split():
-        new, ch = _fix_token(tok, gloss["names"], gloss["token_fixes"])
+        new, ch = _fix_token(tok, names, token_fixes)
         out.append(new)
         n += ch
     return " ".join(out), n

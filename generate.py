@@ -1354,7 +1354,7 @@ def text_stages(
         lines, n = [], 0
         for ln in c["text"].split("\n"):  # correct per line so the wrap is preserved
             fixed, k = glossary.correct(ln, GLOSS)
-            lines.append(fixed)
+            lines.append(glossary.strip_override_syntax(fixed))
             n += k
         fixes += n
         kc = dict(c)
@@ -1396,7 +1396,7 @@ def text_stages(
 
     def _render_srt(f):
         for i, (a, b, t) in enumerate(rows, 1):
-            f.write(f"{i}\n{ts_srt(a)} --> {ts_srt(b)}\n{t}\n\n")
+            f.write(f"{i}\n{ts_srt(a)} --> {ts_srt(b)}\n{glossary.strip_override_syntax(t)}\n\n")
 
     _atomic_write(srt, _render_srt)  # both atomic: the in-flight marker is
     _atomic_write(confp, lambda f: json.dump(conf, f))  # already gone by here (see helper)

@@ -2391,3 +2391,31 @@ def test_a_sweep_of_only_no_english_audio_never_loads_the_speech_model(monkeypat
 
     out = capsys.readouterr().out
     assert "no-eng-dub" in out
+
+
+def test_generated_srt_normalizes_override_syntax_from_a_glossary(monkeypatch, tmp_path):
+    v = _generation_setup(
+        monkeypatch,
+        tmp_path,
+        _FakeModel([_FakeSegment(0.0, 2.0, 0.05, [_FakeWord(" hello there.", 0.0, 2.0, 0.9)])]),
+    )
+    monkeypatch.setattr(generate, "GLOSS", glossary.load_dict({"hard_fixes": {"hello": "{\\fs90\\pos(0,0)}Hello"}}))
+
+    assert generate.process(str(v)) == "ok"
+    body = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    assert "{" not in body and "\\" not in body
+    assert "Hello there." in body
+
+
+def test_generated_srt_normalizes_override_syntax_in_raw_text(monkeypatch, tmp_path):
+    v = _generation_setup(
+        monkeypatch,
+        tmp_path,
+        _FakeModel([_FakeSegment(0.0, 2.0, 0.05, [_FakeWord(" {\\an8}Hello there.", 0.0, 2.0, 0.9)])]),
+    )
+    monkeypatch.setattr(generate, "GLOSS", glossary.load_dict({}))
+
+    assert generate.process(str(v)) == "ok"
+    body = (tmp_path / "ep.eng.dubtitles.srt").read_text()
+    assert "{" not in body and "\\" not in body
+    assert "Hello there." in body
