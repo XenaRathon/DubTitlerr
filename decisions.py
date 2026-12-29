@@ -93,7 +93,7 @@ def _optional_number(value):
         return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if number == number and number not in (float("inf"), float("-inf")) else None
 

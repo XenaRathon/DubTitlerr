@@ -1022,6 +1022,19 @@ def handle_shared() -> dict:
     return {"pairs": rows}
 
 
+_TEXT_FIELD_ERROR = "text, note and reason must each be a string or null; the line stays pending"
+
+
+def _text_fields(action: dict):
+    """A verdict's (text, note, reason), with null or missing meaning "". None when any is another type: str() would store
+    "None" or "['x']" as the reviewer's own words."""
+    values = [action.get(name) for name in ("text", "note", "reason")]
+    if any(v is not None and not isinstance(v, str) for v in values):
+        return None
+    text, note, reason = (v or "" for v in values)
+    return text, note, reason.strip()
+
+
 def handle_shared_decide(verdicts: list) -> dict:
     """Record verdicts from the shared list. One store write per show.
 
@@ -1056,10 +1069,15 @@ def handle_shared_decide(verdicts: list) -> dict:
             if verdict not in r["offered"]:
                 errors.append({"id": sid, "error": "verdict not offered for this entry"})
                 continue
-            if verdict == "correct" and decisions.is_blank(d.get("text", "")):
+            fields = _text_fields(d)
+            if fields is None:
+                errors.append({"id": sid, "error": _TEXT_FIELD_ERROR})
+                continue
+            text = fields[0]
+            if verdict == "correct" and decisions.is_blank(text):
                 errors.append({"id": sid, "error": "a correction needs text; the line stays on the page"})
                 continue
-            by_show.setdefault(r["show"], []).append((r, verdict, str(d.get("text", "")), targets.get(sid, [])))
+            by_show.setdefault(r["show"], []).append((r, verdict, text, targets.get(sid, [])))
         saved, ddir = 0, decisions.DECISIONS_DIR
         for show, wanted in by_show.items():
             with decisions.locked(show, ddir):
@@ -1264,7 +1282,11 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 if verdict not in offered:
                     errors.append({"index": index, "error": "verdict not offered for this entry"})
                     continue
-                text, note, reason = str(d.get("text", "")), str(d.get("note", "")), str(d.get("reason") or "").strip()
+                fields = _text_fields(d)
+                if fields is None:
+                    errors.append({"index": index, "error": _TEXT_FIELD_ERROR})
+                    continue
+                text, note, reason = fields
                 if verdict == "correct" and decisions.is_blank(text):
                     # Named and left pending: decisions.record would drop it silently, and a queue entry resolved for a verdict
                     # that does not exist releases an opted-in review hold with no human decision behind it.
@@ -1273,7 +1295,9 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
                 line_start = d.get("line_start")
                 if line_start is not None and (
-                    isinstance(line_start, bool) or not isinstance(line_start, (int, float)) or not math.isfinite(line_start)
+                    isinstance(line_start, bool)
+                    or not isinstance(line_start, (int, float))
+                    or decisions._optional_number(line_start) is None
                 ):
                     errors.append({"index": index, "error": "line_start must be a number; the entry stays pending"})
                     continue
@@ -1477,14 +1501,17 @@ def handle_lines(stem: str, line_decisions) -> dict:
                 if verdict not in ("accept", "correct", "remove"):
                     errors.append({"id": line_id, "error": "verdict must be accept, correct or remove"})
                     continue
-                note = str(action.get("note") or "")
+                fields = _text_fields(action)
+                if fields is None:
+                    errors.append({"id": line_id, "error": _TEXT_FIELD_ERROR})
+                    continue
+                text, note, reason = fields
                 if verdict == "accept":
                     rec = review_record.set_checked(rec, [line_id], checked=True)
                     persist_current()
                     saved += 1
                     continue
                 if verdict == "correct":
-                    text = str(action.get("text") or "")
                     if decisions.is_blank(text):
                         errors.append({"id": line_id, "error": "a correction needs text"})
                         continue
@@ -1537,7 +1564,6 @@ def handle_lines(stem: str, line_decisions) -> dict:
                     saved += 1
                     continue
                 if verdict == "remove":
-                    reason = str(action.get("reason") or "").strip()
                     if reason not in ("", *decisions.REMOVE_REASONS):
                         errors.append({"id": line_id, "error": "reason must be empty, lyrics, unintelligible, or not_speech"})
                         continue
@@ -2124,9 +2150,9 @@ def _route(method: str, path: str, bare: str, body: dict, decision, client: str,
             str(body.get("stem", "")),
             idx if isinstance(idx, int) else -1,
             str(body.get("verdict", "")),
-            text=str(body.get("text", "")),
-            note=str(body.get("note", "")),
-            reason=str(body.get("reason", "")),
+            text=body.get("text"),
+            note=body.get("note"),
+            reason=body.get("reason"),
             line_start=body.get("line_start"),
         )
     if method == "GET" and path == "/api/shared":
