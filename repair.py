@@ -118,6 +118,7 @@ import hallucination
 import ordering
 import qc
 import reflow
+import review_apply
 import unresolved
 from card_fit import fits_card
 from common import (
@@ -1359,9 +1360,10 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
     queue entry); `correct`, `force` and `accept` ship the stored verbatim wording, while
     `reject` and unresolvable cases keep the ASR text and stay owed and visible.
 
-    Outside that episode's own resolved queue, the origin/main fallback is kept exactly:
-    only `correct`/`force` wording is rescued on orig alone, and any other stored verdict
-    still counts as owed.
+    Outside that episode's own resolved queue, only `correct`/`force` wording is rescued,
+    from this episode's scoped ruling or, by orig alone, from a ruling with no episode scope
+    (or an exact pair in this episode's queue); any other such verdict counts as owed. A
+    ruling scoped to another episode never applies by text (#361).
 
     Returns the summary bucket this card belongs in, or None when nothing was stored and the
     caller keeps its own. "owed" is the outcome that must never be silent again: a human had
@@ -1403,8 +1405,14 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             source_end=c.get("source_end", c["end"]),
         )
         return "owed"
-    # Outside this episode's own resolved queue: origin/main's skipped-card rescue.
-    text = decisions.corrected_text(store, c["text"]) or decisions.forced_text(store, c["text"])
+    # Outside this episode's own resolved queue: this episode's scoped ruling if it has one,
+    # else only rulings that may answer by text alone (#361).
+    own = decisions.ruling_for_card(store, c["text"], stem, c.get("start"), c.get("end"))
+    visible = review_apply.text_visible_store(store, c["text"], stem, unresolved.items(stem) if queued is None else queued)
+    if own is None:
+        text = decisions.corrected_text(visible, c["text"]) or decisions.forced_text(visible, c["text"])
+    else:
+        text = own["text"] if own["verdict"] in ("correct", "force") else ""
     if text:
         if not fits_card(text, c["end"] - c["start"], c["text"], allow_over_cps=True):
             cw = card_split.card_words(words_doc, c["start"], c["end"])
@@ -1423,7 +1431,7 @@ def apply_human_text(c, store, stem, words_doc=None, queued=None):
             c["_split"] = split
         c["text"] = text
         return "rescued"
-    if decisions.for_orig(store, c["text"]):
+    if own is not None or decisions.for_orig(visible, c["text"]):
         unresolved.record(
             stem,
             "repair",

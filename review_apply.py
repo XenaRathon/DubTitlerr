@@ -27,7 +27,8 @@ That is also why rebuilding from conf.json does not lose the LLM repairs or the 
 rulings: repair.py re-runs immediately afterwards, re-derives the machine repairs, ships the
 stored human outcome in the episode whose queue resolved the line, and records any
 unwelcome new proposal as `verdict_stale_proposal` for review instead of letting it ship.
-Other episodes keep origin/main's exact-pair and skipped-card behavior.
+A ruling scoped to another episode reaches this one only as an exact (original,
+proposed) pair; see :func:`text_visible_store`.
 
 A stale `.ass` is REMOVED. mux.sub_source prefers it over the srt (mux.py:296-302) and
 merge_pass only re-runs repair when no ass is present, so leaving one behind would re-mux
@@ -59,6 +60,7 @@ import decisions
 import reflow
 import review_requests
 import review_webhooks
+import unresolved
 from card_fit import fits_card
 from common import (
     MEDIA_GID,
@@ -546,6 +548,40 @@ def queued_card_indices(cards: list, queue: list, episode: str | None = None) ->
     return queued
 
 
+def text_visible_store(store: dict, orig: str, stem: str, queued: list) -> dict:
+    """The decisions that may answer for ``orig`` on this episode by its text alone (#361).
+
+    A ruling made on one episode's line applies there, resolved by episode and line start.
+    By text alone only a ruling with no episode scope applies, or one whose exact
+    (original, proposed) pair this episode's own queue names."""
+    o = decisions.key(orig)
+    paired = {
+        decisions.key(q.get("proposed_text", ""))
+        for q in queued
+        if isinstance(q, dict) and decisions.key(q.get("original_text", "")) == o and q.get("proposed_text")
+    }
+    return {
+        "decisions": [
+            e for e in decisions.for_orig(store, orig) if not str(e.get("episode") or "").strip() or e.get("proposed") in paired
+        ]
+    }
+
+
+def episode_card_ruling(store: dict, stem: str, card: dict, queued: list):
+    """The ruling for this card of this episode: repair's resolver, then this episode's own
+    scoped rulings, which the review page records with no queue row."""
+    orig, start, end = card.get("text", ""), card.get("start"), card.get("end")
+    return decisions.ruling_for(
+        store,
+        orig,
+        episode=stem,
+        line_start=start,
+        queue=queued,
+        source_start=decisions.card_source_times(card)[0],
+        line_end=end,
+    ) or decisions.ruling_for_card(store, orig, stem, start, end)
+
+
 def plan_lines(
     stem: str,
     store: dict,
@@ -591,6 +627,7 @@ def plan_lines(
     matched_restores = [r for r in restores if not any(r is u for u in unmatched_restores)]
     unmatched_rulings = _unmatched_card_rulings(store, stem, rows)
     words_doc = None
+    queued = unresolved.items(stem)
     cards, unfittable, disk_expect = [], [], []
     for index, c in enumerate(rows):
         if index in removed_cards:
@@ -610,7 +647,7 @@ def plan_lines(
             continue
         orig = str(c.get("text", ""))
         start, end = float(c.get("start", 0)), float(c.get("end", 0))
-        ruling = decisions.ruling_for_card(store, orig, stem, start, end)
+        ruling = episode_card_ruling(store, stem, c, queued)
         verdict = None
         desired = orig
         human_correction = False
@@ -634,7 +671,8 @@ def plan_lines(
                         break
             # reject and unresolved rulings keep the original on screen.
         elif ruling is None:
-            human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            visible = text_visible_store(store, orig, stem, queued)
+            human = decisions.corrected_text(visible, orig) or decisions.forced_text(visible, orig) or ""
             if human:
                 desired = human
                 human_correction = True
@@ -756,12 +794,12 @@ def local_subtitle(cards: list[dict]) -> dict:
 
 
 def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None = None) -> dict:
-    """Re-open this episode if any stored verdict names one of its lines. Dry-run unless
+    """Re-open this episode if a stored verdict applies to one of its lines. Dry-run unless
     ``apply``.
 
-    "Names one of its lines" is matched on the ORIGINAL text only, which is all conf.json
-    holds -- the proposal that was actually applied lives in the muxed track and is gone
-    from disk. That is enough to decide ELIGIBILITY, and eligibility is all this decides:
+    A verdict applies through this episode's own scoped rulings, or by ORIGINAL text for a
+    show-wide one (:func:`text_visible_store`) -- the proposal that was actually applied lives
+    in the muxed track and is gone from disk. That is enough to decide ELIGIBILITY, and eligibility is all this decides:
     repair.py re-runs afterwards and resolves each line this episode's own queue resolved
     to its own episode/line ruling (or its resolved queue pair for older rulings),
     independent of the model's new proposed wording."""
@@ -788,6 +826,7 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     # card_split's word-alignment path only; None on any episode with no usable sidecar,
     # which degrades every card to the proportional fallback, same as it always has.
     words_doc = read_words(stem)
+    queued = unresolved.items(stem)
     removals = decisions.removals_for(store, stem)
     removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, rows)
     restores = decisions.restores_for(store, stem)
@@ -808,15 +847,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         if restored_here:
             restored += 1
         want = orig
-        # Queue/legacy verdicts stay show-wide by text; card-scoped corrections live in
-        # card_rulings and apply only to the episode/start they name. A card-scoped ruling
-        # wins over any show-wide entry for this card.
-        wide = decisions.for_orig(store, orig) if orig else []
-        card_rule = decisions.ruling_for_card(store, orig, stem, start, end) if orig else None
-        card_entry = card_rule.get("entry") if isinstance(card_rule, dict) else None
-        card_resolved = isinstance(card_rule, dict) and card_rule.get("resolved")
-        card_is_scoped = card_resolved and card_entry is not None and any(e is card_entry for e in store.get("card_rulings", []))
-        if wide or card_resolved:
+        # A ruling made on an episode's line applies only there; by text alone only show-wide
+        # rulings (and this queue's exact pairs) answer. A scoped ruling wins over both.
+        visible = text_visible_store(store, orig, stem, queued)
+        wide = decisions.for_orig(visible, orig) if orig else []
+        card_rule = episode_card_ruling(store, stem, c, queued) if orig else None
+        if wide or card_rule:
             changed += 1
             # `corrected_text`, not the first `correct` in file order: `record` replaces
             # per (orig, proposed) pair, so one orig legitimately holds two corrections
@@ -825,12 +861,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             # written first, and disagreed with repair.py about which human decision is
             # authoritative -- the drift this module exists to avoid. `forced_text` is the
             # sibling for a forced wording, matching repair.apply_human_text.
-            if card_resolved and (card_is_scoped or card_rule.get("verdict") in ("correct", "force", "accept", "reject")):
+            verdict, human = None, ""
+            if card_rule and card_rule.get("resolved"):
                 verdict = card_rule.get("verdict")
                 human = (card_rule.get("text") or "") if verdict in ("correct", "force", "accept") else ""
-            else:
-                verdict = None
-                human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            elif card_rule is None:
+                human = decisions.corrected_text(visible, orig) or decisions.forced_text(visible, orig) or ""
             allow_over_cps = verdict in ("correct", "force") or verdict is None
             # C1: card timing is immutable, for a human too. A human's own `correct`/`force`
             # wording may exceed reading speed (#309); line length, line count and card

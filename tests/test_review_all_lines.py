@@ -509,7 +509,7 @@ def test_correcting_one_repeated_line_changes_only_that_card(tmp_path, monkeypat
     assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes."]
 
 
-def test_a_queue_correction_still_applies_show_wide_to_identical_lines(tmp_path, monkeypatch):
+def test_a_queue_correction_applies_to_identical_lines_in_its_own_episode_only(tmp_path, monkeypatch):
     entry = {
         "stage": "repair_applied",
         "reason": "accepted",
@@ -529,16 +529,14 @@ def test_a_queue_correction_still_applies_show_wide_to_identical_lines(tmp_path,
     assert not any(d.get("all_lines") for d in store.get("decisions", []))
     assert not store.get("card_rulings")
     assert [line["text"] for line in rs.handle_episode(stem)["lines"]] == ["Yes, sir.", "Yes, sir."]
-    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes, sir.", "Yes, sir."]
+    assert [line["text"] for line in rs.handle_episode(sibling)["lines"]] == ["Yes.", "Yes."]
     applied = _apply(stem)
     assert applied["changed"] == 2, applied
     srt = Path(stem + ".eng.dubtitles.srt").read_text()
     assert srt.count("Yes, sir.") == 2, srt
-    # Queue verdicts stay show-wide, so applying the other episode carries the same correction.
-    applied_sibling = _apply(sibling)
-    assert applied_sibling["changed"] == 2, applied_sibling
-    sibling_srt = Path(sibling + ".eng.dubtitles.srt").read_text()
-    assert sibling_srt.count("Yes, sir.") == 2, sibling_srt
+    # The verdict is scoped to the episode it was made in (#361); the sibling's queue never names the pair.
+    assert _apply(sibling)["changed"] == 0
+    assert not Path(sibling + ".eng.dubtitles.srt").exists()
 
 
 def test_a_pipeline_rebuild_does_not_reapply_a_card_scoped_correction_to_the_wrong_card(tmp_path, monkeypatch):

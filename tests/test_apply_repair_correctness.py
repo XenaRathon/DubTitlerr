@@ -1,0 +1,122 @@
+"""Apply and repair correctness: #361 (episode scope), #362 (Apply during repair), #363 (pending marker), #366 (empty replies)."""
+
+import json
+
+import pytest
+
+import common
+import decisions
+import glossary
+import repair
+import review_apply
+import unresolved
+
+CONF = ".dubtitles.conf.json"
+SRT = ".eng.dubtitles.srt"
+ASS = ".eng.dubtitles.ass"
+STAMP = ".dubtitles.done"
+
+
+@pytest.fixture(autouse=True)
+def _library(tmp_path, monkeypatch):
+    monkeypatch.setenv("MERGE_ROOTS", str(tmp_path))
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+
+
+def _episode(tmp_path, name, rows):
+    """A delivered episode: conf.json and a stamp carrying the video identity."""
+    stem = str(tmp_path / name)
+    with open(stem + CONF, "w") as f:
+        json.dump(rows, f)
+    with open(stem + STAMP, "w") as f:
+        json.dump({"muxed": True, "version": 7, "size": 1, "mtime": 1.0}, f)
+    return stem
+
+
+def _card(text, start=0.0, logprob=0.0):
+    return {"start": start, "end": start + 2.0, "text": text, "avg_logprob": logprob, "no_speech_prob": 0.1}
+
+
+def _scoped(verdict, stem, orig="No way.", proposed="No day.", text="Norway."):
+    return decisions.record({}, orig, proposed, verdict, text=text, episode=stem, line_start=0.0)
+
+
+def _repair_env(monkeypatch, tmp_path, store, reply=""):
+    monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (store, "Show"))
+    monkeypatch.setattr(repair, "find_video", lambda s: s + ".mkv")
+    monkeypatch.setattr(repair, "glossary_for", lambda video: glossary.load_dict({"show": "Show"}))
+    monkeypatch.setattr(repair, "dialogue_intervals", lambda video: [(0.0, 60.0, "the official sub")])
+    monkeypatch.setattr(repair, "llm", reply if callable(reply) else lambda prompt, model=None: reply)
+
+
+def _read(path):
+    with open(path) as f:
+        return f.read()
+
+
+# --- #361 ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("verdict", ["correct", "force"])
+def test_a_scoped_ruling_leaves_the_same_text_in_another_episode_alone_through_apply(tmp_path, verdict):
+    ep1 = _episode(tmp_path, "ep1", [_card("No way.")])
+    ep2 = _episode(tmp_path, "ep2", [_card("No way.")])
+    store = _scoped(verdict, ep1, proposed="Norway." if verdict == "force" else "No day.")
+
+    res = review_apply.apply_episode(ep2, store, apply=True)
+
+    assert res["changed"] == 0
+    assert json.loads(_read(ep2 + STAMP))["muxed"], "the other episode is not reopened"
+    assert [c["text"] for c in review_apply.plan_lines(ep2, store)["cards"]] == ["No way."]
+    assert review_apply.apply_episode(ep1, store, apply=True)["changed"] == 1
+    assert "Norway." in _read(ep1 + SRT)
+
+
+@pytest.mark.parametrize("verdict", ["correct", "force"])
+def test_a_scoped_ruling_leaves_a_skipped_card_in_another_episode_alone_through_repair(tmp_path, monkeypatch, verdict):
+    ep1 = str(tmp_path / "ep1")
+    ep2 = _episode(tmp_path, "ep2", [_card("No way.", logprob=-0.6)])
+    store = _scoped(verdict, ep1, proposed="Norway." if verdict == "force" else "No day.")
+    _repair_env(monkeypatch, tmp_path, store)
+    with open(ep2 + SRT, "w") as f:
+        f.write("")
+
+    assert repair.process(ep2 + CONF) == "repaired"
+
+    assert "No way." in _read(ep2 + SRT) and "Norway." not in _read(ep2 + SRT)
+    assert not [e for e in unresolved.items(ep2) if e["reason"] == "verdict_owed"]
+
+
+def test_an_own_episode_correction_still_reaches_a_skipped_card_with_no_resolved_queue(tmp_path, monkeypatch):
+    stem = _episode(tmp_path, "ep1", [_card("No way.", logprob=-0.6)])
+    _repair_env(monkeypatch, tmp_path, _scoped("correct", stem))
+    with open(stem + SRT, "w") as f:
+        f.write("")
+
+    repair.process(stem + CONF)
+
+    assert "Norway." in _read(stem + SRT)
+
+
+def test_a_show_wide_correction_applies_everywhere(tmp_path, monkeypatch):
+    ep2 = _episode(tmp_path, "ep2", [_card("No way.", logprob=-0.6)])
+    store = decisions.record({}, "No way.", "No day.", "correct", text="Norway.")
+
+    assert review_apply.apply_episode(ep2, store, apply=True)["changed"] == 1
+    assert "Norway." in _read(ep2 + SRT)
+    _repair_env(monkeypatch, tmp_path, store)
+    repair.process(ep2 + CONF)
+    assert "Norway." in _read(ep2 + SRT)
+
+
+def test_an_exact_pair_in_this_episodes_queue_applies_a_ruling_from_another_episode(tmp_path, monkeypatch):
+    ep1 = str(tmp_path / "ep1")
+    ep2 = _episode(tmp_path, "ep2", [_card("No way.", logprob=-0.6)])
+    unresolved.record(ep2, "repair", "rejected_guard", original_text="No way.", proposed_text="No day.", source_start=0.0)
+    store = _scoped("correct", ep1)
+
+    assert review_apply.apply_episode(ep2, store, apply=True)["changed"] == 1
+    assert "Norway." in _read(ep2 + SRT)
+    _repair_env(monkeypatch, tmp_path, store)
+    repair.process(ep2 + CONF)
+    assert "Norway." in _read(ep2 + SRT)
