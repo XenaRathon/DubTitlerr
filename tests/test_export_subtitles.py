@@ -11,6 +11,7 @@ TDD entry point. These tests are written against synthetic temp dirs before the 
 exists, so the first run must fail at import.
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -2046,7 +2047,6 @@ def test_a_sidecar_correction_republishes_the_episode(tmp_path):
 def test_an_unchanged_episode_recomputes_review_status_without_re_extracting(tmp_path):
     import decisions
     import tools.export_subtitles as es
-    import unresolved
 
     ep = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E01")
     _conf(ep, [{"start": 0.0, "end": 2.0, "text": "hi"}])
@@ -2058,15 +2058,14 @@ def test_an_unchanged_episode_recomputes_review_status_without_re_extracting(tmp
         {},
         probe=lambda video: 700.0,
         stream_finder=lambda video: 3,
-        extractor=_ass_writer("[Script Info]\nTitle: Test\n"),
+        extractor=_ass_writer(_delivered_sidecar(".ass", [(0.0, 2.0, "hi")]).decode()),
         store={},
     )
     assert first[0]["status"] == "unreviewed"
     key = es.entry_key(first[0]["show"], first[0]["season"], first[0]["episode_title"])
     published = {key: first[0]}
 
-    unresolved.record(ep, "repair", "rejected_guard", original_text="old line", proposed_text="new line")
-    store = decisions.record({}, "old line", "new line", "reject")
+    store = decisions.record({}, "hi", "high", "reject")
 
     def explode(*a, **k):
         raise AssertionError("the subtitle is unchanged; it must not be re-extracted")
@@ -2849,6 +2848,9 @@ def test_plan_backfill_publishes_only_own_subtitles_and_never_reviewed(tmp_path)
     store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
     rows = es.backfill_candidates("One Pace", str(tmp_path), store, stream_probe=probe)
     out_root = tmp_path / "out"
+    kept = out_root / "One Pace" / "Season 31" / "One Pace - S31E01.srt"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("reviewed text")
     prior = {
         "show": "One Pace",
         "season": "Season 31",
@@ -2867,11 +2869,10 @@ def test_plan_backfill_publishes_only_own_subtitles_and_never_reviewed(tmp_path)
     )
     by_ep = {e["episode_title"]: e for e in entries}
     assert set(by_ep) == {"One Pace - S31E01", "One Pace - S31E02", "One Pace - S31E03"}
-    assert all(e["status"] in ("partially_reviewed", "unreviewed") for e in entries)
-    assert by_ep["One Pace - S31E01"]["status"] == "partially_reviewed", (
-        "a prior reviewed entry is never re-published as reviewed"
-    )
-    assert stats["new"] == 2 and stats["updated"] == 1 and stats["skipped"] == 1
+    assert by_ep["One Pace - S31E01"] == prior, "a reviewed entry is never replaced or downgraded"
+    assert kept.read_text() == "reviewed text"
+    assert all(e["status"] != "reviewed" for title, e in by_ep.items() if title != "One Pace - S31E01")
+    assert stats["new"] == 2 and stats["updated"] == 0 and stats["skipped"] == 2 and stats["retained"] == 1
     assert not (out_root / "One Pace" / "Season 31" / "One Pace - S31E04.srt").exists()
     assert not (out_root / "One Pace" / "Season 31" / "One Pace - S31E04.ass.xz").exists()
     assert (out_root / "One Pace" / "Season 31" / "One Pace - S31E02.ass.xz").exists()
@@ -4457,3 +4458,433 @@ def test_completed_episodes_does_not_leave_the_library(tmp_path, show):
     (root / "Linked").symlink_to(tmp_path / "Linked", target_is_directory=True)
 
     assert es.completed_episodes(show, str(root)) == []
+
+
+# --- checked-lines records: a reviewed or checked entry is never replaced or downgraded ------
+
+
+def _record_ep(media, events=((0.0, 2.0, "Hello world"), (3.0, 5.0, "Second line")), name="One Pace - S31E01"):
+    """A current sidecar delivery whose conf.json carries the original lines."""
+    ep = _stem(media, "One Pace", "Season 31", name)
+    _conf(ep, [{"start": s, "end": e, "text": t} for s, e, t in events])
+    _write_sidecar(ep, ".ass", _delivered_sidecar(".ass", list(events)))
+    return ep
+
+
+def _redeliver(ep, events):
+    """The pipeline rebuilt the episode: new sidecar bytes and a new stamp."""
+    _write_sidecar(ep, ".ass", _delivered_sidecar(".ass", list(events)), mtime=time.time() + 5.0)
+
+
+def _paths(tmp_path):
+    return tmp_path / "media", tmp_path / "out" / "subtitles", tmp_path / "out" / "manifest" / "One Pace.json", tmp_path / "dec"
+
+
+def _save_store(decisions_dir, store):
+    decisions_dir.mkdir(exist_ok=True)
+    (decisions_dir / "One Pace.json").write_text(json.dumps(store), encoding="utf-8")
+
+
+def _run_export(tmp_path, *extra):
+    import tools.export_subtitles as es
+
+    media, out, manifest, dec = _paths(tmp_path)
+    if not dec.exists():
+        _save_store(dec, {})
+    return es.main([*_publish_args(media, out, manifest, dec), *extra])
+
+
+def _entries(tmp_path):
+    return json.loads(_paths(tmp_path)[2].read_text(encoding="utf-8"))
+
+
+def _record(tmp_path, title="One Pace - S31E01"):
+    import review_record
+
+    path = _paths(tmp_path)[1] / "One Pace" / "Season 31" / (title + ".review.json")
+    return review_record.load_record(path.read_bytes())
+
+
+def _set_record(tmp_path, record, title="One Pace - S31E01"):
+    """Publish `record` the way a contribution would: the file plus the manifest pointer."""
+    import review_record
+
+    path = _paths(tmp_path)[1] / "One Pace" / "Season 31" / (title + ".review.json")
+    data = review_record.dumps_record(record).encode()
+    path.write_bytes(data)
+    entries = _entries(tmp_path)
+    for entry in entries:
+        if entry["episode_title"] == title:
+            entry["review"]["sha256"] = hashlib.sha256(data).hexdigest()
+            entry["status"] = review_record.manifest_status(record)
+    _write_entries(tmp_path, entries)
+
+
+def _write_entries(tmp_path, entries):
+    import tools.export_subtitles as es
+
+    es.write_manifest(str(_paths(tmp_path)[2]), entries)
+
+
+def _verdict(orig, wording):
+    return decisions.record({}, orig, "a proposal", "correct", text=wording)
+
+
+def test_a_new_export_writes_an_unchecked_record_that_the_manifest_points_to(tmp_path, capsys):
+    _record_ep(_paths(tmp_path)[0])
+
+    assert _run_export(tmp_path) == 0
+    (entry,) = _entries(tmp_path)
+    record = _record(tmp_path)
+    data = (_paths(tmp_path)[1] / "One Pace" / "Season 31" / "One Pace - S31E01.review.json").read_bytes()
+
+    assert entry["status"] == "unreviewed"
+    assert entry["review"] == {
+        "path": "subtitles/One Pace/Season 31/One Pace - S31E01.review.json",
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    assert [(line["start_ms"], line["end_ms"], line["checked"]) for line in record["lines"]] == [
+        (0, 2000, False),
+        (3000, 5000, False),
+    ]
+    assert record["subtitle"]["ass_uncompressed_sha256"] == entry["files"]["ass"]["uncompressed_sha256"]
+    before = _tree_snapshot(tmp_path / "out")
+    capsys.readouterr()
+
+    assert _run_export(tmp_path) == 0
+    assert "unchanged=1" in capsys.readouterr().out
+    assert _tree_snapshot(tmp_path / "out") == before
+
+
+def test_a_verdict_whose_wording_is_published_checks_that_line_only(tmp_path):
+    ep = _record_ep(_paths(tmp_path)[0], events=((0.0, 2.0, "Helo world"), (3.0, 5.0, "Second line")))
+    _redeliver(ep, [(0.0, 2.0, "Hello, Luffy"), (3.0, 5.0, "Second line")])
+    _save_store(_paths(tmp_path)[3], _verdict("Helo world", "Hello, Luffy"))
+
+    assert _run_export(tmp_path) == 0
+
+    assert _entries(tmp_path)[0]["status"] == "partially_reviewed"
+    assert [line["checked"] for line in _record(tmp_path)["lines"]] == [True, False]
+
+
+def test_a_verdict_not_yet_in_the_delivered_text_checks_nothing(tmp_path):
+    _record_ep(_paths(tmp_path)[0])
+    _save_store(_paths(tmp_path)[3], _verdict("Hello world", "Hello, Luffy"))
+
+    assert _run_export(tmp_path) == 0
+
+    assert _entries(tmp_path)[0]["status"] == "unreviewed"
+    assert not any(line["checked"] for line in _record(tmp_path)["lines"])
+
+
+def test_a_later_verdict_on_an_unchanged_delivery_checks_the_published_line(tmp_path):
+    _record_ep(_paths(tmp_path)[0])
+    assert _run_export(tmp_path) == 0
+    ids = [line["id"] for line in _record(tmp_path)["lines"]]
+    _save_store(_paths(tmp_path)[3], decisions.record({}, "Second line", "Seccond line", "reject"))
+
+    assert _run_export(tmp_path) == 0
+
+    record = _record(tmp_path)
+    assert [line["id"] for line in record["lines"]] == ids
+    assert [line["checked"] for line in record["lines"]] == [False, True]
+    assert _entries(tmp_path)[0]["status"] == "partially_reviewed"
+
+
+def test_a_changed_export_never_replaces_a_checked_line(tmp_path, capsys):
+    import review_record
+
+    ep = _record_ep(_paths(tmp_path)[0])
+    assert _run_export(tmp_path) == 0
+    record = _record(tmp_path)
+    _set_record(tmp_path, review_record.set_checked(record, record["lines"][0]["id"]))
+    before = _tree_snapshot(tmp_path / "out")
+    _redeliver(ep, [(0.0, 2.0, "Hello there"), (3.0, 5.0, "Second line")])
+    capsys.readouterr()
+
+    assert _run_export(tmp_path) == 0
+
+    assert _tree_snapshot(tmp_path / "out") == before
+    assert "checked line" in capsys.readouterr().err
+
+
+def test_a_changed_export_keeps_checked_lines_it_does_not_touch(tmp_path):
+    import review_record
+
+    ep = _record_ep(_paths(tmp_path)[0])
+    assert _run_export(tmp_path) == 0
+    record = _record(tmp_path)
+    checked_id = record["lines"][0]["id"]
+    _set_record(tmp_path, review_record.set_checked(record, checked_id))
+    _redeliver(ep, [(0.0, 2.0, "Hello world"), (3.0, 5.0, "Second line, fixed")])
+
+    assert _run_export(tmp_path) == 0
+
+    new = _record(tmp_path)
+    assert (new["lines"][0]["id"], new["lines"][0]["checked"]) == (checked_id, True)
+    assert new["lines"][1]["id"] != record["lines"][1]["id"]
+    assert _entries(tmp_path)[0]["status"] == "partially_reviewed"
+
+
+def test_a_declared_record_is_never_replaced_by_different_subtitle_bytes(tmp_path):
+    import review_record
+
+    ep = _record_ep(_paths(tmp_path)[0])
+    assert _run_export(tmp_path) == 0
+    _set_record(tmp_path, review_record.declare_reviewed(_record(tmp_path), "p" * 26, "2026-12-28T00:00:00Z"))
+    assert _entries(tmp_path)[0]["status"] == "reviewed"
+    before = _tree_snapshot(tmp_path / "out")
+    _redeliver(ep, [(0.0, 2.0, "Hello there"), (3.0, 5.0, "Second line")])
+
+    assert _run_export(tmp_path) == 0
+
+    assert _tree_snapshot(tmp_path / "out") == before
+
+
+@pytest.mark.parametrize("status", ["reviewed", "partially_reviewed"])
+def test_a_legacy_human_reviewed_entry_without_a_record_keeps_its_files(tmp_path, status):
+    ep = _record_ep(_paths(tmp_path)[0])
+    _legacy_entry(tmp_path, status)
+    before = _tree_snapshot(tmp_path / "out")
+    _redeliver(ep, [(0.0, 2.0, "Hello there"), (3.0, 5.0, "Second line")])
+
+    assert _run_export(tmp_path) == 0
+
+    assert _tree_snapshot(tmp_path / "out") == before
+
+
+def _legacy_entry(tmp_path, status):
+    """An entry published before records existed: the files and manifest, no pointer."""
+    assert _run_export(tmp_path) == 0
+    (_paths(tmp_path)[1] / "One Pace" / "Season 31" / "One Pace - S31E01.review.json").unlink()
+    entries = _entries(tmp_path)
+    entries[0].pop("review")
+    entries[0]["status"] = status
+    _write_entries(tmp_path, entries)
+
+
+@pytest.mark.parametrize("damage", ["missing", "altered"])
+def test_an_entry_whose_record_cannot_be_verified_is_not_replaced(tmp_path, damage, capsys):
+    ep = _record_ep(_paths(tmp_path)[0])
+    assert _run_export(tmp_path) == 0
+    path = _paths(tmp_path)[1] / "One Pace" / "Season 31" / "One Pace - S31E01.review.json"
+    if damage == "missing":
+        path.unlink()
+    else:
+        path.write_bytes(path.read_bytes() + b" ")
+    before = _tree_snapshot(tmp_path / "out")
+    _redeliver(ep, [(0.0, 2.0, "Hello there"), (3.0, 5.0, "Second line")])
+    capsys.readouterr()
+
+    assert _run_export(tmp_path) == 0
+
+    assert _tree_snapshot(tmp_path / "out") == before
+    assert "record" in capsys.readouterr().err
+
+
+def _backfill_over(tmp_path, prior_status="unreviewed", *, keep_record=False, check_line=False):
+    """A published entry whose episode is now an unstamped backfill candidate with other text."""
+    import review_record
+
+    media = _paths(tmp_path)[0]
+    ep = _record_ep(media)
+    if keep_record:
+        assert _run_export(tmp_path) == 0
+        if check_line:
+            record = _record(tmp_path)
+            _set_record(tmp_path, review_record.set_checked(record, record["lines"][0]["id"]))
+    else:
+        _legacy_entry(tmp_path, prior_status)
+    os.remove(ep + common.STAMP_SUFFIX)
+    path = ep + common.output_suffix() + ".ass"
+    Path(path).write_bytes(_delivered_sidecar(".ass", [(0.0, 2.0, "Backfill text")]))
+    _mark_finished_sidecar(ep, ".ass")
+    return ep
+
+
+@pytest.mark.parametrize("kind", ["reviewed", "partially_reviewed", "checked record"])
+def test_backfill_never_replaces_a_reviewed_or_checked_entry(tmp_path, capsys, kind):
+    if kind == "checked record":
+        _backfill_over(tmp_path, keep_record=True, check_line=True)
+    else:
+        _backfill_over(tmp_path, kind)
+    before = _tree_snapshot(tmp_path / "out")
+    capsys.readouterr()
+
+    assert _run_export(tmp_path, "--backfill-list") == 0
+    listed = capsys.readouterr().out
+    assert listed.strip().splitlines()[-1].endswith("| skipped"), listed
+    assert _tree_snapshot(tmp_path / "out") == before
+
+    assert _run_export(tmp_path, "--backfill") == 0
+    assert _tree_snapshot(tmp_path / "out") == before
+
+
+def test_backfill_replaces_an_unchecked_entry_with_an_unchecked_record(tmp_path):
+    _backfill_over(tmp_path, keep_record=True)
+
+    assert _run_export(tmp_path, "--backfill") == 0
+
+    assert _entries(tmp_path)[0]["status"] == "unreviewed"
+    record = _record(tmp_path)
+    assert len(record["lines"]) == 1 and not record["lines"][0]["checked"]
+
+
+def test_backfill_of_an_episode_with_verdicts_starts_with_no_checks(tmp_path):
+    ep = _no_stamp_episode(_paths(tmp_path)[0])
+    _save_store(_paths(tmp_path)[3], decisions.record({}, "Hello world", "Helo world", "reject"))
+
+    assert _run_export(tmp_path, "--backfill") == 0
+
+    assert os.path.exists(ep + ".mkv")
+    assert _entries(tmp_path)[0]["status"] == "partially_reviewed"
+    record = _record(tmp_path)
+    assert record["declared_reviewed"] is None and not any(line["checked"] for line in record["lines"])
+
+
+@pytest.mark.parametrize("mode", [(), ("--backfill",), ("--backfill-list",)])
+def test_an_unreadable_manifest_stops_the_show_instead_of_erasing_its_protection(tmp_path, mode):
+    _backfill_over(tmp_path, "reviewed") if mode else _record_ep(_paths(tmp_path)[0])
+    manifest = _paths(tmp_path)[2]
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.write_text("{broken", encoding="utf-8")
+    before = _tree_snapshot(tmp_path / "out")
+
+    assert _run_export(tmp_path, *mode) == 1
+
+    assert _tree_snapshot(tmp_path / "out") == before
+
+
+@pytest.mark.parametrize("mode", ["scheduled", "backfill"])
+def test_a_failed_manifest_write_takes_the_record_back_too(tmp_path, monkeypatch, mode):
+    import tools.export_subtitles as es
+
+    if mode == "backfill":
+        _no_stamp_episode(_paths(tmp_path)[0])
+    else:
+        _record_ep(_paths(tmp_path)[0])
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(es, "write_manifest", fail)
+
+    assert _run_export(tmp_path, *(["--backfill"] if mode == "backfill" else [])) == 1
+
+    assert [p for p in _paths(tmp_path)[1].rglob("*") if p.is_file()] == []
+
+
+def test_an_episode_the_record_format_cannot_name_is_still_published(tmp_path, capsys):
+    _record_ep(_paths(tmp_path)[0], name="One Pace - S31E01 - What#Now")
+
+    assert _run_export(tmp_path) == 0
+
+    (entry,) = _entries(tmp_path)
+    assert "review" not in entry
+    assert entry["files"]["srt"] is not None
+    assert "no checked-lines record" in capsys.readouterr().err
+
+
+def test_backfill_walks_only_the_show_it_was_asked_for(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    _no_stamp_episode(tmp_path)
+    _stem(tmp_path, "Other Show", "Season 1", "Other - S01E01")
+    walked, real_walk = [], os.walk
+
+    def recording_walk(top, *args, **kwargs):
+        for step in real_walk(top, *args, **kwargs):
+            walked.append(step[0])
+            yield step
+
+    monkeypatch.setattr(es.os, "walk", recording_walk)
+
+    es.backfill_candidates("One Pace", str(tmp_path), {})
+
+    assert walked and not any("Other Show" in path for path in walked), walked
+
+
+def test_one_failing_backfill_episode_does_not_stop_the_others(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    media = _paths(tmp_path)[0]
+    _no_stamp_episode(media, "One Pace - S31E01")
+    _no_stamp_episode(media, "One Pace - S31E02")
+    real = es.export_episode
+
+    def flaky(stem, *args, **kwargs):
+        if stem.endswith("E01"):
+            raise OSError("bad episode")
+        return real(stem, *args, **kwargs)
+
+    monkeypatch.setattr(es, "export_episode", flaky)
+
+    assert _run_export(tmp_path, "--backfill") == 0
+
+    assert [e["episode_title"] for e in _entries(tmp_path)] == ["One Pace - S31E02"]
+    assert "bad episode" in capsys.readouterr().err
+
+
+def test_an_older_text_episode_is_published_when_a_card_ruling_changed_its_text(tmp_path):
+    import tools.export_subtitles as es
+
+    ep = _old_text_episode(tmp_path)
+    store = decisions.record(
+        {},
+        "Hello world",
+        "Helo, Luffy",
+        "correct",
+        text="Hello, Luffy",
+        episode=ep,
+        line_start=0.0,
+        line_end=2.0,
+        card_scoped=True,
+    )
+    assert store.get("card_rulings"), store
+    _redeliver_old_sidecar(ep, _delivered_sidecar(".ass", [(0.0, 2.0, "Hello, Luffy"), (3.0, 5.0, "Second line")]))
+
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [ep]
+
+
+def _break_queue_of(monkeypatch, marker):
+    real = unresolved.items
+
+    def items(stem):
+        if marker in stem:
+            raise OSError("queue unreadable")
+        return real(stem)
+
+    monkeypatch.setattr(unresolved, "items", items)
+
+
+def test_one_unreadable_queue_does_not_hide_the_other_older_text_episodes(tmp_path, monkeypatch, capsys):
+    import tools.export_subtitles as es
+
+    good = _old_text_episode(tmp_path)
+    bad = _stem(tmp_path, "One Pace", "Season 31", "One Pace - S31E02")
+    _conf(bad, [{"start": 0.0, "end": 2.0, "text": "Hello world"}])
+    _write_sidecar(bad)
+    _edit_stamp(bad, text_version=common.TEXT_VERSION - 1, version=common.TEXT_VERSION - 1)
+    store = decisions.record({}, "Hello world", "old proposal", "correct", text="Human wording")
+    for ep in (good, bad):
+        _redeliver_old_sidecar(ep, _delivered_sidecar(".ass", [(0.0, 2.0, "Human wording")]))
+    _break_queue_of(monkeypatch, "S31E02")
+
+    assert es.completed_episodes("One Pace", str(tmp_path), store=store) == [good]
+    assert "queue unreadable" in capsys.readouterr().err
+
+
+def test_one_unreadable_queue_skips_only_its_own_backfill_row(tmp_path, monkeypatch):
+    import tools.export_subtitles as es
+
+    _no_stamp_episode(tmp_path, "One Pace - S31E01")
+    _no_stamp_episode(tmp_path, "One Pace - S31E02")
+    _break_queue_of(monkeypatch, "S31E02")
+
+    rows = es.backfill_candidates("One Pace", str(tmp_path), {})
+
+    assert [(row["episode"], row["status"]) for row in rows] == [
+        ("One Pace - S31E01", "unreviewed"),
+        ("One Pace - S31E02", "skipped"),
+    ]
+    assert "queue unreadable" in rows[1]["why"]
