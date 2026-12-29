@@ -109,7 +109,7 @@
   });
 
   function seedConnections() {
-    connWork = (loaded?.connections ?? []).map((c: any) => ({ ...c }));
+    connWork = (loaded?.connections ?? []).map((c: any) => ({ ...c, saved: true }));
     picks = { ...(loaded?.stages ?? {}) };
   }
 
@@ -173,7 +173,8 @@
         saveError = Object.keys(errors).length
           ? ''
           : describeSaveError(exc.status, exc.payload as { error?: unknown });
-        if (exc.status === 409) await load(true); // the page now shows the current values; the edits stay for review
+        // The page shows the server's current Connections and picks; the operator redoes a Connection or stage change.
+        if (exc.status === 409) await load();
       } else {
         saveError = exc instanceof Error ? exc.message : 'Could not save settings.';
       }
