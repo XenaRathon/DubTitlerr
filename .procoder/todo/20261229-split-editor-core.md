@@ -1,6 +1,6 @@
 # feat: split editor core (part 1 of 3)
 
-Status: open
+Status: closed 2026-12-29
 Created: 2026-12-29
 Type: code
 Assigned: coder (dubtitlerr-coder4), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -16,10 +16,37 @@ Provide: (1) split one card into two or more parts, each with its own text and t
 
 ## Acceptance criteria
 
-- [ ] Split and word-move functions with tests covering gaps, neighbours, limits and missing word timings.
-- [ ] `procoder check` has no blocking finding.
+- [x] Split and word-move functions with tests covering gaps, neighbours, limits and missing word timings.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=2a4482be35337a1b52d3865a04ff97d298e333da8f6d6c514b64fafcfe5dfab5 -->
+
+Head: 8d81e98249f5cf3e25e9259a6cedbf8d4afae494
+Criteria sha256: 9fa85c1b626641479c7a0d0f6f2af297d0730799d3b963f50ee395e71246138c
+
+- reviewer: dubtitlerr-reviewer; review_sha 8d81e98249f5cf3e25e9259a6cedbf8d4afae494; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-split-editor-core/reviewer-8d81e98.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 8d81e98249f5cf3e25e9259a6cedbf8d4afae494; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-split-editor-core/critic-8d81e98.json; findings: 0 blocker, 0 should-fix, 2 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604781133/job/162779603627 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604781133/job/162779603705 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604781133/job/162779603342 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162779992789                         |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604786732/job/162779619861 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604786732/job/162779620121 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604786732/job/162779620246 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604786732/job/162779620422 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604786732/job/162779620242 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52604786732/job/162779620247 |
+
+<!-- close-gate:end -->
 
 ## Result
 
