@@ -1189,63 +1189,10 @@ def handle_decide_batch(stem: str, verdicts: list) -> dict:
                 return {"error": str(error), "show": show, "saved": 0, "errors": errors, "queue_cleared": False}
 
             def remaining_starts(store_now, orig_text, prop_text, source_start=None, source_end=None):
-                starts = unresolved.card_starts(ep).get(decisions.key(orig_text), [])
+                starts = unresolved.row_starts(ep, orig_text, source_start, source_end)
                 if not starts:
                     return []
-                entry_start = decisions._optional_number(source_start)
-                entry_end = decisions._optional_number(source_end)
                 all_cards = _card_rows(ep)
-                if entry_start is not None or entry_end is not None:
-                    # A queue row with explicit source timing names only the card whose
-                    # shared identity (episode, text, start AND end) it carries; it must
-                    # never spill onto a twin.
-                    matched = []
-                    full_entry = entry_start is not None and entry_end is not None
-                    for card in all_cards:
-                        if decisions.key(card.get("text", "")) != decisions.key(orig_text):
-                            continue
-                        if full_entry:
-                            source_start, source_end = decisions.card_source_times(card)
-                            if not decisions.same_card(
-                                ep,
-                                orig_text,
-                                entry_start,
-                                entry_end,
-                                ep,
-                                card.get("text", ""),
-                                source_start,
-                                source_end,
-                            ):
-                                continue
-                        else:
-                            card_starts_ = [decisions._optional_number(card.get(k)) for k in ("source_start", "start")]
-                            card_ends = [decisions._optional_number(card.get(k)) for k in ("source_end", "end")]
-                            if entry_start is not None and not any(
-                                v is not None and abs(v - entry_start) <= 0.001 for v in card_starts_
-                            ):
-                                continue
-                            if entry_end is not None and not any(
-                                v is not None and abs(v - entry_end) <= 0.001 for v in card_ends
-                            ):
-                                continue
-                        display = decisions._optional_number(card.get("start"))
-                        if display is not None and display not in matched:
-                            matched.append(display)
-                    if not matched:
-                        return []
-                    earliest = min(starts)
-                    # A repair row for a repeated pair carries only the first occurrence's
-                    # timing (S3), so a matched earliest card still stands for every
-                    # occurrence; an unmatched or later-only row never does.
-                    spans_all = (
-                        entry_start is not None
-                        and abs(entry_start - earliest) <= 0.001
-                        and any(abs(value - earliest) <= 0.001 for value in matched)
-                    )
-                    if not spans_all:
-                        starts = [start for start in starts if any(abs(start - value) <= 0.001 for value in matched)]
-                        if not starts:
-                            return []
                 relevant = [
                     r
                     for r in decisions.removals_for(store_now, ep)

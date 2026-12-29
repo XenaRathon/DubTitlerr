@@ -104,3 +104,25 @@ def test_a_row_with_no_card_start_is_still_scoped_to_its_episode(stem, tmp_path,
 
     (entry,) = _stored(tmp_path)
     assert entry["episode"] == stem and "line_start" not in entry
+
+
+@pytest.mark.parametrize(
+    "start,end,verdicts",
+    [
+        # A row naming the second card leaves the ruling made on the first one alone.
+        (9.0, 11.0, {4.0: "accept", 9.0: "force"}),
+        # repair.py's one row for a repeated line carries the first card's timing, and stands for both.
+        (4.0, 6.0, {4.0: "force", 9.0: "force"}),
+    ],
+)
+def test_a_row_with_source_timing_is_scoped_as_the_review_page_scopes_it(stem, tmp_path, monkeypatch, start, end, verdicts):
+    ddir = str(tmp_path / "decisions")
+    store = decisions.record(decisions.load("Show", ddir), ORIG, PROP, "accept", episode=stem, line_start=4.0)
+    assert decisions.save(store, "Show", ddir)
+    unresolved.record(
+        stem, "repair", "verdict_stale_proposal", original_text=ORIG, proposed_text=PROP, source_start=start, source_end=end
+    )
+
+    _answer(monkeypatch, stem, "f")
+
+    assert {d["line_start"]: d["verdict"] for d in _stored(tmp_path)} == verdicts

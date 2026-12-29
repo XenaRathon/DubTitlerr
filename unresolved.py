@@ -334,6 +334,51 @@ def card_starts(stem: str) -> dict:
     return out
 
 
+def row_starts(stem: str, orig: str, source_start=None, source_end=None) -> list:
+    """The card starts one queue row stands for, among the cards carrying its original text.
+
+    One rule for the review page and --review, so they scope a verdict alike. A row with no source timing stands for every
+    occurrence. A row with timing names only the card whose identity it carries, and never spills onto a twin, except that
+    repair.py queues one row for a repeated pair with the FIRST occurrence's timing: that row stands for all of them."""
+    starts = card_starts(stem).get(decisions.key(orig), [])
+    entry_start = decisions._optional_number(source_start)
+    entry_end = decisions._optional_number(source_end)
+    if not starts or (entry_start is None and entry_end is None):
+        return starts
+    try:
+        with open(out_for(stem + CONF_SUFFIX), encoding="utf-8") as f:
+            cards = json.load(f)
+    except (OSError, ValueError):
+        return []
+    if decisions.card_start_problem(cards):
+        return []
+    matched = []
+    for card in cards:
+        if not isinstance(card, dict) or decisions.key(card.get("text", "")) != decisions.key(orig):
+            continue
+        if entry_start is not None and entry_end is not None:
+            card_start, card_end = decisions.card_source_times(card)
+            if not decisions.same_card(stem, orig, entry_start, entry_end, stem, card.get("text", ""), card_start, card_end):
+                continue
+        else:
+            sides = ((entry_start, ("source_start", "start")), (entry_end, ("source_end", "end")))
+            if any(
+                wanted is not None
+                and not any(
+                    (v := decisions._optional_number(card.get(k))) is not None and abs(v - wanted) <= 0.001 for k in names
+                )
+                for wanted, names in sides
+            ):
+                continue
+        display = decisions._optional_number(card.get("start"))
+        if display is not None and display not in matched:
+            matched.append(display)
+    earliest = min(starts)
+    if entry_start is not None and abs(entry_start - earliest) <= 0.001 and any(abs(v - earliest) <= 0.001 for v in matched):
+        return starts
+    return [start for start in starts if any(abs(start - v) <= 0.001 for v in matched)]
+
+
 def card_context(stem: str, width: int = 1) -> dict:
     """Every line mapped to the cards either side of it, per occurrence.
 
@@ -586,15 +631,15 @@ def _record_verdict(stem: str, e: dict, ans: str, note: str) -> bool:
     that silently discards the human's decision is worse than one that errors, because the human believes the line is
     settled.
 
-    The verdict is scoped to this episode and to every card the line is on, as the review page scopes one, so it is not
-    outranked by an older episode verdict."""
+    The verdict is scoped to this episode and to the cards the row stands for (row_starts, the review page's rule), so it is
+    not outranked by an older episode verdict and does not override one made on another occurrence."""
     kind = (str(e.get("stage", "")), str(e.get("reason", "")))
     proposed = e.get("proposed_text")
     if not proposed and kind in _NOTHING_TO_STORE:
         return True
     verdict = _CLI_VERDICT.get(kind, {}).get(ans)
     if not verdict or not proposed:
-        print("  NOT SAVED: this entry cannot be settled here and stays pending; rule on the line in the review page")
+        print("  NOT SAVED: --review has no verdict it can store for this entry, so it stays pending")
         return False
     text = ""
     if kind == ("repair", "verdict_stale_proposal") and ans == "k" and e.get("approved_text"):
@@ -609,7 +654,7 @@ def _record_verdict(stem: str, e: dict, ans: str, note: str) -> bool:
     try:
         with decisions.locked(show, ddir):
             store = decisions.load_strict(show, ddir)
-            for line_start in card_starts(stem).get(decisions.key(orig)) or [None]:
+            for line_start in row_starts(stem, orig, e.get("source_start"), e.get("source_end")) or [None]:
                 store = decisions.record(
                     store,
                     orig,
