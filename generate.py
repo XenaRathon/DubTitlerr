@@ -1745,13 +1745,62 @@ def _segs_to_words(segs):
     return words, segments
 
 
-# issue #441: faster-whisper can advance a whole 30 s window after a window that yielded
-# one short segment, leaving the rest of that window undecoded. Recover only the skipped
-# tail from the same wav, bounded per episode, before the words file is written.
-SKIP_WINDOW_SECONDS = 30.0
-SKIP_WINDOW_TOLERANCE = 0.1
-SKIP_WINDOW_MIN_TAIL = 5.0
+# issue #441: faster-whisper can advance a whole window after one short segment, and the
+# skipped stretch varies run to run (a 31.72 s gap on 2026-12-29). Recover any wordless
+# stretch long enough to hide dialogue from the same wav, bounded per episode, before the
+# words file is written. Threshold evidence (2026-12-29): 10 s is below the smallest
+# old-signature gap in the library scan (11.12 s), covers wider seeks, and the issue ep
+# has 11 stretches >= 10 s in 24 min (vs 7 >= 15 s and 30 >= 5 s).
+SKIP_WINDOW_MIN_GAP_SECONDS = 10.0
 SKIP_WINDOW_MAX_RECOVERIES = 4
+SKIP_WINDOW_MAX_AUDIO_SECONDS = 120.0
+SKIP_WINDOW_MAX_SECONDS_PER_WORD = 2.5
+SKIP_WINDOW_FILLER_WORDS = frozenset(
+    {
+        "ah",
+        "aah",
+        "uh",
+        "uhh",
+        "oh",
+        "ooh",
+        "eh",
+        "ehh",
+        "er",
+        "erm",
+        "um",
+        "umm",
+        "hm",
+        "hmm",
+        "hr",
+        "hrm",
+        "m",
+        "mm",
+        "ugh",
+        "urgh",
+        "argh",
+        "gah",
+        "hah",
+        "ha",
+        "heh",
+        "huh",
+        "hmph",
+        "pfft",
+        "pff",
+        "tch",
+        "tsk",
+        "shh",
+        "sh",
+        "psst",
+        "ow",
+        "ouch",
+        "oof",
+        "meh",
+        "ew",
+        "brr",
+        "grr",
+        "ngh",
+    }
+)
 _SKIP_WINDOW_EPS = 1e-6
 _SKIP_WINDOW_STATS: dict[str, dict] = {}
 
@@ -1781,40 +1830,71 @@ def _seg_bounds(seg):
     return float(start), float(end)
 
 
-def skipped_window_gaps(segments, audio_duration=None):
-    """Return the (gap_start, gap_end) slices a whole-window seek skipped.
+def _speech_intervals(segments):
+    """Timed spans of the decoded segments, in time order."""
+    intervals = [b for seg in segments or [] for b in [_seg_bounds(seg)] if b is not None and b[1] > b[0]]
+    intervals.sort()
+    return intervals
 
-    A gap lies between consecutive segments S and N when N starts 30.0 s (+-0.1)
-    after S starts and S ends more than 5 s before N starts. The last segment is
-    also checked against the end of audio when that end is 30.0 s (+-0.1) after its
-    start.
+
+def skipped_window_gaps(segments, audio_duration=None):
+    """Return the (gap_start, gap_end) stretches with no words that can hide dialogue.
+
+    Every stretch at least SKIP_WINDOW_MIN_GAP_SECONDS long is flagged, whatever length
+    faster-whisper skipped: before the first segment, between consecutive segments, and
+    after the last segment to the end of audio when that duration is known.
     """
-    parsed = [b for seg in segments or [] for b in [_seg_bounds(seg)] if b is not None]
+    intervals = _speech_intervals(segments)
     gaps = []
-    for (s_start, s_end), (n_start, _n_end) in zip(parsed, parsed[1:], strict=False):
-        if abs((n_start - s_start) - SKIP_WINDOW_SECONDS) <= SKIP_WINDOW_TOLERANCE and (n_start - s_end) > SKIP_WINDOW_MIN_TAIL:
+    if intervals and intervals[0][0] >= SKIP_WINDOW_MIN_GAP_SECONDS:
+        gaps.append((0.0, intervals[0][0]))
+    for (_s_start, s_end), (n_start, _n_end) in zip(intervals, intervals[1:], strict=False):
+        if n_start - s_end >= SKIP_WINDOW_MIN_GAP_SECONDS:
             gaps.append((s_end, n_start))
-    if parsed and isinstance(audio_duration, (int, float)) and not isinstance(audio_duration, bool) and audio_duration > 0:
-        s_start, s_end = parsed[-1]
-        if (
-            abs((audio_duration - s_start) - SKIP_WINDOW_SECONDS) <= SKIP_WINDOW_TOLERANCE
-            and (audio_duration - s_end) > SKIP_WINDOW_MIN_TAIL
-        ):
+    if intervals and isinstance(audio_duration, (int, float)) and not isinstance(audio_duration, bool) and audio_duration > 0:
+        _s_start, s_end = intervals[-1]
+        if float(audio_duration) - s_end >= SKIP_WINDOW_MIN_GAP_SECONDS:
             gaps.append((s_end, float(audio_duration)))
     return gaps
 
 
+def _recovered_segment_text(seg):
+    joined = " ".join(t for w in (getattr(seg, "words", None) or []) for t in [(getattr(w, "word", "") or "").strip()] if t)
+    return joined or (getattr(seg, "text", "") or "").strip()
+
+
+def _filler_token(token):
+    return re.sub(r"(.)\1+", r"\1", token) in SKIP_WINDOW_FILLER_WORDS
+
+
+def _recovered_segment_usable(seg):
+    """Strict gates for one recovered segment: real words, plausible timing, and the normal
+    hallucination drop rules (blocklist, CJK in the English dub, repetition)."""
+    text = _recovered_segment_text(seg)
+    tokens = re.findall(r"[a-z0-9']+", text.lower())
+    if not tokens or all(_filler_token(t) for t in tokens):
+        return False
+    if hallucination.drop_reason({"text": text}):
+        return False
+    word_bounds = [b for w in (getattr(seg, "words", None) or []) for b in [_seg_bounds(w)] if b is not None]
+    if word_bounds:
+        span = max(e for _s, e in word_bounds) - min(s for s, _e in word_bounds)
+    else:
+        bounds = _seg_bounds(seg)
+        if bounds is None:
+            return False
+        span = bounds[1] - bounds[0]
+    return span > 0 and span / len(tokens) <= SKIP_WINDOW_MAX_SECONDS_PER_WORD
+
+
 def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end):
-    """Merge recovered segments into the episode result without overlap or duplicates."""
-    existing_ranges = [
-        (float(w.start), float(w.end))
-        for s in existing_segments
-        for w in s.words
-        if isinstance(w.start, (int, float)) and isinstance(w.end, (int, float))
-    ]
+    """Merge usable recovered segments into the episode result without overlap or duplicates."""
+    existing_ranges = _speech_intervals(existing_segments)
     kept_ranges = []
     added = []
     for seg in recovered.segments:
+        if not _recovered_segment_usable(seg):
+            continue
         seg_words = list(seg.words or [])
         if seg_words:
             kept = []
@@ -1891,18 +1971,22 @@ def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end):
 
 
 def _recover_skipped_windows(result, wav, audio_duration, model):
-    """Recover speech in skipped 30 s window tails; one attempt per gap, capped, no recursion."""
+    """Recover speech in long wordless stretches; one attempt per gap, capped by attempts and
+    total slice audio seconds, no recursion."""
     stats = _empty_skip_window_stats()
     gaps = skipped_window_gaps(result.segments, audio_duration) if result.segments else []
     stats["gaps"] = len(gaps)
     if gaps:
         segments = list(result.segments)
         attempted = 0
+        budget = SKIP_WINDOW_MAX_AUDIO_SECONDS
         for gap_start, gap_end in gaps:
-            if attempted >= SKIP_WINDOW_MAX_RECOVERIES:
+            length = gap_end - gap_start
+            if attempted >= SKIP_WINDOW_MAX_RECOVERIES or length > budget + _SKIP_WINDOW_EPS:
                 stats["capped"] += 1
                 continue
             attempted += 1
+            budget = max(0.0, budget - length)
             try:
                 recovered = _transcribe_skip_slice(model, wav, gap_start, gap_end)
             except Exception as e:  # noqa: BLE001 - an optional recovery must not fail the episode
