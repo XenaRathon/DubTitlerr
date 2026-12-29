@@ -218,22 +218,39 @@ def apply_op(cfg, req):
     items = list(new.get(key) or [])
     # Compared NFC-folded so a decomposed spelling finds its composed twin; stored entries are never rewritten.
     folded = [_nfc(i) for i in items]
+    tombstones = list(new.get("deleted_names") or [])  # #385: deleted names the miner must not re-add
+    before_tombstones = list(tombstones)
     if op == "add":
         if term in folded:
             raise _Refused(400, "term already exists")
         items.append(term)
+        if key == "names":
+            tombstones = [t for t in tombstones if _fold(t) != _fold(term)]
     elif term not in folded:
         raise _Refused(400, "no such term")
     elif op == "delete":
+        stored = items[folded.index(term)]
         del items[folded.index(term)]
+        if key == "names" and not any(_fold(t) == _fold(stored) for t in tombstones if isinstance(t, str)):
+            tombstones.append(stored)
     else:
         value = _text(req.get("value"), key, "value")
         if value == term:
             raise _Refused(400, "a rename must change the text")
         if value in folded:
             raise _Refused(400, "term already exists")
+        old = items[folded.index(term)]
         items[folded.index(term)] = value
+        if key == "names":
+            if not any(_fold(t) == _fold(old) for t in tombstones if isinstance(t, str)):
+                tombstones.append(old)
+            tombstones = [t for t in tombstones if _fold(t) != _fold(value)]
     new[key] = items
+    if tombstones != before_tombstones:
+        if tombstones:
+            new["deleted_names"] = tombstones
+        else:
+            new.pop("deleted_names", None)
     return new, term, value
 
 

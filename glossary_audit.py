@@ -30,6 +30,7 @@ Exit code 0 = nothing left to fix, 1 = junk remains, 2 = a glossary could not be
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -38,6 +39,7 @@ import time
 
 import common
 import glossary
+import glossary_lock
 import glossary_verify
 
 # Flag reasons that mean "this term is not a name". Everything else in `flagged` is a
@@ -169,6 +171,10 @@ def audit_gloss(gloss: dict, titles: list[str] | None) -> dict:
             continue
         if low in title_set:
             continue  # an exact wiki page protects the name, however ordinary the word looks
+        # #397: no-match means the fuzzy search found no candidate, often because the wiki titles the character in
+        # full; a whole-word title match protects the name. Other junk reasons keep the exact-title rule alone.
+        if "no-match" in junk_reasons and near_titles(name, titles or []):
+            continue
         junk.append({**entry, "near_titles": near_titles(name, titles or [])})
 
     rep = {
@@ -223,37 +229,65 @@ def apply_cleanup(gloss: dict, junk: list) -> tuple[dict, list]:
     return gloss, removed
 
 
-def fix(gloss_path: str, titles: list[str] | None = None) -> dict:
-    """Audit the glossary and REMOVE what the audit reported; keep a .bak. Never raises for bad content.
-
-    Returns the audit report plus ``cleanup`` (``{\"removed\": n, \"backup\": path}``). With no cached
-    wiki titles nothing is removed -- the exact-title exemption is the protection, and a guess
-    must never delete a name.
-    """
-    rep = audit(gloss_path, titles)
-    rep.setdefault("cleanup", {"removed": 0, "backup": None})
-    if rep.get("junk_count"):
+def write_numbered_backup(gloss_path: str, raw: bytes) -> str:
+    """Save the pre-fix bytes beside the glossary as `.bak`, `.bak.1`, `.bak.2`, ... without overwriting an earlier one."""
+    n = 0
+    while True:
+        backup = gloss_path + ".bak" if n == 0 else f"{gloss_path}.bak.{n}"
         try:
-            raw = open(gloss_path, "rb").read()  # noqa: SIM115
-            doc = json.loads(raw)
-        except (OSError, ValueError) as e:
-            rep["cleanup"] = {"removed": 0, "backup": None, "note": f"load-failed: {e}"}
-            return rep
-        if not isinstance(doc, dict):
-            return rep
-        _, removed = apply_cleanup(doc, rep["junk"])
-        if removed:
-            backup = gloss_path + ".bak"
-            try:
-                with open(backup, "wb") as f:
+            with open(backup, "xb") as f:
+                try:
                     f.write(raw)
-                common.write_json_atomic(gloss_path, doc, indent=2, ensure_ascii=False, trailing_newline=True)
-            except OSError as e:
-                rep["cleanup"] = {"removed": 0, "backup": None, "note": f"write-failed: {e}"}
+                    f.flush()
+                    os.fsync(f.fileno())
+                except OSError:
+                    f.close()
+                    with contextlib.suppress(OSError):
+                        os.unlink(backup)
+                    raise
+            return backup
+        except FileExistsError:
+            n += 1
+
+
+def fix(gloss_path: str, titles: list[str] | None = None) -> dict:
+    """Audit the glossary and REMOVE what the audit reported; never raises for bad content.
+
+    Takes the glossary lock around the whole read-audit-write and keeps a numbered backup (`.bak`, `.bak.1`, ...) so a
+    second run never replaces the original bytes. Returns the audit report plus ``cleanup``
+    (``{"removed": n, "backup": path}``). With no cached wiki titles nothing is removed -- the exact-title exemption is
+    the protection, and a guess must never delete a name.
+    """
+    with glossary_lock.locked(gloss_path, "audit", wait=glossary_lock.interactive_wait_seconds(), announce=True) as ok:
+        if not ok:
+            return {
+                "note": "glossary busy: audit skipped",
+                "junk": [],
+                "junk_count": 0,
+                "cleanup": {"removed": 0, "backup": None},
+            }
+        rep = audit(gloss_path, titles)
+        rep.setdefault("cleanup", {"removed": 0, "backup": None})
+        if rep.get("junk_count"):
+            try:
+                raw = open(gloss_path, "rb").read()  # noqa: SIM115
+                doc = json.loads(raw)
+            except (OSError, ValueError) as e:
+                rep["cleanup"] = {"removed": 0, "backup": None, "note": f"load-failed: {e}"}
                 return rep
-            rep["cleanup"] = {"removed": len(removed), "backup": backup}
-        rep["names"] = len(doc.get("names") or [])
-    return rep
+            if not isinstance(doc, dict):
+                return rep
+            _, removed = apply_cleanup(doc, rep["junk"])
+            if removed:
+                try:
+                    backup = write_numbered_backup(gloss_path, raw)
+                    common.write_json_atomic(gloss_path, doc, indent=2, ensure_ascii=False, trailing_newline=True)
+                except OSError as e:
+                    rep["cleanup"] = {"removed": 0, "backup": None, "note": f"write-failed: {e}"}
+                    return rep
+                rep["cleanup"] = {"removed": len(removed), "backup": backup}
+            rep["names"] = len(doc.get("names") or [])
+        return rep
 
 
 def main(argv=None) -> None:
