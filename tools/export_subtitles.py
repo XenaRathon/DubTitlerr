@@ -743,14 +743,11 @@ def _verdict_checked_ids(stem: str, store, record: dict, cards: list) -> list:
         text = conf_card.get("text") if isinstance(conf_card, dict) else None
         if start is None or not isinstance(text, str) or not decisions.key(text):
             continue
-        for entry in _card_entries(stem, store, text, start, end):
-            wording = _settled_wording(entry, text)
-            if not wording:
-                continue
-            wanted = decisions.key(review_record.canonical_text(wording))
-            ids.update(
-                line["id"] for s, e, key, line in published if not line["checked"] and s < end and e > start and key == wanted
-            )
+        wording = _wording_in_force(_card_entries(stem, store, text, start, end), text)
+        if not wording:
+            continue
+        wanted = decisions.key(review_record.canonical_text(wording))
+        ids.update(line["id"] for s, e, key, line in published if not line["checked"] and s < end and e > start and key == wanted)
     return sorted(ids)
 
 
@@ -1134,9 +1131,8 @@ def export_episode(
 
 def read_manifest(path: str) -> dict:
     """The previous publish, keyed by `entry_key`. {} when there is no manifest yet or it
-    cannot be parsed -- a first run and an unreadable manifest both mean "publish
-    everything", which is the safe direction: it over-publishes rather than silently
-    withholding an episode that changed."""
+    cannot be parsed. `main` refuses a manifest that is there but cannot be parsed before
+    calling this, so published entries are never treated as absent."""
     try:
         with open(path, encoding="utf-8") as f:
             entries = json.load(f)
@@ -1270,12 +1266,26 @@ def _settled_wording(entry: dict, orig: str) -> str | None:
 
 
 def _card_entries(stem: str, store: dict, text: str, start, end) -> list:
-    """Every verdict that applies to one card: the text-keyed decisions plus a ruling made on this card."""
+    """Every verdict that applies to one card: the text-keyed decisions plus rulings made on this card."""
     entries = [e for e in decisions.for_orig(store, text) if _entry_applies_to_card(e, stem, start)]
-    ruling = decisions.ruling_for_card(store, text, stem, start, end)
-    if ruling is not None and ruling.get("entry") is not None and ruling["entry"] not in entries:
-        entries.append(ruling["entry"])
+    entries.extend(
+        e
+        for e in store.get("card_rulings", [])
+        if isinstance(e, dict)
+        and e.get("orig") == decisions.key(text)
+        and decisions.same_card(e.get("episode"), e.get("orig"), e.get("line_start"), e.get("line_end"), stem, text, start, end)
+    )
     return entries
+
+
+def _wording_in_force(entries: list, orig: str) -> str | None:
+    """What the line should read now: the newest dated verdict's wording. With no dates, only
+    verdicts that agree count; otherwise None."""
+    dated = [e for e in entries if _verdict_at(e) is not None]
+    if dated:
+        entries = [max(dated, key=_verdict_at)]
+    wordings = {_settled_wording(e, orig) for e in entries}
+    return wordings.pop() if len(wordings) == 1 else None
 
 
 def _changed_wording(entry: dict, orig: str) -> str | None:
@@ -1848,6 +1858,11 @@ def plan_backfill(rows: list, out_root: str, published: dict, *, store=None, per
         prior = published.get(key)
         try:
             snapshot = _snapshot_published_targets(out_root, show, season, title)
+        except Exception as exc:
+            print(f"export: skipping {stem}: {exc}", file=sys.stderr)
+            stats["skipped"] += 1
+            continue
+        try:
             entry = export_episode(stem, out_root, store=store, backfill=True, prior=prior, **kw)
         except PublishedFilesRestoreError:
             raise
