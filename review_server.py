@@ -316,10 +316,15 @@ def open_entries(stem: str) -> list:
     return entries
 
 
-def forget(stem: str) -> None:
-    """Drop one episode's cached queue and sidecar state, after writing to it."""
+def forget_queue(stem: str) -> None:
+    """Drop one episode's cached queue, so the next open_entries reads the file."""
     _QUEUE_CACHE.pop(stem, None)
     _QUEUE_MTIME.pop(stem, None)
+
+
+def forget(stem: str) -> None:
+    """Drop one episode's cached queue and sidecar state, after writing to it."""
+    forget_queue(stem)
     _MISSING_SIDECARS.pop(stem, None)
 
 
@@ -750,6 +755,9 @@ def _install_secret() -> str | None:
 
 def _open_queue(ep: str, store: dict) -> list:
     """The episode's open primary queue after stored verdicts and duplicate collapsing."""
+    # Read again, not from the walk's cache: the pipeline rewrites queues between walks, and a declare or a line verdict
+    # judged against rows that are gone, or without ones just queued, is wrong. One episode costs one read.
+    forget_queue(ep)
     wanted = open_entries(ep)
     wanted = unresolved.undecided(wanted, store)
     return _dedupe_identical(wanted)
@@ -856,7 +864,12 @@ def handle_episode(stem: str, all_reasons: bool = False) -> dict:
     # Entries orphaned by a re-transcription describe text this episode no longer contains.
     # Nothing will re-queue them so nothing will ever resolve them; the mux gate has ignored
     # them since [S-6] and the page was still listing them.
-    wanted = open_entries(ep) if not all_reasons else unresolved.live_only(ep, unresolved.pending(ep))
+    # Rows and their indexes come from this one read. The walk's cache can hold a row the pipeline has since resolved or
+    # reworded, which has no index at all; it is replaced here so the episode list agrees with the page.
+    forget_queue(ep)
+    wanted = unresolved.live_only(ep, unresolved.pending(ep, primary_only=not all_reasons, entries=items))
+    if not all_reasons:
+        _QUEUE_CACHE[ep] = wanted
     # Settled elsewhere. Decided once on the episode it first appeared in, a shared line is
     # not a question here -- the same rule mux.held_for_review has applied since [S-6].
     seen = len(wanted)

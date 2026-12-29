@@ -263,12 +263,14 @@ def _is_dismissed(entry: dict) -> bool:
     return bool(entry.get("dismissed")) and entry.get("reason") in DISMISSIBLE
 
 
-def pending(stem: str, primary_only: bool = False) -> list:
+def pending(stem: str, primary_only: bool = False, entries: list | None = None) -> list:
     """Unresolved entries; with ``primary_only``, only those worth a human's attention (and not dismissed as a large change).
 
     The filter lives here, not in the caller, so the review UI and the --review CLI cannot
-    disagree about what "the queue" means -- the same reason REASONS is a module constant."""
-    out = [e for e in items(stem) if not e.get("resolved")]
+    disagree about what "the queue" means -- the same reason REASONS is a module constant.
+
+    ``entries`` filters an ``items(stem)`` result the caller already holds, so its rows and their positions come from one read."""
+    out = [e for e in (items(stem) if entries is None else entries) if not e.get("resolved")]
     if primary_only:
         out = [e for e in out if (e.get("stage"), e.get("reason")) in PRIMARY and not _is_dismissed(e)]
     return out
