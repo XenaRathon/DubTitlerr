@@ -58,6 +58,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import wave
 
 from faster_whisper import WhisperModel
 
@@ -1746,27 +1747,14 @@ def _segs_to_words(segs):
 
 
 # issue #441: faster-whisper can advance a whole window after one short segment, and the
-# skipped stretch varies run to run (a 31.72 s gap on 2026-12-29). Recover any wordless
-# stretch long enough to hide dialogue from the same wav, bounded per episode, before the
-# words file is written. Threshold evidence (2026-12-29): 10 s is below the smallest
-# old-signature gap in the library scan (11.12 s), covers wider seeks, and the issue ep
-# has 11 stretches >= 10 s in 24 min (vs 7 >= 15 s and 30 >= 5 s).
+# skipped stretch varies run to run (a 31.72 s gap on 2026-12-29). Every wordless stretch long
+# enough to hide dialogue is checked with the Silero speech detector on the same filtered wav,
+# and re-transcribed only when the detector hears speech, with no limit on count or length.
+# Threshold evidence (2026-12-29): 10 s is below the smallest old-signature gap in the library
+# scan (11.12 s) and covers wider seeks. Detector threshold 0.3 (the library default is 0.5) was
+# chosen on stretches captured from 7 episodes.
 SKIP_WINDOW_MIN_GAP_SECONDS = 10.0
-# Ranking and cap evidence (realrun2 2026-12-29): 4 slices / 120 s attempted in time order spent
-# 32.1-52.5 GPU s per episode on 11-17 stretches, mostly songs and silence, and capped the real
-# skipped windows later in the episode. A skipped window makes the next segment start 30-34 s
-# after a short one (measured 30.00 s and 33.8 s start-to-start), so that geometry ranks first;
-# bounded stretches of 20 s or more next, short bounded stretches after; a stretch longer than
-# 34 s cannot come from one 30 s window and is not attempted. Cap: 2 slices and 60 s of audio per
-# episode. Offline replay of uncapped captures (2026-12-29, 7 episodes): 2 slices cost a mean of
-# 32 s of GPU and at worst 79 s per episode, against ~89 s for a normal 24-minute episode (GTX 1060
-# bakeoff, large-v3-turbo int8). Known risk: the captures lack main-pass neighbours, so the geometry
-# ranking is only partly checked; one episode's speech stretches may need a 3rd slice.
-SKIP_WINDOW_MAX_RECOVERIES = 2
-SKIP_WINDOW_MAX_AUDIO_SECONDS = 60.0
-SKIP_WINDOW_MAX_GAP_SECONDS = 34.0
-SKIP_WINDOW_MIN_CANDIDATE_SECONDS = 20.0
-SKIP_WINDOW_SHORT_SEGMENT_SECONDS = 10.0
+SKIP_WINDOW_VAD_THRESHOLD = 0.3
 SKIP_WINDOW_MAX_SECONDS_PER_WORD = 2.5
 # Strict confidence gates for recovered slices only: faster-whisper's default no_speech threshold
 # (0.6), half the decode log_prob threshold (0.9 margin above the measured real recovered lines at
@@ -1830,7 +1818,7 @@ _SKIP_WINDOW_STATS: dict[str, dict] = {}
 
 
 def _empty_skip_window_stats():
-    return {"gaps": 0, "recovered": 0, "empty": 0, "capped": 0, "failed": 0}
+    return dict.fromkeys(("checked", "redone", "skipped", "recovered", "empty", "failed", "detect_failed"), 0)
 
 
 def _skip_window_recovery_applies(model, raw_is_result=False):
@@ -1870,12 +1858,15 @@ def skipped_window_gaps(segments, audio_duration=None):
     """
     intervals = _speech_intervals(segments)
     gaps = []
-    if intervals and intervals[0][0] >= SKIP_WINDOW_MIN_GAP_SECONDS:
+    known_duration = isinstance(audio_duration, (int, float)) and not isinstance(audio_duration, bool) and audio_duration > 0
+    if not intervals:
+        return [(0.0, float(audio_duration))] if known_duration and audio_duration >= SKIP_WINDOW_MIN_GAP_SECONDS else []
+    if intervals[0][0] >= SKIP_WINDOW_MIN_GAP_SECONDS:
         gaps.append((0.0, intervals[0][0]))
     for (_s_start, s_end), (n_start, _n_end) in zip(intervals, intervals[1:], strict=False):
         if n_start - s_end >= SKIP_WINDOW_MIN_GAP_SECONDS:
             gaps.append((s_end, n_start))
-    if intervals and isinstance(audio_duration, (int, float)) and not isinstance(audio_duration, bool) and audio_duration > 0:
+    if known_duration:
         _s_start, s_end = intervals[-1]
         if float(audio_duration) - s_end >= SKIP_WINDOW_MIN_GAP_SECONDS:
             gaps.append((s_end, float(audio_duration)))
@@ -1889,31 +1880,6 @@ def _recovered_segment_text(seg):
 
 def _filler_token(token):
     return re.sub(r"(.)\1+", r"\1", token) in SKIP_WINDOW_FILLER_WORDS
-
-
-def _skip_window_rank(gap, intervals):
-    """Sort key for one gap: lower ranks are more likely to hold speech skipped by a decoder
-    window. ``intervals`` is ``_speech_intervals(segments)``."""
-    gap_start, gap_end = gap
-    length = gap_end - gap_start
-    if length > SKIP_WINDOW_MAX_GAP_SECONDS + _SKIP_WINDOW_EPS:
-        tier = 4  # one 30 s window cannot skip this much: song, silence or action
-    else:
-        prev = max((iv for iv in intervals if iv[1] <= gap_start + _SKIP_WINDOW_EPS), default=None, key=lambda iv: iv[1])
-        nxt = min((iv for iv in intervals if iv[0] >= gap_end - _SKIP_WINDOW_EPS), default=None, key=lambda iv: iv[0])
-        if prev is not None and nxt is not None and 30.0 - _SKIP_WINDOW_EPS <= nxt[0] - prev[0] <= 34.0 + _SKIP_WINDOW_EPS:
-            tier = 0 if prev[1] - prev[0] <= SKIP_WINDOW_SHORT_SEGMENT_SECONDS else 1
-        elif length >= SKIP_WINDOW_MIN_CANDIDATE_SECONDS:
-            tier = 2
-        else:
-            tier = 3
-    return (tier, gap_start)
-
-
-def _rank_skipped_window_gaps(segments, gaps):
-    """The detected gaps ordered by how likely each is to hide speech skipped by a window."""
-    intervals = _speech_intervals(segments)
-    return sorted(gaps, key=lambda gap: _skip_window_rank(gap, intervals))
 
 
 def _skip_window_confidence_rejects(seg):
@@ -2051,51 +2017,64 @@ def _merge_recovered_segments(existing_segments, recovered, gap_start, gap_end, 
     return merged, True
 
 
+def _stretch_has_speech(wav, start, end):
+    """True when the Silero detector hears speech in ``start``-``end`` of the extracted wav."""
+    import numpy
+    from faster_whisper.vad import VadOptions, get_speech_timestamps
+
+    with wave.open(wav, "rb") as f:
+        rate = f.getframerate()
+        if (rate, f.getnchannels(), f.getsampwidth()) != (16000, 1, 2):
+            raise ValueError("expected a 16 kHz mono 16-bit wav")
+        first = min(int(start * rate), f.getnframes())
+        f.setpos(first)
+        pcm = f.readframes(int(end * rate) - first)
+    audio = numpy.frombuffer(pcm, dtype="<i2").astype(numpy.float32) / 32768.0
+    return bool(get_speech_timestamps(audio, VadOptions(threshold=SKIP_WINDOW_VAD_THRESHOLD), sampling_rate=rate))
+
+
 def _recover_skipped_windows(result, wav, audio_duration, model):
-    """Recover speech in long wordless stretches; one attempt per gap, capped by attempts and
-    total slice audio seconds, no recursion."""
+    """Re-transcribe each long wordless stretch the speech detector hears speech in; one
+    attempt per stretch, no recursion."""
     stats = _empty_skip_window_stats()
-    gaps = skipped_window_gaps(result.segments, audio_duration) if result.segments else []
-    stats["gaps"] = len(gaps)
-    if gaps:
-        segments = list(result.segments)
-        attempted = 0
-        budget = SKIP_WINDOW_MAX_AUDIO_SECONDS
-        show_name = _skip_window_show_name()
-        for gap_start, gap_end in _rank_skipped_window_gaps(segments, gaps):
-            length = gap_end - gap_start
-            if length > SKIP_WINDOW_MAX_GAP_SECONDS + _SKIP_WINDOW_EPS:
-                stats["capped"] += 1
-                continue
-            if attempted >= SKIP_WINDOW_MAX_RECOVERIES or length > budget + _SKIP_WINDOW_EPS:
-                stats["capped"] += 1
-                continue
-            attempted += 1
-            budget = max(0.0, budget - length)
-            try:
-                recovered = _transcribe_skip_slice(model, wav, gap_start, gap_end)
-            except Exception as e:  # noqa: BLE001 - an optional recovery must not fail the episode
-                stats["failed"] += 1
-                log(f"  skip window: recovery failed at {gap_start:.2f}-{gap_end:.2f}s ({type(e).__name__})")
-                continue
-            merged, added = _merge_recovered_segments(segments, recovered, gap_start, gap_end, show_name)
-            if added:
-                segments = merged
-                stats["recovered"] += 1
-            else:
-                stats["empty"] += 1
-        if stats["recovered"]:
-            log(f"  skip window: recovered {stats['recovered']} of {stats['gaps']} gap(s)")
-            confidence_source = result.confidence_source
-            if confidence_source == "whisper":
-                detected = asr_result.detect_confidence_source(segments)
-                if detected != "whisper":
-                    confidence_source = detected
-            result = asr_result.ASRResult(
-                segments=segments,
-                confidence_source=confidence_source,
-                cost_usd=result.cost_usd,
-            )
+    segments = list(result.segments)
+    show_name = _skip_window_show_name()
+    for gap_start, gap_end in skipped_window_gaps(segments, audio_duration):
+        stats["checked"] += 1
+        try:
+            speech = _stretch_has_speech(wav, gap_start, gap_end)
+        except Exception as e:  # noqa: BLE001 - an optional recovery must not fail the episode
+            stats["detect_failed"] += 1
+            log(f"  skip window: speech detector failed at {gap_start:.2f}-{gap_end:.2f}s ({type(e).__name__})")
+            continue
+        if not speech:
+            stats["skipped"] += 1
+            continue
+        stats["redone"] += 1
+        try:
+            recovered = _transcribe_skip_slice(model, wav, gap_start, gap_end)
+        except Exception as e:  # noqa: BLE001 - as above
+            stats["failed"] += 1
+            log(f"  skip window: recovery failed at {gap_start:.2f}-{gap_end:.2f}s ({type(e).__name__})")
+            continue
+        segments, added = _merge_recovered_segments(segments, recovered, gap_start, gap_end, show_name)
+        stats["recovered" if added else "empty"] += 1
+    if stats["checked"]:
+        log(
+            f"  skip window: checked {stats['checked']} stretch(es), redone {stats['redone']}, "
+            f"skipped {stats['skipped']}, recovered {stats['recovered']}"
+        )
+    if stats["recovered"]:
+        confidence_source = result.confidence_source
+        if confidence_source == "whisper":
+            detected = asr_result.detect_confidence_source(segments)
+            if detected != "whisper":
+                confidence_source = detected
+        result = asr_result.ASRResult(
+            segments=segments,
+            confidence_source=confidence_source,
+            cost_usd=result.cost_usd,
+        )
     _SKIP_WINDOW_STATS[os.path.abspath(wav)] = stats
     return result
 
@@ -2296,14 +2275,8 @@ def _commit_transcription(video, stem, idx, fail, segs, audio_duration, fallback
     # punctuation.restore's docstring.
     rec = qc.Recorder()
     if recovery:
-        for key, counter in (
-            ("gaps", "skip_window_gaps"),
-            ("recovered", "skip_window_recovered"),
-            ("empty", "skip_window_empty"),
-            ("capped", "skip_window_capped"),
-            ("failed", "skip_window_failed"),
-        ):
-            rec.count(counter, int(recovery.get(key, 0)))
+        for key, value in recovery.items():
+            rec.count(f"skip_window_{key}", value)
     try:
         punctuation.restore(words, segments, rec, stem=stem)
         if identity is not None and not _video_identity_matches(video, identity):

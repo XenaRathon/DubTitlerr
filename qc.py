@@ -67,11 +67,13 @@ COUNTERS = (
     "restore_empty",
     "restore_words_repunctuated",
     # faster-whisper skipped-window recovery (issue #441)
-    "skip_window_gaps",
+    "skip_window_checked",  # = redone + skipped + detect_failed
+    "skip_window_redone",  # = recovered + empty + failed
+    "skip_window_skipped",
     "skip_window_recovered",
     "skip_window_empty",
-    "skip_window_capped",
     "skip_window_failed",
+    "skip_window_detect_failed",
 )
 
 METRICS = ("cps", "required_extension", "displacement", "cascade_depth")
