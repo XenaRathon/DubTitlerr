@@ -20,6 +20,7 @@ import tempfile
 import unicodedata
 
 import decisions
+import glossary
 import glossary_lock
 import glossary_verify
 from common import log
@@ -126,7 +127,7 @@ def read_show(show):
 def _text(value, key, what, *, stored=False):
     """A trimmed, length-bounded string without control characters.
 
-    ``stored`` is a term naming an existing entry to delete or update: it may hold braces or backslashes."""
+    ``stored`` is a term naming an existing entry to delete or update: it may hold braces or formatting codes."""
     if not isinstance(value, str):
         raise _Refused(400, f"{what} must be a string")
     value = unicodedata.normalize("NFC", value.strip())
@@ -134,8 +135,10 @@ def _text(value, key, what, *, stored=False):
         raise _Refused(400, f"{what} must be 1-{_LIMITS[key]} characters")
     if any(unicodedata.category(c) in _BAD_CATEGORIES for c in value):
         raise _Refused(400, f"{what} must not contain control or invisible characters")
-    if not stored and any(ch in value for ch in "{}\\"):
-        raise _Refused(400, f"{what} must not contain braces or backslashes")
+    if not stored and key in ("names", "phrases") and "\\" in value:
+        raise _Refused(400, f"{what} must not contain a backslash")
+    if not stored and glossary.has_override_syntax(value):
+        raise _Refused(400, f"{what} must not contain braces or the codes \\N, \\n or \\h")
     if key == "phrases" and " " not in value:
         raise _Refused(400, "a phrase needs a space; single words belong in names")
     return value

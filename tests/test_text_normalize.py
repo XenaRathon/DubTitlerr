@@ -56,8 +56,9 @@ def _post(p, **kw):
         ("hard_fixes", "{zorro}", "Zoro"),
         ("hard_fixes", "zorro", "{\\fs90\\pos(0,0)}Zoro"),
         ("hard_fixes", "zorro", "{hidden} Zoro"),
-        ("hard_fixes", "zorro", "Zo\\ro"),
-        ("hard_fixes", "zo\\rro", "Zoro"),
+        ("hard_fixes", "zorro", "Zo\\Nro"),
+        ("hard_fixes", "zorro", "Zo\\hro"),
+        ("hard_fixes", "zo\\nrro", "Zoro"),
     ],
 )
 def test_editor_refuses_override_characters_in_every_term_kind(gdir, key, term, value):
@@ -77,7 +78,8 @@ def test_editor_refuses_override_characters_in_every_term_kind(gdir, key, term, 
         {"hard_fixes": {"{zorro}": "Zoro"}},
         {"hard_fixes": {"zorro": "{\\fs90\\pos(0,0)}Zoro"}},
         {"hard_fixes": {"zorro": "{hidden} Zoro"}},
-        {"hard_fixes": {"zo\\rro": "Zoro"}},
+        {"hard_fixes": {"zo\\nrro": "Zoro"}},
+        {"hard_fixes": {"zorro": "Zo\\Nro"}},
     ],
 )
 def test_shared_validation_refuses_override_characters_in_every_term_kind(data):
@@ -223,3 +225,26 @@ def test_reapply_glossary_render_drops_cards_left_empty():
         {"start": 1.0, "end": 2.0, "text": "Hello there."},
     ]
     assert rg.render_srt(cards) == "1\n00:00:01,000 --> 00:00:02,000\nHello there.\n\n"
+
+
+def test_a_backslash_that_is_not_a_formatting_code_is_kept(monkeypatch):
+    g = glossary.load_dict({"hard_fixes": {"acdc": "AC\\DC", "acdc band": "AC\\DC"}})
+    assert glossary.correct("I love acdc.", g)[0] == "I love AC\\DC."
+    assert glossary.correct("The acdc band.", g)[0] == "The AC\\DC."
+    assert glossary.strip_override_syntax("AC\\DC") == "AC\\DC"
+
+    monkeypatch.setattr(repair, "_post_json", lambda url, body: {"response": "I love AC\\DC."})
+    assert repair.llm_ollama("p") == "I love AC\\DC."
+    assert repair.rejecting_guard("I love AC\\DC", "I love AC\\DC.", "", 6.0, g) != "override_syntax"
+
+
+def test_shared_validation_keeps_a_backslash_in_a_hard_fix():
+    shared, rejected = community_glossary.validate_shared(_raw({"hard_fixes": {"acdc": "AC\\DC"}}))
+    assert not rejected
+    assert shared["hard_fixes"] == {"acdc": "AC\\DC"}
+
+
+def test_local_record_hashes_the_normalized_subtitle():
+    marked = [{"start": 0.0, "end": 2.0, "text": "{\\an8}AC\\DC is loud."}]
+    plain = [{"start": 0.0, "end": 2.0, "text": "AC\\DC is loud."}]
+    assert review_apply.local_subtitle(marked) == review_apply.local_subtitle(plain)

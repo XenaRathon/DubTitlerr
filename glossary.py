@@ -33,7 +33,6 @@ MIN_FUZZY_LEN = 4
 # Metaphone codes shorter than this collide too often ('soba' and 'Sabo' are both 'SB').
 MIN_PHONETIC_CODE_LEN = 3
 _OVERRIDE_ESCAPES = re.compile(r"\\+[Nnh]")
-_OVERRIDE_CHARS = ("{", "}", "\\")
 
 
 def strip_override_syntax(text: str) -> str:
@@ -53,8 +52,9 @@ def strip_override_syntax(text: str) -> str:
 
 
 def has_override_syntax(text: str) -> bool:
-    """Whether ``text`` contains characters that need normalization before writing."""
-    return any(ch in (text or "") for ch in _OVERRIDE_CHARS)
+    """Whether ``text`` holds a brace or a line-break or hard-space code. Any other backslash is ordinary text."""
+    text = text or ""
+    return "{" in text or "}" in text or _OVERRIDE_ESCAPES.search(text) is not None
 
 
 def fuzzy_cutoff(n: int) -> float:

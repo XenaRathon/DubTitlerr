@@ -751,7 +751,7 @@ def local_subtitle(cards: list[dict]) -> dict:
     reconciles the record against the published files and binds their hashes there."""
     blocks = []
     for i, c in enumerate(cards, 1):
-        text = (c.get("text") or "").replace("\n", " ")
+        text = glossary.strip_override_syntax(c.get("text") or "").replace("\n", " ")
         blocks.append(f"{i}\n{common.ts_srt(c['start'])} --> {common.ts_srt(c['end'])}\n{reflow.wrap_balance(text)}\n")
     raw = "\n".join(blocks).encode("utf-8")
     return {"ass_uncompressed_sha256": None, "srt_sha256": hashlib.sha256(raw).hexdigest()}
