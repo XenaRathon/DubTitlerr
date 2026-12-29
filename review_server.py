@@ -502,6 +502,21 @@ def queue_written_at(stem: str):
     return _QUEUE_MTIME[stem]
 
 
+def _undecided_by_stem(stems: list, stores: dict) -> dict:
+    """Each stem's open entries that no stored verdict settles.
+
+    unresolved.undecided indexes the whole store on every call, so it is called once per show over that show's entries, not
+    once per episode: the cost was episodes x decisions (#391). The rule itself stays in unresolved."""
+    queues = {stem: open_entries(stem) for stem in stems}
+    by_store: dict = {}
+    for stem, entries in queues.items():
+        if entries:
+            store = _store_for(stem, stores)
+            by_store.setdefault(id(store), (store, []))[1].extend(entries)
+    still_open = {id(e) for store, entries in by_store.values() for e in unresolved.undecided(entries, store)}
+    return {stem: [e for e in entries if id(e) in still_open] for stem, entries in queues.items()}
+
+
 def handle_index(include_empty: bool = False) -> dict:
     """Every episode with something pending or a missing delivered sidecar, split by what kind of question it is.
 
@@ -528,13 +543,13 @@ def handle_index(include_empty: bool = False) -> dict:
     cache_key = getattr(snap, "key", None)
     cached = snap is not None and cache_key == _stems_cache_key() and _MISSING_KEY == cache_key and stems is snap[1]
     sidecar_mode = common.current_output_mode() == "sidecar"
+    # A verdict settles the LINE, show-wide, not the one queue row that raised it. The
+    # opening song is 24 episodes of the same question; without this the count here
+    # keeps promising work that the episode page no longer has.
+    still_open = _undecided_by_stem(stems, stores)
     for stem in stems:
-        live = open_entries(stem)
+        live = still_open[stem]
         store = _store_for(stem, stores)
-        # A verdict settles the LINE, show-wide, not the one queue row that raised it. The
-        # opening song is 24 episodes of the same question; without this the count here
-        # keeps promising work that the episode page no longer has.
-        live = unresolved.undecided(live, store)
         removable = decisions.removals_for(store, stem)
         restoring = decisions.restores_for(store, stem)
         saved_record = (store.get("review_records") or {}).get(_episode_key(stem))
@@ -977,11 +992,12 @@ def _shared_rows_with_targets():
     """Build the shared rows and map each row id to the sorted episode stems it lists."""
     groups: dict = {}
     stores: dict = {}
-    for stem in known_stems():
-        show = show_for(stem)
-        if not show:
-            continue  # a decision has nowhere to go without one, so there is nothing to offer
-        for e in unresolved.undecided(open_entries(stem), _store_for(stem, stores)):
+    shows = {stem: show_for(stem) for stem in known_stems()}
+    # A decision has nowhere to go without a show, so there is nothing to offer for those.
+    still_open = _undecided_by_stem([stem for stem, show in shows.items() if show], stores)
+    for stem, entries in still_open.items():
+        show = shows[stem]
+        for e in entries:
             if e.get("stage") != "repair_applied":
                 continue
             orig, prop = e.get("original_text", ""), e.get("proposed_text", "")
