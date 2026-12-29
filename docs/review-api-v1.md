@@ -154,8 +154,8 @@ the old `text`, `line_start` (and optional `line_end`), `saved_change` (the corr
 removal description or restore), and optional `reason` and `note`. It lists every saved card
 correction, removal or pending restore whose card no longer exists in the current conf.
 Nothing is dropped automatically: declaring stays blocked while the list is non-empty,
-and `POST /api/discard` removes exactly the named stale entry. Discarding the last saved
-change also clears a stale Apply record for the episode so declaring is unblocked.
+and `POST /api/discard` removes exactly the named stale entry. Discarding never
+changes the Apply record; an applied entry whose card is gone is ignored when declaring.
 
 `SharedPair` contains opaque stable `id`, `show`, `original_text`, `proposed_text`,
 `episodes`, `risk`, and `offered`. `pair` is a display order only. `SharedDecision`

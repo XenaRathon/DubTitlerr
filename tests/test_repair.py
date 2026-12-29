@@ -4919,3 +4919,38 @@ def test_an_episode_line_start_ruling_survives_rebuild_for_its_verdict(tmp_path,
     srt = open(stem + repair.SRT_SUFFIX).read()
     expected = orig if verdict == "reject" else old_prop
     assert expected in srt and "Spandine" not in srt
+
+
+def test_repair_model_reply_with_override_syntax_is_refused(tmp_path, monkeypatch):
+    stem = str(tmp_path / "ep_norm_reply")
+    conf_path = _repair_env(
+        tmp_path,
+        monkeypatch,
+        stem,
+        [_conf_row(0.0, 6.0, "garbled line here")],
+        "{\\fs99}Clean line here",
+    )
+    assert repair.process(conf_path) == "repaired"
+    summary = json.load(open(stem + ".dubtitles.repair-summary.json"))
+    assert summary["repaired"] == 0 and summary["rejected_guard"] == 1
+    body = open(stem + repair.SRT_SUFFIX).read()
+    assert "{" not in body and "\\" not in body
+    assert "garbled line here" in body
+
+
+def test_repair_srt_write_normalizes_override_syntax(tmp_path, monkeypatch):
+    stem = str(tmp_path / "ep_norm_write")
+    conf_path = _repair_env(
+        tmp_path,
+        monkeypatch,
+        stem,
+        [
+            _conf_row(0.0, 6.0, "garbled line here"),
+            {"start": 6.0, "end": 8.0, "text": "{\\an8}Keep this line.", "avg_logprob": -0.05, "no_speech_prob": 0.1},
+        ],
+        "A clean line here",
+    )
+    assert repair.process(conf_path) == "repaired"
+    body = open(stem + repair.SRT_SUFFIX).read()
+    assert "{" not in body and "\\" not in body
+    assert "Keep this line." in body

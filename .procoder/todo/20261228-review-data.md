@@ -1,6 +1,6 @@
 # fix(review): never lose saved review work (#354 #355 #356)
 
-Status: open
+Status: closed 2026-12-29
 Created: 2026-12-28
 Type: code
 Review: full
@@ -18,11 +18,39 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 
 ## Acceptance criteria
 
-- [ ] Each listed issue is fixed with a test that failed before.
-- [ ] Result says for each what changed and whether existing stores or queues are affected; no version is bumped.
-- [ ] `procoder check` and the Python suite pass.
+- [x] Each listed issue is fixed with a test that failed before.
+- [x] Result says for each what changed and whether existing stores or queues are affected; no version is bumped.
+- [x] `procoder check` and the Python suite pass.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=90812d57e1b014723eb90cddc4b8192bc7398b602571c1fb36d2f1bc45c1b9df -->
+
+Head: 980937bb5c78c1af45277e4264fda5e8ee708f50
+Criteria sha256: 854bf738e89251cb71cedd44f6ef005b6fd87d100282896071dbc3e24364c787
+
+- reviewer: dubtitlerr-reviewer; review_sha 980937bb5c78c1af45277e4264fda5e8ee708f50; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-review-data/reviewer-980937b.json; findings: 0 blocker, 0 should-fix, 0 nit, 1 info
+- critic: dubtitlerr-critic; review_sha 980937bb5c78c1af45277e4264fda5e8ee708f50; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261228-review-data/critic-980937b.json; findings: 0 blocker, 0 should-fix, 3 nit, 1 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540175538/job/162555665118 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540175538/job/162555664614 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540175538/job/162555665201 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162555961943                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540178719/job/162555657740 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540178601/job/162555657518 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540178601/job/162555657605 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540178601/job/162555657140 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540178601/job/162555657826 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540178601/job/162555657842 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52540178601/job/162555657567 |
+
+<!-- close-gate:end -->
 
 ## Result
 

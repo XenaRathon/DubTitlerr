@@ -11,7 +11,7 @@ default differs between modules, that is stated rather than smoothed over.
 
 **Image:** `ghcr.io/xenarathon/dubtitlerr`
 
-**Tags:** the git tag of a release (for example `v0.5.3`), plus `latest` pointing at the most recent
+**Tags:** the git tag of a release (for example `v0.5.4`), plus `latest` pointing at the most recent
 release. `latest` never tracks `main`.
 
 **Entrypoint:** `container_run.sh`, which starts three loops in one container:
@@ -101,11 +101,15 @@ and refuses a network or FUSE filesystem, a corrupt database, or an unknown sche
 error naming `STATE_DB`. Keys are canonical NFC POSIX paths relative to the library root (no
 absolute paths or `..`); paths resolving through a symlink outside the library root are refused.
 Schema version 1 holds `episodes`, `artifacts` (the twelve sidecar kinds, each in a `live` or
-`parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI provides `init` and
-`backup DEST`, plus the migration commands `census ROOT`, `import ROOT`, `export ROOT` and
-`prune ROOT` (all take `--db`; `import`/`export`/`prune` are dry-run unless `--apply` is given,
-`export` accepts `--kind`, `prune` accepts `--force`, and `--json` prints a machine-readable
-result). Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
+`parked` slot), `unresolved`, `spend_entries` and `episode_leases`. The CLI provides `init`,
+`backup DEST` and `bind ROOT`, plus the migration commands `census ROOT`, `import ROOT`,
+`export ROOT` and `prune ROOT` (all take `--db`; `import`/`export`/`prune` are dry-run unless
+`--apply` is given, `export` accepts `--kind` and `--force`, `prune` accepts `--force`, and
+`--json` prints a machine-readable result). A database is bound to one library root in
+`store_meta`: `import --apply` binds an unbound empty database and `bind ROOT` binds any database
+explicitly; import, export and prune refuse a different root, and every command refuses an unbound
+database that still holds episodes or artifacts rather than guessing which root owns them, so one
+root can never read, write or prune another root's rows. Stop the container (generate and merge loops) before `import --apply` or `export --apply`:
 until the pipeline reads the store it still reads the sidecar files that import moves out of the
 tree, and removing `.done` stamps can start re-transcription. The apply commands refuse to
 start if any affected episode has an unexpired row in `episode_leases`; a still-running or
@@ -129,10 +133,12 @@ and a file that vanishes before its read is recorded as an error while the run c
 the rest. Export
 restores every moved sidecar byte for byte at its original path spelling (including NFD names)
 with its recorded modification time, mode and ownership, and restores parent directory mtimes;
-it exits non-zero when any row is skipped. `prune` drops episodes whose video is gone, matching
-extensions case-insensitively and NFD/NFC names, reporting paths that escape the library root as
-skipped instead of pruning them, and refusing to run when no episode video is found or more than
-10% of episodes would be removed unless `--force` is passed. Dry-run planning opens an idle WAL
+a destination whose bytes differ from the row or cannot be read is skipped and listed so the
+command exits non-zero, and is only overwritten with `--force`. `prune` drops episodes whose video is gone, matching
+extensions case-insensitively and NFD/NFC names, reporting paths that escape the library root or
+videos it cannot inspect as skipped instead of pruning them (and exiting non-zero when any
+episode is skipped), and refusing to run when no episode video is found or more than 10% of
+episodes would be removed unless `--force` is passed. Dry-run planning opens an idle WAL
 database with SQLite's `immutable` flag so it creates no `-wal`/`-shm` sidecars and works on a
 read-only config directory; if a writer has left uncheckpointed WAL bytes it falls back to
 `mode=ro` and may create the shared-memory sidecar, and it refuses a network or FUSE `STATE_DB`
@@ -140,8 +146,7 @@ like `connect`. Nothing in the pipeline reads or writes the store yet, so sideca
 existing behaviour stay unchanged. `state_store.py` is copied into the container image so
 `census`/`import`/`export`/`prune` can run there.
 
-Per **show** rather than per episode: `.lastrun.json` and the glossary's
-`.acquire-cache.json`.
+Per **show** rather than per episode: `.lastrun.json` (cards, staleness census and the `words_missing`, `words_version_mismatch` and `words_reused` words-cache counters) and the glossary's `.acquire-cache.json`.
 
 Beside each glossary: `<glossary>.json.lock` (an advisory lock; the file is harmless to delete),
 `<glossary>.json.review-pending` (answers a human gave while a stage held the lock, applied at the next `--review`)
@@ -272,7 +277,7 @@ A bad `OUTPUT_MODE`, `MUX_BACKUP_DAYS` or `MUX_BACKUP_MIN_FREE_PCT` is fatal bef
 | `ASR_BACKEND`                        | _(unset)_        | `audiocpp`/`audio.cpp`/`cohere`: experimental audio.cpp backend; `gemini`: hosted Gemini provider (episode audio sent to Google, about $0.07 per 22-minute episode); a registered hosted provider's name selects it (only `gemini` ships); unset, `faster-whisper` or `whisper`: faster-whisper. Any other value is refused |
 | `ASR_PROVIDER_TEST_CLIP`             | _(unset)_        | Path to a short speech clip; required when `ASR_BACKEND` names a hosted provider. The provider must return word timestamps for it before any episode audio is sent                                                                                                                                                          |
 | `ASR_API_KEY_ENV`                    | _(unset)_        | Name of the environment variable that holds the hosted provider's API key (the name, never the key)                                                                                                                                                                                                                         |
-| `ASR_MONTHLY_LIMIT_USD`              | `5.0`            | Monthly spending limit for hosted speech services, in US dollars; `0` turns the limit off. A provider with no known price or a zero estimate is refused while the limit is on                                                                                                                                               |
+| `ASR_MONTHLY_LIMIT_USD`              | `5.0`            | Monthly spending limit for hosted speech services, in US dollars; `0` turns the limit off. A provider with no known price or a zero estimate is refused while the limit is on; requests that never left your machine release their reservation, while every other failure keeps the estimate                                |
 | `ASR_FALLBACK_TO_LOCAL`              | `0`              | `1` transcribes with local faster-whisper (`WHISPER_MODEL`, default `large-v3-turbo`) when a hosted service fails; off by default: a failed hosted call writes no subtitle and the log says why                                                                                                                             |
 | `AUDIOCPP_MODEL`                     | _(default path)_ | GGUF model path for `ASR_BACKEND=audiocpp`; default is `MODEL_DIR/cohere-transcribe-2.gguf`                                                                                                                                                                                                                                 |
 | `AUDIOCPP_CLI_BIN`                   | `audiocpp_cli`   | `audiocpp_cli` binary name or path                                                                                                                                                                                                                                                                                          |
@@ -777,6 +782,13 @@ The per-episode review queue (`<stem>.dubtitles.unresolved.jsonl`) is read line 
 
 Restoring a removed line is named by the removal's stable id (a hash of its episode tail, normalised text pair and line start, never a list position) via `POST /api/restore`. It removes that one entry from `removals` and records a pending restore in a separate `restores` list in the same store; it adds nothing to `decisions`. The next Apply (`review_apply.apply_episode`) counts the restored line as changed, writes it back, and clears the pending restore only after the successful write, so a restore survives a server restart and a failed Apply. Episodes whose only stored activity is a removal or a pending restore are listed by `/api/episodes` with unchanged `pending`/`admitted`/`refused` counts.
 
+The review page's **Show all lines** view and **Declare fully reviewed** add these keys to the same file:
+
+- `card_rulings`: corrections made under **Show all lines**, keyed by episode, card timing and text. Each changes that card only; show-wide lookups and the exporter never read them. A removal made there goes to `removals` and matches its exact card window.
+- `review_applies`: what the last Apply of each episode covered. Declaring compares the current saved changes with it, so it still works after mux mode deletes the `.srt`.
+- `review_records`: the checked lines and declaration per episode, under `<show>/<season>/<episode>`, in the [review record format](https://github.com/XenaRathon/DubTitlerr/blob/main/docs/review-record-format.md). The per-install secret is `review_install_secret`, beside the decisions directory and never inside it.
+- `review_notices`: why a declaration was dropped.
+
 **Normalisation for matching:** case and runs of whitespace are folded; the curly apostrophe
 `'` is folded to `'`. **Punctuation is otherwise kept** — it is part of a line's identity.
 
@@ -800,13 +812,17 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | GET    | `/`, `/index.html`        | `user`    | Classic review page; `?stem=<episode>` filters to one episode                                                |
 | GET    | `/shared`                 | `user`    | Lines appearing in two or more episodes                                                                      |
 | GET    | `/api/audio`              | `user`    | Audio dialogue clip playback for cue review                                                                  |
-| GET    | `/api/episodes`           | `user`    | List episodes with pending review items                                                                      |
+| GET    | `/api/episodes`           | `user`    | List episodes with something to review; `?all=1` adds episodes with nothing to review                        |
 | GET    | `/api/shows`              | `user`    | List library shows                                                                                           |
 | GET    | `/api/episode`            | `user`    | One episode's queue in decision order                                                                        |
 | POST   | `/api/decide`             | `user`    | Record human verdicts on episode cues                                                                        |
 | GET    | `/api/shared`             | `user`    | Repair pairs occurring across multiple episodes                                                              |
 | POST   | `/api/shared`             | `user`    | Record verdicts on shared lines                                                                              |
 | POST   | `/api/restore`            | `user`    | Restore one removed line by its stable id; the next apply brings it back                                     |
+| POST   | `/api/lines`              | `user`    | Accept, correct or remove spoken lines that are not in the queue                                             |
+| POST   | `/api/discard`            | `user`    | Drop one stale saved change by its id                                                                        |
+| POST   | `/api/declare`            | `user`    | Declare an episode fully reviewed                                                                            |
+| POST   | `/api/redeliver`          | `user`    | Make a deleted delivered sidecar again                                                                       |
 | POST   | `/api/apply`              | `user`    | Rewrite subtitle, drop done stamp for re-mux and queue its rebuild                                           |
 | GET    | `/api/requests`           | `user`    | List queued and recent run requests                                                                          |
 | GET    | `/api/schedule`           | `user`    | Read schedule window configuration                                                                           |
@@ -821,6 +837,7 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 | POST   | `/api/logout`             | `user`    | End session and revoke session token                                                                         |
 | POST   | `/api/glossary/wiki-test` | `admin`   | Probe MediaWiki siteinfo for a wiki URL override                                                             |
 | POST   | `/api/requests`           | `admin`   | Enqueue a new run request                                                                                    |
+| DELETE | `/api/requests/*`         | `admin`   | Remove a pending run request                                                                                 |
 | PUT    | `/api/schedule`           | `admin`   | Update schedule window settings                                                                              |
 | PUT    | `/api/settings`           | `admin`   | Save setting values, connections, and stage assignments                                                      |
 | POST   | `/api/settings/reset`     | `admin`   | Reset settings to environment or built-in defaults                                                           |
@@ -846,6 +863,8 @@ Access is controlled by `ROUTE_ROLES`. Every route requires a specific role: `pu
 ### Run requests
 
 `POST /api/requests` (role `admin`) takes `season` as `null`, a positive integer, or `{"from": a, "to": b}` with `1 <= a <= b` and `b - a <= 49`. The request document stores `season_from` and `season_to`; an older document with only `season` reads as one season. Two pending requests are duplicates only when the show, season range, episode pattern and `force` all match. A range never matches the wrong season: 1 to 3 matches S01 to S03 and not S10 or S13.
+
+`DELETE /api/requests/<id>` (role `admin`) removes a pending request. It is kept with status `removed`, `removed_by` and `removed_at`, and pruned with done and failed requests after seven days. A malformed id answers 400, an unknown one 404, and a request that is running, done, failed or already removed 409.
 
 ### Authentication and security
 

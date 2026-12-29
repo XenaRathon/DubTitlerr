@@ -531,6 +531,47 @@ async function addConnection(
   return card;
 }
 
+test('after a 409 reload, saving an unrelated setting keeps another editor connection, key and stage pick', async ({
+  page,
+}) => {
+  await openSignedIn(page, '#/settings/library');
+  const current = await (await page.request.get('/api/settings')).json();
+  const other = await page.request.put('/api/settings', {
+    headers: { 'X-DubTitlerr-Request': '1' },
+    data: {
+      revision: current.revision,
+      values: {},
+      connections: [
+        {
+          name: 'other',
+          kind: 'openai',
+          url: HOSTED_URL,
+          model: 'gpt-x',
+          api_key: 'sk-other-editor-key-0123456789', // gitleaks:allow -- test fixture, not a real credential
+        },
+      ],
+      stages: { repair: 'other' },
+    },
+  });
+  expect(other.status()).toBe(200);
+  await page.getByLabel('Require English audio', { exact: true }).uncheck();
+  const save = page.getByRole('button', { name: 'Save Changes' });
+  await save.click();
+  await expect(page.getByRole('alert')).toContainText('changed since you opened');
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+  const after = await (await page.request.get('/api/settings')).json();
+  expect(after.connections).toHaveLength(1);
+  expect(after.connections[0]).toMatchObject({
+    name: 'other',
+    model: 'gpt-x',
+    api_key: { set: true },
+  });
+  expect(after.stages).toEqual({ repair: 'other' });
+  expect(after.values.REQUIRE_ENG).toMatchObject({ value: false, source: 'ui' });
+});
+
 test('a connection is created, picked for the repair stage, saved and tested with the Test button', async ({
   page,
 }) => {
@@ -708,4 +749,31 @@ test('a connect timeout error and a read timeout error both show', async ({ page
   await expect(
     card.locator('.field-error').filter({ hasText: 'read timeout must be a number' }),
   ).toBeVisible();
+});
+
+test('a new connection name may start with a saved name while saved names stay read-only', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await openSignedIn(page, '#/settings/connections');
+  await addConnection(page, { name: 'local', url: LOCAL_URL, model: 'm' });
+  await page.getByRole('button', { name: 'Save Changes' }).click();
+  await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'No Changes' })).toBeDisabled();
+  const saved = page.locator('[data-connection]').first();
+  await expect(saved.getByLabel('Name', { exact: true })).toHaveJSProperty('readOnly', true);
+
+  await page.getByRole('button', { name: 'Add connection' }).click();
+  const added = page.locator('[data-connection]').nth(1);
+  const name = added.getByLabel('Name', { exact: true });
+  await expect(name).toHaveJSProperty('readOnly', false);
+  await name.click();
+  for (const ch of 'local') await page.keyboard.press(ch);
+  await expect(name).toHaveValue('local');
+  await expect(name).toHaveJSProperty('readOnly', false);
+  await page.keyboard.press('2');
+  await expect(name).toHaveValue('local2');
+  await expect(saved.getByLabel('Name', { exact: true })).toHaveJSProperty('readOnly', true);
+  expect(errors).toEqual([]);
 });

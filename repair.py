@@ -1062,7 +1062,8 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     exactly ``rejecting_guard(...) is None``; the name is what the review queue records (key 'guard') so a human, and later
     measurements, can tell why a proposal was refused:
 
-        empty, unchanged, terminal_punct, invents_name, name_part, vouched_name, length_ratio, fits_card, ref_borrow
+        empty, unchanged, override_syntax, terminal_punct, invents_name, name_part, vouched_name,
+        length_ratio, fits_card, ref_borrow
 
     ``punct_case_ok`` (default: REPAIR_ACCEPT_PUNCT_CASE_ONLY=1) gives a proposal that changes only case and punctuation two
     allowances: it is not "unchanged" when the case differs (only for case changes that cannot change meaning: a sentence start,
@@ -1079,6 +1080,8 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     special = punct_case_ok and is_punct_case_only(orig, new, gloss, prev_text)
     if new.lower() == (orig or "").lower() and not special:
         return "unchanged"  # nothing changed
+    if glossary.has_override_syntax(new):
+        return "override_syntax"
     if _guard_terminal_punct() and terminal_punct_changed(orig, new):
         return "terminal_punct"  # a question became a statement (or the reverse), or an ellipsis became '.'/'!'
     if invents_name(orig, new, gloss):
@@ -1097,6 +1100,12 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     return None
 
 
+def _reply_line(out):
+    """One line of a model reply, or empty when it needs normalization."""
+    line = out.splitlines()[0].strip().strip('"').strip() if out else ""
+    return "" if glossary.has_override_syntax(line) else line
+
+
 def llm_ollama(prompt, model=None):
     """Ollama /api/generate backend (the original/default path — byte-for-byte the same
     request shape and response parsing as before A1's dispatch refactor)."""
@@ -1104,7 +1113,7 @@ def llm_ollama(prompt, model=None):
     body = {"model": model or MODEL, "prompt": prompt, "stream": False, "think": False, "options": {"temperature": 0}}
     try:
         out = _post_json(OLLAMA, body).get("response", "").strip()
-        return out.splitlines()[0].strip().strip('"').strip() if out else ""
+        return _reply_line(out)
     except Exception as e:
         if _client_rejection(e):
             return ""
@@ -1147,7 +1156,7 @@ def llm_llamacpp(prompt, model):
     try:
         msg = _post_json(LLAMACPP_URL, body)["choices"][0]["message"]
         out = (msg.get("content") or "").strip()
-        return out.splitlines()[0].strip().strip('"').strip() if out else ""
+        return _reply_line(out)
     except Exception as e:
         if _client_rejection(e):
             return ""
@@ -1265,7 +1274,7 @@ def llm_openai(prompt, model):
                     " or disable reasoning via REPAIR_EXTRA_BODY"
                 )
                 return LLM_UNREACHABLE
-            return out.splitlines()[0].strip().strip('"').strip() if out else ""
+            return _reply_line(out)
         except _HttpError as e:
             if _client_rejection(e):
                 return ""
@@ -2162,7 +2171,8 @@ def _process_episode(conf_path):
             # way (.procoder/todo/20260829-split-a-card-so-a-human-correction-fits.md).
             for p in c.get("_split") or ({"start": c["start"], "end": c["end"], "text": c["text"]},):
                 i += 1
-                f.write(f"{i}\n{ts_srt(p['start'])} --> {ts_srt(p['end'])}\n{reflow.wrap_balance(p['text'])}\n\n")
+                text = glossary.strip_override_syntax(p["text"])
+                f.write(f"{i}\n{ts_srt(p['start'])} --> {ts_srt(p['end'])}\n{reflow.wrap_balance(text)}\n\n")
 
     def _render_csv(f):
         w = csv.writer(f)

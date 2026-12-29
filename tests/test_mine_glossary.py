@@ -736,3 +736,22 @@ def test_missing_glossary_is_still_a_new_glossary(tmp_path, monkeypatch):
     assert called, "mining runs when there is no glossary yet"
     assert gpath.exists()
     assert "Luffy" in json.loads(gpath.read_text())["names"]
+
+
+def test_a_name_deleted_on_the_glossary_page_is_not_re_mined(tmp_path, monkeypatch):
+    """#385: deletion leaves a tombstone the miner honours, without reusing `known`."""
+    import review_glossary
+
+    cfg = {"show": "Some Show", "names": ["Xalden", "Xbram"]}
+    after_delete, _, _ = review_glossary.apply_op(cfg, {"op": "delete", "key": "names", "term": "Xbram"})
+    text = "I saw Xbram go.\nI saw Xbram run.\nI saw Xbram jump.\nI saw Xcedar go.\nI saw Xcedar run.\nI saw Xcedar jump."
+    out = _run_main(tmp_path, text, monkeypatch, cfg=after_delete)
+    assert "Xbram" not in out["names"]
+    assert "Xcedar" in out["names"]
+    assert "Xbram" not in out.get("known", [])
+
+
+def test_a_malformed_string_deleted_names_is_ignored_by_admit():
+    """C3: a malformed tombstone value must not exclude names by single character."""
+    added, queue = mine_glossary.admit({"X": 4}, {}, {"X"}, 1, set(), set(), deleted="Xold")
+    assert added == ["X"] and queue == {}

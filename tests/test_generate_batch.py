@@ -5,9 +5,12 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import types
 
 import pytest
 
+import common
 import generate
 
 
@@ -221,7 +224,7 @@ def test_prefetched_batch_temp_wavs_are_removed_on_early_stop(tmp_path, monkeypa
         assert not os.path.exists(os.path.splitext(v)[0] + ".dubtitles.fail")
 
 
-def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_size=None, process_fn=None):
+def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_size=None, process_fn=None, real_routing=False):
     if backend:
         monkeypatch.setenv("ASR_BACKEND", backend)
     else:
@@ -234,7 +237,8 @@ def _run_main(monkeypatch, tmp_path, vids, model, *, backend="audiocpp", batch_s
     monkeypatch.setenv("SKIP_IF_SRT", "0")
     monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path / "gloss"))
     monkeypatch.setattr(generate, "_load_model", lambda: model)
-    monkeypatch.setattr(generate, "partition_todo", lambda todo: (list(todo), []))
+    if not real_routing:
+        monkeypatch.setattr(generate, "partition_todo", lambda todo: (list(todo), []))
     monkeypatch.setattr(generate, "_staleness_census", lambda files: {"transcribe_stale": len(files), "text_stale": len(files)})
     if process_fn is not None:
         monkeypatch.setattr(generate, "process", process_fn)
@@ -523,3 +527,111 @@ def test_main_audiocpp_model_without_transcribe_extracts_each_wav_once(tmp_path,
     _run_main(monkeypatch, tmp_path, vids, object(), batch_size=4)
 
     assert extracted == ["ep0.mkv", "ep1.mkv"]
+
+
+def test_main_batch_reports_words_counters_in_lastrun(tmp_path, monkeypatch):
+    import qc
+
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+
+    def fake_commit(video, stem, idx, fail, segs, duration, **kwargs):
+        rec = qc.Recorder()
+        rec.count("words_missing")
+        generate._note_words_stats(rec)
+        try:
+            os.remove(fail)
+        except OSError:
+            pass
+        generate._LAST_STATS.clear()
+        return "ok"
+
+    monkeypatch.setattr(generate, "_commit_transcription", fake_commit)
+    model = _BatchModel()
+    _run_main(monkeypatch, tmp_path, vids, model, batch_size=2)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["words_missing"] == len(vids)
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0
+
+
+def test_main_batch_counts_version_mismatched_words_under_real_routing(tmp_path, monkeypatch):
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    for v in vids:
+        with open(os.path.splitext(v)[0] + generate.WORDS_SUFFIX, "w") as f:
+            json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+    _wire_process_batch(monkeypatch)
+
+    _run_main(monkeypatch, tmp_path, vids, _BatchModel(), batch_size=2, real_routing=True)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 2
+    assert lr["words_version_mismatch"] == 2
+    assert lr["words_missing"] == 0
+    assert lr["words_reused"] == 0
+
+
+def test_main_batch_counts_words_that_real_preflight_parks_before_the_commit(tmp_path, monkeypatch):
+    """A version bump parks words.json during preflight, so the counters must be read before it."""
+    real_preflight = generate._preflight_video
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    for v in vids:
+        stem = os.path.splitext(v)[0]
+        common.write_stamp(stem + common.STAMP_SUFFIX, v)
+        with open(stem + common.STAMP_SUFFIX) as f:
+            stamp = json.load(f)
+        stamp["transcribe_version"] = common.TRANSCRIBE_VERSION - 1
+        with open(stem + common.STAMP_SUFFIX, "w") as f:
+            json.dump(stamp, f)
+        with open(stem + generate.WORDS_SUFFIX, "w") as f:
+            json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+    _wire_process_batch(monkeypatch)
+    monkeypatch.setattr(generate, "_preflight_video", real_preflight)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+
+    _run_main(monkeypatch, tmp_path, vids, _BatchModel(), batch_size=2, real_routing=True)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 2
+    assert lr["words_version_mismatch"] == 2
+    assert lr["words_missing"] == 0
+
+
+def test_a_second_batch_run_does_not_recount_the_previous_runs_words_counters(tmp_path, monkeypatch):
+    skipped, todo = _video(tmp_path, "ep0.mkv"), _video(tmp_path, "ep1.mkv")
+    monkeypatch.setitem(generate._BATCH_WORDS_STATS, skipped, {"words_missing": 1})  # left by an earlier run
+    prepared = (tempfile.TemporaryDirectory(), {skipped: "skip"}, [(todo, str(tmp_path / "ep1"))])
+    monkeypatch.setattr(generate, "_prepare_batch", lambda batch: prepared)
+    monkeypatch.setattr(generate, "_run_status", lambda *a: None)
+    monkeypatch.setattr(generate, "_ensure_model_loaded", lambda: None)
+    monkeypatch.setattr(generate, "restore_parked_sidecars", lambda *a: None)
+    monkeypatch.setattr(generate, "_transcribe_one_batch_item", lambda item, results: results.update({item[0]: "skip"}))
+    monkeypatch.setattr(generate, "WMODEL", types.SimpleNamespace(transcribe=None))  # no transcribe_batch
+
+    words = {}
+    generate._batch_transcribe([skipped, todo], 2, "", words)
+
+    assert not any(words.values()), words
+
+
+@pytest.mark.parametrize("outcome", ["no-eng-dub", "extract-failed"])
+def test_main_batch_counts_no_words_for_an_episode_that_is_never_transcribed(tmp_path, monkeypatch, outcome):
+    real_preflight = generate._preflight_video
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    for v in vids:
+        with open(os.path.splitext(v)[0] + generate.WORDS_SUFFIX, "w") as f:
+            json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+    _wire_process_batch(monkeypatch)
+    monkeypatch.setattr(generate, "_preflight_video", real_preflight)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None if outcome == "no-eng-dub" and video == vids[0] else 1)
+    extract = generate.extract_wav
+    if outcome == "extract-failed":
+        monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: video != vids[0] and extract(video, idx, wav))
+
+    _run_main(monkeypatch, tmp_path, vids, _BatchModel(), batch_size=2, real_routing=True)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 1
+    assert lr["words_version_mismatch"] == 1
+    assert lr["words_missing"] == 0

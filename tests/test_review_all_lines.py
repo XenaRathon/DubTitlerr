@@ -819,9 +819,10 @@ def test_queue_timing_that_matches_no_card_does_not_spill_onto_twins(tmp_path, m
         stem,
         [{"index": queued["index"], "id": queued["id"], "verdict": "accept"}],
     )
-    assert res["saved"] == 1 and not res["errors"], res
-    store = _store()
-    assert not any(d.get("line_start") in (6.0, 10.0) for d in store.get("decisions", [])), store["decisions"]
+    # A verdict with no line_start would cover both twins, so none is stored and the row stays pending.
+    assert res["saved"] == 0 and len(res["errors"]) == 1, res
+    assert _store().get("decisions", []) == []
+    assert unresolved.items(stem)[0]["resolved"] is False
 
 
 def test_restored_card_scoped_removal_keeps_its_exact_card_window(tmp_path, monkeypatch):

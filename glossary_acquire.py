@@ -320,20 +320,69 @@ def harvest(show_dir: str) -> tuple[dict, set, int]:
 CONTEXT_LINES = int(os.environ.get("ACQUIRE_CONTEXT_LINES", "4"))
 
 
-def context_lines(show_dir: str, tokens: list, limit: int = CONTEXT_LINES) -> dict:
+def _context_matcher(tokens: list) -> tuple[dict, list]:
+    """Trie for word-bounded tokens plus regex fallbacks for tokens that do not start and end on a word character.
+
+    Every mined name starts and ends with a word character, so a match can only begin at a word-character run's start.
+    Walking the trie there scans each line once instead of running one regex per token per line (#392)."""
+    root: dict = {}
+    fallback = []
+    for t in tokens:
+        if not t or not (t[0] == "_" or t[0].isalnum()) or not (t[-1] == "_" or t[-1].isalnum()):
+            fallback.append((t, re.compile(r"\b" + re.escape(t) + r"\b")))
+            continue
+        node = root
+        for ch in t:
+            node = node.setdefault(ch, {})
+        node.setdefault(None, []).append(t)
+    return root, fallback
+
+
+def context_lines(show_dir: str, tokens: list, limit: int = CONTEXT_LINES, texts: list | None = None) -> dict:
     """Up to `limit` real transcript lines containing each token, whole-word matched.
 
     Whole-word is required: 'Hoshi' must not match inside 'Shirahoshi', or the evidence
-    shown to the model (and to the human) would be about a different name."""
-    pats = {t: re.compile(r"\b" + re.escape(t) + r"\b") for t in tokens}
+    shown to the model (and to the human) would be about a different name. `texts` lets a run reuse one episode read
+    (an iterable of (stem, text)); None walks the show as before."""
     out: dict = {t: [] for t in tokens}
-    for _stem, text in _iter_episode_texts(show_dir):
+    if not tokens:
+        return out
+    unique = list(dict.fromkeys(tokens))
+    root, fallback = _context_matcher(unique)
+    remaining = len(out) if limit > 0 else 0  # counted, not rescanned: all() per line was lines x terms (#392)
+    episodes = _iter_episode_texts(show_dir) if texts is None else texts
+    for _stem, text in episodes:
         for ln in text.splitlines():
-            for t, pat in pats.items():
-                if len(out[t]) < limit and pat.search(ln):
+            matched: set = set()
+            n = len(ln)
+            i = 0
+            while i < n:
+                ch = ln[i]
+                if not (ch == "_" or ch.isalnum()) or (i and (ln[i - 1] == "_" or ln[i - 1].isalnum())):
+                    i += 1
+                    continue
+                node = root
+                j = i
+                while j < n:
+                    nxt = node.get(ln[j])
+                    if nxt is None:
+                        break
+                    node = nxt
+                    j += 1
+                    hits = node.get(None)
+                    if hits is not None and (j == n or not (ln[j] == "_" or ln[j].isalnum())):
+                        matched.update(hits)
+                i += 1
+            for t, pat in fallback:
+                if pat.search(ln):
+                    matched.add(t)
+            for t in matched:
+                if len(out[t]) < limit:
                     out[t].append(ln.strip())
-        if all(len(v) >= limit for v in out.values()):
-            return out
+                    if len(out[t]) == limit:
+                        remaining -= 1
+            if not remaining:
+                return out
     return out
 
 
@@ -738,7 +787,7 @@ def propose(
     return out
 
 
-def unmatched(counts: dict, midsentence: set, titles: list, resolved: dict | None = None) -> list:
+def unmatched(counts: dict, midsentence: set, titles: list, resolved: dict | None = None, settled: set | None = None) -> list:
     """Frequent, mid-sentence tokens that resolved to no wiki title at all.
 
     This is the dub-only-name queue: a character the dub renamed outright ('Ash' where the
@@ -746,10 +795,14 @@ def unmatched(counts: dict, midsentence: set, titles: list, resolved: dict | Non
     corruption. Tier B asks the wiki's full-text search about these.
 
     `resolved` lets a caller share one _resolve_tokens() pass with propose() instead of
-    the join running twice (see propose's docstring)."""
+    the join running twice (see propose's docstring). `settled` (lowercased known/acquired terms) is skipped:
+    a person's decision is final for tier B as well as tier A (#385)."""
     if resolved is None:
         resolved = _resolve_tokens(counts, titles)
-    return sorted(t for t, c in counts.items() if c >= MIN_COUNT and t in midsentence and t not in resolved)
+    blocked = {str(t).lower() for t in (settled or ())}
+    return sorted(
+        t for t, c in counts.items() if c >= MIN_COUNT and t in midsentence and t not in resolved and t.lower() not in blocked
+    )
 
 
 def _provenance(p: dict, scope: int) -> dict:
@@ -1046,6 +1099,8 @@ def accept_effect(term: str, meta) -> str:
     canon = meta.get("canonical", "")
     if not canon:
         return "none"
+    if meta.get("reason") == "not-a-wiki-candidate":
+        return "refused"  # free-form model text the wiki never offered: refused like an expansion, never a hard fix
     normal = normalize_title(canon) == canon
     expansion = is_expansion(term, canon)
     respelling = meta.get("reason") == "respelling-needs-review" and len(canon.split()) == len(term.split())
@@ -1277,6 +1332,14 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
     journal = open_journal(gloss_path)
     # Harvest-first: nothing to score means no reason to spend a wiki round-trip.
     cands, mid, scope = harvest_candidates(show_dir)
+    episode_texts = None
+
+    def context_lines_cached(tokens):
+        nonlocal episode_texts
+        if episode_texts is None:
+            episode_texts = list(_iter_episode_texts(show_dir))
+        return context_lines(show_dir, tokens, texts=episode_texts)
+
     counts = {t: c["occurrence_count"] for t, c in cands.items() if c["occurrence_count"]}
     files = len(scope)
     if not counts:
@@ -1375,7 +1438,7 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
         cache = {} if os.environ.get("ACQUIRE_NO_CACHE") else acquire_cache.load(gloss_path)
         toks = sorted({p["variant"] for p in close} | {p["canonical"] for p in close})
         try:
-            proposals = escalate(proposals, context_lines(show_dir, toks), show, cache=cache, journal=journal)
+            proposals = escalate(proposals, context_lines_cached(toks), show, cache=cache, journal=journal)
         except StopRequested as e:
             # Keep what was adjudicated (a pair costs ~1.3 s of LLM time), apply nothing.
             acquire_cache.save(gloss_path, cache)
@@ -1393,12 +1456,12 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
     # (and --review's CLI) has something to show a human, instead of an empty context: [].
     flag_terms = sorted({p["variant"] for p in proposals if p["verdict"] == "flag"})
     if flag_terms:
-        fctx = context_lines(show_dir, flag_terms)
+        fctx = context_lines_cached(flag_terms)
         for p in proposals:
             if p["verdict"] == "flag":
                 p["context"] = fctx.get(p["variant"], [])
     tier_b = {}
-    for done_terms, term in enumerate(unmatched(counts, mid, titles, resolved=resolved_admitted)):
+    for done_terms, term in enumerate(unmatched(counts, mid, titles, resolved=resolved_admitted, settled=settled)):
         # Soft stop between terms. Tier B is one LLM call per term and nothing it finds is
         # persisted until the single glossary write below, so leave without writing.
         if stop_requested():
@@ -1443,10 +1506,16 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
         try:
             out = apply_proposals(gloss, proposals, run_id, files, episode_keys_by_stem)
             if tier_b:
-                tctx = context_lines(show_dir, list(tier_b))
+                tctx = context_lines_cached(list(tier_b))
                 flagged = out.setdefault("flagged", {})
                 for term, canon in tier_b.items():
-                    flagged[term] = {
+                    key = _key(flagged, term)
+                    if key is not None:
+                        cur = flagged[key]
+                        cur_reason = cur if isinstance(cur, str) else (cur or {}).get("reason")
+                        if cur_reason != "no-wiki-match":
+                            continue  # another producer owns this flag; tier B may not replace it (#385)
+                    flagged[key if key is not None else term] = {
                         "reason": "no-wiki-match",
                         "canonical": canon,
                         "variant_count": counts.get(term, 0),
@@ -1477,6 +1546,7 @@ def _acquire(gloss_path: str, show_dir: str, apply: bool = False, override: str 
         "scope": len(scope),
         "scope_episodes": [os.path.basename(s) for s in scope],
         "proposals": proposals,
+        # What tier B adjudicated, not what was written: a flag owned by another producer is left untouched.
         "tier_b": tier_b,
         "nfo_present": nfo_present,
         "nfo_parsed": nfo_parsed,

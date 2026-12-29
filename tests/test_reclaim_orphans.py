@@ -221,3 +221,59 @@ def test_a_renamed_upper_case_video_is_reclaimed(tmp_path):
     assert len(matches) == 1
     assert matches[0].verdict == "reclaimable"
     assert matches[0].video == new
+
+
+# --- #389: the delivered subtitle follows the rename; a refusal is not a success ---------------------------------------
+
+
+@pytest.mark.parametrize("suffix", [".eng.dubtitles", ".en"])
+def test_the_delivered_subtitle_follows_the_rename_and_stays_owned(tmp_path, monkeypatch, suffix):
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    monkeypatch.setenv("OUTPUT_SUFFIX", suffix)
+    old = str(tmp_path / "old-name")
+    video = _video(str(tmp_path / "old-name.mkv"), b"P" * 500)
+    with open(old + suffix + ".srt", "w") as f:
+        f.write("delivered")
+    with open(old + common.DELIVERED_COPY_SUFFIX, "w") as f:
+        f.write("delivered")
+    common.write_stamp(old + common.STAMP_SUFFIX, video, mode="sidecar", sidecar="old-name" + suffix + ".srt")
+    os.rename(video, str(tmp_path / "new-name.mkv"))
+    new = str(tmp_path / "new-name")
+
+    ro.reclaim(str(tmp_path), apply=True)
+
+    stamp = common.read_stamp(new + common.STAMP_SUFFIX)
+    assert common.delivered_sidecar_paths(new, stamp) == [new + suffix + ".srt"]
+    assert os.path.exists(new + common.DELIVERED_COPY_SUFFIX)
+    assert not [n for n in os.listdir(tmp_path) if n.startswith("old-name")]
+
+
+def test_a_taken_sidecar_name_is_not_overwritten_and_the_stamp_is_not_repointed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(common, "OUTPUT_ROOT", "")
+    old = str(tmp_path / "old-name")
+    video = _video(str(tmp_path / "old-name.mkv"), b"Q" * 500)
+    with open(old + ".en.srt", "w") as f:
+        f.write("delivered")
+    common.write_stamp(old + common.STAMP_SUFFIX, video, mode="sidecar", sidecar="old-name.en.srt")
+    os.rename(video, str(tmp_path / "new-name.mkv"))
+    new = str(tmp_path / "new-name")
+    with open(new + ".en.srt", "w") as f:
+        f.write("somebody else's")
+
+    ro.reclaim(str(tmp_path), apply=True)
+
+    with open(new + ".en.srt") as f:
+        assert f.read() == "somebody else's"
+    assert os.path.exists(old + ".en.srt")
+    assert common.read_stamp(new + common.STAMP_SUFFIX)["sidecar"] == "old-name.en.srt"
+    assert "old-name.en.srt" in capsys.readouterr().out
+
+
+def test_a_refused_run_exits_non_zero_and_claims_nothing(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(ro, "pipeline_is_live", lambda: True)
+    monkeypatch.setattr("sys.argv", ["reclaim_orphans.py", "--apply", str(tmp_path)])
+
+    assert ro.main() != 0
+
+    out = capsys.readouterr().out
+    assert "REFUSING" in out and "APPLIED" not in out

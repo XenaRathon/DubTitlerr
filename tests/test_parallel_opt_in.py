@@ -5,6 +5,9 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+
+import conftest
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -48,3 +51,29 @@ def test_installed_xdist_parallelises_unless_disabled(tmp_path):
     if has_xdist:
         _run_probe(tmp_path, "-n", "0", expect_worker=False)
         _run_probe(tmp_path, "-n", "1", expect_worker=True)
+
+
+def _workers_chosen(monkeypatch, *, env=None, detected=16, explicit=None):
+    """Run conftest's hook against a stand-in config: a real uncapped run would start one worker per core."""
+    if env is None:
+        monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
+    else:
+        monkeypatch.setenv("PYTEST_XDIST_AUTO_NUM_WORKERS", env)
+    config = SimpleNamespace(
+        option=SimpleNamespace(numprocesses=explicit, dist="no", tx=[]),
+        pluginmanager=SimpleNamespace(hasplugin=lambda name: True),
+        hook=SimpleNamespace(pytest_xdist_auto_num_workers=lambda config: detected),
+    )
+    conftest.pytest_cmdline_main(config)
+    return config.option.numprocesses
+
+
+def test_without_an_override_the_worker_count_is_capped(monkeypatch):
+    assert _workers_chosen(monkeypatch, detected=16) == conftest.MAX_DEFAULT_WORKERS
+    assert conftest.MAX_DEFAULT_WORKERS <= 8
+    assert _workers_chosen(monkeypatch, detected=2) == 2
+
+
+def test_an_override_beats_the_cap(monkeypatch):
+    assert _workers_chosen(monkeypatch, env="12", detected=12) == 12
+    assert _workers_chosen(monkeypatch, explicit=12) == 12

@@ -8,6 +8,8 @@ import {
   diffParts,
   nextOpenIndex,
   removeReasons,
+  savedDraftIds,
+  shownOccurrence,
   reviewStatusLabel,
   reviewStatusTone,
   staleChangeLabel,
@@ -131,4 +133,21 @@ test('stale saved changes label their saved change by kind', () => {
     staleChangeLabel({ kind: 'restore', saved_change: 'restore requested' }),
     'Saved change: restore requested',
   );
+});
+
+test('#381: a staged removal decides which occurrence is shown', () => {
+  const starts = [2, 5, 8];
+  assert.equal(shownOccurrence(starts, { verdict: 'remove', line_start: 8 }, 0), 2);
+  assert.equal(shownOccurrence(starts, { verdict: 'accept' }, 1), 1);
+  assert.equal(shownOccurrence(starts, undefined, 1), 1);
+  assert.equal(shownOccurrence(starts, { verdict: 'remove', line_start: 99 }, 1), 1);
+});
+
+test('#381: after a save only the choices the server accepted stop being staged', () => {
+  const sent = [{ id: 'a', index: 0 }, { id: 'b', index: 1 }, { id: 'c' }];
+  assert.deepEqual(savedDraftIds(sent, []), ['a', 'b', 'c']);
+  assert.deepEqual(savedDraftIds(sent, [{ index: 1 }, { id: 'c' }]), ['a']);
+  // A failure that names no line could be any of them: drop nothing.
+  assert.deepEqual(savedDraftIds(sent, [{ id: null }]), []);
+  assert.deepEqual(savedDraftIds(sent, [{ index: null }]), []);
 });
