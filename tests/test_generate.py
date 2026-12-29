@@ -2391,3 +2391,74 @@ def test_a_sweep_of_only_no_english_audio_never_loads_the_speech_model(monkeypat
 
     out = capsys.readouterr().out
     assert "no-eng-dub" in out
+
+
+def test_lastrun_reports_words_missing_when_the_words_sidecar_write_fails(monkeypatch, tmp_path):
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+    monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: True)
+    monkeypatch.setenv("SKIP_IF_SRT", "0")
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+
+    words = [_FakeWord(" Hello.", 0.0, 0.9, 0.95)]
+    seg = _FakeSegment(0.0, 0.9, 0.05, words)
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([seg]))
+
+    def failing_write_words(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(generate, "write_words", failing_write_words)
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(v)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["words_missing"] == 1
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0
+
+
+def test_lastrun_reports_words_reused_for_a_text_tier_replay(monkeypatch, tmp_path):
+    words, segments = _clamped_fixture()
+    v = _stamped(tmp_path, "ep.mkv", transcribe_version=common.TRANSCRIBE_VERSION, version=4)
+    stem = os.path.splitext(v)[0]
+    prompt = glossary.prompt_for({"initial_prompt": ""}, "Words Show")
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=prompt, video=v)
+    (tmp_path / "ep.eng.dubtitles.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nOld.\n")
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(v)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["words_reused"] == 1
+    assert lr["words_missing"] == 0
+    assert lr["words_version_mismatch"] == 0
+
+
+def test_lastrun_reports_words_version_mismatch_from_the_text_tier(monkeypatch, tmp_path):
+    words, segments = _clamped_fixture()
+    v = tmp_path / "ep.mkv"
+    v.write_bytes(b"x" * 1000)
+    stem = os.path.splitext(str(v))[0]
+    generate.write_words(stem, words, segments, 7.0, initial_prompt=generate.INITIAL_PROMPT, video=str(v))
+    path = stem + generate.WORDS_SUFFIX
+    doc = json.load(open(path))
+    doc["transcribe_version"] = common.TRANSCRIBE_VERSION - 1
+    with open(path, "w") as f:
+        json.dump(doc, f)
+
+    monkeypatch.setattr(generate, "partition_todo", lambda todo: ([], list(todo)))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(v)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["words_version_mismatch"] == 1
+    assert lr["words_missing"] == 0
+    assert lr["words_reused"] == 0

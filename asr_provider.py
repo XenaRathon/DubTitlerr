@@ -29,8 +29,11 @@ The base class owns the policy every provider must obey:
 
 from __future__ import annotations
 
+import math
 import os
 import re
+import socket
+import urllib.error
 import wave
 from abc import ABC, abstractmethod
 from collections.abc import Callable
@@ -76,6 +79,47 @@ class ASRSpendLimitError(ASRProviderError):
 
 # A friendly alias for callers that just want the interface's error type.
 ProviderError = ASRProviderError
+
+# A spending reservation is released, and no retry strike counted, only when nothing can have
+# been billed: the request never left this machine (connection refused, DNS failure, or a local
+# refusal before sending), or Gemini answered with an HTTP 4xx or 5xx error, which Google does
+# not bill (https://ai.google.dev/gemini-api/docs/billing, read 2026-12-29). Every other failure
+# may have billed, including a connection that dropped. generate.py uses the same predicate for strikes, so the two
+# decisions cannot drift.
+_REQUEST_FAILED_RE = re.compile(r"^asr provider .+? request failed \((?P<kind>[A-Za-z_][\w.]*)\)$", re.IGNORECASE)
+_NEVER_SENT_ERRORS = (ConnectionRefusedError, socket.gaierror)
+_NEVER_SENT_KINDS = frozenset(error.__name__ for error in _NEVER_SENT_ERRORS)
+_UNBILLED_PREFIX_RES = (
+    re.compile(r"^gemini \S+ audio encode failed", re.IGNORECASE),  # local encode, no request sent
+    re.compile(r"^gemini chunk request .* inline cap", re.IGNORECASE),  # refused before sending
+    re.compile(r"^asr provider .+ has no api key$", re.IGNORECASE),  # config, no request sent
+    re.compile(r"^asr provider .+ needs an api key", re.IGNORECASE),  # config, no request sent
+    re.compile(r"^asr provider .+ audio file not found$", re.IGNORECASE),  # no request sent
+    re.compile(r"^gemini api request failed \(http [45]\d\d\)", re.IGNORECASE),  # error reply, not billed
+)
+
+
+def failure_may_be_billed(exc) -> bool:
+    """Whether a hosted failure may have billed and therefore keeps its reservation.
+
+    Decided from the error type and its ``cost_usd`` field, plus the provider layer's own
+    structured transport wrapper -- never by scanning the whole message, which can carry
+    transcript text or tags. Spending-limit refusals, requests that never left this machine
+    and Gemini HTTP 4xx/5xx replies bill nothing; anything else counts, because it may have
+    been billed."""
+    if isinstance(exc, ASRSpendLimitError):
+        return False
+    if not isinstance(exc, ASRProviderError):
+        return False
+    reported = getattr(exc, "cost_usd", None)
+    if isinstance(reported, (int, float)) and not isinstance(reported, bool):
+        if math.isfinite(reported) and reported > 0:
+            return True
+    msg = str(exc)
+    wrapped = _REQUEST_FAILED_RE.match(msg)
+    if wrapped is not None:
+        return wrapped.group("kind") not in _NEVER_SENT_KINDS
+    return not any(pattern.match(msg) for pattern in _UNBILLED_PREFIX_RES)
 
 
 def _wav_duration_seconds(path: str) -> float | None:
@@ -190,13 +234,42 @@ class ASRProvider(ABC):
                 flush=True,
             )
 
+    def _release_quietly(self, reservation) -> None:
+        """Release a reservation for a request the code classifies as unbilled.
+
+        The ledger is the same durable file spend_ledger.settle updates; a write failure is
+        warned about and leaves the reservation in place rather than dropping the failure."""
+        if not reservation:
+            return
+        try:
+            target = spend_ledger.ledger_path()
+            with spend_ledger._locked(target):
+                ledger = spend_ledger._read_ledger(target)
+                found = False
+                for entry in ledger.get("entries", []):
+                    if not isinstance(entry, dict) or entry.get("id") != reservation:
+                        continue
+                    entry["status"] = "released"
+                    entry["amount_usd"] = 0.0
+                    found = True
+                    break
+                if found:
+                    spend_ledger._write_ledger(target, ledger)
+        except (spend_ledger.SpendLimitError, OSError) as exc:
+            print(
+                f"WARNING: could not release the ASR spending reservation for {self.label()!r}; "
+                f"the reserved estimate stays recorded: {self._redact(str(exc))}",
+                flush=True,
+            )
+
     def run(self, request: ASRRequest) -> asr_result.ASRResult:
         """Invoke one provider request with the shared spending ledger, pre-checks and typed error boundary.
 
         The reservation is durable before the request is sent and kept when the request
-        fails, covering retries, possibly-billed failures and the setup test clip. A
-        refund/actual-cost update that cannot be written is warned about and leaves the
-        reservation in place instead of dropping the already-billed result. Providers
+        fails, covering retries, possibly-billed failures and the setup test clip; a failure
+        that cannot have billed (see :func:`failure_may_be_billed`) releases it. A refund/actual-cost
+        update that cannot be written is warned about and leaves the reservation in place instead of
+        dropping the already-billed result. Providers
         must report ``ASRResult.cost_usd=None`` (not ``0.0``) when the actual cost is
         unknown; zero and non-numeric values keep the estimated reservation."""
         reservation = None
@@ -207,17 +280,28 @@ class ASRProvider(ABC):
         except spend_ledger.SpendLimitError as exc:
             raise ASRSpendLimitError(self._redact(str(exc))) from None
         except ASRSpendLimitError as exc:
-            self._settle_quietly(reservation, failed=True)
+            self._release_quietly(reservation)
             raise ASRSpendLimitError(self._redact(str(exc))) from None
         except ASRProviderError as exc:
             reported = getattr(exc, "cost_usd", None)
-            self._settle_quietly(reservation, cost_usd=reported, failed=True)
+            if failure_may_be_billed(exc):
+                self._settle_quietly(reservation, cost_usd=reported, failed=True)
+            else:
+                self._release_quietly(reservation)
             raise ASRProviderError(self._redact(str(exc)), cost_usd=reported) from None
         except Exception as exc:  # noqa: BLE001 - every provider failure becomes one typed error
-            self._settle_quietly(reservation, failed=True)
             # Never include the underlying message: an HTTP/client exception can echo a
             # key or request URL. Only the exception class name is safe diagnostics.
-            raise ASRProviderError(self._redact(f"ASR provider {self.label()!r} request failed ({type(exc).__name__})")) from None
+            # urllib wraps a refused connection or DNS failure in URLError; name the cause.
+            cause = exc
+            if isinstance(exc, urllib.error.URLError) and isinstance(exc.reason, _NEVER_SENT_ERRORS):
+                cause = exc.reason
+            error = ASRProviderError(self._redact(f"ASR provider {self.label()!r} request failed ({type(cause).__name__})"))
+            if failure_may_be_billed(error):
+                self._settle_quietly(reservation, failed=True)
+            else:
+                self._release_quietly(reservation)
+            raise error from None
         if not isinstance(result, asr_result.ASRResult):
             self._settle_quietly(reservation, failed=True)
             raise ASRProviderError(f"ASR provider {self.label()!r} returned an invalid result (expected ASRResult)")

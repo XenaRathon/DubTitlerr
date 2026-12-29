@@ -815,3 +815,99 @@ def test_nonzero_exit_with_cuda_error_is_still_a_gpu_error(monkeypatch, tmp_path
     with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
         with pytest.raises(RuntimeError, match="CUDA out of memory"):
             m.transcribe("/tmp/a.wav")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "CUDA device 0 ready\nCUDA backend initialized\nerror: unknown request option\n",
+        "error: unknown request option --room\n",
+        "error: could not open hip_hop_track.wav\n",
+        "error: could not open ship_metal_ep1.wav\n",
+        "error: championship decode failed\n",
+        "error: opencl plugin unavailable\n",
+        "error: --metal-mode unsupported\n",
+        "error: started with cuda backend and found no room\n",
+        "error: no room left for one more request\n",
+        "using CUDA\nerror: unknown request option\n",
+        "ggml_cuda_init: found 1 CUDA devices\nerror: unknown request option\n",
+        "ggml_backend_cuda_init: using CUDA0\nerror: unknown request option\n",
+    ],
+)
+def test_nonzero_exit_with_non_gpu_output_is_an_ordinary_value_error(monkeypatch, tmp_path, stderr):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "CUDA out of memory",
+        "CUDA error: out of memory",
+        "out of memory allocating audio buffer",
+        "CUDA device lost",
+        "GPU device lost",
+        "cublas initialization failed",
+        "cudaMalloc failed",
+        "vulkan error: device lost",
+        "hip error: out of memory",
+        "metal error: command buffer failed",
+        "cublas_status_alloc_failed",
+        "cudnn error: bad input",
+        "CUDA runtime error: no kernel image is available for execution on the device",
+        "CUDA driver error: insufficient driver",
+        "CUDA launch failure",
+        "hipErrorOutOfMemory",
+        "CUDA backend failed to initialize",
+        "ggml_cuda_init: failed to initialize CUDA",
+        "ggml_vulkan: vkCreateDevice failed",
+        "vkQueueSubmit returned VK_ERROR_DEVICE_LOST",
+        "clEnqueueNDRangeKernel: CL_OUT_OF_RESOURCES",
+        "CUDA OOM",
+        "failed to initialize Vulkan",
+        "ggml_backend_cuda_init: failed to allocate context",
+        "ggml_gallocr_reserve_n: failed to allocate CUDA0 buffer of size 123",
+        "ggml_gallocr_reserve_n: failed to allocate Vulkan0 buffer of size 123",
+        "CUDA initialization failed",
+        "CUDA initialization error",
+        "CUDA kernel launch failed",
+    ],
+)
+def test_real_gpu_failure_messages_are_still_gpu_errors(monkeypatch, tmp_path, stderr):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(RuntimeError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "cuBLAS initialized\nerror: unknown request option\n",
+        "ggml_backend: using cuDNN\nerror: bad input file\n",
+        "cuBLAS initialized\n",
+        "ggml_backend: using cuDNN\n",
+    ],
+)
+def test_bare_cublas_or_cudnn_banner_lines_are_not_gpu_errors(monkeypatch, tmp_path, stderr):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
+            m.transcribe("/tmp/a.wav")

@@ -577,7 +577,7 @@ def test_a_changed_speech_setting_starts_the_hosted_failure_count_over(monkeypat
 
 def test_unbilled_hosted_failures_do_not_count_as_strikes(monkeypatch, tmp_path, hosted):
     clip = tmp_path / "clip.wav"
-    unreachable = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (URLError)")
+    unreachable = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (ConnectionRefusedError)")
     provider = hosted(_HostedProvider(clip_path=str(clip), fail_episode=unreachable))
     monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
     video = _episode(tmp_path)
@@ -598,7 +598,7 @@ def test_unbilled_hosted_failures_do_not_count_as_strikes(monkeypatch, tmp_path,
     generate.main()
     assert json.loads(open(crash_path).read())["consecutive_failures"] == 2
 
-    provider.fail_episode = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (ConnectionError)")
+    provider.fail_episode = asr_provider.ASRProviderError("ASR provider 'failtest' request failed (gaierror)")
     generate.main()
     assert json.loads(open(crash_path).read())["consecutive_failures"] == 2, "an unbilled failure adds no strike"
     assert len(_episode_requests(provider, clip)) == 7
@@ -818,12 +818,12 @@ def test_a_read_timeout_after_send_counts_as_a_possible_bill():
 @pytest.mark.parametrize(
     "message",
     [
-        "Gemini API request failed (HTTP 503): overloaded",
         "ASR provider 'gemini' has no API key",
         "ASR provider 'gemini' needs an API key: set the environment variable GEMINI_KEY",
         "ASR provider 'gemini' audio file not found",
         "Gemini mp3 audio encode failed: no ffmpeg",
         "Gemini chunk request (2000000 bytes) exceeds the 1048576 byte inline cap",
+        "Gemini API request failed (HTTP 503): overloaded",
     ],
 )
 def test_a_pre_request_refusal_is_not_a_strike(message):
@@ -975,3 +975,26 @@ def test_a_local_unknown_cost_result_is_not_billed(monkeypatch):
     monkeypatch.delenv("ASR_BACKEND", raising=False)
 
     assert generate._result_billed(_word_result(cost_usd=None), fallback=None) is False
+
+
+def test_an_untimed_episode_counts_three_billed_strikes_and_then_stays_capped(monkeypatch, tmp_path, hosted):
+    clip = tmp_path / "clip.wav"
+    provider = hosted(_HostedProvider(clip_path=str(clip), untimed_episode=True))
+    monkeypatch.setattr(generate, "WhisperModel", _LocalWhisper)
+    video = _episode(tmp_path)
+    stem = os.path.splitext(str(video))[0]
+    crash_path = stem + ".dubtitles.crash.json"
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    for _ in range(generate.HOSTED_RETRY_LIMIT):
+        with pytest.raises(SystemExit) as exited:
+            generate.main()
+        assert exited.value.code == 2
+
+    assert len(_episode_requests(provider, clip)) == generate.HOSTED_RETRY_LIMIT
+    crash = json.loads(open(crash_path).read())
+    assert crash["consecutive_failures"] == generate.HOSTED_RETRY_LIMIT
+
+    before = list(provider.requests)
+    generate.main()
+    assert provider.requests == before, "a capped untimed episode must not be sent again"

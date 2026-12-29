@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
+import types
 
 import pytest
 
@@ -523,3 +525,47 @@ def test_main_audiocpp_model_without_transcribe_extracts_each_wav_once(tmp_path,
     _run_main(monkeypatch, tmp_path, vids, object(), batch_size=4)
 
     assert extracted == ["ep0.mkv", "ep1.mkv"]
+
+
+def test_main_batch_reports_words_counters_in_lastrun(tmp_path, monkeypatch):
+    import qc
+
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    _wire_process_batch(monkeypatch)
+
+    def fake_commit(video, stem, idx, fail, segs, duration, **kwargs):
+        rec = qc.Recorder()
+        rec.count("words_missing")
+        generate._note_words_stats(rec)
+        try:
+            os.remove(fail)
+        except OSError:
+            pass
+        generate._LAST_STATS.clear()
+        return "ok"
+
+    monkeypatch.setattr(generate, "_commit_transcription", fake_commit)
+    model = _BatchModel()
+    _run_main(monkeypatch, tmp_path, vids, model, batch_size=2)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["words_missing"] == len(vids)
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_reused"] == 0
+
+
+def test_a_second_batch_run_does_not_recount_the_previous_runs_words_counters(tmp_path, monkeypatch):
+    skipped, todo = _video(tmp_path, "ep0.mkv"), _video(tmp_path, "ep1.mkv")
+    monkeypatch.setitem(generate._BATCH_WORDS_STATS, skipped, {"words_missing": 1})  # left by an earlier run
+    prepared = (tempfile.TemporaryDirectory(), {skipped: "skip"}, [(todo, str(tmp_path / "ep1"))])
+    monkeypatch.setattr(generate, "_prepare_batch", lambda batch: prepared)
+    monkeypatch.setattr(generate, "_run_status", lambda *a: None)
+    monkeypatch.setattr(generate, "_ensure_model_loaded", lambda: None)
+    monkeypatch.setattr(generate, "restore_parked_sidecars", lambda *a: None)
+    monkeypatch.setattr(generate, "_transcribe_one_batch_item", lambda item, results: results.update({item[0]: "skip"}))
+    monkeypatch.setattr(generate, "WMODEL", types.SimpleNamespace(transcribe=None))  # no transcribe_batch
+
+    words = {}
+    generate._batch_transcribe([skipped, todo], 2, "", words)
+
+    assert not any(words.values()), words
