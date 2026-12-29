@@ -572,6 +572,32 @@ def test_main_batch_counts_version_mismatched_words_under_real_routing(tmp_path,
     assert lr["words_reused"] == 0
 
 
+def test_main_batch_counts_words_that_real_preflight_parks_before_the_commit(tmp_path, monkeypatch):
+    """A version bump parks words.json during preflight, so the counters must be read before it."""
+    real_preflight = generate._preflight_video
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    for v in vids:
+        stem = os.path.splitext(v)[0]
+        common.write_stamp(stem + common.STAMP_SUFFIX, v)
+        with open(stem + common.STAMP_SUFFIX) as f:
+            stamp = json.load(f)
+        stamp["transcribe_version"] = common.TRANSCRIBE_VERSION - 1
+        with open(stem + common.STAMP_SUFFIX, "w") as f:
+            json.dump(stamp, f)
+        with open(stem + generate.WORDS_SUFFIX, "w") as f:
+            json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+    _wire_process_batch(monkeypatch)
+    monkeypatch.setattr(generate, "_preflight_video", real_preflight)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: 1)
+
+    _run_main(monkeypatch, tmp_path, vids, _BatchModel(), batch_size=2, real_routing=True)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 2
+    assert lr["words_version_mismatch"] == 2
+    assert lr["words_missing"] == 0
+
+
 def test_a_second_batch_run_does_not_recount_the_previous_runs_words_counters(tmp_path, monkeypatch):
     skipped, todo = _video(tmp_path, "ep0.mkv"), _video(tmp_path, "ep1.mkv")
     monkeypatch.setitem(generate._BATCH_WORDS_STATS, skipped, {"words_missing": 1})  # left by an earlier run

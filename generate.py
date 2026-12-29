@@ -2599,6 +2599,8 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
     words = {} if words_totals is None else words_totals
     _BATCH_WORDS_STATS.clear()  # a video this run skips must not re-add an earlier run's counters
     batches = [videos[i : i + batch_size] for i in range(0, len(videos), batch_size)]
+    # Read before the first prefetch: preflight parks a superseded words.json.
+    routed = {v: _routed_words_stats(v) for v in videos}
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     next_future = None
     try:
@@ -2625,7 +2627,7 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
             for v in batch:
                 log("→", os.path.basename(v))
                 _run_status(v, sweep)
-                _add_words_totals(words, _routed_words_stats(v))
+                _add_words_totals(words, routed[v])
             td_prep, results_pre, ready_pre = prepared
             if ready_pre:
                 try:
