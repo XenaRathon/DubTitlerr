@@ -288,6 +288,8 @@ _BATCH_STATS: dict = {}
 # The same per-episode snapshot for the words_* counters, because process_batch() touches
 # several episodes before main() can read _LAST_WORDS_STATS.
 _BATCH_WORDS_STATS: dict = {}
+# Non-empty once process() has handed a WAV to the model: main() reads it to count only episodes that were transcribed.
+_ASR_STARTED: list = []
 
 
 def _note_words_stats(rec):
@@ -304,6 +306,23 @@ def _empty_words_totals():
 def _add_words_totals(totals, stats):
     for key in _WORDS_COUNTER_KEYS:
         totals[key] = totals.get(key, 0) + stats.get(key, 0)
+
+
+def _routed_words_stats(video):
+    """The words_* counters for why this video would be transcribed, not replayed.
+
+    Call before preflight or transcription parks or overwrites words.json, and add the result only if transcription ran.
+    A stale-version cache always counts; a missing or unreadable one counts only if a cache was expected (the file exists,
+    or the stamp says the transcript is current), so a first transcription reports nothing."""
+    stem = os.path.splitext(video)[0]
+    rec = qc.Recorder()
+    read_words(stem, rec=rec, expect=decoder_identity())
+    stale = stale_tiers(read_stamp(stem + STAMP_SUFFIX), video)
+    expected = os.path.exists(out_for(stem + WORDS_SUFFIX)) or "transcribe" not in stale
+    return {
+        "words_version_mismatch": rec.counters.get("words_version_mismatch", 0),
+        "words_missing": rec.counters.get("words_missing", 0) if expected else 0,
+    }
 
 
 def _model_version() -> str:
@@ -1982,6 +2001,7 @@ def _video_identity_matches(video, before):
 
 def process(video, prepared=None):
     _LAST_WORDS_STATS.clear()
+    _ASR_STARTED.clear()
     if prepared is None:
         pre = _preflight_video(video)
         if isinstance(pre, str):
@@ -2005,12 +2025,14 @@ def process(video, prepared=None):
                     open(fail, "w").close()  # mark in-flight (a segfault here leaves the
                 except OSError:
                     pass  # marker, so a resume skips this poison file)
+                _ASR_STARTED.append(video)
                 segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
         else:
             try:
                 open(fail, "w").close()
             except OSError:
                 pass
+            _ASR_STARTED.append(video)
             segs, fallback = _transcribe_with_fallback(wav, duration_seconds=audio_duration)
         if identity is not None and not _video_identity_matches(video, identity):
             log("  video changed during transcription; discarding the result")
@@ -2582,6 +2604,8 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
     words = {} if words_totals is None else words_totals
     _BATCH_WORDS_STATS.clear()  # a video this run skips must not re-add an earlier run's counters
     batches = [videos[i : i + batch_size] for i in range(0, len(videos), batch_size)]
+    # Read before the first prefetch: preflight parks a superseded words.json.
+    routed = {v: _routed_words_stats(v) for v in videos}
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     next_future = None
     try:
@@ -2605,10 +2629,12 @@ def _batch_transcribe(videos, batch_size, sweep, words_totals=None):
             next_future = None
             if bi + 1 < len(batches) and not common.stop_requested():
                 next_future = pool.submit(_prepare_batch, batches[bi + 1])
+            td_prep, results_pre, ready_pre = prepared
             for v in batch:
                 log("→", os.path.basename(v))
                 _run_status(v, sweep)
-            td_prep, results_pre, ready_pre = prepared
+                if v not in results_pre:  # checked now: process_batch adds every status to this dict
+                    _add_words_totals(words, routed[v])
             if ready_pre:
                 try:
                     _ensure_model_loaded()
@@ -2869,6 +2895,8 @@ def main():
                     break
                 log("→", os.path.basename(v))
                 _run_status(v, sweep)
+                routed = _routed_words_stats(v)  # read before preflight can park words.json
+                _ASR_STARTED.clear()
                 _LAST_WORDS_STATS.clear()
                 try:
                     status = process(v)  # one bad episode must not abort the show
@@ -2926,6 +2954,8 @@ def main():
                     # happened (V2 C15's retry log) for later triage.
                     _record_episode_failure(v, e)
                 finally:
+                    if _ASR_STARTED:  # a skipped or unextractable episode was never transcribed
+                        _add_words_totals(words_totals, routed)
                     _add_words_totals(words_totals, _LAST_WORDS_STATS)
         # V2 C1: per-show run summary (glossaries/<show>.lastrun.json) -- one file per --root
         # invocation, since SHOW_NAME/GLOSSARY_FILE are per-run env (see load_glossary()).
