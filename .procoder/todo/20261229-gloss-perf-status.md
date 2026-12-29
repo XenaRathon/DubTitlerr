@@ -44,8 +44,8 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batchg, branch fix/gloss-perf-sta
 - **#401:** the flat-episode, longest-root and loose-film tests failed before the fix.
 - **Critic C1:** `test_status_label_with_an_unnormalised_library_root` (trailing `//`, trailing `/./`, interior `//`; stems from a real `os.walk`; one nested and one flat episode) failed in all three cases without the `normpath` line and passes with it.
 - **Suite** on the final code: `PYTEST_XDIST_AUTO_NUM_WORKERS=8 .venv/bin/python -m pytest -n 8`: 7793 passed, 1 skipped, 15 warnings.
-- **Gate:** `procoder check --paths-from` over the 7 code, test and changelog files that differ from `origin/main`: exit 0, 7 clean, 0 unformatted, 0 unchecked, 277 hygiene findings, 0 blocking. It ran `pytest -q . tests tools`, which exited 0. The commit hook passed on `297af283`.
-- **Not merged:** `origin/main` commits newer than `1e2d7b12`, PR #434 among them, are not in this branch and were not tested here.
+- **Gate:** `procoder check --paths-from` over the 7 code, test and changelog files that differ from `origin/main`: exit 0, 7 clean, 0 unformatted, 0 unchecked, 277 hygiene findings, 0 blocking. That run had a logging wrapper around `.venv/bin/pytest` on `PATH`; it ran `pytest -q . tests tools`, which exited 0. The unwrapped pass is the commit hook on `297af283`.
+- **Not merged:** `origin/main` commits newer than `1e2d7b12`, PR #434 among them, are not in this branch and were not tested here. `git merge-tree` against `origin/main` at `3002d692` reports no conflict.
 
 ### Behaviour notes
 
@@ -58,4 +58,4 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batchg, branch fix/gloss-perf-sta
 
 - **Outside `Owns:`, seen in the full run:** `tests/test_repair_transport_retry.py:267` raises `IndexError` in its server thread and pytest reports it as a warning.
 - **This seat's `gh` login is rejected** (HTTP 401); the issues were read from the public API.
-- **Gate test step not reliably green here:** three earlier `procoder check` runs on 2026-12-29 reported `python tests: FAILED (0 passed, 0 failed)` without naming a test: two without `.venv` on `PATH` (system `pytest`) and one with it (message `IndexError: list index out of range`). The two later gate runs passed, as did three direct runs of `.venv/bin/pytest -q . tests tools`. Cause **unverified**; a flaky test under load is possible.
+- **Gate test step not reliably green here:** three earlier `procoder check` runs on 2026-12-29 reported `python tests: FAILED (0 passed, 0 failed)` without naming a test: two without `.venv` on `PATH` (system `pytest`) and one with it. That one's message, `IndexError: list index out of range`, is the `test_repair_transport_retry.py:267` thread warning above, which also appears in passing runs, so it does not identify the failure. A fourth failed run was caused by my own wrapper merging stderr into stdout and is not counted. Later runs passed, as did three direct runs of `.venv/bin/pytest -q . tests tools`. Cause **unverified**; a flaky test under load is possible.
