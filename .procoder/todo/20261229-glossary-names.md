@@ -21,67 +21,64 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-gnames, branch feat/glossary-name
 
 ## Result
 
-Added 378 names and 159 phrases across all 15 glossaries, appended to `names` and `phrases`. Commit `c732a8a8` on `feat/glossary-names`, not pushed. Criterion 2 is only partly met: the audit still exits 1 on findings that were there before. Dub spellings are not checked against dub subtitles (**unverified**).
-
-### What changed
-
-- `glossaries/*.json` (15 files): new entries appended.
-- `tests/fixtures/glossary_additions_353.json`: per glossary, the wiki API used and every added term with the wiki title or redirect that matched it. This is the full per-show record.
-- `tests/test_glossary_additions.py`: additions are shipped, reach the repair prompt, are not ordinary words, and `correct()` leaves listed spellings alone.
-
-### Per show
-
-Verification for every row: the term appears as whole words in a main-namespace title or redirect of that wiki. A match shows the wiki uses the spelling, not that the dub does. A single token can match on a page that is not the character's own (a fight page, for example).
-
-| Glossary                    | Names | Phrases | Source (`*.fandom.com`)                                         |
-| --------------------------- | ----- | ------- | --------------------------------------------------------------- |
-| Cowboy Bebop                | 24    | 10      | cowboybebop                                                     |
-| Cyberpunk Edgerunners       | 20    | 11      | cyberpunk (Edgerunners categories)                              |
-| Darker Than Black           | 29    | 10      | darkerthanblack                                                 |
-| Delicious in Dungeon        | 36    | 7       | delicious-in-dungeon                                            |
-| Fire Force                  | 42    | 15      | fireforce                                                       |
-| Frieren                     | 32    | 6       | frieren                                                         |
-| Jujutsu Kaisen              | 19    | 19      | jujutsu-kaisen                                                  |
-| My Hero Academia Vigilantes | 27    | 10      | myheroacademia                                                  |
-| My Hero Academia            | 29    | 21      | myheroacademia                                                  |
-| One Pace                    | 5     | 0       | onepiece                                                        |
-| Reborn as a Vending Machine | 27    | 4       | reborn-as-a-vending-machine, plus the English Wikipedia article |
-| Spy x Family                | 28    | 12      | spy-x-family                                                    |
-| Serial Experiments Lain     | 13    | 10      | lain                                                            |
-| Trigun (1998)               | 33    | 14      | trigun (manga-only and movie-only names removed)                |
-| Trigun Stampede             | 14    | 10      | trigun                                                          |
-
-Candidates were picked by hand from the wiki category lists. No file under `.team/notes`, no test episode and no reference was opened.
-
-Left out: names the wiki does not carry, ordinary words, names that would make `correct()` rewrite another wiki word (for example Yamato would rewrite Yamada; Denki would rewrite Tenko), and, for JJK and MHA, candidates that did not fit the 1000-character repair prompt cap.
-
-### Checks
-
-Criterion 1 (every glossary checked, names added):
-
-- The fixture has 15 keys, matching `glossaries/*.json` (`test_record_covers_every_shipped_glossary`).
-- Comparison against `4ac0bef4`: old `names` and `phrases` are an unchanged prefix and every other key, `initial_prompt` included, is identical: `altered existing: []`.
-
-Criterion 2 (no blocking finding):
-
-- `procoder check` with `.venv/bin` on `PATH`: `6 hygiene finding(s) (0 blocking)`.
-- `python -m pytest -n auto`: `7913 passed, 1 skipped`. One earlier run failed once on `test_bakeoff.py::test_openai_does_not_follow_a_redirect_and_never_forwards_the_key`, and passed 3/3 alone and in the next full run. It looks flaky.
-- `glossary_audit.py glossaries/*.json` (with wamerican and freshly fetched wiki titles): **exit 1, before and after**. No new findings. Existing ones remain, all split words of longer names or curated prompt words:
-  - Bebop: Black, Spike, Swordfish, Syndicate, Valentine
-  - Darker Than Black: Contractor. Fire Force: pyrokinetic
-  - MHA: Endeavor, Hawks, Iida, Toga
-  - One Pace: Chopper, Cobra, Cricket, Robin, Roger, Wiper
-  - Vending Machine: Association, Hunters. Lain: Knights, Lain, Wired
-  - Spy x Family: Academy, Bond, Briar, Forger, Princess, Thorn, Twilight
-  - Trigun: Knives, Legato, Millions, Plant, Stampede. Stampede: Knives, Millions, Plant, Stampede
-- `glossary_verify.py` was not run: no LLM backend answered on the local Ollama port. The new terms are not in `verified`, so a deployment's next verify run will adjudicate them.
+Fixed the reviewer's R1, R2, R3 and R5 in commit `4062ef19` (not pushed): 253 names and 98 phrases remain added (were 378 and 159). Criterion 2 is still not met: the glossary audit exits 1 on findings that predate this task (R4). Dub spellings are not checked against dub subtitles (**unverified**).
 
 ### Escalations
 
-1. **Audit exit 1:** decide whether "no new findings" meets criterion 2. Removing the existing entries would change the glossaries' current behaviour, so I left them.
-2. **One Pace prompt cap:** it was already over 1000 characters. The five new names (Mihawk, Akainu, Shirahoshi, Fujitora, Koby) push `Mont Blanc Family` and `Mont Blanc Noland` out of the repair prompt. `Montblanc Noland` stays. A larger or smarter cap is in `repair.py`, outside `Owns:`.
-3. **Gain check from issue #353** (episodes outside the measurement set): not done. I don't know which episodes are in the set without opening files this task forbids.
-4. **Existing bug:** One Pace `correct()` already rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both. The fix is in `glossary.py`, outside `Owns:`.
-5. **Hosts without `wamerican`:** the collision check used the real word list. On the 228-word fallback, more of the new names could rewrite ordinary words; only the listed spellings are tested there.
-6. **Live libraries:** a deployment's glossary in its config volume does not pick these up from the repo by itself.
-7. `gh issue view` was unavailable (403 on the GitHub token for this seat). I read #353 from the public API.
+1. **R4, criterion 2:** decide: revise it to "no new findings", or authorise cleaning the 20 existing audit entries. I did not touch them, since the task says not to change what existing entries mean.
+2. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
+3. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
+4. **Short names and `correct()` (`glossary.py`, outside `Owns:`):** many removed names are real dub names (`Andy`, `Enji`, `Shinso`, `Viktor`). Fuzzy and phonetic matching rewrites ordinary words towards them. A names list that is prompt-only would keep them.
+5. **Limit of the check:** it covers words above a frequency floor. Under the full word list, 60 (word, glossary) rewrites remain across the 113,864 lowercase `wamerican-large` words, on rare ones such as `quadroon` -> `Katerina` and `soothsay` -> `Cithis`.
+6. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
+7. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
+8. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
+9. `gh issue view` was unavailable to the first pass (403); #353 was read from the public API.
+
+### What changed
+
+- `glossaries/*.json` (15 files): against `4ac0bef4`, entries are only appended.
+- `tests/fixtures/glossary_additions_353.json`: per glossary, the wiki API and each added term with the wiki title or redirect that carries it.
+- `tests/fixtures/english_common_words.txt`, `english_asr_forms.txt`: the test corpus, from `wordfreq` (CC BY-SA 4.0) filtered by SCOWL. 21,870 common words, and 6,991 forms `wamerican` lacks, including apostrophe-less contractions.
+- `tests/test_glossary_additions.py`: new tests for rewrites, loop-removal exemption, prompt eviction and generic nouns.
+
+### Removed, and why
+
+- A single name that, on its own, rewrote a corpus word (`aint` -> `Andy`, `enjoy` -> `Enji`), with only the bundled word list as the gate. This is stricter than, and includes, hosts with `wamerican`.
+- Creature kinds and epithets (`Basilisk`, `Cockatrice`, `Cyclops`, `Longshot` and the like).
+- Phrases that newly exempted an ordinary word from loop removal (`Black Flash`, `The Wired`).
+- Where the wiki title of a removed name is a full name that passes the same checks, I added it to `phrases` (`Enji Todoroki`, `Vincent Volaju`).
+
+The exact removed terms are the diff `c732a8a8..4062ef19` of the record fixture.
+
+### Per show
+
+Verification is unchanged: the term appears as whole words in a main-namespace title or redirect of the wiki. That shows the wiki's spelling, not the dub's.
+
+| Glossary                    | Names | Phrases | Source (`*.fandom.com`)                             |
+| --------------------------- | ----- | ------- | --------------------------------------------------- |
+| Cowboy Bebop                | 14    | 3       | cowboybebop                                         |
+| Cyberpunk Edgerunners       | 14    | 6       | cyberpunk (Edgerunners categories)                  |
+| Darker Than Black           | 23    | 6       | darkerthanblack                                     |
+| Delicious in Dungeon        | 23    | 1       | delicious-in-dungeon                                |
+| Fire Force                  | 18    | 14      | fireforce                                           |
+| Frieren                     | 19    | 2       | frieren                                             |
+| Jujutsu Kaisen              | 14    | 14      | jujutsu-kaisen                                      |
+| My Hero Academia Vigilantes | 22    | 8       | myheroacademia                                      |
+| My Hero Academia            | 23    | 13      | myheroacademia                                      |
+| One Pace                    | 1     | 0       | onepiece                                            |
+| Reborn as a Vending Machine | 18    | 0       | reborn-as-a-vending-machine, plus English Wikipedia |
+| Spy x Family                | 17    | 12      | spy-x-family                                        |
+| Serial Experiments Lain     | 12    | 8       | lain                                                |
+| Trigun (1998)               | 24    | 6       | trigun                                              |
+| Trigun Stampede             | 11    | 5       | trigun                                              |
+
+### Checks
+
+- **Red first:** the new tests against the previous glossaries: `37 failed, 61 passed`. After the change: all pass.
+- **Reviewer's R1 examples:** all 22 words give the same output with and without the additions, under both the full and the bundled word list.
+- **Criterion 1:** the record has 15 keys matching `glossaries/*.json` (`test_record_covers_every_shipped_glossary`).
+- **Criterion 2, `procoder check`:** `0 unformatted, 0 unchecked, 13 hygiene finding(s) (0 blocking)`.
+- **Criterion 2, audit:** `glossary_audit.py --titles` (fresh ns=0 titles, `wamerican` as `WORDLIST_PATH`) gives the same exit code and junk names before and after for all 15 files. Exit 1 on 8: Bebop (Black, Swordfish, Syndicate, Valentine), Fire Force (pyrokinetic), MHA (Toga), Vending Machine (Association, Hunters), Spy x Family (Academy, Bond, Briar, Forger, Princess, Thorn), Lain (Knights, Wired), both Trigun files (Millions, Stampede).
+- **Tests:** `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -n auto`: `7965 passed, 1 skipped`.
+- `glossary_verify.py` was not run (no local LLM backend), so the new terms are not in `verified`.
