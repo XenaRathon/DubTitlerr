@@ -856,6 +856,8 @@ def test_nonzero_exit_with_non_gpu_output_is_an_ordinary_value_error(monkeypatch
         "vulkan error: device lost",
         "hip error: out of memory",
         "metal error: command buffer failed",
+        "cublas_status_alloc_failed",
+        "cudnn error: bad input",
     ],
 )
 def test_real_gpu_failure_messages_are_still_gpu_errors(monkeypatch, tmp_path, stderr):
@@ -867,4 +869,25 @@ def test_real_gpu_failure_messages_are_still_gpu_errors(monkeypatch, tmp_path, s
     m = asr_audiocpp.AudioCppModel(device="cuda")
     with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
         with pytest.raises(RuntimeError, match="failed"):
+            m.transcribe("/tmp/a.wav")
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        "cuBLAS initialized\nerror: unknown request option\n",
+        "ggml_backend: using cuDNN\nerror: bad input file\n",
+        "cuBLAS initialized\n",
+        "ggml_backend: using cuDNN\n",
+    ],
+)
+def test_bare_cublas_or_cudnn_banner_lines_are_not_gpu_errors(monkeypatch, tmp_path, stderr):
+    _fake_cli_env(monkeypatch, tmp_path)
+
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 1, "", stderr)
+
+    m = asr_audiocpp.AudioCppModel(device="cuda")
+    with patch("asr_audiocpp.subprocess.run", side_effect=fake_run):
+        with pytest.raises(ValueError, match="failed"):
             m.transcribe("/tmp/a.wav")

@@ -45,8 +45,8 @@ _GPU_ERROR_RE = re.compile(
     r"|\bdevice\s+lost\b"
     r"|\bcuda[_-]?error\w*"
     r"|\bcuda(?:malloc|memcpy)\w*"
-    r"|\bcublas(?:_\w+)?\b"
-    r"|\bcudnn(?:_\w+)?\b"
+    r"|\b(?:cublas|cudnn)_(?:status|get_error|geterror)\w*\b"
+    r"|\b(?:cublas|cudnn)\b[^\r\n]{0,80}\b(?:error|failure|failed|fatal|assert(?:ion)?|invalid|unsupported|out\s+of\s+memory)\b"
     r")",
     re.I,
 )
