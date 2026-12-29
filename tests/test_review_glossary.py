@@ -910,3 +910,11 @@ def test_a_backslash_is_refused_in_a_rename_value(gdir):
 def test_a_backslash_in_a_hard_fix_value_is_still_allowed(gdir):
     p = _put(gdir)
     assert _post(gdir, p, key="hard_fixes", term="acdc band", value="AC\\DC")[0] == 200
+
+
+def test_a_malformed_string_deleted_names_does_not_split_into_characters(gdir):
+    """C3: a malformed tombstone value is ignored, not iterated character by character."""
+    p = _put(gdir, data={**RAW, "names": ["Xbram"], "deleted_names": "Xold"})
+    status, payload = _post(gdir, p, op="delete", key="names", term="Xbram")
+    assert status == 200, payload
+    assert _disk(p)["deleted_names"] == ["Xbram"]

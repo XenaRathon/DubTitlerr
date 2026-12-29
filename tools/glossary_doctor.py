@@ -30,6 +30,13 @@ import argparse
 import glob
 import json
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import common  # noqa: E402
+import glossary_audit  # noqa: E402
+import glossary_lock  # noqa: E402
 
 
 def _runtime_terms(g: dict) -> set:
@@ -108,6 +115,58 @@ def drop_prompt_terms(g: dict, terms: list, reason: str) -> tuple[dict, list]:
     return out, dropped
 
 
+def _report(p: str, rep: dict) -> None:
+    if rep["ok"]:
+        print(f"  ok   {os.path.basename(p)}")
+        return
+    print(f"  BAD  {os.path.basename(p)}")
+    if rep["stranded"]:
+        print(
+            f"         {len(rep['stranded'])} verified but unreachable: "
+            f"{', '.join(rep['stranded'][:8])}" + (" …" if len(rep["stranded"]) > 8 else "")
+        )
+    if rep["misshaped"]:
+        print(
+            f"         {len(rep['misshaped'])} multi-word in names: "
+            f"{', '.join(rep['misshaped'][:5])}" + (" …" if len(rep["misshaped"]) > 5 else "")
+        )
+
+
+def _read_glossary(p: str):
+    """(raw bytes, dict) or None after printing SKIP, for a missing/unreadable/corrupt file."""
+    try:
+        raw = open(p, "rb").read()  # noqa: SIM115
+        g = json.loads(raw)
+    except (OSError, ValueError) as e:
+        print(f"  SKIP {os.path.basename(p)}: {e}")
+        return None
+    if not isinstance(g, dict):
+        print(f"  SKIP {os.path.basename(p)}: expected a JSON object")
+        return None
+    return raw, g
+
+
+def _repair_one(p: str) -> str:
+    """Check and, with --fix, repair one glossary under its lock. Returns "ok", "repaired", "bad" or "skip"."""
+    loaded = _read_glossary(p)
+    if loaded is None:
+        return "skip"
+    raw, g = loaded
+    rep = diagnose(g)
+    _report(p, rep)
+    if rep["ok"]:
+        return "ok"
+    fixed, _ = repair(g)
+    try:
+        glossary_audit.write_numbered_backup(p, raw)
+        common.write_json_atomic(p, fixed, indent=2, ensure_ascii=False, trailing_newline=True)
+    except OSError as e:
+        print(f"         write failed: {e}")
+        return "bad"
+    print("         repaired.")
+    return "repaired"
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("target", help="a glossary .json, or a directory of them")
@@ -117,36 +176,35 @@ def main(argv=None):
     paths = [a.target] if a.target.endswith(".json") else sorted(glob.glob(os.path.join(a.target, "*.json")))
     paths = [p for p in paths if not p.endswith((".lastrun.json", ".bak"))]
     bad = 0
+    repaired = 0
     for p in paths:
-        try:
-            g = json.load(open(p, encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            print(f"  SKIP {os.path.basename(p)}: {e}")
-            continue
-        rep = diagnose(g)
-        if rep["ok"]:
-            print(f"  ok   {os.path.basename(p)}")
-            continue
-        bad += 1
-        print(f"  BAD  {os.path.basename(p)}")
-        if rep["stranded"]:
-            print(
-                f"         {len(rep['stranded'])} verified but unreachable: "
-                f"{', '.join(rep['stranded'][:8])}" + (" …" if len(rep["stranded"]) > 8 else "")
-            )
-        if rep["misshaped"]:
-            print(
-                f"         {len(rep['misshaped'])} multi-word in names: "
-                f"{', '.join(rep['misshaped'][:5])}" + (" …" if len(rep["misshaped"]) > 5 else "")
-            )
         if a.fix:
-            fixed, _ = repair(g)
-            with open(p, "w", encoding="utf-8") as f:
-                json.dump(fixed, f, indent=2, ensure_ascii=False)
-                f.write("\n")  # POSIX line: prettier flags a glossary without it
-            print("         repaired.")
-    print(f"\n{bad} of {len(paths)} glossaries need repair." if bad else f"\nAll {len(paths)} glossaries hold the invariant.")
-    return 1 if (bad and not a.fix) else 0
+            with glossary_lock.locked(p, "doctor", wait=glossary_lock.interactive_wait_seconds(), announce=True) as ok:
+                if not ok:
+                    print(f"  BUSY {os.path.basename(p)}")
+                    bad += 1
+                    continue
+                outcome = _repair_one(p)
+                if outcome == "bad":
+                    bad += 1
+                elif outcome == "repaired":
+                    repaired += 1
+            continue
+        loaded = _read_glossary(p)
+        if loaded is None:
+            continue
+        _raw, g = loaded
+        rep = diagnose(g)
+        _report(p, rep)
+        if not rep["ok"]:
+            bad += 1
+    if bad:
+        print(f"\n{bad} of {len(paths)} glossaries need repair.")
+    elif repaired:
+        print(f"\nRepaired {repaired} of {len(paths)} glossaries.")
+    else:
+        print(f"\nAll {len(paths)} glossaries hold the invariant.")
+    return 1 if bad else 0
 
 
 if __name__ == "__main__":
