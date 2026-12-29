@@ -41,13 +41,13 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batchd, branch fix/apply-repair (
 
 New tests seen failing before their fix (**verified**):
 
-| Issue | Commit                 | Failed first                                                        |
-| ----- | ---------------------- | ------------------------------------------------------------------- |
-| #361  | `08f8b7ff`             | 4 (Apply and repair, `correct` and `force`)                         |
-| #361 (review) | `46c2268c` | 7 in `test_apply_repair_correctness.py`, plus the reversed B3 test |
-| #363  | `06d3dde0`, `68fe1683` | 3, then 1 for the marker being cleared mid-Apply                    |
-| #362  | `df9cbcd7`             | 2 (Apply called from inside repair's model call; unlockable folder) |
-| #366  | `e68831b5`             | 2 (all empty; empty plus no reference)                              |
+| Issue         | Commit                 | Failed first                                                        |
+| ------------- | ---------------------- | ------------------------------------------------------------------- |
+| #361          | `08f8b7ff`             | 4 (Apply and repair, `correct` and `force`)                         |
+| #361 (review) | `46c2268c`             | 7 in `test_apply_repair_correctness.py`, plus the reversed B3 test  |
+| #363          | `06d3dde0`, `68fe1683` | 3, then 1 for the marker being cleared mid-Apply                    |
+| #362          | `df9cbcd7`             | 2 (Apply called from inside repair's model call; unlockable folder) |
+| #366          | `e68831b5`             | 2 (all empty; empty plus no reference)                              |
 
 Critic fix `1bf20e26`, seen failing before the change (**verified**): 8 tests (6 ruled-card cases, 1 unreachable among empty replies, 1 lost marker), and the C3 test separately once its fixture used a show-wide ruling. The two "still rewrites" tests are guards on the new condition, not regression tests.
 
