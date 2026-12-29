@@ -983,9 +983,9 @@ def test_stamp_valid_is_exactly_nothing_stale(tmp_path):
 
 
 def test_write_stamp_still_records_a_legacy_version_key(tmp_path):
-    """An older build of the pipeline, and scripts/migrate_write_v1_stamps.py, read
-    `version`. Dropping it would make every new stamp read as pre-versioning
-    (GRANDFATHER_VERSION=1) to them, i.e. stale, i.e. a full re-transcribe."""
+    """Older builds of the pipeline read `version`. Dropping it would make every
+    new stamp read as pre-versioning (GRANDFATHER_VERSION=1) to them, i.e. stale,
+    i.e. a full re-transcribe."""
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"x" * 100)
     sp = str(tmp_path / ("ep" + common.STAMP_SUFFIX))
