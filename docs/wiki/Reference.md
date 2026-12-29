@@ -760,6 +760,11 @@ forced or accepted wording, or the original for a rejection). A verdict that is 
 published text, names only a queued line, or removes a line checks nothing. A verdict recorded
 after publishing checks its line on the next run, without re-extracting the subtitle.
 
+Only the verdict in force on a line counts, here and when deciding whether an older-text episode
+is published: a ruling made on that card comes first, then one scoped to the episode, then a
+legacy verdict with no episode. Within one of those the newest wins; a tie at the newest date, or
+several undated verdicts, decide nothing.
+
 A status is never lowered. The published files and entry are kept, and the run prints
 `export: <episode>: keeping the published files: <reason>`, when a new export would:
 
@@ -769,7 +774,7 @@ A status is never lowered. The published files and entry are kept, and the run p
 - replace an entry whose record is missing or does not match its recorded hash.
 
 An entry published before records existed has no `review` pointer and stays valid; it gets a
-record the next time it is exported. An episode whose name the record format cannot express
+record the next time it is exported, unless it is `reviewed`, which stays without one. An episode whose name the record format cannot express
 (for example one containing `#` or `?`) is published without a pointer. A manifest that exists
 but cannot be parsed stops that show, so nothing it protected is overwritten.
 
