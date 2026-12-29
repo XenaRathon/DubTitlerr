@@ -3,7 +3,6 @@
   "initial_prompt": "This is Cowboy Bebop. Spell names correctly: Spike Spiegel, Jet Black, Faye Valentine, Edward (Ed), Ein, Vicious, Julia, the Bebop, Red Dragon Syndicate.",
   "names": [
     "Bebop",
-    "Black",
     "Bounty",
     "Edward",
     "Faye",
@@ -12,7 +11,6 @@
     "Spiegel",
     "Spike",
     "Swordfish",
-    "Syndicate",
     "Valentine",
     "Vicious",
     "bounty",
@@ -65,5 +63,9 @@
     "Vicious",
     "bounty"
   ],
+  "flagged": {
+    "Black": "common-word",
+    "Syndicate": "common-word"
+  },
   "wiki": "https://cowboybebop.fandom.com/api.php"
 }

@@ -2,12 +2,10 @@
   "show": "Reborn as a Vending Machine",
   "initial_prompt": "This is Reborn as a Vending Machine, I Now Wander the Dungeon. Spell names correctly: Boxxo, Lammis, Hulemy, Shui, Mishel, Kerrioll, Clearflow Lake, Hunters Association.",
   "names": [
-    "Association",
     "Boxxo",
     "Clearflow",
     "Dungeon",
     "Hulemy",
-    "Hunters",
     "Kerioyl",
     "Kerrioll",
     "Lammis",
@@ -54,7 +52,8 @@
   ],
   "flagged": {
     "Clearflow": "no-match",
-    "Hunters": "no-match"
+    "Hunters": "no-match",
+    "Association": "common-word"
   },
   "wiki": "https://reborn-as-a-vending-machine.fandom.com/api.php"
 }

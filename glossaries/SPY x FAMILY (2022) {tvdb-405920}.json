@@ -2,7 +2,6 @@
   "show": "Spy x Family",
   "initial_prompt": "This is Spy x Family. Spell names correctly: Loid Forger (Twilight), Anya Forger, Yor Forger (Thorn Princess), Bond, Damian Desmond, Donovan Desmond, Becky Blackbell, Yuri Briar, WISE, Eden Academy.",
   "names": [
-    "Academy",
     "Anya",
     "Becky",
     "Blackbell",
@@ -18,9 +17,7 @@
     "Henderson",
     "Loid",
     "Ostania",
-    "Princess",
     "Stella",
-    "Thorn",
     "Twilight",
     "Westalis",
     "Yuri",
@@ -107,7 +104,9 @@
     "Franky": "no-match",
     "Yuri": "no-match",
     "Eden": "no-match",
-    "Stella": "no-match"
+    "Stella": "no-match",
+    "Academy": "common-word",
+    "Princess": "common-word"
   },
   "wiki": "https://spy-x-family.fandom.com/api.php"
 }
