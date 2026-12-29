@@ -169,7 +169,6 @@ OUTPUT_ROOT^general^string^""^container^restart^bootstrap^Output root^Redirects 
 ANIME_ROOT^general^string^"/media/Anime Library"^container^restart^bootstrap^Anime library^Folder holding the shows.
 MUX_ROOTS^general^path_list^"/data/Media/Anime Library"^container^restart^bootstrap^Mux roots^Library folders the muxer may write in.
 MERGE_ROOTS^general^path_list^"/data/Media/Anime Library"^container^restart^bootstrap^Merge roots^Library folders the merge pass walks.
-HARDLINK_ROOTS^general^path_list^""^container^restart^bootstrap^Hardlink roots^Folders where hardlinks are followed.
 GLOSSARY_DIR^general^string^"/config/glossaries"^container^restart^bootstrap^Glossary folder^Where per-show glossaries live.
 MODEL_DIR^general^string^"/subgen/models"^container^restart^bootstrap^Model folder^Where speech models are stored.
 DUBTITLERR_TAG^general^string^"latest"^container^restart^bootstrap^Image tag^Compose image tag.

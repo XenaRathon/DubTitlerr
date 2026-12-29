@@ -1,0 +1,1 @@
+- Removed the unused `HARDLINK_ROOTS` setting (`HL_ROOTS` and `_partners_cache` in `mux.py`, its `settings_registry.py` row, and its wiki entry); existing stored values are ignored cleanly on load and export.

@@ -119,8 +119,6 @@ _shows_seen: set = set()
 # actually is for other content) and added to this set. Everything else (fre, spa,
 # ger, …) is dropped. Video + the new Dubtitles track + all font attachments always kept.
 KEEP_LANGS = set(os.environ.get("KEEP_LANGS", "eng,en,und,").split(","))
-_val = os.environ.get("HARDLINK_ROOTS")
-HL_ROOTS = _val.split(":") if _val else ROOTS
 DUR_TOL = float(os.environ.get("DUR_TOL", "2"))
 MIN_FREE_GB = float(os.environ.get("MIN_FREE_GB", "5"))  # skip a remux if the pool is this low
 SIZE_FACTOR = 1.1  # temp ~ source size (+headroom)
@@ -533,9 +531,6 @@ def stored_duration(stem):
 # The gate's measurement for the current episode, handed to verify() WITHOUT changing the
 # public verify(orig, out) call: mux tests and callers stub that two-argument shape.
 _premeasured_orig_duration = None
-
-
-_partners_cache: dict[tuple[int, int], list[str]] = {}
 
 
 def original_langs(info):
