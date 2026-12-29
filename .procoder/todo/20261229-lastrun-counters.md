@@ -18,3 +18,30 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-lastrun, branch fix/lastrun-count
 - [ ] `procoder check` has no blocking finding.
 
 ## Evidence
+
+## Result
+
+Done, committed as `97be5955`. Issue #404 was already closed: `e3c88689`, on main, added the counter plumbing. One gap remained, which this commit fixes. A stale-version, missing or unreadable `words.json` sends an episode to transcription, and `lastrun.json` reported 0 for it.
+
+### What changed
+
+- `generate.py`: `_routed_words_stats()` reads the cache before transcription overwrites it; the single and batch loops add the result to the totals. A first transcription counts nothing.
+- `tests/test_generate.py`: real-routing tests for a version mismatch, an absent cache and an unreadable cache.
+- `tests/test_generate_batch.py`: real-routing version-mismatch test for the batch loop.
+
+### Evidence per criterion
+
+All runs used `PYTEST_XDIST_AUTO_NUM_WORKERS=8` and `PATH=/home/xena/work/dubtitlerr/DubTitlerr/.venv/bin:$PATH`.
+
+- Issue fixed with tests (verified): before the fix, `pytest tests/test_generate.py tests/test_generate_batch.py -k real_routing` failed all 4 tests with the counter at 0. After it, both files pass, and the full `pytest` run exits 0.
+- No blocking finding (verified): `procoder check` exits 0, `3 clean, 0 unformatted, ... (0 blocking)`.
+- Not a performance fix, so there is no before/after timing. Each episode routed to transcription now gets one extra `words.json` read.
+
+### Notes
+
+- This worktree's own `.venv` has no pytest or pysubs2. With `uv run pytest`, or plain `pytest` without the `PATH` above, 3 tests fail: two deeply-nested-JSON tests and the publisher stdin test. The same 3 failed under `uv run` on an export of the unchanged HEAD `54ce2119`.
+- No changelog edit: `changelog.d/` is outside `Owns:`, and `changelog.d/asr-failures.md` already says these counters are reported.
+
+### Escalations
+
+- `with-secret GH_TOKEN=GITHUB_PAT` returned 403 for this seat. I read #404 through GitHub's public API without credentials.
