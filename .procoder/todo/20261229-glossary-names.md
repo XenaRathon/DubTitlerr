@@ -15,7 +15,9 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-gnames, branch feat/glossary-name
 ## Acceptance criteria
 
 - [ ] Every existing glossary has been checked against a named general source and missing names added.
-- [ ] Glossary audit tool and `procoder check` report no blocking finding.
+- [ ] The glossary audit reports no finding except entries listed in Result as real names it wrongly flags, each with its source; `procoder check` over the repository has no blocking finding.
+
+Criterion corrected by the lead 2026-12-29: the first wording required a clean audit exit, which cannot be met without deleting real names the audit flags.
 
 ## Evidence
 
