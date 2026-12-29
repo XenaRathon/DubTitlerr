@@ -90,25 +90,34 @@ Stays 4 (not bumped). `common.py`'s rule bumps for decoder-affecting changes; th
 - `no_speech_prob` was about 1e-9 or lower on every captured segment, so that gate never fires here. Tighter compression-ratio limits removed at most 1 more non-speech segment and lost 5 unsure ones; seconds-per-word limits gave no gain.
 - The phrase list does not change if any one episode is left out: each of "thank you" and "you" occurs in at least two.
 
-**Cap and ranking, after the gate change** (GPU seconds are the captured per-slice figures, extra per episode):
+**Cap and ranking, after the gate change.** The captures hold no main-pass segments. Geometry comes from two other notes: real neighbours for E4 (its live words file), and the library gap scan's 30.0 s start-to-start stretches for all seven episodes (9 stretches, ranked top tier here). The scan read library words files, whose run can differ from the capture run, and it cannot show a 30.1-34 s geometry. GPU seconds are the captured per-slice figures, extra per episode.
 
-| slices         | clear speech of 17, ranking without neighbours | best / worst case with neighbours | mean GPU s | worst GPU s |
-| -------------- | ---------------------------------------------- | --------------------------------- | ---------- | ----------- |
-| 1              | 7                                              | 8 / 0                             | 19         | 74          |
-| 2              | 7                                              | 16 / 0                            | 32         | 79          |
-| 3              | 7                                              | 16 / 0                            | 40         | 83          |
-| 4              | 7                                              | 16 / 0                            | 50         | 93          |
-| 6              | 8                                              | 16 / 7                            | 67         | 109         |
-| all up to 34 s | 17                                             | 17 / 17                           | 190        | 597         |
+| slices | clear speech of 17, other stretches by length | if other speech stretches have the geometry | mean GPU s | worst GPU s |
+| ------ | --------------------------------------------- | ------------------------------------------- | ---------- | ----------- |
+| 1      | 7                                             | 8                                           | 17         | 74          |
+| 2      | 7                                             | 7 to 15                                     | 28         | 79          |
+| 3      | 7                                             | 16                                          | 36         | 83          |
+| 4      | 7                                             | 16                                          | 45         | 93          |
+| 6      | 8                                             | 16                                          | 65         | 109         |
 
-- At the chosen 2 slices, without neighbours: clear 7, unsure 2, non-speech 1 (3 before the change).
-- **Unverified:** the captures hold no main-pass segments, so the window-skip geometry ranking cannot be replayed except on E4, where real neighbours rank the known skipped stretch first and all 4 of its lines survive. The best and worst columns bound the other six; the true figure is somewhere between.
-- Tried and not adopted: ranking by closeness to a target stretch length. It looked good fitted on all episodes (12 of 17 at 2 slices, half the GPU), but leave-one-episode-out gave 3 of 17 at 2 slices. There are only 5 speech-bearing stretches, too few to fit an order. Trying leading and trailing stretches last made no material difference.
+All stretches up to 34 s, with no slice limit, give 17 of 17 at a mean of 190 s and a worst case of 597 s. The GPU columns are for the "by length" order.
+
+- At 2 slices: clear 7 (E4 and E5, both ranked first), unsure 2, non-speech 1.
+- **Known risk, E1:** its three speech stretches (10 clear lines) are not in the library scan, and one of its 2 slices goes to a listed stretch that yields nothing. 9 of those lines sit in two stretches of about 20 s. If neither has the geometry, all 10 are lost at 2 or 3 slices. If they do, a 3rd slice recovers 9 of them for about 8 s more mean GPU. **Unverified** which; the cap of 2 is left for the lead to decide.
+- Tried and not adopted: ranking by closeness to a target stretch length. It looked good fitted on all episodes (12 of 17 at 2 slices without geometry, half the GPU), but leave-one-episode-out gave 3 of 17. There are only 5 speech-bearing stretches, too few to fit an order. Trying leading and trailing stretches last made no material difference.
 - Budget 60/90/120 s and maximum length 34/36/50 s did not improve on 60 s and 34 s.
 - A real "thank you" that stands alone as its own segment inside a recovered slice is now lost. Main-pass lines are unaffected.
+- "The end" is precautionary: every captured one was already rejected by the confidence or timing gates.
+
+**Checks for this change**
+
+- Red first: the 3 cases of `test_a_bare_stock_phrase_is_dropped_but_a_sentence_containing_it_is_kept` failed before the gate and pass after it; `tests/test_skipped_window.py` now has 31 tests, all passing.
+- `PYTEST_XDIST_AUTO_NUM_WORKERS=8 pytest -q -n 8` (full suite): exit 0.
+- `procoder check --paths-from -` over the four changed files: exit 0, 0 blocking.
+- `ruff check` and `ruff format --check` on the changed Python files: clean.
 
 **Escalations**
 
-- To validate the ranking and cap: capture the main-pass segments for the other six episodes. Without them the choice of 2 slices rests on one episode.
+- To settle the cap: capture the main-pass segments for E1 (and ideally the other five).
 - Idea only, not implemented: slice cost varies widely (up to 74 s for one slice), probably from temperature fallback (unverified). Limiting it on recovery slices would break the "same options" requirement, so it needs a decision.
 - `hallucination.py` and `asr_result.py` were changed by earlier commits on this branch but are outside `Owns:`. This change does not touch them.

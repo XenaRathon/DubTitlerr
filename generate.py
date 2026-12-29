@@ -1760,8 +1760,8 @@ SKIP_WINDOW_MIN_GAP_SECONDS = 10.0
 # 34 s cannot come from one 30 s window and is not attempted. Cap: 2 slices and 60 s of audio per
 # episode. Offline replay of uncapped captures (2026-12-29, 7 episodes): 2 slices cost a mean of
 # 32 s of GPU and at worst 79 s per episode, against ~89 s for a normal 24-minute episode (GTX 1060
-# bakeoff, large-v3-turbo int8). A 3rd and 4th slice added 18 s mean and no clear speech in this
-# order. The captures lack main-pass neighbours, so the geometry ranking is checked on one episode only.
+# bakeoff, large-v3-turbo int8). Known risk: the captures lack main-pass neighbours, so the geometry
+# ranking is only partly checked; one episode's speech stretches may need a 3rd slice.
 SKIP_WINDOW_MAX_RECOVERIES = 2
 SKIP_WINDOW_MAX_AUDIO_SECONDS = 60.0
 SKIP_WINDOW_MAX_GAP_SECONDS = 34.0
