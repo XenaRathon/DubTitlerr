@@ -2526,3 +2526,31 @@ def test_lastrun_counts_a_missing_cache_that_real_routing_sends_to_transcription
     assert lr["words_missing"] == 1
     assert lr["words_version_mismatch"] == 0
     assert lr["words_reused"] == 0
+
+
+@pytest.mark.parametrize("outcome", ["no-eng-dub", "extract-failed", "extract-raises"])
+def test_lastrun_counts_no_words_for_an_episode_that_is_never_transcribed(monkeypatch, tmp_path, outcome):
+    """A stale words.json on a skipped or unextractable episode is not a transcription routed by it."""
+    video = tmp_path / "ep.mkv"
+    video.write_bytes(b"x" * 1000)
+    with open(os.path.splitext(str(video))[0] + generate.WORDS_SUFFIX, "w") as f:
+        json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+
+    def extract_wav(video, idx, wav):
+        if outcome == "extract-raises":
+            raise ValueError("bad stream")
+        return False
+
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None if outcome == "no-eng-dub" else 1)
+    monkeypatch.setattr(generate, "extract_wav", extract_wav)
+    monkeypatch.setattr(generate, "WhisperModel", lambda *a, **kw: _FakeModel([]))
+    monkeypatch.setenv("SHOW_NAME", "Words Show")
+    monkeypatch.setattr(generate, "GLOSS_DIR", str(tmp_path))
+    monkeypatch.setattr(sys, "argv", ["generate.py", str(video)])
+
+    generate.main()
+
+    lr = json.loads((tmp_path / "Words Show.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 0
+    assert lr["words_version_mismatch"] == 0
+    assert lr["words_missing"] == 0

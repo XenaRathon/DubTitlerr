@@ -613,3 +613,25 @@ def test_a_second_batch_run_does_not_recount_the_previous_runs_words_counters(tm
     generate._batch_transcribe([skipped, todo], 2, "", words)
 
     assert not any(words.values()), words
+
+
+@pytest.mark.parametrize("outcome", ["no-eng-dub", "extract-failed"])
+def test_main_batch_counts_no_words_for_an_episode_that_is_never_transcribed(tmp_path, monkeypatch, outcome):
+    real_preflight = generate._preflight_video
+    vids = [_video(tmp_path, f"ep{i}.mkv") for i in range(2)]
+    for v in vids:
+        with open(os.path.splitext(v)[0] + generate.WORDS_SUFFIX, "w") as f:
+            json.dump({"transcribe_version": common.TRANSCRIBE_VERSION - 1, "words": []}, f)
+    _wire_process_batch(monkeypatch)
+    monkeypatch.setattr(generate, "_preflight_video", real_preflight)
+    monkeypatch.setattr(generate, "eng_audio_index", lambda video: None if outcome == "no-eng-dub" and video == vids[0] else 1)
+    extract = generate.extract_wav
+    if outcome == "extract-failed":
+        monkeypatch.setattr(generate, "extract_wav", lambda video, idx, wav: video != vids[0] and extract(video, idx, wav))
+
+    _run_main(monkeypatch, tmp_path, vids, _BatchModel(), batch_size=2, real_routing=True)
+
+    lr = json.loads((tmp_path / "gloss" / "BatchShow.lastrun.json").read_text())
+    assert lr["episodes_transcribed"] == 1
+    assert lr["words_version_mismatch"] == 1
+    assert lr["words_missing"] == 0
