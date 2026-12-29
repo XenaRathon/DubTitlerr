@@ -1858,7 +1858,8 @@ def _process_episode(conf_path):
         # has canonicalised `new`, before accept_repair judges it. In an episode whose own
         # queue has resolved the line, the episode/line_start/queue-pair ruling decides the
         # outcome even when the rebuild's model proposes different wording. Everywhere else
-        # the exact-pair lookup and stale-approval note are origin/main behaviour unchanged.
+        # the exact-pair lookup and stale-approval note see only show-wide and this
+        # episode's rulings (episode_store, #361).
         resolved = _card_ruling(c, store, stem, _ruled_queue)
         ruling = None
         human_text = ""

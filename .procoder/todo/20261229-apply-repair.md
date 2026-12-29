@@ -25,10 +25,12 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-batchd, branch fix/apply-repair (
 
 ### What changed
 
-- `review_apply.py`: one rule for which rulings reach a card (`text_visible_store`, `episode_card_ruling`), used by Apply and the page plan (#361); the pending marker is written before anything is changed, and again after the stamp is dropped (#363); per-episode lock, Apply refuses while it is held (#362).
-- `repair.py`: the skipped-card fallback uses the same rule (#361); repair holds the episode lock (#362); a re-run that judged nothing no longer rewrites the srt (#366).
+- `review_apply.py`: one rule for which rulings reach a card (`text_visible_store`, `episode_card_ruling`, `episode_store`), used by Apply and the page plan (#361); the pending marker is written before anything is changed, and again after the stamp is dropped (#363); per-episode lock, Apply refuses while it is held (#362).
+- `repair.py`: the run drops other episodes' rulings when it loads the store, and the skipped-card fallback uses the same rule (#361); repair holds the episode lock (#362); a re-run that judged nothing no longer rewrites the srt (#366).
 - `tests/test_apply_repair_correctness.py`: new tests for all four.
+- Review fix `46c2268c` (reviewer F1): an episode-scoped ruling no longer reaches another episode through a queue row naming the same pair. Also fixed, not in the review: repair's model loop matched by text and ignored scope (`decisions.lookup`, `for_orig`), so another episode's `correct`, `force` or `reject` reached this card.
 - Existing tests with a reversed expectation: the queue-correction test in `test_review_all_lines.py` (a sibling episode now stays unchanged; renamed), and the no-stamp-identity test in `test_stale_republish.py` (Apply now refuses).
+- Also reversed: B3 in `test_repair.py` (`71a06e6b`, an earlier review round) required a third episode to take another episode's ruling; it now takes neither. The brief's "a scoped ruling must never reach another episode's card" overrides it. My own `test_an_exact_pair_in_this_episodes_queue_applies...`, which encoded F1, is replaced.
 - Other existing fixtures gained the video identity or pending marker that a delivered or generated episode has.
 
 ### Evidence
@@ -38,20 +40,23 @@ New tests seen failing before their fix (**verified**):
 | Issue | Commit                 | Failed first                                                        |
 | ----- | ---------------------- | ------------------------------------------------------------------- |
 | #361  | `08f8b7ff`             | 4 (Apply and repair, `correct` and `force`)                         |
+| #361 (review) | `46c2268c` | 7 in `test_apply_repair_correctness.py`, plus the reversed B3 test |
 | #363  | `06d3dde0`, `68fe1683` | 3, then 1 for the marker being cleared mid-Apply                    |
 | #362  | `df9cbcd7`             | 2 (Apply called from inside repair's model call; unlockable folder) |
 | #366  | `e68831b5`             | 2 (all empty; empty plus no reference)                              |
 
 - The page shows the Apply error: `test_the_review_page_gets_the_marker_error_from_apply`, and `web/src/App.svelte:255-256` throws on any `result.error`.
-- Suite: `PYTEST_XDIST_AUTO_NUM_WORKERS=8 pytest` gave 7726 passed, 1 skipped.
-- Gate: `procoder check --paths-from <branch diff>` gave 10 clean, 0 blocking. A bare `procoder check` saw no changed files after the commits.
+- Suite on the project venv (Python 3.13): `PATH=/home/xena/work/dubtitlerr/DubTitlerr/.venv/bin:$PATH PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -q` exited 0.
+- On system Python 3.14, 3 tests fail and pass on the venv: `test_deeply_nested_json_raises_value_error_not_recursion_error`, `test_deeply_nested_json_returns_400_on_all_routes`, `test_publisher_processes_every_show_when_ffmpeg_reads_stdin`.
+- Gate: the same `PATH` and worker prefix on `procoder check --paths-from <(git diff --name-only 1b92bebc -- '*.py')` gave 11 clean, 0 blocking. A bare `procoder check` sees no changed files after the commits.
 - `ruff check .` passed, and `ruff format --check` passed on the changed files.
 
 ### Escalations (all outside `Owns:`)
 
 1. **#362 is partly open.** The signs and mux steps do not take the lock; that needs `merge_pass.sh` / `mux.py`, including the issue's second guard on stamping. Keep #362 open or file a follow-up.
-2. **`mux.py:1180` still has the #361 leak:** re-delivering a deleted sidecar with no repair summary uses unscoped `corrected_text` / `forced_text`.
+2. **A scoped ruling can still reach another episode through `mux.py:1180`:** re-delivering a deleted sidecar with no repair summary uses unscoped `corrected_text` / `forced_text`. "Never" holds for Apply, the page plan and repair, not for this path.
 3. `tools/export_subtitles.py:797` and `tools/export_reviewed.py:68` still match by text alone, so they can count another episode's scoped ruling here (**unverified**, from reading the matching lines only).
-4. **Docs now wrong:** `docs/review-api-v1.md:99` and `docs/wiki/How-To-Guides.md:511` say queue verdicts stay show-wide. Check `docs/wiki/Why-It-Works-This-Way.md:230` and `web/src/App.svelte:1738` too.
+4. **Docs now wrong:** `docs/review-api-v1.md:99` and `docs/wiki/How-To-Guides.md:511` say queue verdicts stay show-wide. The `corrected_text` docstring (`decisions.py:1120`) says the same. Check `docs/wiki/Why-It-Works-This-Way.md:230` and `web/src/App.svelte:1738` too.
 5. **A `changelog.d` fragment is needed:** queue verdicts no longer reach other episodes, and leaked corrections revert on the next rebuild; two new Apply refusals; a new `<stem>.dubtitles.episode.lock` file beside each episode's outputs (perhaps under Contract changes).
 6. **A refused #366 re-run repeats queue rows:** two runs on one all-empty episode gave 1 then 2 `llm_empty` entries (**verified** by script).
+7. **This worktree has no `.venv`,** so a gate run here without the `PATH` prefix uses system Python 3.14 and blocks on the 3 tests above.
