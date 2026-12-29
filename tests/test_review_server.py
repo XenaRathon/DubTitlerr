@@ -50,6 +50,7 @@ def test_an_unset_token_is_generated_persisted_0600_and_required(tmp_path, monke
     reasoning was about the MAINTAINER's convenience and did not transfer to a downstream
     install running as root on host networking. Reversed after adversarial review."""
     monkeypatch.delenv("REVIEW_TOKEN", raising=False)
+    monkeypatch.setattr(review_server, "_GENERATED", None)  # one minted earlier in this process would be returned, unwritten
     tok = review_server.resolve_token(str(tmp_path))
 
     assert tok and len(tok) >= 32, "a generated token must not be guessable"
@@ -1900,7 +1901,7 @@ def test_warm_cache_never_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(review_server, "ROOTS", [str(tmp_path / "not-mounted")])
     monkeypatch.setattr(review_server, "_STEMS_CACHE", None)
     monkeypatch.setattr(review_server, "_QUEUE_CACHE", {})
-    monkeypatch.setattr(review_server, "known_stems", lambda: (_ for _ in ()).throw(OSError("mount went away")))
+    monkeypatch.setattr(review_server, "known_stems", lambda **_: (_ for _ in ()).throw(OSError("mount went away")))
 
     review_server.warm_cache()  # must not propagate
 

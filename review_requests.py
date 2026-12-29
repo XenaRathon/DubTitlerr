@@ -13,7 +13,9 @@ import uuid
 import zoneinfo
 from typing import Any
 
-REQUESTS_DIR = os.environ.get("REQUESTS_DIR", "/config/requests")
+# Both default under CONFIG_DIR, as gen_loop.sh and merge_pass.sh derive them; an empty variable counts as unset, as in the shell.
+_CONFIG_DIR = os.environ.get("CONFIG_DIR") or "/config"
+REQUESTS_DIR = os.environ.get("REQUESTS_DIR") or os.path.join(_CONFIG_DIR, "requests")
 ANIME_ROOT = os.environ.get("ANIME_ROOT", "/media/Anime Library")
 
 ALLOWED_BODY_KEYS = frozenset(("show", "season", "episode_re", "episode_path", "require_eng", "webhook"))
@@ -448,7 +450,7 @@ def create(
 
     Atomic write with 0664 mode. Serialized with fcntl.flock to prevent races.
     """
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
     aroot = anime_root or os.environ.get("ANIME_ROOT", ANIME_ROOT)
 
     clean = validate(body, anime_root=aroot)
@@ -645,7 +647,7 @@ def list_requests(requests_dir: str | None = None, now: Any = None) -> list[dict
 
     Uses os.scandir only (no os.walk). Names sorted newest first, at most 200 files opened/parsed.
     """
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
     dirs_to_scan = [
         rdir,
         os.path.join(rdir, "done"),
@@ -732,7 +734,7 @@ def request_shows(requests_dir: str | None = None, days: int = 7) -> list[str]:
 
     Read-only. Failed requests do not count (nothing was built for them); unsafe or unreadable entries are skipped.
     """
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
     cutoff = time.time() - max(1, int(days)) * 86400
     shows = set()
     for d in (rdir, os.path.join(rdir, "done")):
@@ -767,7 +769,7 @@ def _scope_entries(requests_dir: str | None = None, days: int = 7, *, include_su
     A request written before episode targeting existed has no episode_path and yields its show.
     A malformed episode_path is skipped, never widened to the show.
     """
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
     cutoff = time.time() - max(1, int(days)) * 86400
     shows = set()
     targets = set()
@@ -846,7 +848,7 @@ def _reject_non_object(path: str) -> str:
 
 def next_pending(dir: str | None = None) -> str | None:
     """Find the oldest pending request path (FIFO by filename timestamp)."""
-    rdir = dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    rdir = dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
     if not os.path.isdir(rdir):
         return None
 
@@ -878,7 +880,7 @@ def next_pending(dir: str | None = None) -> str | None:
 
 def _check_requests_dir_containment(path: str, requests_dir: str | None = None) -> None:
     """Ensure path is directly inside REQUESTS_DIR."""
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR")
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or None
     if rdir is None:
         if os.path.isdir(REQUESTS_DIR):
             rdir = REQUESTS_DIR
@@ -1044,7 +1046,7 @@ def remove(
     """
     if not isinstance(req_id, str) or _REQUEST_ID_RE.fullmatch(req_id) is None:
         raise Refused(400, "invalid request id")
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
     expected_json = f"{req_id}.json"
     expected_running = f"{req_id}.running"
     removed_dir = os.path.join(rdir, "removed")
@@ -1121,7 +1123,7 @@ def remove(
 
 def recover_running(requests_dir: str | None = None, now: Any = None) -> list[str]:
     """Recover leftover .running files by moving them to failed/ with 'interrupted by restart'."""
-    rdir = requests_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+    rdir = requests_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
     if not os.path.isdir(rdir):
         return []
 
@@ -1138,7 +1140,7 @@ def recover_running(requests_dir: str | None = None, now: Any = None) -> list[st
 
 def is_window_open(schedule_file: str | None = None, now: datetime.datetime | None = None) -> bool:
     """Determine if current time is within schedule window."""
-    sfile = schedule_file or os.environ.get("SCHEDULE_FILE", "/config/schedule.json")
+    sfile = schedule_file or os.environ.get("SCHEDULE_FILE") or SCHEDULE_FILE
     if not os.path.isfile(sfile):
         return True
 
@@ -1294,7 +1296,7 @@ def write_effective_env(out_file: str | None = None, env: dict | None = None) ->
     return target
 
 
-SCHEDULE_FILE = os.environ.get("SCHEDULE_FILE", "/config/schedule.json")
+SCHEDULE_FILE = os.environ.get("SCHEDULE_FILE") or os.path.join(_CONFIG_DIR, "schedule.json")
 SCHEDULE_SCHEMA_KEYS = frozenset(("enabled", "open", "close", "tz"))
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 DEFAULT_SCHEDULE = {
@@ -1307,7 +1309,7 @@ DEFAULT_SCHEDULE = {
 
 def get_schedule(schedule_file: str | None = None) -> dict:
     """Read schedule from schedule.json, returning defaults if missing or invalid."""
-    sfile = schedule_file or os.environ.get("SCHEDULE_FILE", SCHEDULE_FILE)
+    sfile = schedule_file or os.environ.get("SCHEDULE_FILE") or SCHEDULE_FILE
     if not os.path.isfile(sfile):
         return dict(DEFAULT_SCHEDULE)
 
@@ -1372,7 +1374,7 @@ def validate_schedule(body: dict) -> dict:
 def put_schedule(body: dict, schedule_file: str | None = None) -> tuple[int, dict]:
     """Atomically write schedule with 0o664 permissions, serialized with file lock."""
     clean = validate_schedule(body)
-    sfile = schedule_file or os.environ.get("SCHEDULE_FILE", SCHEDULE_FILE)
+    sfile = schedule_file or os.environ.get("SCHEDULE_FILE") or SCHEDULE_FILE
     parent = os.path.dirname(os.path.abspath(sfile))
     os.makedirs(parent, exist_ok=True)
 
@@ -1470,7 +1472,7 @@ def main() -> None:
     cmd = args[0]
     if cmd == "next":
         target_dir = args[1] if len(args) > 1 else None
-        rdir = target_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+        rdir = target_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
         while True:
             p = next_pending(rdir)
             if not p:
@@ -1569,7 +1571,7 @@ def main() -> None:
 
     elif cmd == "prune":
         target_dir = args[1] if len(args) > 1 else None
-        rdir = target_dir or os.environ.get("REQUESTS_DIR", REQUESTS_DIR)
+        rdir = target_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR
         days = int(args[2]) if len(args) > 2 else 7
         pruned = prune(
             os.path.join(rdir, "done"),
