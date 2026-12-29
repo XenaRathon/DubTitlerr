@@ -20,7 +20,9 @@ import reflow
 
 
 class EditError(ValueError):
-    """An edit that cannot be built at all. ``rule`` names why."""
+    """An edit that cannot be built or checked at all. ``rule`` names why: ``bad_time`` (a
+    card or bound given as it stands has no finite number for a time), ``bad_cut``,
+    ``bad_count`` or ``bad_direction``."""
 
     def __init__(self, rule: str, message: str):
         super().__init__(message)
@@ -29,6 +31,25 @@ class EditError(ValueError):
 
 def _ms(seconds: float) -> int:
     return round(seconds * 1000)
+
+
+def _finite(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _require_times(*values) -> None:
+    """For the cards an edit starts from. Times a person submits are reported, not raised."""
+    if not all(_finite(v) for v in values):
+        raise EditError("bad_time", f"card times must be finite numbers, not {list(values)}")
+
+
+def _whole(value) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _require_direction(to: str) -> None:
+    if to not in ("previous", "next"):
+        raise EditError("bad_direction", f"words move to 'previous' or 'next', not {to!r}")
 
 
 def _card(start: float, end: float, text: str) -> dict:
@@ -42,7 +63,13 @@ def window(card: dict, previous: dict | None, following: dict | None, audio_dura
 
     ``previous`` and ``following`` must be the neighbours as they will ship, after saved edits
     and removals, or two cards could claim the same gap."""
-    start, end = card["start"], card["end"]
+    start, end = card.get("start"), card.get("end")
+    _require_times(
+        start,
+        end,
+        *([] if previous is None else [previous.get("end")]),
+        *([] if following is None else [following.get("start")]),
+    )
     lo = 0.0 if previous is None else min(start, previous["end"] + reflow.MIN_GAP)
     hi = max(end, audio_duration or end) if following is None else max(end, following["start"] - reflow.MIN_GAP)
     return (round(lo, 3), round(hi, 3))
@@ -110,10 +137,12 @@ def _word_spans(card: dict, times: list, cuts: list) -> list | None:
 
 def _shared_spans(card: dict, texts: list) -> list:
     """The card's time shared by character count, MIN_GAP between parts, no part under
-    MIN_DUR when the card has room for that."""
+    MIN_DUR when the card has room for that (judged in whole milliseconds, so exactly enough
+    room counts). A card too short for its parts and gaps yields empty or reversed spans."""
+    room = _ms(card["end"]) - _ms(card["start"]) - _ms(reflow.MIN_GAP) * (len(texts) - 1)
     avail = card["end"] - card["start"] - reflow.MIN_GAP * (len(texts) - 1)
     total = sum(len(t) for t in texts)
-    roomy = avail >= reflow.MIN_DUR * len(texts)
+    roomy = room >= _ms(reflow.MIN_DUR) * len(texts)
     spans, at = [], card["start"]
     for i, text in enumerate(texts):
         end = at + avail * len(text) / total
@@ -125,6 +154,14 @@ def _shared_spans(card: dict, texts: list) -> list:
         at = round(end + reflow.MIN_GAP, 3)
     spans[-1][1] = card["end"]
     return spans
+
+
+def _widened(card: dict, parts: int, lo: float, hi: float) -> dict:
+    """The card's time grown inside ``lo``..``hi`` towards room for ``parts`` parts of MIN_DUR:
+    later first, then earlier."""
+    need = parts * reflow.MIN_DUR + (parts - 1) * reflow.MIN_GAP
+    end = min(hi, max(card["end"], round(card["start"] + need, 3)))
+    return {"start": max(lo, min(card["start"], round(end - need, 3))), "end": end}
 
 
 def _stretch(spans: list, lo: float, hi: float) -> None:
@@ -154,9 +191,12 @@ def split_card(
     ``"words"`` or ``"proportional"`` (shared by character count, because the words could not
     be matched), so the page can say which. The parts are a starting point: the person edits
     them and ``check_split`` judges the result."""
+    lo, hi = window(card, previous, following, audio_duration)
     tokens = (card["text"] if text is None else text).split()
     if cuts is None:
         cuts = [_default_cut(" ".join(tokens))]
+    if not isinstance(cuts, (list, tuple)) or not all(_whole(c) for c in cuts):
+        raise EditError("bad_cut", f"cuts must be a list of word indices, not {cuts!r}")
     edges = [0, *cuts, len(tokens)]
     if not cuts or any(a >= b for a, b in zip(edges, edges[1:], strict=False)):
         raise EditError("bad_cut", f"cuts {cuts} do not divide {len(tokens)} word(s) into non-empty parts")
@@ -165,8 +205,10 @@ def split_card(
     times = _word_times({**card, "text": " ".join(tokens)}, words)
     spans = _word_spans(card, times, cuts) if times else None
     timing = "words" if spans else "proportional"
-    spans = spans or _shared_spans(card, texts)
-    lo, hi = window(card, previous, following, audio_duration)
+    if not spans:
+        spans = _shared_spans(card, texts)
+        if any(_ms(e) <= _ms(s) for s, e in spans):  # not even positive parts fit the card
+            spans = _shared_spans(_widened(card, len(texts), lo, hi), texts)
     _stretch(spans, lo, hi)
     parts = [_card(s, e, t) for (s, e), t in zip(spans, texts, strict=True)]
     return {"parts": parts, "window": (lo, hi), "timing": timing}
@@ -177,7 +219,7 @@ def split_card(
 
 def _timed(card: dict) -> bool:
     values = (card.get("start"), card.get("end"))
-    return all(isinstance(v, (int, float)) and math.isfinite(v) for v in values) and _ms(values[1]) > _ms(values[0])
+    return all(_finite(v) for v in values) and _ms(values[1]) > _ms(values[0])
 
 
 def _card_rules(card: dict) -> list:
@@ -205,6 +247,7 @@ def _overlaps(cards: list) -> list:
 def check_split(parts: list, bounds: tuple) -> list:
     """Every rule the parts break, as ``{"rule", "part"}`` (``part`` is None for the split as
     a whole); an empty list means the split can be saved. ``bounds`` is ``window()``."""
+    _require_times(*bounds)
     failures = [{"rule": "too_few_parts", "part": None}] if len(parts) < 2 else []
     for i, part in enumerate(parts):
         rules = _card_rules(part)
@@ -224,6 +267,8 @@ def check_move(cards: list, left: dict, right: dict, to: str) -> list:
     Only the boundary between the two may change. The joined card must meet every limit. The
     card that gave up words is not blamed for a text limit it already broke, so words can be
     taken off a card that is too long; it did lose time, so MIN_DUR is always checked."""
+    _require_direction(to)
+    _require_times(left.get("start"), left.get("end"), right.get("start"), right.get("end"))
     donor = 0 if to == "next" else 1
     failures = []
     for i, (new, old) in enumerate(zip(cards, (left, right), strict=True)):
@@ -253,11 +298,11 @@ def move_words(left: dict, right: dict, count: int, to: str, *, words: dict | No
     The boundary moves with the words; the pair's outer times and every other card stay.
     Returns ``{"cards": [left, right], "failures", "timing"}``. To adjust the boundary, edit
     ``left["end"]``/``right["start"]`` and call ``check_move`` again."""
-    if to not in ("previous", "next"):
-        raise EditError("bad_direction", f"words move to 'previous' or 'next', not {to!r}")
+    _require_direction(to)
+    _require_times(left.get("start"), left.get("end"), right.get("start"), right.get("end"))
     donor = left if to == "next" else right
     tokens = donor["text"].split()
-    if not 0 < count < len(tokens):
+    if not _whole(count) or not 0 < count < len(tokens):
         raise EditError("bad_count", f"cannot move {count} of {len(tokens)} word(s): the card must keep at least one")
     cut = len(tokens) - count if to == "next" else count  # first donor word after the boundary
     before, after = " ".join(tokens[:cut]), " ".join(tokens[cut:])
@@ -277,10 +322,14 @@ def move_words(left: dict, right: dict, count: int, to: str, *, words: dict | No
         moved = after if to == "next" else before
         share = (donor["end"] - donor["start"]) * len(moved) / len(" ".join(tokens))
         start = left["end"] - share if to == "next" else right["start"] + share
-        # An estimate has no speech to protect: give both cards MIN_DUR when the pair has room.
+        # An estimate has no speech to protect: give both cards MIN_DUR when the pair has room,
+        # and at least a positive time each when it has not.
         earliest = left["start"] + reflow.MIN_DUR + reflow.MIN_GAP
         latest = right["end"] - reflow.MIN_DUR
-        if earliest <= latest:
+        if _ms(right["end"]) - _ms(left["start"]) < 2 * _ms(reflow.MIN_DUR) + _ms(reflow.MIN_GAP):
+            earliest = left["start"] + reflow.MIN_GAP + 0.001
+            latest = right["end"] - 0.001
+        if _ms(earliest) <= _ms(latest):
             start = min(max(start, earliest), latest)
         boundary = _before(start, start)
 

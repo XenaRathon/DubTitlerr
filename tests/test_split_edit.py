@@ -361,3 +361,128 @@ def test_estimated_split_parts_are_long_enough_when_the_card_has_room_and_no_gap
     assert got["timing"] == "proportional"
     assert times(got["parts"]) == [(10.0, 10.83), (10.913, 12.087), (12.17, 13.0)]
     assert split_edit.check_split(got["parts"], got["window"]) == []
+
+
+# --- exact minimum room ----------------------------------------------------------------
+
+STARTS_MS = [*range(0, 1_800_000, 997), 2466, 6_417_560]
+
+
+@pytest.mark.parametrize("n", [2, 3, 4])
+def test_estimated_split_parts_are_long_enough_at_exactly_the_minimum_room(n):
+    failed = []
+    for start in STARTS_MS:
+        end = start + n * 830 + (n - 1) * 83
+        got = split_edit.split_card(
+            card(start / 1000, end / 1000, " ".join(["a"] * (n - 1) + ["extraordinarily"])),
+            card(0.0, start / 1000, "p"),
+            card(end / 1000, end / 1000 + 1, "n"),
+            cuts=list(range(1, n)),
+        )
+        if split_edit.check_split(got["parts"], got["window"]):
+            failed.append(start)
+
+    assert failed == []
+
+
+def test_a_card_with_exactly_the_minimum_room_is_not_stretched_into_the_silence():
+    got = split_edit.split_card(card(2.466, 4.209, "a extraordinarily"), None, card(4.209, 5.209, "n"), cuts=[1])
+
+    assert times(got["parts"]) == [(2.466, 3.296), (3.379, 4.209)]
+
+
+def test_a_card_one_millisecond_short_of_the_minimum_room_is_reported():
+    got = split_edit.split_card(card(2.466, 4.208, "a extraordinarily"), card(0.0, 2.466, "p"), card(4.208, 5.2, "n"), cuts=[1])
+
+    assert "under_min_dur" in {f["rule"] for f in split_edit.check_split(got["parts"], got["window"])}
+
+
+def test_an_estimated_move_leaves_both_cards_long_enough_at_exactly_the_minimum_room():
+    failed = []
+    for start in STARTS_MS:
+        left = card(start / 1000, (start + 900) / 1000, "Go. Extraordinarily")
+        right = card((start + 1000) / 1000, (start + 1743) / 1000, "so.")
+        if split_edit.move_words(left, right, 1, "next")["failures"]:
+            failed.append(start)
+
+    assert failed == []
+
+
+# --- degraded cards --------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "left,right,count",
+    [
+        (card(6417.56, 6417.632, "a a ok hi"), card(6417.76, 6419.227, "no b yo"), 3),
+        (card(4717.399, 4717.478, "a b"), card(4718.402, 4718.718, "c"), 1),
+    ],
+)
+def test_an_estimated_move_off_a_tiny_card_keeps_both_cards_positive(left, right, count):
+    got = split_edit.move_words(left, right, count, "next")
+
+    first, second = got["cards"]
+    assert first["start"] < first["end"] < second["start"] < second["end"]
+    assert (first["start"], second["end"]) == (left["start"], right["end"])
+    assert "bad_time" not in {f["rule"] for f in got["failures"]}
+    assert ("under_min_dur", 0) in rules(got["failures"])
+
+
+@pytest.mark.parametrize(
+    "shot,previous,following,cuts",
+    [
+        (card(94.997, 95.045, "w0 w1"), None, None, [1]),
+        (card(10.0, 10.10, "a b c"), card(5.0, 6.0, "p"), card(15.0, 16.0, "n"), [1, 2]),
+        (card(10.0, 10.17, "a extraordinarilylongword b"), card(5.0, 6.0, "p"), card(15.0, 16.0, "n"), [1, 2]),
+    ],
+)
+def test_a_split_of_a_card_too_short_for_its_parts_borrows_from_the_window(shot, previous, following, cuts):
+    got = split_edit.split_card(shot, previous, following, cuts=cuts)
+
+    assert split_edit.check_split(got["parts"], got["window"]) == []
+
+
+def test_a_split_with_no_room_anywhere_is_reported():
+    got = split_edit.split_card(card(10.0, 10.05, "a b"), card(9.0, 10.0, "p"), card(10.05, 11.0, "n"), cuts=[1])
+
+    assert "bad_time" in {f["rule"] for f in split_edit.check_split(got["parts"], got["window"])}
+
+
+# --- caller input ----------------------------------------------------------------------
+
+
+def refused(call):
+    with pytest.raises(split_edit.EditError) as err:
+        call()
+    return err.value.rule
+
+
+@pytest.mark.parametrize("cuts", [[2.0], [True], ["2"], [None], 2])
+def test_split_refuses_cuts_that_are_not_word_indices(cuts):
+    assert refused(lambda: split_edit.split_card(CARD, PREV, NEXT, cuts=cuts)) == "bad_cut"
+
+
+@pytest.mark.parametrize("count", [1.0, True, "1", None])
+def test_move_refuses_a_count_that_is_not_a_whole_number(count):
+    assert refused(lambda: split_edit.move_words(LEFT, RIGHT, count, "next")) == "bad_count"
+
+
+def test_move_check_refuses_an_unknown_direction():
+    assert refused(lambda: split_edit.check_move([LEFT, RIGHT], LEFT, RIGHT, "up")) == "bad_direction"
+
+
+def test_boolean_times_are_not_times():
+    assert check((False, True, "a"), (12.0, 14.0, "b")) == {("bad_time", 0)}
+
+
+@pytest.mark.parametrize("bad", [None, "1.0", True, float("nan"), float("inf")])
+def test_an_edit_on_a_card_without_usable_times_is_refused(bad):
+    broken = card(bad, 14.0, "Get out. Now.")
+
+    assert refused(lambda: split_edit.split_card(broken, words=WORDS)) == "bad_time"
+    assert refused(lambda: split_edit.split_card(CARD, card(5.0, bad, "p"), NEXT)) == "bad_time"
+    assert refused(lambda: split_edit.split_card(CARD, PREV, card(bad, 18.0, "n"))) == "bad_time"
+    assert refused(lambda: split_edit.move_words(broken, RIGHT, 1, "next")) == "bad_time"
+    assert refused(lambda: split_edit.move_words(LEFT, card(3.5, bad, "a b"), 1, "previous")) == "bad_time"
+    assert refused(lambda: split_edit.check_move([LEFT, RIGHT], broken, RIGHT, "next")) == "bad_time"
+    assert refused(lambda: split_edit.check_split([CARD, NEXT], (bad, 20.0))) == "bad_time"
