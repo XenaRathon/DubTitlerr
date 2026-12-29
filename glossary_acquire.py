@@ -837,7 +837,7 @@ def _is_curated(g: dict, term: str) -> bool:
     """True when a person owns the hard_fix for `term` (case-insensitive), so acquire may not pop or overwrite it.
 
     Curated = no `acquired` record (hand-written), OR run == "review" (a human approved it through
-    record_decision / decisions.promote, the same marker revert() honours), OR its value no longer
+    record_decision, the same marker revert() honours), OR its value no longer
     matches the canonical acquire recorded (hand-edited since, as revert() also leaves alone).
     Debt: a fix an OLDER acquire wrote without an `acquired` record counts as curated forever; there
     is no way to tell it from a hand-written one."""

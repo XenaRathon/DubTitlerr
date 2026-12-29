@@ -732,6 +732,9 @@ def prune(
 def request_shows(requests_dir: str | None = None, days: int = 7) -> list[str]:
     """Sorted show names that have a run request: pending, running, or finished OK within `days`.
 
+    For an operator, as ``review_requests.py shows [DIR] [DAYS]``: no script calls it (the merge pass uses
+    ``scope``).
+
     Read-only. Failed requests do not count (nothing was built for them); unsafe or unreadable entries are skipped.
     """
     rdir = requests_dir or os.environ.get("REQUESTS_DIR") or REQUESTS_DIR

@@ -338,11 +338,6 @@ def has_subtitle_sidecar(stem: str, stamp: dict | None = None) -> bool:
     return existing_subtitle_sidecar(stem, stamp) is not None
 
 
-def built_subtitle_exists(stem: str, suffix: str) -> bool:
-    """Whether the built subtitle with ``suffix`` exists at its writer path or the raw legacy path."""
-    return any(os.path.exists(p) for p in built_subtitle_paths(stem) if p.endswith(suffix))
-
-
 # TRACK_NAME: the mkv subtitle-track name mux.py stamps on our own generated dubtitle.
 # It is self-authored and used nowhere else, so it doubles as the marker that keeps the
 # pipeline from reading its OWN previous output as if it were the human fansub -- every
@@ -1218,25 +1213,9 @@ def failed_stage(stem: str, only=None) -> str | None:
     return None
 
 
-def stale_version_stamp(stamp: dict | None, video: str) -> bool:
-    """True if the stamp is OUR stamp for exactly this file (muxed, size+mtime match) but
-    records an older version in either tier.
-
-    That state means the video IS our own output from a superseded pipeline — and
-    therefore that any ``.eng.dubtitles.*`` sidecar sitting next to it is that same old
-    run's leftover (mux removes sidecars on success, so one surviving here means the mux
-    was interrupted after stamping). Those sidecars must NOT be treated as new work: the
-    sidecar-existence skips in generate.py would otherwise block the re-transcribe while
-    mux happily re-embedded the OLD subtitle and stamped it current — a version bump that
-    silently no-ops on exactly the files it was meant to fix."""
-    if not stamp or not stamp.get("muxed") or not _stamp_matches_file(stamp, video):
-        return False
-    return bool(stale_tiers(stamp, video))
-
-
 def superseded_stamp(stamp: dict | None, video: str) -> bool:
     """Our stamp for this episode that no longer describes it: the video was replaced (size or mtime moved), or a version tier
-    or the delivery mode is behind. Superset of stale_version_stamp, which needs the stamp to still match the file."""
+    or the delivery mode is behind."""
     return bool(stamp and stamp.get("muxed")) and not stamp_valid(stamp, video)
 
 

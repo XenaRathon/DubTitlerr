@@ -995,7 +995,7 @@ def _sidecar_paths(stem, suffixes=None):
 
 def park_stale_sidecars(stem, suffixes=None):
     """Move the sidecars LEFT BEHIND by a superseded pipeline version (see
-    common.stale_version_stamp) out of the way. They are last version's output, not
+    common.stale_tiers) out of the way. They are last version's output, not
     pending work: left in place they'd make the skips in process() return
     "already-ass"/"already-srt" forever while mux re-embedded that same old subtitle and
     stamped it as current -- and a leftover qc.json would aggregate as this version's
@@ -1510,10 +1510,6 @@ def _stored_words_state(stem):
     if rec.counters.get("words_video_mismatch"):
         return "mismatch"
     return "unusable"
-
-
-def _stored_words_usable(stem):
-    return _stored_words_state(stem) == "usable"
 
 
 def _marker_for_another_video(stem, video):

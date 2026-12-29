@@ -14,23 +14,7 @@ import review_auth
 
 
 def _set_password(name: str, new: str) -> int:
-    if hasattr(review_auth, "set_password"):
-        return review_auth.set_password(name, new)
-    problem = review_auth.validate_password(new)
-    if problem:
-        raise review_auth.Invalid(problem)
-    stored = review_auth.hash_password(new)
-    with review_auth._locked(review_auth.users_path()):
-        users = review_auth.read_users()
-        row = review_auth.find_user(users, name)
-        if row is None:
-            raise review_auth.NotFound("no such user")
-        row["hash"], row["pw_changed_at"] = stored, review_auth.CLOCK()
-        row["session_epoch"] = int(row.get("session_epoch", 0)) + 1
-        review_auth._write_json(review_auth.users_path(), {"version": 1, "users": users})
-        canonical, epoch = row["name"], row["session_epoch"]
-    review_auth.sessions().revoke_user(canonical)
-    return epoch
+    return review_auth.set_password(name, new)
 
 
 def reset_admin(name: str) -> int:
