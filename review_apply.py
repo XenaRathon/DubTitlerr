@@ -27,7 +27,7 @@ That is also why rebuilding from conf.json does not lose the LLM repairs or the 
 rulings: repair.py re-runs immediately afterwards, re-derives the machine repairs, ships the
 stored human outcome in the episode whose queue resolved the line, and records any
 unwelcome new proposal as `verdict_stale_proposal` for review instead of letting it ship.
-Other episodes keep origin/main's exact-pair and skipped-card behavior.
+A ruling scoped to another episode never reaches this one; see :func:`episode_store`.
 
 A stale `.ass` is REMOVED. mux.sub_source prefers it over the srt (mux.py:296-302) and
 merge_pass only re-runs repair when no ass is present, so leaving one behind would re-mux
@@ -45,7 +45,9 @@ Env:
 """
 
 import argparse
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -60,6 +62,7 @@ import glossary
 import reflow
 import review_requests
 import review_webhooks
+import unresolved
 from card_fit import fits_card
 from common import (
     MEDIA_GID,
@@ -68,6 +71,7 @@ from common import (
     STAMP_SUFFIX,
     find_video,
     log,
+    read_pending,
     read_stamp,
     read_words,
     ts_srt,
@@ -85,6 +89,42 @@ from common import (
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
 ASS_SUFFIX = ".eng.dubtitles.ass"
+# Its own file, never the queue's lock: repair appends to the queue while holding this one.
+LOCK_SUFFIX = ".dubtitles.episode.lock"
+
+
+class EpisodeBusy(Exception):
+    """Another writer holds this episode's lock."""
+
+
+@contextlib.contextmanager
+def episode_lock(stem: str, wait: bool = True):
+    """Serialise the writers of one episode's subtitle: repair and Apply (#362).
+
+    ``wait=False`` raises :class:`EpisodeBusy` instead of blocking. A lock file that cannot be
+    opened or locked is logged and the writer proceeds unlocked, as ``unresolved.locked`` does."""
+    fd = None
+    try:
+        path = common.out_for(stem + LOCK_SUFFIX)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, SIDECAR_MODE)
+        with contextlib.suppress(OSError):  # umask: the review server and the merge pass may be different users
+            os.fchmod(fd, SIDECAR_MODE)
+        with contextlib.suppress(OSError):
+            os.fchown(fd, MEDIA_UID, MEDIA_GID)
+        fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise EpisodeBusy(stem) from None
+    except OSError as e:
+        log(f"  WARNING: continuing without the episode lock for {os.path.basename(stem)} ({e})")
+        if fd is not None:
+            os.close(fd)
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)  # closing releases the lock
 
 
 def _write_srt(path: str, rows: list, texts: list) -> None:
@@ -548,6 +588,43 @@ def queued_card_indices(cards: list, queue: list, episode: str | None = None) ->
     return queued
 
 
+def episode_store(store: dict, stem: str) -> dict:
+    """``store`` without the decisions scoped to another episode (#361).
+
+    decisions.lookup and for_orig match on text and ignore scope."""
+    return {
+        **store,
+        "decisions": [
+            e
+            for e in store.get("decisions", [])
+            if isinstance(e, dict)
+            and (not str(e.get("episode") or "").strip() or decisions._same_episode(e.get("episode"), stem))
+        ],
+    }
+
+
+def text_visible_store(store: dict, orig: str) -> dict:
+    """The decisions that may answer for ``orig`` by its text alone (#361): those with no
+    episode scope. A scoped ruling resolves by episode and line start, through
+    :func:`episode_card_ruling`."""
+    return {"decisions": [e for e in decisions.for_orig(store, orig) if not str(e.get("episode") or "").strip()]}
+
+
+def episode_card_ruling(store: dict, stem: str, card: dict, queued: list):
+    """The ruling for this card of this episode: repair's resolver, then this episode's own
+    scoped rulings, which the review page records with no queue row."""
+    orig, start, end = card.get("text", ""), card.get("start"), card.get("end")
+    return decisions.ruling_for(
+        store,
+        orig,
+        episode=stem,
+        line_start=start,
+        queue=queued,
+        source_start=decisions.card_source_times(card)[0],
+        line_end=end,
+    ) or decisions.ruling_for_card(store, orig, stem, start, end)
+
+
 def plan_lines(
     stem: str,
     store: dict,
@@ -593,6 +670,7 @@ def plan_lines(
     matched_restores = [r for r in restores if not any(r is u for u in unmatched_restores)]
     unmatched_rulings = _unmatched_card_rulings(store, stem, rows)
     words_doc = None
+    queued = unresolved.items(stem) if queue is None else queue
     cards, unfittable, disk_expect = [], [], []
     for index, c in enumerate(rows):
         if index in removed_cards:
@@ -612,7 +690,7 @@ def plan_lines(
             continue
         orig = str(c.get("text", ""))
         start, end = float(c.get("start", 0)), float(c.get("end", 0))
-        ruling = decisions.ruling_for_card(store, orig, stem, start, end)
+        ruling = episode_card_ruling(store, stem, c, queued)
         verdict = None
         desired = orig
         human_correction = False
@@ -636,7 +714,8 @@ def plan_lines(
                         break
             # reject and unresolved rulings keep the original on screen.
         elif ruling is None:
-            human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            visible = text_visible_store(store, orig)
+            human = decisions.corrected_text(visible, orig) or decisions.forced_text(visible, orig) or ""
             if human:
                 desired = human
                 human_correction = True
@@ -758,12 +837,29 @@ def local_subtitle(cards: list[dict]) -> dict:
 
 
 def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None = None) -> dict:
-    """Re-open this episode if any stored verdict names one of its lines. Dry-run unless
+    """:func:`_apply_episode`, refused while repair is rebuilding this episode (#362): repair loaded
+    the store before this verdict and would write over the subtitle."""
+    if not apply:
+        return _apply_episode(stem, store, apply, root)
+    stem = common.media_path(stem)
+    try:
+        with episode_lock(stem, wait=False):
+            return _apply_episode(stem, store, apply, root)
+    except EpisodeBusy:
+        return {
+            "stem": stem,
+            "changed": 0,
+            "error": "this episode is being rebuilt right now; your changes are saved, press Apply again when it has finished",
+        }
+
+
+def _apply_episode(stem: str, store: dict, apply: bool, root: str | None) -> dict:
+    """Re-open this episode if a stored verdict applies to one of its lines. Dry-run unless
     ``apply``.
 
-    "Names one of its lines" is matched on the ORIGINAL text only, which is all conf.json
-    holds -- the proposal that was actually applied lives in the muxed track and is gone
-    from disk. That is enough to decide ELIGIBILITY, and eligibility is all this decides:
+    A verdict applies through this episode's own scoped rulings, or by ORIGINAL text for a
+    show-wide one (:func:`text_visible_store`) -- the proposal that was actually applied lives
+    in the muxed track and is gone from disk. That is enough to decide ELIGIBILITY, and eligibility is all this decides:
     repair.py re-runs afterwards and resolves each line this episode's own queue resolved
     to its own episode/line ruling (or its resolved queue pair for older rulings),
     independent of the model's new proposed wording."""
@@ -790,6 +886,7 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     # card_split's word-alignment path only; None on any episode with no usable sidecar,
     # which degrades every card to the proportional fallback, same as it always has.
     words_doc = read_words(stem)
+    queued = unresolved.items(stem)
     removals = decisions.removals_for(store, stem)
     removed_cards, unmatched_removals = decisions.match_removals_to_cards(removals, rows)
     restores = decisions.restores_for(store, stem)
@@ -810,15 +907,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         if restored_here:
             restored += 1
         want = orig
-        # Queue/legacy verdicts stay show-wide by text; card-scoped corrections live in
-        # card_rulings and apply only to the episode/start they name. A card-scoped ruling
-        # wins over any show-wide entry for this card.
-        wide = decisions.for_orig(store, orig) if orig else []
-        card_rule = decisions.ruling_for_card(store, orig, stem, start, end) if orig else None
-        card_entry = card_rule.get("entry") if isinstance(card_rule, dict) else None
-        card_resolved = isinstance(card_rule, dict) and card_rule.get("resolved")
-        card_is_scoped = card_resolved and card_entry is not None and any(e is card_entry for e in store.get("card_rulings", []))
-        if wide or card_resolved:
+        # A ruling made on an episode's line applies only there; by text alone only show-wide
+        # rulings answer. A scoped ruling wins over them.
+        visible = text_visible_store(store, orig)
+        wide = decisions.for_orig(visible, orig) if orig else []
+        card_rule = episode_card_ruling(store, stem, c, queued) if orig else None
+        if wide or card_rule:
             changed += 1
             # `corrected_text`, not the first `correct` in file order: `record` replaces
             # per (orig, proposed) pair, so one orig legitimately holds two corrections
@@ -827,12 +921,12 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
             # written first, and disagreed with repair.py about which human decision is
             # authoritative -- the drift this module exists to avoid. `forced_text` is the
             # sibling for a forced wording, matching repair.apply_human_text.
-            if card_resolved and (card_is_scoped or card_rule.get("verdict") in ("correct", "force", "accept", "reject")):
+            verdict, human = None, ""
+            if card_rule and card_rule.get("resolved"):
                 verdict = card_rule.get("verdict")
                 human = (card_rule.get("text") or "") if verdict in ("correct", "force", "accept") else ""
-            else:
-                verdict = None
-                human = decisions.corrected_text(store, orig) or decisions.forced_text(store, orig) or ""
+            elif card_rule is None:
+                human = decisions.corrected_text(visible, orig) or decisions.forced_text(visible, orig) or ""
             allow_over_cps = verdict in ("correct", "force") or verdict is None
             # C1: card timing is immutable, for a human too. A human's own `correct`/`force`
             # wording may exceed reading speed (#309); line length, line count and card
@@ -915,6 +1009,18 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["error"] = "the loose subtitle is older than the video; refusing to apply an old subtitle to a new release"
         return res
 
+    # Marker FIRST, before anything is written or removed (#363): the delivered sidecar can be the very file
+    # written below, and without a marker a dropped stamp leaves the episode held for regeneration. The marker
+    # binds the video the OLD stamp described, or an already-present marker when the stamp is gone (never a
+    # freshly statted replacement); mux writes the new stamp first and clears the marker after it.
+    stamp = stem + STAMP_SUFFIX
+    old_stamp = read_stamp(stamp)
+    if not write_pending(stem, stamp=old_stamp):
+        res["error"] = (
+            "could not write the pending-delivery marker (no video identity, or the folder is not writable),"
+            " so the change could not be delivered; the stamp and subtitle are unchanged"
+        )
+        return res
     _write_srt(common.out_for(stem + SRT_SUFFIX), out_rows, texts)
     # The stale .ass must go, or mux embeds it and ignores the srt just written -- and
     # merge_pass skips repair.py, so the verdict never reaches the video. Silent, because
@@ -924,12 +1030,6 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
         res["ass_dropped"] = True
     except OSError:
         pass
-    # Marker then stamp: the marker binds the video the OLD stamp described, or an already-present
-    # marker when the stamp is gone (never a freshly statted replacement), and is written before
-    # the stamp is dropped. mux writes the new stamp first and clears the marker after it.
-    stamp = stem + STAMP_SUFFIX
-    old_stamp = read_stamp(stamp)
-    write_pending(stem, stamp=old_stamp)
     # Before the stamp is gone, remove the delivered sidecar it proves is ours: once the stamp is dropped mux would
     # see it as a foreign file at the destination and rename our own subtitle to .bak (or leave a second one beside
     # the new delivery when the extension or OUTPUT_SUFFIX changed). A file somebody else rewrote is left alone.
@@ -941,6 +1041,13 @@ def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None 
     if os.path.exists(stamp):
         os.remove(stamp)
         res["stamp_dropped"] = True
+        # Again, now the stamp is gone: a merge pass that looked while it was still valid cleared the marker.
+        if not write_pending(stem, stamp=old_stamp) and read_pending(stem) is None:
+            lost = (
+                "the pending-delivery marker was lost after the stamp was dropped, so the episode is held until"
+                " generate rebuilds it"
+            )
+            res["warning"] = f"{res['warning']} {lost}" if res.get("warning") else lost
     common.remove_own_delivered_sidecar(stem, old_stamp)
     consume_ids = [r.get("removal_id") or decisions.removal_id(r) for r in matched_restores]
     consume_ids = [rid for rid in consume_ids if rid]
@@ -1042,6 +1149,8 @@ def main(argv=None):
             refused += 1
             log(f"  REFUSED {os.path.basename(stem)}: {res['error']}")
             continue
+        if res.get("warning"):
+            log(f"  WARNING: {os.path.basename(stem)}: {res['warning']}")
         if res["changed"]:
             changed_eps += 1
             log(f"  {'APPLIED' if a.apply else 'PLAN'} {os.path.basename(stem)}  {res['changed']} card(s)")
