@@ -73,5 +73,31 @@
     "Laios": "no-match",
     "monster": "no-match"
   },
-  "wiki": "https://delicious-in-dungeon.fandom.com/api.php"
+  "wiki": "https://delicious-in-dungeon.fandom.com/api.php",
+  "exact_only": [
+    "Izutsumi",
+    "Asebi",
+    "Kensuke",
+    "Delgal",
+    "Yaad",
+    "Nakamoto",
+    "Hien",
+    "Benichidori",
+    "Tade",
+    "Pattadol",
+    "Otta",
+    "Cithis",
+    "Flamela",
+    "Milsiril",
+    "Kuro",
+    "Mickbell",
+    "Rin",
+    "Daya",
+    "Kaka",
+    "Kiki",
+    "Zon",
+    "Dullahan",
+    "Utaya",
+    "Falin Touden"
+  ]
 }

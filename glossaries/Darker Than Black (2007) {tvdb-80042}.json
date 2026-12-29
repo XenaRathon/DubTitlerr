@@ -64,5 +64,36 @@
     "Syndicate",
     "Yin"
   ],
-  "wiki": "https://darkerthanblack.fandom.com/api.php"
+  "wiki": "https://darkerthanblack.fandom.com/api.php",
+  "exact_only": [
+    "Hei",
+    "Saito",
+    "Kouno",
+    "Matsumoto",
+    "Otsuka",
+    "Itzhak",
+    "Hoshimi",
+    "Kanami",
+    "Ishizaki",
+    "Wei",
+    "Zhijun",
+    "Hillman",
+    "Eelis",
+    "Mayu",
+    "Amagiri",
+    "Kiko",
+    "Kayanuma",
+    "Shihoko",
+    "Yoshimitsu",
+    "Wiegenlied",
+    "Schroeder",
+    "Yuka",
+    "Nakazawa",
+    "Misaki Kirihara",
+    "Wei Zhijun",
+    "Alice Wang",
+    "Eric Nishijima",
+    "Kiko Kayanuma",
+    "Shihoko Kishida"
+  ]
 }

@@ -55,5 +55,24 @@
     "Hunters": "no-match",
     "Association": "common-word"
   },
-  "wiki": "https://reborn-as-a-vending-machine.fandom.com/api.php"
+  "wiki": "https://reborn-as-a-vending-machine.fandom.com/api.php",
+  "exact_only": [
+    "Acowi",
+    "Fia",
+    "Filmina",
+    "Gocguy",
+    "Hayachi",
+    "Hevee",
+    "Kayolings",
+    "Kikoyu",
+    "Mikene",
+    "Munami",
+    "Qyoehkotek",
+    "Yumite",
+    "Shiro",
+    "Sulream",
+    "Suori",
+    "Jessica",
+    "Kuroyata"
+  ]
 }

@@ -585,5 +585,8 @@
     "Yeti",
     "Your",
     "Zoro"
+  ],
+  "exact_only": [
+    "Koby"
   ]
 }

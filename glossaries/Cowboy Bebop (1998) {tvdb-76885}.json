@@ -67,5 +67,24 @@
     "Black": "common-word",
     "Syndicate": "common-word"
   },
-  "wiki": "https://cowboybebop.fandom.com/api.php"
+  "wiki": "https://cowboybebop.fandom.com/api.php",
+  "exact_only": [
+    "Ein",
+    "Lin",
+    "Mao",
+    "Annie",
+    "Rocco",
+    "Asimov",
+    "Katerina",
+    "Ovirowa",
+    "Vincent",
+    "Tongpu",
+    "Tharsis",
+    "Judy",
+    "Appledelhi",
+    "Chessmaster",
+    "Mao Yenrai",
+    "Elektra Ovirowa",
+    "Vincent Volaju"
+  ]
 }

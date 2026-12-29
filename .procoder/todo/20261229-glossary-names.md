@@ -4,7 +4,7 @@ Status: open
 Created: 2026-12-29
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
-Owns: glossaries/, tests/
+Owns: glossaries/, tests/, glossary.py (added after the critic REJECT on `1af5c8de`: exact-only matching for the added names needs the loader and the correction tiers to read the mark)
 Review: full
 Route: none
 

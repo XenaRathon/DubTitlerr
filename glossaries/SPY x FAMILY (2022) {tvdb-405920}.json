@@ -108,5 +108,36 @@
     "Academy": "common-word",
     "Princess": "common-word"
   },
-  "wiki": "https://spy-x-family.fandom.com/api.php"
+  "wiki": "https://spy-x-family.fandom.com/api.php",
+  "exact_only": [
+    "Yor",
+    "Sherwood",
+    "Fiona",
+    "Elman",
+    "Ewen",
+    "Egeburg",
+    "Watkins",
+    "Martha",
+    "Millie",
+    "Melinda",
+    "Demetrius",
+    "Keith",
+    "Frigis",
+    "Septevia",
+    "Aaron",
+    "Snidel",
+    "Murdoch",
+    "Anya Forger",
+    "Yor Forger",
+    "Bond Forger",
+    "Damian Desmond",
+    "Becky Blackbell",
+    "Sylvia Sherwood",
+    "Franky Franklin",
+    "Thorn Princess",
+    "Emile Elman",
+    "Martha Marriott",
+    "Keith Kepler",
+    "Olka Gretcher"
+  ]
 }

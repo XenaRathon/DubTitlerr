@@ -36,21 +36,55 @@ def _with_and_without_additions(name):
     return g, base
 
 
+# Forms no list carries: dropped-g speech ('makin') and the words the #353 critic found rewritten.
+DROPPED_G = {w[:-1] for w in CORPUS if w.endswith("ing")}
+REPORTED = set(
+    "makin mockin flamin learnin stuffin staffin cascadin caterin soothes seethes souths soothsay forages forges fridges verges "
+    "diameters commoner gorger grudger discards discords brokered axed grayed greyed pacifics coppered".split()
+)
+SWEEP = sorted(set(CORPUS) | DROPPED_G | REPORTED)
+
+
 @pytest.mark.parametrize("name", sorted(RECORD))
-def test_additions_rewrite_no_common_word(name, monkeypatch):
-    """The gate is the bundled list alone, so this also covers hosts that have the full word list."""
+def test_additions_change_nothing_across_the_wordlist(name, monkeypatch):
+    """Neither the correction nor the repair-line flag may differ. The gate is the bundled list alone, so this also covers
+    hosts that have the full word list."""
     assert glossary.jellyfish is not None  # without it the phonetic tier is off and this passes vacuously
     monkeypatch.setattr(glossary, "_WORDS", BUNDLED)
     g, base = _with_and_without_additions(name)
-    added = dict(g, names=list(RECORD[name]["names"]), phrase_fixes={})
-    changed = []
-    for word in CORPUS:
-        # Only a word an added name can change on its own can differ; the prefilter keeps this fast.
-        if glossary.correct(word, added)[0] != word:
-            got = glossary.correct(word, g)[0]
-            if got != glossary.correct(word, base)[0]:
-                changed.append((word, got))
+    added = {t.lower() for t in RECORD[name]["names"]}  # a word that IS an added name is left alone on purpose
+    changed = [
+        word
+        for word in SWEEP
+        if word not in added
+        and (glossary.correct(word, g), glossary.name_suspect(word, g))
+        != (glossary.correct(word, base), glossary.name_suspect(word, base))
+    ]
     assert changed == []
+
+
+@pytest.mark.parametrize("name", sorted(RECORD))
+def test_every_added_entry_is_marked_exact_only_and_nothing_else_is(name):
+    g = glossary.load(str(ROOT / "glossaries" / name))
+    assert sorted(g["exact_only"]) == sorted([*RECORD[name]["names"], *RECORD[name]["phrases"]])
+
+
+def test_an_exact_only_name_is_neither_a_fuzzy_nor_a_phonetic_target(monkeypatch):
+    monkeypatch.setattr(glossary, "_WORDS", BUNDLED)
+    fuzzy, phonetic = "doflaminga", "spondum"
+    plain = glossary.load_dict({"names": ["Doflamingo", "Spandam"]})
+    exact = glossary.load_dict({"names": ["Doflamingo", "Spandam"], "exact_only": ["Doflamingo", "Spandam"]})
+    for word, name in ((fuzzy, "Doflamingo"), (phonetic, "Spandam")):
+        assert glossary.correct(word, plain)[0] == name
+        assert glossary.correct(word, exact) == (word, 0)
+    assert glossary.name_suspect("doflaming", plain) and not glossary.name_suspect("doflaming", exact)
+    assert glossary.correct("Spandam", exact) == ("Spandam", 0) and not glossary.name_suspect("Spandam", exact)
+
+
+def test_an_older_name_still_wins_over_a_closer_exact_only_one(monkeypatch):
+    monkeypatch.setattr(glossary, "_WORDS", BUNDLED)
+    g = glossary.load_dict({"names": ["Doflaminga", "Doflamingo"], "exact_only": ["Doflaminga"]})
+    assert glossary.correct("doflamingu", g)[0] == "Doflamingo"
 
 
 def _loop_exempt(gloss):
