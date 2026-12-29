@@ -1,6 +1,6 @@
 # fix: a waiting proposal cannot block a checked line for ever
 
-Status: open
+Status: closed 2026-12-29
 Created: 2026-12-29
 Type: code
 Assigned: coder (dubtitlerr-coder5), reviewer: (dubtitlerr-reviewer), critic: (dubtitlerr-critic)
@@ -14,10 +14,38 @@ Checkout the DubTitlerr-b360 worktree, branch fix/waiting-proposals from origin/
 
 ## Acceptance criteria
 
-- [ ] The issue is fixed with tests.
-- [ ] `procoder check` has no blocking finding.
+- [x] The issue is fixed with tests.
+- [x] `procoder check` has no blocking finding.
 
 ## Evidence
+
+<!-- close-gate:begin sha256=2051cc3ddf97ffc944fae2a58220eecc8abbddfec19fdf051f5520ecdc290548 -->
+
+Head: 24f98a44258c1f3e89523ab363ae2d88c38d75a7
+Criteria sha256: 5a9ef29f850d354e3cfda0b8a2b9bc1d1789ab073075552ad70079a7e6c32621
+
+- reviewer: dubtitlerr-reviewer; review_sha 24f98a44258c1f3e89523ab363ae2d88c38d75a7; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-waiting-proposals/reviewer-24f98a4.json; findings: 0 blocker, 0 should-fix, 0 nit, 0 info
+- critic: dubtitlerr-critic; review_sha 24f98a44258c1f3e89523ab363ae2d88c38d75a7; verdict PASS; file /home/xena/work/dubtitlerr/.team/reviews/20261229-waiting-proposals/critic-24f98a4.json; findings: 0 blocker, 0 should-fix, 1 nit, 0 info
+
+Tree equality: the head equals each reviewed commit outside the task file.
+
+CI source: gh api XenaRathon/DubTitlerr
+
+| Check                           | Conclusion | URL                                                                                |
+| ------------------------------- | ---------- | ---------------------------------------------------------------------------------- |
+| Analyze (actions)               | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634032992/job/162879246069 |
+| Analyze (javascript-typescript) | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634032992/job/162879245737 |
+| Analyze (python)                | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634032992/job/162879246209 |
+| CodeQL                          | success    | https://github.com/XenaRathon/DubTitlerr/runs/162879502370                         |
+| docs-drift                      | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634037542/job/162879255183 |
+| lint                            | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634037629/job/162879255783 |
+| osv-scan                        | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634037629/job/162879256050 |
+| review-ui                       | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634037629/job/162879256153 |
+| test (3.10)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634037629/job/162879256308 |
+| test (3.11)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634037629/job/162879256123 |
+| test (3.13)                     | success    | https://github.com/XenaRathon/DubTitlerr/actions/runs/52634037629/job/162879256212 |
+
+<!-- close-gate:end -->
 
 ## Result
 
