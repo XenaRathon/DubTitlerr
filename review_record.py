@@ -26,7 +26,8 @@ Waiting proposals (#360). A pending proposal never holds a line or the queue for
 - a proposal dated more than `PENDING_CLOCK_SKEW` ahead of the submission is treated as
   expired;
 - one peer may have `MAX_PEER_PENDING` live proposals, `MAX_PEER_PENDING_BYTES` in total;
-- proposals on an old base are kept until the record is full, then dropped to make room.
+- proposals on an old base are kept until a change would overfill the record (`MAX_OPS`
+  proposals, or `MAX_RECORD_BYTES` of serialized file), then dropped to make room.
 
 `at` is the clock these ages are measured against, so the publisher must supply it from
 its own clock, never from a contribution. `peer` tokens are cheap to mint, so the per-peer
@@ -563,7 +564,7 @@ def reconcile(record: dict, subtitle: dict, cards: list[dict]) -> dict:
         }
     else:
         new["supersedes"] = copy.deepcopy(prior["supersedes"])
-    return validate_record(new)
+    return _validate_making_room(new)
 
 
 # --- strict record validation ----------------------------------------------------------
@@ -869,8 +870,13 @@ def _validate_record_structurally(record: dict) -> dict:
     return normalized
 
 
-def _record_size(normalized: dict) -> int:
-    return len(_canonical_json(normalized).encode("utf-8"))
+def _file_text(record: dict) -> str:
+    return json.dumps(record, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
+
+
+def _record_size(record: dict) -> int:
+    """Bytes of the record as written to its file, which `MAX_RECORD_BYTES` limits."""
+    return len(_file_text(record).encode("utf-8"))
 
 
 def validate_record(record: dict) -> dict:
@@ -942,11 +948,7 @@ def load_record(data) -> dict:
 
 def dumps_record(record: dict) -> str:
     """Validate and serialize a record as stable pretty JSON with a trailing newline."""
-    normalized = validate_record(record)
-    text = json.dumps(normalized, ensure_ascii=False, sort_keys=True, indent=2) + "\n"
-    if len(text.encode("utf-8")) > MAX_RECORD_BYTES:
-        raise ValidationError(f"record exceeds {MAX_RECORD_BYTES} bytes")
-    return text
+    return _file_text(validate_record(record))
 
 
 def record_sha256(record: dict) -> str:
@@ -955,6 +957,14 @@ def record_sha256(record: dict) -> str:
 
 
 # --- operations ------------------------------------------------------------------------
+
+
+def _validate_making_room(record: dict) -> dict:
+    """Validate a changed record, first dropping old-base proposals if it would not fit."""
+    if len(record["pending"]) > MAX_OPS or _record_size(record) > MAX_RECORD_BYTES:
+        current = _current_base(record)
+        record = dict(record, pending=[e for e in record["pending"] if e["base"] == current])
+    return validate_record(record)
 
 
 def _line_index(lines: list[dict], line_id: str) -> int:
@@ -1121,7 +1131,7 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
     checked_touched = touched & checked_ids
     if not checked_touched:
         new = _apply_to_record(rec, normalized_ops, drop_declaration=True)
-        return validate_record(dict(new, pending=pending))
+        return _validate_making_room(dict(new, pending=pending))
 
     for entry in pending:
         if entry["base"] != current_base:
@@ -1146,10 +1156,7 @@ def submit_proposal(record: dict, ops: list[dict], peer: str, at: str, *, base: 
     if sum(len(_canonical_json(e).encode("utf-8")) for e in [*own, entry]) > MAX_PEER_PENDING_BYTES:
         raise PendingLimitError(f"this peer's waiting proposals would exceed {MAX_PEER_PENDING_BYTES} bytes")
 
-    new = dict(rec, pending=[*pending, entry])
-    if len(new["pending"]) > MAX_OPS or _record_size(new) > MAX_RECORD_BYTES:
-        new["pending"] = [e for e in new["pending"] if e["base"] == current_base]
-    return validate_record(new)
+    return _validate_making_room(dict(rec, pending=[*pending, entry]))
 
 
 def prune_stale_pending(record: dict, at: str | None = None) -> dict:
@@ -1182,7 +1189,7 @@ def declare_reviewed(record: dict, peer: str, at: str) -> dict:
         "subtitle_fingerprint": rec["subtitle_fingerprint"],
     }
     new = dict(rec, lines=lines, declared_reviewed=declaration)
-    return validate_record(new)
+    return _validate_making_room(new)
 
 
 def set_checked(record: dict, line_ids, *, checked: bool = True) -> dict:

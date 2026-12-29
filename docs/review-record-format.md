@@ -208,8 +208,8 @@ A pending proposal never holds a line or the queue for ever.
   (`MAX_PEER_PENDING_BYTES`, their canonical JSON added up) waiting per episode. Only
   live proposals on the current base count. A submission over either limit raises
   `PendingLimitError`. A peer at a limit can still confirm another peer's proposal.
-- Proposals on an old base are kept until a new one would take the record past 128
-  pending entries or 1 MiB, then dropped to make room.
+- Proposals on an old base are kept until a change would take the record past 128
+  pending entries or its file past 1 MiB, then dropped to make room.
 - `at` is the clock these ages are measured against, so the publisher supplies it from
   its own clock, never from a contribution.
 - Peer tokens are cheap to create, so the per-peer limits stop accidents, not a

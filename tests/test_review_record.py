@@ -996,6 +996,92 @@ def test_a_record_full_of_stale_proposals_accepts_a_new_one():
     assert [entry["base"] for entry in after["pending"]] == [base_of(moved)]
 
 
+# --- #360: the 1 MiB limit is measured on the file dumps_record() writes ---------------
+
+
+def wide_split(line, count, text):
+    step = (line["end_ms"] - line["start_ms"]) // count
+    parts = [
+        {"start_ms": line["start_ms"] + n * step, "end_ms": line["start_ms"] + (n + 1) * step, "text": text} for n in range(count)
+    ]
+    return split_op(line, parts)
+
+
+def nudge(rec, text):
+    """An unchecked edit: it publishes at once, so every waiting proposal is left on an old base."""
+    return rr.submit_proposal(rec, [edit_op(rec["lines"][-1], text=text)], PEER_B, AT)
+
+
+def stale_proposals(count, parts, text):
+    rec = long_record(3)
+    rec = rr.set_checked(rec, [rec["lines"][-1]["id"]], checked=False)
+    for n in range(count):
+        rec = rr.submit_proposal(rec, [wide_split(rec["lines"][0], parts, text)], PEER_A, AT)
+        rec = nudge(rec, f"Nudge {n}.")
+    return rec
+
+
+def file_size(rec):
+    return len(rr.dumps_record(rec).encode("utf-8"))
+
+
+def test_stale_proposals_are_dropped_when_the_written_file_would_be_too_large():
+    rec = stale_proposals(15, 15, "x" * rr.MAX_TEXT_CHARS)
+    big = wide_split(rec["lines"][1], 15, "x" * rr.MAX_TEXT_CHARS)
+    after = rr.submit_proposal(rec, [big], PEER_A, AT)
+
+    # Keeping everything would fit as compact JSON but not as the written file.
+    kept = dict(rec, pending=[*rec["pending"], after["pending"][-1]])
+    assert len(json.dumps(kept, separators=(",", ":")).encode()) <= rr.MAX_RECORD_BYTES
+    assert len(json.dumps(kept, indent=2).encode()) > rr.MAX_RECORD_BYTES
+
+    assert [entry["base"] for entry in after["pending"]] == [base_of(rec)]
+    assert file_size(after) <= rr.MAX_RECORD_BYTES
+    assert rr.submit_proposal(after, [big], PEER_B, AT2)["pending"] == []
+
+
+def test_an_unchecked_edit_drops_stale_proposals_that_no_longer_fit():
+    rec = stale_proposals(15, 15, "x" * rr.MAX_TEXT_CHARS)
+    for batch in range(3):
+        ops = [
+            {
+                "op": "add",
+                "id": rr.new_line_id(),
+                "after_line_id": None,
+                "line": {"start_ms": 10_000, "end_ms": 10_500, "text": f"Added {batch} {n}."},
+            }
+            for n in range(rr.MAX_OPS)
+        ]
+        rec = rr.submit_proposal(rec, ops, PEER_B, AT)
+    assert rec["pending"] == []
+    assert file_size(nudge(rec, "Still editable.")) <= rr.MAX_RECORD_BYTES
+
+
+def test_reconciliation_drops_stale_proposals_that_no_longer_fit(monkeypatch):
+    rec = stale_proposals(1, 9, "x" * rr.MAX_TEXT_CHARS)
+    cards = [{"start_ms": n * 1000, "end_ms": n * 1000 + 500, "text": f"New card {n}."} for n in range(20)]
+    monkeypatch.setattr(rr, "MAX_RECORD_BYTES", file_size(rec) + 10)
+    assert rr.reconcile(rec, SUBTITLE, cards)["pending"] == []
+
+
+def test_declaring_drops_stale_proposals_that_no_longer_fit(monkeypatch):
+    rec = stale_proposals(1, 9, "x" * rr.MAX_TEXT_CHARS)
+    monkeypatch.setattr(rr, "MAX_RECORD_BYTES", file_size(rec) + 10)
+    after = rr.declare_reviewed(rec, PEER_A, AT)
+    assert after["declared_reviewed"] is not None
+    assert after["pending"] == []
+
+
+def test_a_proposal_that_cannot_be_written_to_the_file_is_refused(monkeypatch):
+    rec = checked_record()
+    result = submit_edits(rec, [0], PEER_A)
+    limit = file_size(result) - 1
+    assert len(json.dumps(result, separators=(",", ":")).encode()) <= limit
+    monkeypatch.setattr(rr, "MAX_RECORD_BYTES", limit)
+    with pytest.raises(rr.ValidationError):
+        submit_edits(rec, [0], PEER_A)
+
+
 def test_pruning_drops_expired_proposals():
     once = submit_edits(checked_record(), [0], PEER_A)
     assert rr.prune_stale_pending(once, JUST_INSIDE)["pending"] == once["pending"]
