@@ -10,12 +10,11 @@ Workstream C). Shipping under that gate means shipping nothing.
 This tool gates on completion instead: a valid `.dubtitles.done` stamp (common.stamp_valid)
 that matches the episode's current video is the same claim mux.py itself relies on to skip
 a re-mux -- "this episode's dubtitle track is the one actually in the file". Every episode
-that passes is exported with `"status": "unreviewed"` in its manifest entry, or
-`"partially_reviewed"` when at least one human verdict names a line the episode contains
-(queued, settled before queueing, or never opened); a manifest entry already marked
-`"reviewed"` is never lowered, and a missing or unreadable decision store keeps existing
-statuses unchanged with a warning rather than relabelling episodes. Nothing new is marked
-complete `"reviewed"` yet, because unflagged lines may still need fixes.
+that passes is exported with a checked-lines record (`review_record`), and its manifest
+status comes from that record: `"partially_reviewed"` when a published line reads what a human
+verdict says it should, `"unreviewed"` otherwise, `"reviewed"` only for a declared record. A
+status is never lowered and an export that would lose human review keeps the published files.
+Nothing here marks an episode `"reviewed"`, because unflagged lines may still need fixes.
 The repository README says so up front. Decision 11 is untouched; export_reviewed.py's
 stricter manifest remains the tool for a future reviewed release.
 
@@ -861,8 +860,9 @@ def export_episode(
     `.srt` sidecar) with the episode's checked-lines record, and returns the manifest entry
     carrying their content hash and file records. ``prior`` is the published manifest entry:
     nothing is written when replacing it would lose human review (None, with the reason on
-    stderr). The status comes from the record and is never lower than ``prior``'s or ``status``. Deciding whether that hash is NEW is the caller's job (`plan_export`), because
-    only the caller has the previous manifest."""
+    stderr). The status comes from the record and is never lower than ``prior``'s or ``status``.
+    Deciding whether that hash is NEW is the caller's job (`plan_export`), because only the
+    caller has the previous manifest."""
     video = find_video(stem)
     if video is None:
         return None
@@ -1292,10 +1292,6 @@ def _changed_wording(entry: dict, orig: str) -> str | None:
         return None
     key = decisions.key(wording)
     return wording if key and key != decisions.key(orig) else None
-
-
-def _verdict_changed_text(entry: dict, orig: str) -> bool:
-    return _changed_wording(entry, orig) is not None
 
 
 def _verdict_at(entry: dict) -> float | None:
@@ -1782,7 +1778,8 @@ def backfill_candidates(
                 continue
             if streams:
                 described = ", ".join(
-                    f"track {s.get('index')} title {((s.get('tags') or {}).get('title') or 'untitled').strip()!r}" for s in streams
+                    f"track {s.get('index')} title {((s.get('tags') or {}).get('title') or 'untitled').strip()!r}"
+                    for s in streams
                 )
                 why = (
                     f"no .dubtitles.done record; subtitle {described} cannot be shown to be "

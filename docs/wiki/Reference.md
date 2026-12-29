@@ -742,9 +742,36 @@ missing, unreadable or records an unknown mode also fails closed instead of extr
 embedded track; a sidecar is opened without following symlinks and its open file must still
 match the stamp's recorded size and mtime.
 Manifest entries whose published files still exist are retained even when the episode is
-skipped now. Review `status` is recomputed from the decision store even when the subtitle
-bytes did not change (a status-only change updates the manifest entry), and the `source`
-fingerprint includes the delivered sidecar's recorded identity so a correction republishes.
+skipped now. The `source` fingerprint includes the delivered sidecar's recorded identity so
+a correction republishes.
+
+### Checked-lines records and review status
+
+Each exported episode has a record beside its subtitles, `<episode>.review.json`, and its
+manifest entry points to it: `"review": {"path": "subtitles/<show>/<season>/<episode>.review.json",
+"sha256": "..."}`. The record lists the spoken lines (the merged `.ass` dialogue, or the `.srt`
+when that is all there is; signs and songs are left out) with an ID, timing, a text hash and a
+`checked` flag, and it is written before the manifest entry that names it.
+
+`status` comes from the record: `reviewed` only with a declaration and every line checked,
+`partially_reviewed` with any checked line, `unreviewed` otherwise. A scheduled export checks a
+line when the published text is what a human verdict says it should read (the corrected,
+forced or accepted wording, or the original for a rejection). A verdict that is not in the
+published text, names only a queued line, or removes a line checks nothing. A verdict recorded
+after publishing checks its line on the next run, without re-extracting the subtitle.
+
+A status is never lowered. The published files and entry are kept, and the run prints
+`export: <episode>: keeping the published files: <reason>`, when a new export would:
+
+- lose or change a checked line, or drop a declaration;
+- differ at all from an entry that is `reviewed`;
+- replace a `partially_reviewed` entry with output that has no checked line;
+- replace an entry whose record is missing or does not match its recorded hash.
+
+An entry published before records existed has no `review` pointer and stays valid; it gets a
+record the next time it is exported. An episode whose name the record format cannot express
+(for example one containing `#` or `?`) is published without a pointer. A manifest that exists
+but cannot be parsed stops that show, so nothing it protected is overwritten.
 
 ### One-time backfill
 
@@ -761,8 +788,10 @@ no pending-delivery marker for the current video, no failed or refused stage, a 
 rebuild), and no pending unresolved queue entries. Anything else, including a
 `.dubtitles.fail` marker on any episode, is skipped and listed with its reason (status
 `skipped`). Every entry published this way is marked
-`partially_reviewed` or `unreviewed`, never `reviewed`, and existing manifest entries whose
-files exist are retained. Subtitles downloaded from elsewhere (shared `origin` stamps) and
+`partially_reviewed` or `unreviewed`, never `reviewed`, and its new record starts with no line
+checked. The backfill never replaces an entry that is `reviewed` or `partially_reviewed`, has a
+checked line, or has a record that cannot be verified: the list shows it as `skipped` with the
+reason. Other existing manifest entries whose files exist are retained. Subtitles downloaded from elsewhere (shared `origin` stamps) and
 episodes with a `.dubtitles.done` record stay skipped; an embedded subtitle track whose
 title cannot show it is ours is skipped and listed with status `skipped`. The scheduled
 publish unit invokes `tools/publish_subtitles.sh` with no `--backfill` argument, so it never
