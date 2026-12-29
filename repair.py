@@ -1112,7 +1112,7 @@ def rejecting_guard(orig, new, ref, dur, gloss, punct_case_ok=None, prev_text=No
     special = punct_case_ok and is_punct_case_only(orig, new, gloss, prev_text)
     if new.lower() == (orig or "").lower() and not special:
         return "unchanged"  # nothing changed
-    if glossary.has_override_syntax(new) and not glossary.has_override_syntax(orig or ""):
+    if glossary.has_override_syntax(new):
         return "override_syntax"
     if _guard_terminal_punct() and terminal_punct_changed(orig, new):
         return "terminal_punct"  # a question became a statement (or the reverse), or an ellipsis became '.'/'!'

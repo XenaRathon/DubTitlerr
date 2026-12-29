@@ -172,4 +172,54 @@ def test_reapply_glossary_render_normalizes_override_syntax():
 
 
 def test_dialogue_normalization_removes_line_break_escapes():
-    assert glossary.strip_override_syntax("Hello\\Nthere and\\hmore") == "Hellothere andmore"
+    assert glossary.strip_override_syntax("Hello\\Nthere and\\hmore") == "Hello there and more"
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("{\\fs99{x}\\pos(0,0)}Hello there.", "Hello there."),
+        ("Wait { for me.", "Wait  for me."),
+        ("Wait } for me.", "Wait  for me."),
+        ("go\\{an8}Nnow", "go now"),
+        ("go\\\\Nnow", "go now"),
+    ],
+)
+def test_dialogue_normalization_handles_nested_and_unbalanced_markup(text, expected):
+    assert glossary.strip_override_syntax(text) == expected
+
+
+@pytest.mark.parametrize(
+    "key, term, value",
+    [
+        ("names", "{Kuro}", None),
+        ("names", "{Kuro}", "Kuro"),
+        ("hard_fixes", "{zorro}", None),
+    ],
+)
+def test_editor_can_remove_or_rename_stored_terms_with_override_characters(gdir, key, term, value):
+    p = _put(gdir, {"show": SHOW, "names": ["{Kuro}"], "hard_fixes": {"{zorro}": "Zoro"}})
+    op = "delete" if value is None else "update"
+    status, payload = _post(p, op=op, key=key, term=term, value=value)
+    assert status == 200, payload
+    assert term not in json.loads(p.read_text(encoding="utf-8"))[key]
+
+
+@pytest.mark.parametrize("bad", [None, 3, ["x"]])
+def test_glossary_correction_ignores_non_string_fix_values(bad):
+    g = glossary.load_dict({"hard_fixes": {"foo": bad, "foo bar": bad}})
+    assert glossary.correct("say foo bar here", g) == ("say foo bar here", 0)
+
+
+def test_rejecting_guard_refuses_override_syntax_when_original_has_it():
+    g = glossary.load_dict({"names": [], "hard_fixes": {}})
+    new = "{\\an8}Hello there, friend."
+    assert repair.rejecting_guard("Hello {there}, friend.", new, "", 6.0, g) == "override_syntax"
+
+
+def test_reapply_glossary_render_drops_cards_left_empty():
+    cards = [
+        {"start": 0.0, "end": 1.0, "text": "{\\an8}"},
+        {"start": 1.0, "end": 2.0, "text": "Hello there."},
+    ]
+    assert rg.render_srt(cards) == "1\n00:00:01,000 --> 00:00:02,000\nHello there.\n\n"

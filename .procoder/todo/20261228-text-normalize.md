@@ -24,6 +24,6 @@ Read the repo AGENTS.md first. Subtitle text cleanup: the lead gives the details
 
 ## Result
 
-**Outcome:** text is normalized before subtitles are written and when glossary entries are accepted, with tests. The full Python suite and `procoder check` pass. No version bump.
+**Outcome:** text is normalized before subtitles are written and when glossary entries are accepted, with tests. Line breaks within a cue are kept, and existing glossary entries can still be renamed or deleted in the editor. The full Python suite and `procoder check` pass. No version bump.
 
 **Existing data:** already processed episodes and existing glossary files are not rewritten; a run that writes an episode again uses the new behaviour.

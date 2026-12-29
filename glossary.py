@@ -32,16 +32,24 @@ except ImportError:
 MIN_FUZZY_LEN = 4
 # Metaphone codes shorter than this collide too often ('soba' and 'Sabo' are both 'SB').
 MIN_PHONETIC_CODE_LEN = 3
-_OVERRIDE_BLOCK = re.compile(r"\{[^{}]*\}")
-_OVERRIDE_ESCAPES = re.compile(r"\\[Nnh]")
+_OVERRIDE_ESCAPES = re.compile(r"\\+[Nnh]")
 _OVERRIDE_CHARS = ("{", "}", "\\")
 
 
 def strip_override_syntax(text: str) -> str:
-    """Normalize dialogue text by removing brace-delimited markup, stray braces and line-break escapes."""
-    text = _OVERRIDE_BLOCK.sub("", text or "")
-    text = _OVERRIDE_ESCAPES.sub("", text)
-    return text.replace("{", "").replace("}", "")
+    """Normalize dialogue text: drop brace-delimited markup (nested too) and stray braces, and turn line-break
+    and hard-space escapes into a space. Real newlines are kept."""
+    out: list[str] = []
+    starts: list[int] = []  # where each still-open brace began; an unclosed one loses only the brace
+    for ch in text or "":
+        if ch == "{":
+            starts.append(len(out))
+        elif ch == "}":
+            if starts:
+                del out[starts.pop() :]
+        else:
+            out.append(ch)
+    return _OVERRIDE_ESCAPES.sub(" ", "".join(out))  # after the braces, so removal cannot leave a new escape
 
 
 def has_override_syntax(text: str) -> bool:
@@ -425,9 +433,9 @@ def _clean_fix_map(fixes) -> dict:
     if not isinstance(fixes, dict):
         return {}
     cleaned = {
-        key: strip_override_syntax(str(value)).strip()
+        key: strip_override_syntax(value).strip()
         for key, value in fixes.items()
-        if isinstance(key, str) and not has_override_syntax(key)
+        if isinstance(key, str) and isinstance(value, str) and not has_override_syntax(key)
     }
     return {key: value for key, value in cleaned.items() if value}
 

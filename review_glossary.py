@@ -123,8 +123,10 @@ def read_show(show):
     }
 
 
-def _text(value, key, what):
-    """A trimmed, length-bounded string without control characters."""
+def _text(value, key, what, *, stored=False):
+    """A trimmed, length-bounded string without control characters.
+
+    ``stored`` is a term naming an existing entry to delete or update: it may hold braces or backslashes."""
     if not isinstance(value, str):
         raise _Refused(400, f"{what} must be a string")
     value = unicodedata.normalize("NFC", value.strip())
@@ -132,7 +134,7 @@ def _text(value, key, what):
         raise _Refused(400, f"{what} must be 1-{_LIMITS[key]} characters")
     if any(unicodedata.category(c) in _BAD_CATEGORIES for c in value):
         raise _Refused(400, f"{what} must not contain control or invisible characters")
-    if any(ch in value for ch in "{}\\"):
+    if not stored and any(ch in value for ch in "{}\\"):
         raise _Refused(400, f"{what} must not contain braces or backslashes")
     if key == "phrases" and " " not in value:
         raise _Refused(400, "a phrase needs a space; single words belong in names")
@@ -190,7 +192,7 @@ def apply_op(cfg, req):
         raise _Refused(400, "op must be add, update or delete")
     if key not in EDITABLE:
         raise _Refused(400, "key must be names, phrases or hard_fixes")
-    term = _text(req.get("term"), key, "term")
+    term = _text(req.get("term"), key, "term", stored=op != "add")  # delete/update must match an entry
     new = dict(cfg)
     value = None
     if key == "hard_fixes":
