@@ -22,12 +22,12 @@ Checkout /home/xena/work/dubtitlerr/DubTitlerr-b409, branch chore/unreferenced-c
 
 ## Result
 
-Done on `470e02e0`, not pushed. Two names in issue #409 have gained callers and stay; the rest of the high-confidence list is removed. No behaviour change is intended.
+Done on `f4b15b40`, not pushed. One name in issue #409 has gained a caller and stays; the rest of the high-confidence list is removed. No behaviour change is intended.
 
 ### What changed
 
 - `common.py`: removed `built_subtitle_exists` and `stale_version_stamp`; dropped the mention of the latter in `superseded_stamp`.
-- `generate.py`: removed `_stored_words_usable`; a docstring now points at `common.stale_tiers`.
+- `generate.py`: removed `_stored_words_usable` and `parked_sidecars`; docstrings updated.
 - `settings_connections.py`: removed `NAT64_PREFIX` (`NAT64_PREFIXES` stays).
 - `review_users.py`: removed the unreachable fallback in `_set_password`.
 - `review_auth.py`: removed `Forbidden`.
@@ -35,23 +35,25 @@ Done on `470e02e0`, not pushed. Two names in issue #409 have gained callers and 
 - `publish_gate.py`: kept `_FAIL_RULES` / `_finding` / `fail_findings` / `regressions`, with a comment that they are for a re-pass stage and only tests call them.
 - `review_requests.py`: kept `request_shows` and `shows`, with a comment that it is an operator command.
 - `tests/test_common.py`, `tests/test_decisions.py`: removed the tests of the removed functions; the `record(promoted=...)` test now passes literal values.
+- `tests/test_sidecar_followups.py`: the park and drop tests check the parked files on disk instead of calling `parked_sidecars`.
 
-### Kept, against the issue's list (**verified** by `git grep -w`)
+### Kept, against the issue's list
 
-- `decisions.removal_matches_card`: called at `review_server.py:1624` on main.
-- `generate.parked_sidecars`: called at `generate.py:1258` on `origin/feat/subtitle-download` (#271). Its tests stay.
+- `decisions.removal_matches_card`: called at `review_server.py:1624` on main (**verified**).
+
+`parked_sidecars` goes although `feat/subtitle-download` (#271) still has a call at `generate.py:1258`. The branch inherited that line from older main and did not add it; `975dab96` removed it from main. A test merge (`git merge-tree --write-tree origin/main <ref>`) of the local and origin branch leaves only the definition (**verified**).
 
 ### Why `promote` went rather than being annotated
 
-No code calls it, and no code passes `promoted=` to `decisions.record` (**verified** by grep). Show-wide fixes are edited on the Glossary page (`review_glossary.py:201`). That this supersedes the planned promotion is my judgement.
+No code calls it, and no code outside tests passes `promoted=` to `decisions.record` (**verified**: `git grep -nw promoted -- '*.py' '*.sh' '*.ts' '*.svelte' ':!tests'`). Show-wide fixes are edited on the Glossary page (`review_glossary.py:201`). That this supersedes the planned promotion is my judgement.
 
 ### Evidence
 
-- Callers: whole-word grep of main, `feat/subtitle-download` and `feat/publish-backfill` (local and origin), `feat/glossary-download`, `feat/glossary-names`, `research/community-sharing-design`, `plan/epic-community-sharing`; then the added lines of every unmerged local and origin branch for the removed names. No other caller.
+- Callers: whole-word grep of main, `feat/subtitle-download` and `feat/publish-backfill` (local and origin), `feat/glossary-download`, `feat/glossary-names`, `research/community-sharing-design`, `plan/epic-community-sharing`; then the added lines of every unmerged local and origin branch for the removed names. No branch adds a call to a removed name.
 - Project venv (Python 3.13), `PYTEST_XDIST_AUTO_NUM_WORKERS=8 python -m pytest -q`: exit 0.
 - `python -m pytest -q tests/test_review_users_cli.py` (`reset-admin`): 10 passed.
 - `ruff check .` passed; `ruff format --check` passed on the changed files.
-- `procoder check --paths-from <(git diff --name-only origin/main -- '*.py')`: 11 clean, 0 blocking, exit 0.
+- `procoder check --paths-from <(git diff --name-only origin/main)`: 0 blocking.
 - Committed with hooks on.
 
 ### Escalations
