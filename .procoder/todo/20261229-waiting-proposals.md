@@ -21,6 +21,13 @@ Checkout the DubTitlerr-b360 worktree, branch fix/waiting-proposals from origin/
 
 ## Result
 
+**Critic REJECT of `313711c7` (C1, C2, N3) is fixed in `60547de5`.** The 1 MiB limit is now measured on the serialized file (`dumps_record()` bytes), so `validate_record` refuses any record that could not be written, and old-base proposals are dropped when an unchecked edit, a new proposal, `reconcile` or `declare_reviewed` would overfill it. This supersedes the `review_record.py` statements in the older text below. Not pushed.
+
+- **verified:** 5 new tests fail against `313711c7:review_record.py` and pass now: C1 and N3 `test_stale_proposals_are_dropped_when_the_written_file_would_be_too_large`; C2 `test_an_unchecked_edit_drops_stale_proposals_that_no_longer_fit`; also the `reconciliation`, `declaring` and `cannot_be_written_to_the_file_is_refused` tests.
+- **verified:** full suite exit 0 (`PYTEST_XDIST_AUTO_NUM_WORKERS=8`, the known `test_repair_transport_retry.py` thread warning). `ruff check .` passed. `procoder check` on the four changed files, with the `DubTitlerr-alllines` venv on `PATH`: 0 blocking.
+- The confirmation path is unchanged: confirming removes a proposal larger than what it adds, so the file only shrinks.
+- `docs/review-record-format.md` (outside `Owns:`, as before): the one old-base bullet now matches the behaviour.
+
 All four of #360's criteria are met. Reviewer findings F1, N1 and N2 are fixed in commit `6dabd7d7`; `review_record.py` is unchanged since `2828bbd9`. The issue asked for a decision and none was recorded, so the rule below is my choice and needs confirming. Not pushed, no PR.
 
 | #360 criterion                                    | State                                                                                                                                                                  |
