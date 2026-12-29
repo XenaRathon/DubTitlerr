@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -242,6 +243,8 @@ test('include episodes with nothing to review lists an untouched episode and its
   test.setTimeout(90_000);
   fs.mkdirSync(SHOTS, { recursive: true });
   await setReviewViewport(page);
+  const emptyFixture = await page.request.post('/__test/empty-episode', { headers });
+  expect(emptyFixture.ok()).toBe(true);
   await openSignedIn(page, '');
   await neutraliseStickyForCapture(page);
   await page.getByLabel('Search episodes').fill('Neon Harbor');
@@ -351,6 +354,10 @@ test('a stale saved change is listed with its old text, time and saved change, a
     scale: 'css',
   });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const staleAccessibility = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+    .analyze();
+  expect(staleAccessibility.violations).toEqual([]);
 
   await stale.getByRole('button', { name: /Discard stale change/ }).click();
   await expect(page.getByTestId('stale-changes')).toHaveCount(0);

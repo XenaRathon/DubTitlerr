@@ -1241,7 +1241,7 @@
                         {#if change.note}<small>{change.note}</small>{/if}
                       </div>
                       <button
-                        class="secondary discard-button"
+                        class="secondary danger discard-button"
                         onclick={() => discardStale(change.id)}
                         disabled={saving || loading}
                         aria-label={`Discard stale change at ${

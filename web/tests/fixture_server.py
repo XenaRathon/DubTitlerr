@@ -154,36 +154,37 @@ def main():
                 stdin=subprocess.DEVNULL,
             )
 
-        # An episode with cards but no queued repair, removal or review record: hidden by
-        # default, reachable through the "nothing to review" toggle.
+        # The "nothing to review" episode is created only when a review-all-lines test asks for it, so
+        # the dashboard fixture stays its four documented episodes.
         empty_stem = str(media / "Neon Harbor" / "Season 01" / "Neon Harbor - S01E03")
         empty_cards = [
             {"start": 2, "end": 4, "text": "Nothing is queued for this episode."},
             {"start": 5, "end": 7, "text": "Still review every spoken line."},
         ]
-        Path(empty_stem + rs.CONF_SUFFIX).write_text(json.dumps(empty_cards))
-        original_cards[empty_stem] = empty_cards
-        subprocess.run(
-            [
-                "ffmpeg",
-                "-nostdin",
-                "-v",
-                "error",
-                "-f",
-                "lavfi",
-                "-i",
-                "sine=frequency=330:duration=18",
-                "-metadata:s:a:0",
-                "language=eng",
-                "-c:a",
-                "pcm_s16le",
-                "-y",
-                empty_stem + ".mkv",
-            ],
-            check=True,
-            timeout=15,
-            stdin=subprocess.DEVNULL,
-        )
+
+        def write_empty_episode():
+            Path(empty_stem + rs.CONF_SUFFIX).write_text(json.dumps(empty_cards))
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=330:duration=18",
+                    "-metadata:s:a:0",
+                    "language=eng",
+                    "-c:a",
+                    "pcm_s16le",
+                    "-y",
+                    empty_stem + ".mkv",
+                ],
+                check=True,
+                timeout=15,
+                stdin=subprocess.DEVNULL,
+            )
 
         class FixtureHandler(rs.Handler):
             def do_POST(self):
@@ -200,6 +201,13 @@ def main():
                     except (OSError, ValueError, TypeError, KeyError, IndexError) as exc:
                         return self._send(400, {"error": str(exc)})
                     return self._send(200, {"ok": True, "stem": stem, "index": index, "text": text})
+                if self.path == "/__test/empty-episode" and self.headers.get("X-Api-Key") == "browser-fixture-token":
+                    try:
+                        write_empty_episode()
+                    except (OSError, subprocess.SubprocessError) as exc:
+                        return self._send(400, {"error": str(exc)})
+                    rs._STEMS_CACHE = None
+                    return self._send(200, {"ok": True, "stem": empty_stem})
                 if self.path == "/__test/reset" and self.headers.get("X-Api-Key") == "browser-fixture-token":
                     for file in ddir.glob("*.json"):
                         file.unlink()
@@ -233,6 +241,17 @@ def main():
                             ".dubtitles.delivered",
                         ):
                             Path(stem + suffix).unlink(missing_ok=True)
+                    Path(empty_stem + rs.CONF_SUFFIX).unlink(missing_ok=True)
+                    Path(empty_stem + ".mkv").unlink(missing_ok=True)
+                    for suffix in (
+                        ".eng.dubtitles.srt",
+                        ".eng.dubtitles.ass",
+                        ".dubtitles.done",
+                        ".dubtitles.pending",
+                        ".dubtitles.delivered",
+                    ):
+                        Path(empty_stem + suffix).unlink(missing_ok=True)
+                    rs._STEMS_CACHE = None
                     return self._send(200, {"ok": True})
                 return super().do_POST()
 
