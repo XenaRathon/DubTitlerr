@@ -52,13 +52,8 @@
     "Noritoshi",
     "Kamo",
     "Utahime",
-    "Tengen",
-    "Dagon",
     "Eso",
-    "Kechizu",
-    "Hakari",
-    "Naoya",
-    "Naobito"
+    "Naoya"
   ],
   "hard_fixes": {
     "goujou": "Gojo",
@@ -85,10 +80,6 @@
     "Yuji Itadori",
     "Yuta Okkotsu",
     "Toji Fushiguro",
-    "Black Flash",
-    "Cursed Energy",
-    "Cursed Technique",
-    "Binding Vow",
     "Ryomen Sukuna",
     "Junpei Yoshino",
     "Shoko Ieiri",
@@ -99,10 +90,9 @@
     "Kokichi Muta",
     "Noritoshi Kamo",
     "Utahime Iori",
-    "Jujutsu High",
-    "Six Eyes",
     "Kinji Hakari",
-    "Tsumiki Fushiguro"
+    "Tsumiki Fushiguro",
+    "Naobito Zenin"
   ],
   "verified": [
     "Aoi Todo",
