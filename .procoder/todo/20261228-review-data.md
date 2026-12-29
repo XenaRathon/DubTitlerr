@@ -16,9 +16,9 @@ Read the repo AGENTS.md first. Fix GitHub issues #354, #355 and #356 on XenaRath
 
 ## Acceptance criteria
 
-- [x] Each listed issue is fixed with a test that failed before.
-- [x] Result says for each what changed and whether existing stores or queues are affected; no version is bumped.
-- [x] `procoder check` and the Python suite pass.
+- [ ] Each listed issue is fixed with a test that failed before.
+- [ ] Result says for each what changed and whether existing stores or queues are affected; no version is bumped.
+- [ ] `procoder check` and the Python suite pass.
 
 ## Evidence
 
