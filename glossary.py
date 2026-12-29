@@ -158,7 +158,7 @@ def load_dict(cfg: dict) -> dict:
         "show": cfg.get("show", ""),
         "names": list(cfg.get("names") or []),
         "phrases": list(cfg.get("phrases") or []),
-        "exact_only": list(cfg.get("exact_only") or []),
+        "exact_only": [n for n in cfg["exact_only"] if isinstance(n, str)] if isinstance(cfg.get("exact_only"), list) else [],
         "token_fixes": token_fixes,
         "phrase_fixes": phrase_fixes,
         "initial_prompt": cfg.get("initial_prompt") or "",

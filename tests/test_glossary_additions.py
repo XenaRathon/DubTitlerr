@@ -150,3 +150,10 @@ def test_correction_leaves_every_listed_spelling_alone(name):
     g = glossary.load(str(ROOT / "glossaries" / name))
     terms = g["names"] + g["phrases"] + list(g["token_fixes"].values()) + list(g["phrase_fixes"].values())
     assert [(t, glossary.correct(t, g)[0]) for t in terms if t not in ALREADY_REWRITTEN and glossary.correct(t, g)[0] != t] == []
+
+
+@pytest.mark.parametrize("mark", [5, "Spandam", [None, 7, "Doflamingo"]])
+def test_a_hand_edited_exact_only_of_the_wrong_shape_never_fails_a_line(mark):
+    g = glossary.load_dict({"names": ["Doflamingo"], "exact_only": mark})
+    assert glossary.correct("Doflamingo", g) == ("Doflamingo", 0)
+    assert glossary.name_suspect("Doflamingo", g) is False

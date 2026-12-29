@@ -36,6 +36,7 @@ Earlier rounds removed 9 ordinary-word names that predate this task (`49e9e5c8`)
 - **C3:** not changed. Loop-removal exemption is separate from `correct()`: `kaka`, `flam`, `gran`, `mina`, `franklin` remain exempt through added names, and `thorn`, `millions` through added phrases.
 - **C4:** stale sentence replaced and sources added to the kept table. `Syndicate` stays in Darker Than Black, where it alone names the organisation, and stays removed from Cowboy Bebop.
 - **Merge:** `origin/main` merged; one conflict in `glossary.py`, resolved so the fuzzy targets come from `main`'s sanitised names.
+- **What changed now:** `glossary.py` (load, skip and ignore a malformed `exact_only`), an `exact_only` list in each of the 15 `glossaries/*.json`, and `tests/test_glossary_additions.py`.
 
 ### Cleanup of pre-existing names (R4, part of #230)
 
@@ -69,10 +70,10 @@ The calls are my judgement from the audit's wiki title matches, the glossary's p
 3. **Spelling mismatch:** the Vending Machine `initial_prompt` says "Hunters Association" while `phrases` says `Hunter Association`. I changed neither; which one the dub uses is **unverified**.
 4. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
 5. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
-6. **Sharing drops the mark (`community_glossary.py`, outside `Owns:`):** `exact_only` is not in `SHAREABLE_KEYS`, so `share_copy` sends the added names without it (checked on Fire Force), and an install that imports a shared copy would fuzzy-match them. Fix before these names are published: add the key to the shared schema and merge. Names mined or acquired later are fuzzy as before, and a name deleted on the glossary page and added again stays exact-only.
+6. **Sharing drops the mark (`community_glossary.py`, outside `Owns:`):** `exact_only` is not in `SHAREABLE_KEYS`, so `share_copy` sends the added names without it (checked on Fire Force), and an install that imports a shared copy would fuzzy-match them. Fix before these names are published: add the key to the shared schema and merge. Names mined or acquired later are fuzzy as before, and a name deleted on the glossary page and added again stays exact-only. No code in this repo calls the import or merge path outside tests, so nothing does this automatically today. `glossary_verify.py` can also rename an added name it adjudicates; the new spelling would not carry the mark.
 7. **Older names still rewrite ordinary words:** `correct()` with the bundled list alone changes hundreds of words per glossary through names that predate this task. Not changed here. The names removed in earlier rounds for colliding (`Andy`, `Enji` and others) would now be safe to restore as exact-only; your call.
 8. **Repair guard (`repair.py`, outside `Owns:`):** added names count as known names there, so the LLM may still write one where it judges the sound close. Unchanged by this fix.
-9. **Docs (outside `Owns:`):** `exact_only` is not described in the glossary documentation.
+9. **Docs (outside `Owns:`):** `exact_only` is not described in the glossary documentation. No `changelog.d` entry either.
 10. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
 11. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
 12. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
@@ -125,5 +126,5 @@ Verification is unchanged: the term appears as whole words in a main-namespace t
 - **Criterion 1:** the record has 15 keys matching `glossaries/*.json` (`test_record_covers_every_shipped_glossary`).
 - **Criterion 2, `procoder check`:** `--paths-from` over `git diff --name-only origin/main` on the merged head: `19 clean, 0 unformatted, 1 unchecked, 2 out of scope, 19 hygiene finding(s) (0 blocking)`, exit 1. The unchecked file is the Frieren JSON, which a prettier ignore glob excludes; I did not change tool config.
 - **Criterion 2, audit:** `glossary_audit.audit()` on all 15 files, with `wamerican` 2020.12.07 as `WORDLIST_PATH` and each wiki's ns=0 titles including redirects: 20 findings before (matching the earlier count), 11 after, all listed as kept above. No added name is reported. Not rerun for the exact-only change, which leaves `names` as they were.
-- **Tests:** full suite on the merged head with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8289 passed, 1 skipped`.
+- **Tests:** full suite on the merged head with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8292 passed, 1 skipped`.
 - `glossary_verify.py` was not run (no local LLM backend), so the new terms are not in `verified`.
