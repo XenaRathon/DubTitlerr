@@ -3556,3 +3556,61 @@ def test_publish_with_a_relative_subs_repo_cleans_up_its_worktree(tmp_path):
     assert paths == [str(subs)], paths
     admin = subs / ".git" / "worktrees"
     assert not admin.exists() or not list(admin.iterdir()), list(admin.iterdir()) if admin.exists() else None
+
+
+def _walked_dirs(es, monkeypatch, show, root):
+    """(stems, every directory completed_episodes visited) for one show."""
+    visited = []
+    real_walk = os.walk
+
+    def recording_walk(top, *a, **kw):
+        for entry in real_walk(top, *a, **kw):
+            visited.append(entry[0])
+            yield entry
+
+    with monkeypatch.context() as m:
+        m.setattr(es.os, "walk", recording_walk)
+        stems = es.completed_episodes(show, str(root))
+    return stems, visited
+
+
+def test_completed_episodes_visits_only_the_shows_own_folder(tmp_path, monkeypatch):
+    """#390: the publisher runs this once per show, so walking the whole library costs shows x library."""
+    import tools.export_subtitles as es
+
+    eps = {}
+    for show in ("Alpha", "Beta", "Gamma"):
+        eps[show] = _stem(tmp_path, show, "Season 1", f"{show} - S01E01")
+        _stamp(eps[show], eps[show] + ".mkv")
+
+    for show, ep in eps.items():
+        stems, visited = _walked_dirs(es, monkeypatch, show, tmp_path)
+        assert stems == [ep]
+        assert visited == [str(tmp_path / show), str(tmp_path / show / "Season 1")]
+
+
+def test_completed_episodes_still_skips_a_flat_episode(tmp_path):
+    """An episode directly in the show folder belongs, by show_for, to the library folder, as before."""
+    import tools.export_subtitles as es
+
+    flat = str(tmp_path / "Film" / "Film")
+    os.makedirs(tmp_path / "Film")
+    with open(flat + ".mkv", "wb") as f:
+        f.write(b"x")
+    _stamp(flat, flat + ".mkv")
+
+    assert es.completed_episodes("Film", str(tmp_path)) == []
+
+
+@pytest.mark.parametrize("show", ["Linked", "..", "", "Missing"])
+def test_completed_episodes_does_not_leave_the_library(tmp_path, show):
+    """A symlinked show folder was never descended into; walking it directly must not start to."""
+    import tools.export_subtitles as es
+
+    root = tmp_path / "library"
+    root.mkdir()
+    outside = _stem(tmp_path, "Linked", "Season 1", "Linked - S01E01")
+    _stamp(outside, outside + ".mkv")
+    (root / "Linked").symlink_to(tmp_path / "Linked", target_is_directory=True)
+
+    assert es.completed_episodes(show, str(root)) == []
