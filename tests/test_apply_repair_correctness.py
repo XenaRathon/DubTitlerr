@@ -153,3 +153,45 @@ def test_the_review_page_gets_the_marker_error_from_apply(tmp_path, monkeypatch)
     monkeypatch.setattr(decisions, "decisions_for", lambda *a, **k: (_scoped("correct", stem), "Show"))
 
     assert "pending-delivery marker" in review_server.handle_apply("x")["error"]
+
+
+# --- #362 ----------------------------------------------------------------------------------
+
+
+def test_apply_while_repair_runs_is_refused_and_works_afterwards(tmp_path, monkeypatch):
+    stem = _episode(tmp_path, "ep1", [_card("No way.", logprob=-0.6)])
+    store = _scoped("correct", stem)
+    with open(stem + SRT, "w") as f:
+        f.write("shipped")
+    seen = {}
+
+    def model(prompt, model=None):
+        before = (_read(stem + STAMP), _read(stem + SRT))
+        seen["res"] = review_apply.apply_episode(stem, store, apply=True)
+        seen["untouched"] = (_read(stem + STAMP), _read(stem + SRT)) == before and common.read_pending(stem) is None
+        return "No way!"
+
+    _repair_env(monkeypatch, tmp_path, {}, reply=model)
+
+    repair.process(stem + CONF)
+
+    assert "being rebuilt" in seen["res"]["error"] and seen["untouched"]
+    after = review_apply.apply_episode(stem, store, apply=True)
+    assert not after.get("error") and "Norway." in _read(stem + SRT)
+
+
+def test_an_unlockable_folder_does_not_stop_apply(tmp_path, monkeypatch, capsys):
+    stem = _episode(tmp_path, "ep1", [_card("No way.")])
+    real_open = review_apply.os.open
+
+    def refuse_lock(path, *a, **k):
+        if str(path).endswith(review_apply.LOCK_SUFFIX):
+            raise PermissionError("read-only")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr(review_apply.os, "open", refuse_lock)
+
+    res = review_apply.apply_episode(stem, _scoped("correct", stem), apply=True)
+
+    assert not res.get("error") and "Norway." in _read(stem + SRT)
+    assert "without the episode lock" in capsys.readouterr().out

@@ -46,7 +46,9 @@ Env:
 """
 
 import argparse
+import contextlib
 import datetime
+import fcntl
 import hashlib
 import json
 import os
@@ -86,6 +88,42 @@ from common import (
 CONF_SUFFIX = ".dubtitles.conf.json"
 SRT_SUFFIX = ".eng.dubtitles.srt"
 ASS_SUFFIX = ".eng.dubtitles.ass"
+# Its own file, never the queue's lock: repair appends to the queue while holding this one.
+LOCK_SUFFIX = ".dubtitles.episode.lock"
+
+
+class EpisodeBusy(Exception):
+    """Another writer holds this episode's lock."""
+
+
+@contextlib.contextmanager
+def episode_lock(stem: str, wait: bool = True):
+    """Serialise the writers of one episode's subtitle: repair and Apply (#362).
+
+    ``wait=False`` raises :class:`EpisodeBusy` instead of blocking. A lock file that cannot be
+    opened or locked is logged and the writer proceeds unlocked, as ``unresolved.locked`` does."""
+    fd = None
+    try:
+        path = common.out_for(stem + LOCK_SUFFIX)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, SIDECAR_MODE)
+        with contextlib.suppress(OSError):  # umask: the review server and the merge pass may be different users
+            os.fchmod(fd, SIDECAR_MODE)
+        with contextlib.suppress(OSError):
+            os.fchown(fd, MEDIA_UID, MEDIA_GID)
+        fcntl.flock(fd, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        raise EpisodeBusy(stem) from None
+    except OSError as e:
+        log(f"  WARNING: continuing without the episode lock for {os.path.basename(stem)} ({e})")
+        if fd is not None:
+            os.close(fd)
+            fd = None
+    try:
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)  # closing releases the lock
 
 
 def _write_srt(path: str, rows: list, texts: list) -> None:
@@ -794,6 +832,23 @@ def local_subtitle(cards: list[dict]) -> dict:
 
 
 def apply_episode(stem: str, store: dict, apply: bool = False, root: str | None = None) -> dict:
+    """:func:`_apply_episode`, refused while repair is rebuilding this episode (#362): repair loaded
+    the store before this verdict and would write over the subtitle."""
+    if not apply:
+        return _apply_episode(stem, store, apply, root)
+    stem = common.media_path(stem)
+    try:
+        with episode_lock(stem, wait=False):
+            return _apply_episode(stem, store, apply, root)
+    except EpisodeBusy:
+        return {
+            "stem": stem,
+            "changed": 0,
+            "error": "this episode is being rebuilt right now; your changes are saved, press Apply again when it has finished",
+        }
+
+
+def _apply_episode(stem: str, store: dict, apply: bool, root: str | None) -> dict:
     """Re-open this episode if a stored verdict applies to one of its lines. Dry-run unless
     ``apply``.
 

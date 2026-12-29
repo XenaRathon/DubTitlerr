@@ -1465,7 +1465,10 @@ def process(conf_path):
     _episode_started_at, _episode_limit_s = time.monotonic(), limit
     _episode_deadline_at = _episode_started_at + limit if limit else None
     try:
-        return _process_episode(conf_path)
+        # Held from before the decision store is loaded until the srt is written, so Apply cannot slip a
+        # verdict into that window and be overwritten (#362).
+        with review_apply.episode_lock(media_path(conf_path)[: -len(CONF_SUFFIX)]):
+            return _process_episode(conf_path)
     finally:
         _retry_budget_left = None
         _episode_deadline_at = None
