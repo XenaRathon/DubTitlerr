@@ -29,10 +29,10 @@ Earlier rounds removed 9 ordinary-word names that predate this task (`49e9e5c8`)
 
 ### Reviewer REJECT on `b5bc71e8` (R1, first item of R2)
 
-- **R1, load:** `glossary.exact_only_names` keeps the string entries and prints a warning for any other shape or element. Absent or null is silent. `f6b911d4` had already stopped the crashes, but silently.
+- **R1, load:** `glossary.exact_only_names` keeps the string entries and prints a warning for any other shape or element. Absent or null is silent. `f6b911d4` had already stopped the crashes, but silently. `_near_targets` is unchanged: the callers of `correct()` and `name_suspect()` get their glossary from `load` or `load_dict` (`generate.py:226`, `repair.py:311`, `tools/reapply_glossary.py:137`, `tools/bakeoff.py:1071`, `tools/name_accuracy.py:853`).
 - **R1, writers:** `glossary.clean_exact_only` runs before each glossary write: acquire and verify (`glossary_acquire._write_json`), miner, audit fix, doctor fix, web editor, and community merge. A malformed value is replaced by its string entries, and the warning prints the old value (first 200 characters). A string value such as `"Frieren"` becomes empty, not a one-name list.
 - **R2, sharing:** `exact_only` is shareable and validated. `share_copy` sends marks only for names and phrases it sends. `merge_into` adds marks only for terms it adds, so a name the local file already had unmarked stays fuzzy.
-- **Tests:** `tests/test_exact_only.py` (new). Copied onto a `b5bc71e8` tree with `test_glossary_additions.py`, the selected load, writer, share and merge cases gave `31 failed, 5 passed`. All pass now. The round trip covers all 15 shipped glossaries.
+- **Tests:** `tests/test_exact_only.py` (new). Copied onto a `b5bc71e8` tree and run with a `-k` selection of the load, writer, share and merge cases, it gave `31 failed, 5 passed`. All pass now. The round trip covers all 15 shipped glossaries.
 
 ### Exact-only fix (critic C1-C6)
 
@@ -136,5 +136,5 @@ Verification is unchanged: the term appears as whole words in a main-namespace t
 - **Criterion 2, `procoder check`:** `--paths-from` over `git diff --name-only origin/main` on the merged head: `19 clean, 0 unformatted, 1 unchecked, 2 out of scope, 19 hygiene finding(s) (0 blocking)`, exit 1. The unchecked file is the Frieren JSON, which a prettier ignore glob excludes; I did not change tool config.
 - **Criterion 2, audit:** `glossary_audit.audit()` on all 15 files, with `wamerican` 2020.12.07 as `WORDLIST_PATH` and each wiki's ns=0 titles including redirects: 20 findings before (matching the earlier count), 11 after, all listed as kept above. No added name is reported. Not rerun for the exact-only change, which leaves `names` as they were.
 - **Tests:** full suite on the merged head with `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8292 passed, 1 skipped`.
-- **After the `b5bc71e8` fixes:** full suite with `.venv` and `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8331 passed, 1 skipped`. `procoder check` on the 8 changed files with `.venv/bin` first on `PATH`: `8 clean, 0 unformatted, 0 unchecked, 35 hygiene finding(s) (0 blocking)`, exit 0. With system Python (3.14) first, 3 deep-nesting and ffmpeg-stdin tests outside this change fail.
+- **After the `b5bc71e8` fixes:** full suite with `.venv` and `PYTEST_XDIST_AUTO_NUM_WORKERS=8`: `8331 passed, 1 skipped`. `procoder check` on the 8 changed files with `.venv/bin` first on `PATH`: `8 clean, 0 unformatted, 0 unchecked, 35 hygiene finding(s) (0 blocking)`, exit 0. Under system Python 3.14, three tests (two deep-nesting, one ffmpeg-stdin) fail here and also on a `b5bc71e8` tree.
 - `glossary_verify.py` was not run (no local LLM backend), so the new terms are not in `verified`.
