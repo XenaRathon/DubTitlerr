@@ -195,3 +195,38 @@ def test_an_unlockable_folder_does_not_stop_apply(tmp_path, monkeypatch, capsys)
 
     assert not res.get("error") and "Norway." in _read(stem + SRT)
     assert "without the episode lock" in capsys.readouterr().out
+
+
+# --- #366 ----------------------------------------------------------------------------------
+
+
+def _shipped(tmp_path, cards):
+    stem = _episode(tmp_path, "ep1", cards)
+    with open(stem + SRT, "w") as f:
+        f.write("shipped repairs")
+    with open(stem + ".dubtitles.repair-summary.json", "w") as f:
+        json.dump({"targets": len(cards), "repaired": 1}, f)
+    return stem
+
+
+@pytest.mark.parametrize("unanchored", [0, 1], ids=["all-empty", "empty-and-no-reference"])
+def test_a_rerun_that_judged_nothing_keeps_the_shipped_subtitle(tmp_path, monkeypatch, capsys, unanchored):
+    stem = _shipped(
+        tmp_path, [_card("we have to go know", logprob=-0.6), _card("far away", start=100.0, logprob=-0.6)][: 1 + unanchored]
+    )
+    _repair_env(monkeypatch, tmp_path, {}, reply="")
+
+    assert repair.process(stem + CONF) == "refused"
+
+    assert _read(stem + SRT) == "shipped repairs"
+    assert json.loads(_read(stem + ".dubtitles.repair-summary.json"))["repaired"] == 1
+    assert "nothing was judged" in capsys.readouterr().out
+
+
+def test_a_rerun_with_one_judged_target_still_rewrites(tmp_path, monkeypatch):
+    stem = _shipped(tmp_path, [_card("we have to go know", logprob=-0.6), _card("see you", start=10.0, logprob=-0.6)])
+    replies = iter(["", "see you"])  # one empty, one judged (a verbatim echo)
+    _repair_env(monkeypatch, tmp_path, {}, reply=lambda prompt, model=None: next(replies))
+
+    assert repair.process(stem + CONF) == "repaired"
+    assert "we have to go know" in _read(stem + SRT)

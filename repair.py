@@ -2078,12 +2078,23 @@ def _process_episode(conf_path):
         )
         write_stage(stem, "repair", "backend-unreachable")
         return "refused"
-    if targets and fixed == 0 and skipped_no_ref == len(targets) and prior_repairs(stem) > 0:
+    # #366: an empty reply judged nothing either, alone or mixed with no-anchor skips.
+    if targets and fixed == 0 and skipped_no_ref + llm_empty == len(targets) and prior_repairs(stem) > 0:
+        if llm_empty:
+            why = (
+                f"nothing was judged: the model returned an empty reply for {llm_empty} of {len(targets)} targets and"
+                f" {skipped_no_ref} had no fansub anchor"
+            )
+            remedy = "Check the repair backend (a local server with thinking left on answers empty) and re-run."
+        else:
+            why = f"every one of {len(targets)} targets was skipped for want of a fansub anchor"
+            remedy = (
+                "Declare `unanchored_repair` in this show's glossary if its copies carry no English subtitles"
+                " for the Japanese audio."
+            )
         log(
-            f"  REFUSED {os.path.basename(stem)}: every one of {len(targets)} targets was skipped for want of a"
-            f" fansub anchor, but the last run shipped {prior_repairs(stem)} repairs. Rebuilding the srt would"
-            " overwrite them with raw ASR. Declare `unanchored_repair` in this show's glossary if its copies"
-            " carry no English subtitles for the Japanese audio."
+            f"  REFUSED {os.path.basename(stem)}: {why}, but the last run shipped {prior_repairs(stem)} repairs."
+            f" Rebuilding the srt would overwrite them with raw ASR. {remedy}"
         )
         write_stage(stem, "repair", "refused", "prior-repairs")
         return "refused"
