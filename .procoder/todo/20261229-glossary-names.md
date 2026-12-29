@@ -25,14 +25,14 @@ Removed 9 ordinary-word names that predate this task (commit `49e9e5c8`, not pus
 
 ### Cleanup of pre-existing names (R4, part of #230)
 
-The call on each entry is my judgement from the glossary's own phrases and the show's premise; how often dub dialogue says the word alone is **unverified**.
+The calls are my judgement from the audit's wiki title matches, the glossary's phrases and two wiki pages; what dub dialogue says is **unverified**. The Red Dragon Crime Syndicate page writes a standalone "the syndicate" in lowercase 9 times and capitalised 3 times, so `Syndicate` is the closest call. The Hunter Association page (a stub) never writes "the Association" alone.
 
-| Glossary                    | Removed                  | Why                                                 | Still carried by                                             |
-| --------------------------- | ------------------------ | --------------------------------------------------- | ------------------------------------------------------------ |
-| Cowboy Bebop                | Black, Syndicate         | Jet Black's surname, rarely used alone; common noun | Jet Black, European syndicate, Red Dragon Crime Syndicate    |
-| Reborn as a Vending Machine | Association, Hunters     | fragment; plain plural noun                         | Hunter Association (nothing else carries the plural Hunters) |
-| Spy x Family                | Academy, Princess, Thorn | fragments                                           | Eden Academy, Princess Lorelei, Thorn Princess               |
-| Trigun, Trigun Stampede     | Millions                 | only part of Millions Knives                        | Millions Knives                                              |
+| Glossary                    | Removed                  | Why                                                                                                                                                         | Still carried by                                                   |
+| --------------------------- | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Cowboy Bebop                | Black, Syndicate         | `Black`: a surname like the kept ones, but also a very common adjective that the name exempted from loop removal. `Syndicate`: mostly a common noun (below) | Jet Black, European syndicate, Red Dragon Crime Syndicate          |
+| Reborn as a Vending Machine | Association, Hunters     | only part of Hunter Association; plain plural noun                                                                                                          | Hunter Association; `initial_prompt` still has Hunters Association |
+| Spy x Family                | Academy, Princess, Thorn | wiki titles give only the full terms (Eden Academy, Princess Lorelei); `Thorn` has no title match and is part of the Thorn Princess phrase                  | Eden Academy, Princess Lorelei, Thorn Princess                     |
+| Trigun, Trigun Stampede     | Millions                 | only part of the listed phrase Millions Knives                                                                                                              | Millions Knives                                                    |
 
 | Glossary         | Kept (audit still reports it) | Why                                        |
 | ---------------- | ----------------------------- | ------------------------------------------ |
@@ -52,15 +52,16 @@ The call on each entry is my judgement from the glossary's own phrases and the s
 
 1. **Criterion 2, your call:** accept the 11 kept audit findings and the Frieren `unchecked` exit, or revise the criterion. `glossary_audit.py` has no exemption for verified or curated names, so any real name without its own wiki page or redirect keeps it at exit 1.
 2. **#230 conflicts with this cleanup:** its criterion says verified and curated names are kept, and `share_copy` keeps them. These glossaries are curated, so I removed names on the dispatch instruction instead. Only the shipped glossaries changed; the contribution-cleaning criterion of #230 is untouched.
-3. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
-4. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
-5. **Short names and `correct()` (`glossary.py`, outside `Owns:`):** many removed names are real dub names (`Andy`, `Enji`, `Shinso`, `Viktor`). Fuzzy and phonetic matching rewrites ordinary words towards them. A names list that is prompt-only would keep them.
-6. **Limit of the check:** it covers words above a frequency floor. Under the full word list, 58 (word, glossary) rewrites remain across the 113,864 lowercase `wamerican-large` words, on rare ones such as `quadroon` -> `Katerina` and `soothsay` -> `Cithis`.
-7. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
-8. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
-9. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
-10. **Licence, your call:** the two corpus files are about 29,000 lines derived from `wordfreq` (CC BY-SA 4.0) and SCOWL, committed to a public repo. They are unfiltered and contain slurs.
-11. `gh issue view` returns 403 or 401 from this seat; #353 and #230 were read from the public API.
+3. **Spelling mismatch:** the Vending Machine `initial_prompt` says "Hunters Association" while `phrases` says `Hunter Association`. I changed neither; which one the dub uses is **unverified**.
+4. **`hallucination.repeat_loops` (outside `Owns:`):** it exempts every word of a listed phrase from loop removal. Exempting only whole names would let the removed phrases return (`All Might`, `The Wired`, `Demon King`, `Vash the Stampede` and others).
+5. **Repair prompt cap (`repair.py`, outside `Owns:`):** of the five One Pace names only `Koby` fits without pushing out an older term. `Mihawk`, `Shirahoshi`, `Fujitora` are left out; `Akainu` is left out too (R5).
+6. **Short names and `correct()` (`glossary.py`, outside `Owns:`):** many removed names are real dub names (`Andy`, `Enji`, `Shinso`, `Viktor`). Fuzzy and phonetic matching rewrites ordinary words towards them. A names list that is prompt-only would keep them.
+7. **Limit of the check:** it covers words above a frequency floor. Under the full word list, 58 (word, glossary) rewrites remain across the 113,864 lowercase `wamerican-large` words, on rare ones such as `quadroon` -> `Katerina` and `soothsay` -> `Cithis`.
+8. **Gain check from issue #353:** not done. I don't know which episodes are in the measurement set without opening files this task forbids.
+9. **Existing bug:** One Pace `correct()` rewrites `Baroque Works` to `Brook Works` and `Thriller Bark` to `Thriller Brook`. The test exempts both.
+10. **Live libraries:** a deployment's glossary in its config volume does not pick these up by itself.
+11. **Licence, your call:** the two corpus files are about 29,000 lines derived from `wordfreq` (CC BY-SA 4.0) and SCOWL, committed to a public repo. They are unfiltered and contain slurs.
+12. `gh issue view` returns 403 or 401 from this seat; #353 and #230 were read from the public API.
 
 ### What changed
 
