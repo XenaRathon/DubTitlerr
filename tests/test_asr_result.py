@@ -188,7 +188,7 @@ def test_segment_only_result_derives_word_prob_from_avg_logprob_and_keeps_partia
     assert cards[0]["no_speech_prob"] == 0.1
 
 
-def test_empty_result_is_none_source_and_produces_no_cards(monkeypatch, tmp_path, capsys):
+def test_empty_result_is_none_source_and_fails_without_cards(monkeypatch, tmp_path, capsys):
     v = tmp_path / "ep.mkv"
     v.write_bytes(b"x" * 1000)
     monkeypatch.setenv("ASR_BACKEND", "audiocpp")
@@ -198,11 +198,12 @@ def test_empty_result_is_none_source_and_produces_no_cards(monkeypatch, tmp_path
     monkeypatch.setenv("SKIP_IF_SRT", "0")
     monkeypatch.setenv("AUDIOCPP_MODEL", str(tmp_path / "m.gguf"))
     monkeypatch.setattr(generate, "WMODEL", _FakeModel([]))
-    assert generate.process(str(v)) == "ok"
+    assert generate.process(str(v)) == "failed"
     out = capsys.readouterr().out
     assert "confidence: backend=audiocpp source=none missing=avg_logprob,no_speech_prob,prob" in out
-    assert json.loads((tmp_path / "ep.dubtitles.conf.json").read_text()) == []
-    assert "cards=0 " in out and "unknown-conf=0 " in out and "meanlp=n/a" in out
+    assert "no cues produced" in out
+    assert not (tmp_path / "ep.eng.dubtitles.srt").exists()
+    assert not (tmp_path / "ep.dubtitles.conf.json").exists()
 
 
 def test_has_word_timestamps_rejects_timed_empty_text_words():
