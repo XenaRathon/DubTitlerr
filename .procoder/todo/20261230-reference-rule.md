@@ -97,6 +97,8 @@ The measured 0.5 rule is built into repair target selection, and replaying the f
 `origin/main` (`376764c4`: #460 repair name limits, v0.5.5 docs) is merged into the branch. Git resolved every file without a conflict. Both behaviours are kept: against `origin/main`, the only code changes are this task's. Nothing is pushed.
 
 - Repair, name accuracy and merge-pass runtime tests: 999 passed, 1 skipped. Full `pytest -n auto`, with `.venv/bin` on `PATH`: 8660 passed, 2 skipped.
-- One earlier targeted run failed once, on `test_default_backends_keep_outage_like_statuses_unreachable[408-ollama]` (a leftover reject status 413). It passed in the three later runs that included it; cause not investigated.
+- One earlier targeted run failed once, on `test_default_backends_keep_outage_like_statuses_unreachable[408-ollama]` (a leftover reject status 413). It passed in the four later runs that included it, and with the other status tests in one process (`-n 0`).
 - `procoder check --paths-from <files that differ from origin/main>`: exit 0, 0 blocking.
 - The close-gate block above is for `6149342e` and does not cover this merge commit.
+- Superseded above: `fix/repair-name-limits` no longer has to merge first, and #458 is no longer open.
+- Escalation: `tests/test_repair.py` (outside `Owns:`) looks order-dependent. `repair._last_reject` left set by an earlier test in the same worker would explain the 413 (**unverified**).
