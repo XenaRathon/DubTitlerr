@@ -1,7 +1,8 @@
 """Issue #353: names added to the shipped glossaries from each show's wiki.
 
 tests/fixtures/glossary_additions_353.json records, per glossary, the wiki used and each added
-term with the wiki title (or redirect) that carries its spelling.
+term with the wiki title (or redirect) that carries its spelling. glossary_additions_wiki_terms.json records the creature,
+place, item and technique terms added after it (tools/wiki_terms.py); both are checked here as one set of additions.
 """
 
 import json
@@ -16,7 +17,16 @@ import repair
 from tests.test_glossary_cleanup import REMOVED
 
 ROOT = Path(__file__).resolve().parent.parent
-RECORD = json.loads((ROOT / "tests" / "fixtures" / "glossary_additions_353.json").read_text(encoding="utf-8"))
+
+
+def _record(name):
+    return json.loads((ROOT / "tests" / "fixtures" / name).read_text(encoding="utf-8"))
+
+
+RECORD = _record("glossary_additions_353.json")
+for _show, _terms in _record("glossary_additions_wiki_terms.json").items():
+    for _key in ("names", "phrases"):
+        RECORD[_show][_key].update(_terms[_key])
 
 
 def _words(name):
@@ -117,6 +127,8 @@ def test_additions_push_no_earlier_term_out_of_the_repair_prompt(name):
 
 # Creature kinds and epithets: dialogue says these as ordinary nouns, so they are not names to correct towards.
 GENERIC_NOUNS = {"Barometz", "Basilisk", "Cockatrice", "Cyclops", "Hippogriff", "Kraken", "Longshot", "Undine", "Wyvern"}
+GENERIC_NOUNS |= {"Bicorn", "Couatl", "Doppelganger", "Jackalope", "Kaiju", "Kelpie", "Kobolds"}
+GENERIC_NOUNS |= {"Quirkless", "Shapeshifter", "Warg", "Wurm"}
 
 
 def test_no_generic_noun_is_added_as_a_name():

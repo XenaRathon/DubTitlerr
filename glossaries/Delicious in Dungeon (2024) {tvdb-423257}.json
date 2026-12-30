@@ -39,7 +39,9 @@
     "Kiki",
     "Zon",
     "Dullahan",
-    "Utaya"
+    "Utaya",
+    "Merini",
+    "Bladefish"
   ],
   "hard_fixes": {},
   "_curated": true,
@@ -47,7 +49,8 @@
     "Chilchuck Tims",
     "Laios Touden",
     "Marcille Donato",
-    "Falin Touden"
+    "Falin Touden",
+    "Barometz Balut"
   ],
   "verified": [
     "Changeling",
@@ -98,6 +101,9 @@
     "Zon",
     "Dullahan",
     "Utaya",
-    "Falin Touden"
+    "Falin Touden",
+    "Merini",
+    "Bladefish",
+    "Barometz Balut"
   ]
 }
