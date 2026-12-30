@@ -877,7 +877,8 @@ def _said_tokens(text):
 
 def _sounds_like(old, new, j, names):
     """True when some run of the replaced words ``old`` sounds like the name ``new[j]``, alone or with the name words beside
-    it ('Nico Robin' for 'Nikorobin'). Other new words never join in: a shared one would make any name sound right. Without jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt."""
+    it ('Nico Robin' for 'Nikorobin'). Other new words never join in: a shared one would make any name sound right. Without
+    jellyfish there is nothing to compare with, and a replacement is given the benefit of the doubt."""
     if glossary.jellyfish is None:
         return True
     heard = {"".join(old[a:b]) for a in range(len(old)) for b in range(a + 1, len(old) + 1)}
