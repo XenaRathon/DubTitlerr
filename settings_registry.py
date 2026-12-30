@@ -77,6 +77,7 @@ def _wave(key, category, label, help, type_, default, scope, applies, **kw):
 # fmt: off
 _wave('REVIEW_PORT', 'general', 'Web UI port', 'TCP port the review server listens on. The compose port mapping must match the new port, or the page becomes unreachable after the restart.', 'int', 8842, 'server', 'restart', min=1, max=65535)
 _wave('REVIEW_BIND', 'general', 'Web UI bind address', 'Address the review server binds to; 0.0.0.0 listens on every interface.', 'string', '0.0.0.0', 'server', 'restart', pattern=r"[A-Za-z0-9.:\-\[\]]{1,253}", pattern_help='must be a host name or IP address')
+_wave('FEEDBACK_PROMPT', 'general', 'Feedback prompt', 'Show a feedback card on the review page once per minor release, from 0.6.0. It only links to a GitHub issue form; nothing is sent.', 'bool', True, 'server', 'restart')
 _wave('REQUIRE_ENG', 'library', 'Require English audio', 'Only transcribe episodes that carry an English audio track.', 'bool', True, 'gen', 'next_show')
 _wave('SKIP_IF_SRT', 'library', 'Skip finished episodes', 'Skip an episode that already has a dubtitles file; turn off to force a fresh transcription.', 'bool', True, 'gen', 'next_show')
 _wave('KEEP_LANGS', 'library', 'Languages kept when muxing', 'Comma-separated language codes kept in the muxed file, besides the original language.', 'string', 'eng,en,und,', 'merge', 'next_merge_pass', pattern=r"[A-Za-z,]{0,128}", pattern_help='use comma-separated language codes')
