@@ -3,12 +3,16 @@
 import json
 import lzma
 import os
+import shutil
+import subprocess
 
 import pysubs2
 import pytest
 from ass_fixtures import ass
 
 import common
+import decisions
+import publish_gate
 import tools.export_subtitles as es
 
 TITLE = "One Pace - S31E01"
@@ -157,23 +161,55 @@ def test_an_episode_with_no_conf_reports_that_completeness_was_not_checked(tmp_p
     assert "completeness not checked" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("returncode", [0, 1])
 @pytest.mark.parametrize(
     "stderr",
     [
         "[in#0/matroska,webm @ 0x55] File ended prematurely\n",
-        "[in#0/matroska,webm @ 0x55] Element at 0x18f5e3 ending at 0x191876 exceeds containing master element\n",
-        "[in#0/matroska,webm @ 0x55] Error during demuxing: Input/output error\n",
-        "[matroska,webm @ 0x55] Read error\n",
+        "[matroska,webm @ 0x55] Unknown-sized element at 0xe31 inside parent with finite size\n",
+        "[matroska,webm @ 0x55] 0x00 at pos 2431 (0x97f) invalid as first byte of an EBML number\n",
+        "a message no list of phrases would hold\n",
     ],
 )
-def test_an_extraction_that_reports_a_cut_or_unreadable_input_has_failed(capsys, stderr):
+def test_any_error_output_from_ffmpeg_fails_the_extraction(capsys, stderr, returncode):
     class Result:
-        returncode = 0
+        pass
 
-    Result.stderr = stderr
+    Result.returncode, Result.stderr = returncode, stderr
 
     assert es.extract_ass("video.mkv", 0, "out.ass", run=lambda *a, **k: Result()) is False
     assert stderr.strip() in capsys.readouterr().err
+
+
+def _junk_tail(data):
+    return data[: len(data) // 2] + b"\xff" * 4096
+
+
+def _zero_hole(data):
+    at = len(data) // 3
+    return data[:at] + bytes(1024) + data[at + 1024 :]
+
+
+def _overwritten_middle(data):
+    at = len(data) // 3
+    return data[:at] + b"\xff" * 512 + data[at + 512 :]
+
+
+@pytest.mark.parametrize(
+    "damage, healthy",
+    [(None, True), (_junk_tail, False), (_zero_hole, False), (_overwritten_middle, False)],
+    ids=["undamaged", "junk tail", "zero hole", "overwritten middle"],
+)
+def test_extracting_from_a_damaged_real_mkv_fails(tmp_path, damage, healthy):
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg is not installed")
+    source, video = tmp_path / "in.ass", tmp_path / "video.mkv"
+    source.write_text(ass(*_lines(40)), encoding="utf-8")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(source), "-c", "copy", str(video)], check=True)
+    if damage:
+        video.write_bytes(damage(video.read_bytes()))
+
+    assert es.extract_ass(str(video), 0, str(tmp_path / "out.ass")) is healthy
 
 
 def _publish_then_damage_conf(tmp_path, conf_text):
@@ -276,13 +312,32 @@ def test_a_complete_srt_is_kept_even_when_the_ass_beside_it_is_not(tmp_path, pub
 # --- the shared completeness rule ------------------------------------------------------------
 
 
-def test_uncovered_cues_are_those_after_the_last_dialogue_that_no_song_covers():
-    subs = pysubs2.SSAFile.from_string(
-        ass((0.0, 2.0, "Dubtitles", "a"), (10.0, 20.0, "ED1-English", "la"), (30.0, 31.0, "Signs", "END")), format_="ass"
+def _subs(*events):
+    return pysubs2.SSAFile.from_string(ass(*events), format_="ass")
+
+
+def test_uncovered_cues_are_those_anywhere_that_no_dialogue_or_song_covers():
+    subs = _subs(
+        (0.0, 2.0, "Dubtitles", "a"),
+        (10.0, 20.0, "ED1-English", "la"),
+        (30.0, 31.0, "Signs", "END"),
+        (40.0, 41.0, "Dubtitles", "b"),
     )
-    cues = [(0, 2000), (1500, 2500), (2000, 3000), (12000, 13000), (30000, 31000)]
+    cues = [(0, 2000), (1500, 2500), (2000, 3000), (12000, 13000), (30000, 31000), (40000, 41000)]
 
     assert es.uncovered_cues(subs, cues) == [(2000, 3000), (30000, 31000)]
+
+
+def test_a_few_milliseconds_of_a_neighbour_do_not_cover_a_cue():
+    subs = _subs((0.0, 2.0, "Dubtitles", "a"), (4.0, 6.0, "Dubtitles", "c"))
+
+    assert es.uncovered_cues(subs, [(1995, 4005)]) == [(1995, 4005)]
+
+
+def test_a_track_covers_its_own_cues_however_short():
+    events = [(0.0, 0.0, "Dubtitles", "a"), (1.0, 1.01, "Dubtitles", "b"), (2.0, 4.0, "Dubtitles", "c")]
+
+    assert es.uncovered_cues(_subs(*events), [(0, 0), (1000, 1010), (2000, 4000)]) == []
 
 
 def test_every_cue_is_uncovered_when_the_track_has_no_dialogue():
@@ -322,3 +377,105 @@ def test_a_published_srt_that_cannot_be_read_is_kept_even_when_conf_agrees(tmp_p
     assert _export(tmp_path, stem, ass(*_lines(4))) is None
 
     assert _tree(tmp_path) == before
+
+
+# --- every export is compared with every published file ----------------------------------------
+
+
+def _only(tmp_path, suffix):
+    """Leave one published subtitle file beside the record."""
+    for other in (".srt", ".ass.xz"):
+        if other != suffix:
+            _published(tmp_path, other).unlink()
+
+
+def _as_legacy_ass(tmp_path):
+    xz = _published(tmp_path, ".ass.xz")
+    _published(tmp_path, ".ass").write_bytes(es.decompress_ass(xz.read_bytes()))
+    xz.unlink()
+    _published(tmp_path).unlink()
+
+
+@pytest.mark.parametrize(
+    "keep",
+    [lambda t: None, lambda t: _only(t, ".ass.xz"), lambda t: _only(t, ".srt"), _as_legacy_ass],
+    ids=["both", ".ass.xz only", ".srt only", "legacy .ass only"],
+)
+@pytest.mark.parametrize(
+    "track, conf",
+    [
+        (_lines(3) + [_lines(40)[-1]], _cards(40)),
+        (_lines(4), _cards(4)),
+        ([line for i, line in enumerate(_lines(40)) if i != 20], _cards(40)),
+    ],
+    ids=["middle dropped", "short conf agrees", "one middle line"],
+)
+def test_a_track_missing_published_lines_replaces_nothing_even_when_conf_agrees(tmp_path, keep, track, conf):
+    stem = _episode(tmp_path, _cards(40))
+    assert _export(tmp_path, stem, ass(*_lines(40))) is not None
+    keep(tmp_path)
+    with open(stem + es.CONF_SUFFIX, "w", encoding="utf-8") as f:
+        json.dump(conf, f)
+    before = _tree(tmp_path)
+
+    assert _export(tmp_path, stem, ass(*track)) is None
+
+    assert _tree(tmp_path) == before
+
+
+def test_a_dropped_line_between_contiguous_neighbours_is_noticed(tmp_path):
+    lines = [(i * 2.0, i * 2.0 + 2.0, "Dubtitles", f"line {i}") for i in range(10)]
+    stem = _episode(tmp_path, None)
+    assert _export(tmp_path, stem, ass(*lines)) is not None
+    before = _tree(tmp_path)
+    merged = lines[:4] + [(8.0, 12.0, "Dubtitles", "four and five")] + lines[6:]
+
+    assert _export(tmp_path, stem, ass(*merged)) is None
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("gone", [2, 9], ids=["middle", "last"])
+def test_a_line_a_human_removed_does_not_keep_the_old_files(tmp_path, gone):
+    stem = _episode(tmp_path, _cards(10))
+    assert _export(tmp_path, stem, ass(*_lines(10))) is not None
+    card = _cards(10)[gone]
+    store = {}
+    decisions.record_removal(store, card["text"], card["text"], stem, line_start=card["start"], line_end=card["end"])
+    track = ass(*[line for i, line in enumerate(_lines(10)) if i != gone])
+
+    assert es.export_episode(stem, str(tmp_path / "out"), store=store, **_kwargs(track)) is not None
+
+    assert card["text"] + "\n" not in _published(tmp_path).read_text()
+
+
+def test_a_removal_does_not_excuse_other_missing_lines(tmp_path):
+    stem = _episode(tmp_path, _cards(10))
+    assert _export(tmp_path, stem, ass(*_lines(10))) is not None
+    store = {}
+    decisions.record_removal(store, "line 2", "line 2", stem, line_start=6.0, line_end=8.0)
+    before = _tree(tmp_path)
+    track = ass(*[line for i, line in enumerate(_lines(10)) if i not in (2, 5)])
+
+    assert es.export_episode(stem, str(tmp_path / "out"), store=store, **_kwargs(track)) is None
+
+    assert _tree(tmp_path) == before
+
+
+# --- the .srt is well formed -------------------------------------------------------------------
+
+
+def test_the_srt_has_no_blank_line_in_a_cue_and_is_in_time_order(tmp_path):
+    stem = _episode(tmp_path, None)
+    track = ass(
+        (5.0, 8.0, "Dubtitles", "Third line"),
+        (1.0, 4.0, "Dubtitles", r"First line\N \N\NSecond line"),
+        (9.0, 8.5, "Dubtitles", "Backwards"),
+    )
+
+    assert _export(tmp_path, stem, track) is not None
+
+    assert publish_gate.parse_srt(_published(tmp_path).read_text()) == [
+        (1.0, 4.0, "First line\nSecond line"),
+        (5.0, 8.0, "Third line"),
+        (9.0, 9.0, "Backwards"),
+    ]

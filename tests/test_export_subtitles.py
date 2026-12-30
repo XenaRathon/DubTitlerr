@@ -13,6 +13,7 @@ exists, so the first run must fail at import.
 
 import hashlib
 import json
+import lzma
 import os
 import shutil
 import subprocess
@@ -1307,7 +1308,7 @@ def _existing_published_outputs(out_root, ep_name="One Pace - S31E01"):
     season_dir.mkdir(parents=True, exist_ok=True)
     xz_path = season_dir / (ep_name + ".ass.xz")
     srt_path = season_dir / (ep_name + ".srt")
-    good_xz = b"previously-published-good-compressed-ass"
+    good_xz = lzma.compress(dub("old").encode())
     good_srt = b"1\n00:00:00,000 --> 00:00:02,000\nold\n"
     xz_path.write_bytes(good_xz)
     srt_path.write_bytes(good_srt)
@@ -1478,7 +1479,7 @@ def test_export_episode_removes_a_legacy_ass_after_a_successful_export(tmp_path)
     season_dir = out_root / "One Pace" / "Season 31"
     season_dir.mkdir(parents=True)
     legacy_ass = season_dir / "One Pace - S31E01.ass"
-    legacy_ass.write_bytes(b"old legacy .ass\r\n")
+    legacy_ass.write_bytes(dub("old").replace("\n", "\r\n").encode())
 
     entry = es.export_episode(
         ep,
